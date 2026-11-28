@@ -65,6 +65,9 @@ struct PipelineSpec {
     // depth cleared to 1, nearer smaller.
     bool depth = false;
     QRhiGraphicsPipeline::CompareOp depthOp = QRhiGraphicsPipeline::Less;
+    // Where depth is tested, written too - not for what is see-through,
+    // drawn after the rest, farthest first.
+    bool depthWrite = true;
 };
 std::unique_ptr<QRhiGraphicsPipeline> makePipeline(QRhi* rhi, QRhiRenderPassDescriptor* pass, int samples, QRhiShaderResourceBindings* layout,
                                                    const PipelineSpec& spec);

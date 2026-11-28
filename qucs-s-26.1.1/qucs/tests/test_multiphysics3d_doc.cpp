@@ -536,6 +536,13 @@ private slots:
         doc->setDrawn(true, true, false);
         QVERIFY(vertices->isChecked() && edges->isChecked() && !nodes->isChecked());
         QVERIFY(!doc->view()->scene().dots.empty());
+        // Perspective, its check and the view's camera one: set from either.
+        QAction* perspective = draw->findChild<QAction*>(QStringLiteral("mp3Perspective"));
+        QVERIFY(perspective && perspective->isCheckable() && !perspective->isChecked() && !doc->view()->perspective());
+        perspective->trigger();
+        QVERIFY(doc->view()->perspective());
+        doc->view()->setPerspective(false);
+        QVERIFY(!perspective->isChecked());
         // Export: the mesh not built yet, refused; the geometry written.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -2038,14 +2045,15 @@ private slots:
         // Each row narrower than the one row was, the second narrow.
         QVERIFY2(second->minimumSizeHint().width() < 640, qPrintable(QString::number(second->minimumSizeHint().width())));
         QVERIFY2(first->minimumSizeHint().width() < 900, qPrintable(QString::number(first->minimumSizeHint().width())));
-        // The Visibility drop-down: Show, Hide, Frame Only, Show All.
+        // The Visibility drop-down: Show, Hide, Frame Only, Transparent, Show All.
         QToolButton* vis = doc->visibilityButton();
         QVERIFY(vis && vis->menu());
         QCOMPARE(vis->popupMode(), QToolButton::InstantPopup);
         QStringList items;
         for (QAction* a : vis->menu()->actions())
             if (!a->isSeparator()) items << a->text();
-        QCOMPARE(items, (QStringList{QStringLiteral("Show"), QStringLiteral("Hide"), QStringLiteral("Frame Only"), QStringLiteral("Show All")}));
+        QCOMPARE(items, (QStringList{QStringLiteral("Show"), QStringLiteral("Hide"), QStringLiteral("Frame Only"), QStringLiteral("Transparent"),
+                                     QStringLiteral("Show All")}));
     }
 
     /// What the view draws of each part: a feature or a material shown,
@@ -2178,6 +2186,48 @@ private slots:
             QVERIFY(f.back == wireCore.first() || f.front == wireCore.first());
         }
         doc->showGeometry();
+        // Transparent: the cladding's faces see-through, the core's opaque
+        // (a face between them the core's), its edges all drawn; the tree
+        // saying so, its menu Show, Hide and Frame Only; the mesh's faces
+        // alike; kept in the file.
+        action("mp3VisibilityTransparent")->trigger();
+        QCOMPARE(doc->visibility(oxide), Multiphysics3DDoc::Visibility::Transparent);
+        QVERIFY(action("mp3VisibilityTransparent")->isChecked() && !action("mp3VisibilityFrame")->isChecked());
+        QTRY_COMPARE(itemOf(panel()->tree(), oxide)->text(1), QStringLiteral("transparent"));
+        auto seeThroughAsCladding = [&](const View3D::Scene& scene) {
+            int seeThrough = 0;
+            for (const View3D::Triangle& x : scene.triangles) {
+                if (x.id < 0) continue;
+                const Topology3::Face& f = t.faces[std::size_t(x.id)];
+                const bool core = f.back == wireCore.first() || f.front == wireCore.first();
+                if (core ? x.opacity != 1 : x.opacity != Multiphysics3DDoc::kTransparentOpacity) return -1;
+                seeThrough += x.opacity < 1;
+            }
+            return seeThrough;
+        };
+        QVERIFY(seeThroughAsCladding(doc->view()->scene()) > 0);
+        QCOMPARE(doc->view()->scene().lines.size(), allLines);
+        {
+            QMenu* menu = panel()->menuFor(oxide);
+            const QStringList items = texts(menu);
+            QVERIFY(items.contains(QStringLiteral("Show")) && items.contains(QStringLiteral("Hide")) && items.contains(QStringLiteral("Frame Only"))
+                    && !items.contains(QStringLiteral("Transparent")));
+            delete menu;
+        }
+        doc->showMesh();
+        QVERIFY(seeThroughAsCladding(doc->view()->scene()) > 0);
+        doc->showGeometry();
+        {
+            const QString seeThroughFile = path(QStringLiteral("transparent_wire.qfem3d"));
+            QVERIFY(doc->writeTo(seeThroughFile));
+            QFile f(seeThroughFile);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const std::optional<Model> back = Model::fromJson(f.readAll());
+            QVERIFY(back && back->find(oxide));
+            QCOMPARE(back->find(oxide)->visibility, QStringLiteral("transparent"));
+        }
+        doc->undo();   // (its frame again, the steps after as they were)
+        QCOMPARE(doc->visibility(oxide), Multiphysics3DDoc::Visibility::Frame);
 
         // Kept in the file; a file without it read as it was.
         const QString file = path(QStringLiteral("hidden_wire.qfem3d"));
@@ -2384,7 +2434,8 @@ private slots:
         doc->showGeometry();
         // Refused: a value it has not, Form Union, a 2D model's node.
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", oxide}, {"visibility", "ghost"}});
-        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("shown, hidden or frame")), qPrintable(text(r)));
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("shown, hidden, frame")) && text(r).contains(QStringLiteral("transparent")),
+                 qPrintable(text(r)));
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", fin}, {"visibility", "hidden"}});
         QVERIFY2(failed(r) && text(r).contains(QStringLiteral("Form Union not")), qPrintable(text(r)));
         QCOMPARE(doc->undoStack()->undoText(), QStringLiteral("Frame Only oxide"));
@@ -2421,6 +2472,20 @@ private slots:
         QVERIFY2(!failed(r), qPrintable(text(r)));
         QCOMPARE(doc->undoStack()->undoText(), QStringLiteral("Show oxide"));
         QVERIFY(!doc->anyHidden());
+        // See-through: one step named as the tree's Transparent; its faces'
+        // opacity the view's; fem_describe giving it.
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", oxide}, {"visibility", "transparent"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(doc->visibility(oxide), Multiphysics3DDoc::Visibility::Transparent);
+        QCOMPARE(doc->undoStack()->undoText(), QStringLiteral("Transparent oxide"));
+        panel()->selectNode(doc->model().mesh().tag);   // (no part chosen: all drawn, none lit)
+        int seeThrough = 0;
+        for (const View3D::Triangle& x : doc->view()->scene().triangles) seeThrough += x.opacity < 1;
+        QVERIFY(seeThrough > 0);
+        r = call(QStringLiteral("fem_describe"), {{"path", file}});
+        QVERIFY2(!failed(r) && text(r).contains(QStringLiteral("\"transparent\"")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", oxide}, {"visibility", "shown"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
         // A part added hidden.
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "geometry"}, {"type", "box"}, {"label", "spare"}, {"index", 0}, {"visibility", "hidden"}});
         QVERIFY2(!failed(r) && json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("visibility")).toString() == QLatin1String("hidden"),
@@ -2431,7 +2496,7 @@ private slots:
     /// Opt in (QUCS_MP3_PICTURES=<folder>; QUCS_MP3_PICTURES_MODEL=<a
     /// .qfem3d>, copied first - the wire in its oxide when not given): the
     /// window in the light and the dark theme, the model shown, its oxide
-    /// hidden and framed, the tree's menu and the view's Visibility
+    /// hidden, framed and see-through (and so in perspective), the tree's menu and the view's Visibility
     /// drop-down, and the toolbar's two rows in a narrow window - pictures to
     /// look at.
     void pictures()
@@ -2485,6 +2550,18 @@ private slots:
             QVERIFY(doc->setVisibility(oxide, Multiphysics3DDoc::Visibility::Frame));
             settle();
             save(app, QStringLiteral("%1-oxide-frame").arg(QLatin1String(name)));
+            // See-through, and in perspective.
+            QVERIFY(doc->setVisibility(oxide, Multiphysics3DDoc::Visibility::Transparent));
+            panel()->selectNode(doc->model().geometry().tag);
+            settle();
+            save(doc, QStringLiteral("%1-oxide-transparent").arg(QLatin1String(name)));
+            doc->view()->setPerspective(true);
+            doc->view()->fit();
+            settle();
+            save(doc, QStringLiteral("%1-oxide-transparent-perspective").arg(QLatin1String(name)));
+            doc->view()->setPerspective(false);
+            panel()->selectNode(oxide);
+            QVERIFY(doc->setVisibility(oxide, Multiphysics3DDoc::Visibility::Frame));
             // (The geometry chosen, not the oxide: no part lit.)
             panel()->selectNode(doc->model().geometry().tag);
             settle();

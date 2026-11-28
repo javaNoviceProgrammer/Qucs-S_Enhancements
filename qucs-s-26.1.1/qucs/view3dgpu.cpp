@@ -37,8 +37,13 @@ struct Uniforms {
     float bias;
     float clipOn;
     float pixel;
+    float key[4];
+    float halfway[4];
+    float partShade[4];
+    float fieldShade[4];
+    float persp[4];
 };
-static_assert(sizeof(Uniforms) == 176);
+static_assert(sizeof(Uniforms) == 256);
 
 // A strip's corners' numbers: a line's quad, a dot's square.
 const float kCorners[] = {0, 1, 2, 3};
@@ -57,8 +62,9 @@ void put(float* to, const Vec3& v, double w = 0)
     to[3] = float(w);
 }
 
-// A triangle's vertex: its position, its face's normal (w 1: a field's
-// colours, lit less), its colour - 32 bytes.
+// A triangle's vertex: its position, its corner's normal (w 1: a field's
+// colours, lit less), its colour (its alpha the triangle's opacity) - 32
+// bytes.
 struct TriangleVertex {
     float position[3];
     float normal[4];
@@ -105,13 +111,18 @@ void View3DCanvas::canvasFailed()
 void View3DCanvas::releaseNativeResources()
 {
     a_triangles.reset();
+    a_glass.reset();
     a_lines.reset();
     a_dots.reset();
     a_bindings.reset();
     a_triangleData.reset();
+    a_glassData.reset();
+    a_glassOrder.reset();
     a_lineData.reset();
     a_dotData.reset();
-    a_triangleCount = a_lineCount = a_dotCount = 0;
+    a_triangleCount = a_glassCount = a_lineCount = a_dotCount = 0;
+    a_glassOf.clear();
+    a_glassToward = Vec3{};
     a_corners.reset();
     a_uniforms.reset();
     a_stamp = 0;
@@ -150,6 +161,10 @@ void View3DCanvas::createResources(QRhi* rhi)
     qucs_s::gpu::PipelineSpec tri{QStringLiteral("view3d_tri.vert"), QStringLiteral("view3d_tri.frag"), triangles, QRhiGraphicsPipeline::Triangles, false};
     tri.depth = true;
     tri.depthOp = QRhiGraphicsPipeline::Less;
+    // (See-through ones blended over what is drawn, tested against its depth,
+    // their own not written.)
+    qucs_s::gpu::PipelineSpec glass = tri;
+    glass.depthWrite = false;
     qucs_s::gpu::PipelineSpec line{QStringLiteral("view3d_line.vert"), QStringLiteral("view3d_line.frag"), lines, QRhiGraphicsPipeline::TriangleStrip, false};
     line.depth = true;
     line.depthOp = QRhiGraphicsPipeline::LessOrEqual;
@@ -157,9 +172,10 @@ void View3DCanvas::createResources(QRhi* rhi)
     dot.depth = true;
     dot.depthOp = QRhiGraphicsPipeline::LessOrEqual;
     a_triangles = qucs_s::gpu::makePipeline(rhi, pass(), samples(), a_bindings.get(), tri);
+    a_glass = qucs_s::gpu::makePipeline(rhi, pass(), samples(), a_bindings.get(), glass);
     a_lines = qucs_s::gpu::makePipeline(rhi, pass(), samples(), a_bindings.get(), line);
     a_dots = qucs_s::gpu::makePipeline(rhi, pass(), samples(), a_bindings.get(), dot);
-    if (!a_triangles || !a_lines || !a_dots) {
+    if (!a_triangles || !a_glass || !a_lines || !a_dots) {
         qWarning("Multiphysics 3D view: the GPU's pipelines not made; drawn by the CPU");
         canvasFailed();
     }
@@ -190,16 +206,25 @@ void View3DCanvas::build()
         to[1] = float(p.y - a_origin.y);
         to[2] = float(p.z - a_origin.z);
     };
-    std::vector<TriangleVertex> tv;
+    // The opaque triangles; the see-through ones apart, drawn last in an
+    // order of their own.
+    const std::vector<std::array<Vec3, 3>>& normals = a_view->normals();
+    std::vector<TriangleVertex> tv, gv;
     tv.reserve(s.triangles.size() * 3);
-    for (const View3D::Triangle& t : s.triangles) {
-        const Vec3 n = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).normalized();
+    a_glassOf.assign(s.triangles.size(), -1);
+    for (std::size_t i = 0; i < s.triangles.size(); ++i) {
+        const View3D::Triangle& t = s.triangles[i];
+        const bool seeThrough = t.opacity < 1;
+        if (seeThrough) a_glassOf[i] = int(gv.size() / 3);
+        std::vector<TriangleVertex>& to = seeThrough ? gv : tv;
         for (int k = 0; k < 3; ++k) {
             TriangleVertex v;
             rel(t.p[std::size_t(k)], v.position);
-            put(v.normal, n, t.shaded ? 1 : 0);
-            v.color = rgba(t.shaded ? t.colors[std::size_t(k)] : t.color);
-            tv.push_back(v);
+            put(v.normal, normals[i][std::size_t(k)], t.shaded ? 1 : 0);
+            QColor color = t.shaded ? t.colors[std::size_t(k)] : t.color;
+            color.setAlphaF(seeThrough ? std::clamp(t.opacity, 0.0f, 1.0f) : 1.0f);
+            v.color = rgba(color);
+            to.push_back(v);
         }
     }
     std::vector<LineInstance> lv;
@@ -223,6 +248,14 @@ void View3DCanvas::build()
         dv.push_back(v);
     }
     a_triangleData = buffer(tv.data(), tv.size() * sizeof(TriangleVertex));
+    a_glassData = buffer(gv.data(), gv.size() * sizeof(TriangleVertex));
+    a_glassCount = int(gv.size());
+    a_glassOrder.reset();
+    if (!gv.empty()) {
+        a_glassOrder.reset(a_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::IndexBuffer, quint32(gv.size() * sizeof(quint32))));
+        a_glassOrder->create();
+    }
+    a_glassToward = Vec3{};
     a_lineData = buffer(lv.data(), lv.size() * sizeof(LineInstance));
     a_dotData = buffer(dv.data(), dv.size() * sizeof(DotInstance));
     a_triangleCount = int(tv.size());
@@ -232,9 +265,9 @@ void View3DCanvas::build()
 
 void View3DCanvas::drawScene(QPainter& p)
 {
-    if (!a_rhi || !a_triangles || !a_lines || !a_dots) return;
+    if (!a_rhi || !a_triangles || !a_glass || !a_lines || !a_dots) return;
     build();
-    if (a_triangleCount == 0 && a_lineCount == 0 && a_dotCount == 0) return;
+    if (a_triangleCount == 0 && a_glassCount == 0 && a_lineCount == 0 && a_dotCount == 0) return;
     const View3D& v = *a_view;
     const View3D::Camera c = v.camera();
     const Box3& b = v.a_scene.bounds;
@@ -258,6 +291,35 @@ void View3DCanvas::drawScene(QPainter& p)
     u.bias = float(2.5 * pixel + 1e-9 * std::max(1.0, diagonal));
     u.depthRange = float(1.01 * ((v.a_center - a_origin).norm() + 0.5 * diagonal) + 64 * pixel);
     u.pixel = float(pixel);
+    put(u.key, c.key);
+    put(u.halfway, c.halfway);
+    for (auto [to, from] : {std::pair{u.partShade, &View3D::kPartShade}, std::pair{u.fieldShade, &View3D::kFieldShade}}) {
+        to[0] = float(from->ambient);
+        to[1] = float(from->head);
+        to[2] = float(from->key);
+        to[3] = float(from->highlight);
+    }
+    if (c.eye > 0) {
+        // (Depth -1 to 1 from the nearest to the farthest the scene can be
+        // from the eye: z - w / its distance.)
+        const double reach = 1.01 * ((v.a_center - a_origin).norm() + 0.5 * diagonal) + 64 * pixel;
+        const double n = std::max(c.eye - reach, v.nearest(c)), f = c.eye + reach;
+        u.persp[0] = float(c.eye);
+        u.persp[1] = float(v.nearest(c));
+        u.persp[2] = float((f + n) / (f - n));
+        u.persp[3] = float(2 * f * n / (f - n));
+    }
+    // The see-through triangles farthest first, where the camera has turned.
+    if (a_glassCount > 0 && !(c.toward.x == a_glassToward.x && c.toward.y == a_glassToward.y && c.toward.z == a_glassToward.z)) {
+        a_glassToward = c.toward;
+        std::vector<quint32> order;
+        order.reserve(std::size_t(a_glassCount));
+        for (int i : v.backToFront(c)) {
+            const quint32 g = quint32(a_glassOf[std::size_t(i)]);
+            order.insert(order.end(), {3 * g, 3 * g + 1, 3 * g + 2});
+        }
+        updates()->updateDynamicBuffer(a_glassOrder.get(), 0, quint32(order.size() * sizeof(quint32)), order.data());
+    }
     if (v.a_clipAxis >= 0 && !b.isEmpty()) {
         const Vec3 axis{v.a_clipAxis == 0 ? 1.0 : 0.0, v.a_clipAxis == 1 ? 1.0 : 0.0, v.a_clipAxis == 2 ? 1.0 : 0.0};
         put(u.clip, axis, v.cutValue() - axis.dot(a_origin));
@@ -265,6 +327,10 @@ void View3DCanvas::drawScene(QPainter& p)
     }
     updates()->updateDynamicBuffer(a_uniforms.get(), 0, sizeof(u), &u);
     QRhiGraphicsPipeline* triangles = a_triangles.get();
+    QRhiGraphicsPipeline* glass = a_glass.get();
+    QRhiBuffer* glassData = a_glassData.get();
+    QRhiBuffer* glassOrder = a_glassOrder.get();
+    const int ng = a_glassCount;
     QRhiGraphicsPipeline* lines = a_lines.get();
     QRhiGraphicsPipeline* dots = a_dots.get();
     QRhiShaderResourceBindings* bindings = a_bindings.get();
@@ -298,6 +364,15 @@ void View3DCanvas::drawScene(QPainter& p)
             const QRhiCommandBuffer::VertexInput inputs[] = {{corners, 0}, {dotData, 0}};
             cb->setVertexInput(0, 2, inputs);
             cb->draw(4, quint32(nd));
+        }
+        // (See-through last: what is behind them seen through them.)
+        if (ng > 0) {
+            cb->setGraphicsPipeline(glass);
+            cb->setViewport(viewport);
+            cb->setShaderResources(bindings);
+            const QRhiCommandBuffer::VertexInput input(glassData, 0);
+            cb->setVertexInput(0, 1, &input, glassOrder, 0, QRhiCommandBuffer::IndexUInt32);
+            cb->drawIndexed(quint32(ng));
         }
     });
 }

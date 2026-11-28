@@ -1,7 +1,8 @@
 // Multiphysics 3D's lines: each segment an instance, a quad round it its
 // width in device pixels (square ends, as the CPU's brush), drawn a little
 // toward the eye - an edge on a face shows -, its depth tested; the Cut
-// clips it where it crosses.
+// clips it where it crosses; in perspective, its part nearer the eye than
+// the nearest left out.
 #version 440
 layout(location = 0) in float corner;   // 0 to 3, a strip's
 layout(location = 1) in vec3 a;
@@ -23,15 +24,40 @@ layout(std140, binding = 0) uniform Buf {
     float bias;
     float clipOn;
     float pixel;
+    vec4 key;          // xyz the key light's direction
+    vec4 halfway;      // xyz its highlight's: halfway to the eye
+    vec4 partShade;    // a part's light: ambient, by the eye, by the key, highlight
+    vec4 fieldShade;   // a field's
+    vec4 persp;        // x the eye's distance (0 orthographic), y the nearest, depth z - w / distance
 };
-vec3 project(vec3 p)
+// xy in clip space's -1 to 1, z its depth, w the distance from the eye
+// (orthographic, 1); \a lift units toward the eye (in perspective, at the
+// centre's distance: more where farther, as a pixel is).
+vec4 project(vec3 p, float lift)
 {
     vec3 d = p - center.xyz;
-    return vec3(dot(d, right.xyz) * scale.x, dot(d, up.xyz) * scale.y, -(dot(d, toward.xyz) + bias) / depthRange);
+    float x = dot(d, right.xyz) * scale.x, y = dot(d, up.xyz) * scale.y, t = dot(d, toward.xyz);
+    if (persp.x > 0.0) {
+        float e = persp.x - t, f = persp.x / e, eb = e - lift * e / persp.x;
+        return vec4(x * f, y * f, persp.z - persp.w / eb, e);
+    }
+    return vec4(x, y, -(t + lift) / depthRange, 1.0);
 }
 void main()
 {
-    vec3 pa = project(a), pb = project(b);
+    vec3 qa = a, qb = b;
+    if (persp.x > 0.0) {
+        float ea = persp.x - dot(qa - center.xyz, toward.xyz), eb = persp.x - dot(qb - center.xyz, toward.xyz);
+        if (ea < persp.y && eb < persp.y) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            vColor = color;
+            vAlong = 0.0;
+            return;
+        }
+        if (ea < persp.y) qa = qb + (qa - qb) * ((persp.y - eb) / (ea - eb));
+        else if (eb < persp.y) qb = qa + (qb - qa) * ((persp.y - ea) / (eb - ea));
+    }
+    vec4 pa = project(qa, bias), pb = project(qb, bias);
     vec2 sa = (pa.xy * 0.5 + 0.5) * viewport, sb = (pb.xy * 0.5 + 0.5) * viewport;
     vec2 e = sb - sa;
     float len = length(e);
@@ -44,5 +70,5 @@ void main()
     float z = atB ? pb.z : pa.z;
     gl_Position = corr * vec4(at / viewport * 2.0 - 1.0, z, 1.0);
     vColor = color;
-    vAlong = dot(atB ? b : a, clip.xyz);
+    vAlong = dot(atB ? qb : qa, clip.xyz);
 }

@@ -363,6 +363,7 @@ void Multiphysics3DPanel::updateStatusColumn()
             const Multiphysics3DDoc::Visibility v = a_doc->visibility(tag);
             if (v == Multiphysics3DDoc::Visibility::Hidden) status = tr("hidden");
             else if (v == Multiphysics3DDoc::Visibility::Frame) status = tr("frame only");
+            else if (v == Multiphysics3DDoc::Visibility::Transparent) status = tr("transparent");
         }
         item->setText(1, status);
         item->setForeground(1, color);
@@ -424,7 +425,7 @@ QMenu* Multiphysics3DPanel::menuFor(const QString& tag)
         if (!n->isDefault) menu->addAction(tr("Duplicate"), this, [this, tag] { duplicateNode(tag); });
         menu->addAction(n->enabled ? tr("Disable") : tr("Enable"), this, [this, tag, on = !n->enabled] { setNodeEnabled(tag, on); });
         // What the 3D view draws of it - the view's alone, the model as it
-        // is: the two ways it is not drawn now.
+        // is: the ways it is not drawn now.
         if (a_doc->canHide(tag)) {
             using V = Multiphysics3DDoc::Visibility;
             const V now = a_doc->visibility(tag);
@@ -434,7 +435,9 @@ QMenu* Multiphysics3DPanel::menuFor(const QString& tag)
                 const char* name;
             } ways[] = {{V::Shown, tr("Show"), tr("Draw it in the 3D view again"), "mp3Show"},
                         {V::Hidden, tr("Hide"), tr("Leave it out of the 3D view: it is built, meshed and solved as before"), "mp3Hide"},
-                        {V::Frame, tr("Frame Only"), tr("Draw its edges alone in the 3D view, not its faces"), "mp3FrameOnly"}};
+                        {V::Frame, tr("Frame Only"), tr("Draw its edges alone in the 3D view, not its faces"), "mp3FrameOnly"},
+                        {V::Transparent, tr("Transparent"), tr("Draw its faces see-through in the 3D view, what is inside seen through them"),
+                         "mp3Transparent"}};
             for (const auto& w : ways) {
                 if (w.v == now) continue;
                 QAction* a = menu->addAction(w.text, this, [this, tag, v = w.v] { setNodeVisibility(tag, v); });

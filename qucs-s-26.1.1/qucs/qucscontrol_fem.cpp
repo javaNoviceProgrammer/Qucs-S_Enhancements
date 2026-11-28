@@ -628,7 +628,8 @@ QString formatText3D()
         "\"slice\", \"isosurface\", \"arrowvolume\", \"meshplot\" and \"deformation\" (x, y, z: the group's plots drawn moved); derived values \"global\", \"integral\", \"average\", "
         "\"maximum\" and \"minimum\" (\"level\" domain, boundary or edge) and \"pointeval\" (\"coordinates3\" rows of x, y, z); "
         "exports \"vtu\" (ParaView) and \"fieldexport\" (\"zrange\", \"nz\" its z). A geometry feature (Form Union not) or "
-        "a material may carry \"visibility\": \"hidden\" (not drawn) or \"frame\" (its edges alone), as \"enabled\" is "
+        "a material may carry \"visibility\": \"hidden\" (not drawn), \"frame\" (its edges alone) or \"transparent\" (its faces "
+        "see-through, what is inside seen through them), as \"enabled\" is "
         "carried - the view's alone: nothing built, meshed or solved reads it; fem_edit set 'visibility' changes it.");
 }
 
@@ -1616,8 +1617,10 @@ QJsonObject QucsControl::femEdit(const QJsonObject& args)
         else if (v == QLatin1String("frame") || v == QLatin1String("frame only") || v == QLatin1String("frameonly")
                  || v == QLatin1String("frame_only"))
             visibility = QStringLiteral("frame");
+        else if (v == QLatin1String("transparent") || v == QLatin1String("see-through") || v == QLatin1String("seethrough"))
+            visibility = QStringLiteral("transparent");
         else
-            return errorResult(tr("'visibility' is shown, hidden or frame (its edges alone), not %1.")
+            return errorResult(tr("'visibility' is shown, hidden, frame (its edges alone) or transparent (its faces see-through), not %1.")
                                    .arg(visibilityArg.toVariant().toString()));
         if (!three)
             return errorResult(tr("'visibility' is what a 3D model's view draws of a part (Multiphysics 3D's Visibility): a 2D model has "
@@ -1773,7 +1776,10 @@ QJsonObject QucsControl::femEdit(const QJsonObject& args)
         // (Its visibility alone: named as the tree's Hide names it.)
         if (!visibilityArg.isUndefined() && props.isEmpty() && !args.contains(QLatin1String("label"))
             && !args.contains(QLatin1String("enabled")))
-            what = (visibility == QLatin1String("hidden") ? tr("Hide %1") : visibility == QLatin1String("frame") ? tr("Frame Only %1") : tr("Show %1"))
+            what = (visibility == QLatin1String("hidden")        ? tr("Hide %1")
+                    : visibility == QLatin1String("frame")       ? tr("Frame Only %1")
+                    : visibility == QLatin1String("transparent") ? tr("Transparent %1")
+                                                                 : tr("Show %1"))
                        .arg(n->name());
     } else if (action == QLatin1String("delete")) {
         const QString tag = args.value(QLatin1String("tag")).toString();

@@ -1,10 +1,13 @@
 /*
- * view3d.h - a 3D view: triangles shaded by a light at the eye, lines and
- *            dots over them, each hidden where something is in front; an
- *            orthographic camera orbited, panned and zoomed by the mouse, set
- *            from the top, the front, the side or a corner; a half-space
- *            clipped away. Drawn by the CPU (a depth buffer of our own) or,
- *            chosen, by the GPU (view3dgpu.h: Qt's RHI)
+ * view3d.h - a 3D view: triangles lit by a light at the eye and a key light
+ *            above it to the left, with a highlight, their normals smoothed
+ *            across a curved face's triangles; lines and dots over them, each
+ *            hidden where something is in front; triangles see-through where
+ *            asked, blended back to front; an orthographic or a perspective
+ *            camera orbited, panned and zoomed by the mouse, set from the top,
+ *            the front, the side or a corner; a half-space clipped away. Drawn
+ *            by the CPU (a depth buffer of our own) or, chosen, by the GPU
+ *            (view3dgpu.h: Qt's RHI)
  *
  * This file is part of Qucs-S.
  *
@@ -41,6 +44,9 @@ public:
         /// where \a shaded, in place of \a color.
         std::array<QColor, 3> colors;
         bool shaded = false;
+        /// 1 opaque; less, see-through: blended over what is behind it, drawn
+        /// after the opaque triangles, the lines and the dots.
+        float opacity = 1;
     };
     struct Line {
         qucs_s::fem::Vec3 a, b;
@@ -91,6 +97,11 @@ public:
     double azimuth() const { return a_azimuth; }
     double elevation() const { return a_elevation; }
     void setDirection(double azimuth, double elevation);
+    /// A perspective camera (near parts larger), from a distance of 1.75
+    /// times the scene's diagonal - zoomed by its angle of view, so it never
+    /// enters the scene -, or an orthographic one (the default).
+    void setPerspective(bool on);
+    bool perspective() const { return a_perspective; }
     /// What lies beyond \a at along \a axis (0 x, 1 y, 2 z; -1: nothing) cut
     /// away - \a at a share of the scene's extent along it, 0 to 1.
     void setClip(int axis, double at);
@@ -99,9 +110,13 @@ public:
     double clipValue() const;
     /// The view as it is drawn, at \a scale times its pixels.
     QImage picture(double scale = 1);
-    /// The scene's id at a point of the widget - the frontmost triangle's
-    /// there - or -1.
+    /// The scene's id at a point of the widget - the frontmost opaque
+    /// triangle's there, else the frontmost see-through one's - or -1.
     int idAt(QPoint p);
+    /// Each triangle's corners' normals: its face's, or smoothed with those
+    /// of its neighbours of the same id within 40° of it (a curved face's
+    /// triangles), made once a scene.
+    const std::vector<std::array<qucs_s::fem::Vec3, 3>>& normals() const;
 
     /// Drawn by the GPU (Settings… > Viewers, Multiphysics 3D > Settings…,
     /// its own menu): where nothing is in its way (QUCS_GPU=0, no backend
@@ -123,6 +138,8 @@ public:
 
 signals:
     void cameraChanged();
+    /// The perspective set on or off (its own menu, setPerspective()).
+    void perspectiveChanged(bool on);
     /// A click (not a drag) at \a p: the id there, -1 none.
     void clicked(int id, QPoint p, Qt::KeyboardModifiers modifiers);
 
@@ -140,11 +157,41 @@ private:
     friend class View3DCanvas;
     struct Camera {
         qucs_s::fem::Vec3 right, up, toward;   ///< the screen's axes in the model's
+        qucs_s::fem::Vec3 key, halfway;        ///< the key light's direction, its highlight's
+        double eye = 0;                        ///< the eye's distance from the centre; 0 orthographic
     };
     Camera camera() const;
-    /// \a q in pixels of an image \a w by \a h at \a dpr: x right, y down, z
-    /// toward the eye.
-    qucs_s::fem::Vec3 project(const qucs_s::fem::Vec3& q, const Camera& c, double w, double h, double dpr) const;
+    /// How a triangle is lit: of its colour, a share always (ambient), a
+    /// share by how it faces the eye, one by how it faces the key light; and
+    /// white added, the highlight's. A field's colours are lit less: its
+    /// values are what they say.
+    struct Shade {
+        double ambient, head, key, highlight;
+    };
+    static constexpr Shade kPartShade{0.30, 0.48, 0.30, 0.30};
+    static constexpr Shade kFieldShade{0.72, 0.18, 0.10, 0.06};
+    /// The highlight's sharpness: (n·h) to this power.
+    static constexpr int kShininess = 32;
+    /// A point projected: x right and y down in pixels, z its depth (larger
+    /// nearer: the distance toward the eye, orthographic; 1 / the distance
+    /// from the eye, in perspective - each linear across the screen), w its
+    /// weight for what is blended across a triangle (1 / the distance from
+    /// the eye; 1 orthographic), e its distance from the eye (orthographic:
+    /// the eye's distance, 1).
+    struct Projected {
+        double x, y, z, w, e;
+    };
+    /// \a q in pixels of an image \a w by \a h at \a dpr; \a bias units
+    /// toward the eye (in perspective, at the centre's distance: more where
+    /// farther, as a pixel is).
+    Projected project(const qucs_s::fem::Vec3& q, const Camera& c, double w, double h, double dpr, double bias = 0) const;
+    /// The nearest a point may be to the eye in perspective: nearer, left out.
+    double nearest(const Camera& c) const { return 0.02 * c.eye; }
+    /// The see-through triangles' order, farthest first, for the camera's
+    /// direction.
+    std::vector<int> backToFront(const Camera& c) const;
+    /// \a rgb lit by the camera's lights, its normal \a n.
+    static QRgb lit(double r, double g, double b, const qucs_s::fem::Vec3& n, const Camera& c, const Shade& s);
     /// Draws the scene into \a image, its ids into \a ids where given.
     void render(QImage& image, std::vector<int>* ids) const;
     /// What is drawn over it: a word where it is empty, the axes, the cut,
@@ -165,6 +212,9 @@ private:
     Legend a_legend;
     QString a_emptyText;
     double a_azimuth = -55, a_elevation = 30;
+    bool a_perspective = false;
+    mutable std::vector<std::array<qucs_s::fem::Vec3, 3>> a_normals;
+    mutable quint64 a_normalsStamp = 0;
     qucs_s::fem::Vec3 a_center;
     double a_scale = 1;
     int a_clipAxis = -1;
