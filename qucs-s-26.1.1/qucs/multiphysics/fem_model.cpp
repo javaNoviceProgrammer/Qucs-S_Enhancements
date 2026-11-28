@@ -5376,7 +5376,8 @@ std::optional<Node> nodeFrom(const QString& parentType, const QJsonValue& value,
     n.isDefault = o.value(QStringLiteral("default")).toBool(false);
     // (Shown, hidden or frame: another word read as shown.)
     const QString visibility = o.value(QStringLiteral("visibility")).toString();
-    if (visibility == QLatin1String("hidden") || visibility == QLatin1String("frame")) n.visibility = visibility;
+    if (visibility == QLatin1String("hidden") || visibility == QLatin1String("frame") || visibility == QLatin1String("transparent"))
+        n.visibility = visibility;
     const NodeKind* k = nodeKind(n.type);
     if (!k) problems << tr("an unknown kind of node, %1 (kept as it is)").arg(n.type);
     if (k && k->group == QLatin1String("geometry") && n.label.isEmpty() && o.contains(QStringLiteral("name")))

@@ -1,7 +1,9 @@
 /*
  * test_view3d.cpp - Multiphysics 3D's view: drawn by the CPU, and by the
  *                   GPU - the same picture, a turn of the camera no buffers
- *                   made again
+ *                   made again; a curved face's light smooth, its edges
+ *                   kept; the perspective's near parts larger; see-through
+ *                   triangles blended back to front, clicked through
  *
  * This file is part of Qucs-S.
  *
@@ -25,6 +27,7 @@
 #include <QElapsedTimer>
 #include <QMenu>
 #include <QRhiWidget>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
@@ -134,6 +137,51 @@ View3D::Scene boxScene(int n)
     return s;
 }
 
+/// A cylinder along z of \a sides flat sides, its two caps, all of one id
+/// (\a id): a curved face's triangles and two flat ones round it.
+View3D::Scene cylinderScene(int sides, int id = 7)
+{
+    View3D::Scene s;
+    const double r = 1, z0 = -1, z1 = 1;
+    for (int i = 0; i < sides; ++i) {
+        const double a = 2 * M_PI * i / sides, b = 2 * M_PI * (i + 1) / sides;   // (the last side's end a hair from the first's start)
+        const Vec3 p0{r * std::cos(a), r * std::sin(a), z0}, p1{r * std::cos(b), r * std::sin(b), z0};
+        const Vec3 q0{p0.x, p0.y, z1}, q1{p1.x, p1.y, z1};
+        for (const auto& tri : {std::array<Vec3, 3>{p0, p1, q1}, std::array<Vec3, 3>{p0, q1, q0}, std::array<Vec3, 3>{Vec3{0, 0, z1}, q0, q1},
+                                std::array<Vec3, 3>{Vec3{0, 0, z0}, p1, p0}}) {
+            View3D::Triangle t;
+            t.p = tri;
+            t.color = QColor(170, 170, 180);
+            t.id = id;
+            s.triangles.push_back(t);
+        }
+    }
+    return s;
+}
+
+/// A square of \a color across x and z at \a y, from \a z0 to \a z0 + 1 and x
+/// -1 to 1, its id \a id; see-through by \a opacity.
+void addSquare(View3D::Scene& s, double y, double z0, const QColor& color, int id, float opacity = 1)
+{
+    const Vec3 a{-1, y, z0}, b{1, y, z0}, c{1, y, z0 + 1}, d{-1, y, z0 + 1};
+    for (const auto& tri : {std::array<Vec3, 3>{a, b, c}, std::array<Vec3, 3>{a, c, d}}) {
+        View3D::Triangle t;
+        t.p = tri;
+        t.color = color;
+        t.id = id;
+        t.opacity = opacity;
+        s.triangles.push_back(t);
+    }
+}
+
+/// How many pixels of row \a y are not the background's.
+int widthAt(const QImage& image, int y, QRgb background)
+{
+    int n = 0;
+    for (int x = 0; x < image.width(); ++x) n += (image.pixel(x, y) & 0xffffff) != (background & 0xffffff);
+    return n;
+}
+
 } // namespace
 
 class TestView3D : public QObject
@@ -229,6 +277,164 @@ private slots:
         QVERIFY(!view.gpu());
     }
 
+    // A curved face's triangles lit smooth: its corners' normals the
+    // surface's (radial, within a degree, with 48 sides), a cap's kept flat
+    // (90° from the sides: an edge, not smoothed across, though of the same
+    // id), a scene of an id a side faceted; seen from the front, across its
+    // middle no step of light at a side's edge as large as the faceted's;
+    // from the top, its cap's light the same across it.
+    void curvedFacesLitSmooth()
+    {
+        View3D view;
+        view.resize(400, 300);
+        view.setScene(cylinderScene(48), true);
+        const auto& normals = view.normals();
+        QCOMPARE(normals.size(), view.scene().triangles.size());
+        double worstSide = 1, worstCap = 1;
+        for (std::size_t i = 0; i < normals.size(); ++i) {
+            const auto& t = view.scene().triangles[i];
+            for (int k = 0; k < 3; ++k) {
+                const Vec3& p = t.p[std::size_t(k)];
+                const Vec3& n = normals[i][std::size_t(k)];
+                if (i % 4 < 2) worstSide = std::min(worstSide, n.dot(Vec3{p.x, p.y, 0}.normalized()));
+                else worstCap = std::min(worstCap, std::abs(n.z));
+            }
+        }
+        QVERIFY(worstSide > std::cos(M_PI / 180));
+        QCOMPARE(worstCap, 1.0);
+        View3D::Scene faceted = cylinderScene(48);
+        for (std::size_t i = 0; i < faceted.triangles.size(); ++i) faceted.triangles[i].id = int(i / 4);
+        View3D flat;
+        flat.resize(400, 300);
+        flat.setScene(faceted, true);
+        QVERIFY(std::abs(flat.normals()[0][0].dot(flat.normals()[0][1]) - 1) < 1e-12);
+        QVERIFY(flat.normals()[0][0].dot(view.normals()[0][0]) < std::cos(M_PI / 180));
+        // (Its pictures: the largest change of light from a pixel to the
+        // next across the side's middle 70 %, away from its outline.)
+        const QRgb background = view.palette().color(QPalette::Base).rgb();
+        auto largestStep = [background](const QImage& image) {
+            const int y = image.height() / 2;
+            int x0 = image.width(), x1 = -1;
+            for (int x = 0; x < image.width(); ++x)
+                if ((image.pixel(x, y) & 0xffffff) != (background & 0xffffff)) {
+                    x0 = std::min(x0, x);
+                    x1 = std::max(x1, x);
+                }
+            const int from = x0 + (x1 - x0) * 15 / 100, to = x1 - (x1 - x0) * 15 / 100;
+            int largest = 0;
+            for (int x = from + 1; x <= to; ++x) {
+                const QRgb p = image.pixel(x, y), q = image.pixel(x - 1, y);
+                largest = std::max(largest, std::abs(qRed(p) + qGreen(p) + qBlue(p) - qRed(q) - qGreen(q) - qBlue(q)));
+            }
+            return largest;
+        };
+        view.viewFrom(View3D::Preset::Front);
+        flat.viewFrom(View3D::Preset::Front);
+        const int a = largestStep(view.picture()), b = largestStep(flat.picture());
+        qInfo("largest step across the cylinder: %d smooth, %d faceted", a, b);
+        QVERIFY(2 * a < b);
+        view.viewFrom(View3D::Preset::Top);
+        const QImage top = view.picture();
+        QCOMPARE(top.pixel(200, 150), top.pixel(200 + 40, 150 + 30));
+    }
+
+    // Perspective: the eye at 1.75 diagonals, near parts larger - a square
+    // in front a third wider than one as wide behind it, seen from the
+    // front, where orthographic they are as wide -; Fit keeps all in view;
+    // its own menu's Perspective sets it, said.
+    void perspective()
+    {
+        View3D view;
+        view.resize(400, 300);
+        View3D::Scene s;
+        addSquare(s, -1, 0, QColor(220, 60, 60), 1);    // near, above
+        addSquare(s, 1, -1, QColor(60, 60, 220), 2);    // far, below
+        view.setScene(s, true);
+        view.viewFrom(View3D::Preset::Front);
+        const QRgb background = view.palette().color(QPalette::Base).rgb();
+        QImage ortho = view.picture();
+        const int nearRow = 150 - 40, farRow = 150 + 40;
+        QCOMPARE(widthAt(ortho, nearRow, background), widthAt(ortho, farRow, background));
+        QSignalSpy said(&view, &View3D::perspectiveChanged);
+        view.setPerspective(true);
+        QCOMPARE(said.count(), 1);
+        QVERIFY(view.perspective());
+        view.fit();
+        const QImage persp = view.picture();
+        const int nearWidth = widthAt(persp, nearRow, background), farWidth = widthAt(persp, farRow, background);
+        qInfo("in perspective: %d pixels wide near, %d far", nearWidth, farWidth);
+        QVERIFY(nearWidth > 1.3 * farWidth);
+        // (Fit: nothing at the picture's border.)
+        for (int x = 0; x < persp.width(); ++x) {
+            QCOMPARE(persp.pixel(x, 0) & 0xffffff, background & 0xffffff);
+            QCOMPARE(persp.pixel(x, persp.height() - 1) & 0xffffff, background & 0xffffff);
+        }
+        // Its menu: Perspective, checked; unchecked, it is off.
+        QContextMenuEvent e(QContextMenuEvent::Mouse, QPoint(20, 20), view.mapToGlobal(QPoint(20, 20)));
+        QCoreApplication::sendEvent(&view, &e);
+        QMenu* menu = view.findChild<QMenu*>();
+        QVERIFY(menu != nullptr);
+        QAction* item = nullptr;
+        for (QAction* a : menu->actions())
+            if (a->text() == QLatin1String("Perspective")) item = a;
+        QVERIFY(item && item->isCheckable() && item->isChecked());
+        item->trigger();
+        menu->close();
+        QVERIFY(!view.perspective());
+        QCOMPARE(said.count(), 2);
+    }
+
+    // See-through triangles: an opaque square seen through one in front,
+    // blended by its opacity (each channel within 2 of opacity × front +
+    // the rest × behind's lit colour); the same whatever their order in
+    // the scene (drawn farthest first); a click through it the square
+    // behind's, beside it - on the see-through one alone - its own; an
+    // opacity of 1 hides what is behind.
+    void seeThrough()
+    {
+        auto picture = [](const View3D::Scene& s, View3D* keep = nullptr) {
+            View3D view;
+            View3D& v = keep ? *keep : view;
+            v.resize(400, 300);
+            v.setScene(s, true);
+            v.viewFrom(View3D::Preset::Front);
+            return v.picture();
+        };
+        View3D::Scene behind, front;
+        addSquare(behind, 1, 0, QColor(220, 40, 40), 1);
+        addSquare(front, -1, -0.5, QColor(40, 40, 220), 2);
+        // (Each alone: their lit colours.)
+        View3D::Scene both = behind;
+        for (View3D::Triangle t : front.triangles) {
+            t.opacity = 0.4f;
+            both.triangles.push_back(t);
+        }
+        View3D::Scene reversed;
+        reversed.triangles.assign(both.triangles.rbegin(), both.triangles.rend());
+        View3D view;
+        const QImage blended = picture(both, &view);
+        QCOMPARE(picture(reversed), blended);
+        // A pixel where both are: the front's 0.4 over the behind's.
+        const int x = 200, y = 150;
+        const QImage a = picture(behind), b = picture(front);
+        const QRgb pa = a.pixel(x, y), pb = b.pixel(x, y), pc = blended.pixel(x, y);
+        const std::array<int (*)(QRgb), 3> channels{[](QRgb v) { return qRed(v); }, [](QRgb v) { return qGreen(v); },
+                                                    [](QRgb v) { return qBlue(v); }};
+        for (auto ch : channels)
+            QVERIFY2(std::abs(ch(pc) - (0.4 * ch(pb) + 0.6 * ch(pa))) <= 2,
+                     qPrintable(QStringLiteral("%1 %2 %3").arg(ch(pa)).arg(ch(pb)).arg(ch(pc))));
+        // Clicked through it; beside, on it alone, its own.
+        QCOMPARE(view.idAt(QPoint(x, y)), 1);
+        bool found = false;
+        for (int yy = 0; yy < 300 && !found; ++yy)
+            if (view.idAt(QPoint(x, yy)) == 2) found = true;
+        QVERIFY(found);
+        // Opaque: the behind one hidden.
+        View3D::Scene solid = behind;
+        for (const View3D::Triangle& t : front.triangles) solid.triangles.push_back(t);
+        QCOMPARE(picture(solid).pixel(x, y), b.pixel(x, y));
+    }
+
     // The GPU draws what the CPU draws: a box's faces, a field's blended
     // colours over its top, the mesh's and the box's edges, its corners'
     // dots, the axes and the cut's words over them - from the corner, the
@@ -309,7 +515,28 @@ private slots:
                 (void)view.picture(view.devicePixelRatioF());
             }
             qInfo("%zu triangles: a frame %.1f ms on the GPU (grabbed), %.1f ms on the CPU", view.scene().triangles.size(), gpuMs, t.elapsed() / 10.0);
+            t.restart();
+            view.setScene(boxScene(400));
+            (void)canvas->grabFramebuffer();
+            qInfo("a new scene of as many: %lld ms (its normals smoothed, its buffers made)", t.elapsed());
         }
+        // In perspective, and a see-through box round a cylinder: the same.
+        view.setScene(boxScene(8), true);
+        view.setPerspective(true);
+        view.fit();
+        QVERIFY(compare(QStringLiteral("perspective")) < 0.04);
+        View3D::Scene glass = cylinderScene(32);
+        for (View3D::Triangle t : boxScene(1).triangles) {
+            if (t.shaded) continue;
+            for (Vec3& p : t.p) p = Vec3{p.x * 1.6 - 1.6, p.y * 3 - 1.5, p.z * 4 - 1.2};
+            t.opacity = 0.35f;
+            glass.triangles.push_back(t);
+        }
+        view.setScene(glass, true);
+        QVERIFY(compare(QStringLiteral("glass-perspective")) < 0.04);
+        view.setPerspective(false);
+        view.setDirection(-30, 20);
+        QVERIFY(compare(QStringLiteral("glass")) < 0.04);
         // Off: the CPU's, a view made after too.
         qucs_s::gpu::setWanted(qucs_s::gpu::Viewer::Multiphysics3D, false);
         QVERIFY(!view.gpu());

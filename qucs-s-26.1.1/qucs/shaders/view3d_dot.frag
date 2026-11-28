@@ -17,6 +17,11 @@ layout(std140, binding = 0) uniform Buf {
     float bias;
     float clipOn;
     float pixel;
+    vec4 key;          // xyz the key light's direction
+    vec4 halfway;      // xyz its highlight's: halfway to the eye
+    vec4 partShade;    // a part's light: ambient, by the eye, by the key, highlight
+    vec4 fieldShade;   // a field's
+    vec4 persp;        // x the eye's distance (0 orthographic), y the nearest, depth z - w / distance
 };
 void main()
 {

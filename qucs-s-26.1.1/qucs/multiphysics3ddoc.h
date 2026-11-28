@@ -217,7 +217,9 @@ public:
     // What the view draws of each part: the view's alone - the geometry,
     // the mesh and a solve read none of it -, kept in the file
     // (Node::visibility) and a step of Undo.
-    enum class Visibility { Shown, Hidden, Frame };
+    enum class Visibility { Shown, Hidden, Frame, Transparent };
+    /// A transparent part's faces' opacity.
+    static constexpr float kTransparentOpacity = 0.3f;
     /// Whether node \a tag may be hidden: a geometry feature (Form Union
     /// not), or a material (its domains).
     bool canHide(const QString& tag) const { return canHide(a_model, tag); }
@@ -241,10 +243,10 @@ public:
     /// feature (the smallest that holds it, as its material is), the least
     /// of that and its materials'.
     std::vector<Visibility> domainVisibilities(const qucs_s::fem::Topology3& topology) const;
-    static QString visibilityName(Visibility visibility);   // "", "hidden", "frame"
+    static QString visibilityName(Visibility visibility);   // "", "hidden", "frame", "transparent"
     static Visibility visibilityOf(const QString& name);
-    /// The view bar's Visibility drop-down: Show, Hide, Frame Only for the
-    /// node chosen in the tree, Show All.
+    /// The view bar's Visibility drop-down: Show, Hide, Frame Only,
+    /// Transparent for the node chosen in the tree, Show All.
     QToolButton* visibilityButton() const { return a_visibilityButton; }
     /// The view bar's Show drop-down: what the view draws besides the faces
     /// - the geometry's vertices and edges (in the geometry's and the
@@ -379,7 +381,9 @@ private:
     QAction* a_showAction = nullptr;
     QAction* a_hideAction = nullptr;
     QAction* a_frameAction = nullptr;
+    QAction* a_transparentAction = nullptr;
     QAction* a_showAllAction = nullptr;
+    QAction* a_perspectiveAction = nullptr;
     QLabel* a_stage = nullptr;
     QPlainTextEdit* a_notes = nullptr;
     QTableWidget* a_table = nullptr;

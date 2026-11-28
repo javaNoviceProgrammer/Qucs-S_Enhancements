@@ -261,7 +261,7 @@ std::unique_ptr<QRhiGraphicsPipeline> makePipeline(QRhi* rhi, QRhiRenderPassDesc
     if (spec.scissor) p->setFlags(QRhiGraphicsPipeline::UsesScissor);
     if (spec.depth) {
         p->setDepthTest(true);
-        p->setDepthWrite(true);
+        p->setDepthWrite(spec.depthWrite);
         p->setDepthOp(spec.depthOp);
     }
     if (!p->create()) return nullptr;

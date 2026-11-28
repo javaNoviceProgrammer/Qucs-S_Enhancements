@@ -3,7 +3,9 @@
  *               Direct3D, OpenGL): its triangles, lines and dots from buffers
  *               made once a scene, their depth the GPU's, the Cut a
  *               half-space each fragment is tested against - so an orbit, a
- *               pan or a zoom costs the GPU a frame and the CPU nothing; the
+ *               pan or a zoom costs the GPU a frame and the CPU nothing (but
+ *               for see-through triangles, put in order again as it turns:
+ *               farthest first); lit at each fragment; the
  *               axes, the legend and the words over them by QPainter, as on
  *               the CPU, composed with them
  *
@@ -60,9 +62,13 @@ private:
     QRhi* a_rhi = nullptr;
     std::unique_ptr<QRhiBuffer> a_uniforms, a_corners;
     std::unique_ptr<QRhiShaderResourceBindings> a_bindings;
-    std::unique_ptr<QRhiGraphicsPipeline> a_triangles, a_lines, a_dots;
-    std::unique_ptr<QRhiBuffer> a_triangleData, a_lineData, a_dotData;
-    int a_triangleCount = 0, a_lineCount = 0, a_dotCount = 0;
+    std::unique_ptr<QRhiGraphicsPipeline> a_triangles, a_glass, a_lines, a_dots;
+    std::unique_ptr<QRhiBuffer> a_triangleData, a_glassData, a_glassOrder, a_lineData, a_dotData;
+    int a_triangleCount = 0, a_glassCount = 0, a_lineCount = 0, a_dotCount = 0;
+    /// The see-through triangles' places in a_glassData, by the scene's.
+    std::vector<int> a_glassOf;
+    /// The direction their order is for (none yet: 0).
+    qucs_s::fem::Vec3 a_glassToward;
     // What the buffers were made of: the view's scene's stamp, the device's
     // pixels a pixel, the origin their coordinates are relative to.
     quint64 a_stamp = 0;

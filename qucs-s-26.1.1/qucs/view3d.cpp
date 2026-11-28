@@ -29,7 +29,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <unordered_map>
 
 using qucs_s::fem::Box3;
 using qucs_s::fem::Vec3;
@@ -44,6 +46,11 @@ double edgeFunction(const Vec3& a, const Vec3& b, double px, double py)
 int clampByte(double v)
 {
     return std::clamp(int(std::lround(v)), 0, 255);
+}
+
+bool same(const Vec3& a, const Vec3& b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
 } // namespace
@@ -147,6 +154,10 @@ void View3D::contextMenuEvent(QContextMenuEvent* event)
 {
     auto* menu = new QMenu(this);
     menu->addAction(tr("Fit"), this, [this] { fit(); });
+    QAction* perspectiveAction = menu->addAction(tr("Perspective"));
+    perspectiveAction->setCheckable(true);
+    perspectiveAction->setChecked(a_perspective);
+    connect(perspectiveAction, &QAction::toggled, this, [this](bool on) { setPerspective(on); });
     QAction* gpuAction = menu->addAction(tr("Draw with the GPU"));
     gpuAction->setCheckable(true);
     gpuAction->setChecked(gpu());
@@ -213,14 +224,146 @@ View3D::Camera View3D::camera() const
     c.toward = Vec3{std::cos(theta) * std::cos(phi), std::cos(theta) * std::sin(phi), std::sin(theta)};
     c.right = Vec3{-std::sin(phi), std::cos(phi), 0};
     c.up = Vec3{-std::sin(theta) * std::cos(phi), -std::sin(theta) * std::sin(phi), std::cos(theta)};
+    // The key light above the eye and to its left, turned with the camera;
+    // its highlight's direction halfway between it and the eye.
+    c.key = (c.right * -0.45 + c.up * 0.55 + c.toward * 0.70).normalized();
+    c.halfway = (c.key + c.toward).normalized();
+    if (a_perspective) c.eye = 1.75 * (a_scene.bounds.isEmpty() ? 1.0 : std::max(a_scene.bounds.diagonal(), 1e-300));
     return c;
 }
 
-Vec3 View3D::project(const Vec3& q, const Camera& c, double w, double h, double dpr) const
+View3D::Projected View3D::project(const Vec3& q, const Camera& c, double w, double h, double dpr, double bias) const
 {
     const Vec3 d = q - a_center;
-    const double k = a_scale * dpr;
-    return Vec3{w / 2 + k * d.dot(c.right), h / 2 - k * d.dot(c.up), d.dot(c.toward)};
+    const double k = a_scale * dpr, x = d.dot(c.right), y = d.dot(c.up), t = d.dot(c.toward);
+    if (c.eye > 0) {
+        // (Seen from the eye at c.eye toward the centre: a pixel the
+        // centre's at its distance, larger nearer.)
+        const double e = c.eye - t, f = c.eye / e, eb = e - bias * e / c.eye;
+        return Projected{w / 2 + k * x * f, h / 2 - k * y * f, 1 / eb, 1 / e, e};
+    }
+    return Projected{w / 2 + k * x, h / 2 - k * y, t + bias, 1, 1};
+}
+
+QRgb View3D::lit(double r, double g, double b, const Vec3& n, const Camera& c, const Shade& s)
+{
+    // (Both sides alike: a face between two domains is seen from either.)
+    const double len = n.norm();
+    const Vec3 u = len > 0 ? n / len : n, m = u.dot(c.toward) < 0 ? u * -1.0 : u;
+    const double head = std::max(0.0, m.dot(c.toward)), key = std::max(0.0, m.dot(c.key));
+    double spec = std::max(0.0, m.dot(c.halfway));
+    static_assert(kShininess == 32);
+    for (int i = 0; i < 5; ++i) spec *= spec;
+    const double light = s.ambient + s.head * head + s.key * key, add = 255 * s.highlight * spec;
+    return qRgb(clampByte(r * light + add), clampByte(g * light + add), clampByte(b * light + add));
+}
+
+namespace {
+
+/// A corner's place, to a billionth of the scene's size (a curve's seam
+/// closed by rounding, its last point a hair from its first), and what it is
+/// of: its neighbours' corners share both.
+struct CornerKey {
+    long long x, y, z;
+    int id;
+    bool operator==(const CornerKey& o) const { return x == o.x && y == o.y && z == o.z && id == o.id; }
+};
+struct CornerHash {
+    std::size_t operator()(const CornerKey& k) const
+    {
+        auto bits = [](long long v) { return std::uint64_t(v); };
+        std::uint64_t h = bits(k.x) * 0x9E3779B97F4A7C15ull;
+        h ^= bits(k.y) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        h ^= bits(k.z) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        h ^= std::uint64_t(std::uint32_t(k.id)) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        return std::size_t(h);
+    }
+};
+
+} // namespace
+
+const std::vector<std::array<Vec3, 3>>& View3D::normals() const
+{
+    if (a_normalsStamp == a_sceneStamp) return a_normals;
+    a_normalsStamp = a_sceneStamp;
+    const std::size_t n = a_scene.triangles.size();
+    // Each face's normal, and each corner's angle: a neighbour weighed by
+    // its angle at the place, so a quad's two triangles count as one.
+    std::vector<Vec3> face(n);
+    std::vector<std::array<double, 3>> angle(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& p = a_scene.triangles[i].p;
+        const Vec3 w = (p[1] - p[0]).cross(p[2] - p[0]);
+        const double len = w.norm();
+        const bool ok = len > 0 && std::isfinite(len);
+        face[i] = ok ? w / len : Vec3{};
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 u = (p[std::size_t((k + 1) % 3)] - p[std::size_t(k)]).normalized();
+            const Vec3 v = (p[std::size_t((k + 2) % 3)] - p[std::size_t(k)]).normalized();
+            angle[i][std::size_t(k)] = ok ? std::acos(std::clamp(u.dot(v), -1.0, 1.0)) : 0;
+        }
+    }
+    // The corners at a place, of one id, grouped.
+    const double grain = 1e-9 * (a_scene.bounds.isEmpty() ? 1.0 : std::max(a_scene.bounds.diagonal(), 1e-300));
+    auto cell = [grain](double v) { return std::llround(v / grain); };
+    std::unordered_map<CornerKey, int, CornerHash> groups;
+    groups.reserve(n * 2);
+    std::vector<int> groupOf(3 * n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (int k = 0; k < 3; ++k) {
+            const Vec3& q = a_scene.triangles[i].p[std::size_t(k)];
+            const CornerKey key{cell(q.x), cell(q.y), cell(q.z), a_scene.triangles[i].id};
+            groupOf[3 * i + std::size_t(k)] = groups.try_emplace(key, int(groups.size())).first->second;
+        }
+    std::vector<int> start(groups.size() + 1, 0), members(3 * n);
+    for (int g : groupOf) ++start[std::size_t(g) + 1];
+    for (std::size_t g = 0; g < groups.size(); ++g) start[g + 1] += start[g];
+    {
+        std::vector<int> at(start.begin(), start.end() - 1);
+        for (std::size_t c = 0; c < groupOf.size(); ++c) members[std::size_t(at[std::size_t(groupOf[c])]++)] = int(c);
+    }
+    // Each corner's normal: its face's and its group's within 40° of it,
+    // weighed by their angles there - a curved face's triangles smooth, an
+    // edge between two faces kept.
+    const double crease = std::cos(qDegreesToRadians(40.0));
+    a_normals.assign(n, {});
+    for (std::size_t c = 0; c < groupOf.size(); ++c) {
+        const std::size_t i = c / 3;
+        const int g = groupOf[c];
+        Vec3 sum{};
+        for (int m = start[std::size_t(g)]; m < start[std::size_t(g) + 1]; ++m) {
+            const std::size_t mc = std::size_t(members[std::size_t(m)]), j = mc / 3;
+            if (j == i || face[j].dot(face[i]) >= crease) sum = sum + face[j] * angle[j][mc % 3];
+        }
+        const double len = sum.norm();
+        a_normals[i][c % 3] = len > 0 && std::isfinite(len) ? sum / len : face[i];
+    }
+    return a_normals;
+}
+
+std::vector<int> View3D::backToFront(const Camera& c) const
+{
+    std::vector<int> order;
+    std::vector<double> depth;
+    for (int i = 0; i < int(a_scene.triangles.size()); ++i)
+        if (a_scene.triangles[std::size_t(i)].opacity < 1) order.push_back(i);
+    if (order.empty()) return order;
+    depth.resize(a_scene.triangles.size());
+    for (int i : order) {
+        const auto& p = a_scene.triangles[std::size_t(i)].p;
+        depth[std::size_t(i)] = (p[0] + p[1] + p[2]).dot(c.toward);
+    }
+    std::stable_sort(order.begin(), order.end(), [&depth](int a, int b) { return depth[std::size_t(a)] < depth[std::size_t(b)]; });
+    return order;
+}
+
+void View3D::setPerspective(bool on)
+{
+    if (on == a_perspective) return;
+    a_perspective = on;
+    invalidate();
+    emit cameraChanged();
+    emit perspectiveChanged(on);
 }
 
 void View3D::fit()
@@ -235,18 +378,24 @@ void View3D::fit()
     }
     a_center = b.center();
     const Camera c = camera();
-    double r0 = INFINITY, r1 = -INFINITY, u0 = INFINITY, u1 = -INFINITY;
-    for (int i = 0; i < 8; ++i) {
-        const Vec3 corner{i & 1 ? b.x1 : b.x0, i & 2 ? b.y1 : b.y0, i & 4 ? b.z1 : b.z0};
-        const Vec3 d = corner - a_center;
-        r0 = std::min(r0, d.dot(c.right));
-        r1 = std::max(r1, d.dot(c.right));
-        u0 = std::min(u0, d.dot(c.up));
-        u1 = std::max(u1, d.dot(c.up));
+    // (Centred on what is seen of it, not on the box's middle alone: in
+    // perspective, its near corners larger - a few steps to it.)
+    double sr = 1e-300, su = 1e-300;
+    for (int step = 0; step < (c.eye > 0 ? 4 : 1); ++step) {
+        double r0 = INFINITY, r1 = -INFINITY, u0 = INFINITY, u1 = -INFINITY;
+        for (int i = 0; i < 8; ++i) {
+            const Vec3 corner{i & 1 ? b.x1 : b.x0, i & 2 ? b.y1 : b.y0, i & 4 ? b.z1 : b.z0};
+            const Vec3 d = corner - a_center;
+            const double f = c.eye > 0 ? c.eye / (c.eye - d.dot(c.toward)) : 1;
+            r0 = std::min(r0, f * d.dot(c.right));
+            r1 = std::max(r1, f * d.dot(c.right));
+            u0 = std::min(u0, f * d.dot(c.up));
+            u1 = std::max(u1, f * d.dot(c.up));
+        }
+        a_center = a_center + c.right * ((r0 + r1) / 2) + c.up * ((u0 + u1) / 2);
+        sr = std::max(r1 - r0, 1e-300);
+        su = std::max(u1 - u0, 1e-300);
     }
-    // (Centred on what is seen of it, not on the box's middle alone.)
-    a_center = a_center + c.right * ((r0 + r1) / 2) + c.up * ((u0 + u1) / 2);
-    const double sr = std::max(r1 - r0, 1e-300), su = std::max(u1 - u0, 1e-300);
     a_scale = 0.88 * std::min(std::max(width(), 1) / sr, std::max(height(), 1) / su);
     if (!std::isfinite(a_scale) || a_scale <= 0) a_scale = 1;
     invalidate();
@@ -286,28 +435,34 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
     const Box3& b = a_scene.bounds;
     const bool clipping = a_clipAxis >= 0 && !b.isEmpty();
     const double clipValue = clipping ? cutValue() : 0;
+    const double near = nearest(c);
     auto along = [this](const Vec3& p) { return a_clipAxis == 0 ? p.x : a_clipAxis == 1 ? p.y : p.z; };
     auto line = [&](int y) { return reinterpret_cast<QRgb*>(image.scanLine(y)); };
-    // Triangles: shaded by the light at the eye, both sides alike (a face
-    // between two domains is seen from either).
-    for (const Triangle& t : a_scene.triangles) {
-        const Vec3 s0 = project(t.p[0], c, W, H, dpr), s1 = project(t.p[1], c, W, H, dpr), s2 = project(t.p[2], c, W, H, dpr);
+    const std::vector<std::array<Vec3, 3>>& nrm = normals();
+    // A triangle: lit at each pixel by its normal there, what is blended
+    // across it weighed by the distance in perspective. Opaque, its depth
+    // written; see-through, blended over what is there, in front of it.
+    auto triangle = [&](std::size_t index, bool seeThrough) {
+        const Triangle& t = a_scene.triangles[index];
+        const Projected s0 = project(t.p[0], c, W, H, dpr), s1 = project(t.p[1], c, W, H, dpr), s2 = project(t.p[2], c, W, H, dpr);
+        if (c.eye > 0 && (s0.e < near || s1.e < near || s2.e < near)) return;
         double c0 = 0, c1 = 0, c2 = 0;
         if (clipping) {
             c0 = along(t.p[0]);
             c1 = along(t.p[1]);
             c2 = along(t.p[2]);
-            if (c0 > clipValue && c1 > clipValue && c2 > clipValue) continue;
+            if (c0 > clipValue && c1 > clipValue && c2 > clipValue) return;
         }
-        const double area = edgeFunction(s0, s1, s2.x, s2.y);
-        if (!(std::abs(area) > 1e-12)) continue;
-        const Vec3 n = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).normalized();
-        // (A field's colours lit less: its values are what they say.)
-        const double light = t.shaded ? 0.72 + 0.28 * std::abs(n.dot(c.toward)) : 0.38 + 0.62 * std::abs(n.dot(c.toward));
-        const QRgb rgb = qRgb(clampByte(t.color.red() * light), clampByte(t.color.green() * light), clampByte(t.color.blue() * light));
-        const double cr[3] = {t.colors[0].red() * light, t.colors[1].red() * light, t.colors[2].red() * light};
-        const double cg[3] = {t.colors[0].green() * light, t.colors[1].green() * light, t.colors[2].green() * light};
-        const double cb[3] = {t.colors[0].blue() * light, t.colors[1].blue() * light, t.colors[2].blue() * light};
+        const Vec3 a0{s0.x, s0.y, 0}, a1{s1.x, s1.y, 0}, a2{s2.x, s2.y, 0};
+        const double area = edgeFunction(a0, a1, s2.x, s2.y);
+        if (!(std::abs(area) > 1e-12)) return;
+        const std::array<Vec3, 3>& n = nrm[index];
+        const Shade& shade = t.shaded ? kFieldShade : kPartShade;
+        const QColor k0 = t.shaded ? t.colors[0] : t.color, k1 = t.shaded ? t.colors[1] : t.color, k2 = t.shaded ? t.colors[2] : t.color;
+        // (One colour where nothing changes across it: a flat face's.)
+        const bool flat = !t.shaded && same(n[0], n[1]) && same(n[1], n[2]);
+        const QRgb flatRgb = flat ? lit(k0.red(), k0.green(), k0.blue(), n[0], c, shade) : 0;
+        const double alpha = std::clamp(double(t.opacity), 0.0, 1.0);
         const int x0 = std::max(0, int(std::floor(std::min({s0.x, s1.x, s2.x}))));
         const int x1 = std::min(W - 1, int(std::ceil(std::max({s0.x, s1.x, s2.x}))));
         const int y0 = std::max(0, int(std::floor(std::min({s0.y, s1.y, s2.y}))));
@@ -317,23 +472,46 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
             const double py = y + 0.5;
             for (int x = x0; x <= x1; ++x) {
                 const double px = x + 0.5;
-                const double w0 = edgeFunction(s1, s2, px, py) / area;
-                const double w1 = edgeFunction(s2, s0, px, py) / area;
+                const double w0 = edgeFunction(a1, a2, px, py) / area;
+                const double w1 = edgeFunction(a2, a0, px, py) / area;
                 const double w2 = 1 - w0 - w1;
                 if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
-                if (clipping && w0 * c0 + w1 * c1 + w2 * c2 > clipValue) continue;
+                // (Weighed by 1 / the distance: as the GPU blends across it.)
+                const double q0 = w0 * s0.w, q1 = w1 * s1.w, q2 = w2 * s2.w, qs = q0 + q1 + q2;
+                const double b0 = q0 / qs, b1 = q1 / qs, b2 = q2 / qs;
+                if (clipping && b0 * c0 + b1 * c1 + b2 * c2 > clipValue) continue;
                 const float z = float(w0 * s0.z + w1 * s1.z + w2 * s2.z);
-                float& d = depth[std::size_t(y) * std::size_t(W) + std::size_t(x)];
+                const std::size_t at = std::size_t(y) * std::size_t(W) + std::size_t(x);
+                float& d = depth[at];
                 if (z <= d) continue;
-                d = z;
-                row[x] = !t.shaded ? rgb
-                                   : qRgb(clampByte(w0 * cr[0] + w1 * cr[1] + w2 * cr[2]), clampByte(w0 * cg[0] + w1 * cg[1] + w2 * cg[2]),
-                                          clampByte(w0 * cb[0] + w1 * cb[1] + w2 * cb[2]));
-                if (ids) (*ids)[std::size_t(y) * std::size_t(W) + std::size_t(x)] = t.id;
+                if (ids) {
+                    // (Through a see-through part to what is behind it; where
+                    // nothing is, its own.)
+                    if (!seeThrough || d == -std::numeric_limits<float>::infinity()) (*ids)[at] = t.id;
+                    if (!seeThrough) d = z;
+                    continue;
+                }
+                const QRgb rgb = flat ? flatRgb
+                                      : lit(b0 * k0.red() + b1 * k1.red() + b2 * k2.red(), b0 * k0.green() + b1 * k1.green() + b2 * k2.green(),
+                                            b0 * k0.blue() + b1 * k1.blue() + b2 * k2.blue(), n[0] * b0 + n[1] * b1 + n[2] * b2, c, shade);
+                if (seeThrough) {
+                    const QRgb under = row[x];
+                    auto mix = [alpha](int over, int behind) { return clampByte(alpha * over + (1 - alpha) * behind); };
+                    row[x] = qRgb(mix(qRed(rgb), qRed(under)), mix(qGreen(rgb), qGreen(under)), mix(qBlue(rgb), qBlue(under)));
+                } else {
+                    d = z;
+                    row[x] = rgb;
+                }
             }
         }
+    };
+    for (std::size_t i = 0; i < a_scene.triangles.size(); ++i)
+        if (!(a_scene.triangles[i].opacity < 1)) triangle(i, false);
+    const std::vector<int> seeThrough = backToFront(c);
+    if (ids) {
+        for (int i : seeThrough) triangle(std::size_t(i), true);
+        return;
     }
-    if (ids) return;
     // Lines and dots over them: hidden where a triangle is in front, a
     // little drawn toward the eye so that an edge on a face shows.
     const double pixel = 1 / std::max(a_scale * dpr, 1e-300);
@@ -341,7 +519,7 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
     auto plot = [&](int x, int y, double z, QRgb rgb) {
         if (x < 0 || y < 0 || x >= W || y >= H) return;
         float& d = depth[std::size_t(y) * std::size_t(W) + std::size_t(x)];
-        if (z + bias < d) return;
+        if (z < d) return;
         d = std::max(d, float(z));
         line(y)[x] = rgb;
     };
@@ -353,7 +531,14 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
             if (ca > clipValue) pa = pb + (pa - pb) * ((clipValue - cb) / (ca - cb));
             else if (cb > clipValue) pb = pa + (pb - pa) * ((clipValue - ca) / (cb - ca));
         }
-        const Vec3 a = project(pa, c, W, H, dpr), e = project(pb, c, W, H, dpr);
+        if (c.eye > 0) {
+            // (Its part nearer the eye than the nearest left out.)
+            const double ea = c.eye - (pa - a_center).dot(c.toward), eb = c.eye - (pb - a_center).dot(c.toward);
+            if (ea < near && eb < near) continue;
+            if (ea < near) pa = pb + (pa - pb) * ((near - eb) / (ea - eb));
+            else if (eb < near) pb = pa + (pb - pa) * ((near - ea) / (eb - ea));
+        }
+        const Projected a = project(pa, c, W, H, dpr, bias), e = project(pb, c, W, H, dpr, bias);
         const QRgb rgb = l.color.rgb();
         const int steps = std::max(1, int(std::ceil(std::max(std::abs(e.x - a.x), std::abs(e.y - a.y)))));
         if (steps > 100000) continue;
@@ -368,13 +553,17 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
     }
     for (const Dot& dot : a_scene.dots) {
         if (clipping && along(dot.p) > clipValue) continue;
-        const Vec3 s = project(dot.p, c, W, H, dpr);
         const int r = std::max(1, int(std::lround(dot.radius * dpr)));
+        const Projected s = project(dot.p, c, W, H, dpr, bias + 2 * r * pixel);
+        if (c.eye > 0 && s.e < near) continue;
         const QRgb rgb = dot.color.rgb();
         for (int dy = -r; dy <= r; ++dy)
             for (int dx = -r; dx <= r; ++dx)
-                if (dx * dx + dy * dy <= r * r) plot(int(std::floor(s.x)) + dx, int(std::floor(s.y)) + dy, s.z + 2 * r * pixel, rgb);
+                if (dx * dx + dy * dy <= r * r) plot(int(std::floor(s.x)) + dx, int(std::floor(s.y)) + dy, s.z, rgb);
     }
+    // The see-through triangles last, farthest first: what is behind them -
+    // a part, a line, a dot - seen through them.
+    for (int i : seeThrough) triangle(std::size_t(i), true);
 }
 
 void View3D::paintEvent(QPaintEvent*)

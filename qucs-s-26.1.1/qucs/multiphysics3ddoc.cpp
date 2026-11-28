@@ -445,7 +445,7 @@ void Multiphysics3DDoc::buildUi()
     connect(a_clipSlider, &QSlider::valueChanged, this, clip);
     // What it draws of the part chosen in the tree: as the tree's menu has it.
     row->addSpacing(8);
-    a_visibilityButton = button(tr("Visibility"), tr("How the view draws the part chosen in the tree: shown, hidden or its frame alone"),
+    a_visibilityButton = button(tr("Visibility"), tr("How the view draws the part chosen in the tree: shown, hidden, its frame alone or see-through"),
                                 "mp3Visibility");
     a_visibilityButton->setPopupMode(QToolButton::InstantPopup);
     // (Its arrow in its text, in the theme's colour and with room of its own:
@@ -472,6 +472,7 @@ void Multiphysics3DDoc::buildUi()
         a_showAction = add(tr("Show"), "mp3VisibilityShow", Visibility::Shown);
         a_hideAction = add(tr("Hide"), "mp3VisibilityHide", Visibility::Hidden);
         a_frameAction = add(tr("Frame Only"), "mp3VisibilityFrame", Visibility::Frame);
+        a_transparentAction = add(tr("Transparent"), "mp3VisibilityTransparent", Visibility::Transparent);
         menu->addSeparator();
         a_showAllAction = menu->addAction(tr("Show All"), this, [this] { showAllParts(); });
         a_showAllAction->setObjectName(QStringLiteral("mp3VisibilityShowAll"));
@@ -500,6 +501,12 @@ void Multiphysics3DDoc::buildUi()
         a_drawVerticesAction = add(tr("Vertices"), "mp3DrawVertices", a_drawVertices);
         a_drawEdgesAction = add(tr("Edges"), "mp3DrawEdges", a_drawEdges);
         a_drawNodesAction = add(tr("Mesh Nodes"), "mp3DrawNodes", a_drawNodes);
+        // (The camera: near parts larger, as the view's own menu sets it.)
+        menu->addSeparator();
+        a_perspectiveAction = menu->addAction(tr("Perspective"));
+        a_perspectiveAction->setObjectName(QStringLiteral("mp3Perspective"));
+        a_perspectiveAction->setCheckable(true);
+        a_perspectiveAction->setToolTip(tr("A perspective camera, near parts drawn larger; else orthographic"));
         a_drawButton->setMenu(menu);
     }
     row->addStretch(1);
@@ -525,6 +532,8 @@ void Multiphysics3DDoc::buildUi()
     auto* split = new QSplitter(Qt::Vertical, this);
     split->setObjectName(QStringLiteral("mp3Splitter"));
     a_view = new View3D(split);
+    connect(a_perspectiveAction, &QAction::toggled, a_view, &View3D::setPerspective);
+    connect(a_view, &View3D::perspectiveChanged, a_perspectiveAction, &QAction::setChecked);
     // Below it the messages, and the derived values' table beside them once
     // one is evaluated.
     auto* below = new QSplitter(Qt::Horizontal, split);
@@ -1667,22 +1676,28 @@ void Multiphysics3DDoc::focusNode(const QString& tag)
 
 QString Multiphysics3DDoc::visibilityName(Visibility v)
 {
-    return v == Visibility::Hidden ? QStringLiteral("hidden") : v == Visibility::Frame ? QStringLiteral("frame") : QString();
+    return v == Visibility::Hidden        ? QStringLiteral("hidden")
+           : v == Visibility::Frame       ? QStringLiteral("frame")
+           : v == Visibility::Transparent ? QStringLiteral("transparent")
+                                          : QString();
 }
 
 Multiphysics3DDoc::Visibility Multiphysics3DDoc::visibilityOf(const QString& name)
 {
     if (name == QLatin1String("hidden")) return Visibility::Hidden;
     if (name == QLatin1String("frame")) return Visibility::Frame;
+    if (name == QLatin1String("transparent")) return Visibility::Transparent;
     return Visibility::Shown;
 }
 
 namespace {
 
-/// Hidden below its frame below shown: of two, the lesser drawn.
+/// Hidden below its frame below see-through below shown: of two, the lesser
+/// drawn.
 int drawnRank(Multiphysics3DDoc::Visibility v)
 {
-    return v == Multiphysics3DDoc::Visibility::Hidden ? 0 : v == Multiphysics3DDoc::Visibility::Frame ? 1 : 2;
+    using V = Multiphysics3DDoc::Visibility;
+    return v == V::Hidden ? 0 : v == V::Frame ? 1 : v == V::Transparent ? 2 : 3;
 }
 
 Multiphysics3DDoc::Visibility leastDrawn(Multiphysics3DDoc::Visibility a, Multiphysics3DDoc::Visibility b)
@@ -1729,7 +1744,10 @@ bool Multiphysics3DDoc::setVisibility(const QString& tag, Visibility v)
 {
     if (!canHide(tag) || visibility(tag) == v) return false;
     const Node* n = a_model.find(tag);
-    const QString what = v == Visibility::Hidden ? tr("Hide %1") : v == Visibility::Frame ? tr("Frame Only %1") : tr("Show %1");
+    const QString what = v == Visibility::Hidden        ? tr("Hide %1")
+                         : v == Visibility::Frame       ? tr("Frame Only %1")
+                         : v == Visibility::Transparent ? tr("Transparent %1")
+                                                        : tr("Show %1");
     return editNode(tag, [name = visibilityName(v)](Node& node) { node.visibility = name; }, what.arg(n->name()));
 }
 
@@ -1786,16 +1804,17 @@ void Multiphysics3DDoc::updateVisibilityButton()
     if (!a_visibilityButton) return;
     const bool can = canHide(a_focus);
     const Visibility v = visibility(a_focus);
-    for (QAction* a : {a_showAction, a_hideAction, a_frameAction}) a->setEnabled(can);
+    for (QAction* a : {a_showAction, a_hideAction, a_frameAction, a_transparentAction}) a->setEnabled(can);
     a_showAction->setChecked(can && v == Visibility::Shown);
     a_hideAction->setChecked(can && v == Visibility::Hidden);
     a_frameAction->setChecked(can && v == Visibility::Frame);
+    a_transparentAction->setChecked(can && v == Visibility::Transparent);
     a_showAllAction->setEnabled(anyHidden());
     a_visibilityButton->setEnabled(can || anyHidden());
     const Node* n = a_model.find(a_focus);
-    a_visibilityButton->setToolTip(can && n ? tr("How the view draws %1: shown, hidden or its frame alone").arg(n->name())
-                                            : tr("How the view draws the part chosen in the tree (a solid's feature, a material): shown, hidden "
-                                                 "or its frame alone"));
+    a_visibilityButton->setToolTip(can && n ? tr("How the view draws %1: shown, hidden, its frame alone or see-through").arg(n->name())
+                                            : tr("How the view draws the part chosen in the tree (a solid's feature, a material): shown, hidden, "
+                                                 "its frame alone or see-through"));
 }
 
 void Multiphysics3DDoc::updateHighlight()
@@ -2247,8 +2266,9 @@ void Multiphysics3DDoc::updateScene(bool fit)
     const QSet<int> lit(a_highlighted.begin(), a_highlighted.end());
     // What each face, edge and point of a topology is drawn as, by what its
     // parts are (Visibility): a face filled where a shown domain is on a side
-    // of it (2), its edges alone where a framed one is (1), else not at all
-    // (0); an edge where a face on it is drawn, a point where an edge is.
+    // of it (2), filled see-through where a transparent one is (3), its edges
+    // alone where a framed one is (1), else not at all (0); an edge where a
+    // face on it is drawn, a point where an edge is.
     struct Drawn {
         const Topology3* of = nullptr;
         std::vector<Visibility> domain;
@@ -2270,7 +2290,10 @@ void Multiphysics3DDoc::updateScene(bool fit)
         drawn.face.resize(top->faces.size());
         for (std::size_t f = 0; f < top->faces.size(); ++f) {
             const Visibility a = at(top->faces[f].back), b = at(top->faces[f].front);
-            drawn.face[f] = a == Visibility::Shown || b == Visibility::Shown ? 2 : a == Visibility::Frame || b == Visibility::Frame ? 1 : 0;
+            drawn.face[f] = a == Visibility::Shown || b == Visibility::Shown                 ? 2
+                            : a == Visibility::Transparent || b == Visibility::Transparent ? 3
+                            : a == Visibility::Frame || b == Visibility::Frame             ? 1
+                                                                                           : 0;
         }
         drawn.edge.resize(top->edges.size());
         for (std::size_t e = 0; e < top->edges.size(); ++e) {
@@ -2289,8 +2312,9 @@ void Multiphysics3DDoc::updateScene(bool fit)
         return drawn;
     };
     // A face lit: one chosen (a boundary's), or one of a domain chosen that is
-    // shown - not where that domain is hidden or framed, so the face of the
-    // part shown beside it is not lit in its place (pmlT chosen and hidden lit the oxide's top under it).
+    // shown or see-through - not where that domain is hidden or framed, so the
+    // face of the part shown beside it is not lit in its place (pmlT chosen
+    // and hidden lit the oxide's top under it).
     auto domainAs = [&](int domain) {
         const Drawn& d = drawnOf(t);
         return d.any && domain >= 0 && domain < int(d.domain.size()) ? d.domain[std::size_t(domain)] : Visibility::Shown;
@@ -2299,8 +2323,8 @@ void Multiphysics3DDoc::updateScene(bool fit)
         if (!t || f < 0) return false;
         const Topology3::Face& face = t->faces[std::size_t(f)];
         if (a_highlightLevel == Level::Domain)
-            return (lit.contains(face.back) && domainAs(face.back) == Visibility::Shown)
-                || (lit.contains(face.front) && domainAs(face.front) == Visibility::Shown);
+            return (lit.contains(face.back) && drawnRank(domainAs(face.back)) >= 2)
+                || (lit.contains(face.front) && drawnRank(domainAs(face.front)) >= 2);
         return a_highlightLevel == Level::Boundary && lit.contains(f);
     };
     // A face of a domain chosen that is framed: its frame drawn lit instead.
@@ -2318,11 +2342,12 @@ void Multiphysics3DDoc::updateScene(bool fit)
     auto faceColor = [&](int f) {
         if (faceLit(f)) return Highlight;
         const Topology3::Face& face = t->faces[std::size_t(f)];
-        // (Between a part shown and one hidden or framed: the shown one's.)
+        // (Between a part shown and one hidden, framed or see-through: the
+        // shown one's; between a see-through one and one not drawn, its.)
         const Drawn& d = drawnOf(t);
         if (d.any) {
-            auto shown = [&d](int domain) { return domain >= 0 && domain < int(d.domain.size()) && d.domain[std::size_t(domain)] == Visibility::Shown; };
-            if (shown(face.back) != shown(face.front)) return domainColor(shown(face.back) ? face.back : face.front);
+            auto rank = [&d](int domain) { return domain >= 0 && domain < int(d.domain.size()) ? drawnRank(d.domain[std::size_t(domain)]) : 0; };
+            if (rank(face.back) != rank(face.front)) return domainColor(rank(face.back) > rank(face.front) ? face.back : face.front);
         }
         return domainColor(std::max(face.back, face.front));
     };
@@ -2424,7 +2449,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
             if (as == 0) continue;
             const QColor color = faceColor(f.face);
             const Vec3 a = m.nodes[std::size_t(f.nodes[0])], b = m.nodes[std::size_t(f.nodes[1])], c = m.nodes[std::size_t(f.nodes[2])];
-            if (as == 2) {
+            if (as >= 2) {
                 scene.triangles.push_back({{a, b, c}, color, f.face});
                 if (f.quad) scene.triangles.push_back({{a, c, m.nodes[std::size_t(f.nodes[3])]}, color, f.face});
             }
@@ -2476,13 +2501,16 @@ void Multiphysics3DDoc::updateScene(bool fit)
     }
     // The parts hidden or framed: their faces (each triangle's id a face's),
     // edges and points left out where nothing drawn is on them - in each
-    // view, the solution's and a plot group's too; a cut's slice kept.
+    // view, the solution's and a plot group's too; a cut's slice kept. A
+    // transparent part's faces see-through, what is inside seen through them.
     const Drawn& d = drawnOf(t);
     if (d.any) {
         auto& tris = scene.triangles;
         tris.erase(std::remove_if(tris.begin(), tris.end(),
                                   [&d](const View3D::Triangle& x) { return x.id >= 0 && x.id < int(d.face.size()) && d.face[std::size_t(x.id)] < 2; }),
                    tris.end());
+        for (View3D::Triangle& x : tris)
+            if (x.id >= 0 && x.id < int(d.face.size()) && d.face[std::size_t(x.id)] == 3) x.opacity = kTransparentOpacity;
         auto& lines = scene.lines;
         lines.erase(std::remove_if(lines.begin(), lines.end(),
                                    [&d](const View3D::Line& x) { return x.id >= 0 && x.id < int(d.edge.size()) && !d.edge[std::size_t(x.id)]; }),
