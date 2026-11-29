@@ -3008,6 +3008,187 @@ private slots:
         QVERIFY(doc->waitForIdle());
     }
 
+    // A 3D model's domains in their own colours, as a 2D model's: a box's, a
+    // material's (an object's first), an Extrude's for its sketch's solids
+    // (a shape's own over it); a chosen domain keeping its colour, its edges
+    // lit; the settings' row and the tree's menu, a step of Undo each; and how
+    // it is drawn alone - nothing built or meshed again.
+    void domainsInTheirOwnColors()
+    {
+        Model m = Model::blank3d();
+        m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
+        auto box = [&m](const QString& label, const QString& x) {
+            FNode b = m.make(QStringLiteral("box"));
+            b.label = label;
+            b.props.insert(QStringLiteral("position"), QJsonArray{x, QStringLiteral("0")});
+            b.props.insert(QStringLiteral("size"), QJsonArray{QStringLiteral("1"), QStringLiteral("1")});
+            b.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+            b.props.insert(QStringLiteral("height"), QStringLiteral("1"));
+            m.add(m.geometry().tag, b);
+        };
+        box(QStringLiteral("a"), QStringLiteral("0"));
+        box(QStringLiteral("b"), QStringLiteral("2"));
+        box(QStringLiteral("c"), QStringLiteral("3"));   // (against b: a face between them)
+        // An Extrude of one rectangle, its solid named as the rectangle is.
+        FNode ext = m.make(QStringLiteral("extrude"));
+        ext.label = QStringLiteral("e");
+        ext.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+        ext.props.insert(QStringLiteral("height"), QStringLiteral("1"));
+        const QString extTag = ext.tag;
+        m.add(m.geometry().tag, ext);
+        FNode sketch = m.make(QStringLiteral("rectangle"));
+        sketch.label = QStringLiteral("s");
+        sketch.props.insert(QStringLiteral("position"), QJsonArray{QStringLiteral("6"), QStringLiteral("0")});
+        const QString sketchTag = sketch.tag;
+        m.add(extTag, sketch);
+        FNode mat = m.make(QStringLiteral("material"));
+        mat.label = QStringLiteral("glass");
+        mat.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), QJsonArray{QStringLiteral("b"), QStringLiteral("c")}}});
+        const QString glass = mat.tag;
+        m.add(m.materials().tag, mat);
+        const QString file = QDir(QucsSettings.qucsWorkspaceDir.absolutePath()).filePath(QStringLiteral("colors3d.qfem3d"));
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m.toJson()).object()}, {"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_build"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Multiphysics3DDoc* doc = front();
+        QVERIFY(doc != nullptr);
+        panel()->setDocument(doc);
+        panel()->selectNode(doc->model().mesh().tag);   // (no part chosen: none lit)
+        QApplication::processEvents();
+        QVERIFY(!doc->geometryStale());
+        const Model& model = doc->model();
+        auto tagOf = [&model](const QString& label) {
+            for (const FNode& n : model.geometry().children)
+                if (n.label == label) return n.tag;
+            return QString();
+        };
+        const QString a = tagOf(QStringLiteral("a"));
+        QVERIFY(!a.isEmpty());
+        // Each domain's faces of its own alone (the other side none): their colour.
+        auto colorOf = [doc](const QString& object) -> QColor {
+            const std::shared_ptr<const Topology3> t = doc->geometry().topology;
+            if (!t) return {};
+            const int o = int(t->objectNames.indexOf(object));
+            int domain = -1;
+            for (int d = 0; d < int(t->domains.size()); ++d)
+                if (t->domains[std::size_t(d)].objects.contains(o)) domain = d;
+            for (const View3D::Triangle& x : doc->view()->scene().triangles) {
+                if (x.id < 0 || x.id >= int(t->faces.size())) continue;
+                const Topology3::Face& f = t->faces[std::size_t(x.id)];
+                if ((f.back == domain && f.front < 0) || (f.front == domain && f.back < 0)) return x.color;
+            }
+            return {};
+        };
+        const QColor aBefore = colorOf(QStringLiteral("a"));
+        QVERIFY(aBefore.isValid());
+        const int undoAt = doc->undoStack()->index();
+
+        // A material's colour: its domain's faces in it, nothing built or
+        // meshed again, a step of Undo.
+        QVERIFY(panel()->setNodeColor(glass, QStringLiteral("#d02020")));
+        QCOMPARE(colorOf(QStringLiteral("b")), QColor(QStringLiteral("#d02020")));
+        QCOMPARE(colorOf(QStringLiteral("a")), aBefore);
+        QVERIFY(!doc->geometryStale());
+        QCOMPARE(doc->undoStack()->index(), undoAt + 1);
+        // A box's own colour.
+        QVERIFY(panel()->setNodeColor(a, QStringLiteral("#20a040")));
+        QCOMPARE(colorOf(QStringLiteral("a")), QColor(QStringLiteral("#20a040")));
+        // An Extrude's for its sketch's solid, then the shape's own over it.
+        QVERIFY(panel()->setNodeColor(extTag, QStringLiteral("#2060d0")));
+        QCOMPARE(colorOf(QStringLiteral("s")), QColor(QStringLiteral("#2060d0")));
+        QVERIFY(panel()->setNodeColor(sketchTag, QStringLiteral("#e0a000")));
+        QCOMPARE(colorOf(QStringLiteral("s")), QColor(QStringLiteral("#e0a000")));
+        QVERIFY(!doc->geometryStale());
+        QVERIFY(!doc->meshStale() || !doc->mesh());
+        // Undo, a step a change.
+        doc->undoStack()->undo();
+        QCOMPARE(colorOf(QStringLiteral("s")), QColor(QStringLiteral("#2060d0")));
+        doc->undoStack()->redo();
+
+        // Chosen, the material's domain keeps its colour; its edges lit.
+        const QColor highlight(31, 111, 235);
+        auto litEdges = [doc, &highlight] {
+            int n = 0;
+            for (const View3D::Line& l : doc->view()->scene().lines) n += l.color == highlight;
+            return n;
+        };
+        QCOMPARE(litEdges(), 0);
+        panel()->selectNode(glass);
+        QApplication::processEvents();
+        QCOMPARE(colorOf(QStringLiteral("b")), QColor(QStringLiteral("#d02020")));
+        QVERIFY2(litEdges() > 0, "a chosen domain of its own colour: no edge lit");
+
+        // The settings' row: Automatic takes it away, the palette back.
+        QWidget* row = panel()->editorFor(QStringLiteral("color"));
+        QVERIFY(row != nullptr);
+        auto* automatic = row->findChild<QToolButton*>(QStringLiteral("mp3Edit_color_automatic"));
+        QVERIFY(automatic && automatic->isEnabled());
+        automatic->click();
+        QVERIFY(!doc->model().find(glass)->props.contains(QStringLiteral("color")));
+        // Chosen, with none of its own: lit as before.
+        QCOMPARE(colorOf(QStringLiteral("b")), highlight);
+        // c, also the material's, given a colour of its own: its faces keep it;
+        // the face between it and b, both chosen, b with none, lit.
+        QVERIFY(panel()->setNodeColor(tagOf(QStringLiteral("c")), QStringLiteral("#00a0a0")));
+        QCOMPARE(colorOf(QStringLiteral("c")), QColor(QStringLiteral("#00a0a0")));
+        QCOMPARE(colorOf(QStringLiteral("b")), highlight);
+        {
+            const std::shared_ptr<const Topology3> t = doc->geometry().topology;
+            auto domainOf = [&t](const QString& object) {
+                const int o = int(t->objectNames.indexOf(object));
+                for (int d = 0; d < int(t->domains.size()); ++d)
+                    if (t->domains[std::size_t(d)].objects.contains(o)) return d;
+                return -1;
+            };
+            const int db = domainOf(QStringLiteral("b")), dc = domainOf(QStringLiteral("c"));
+            int between = 0;
+            for (const View3D::Triangle& x : doc->view()->scene().triangles) {
+                if (x.id < 0 || x.id >= int(t->faces.size())) continue;
+                const Topology3::Face& f = t->faces[std::size_t(x.id)];
+                if ((f.back == db && f.front == dc) || (f.back == dc && f.front == db)) {
+                    QCOMPARE(x.color, highlight);
+                    ++between;
+                }
+            }
+            QVERIFY(between > 0);
+        }
+        QVERIFY(panel()->setNodeColor(tagOf(QStringLiteral("c")), QString()));
+        // The tree's menu: Color… sets it through the chooser, Automatic Color
+        // once one is set; a cancelled chooser changes nothing.
+        panel()->setColorChooser([](const QColor&) { return QColor(QStringLiteral("purple")); });
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(glass));
+            QVERIFY(menu->findChild<QAction*>(QStringLiteral("mp3NodeColorAutomatic")) == nullptr);
+            QAction* color = menu->findChild<QAction*>(QStringLiteral("mp3NodeColor"));
+            QVERIFY(color != nullptr);
+            color->trigger();
+        }
+        QCOMPARE(colorOf(QStringLiteral("b")), QColor(QStringLiteral("purple")));
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(glass));
+            QVERIFY(menu->findChild<QAction*>(QStringLiteral("mp3NodeColorAutomatic")) != nullptr);
+        }
+        panel()->setColorChooser([](const QColor&) { return QColor(); });
+        const int before = doc->undoStack()->index();
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(glass));
+            menu->findChild<QAction*>(QStringLiteral("mp3NodeColor"))->trigger();
+        }
+        QCOMPARE(doc->undoStack()->index(), before);
+        panel()->setColorChooser({});
+        // Its tree icon with the colour's dot.
+        {
+            QTreeWidgetItem* item = nullptr;
+            for (QTreeWidgetItemIterator it(panel()->tree()); *it; ++it)
+                if ((*it)->data(0, Qt::UserRole + 1).toString() == glass) item = *it;
+            QVERIFY(item != nullptr);
+            QCOMPARE(item->icon(0).pixmap(QSize(16, 16), 2.0).toImage().pixelColor(23, 23), QColor(QStringLiteral("purple")));
+        }
+        QVERIFY(!doc->geometryStale());
+        doc->setDocChanged(false);
+    }
+
     /// Opt in (QUCS_MP3_PICTURES=<folder>; QUCS_MP3_PICTURES_MODEL=<a
     /// .qfem3d>, copied first - the wire in its oxide when not given): the
     /// window in the light and the dark theme, the model shown, its oxide

@@ -1909,20 +1909,38 @@ std::shared_ptr<Topology> formUnion(const std::vector<GObject>& objects, const s
 
 std::vector<QString> domainColors(const Topology& topology, const Model& model)
 {
-    std::vector<QString> out(topology.domains.size());
+    std::vector<QSet<int>> objects;
+    objects.reserve(topology.domains.size());
+    for (const Topology::Domain& d : topology.domains) objects.push_back(d.objects);
+    return domainColors(topology.objectNames, objects, model, [&](const QJsonObject& rule) {
+        QString why;
+        return resolveSelection(topology, model, Level::Domain, rule, &why);
+    });
+}
+
+std::vector<QString> domainColors(const QStringList& objectNames, const std::vector<QSet<int>>& domainObjects, const Model& model,
+                                  const std::function<QVector<int>(const QJsonObject&)>& materialDomains)
+{
+    std::vector<QString> out(domainObjects.size());
     // Each feature's colour by the name its objects take (a later feature of
     // the same name over an earlier one).
     QHash<QString, QString> byName;
     for (const Node& f : model.geometry().children) {
         if (!f.enabled) continue;
         const QString color = f.text(QStringLiteral("color")).trimmed();
-        if (color.isEmpty()) continue;
-        byName.insert(f.label.isEmpty() ? f.tag : f.label, color);
+        if (!color.isEmpty()) byName.insert(f.label.isEmpty() ? f.tag : f.label, color);
+        // (A 3D Extrude's solids are named as its sketch's shapes: each
+        //  shape's colour, else the Extrude's.)
+        for (const Node& c : f.children) {
+            if (!c.enabled) continue;
+            const QString own = c.text(QStringLiteral("color")).trimmed();
+            if (!own.isEmpty() || !color.isEmpty()) byName.insert(c.label.isEmpty() ? c.tag : c.label, own.isEmpty() ? color : own);
+        }
     }
-    std::vector<QString> ofObject(std::size_t(topology.objectNames.size()));
+    std::vector<QString> ofObject(std::size_t(objectNames.size()));
     if (!byName.isEmpty())
-        for (int i = 0; i < topology.objectNames.size(); ++i) {
-            const QString& name = topology.objectNames.at(i);
+        for (int i = 0; i < objectNames.size(); ++i) {
+            const QString& name = objectNames.at(i);
             QString color = byName.value(name);
             // (An array's or a transform's objects numbered: name_1, name_2.)
             if (color.isEmpty()) {
@@ -1939,15 +1957,14 @@ std::vector<QString> domainColors(const Topology& topology, const Model& model)
         if (!m.enabled) continue;
         const QString color = m.text(QStringLiteral("color")).trimmed();
         if (color.isEmpty()) continue;
-        QString why;
-        for (int d : resolveSelection(topology, model, Level::Domain, m.selection(), &why))
+        for (int d : materialDomains(m.selection()))
             if (d >= 0 && d < int(ofMaterial.size())) ofMaterial[std::size_t(d)] = color;
     }
     for (std::size_t d = 0; d < out.size(); ++d) {
         // The latest object over the domain that has a colour (a later one
         // drawn over an earlier), else its material's.
         int best = -1;
-        for (int o : topology.domains[d].objects)
+        for (int o : domainObjects[d])
             if (o > best && o < int(ofObject.size()) && !ofObject[std::size_t(o)].isEmpty()) best = o;
         out[d] = best >= 0 ? ofObject[std::size_t(best)] : ofMaterial[d];
     }

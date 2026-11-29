@@ -28,6 +28,7 @@
 #include <QVector>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -211,6 +212,11 @@ QString describeSelection(const QJsonObject& rule, Level level);
 /// objects' names (its name, or its name numbered, name_1) -, else that of
 /// the last enabled material whose selection has the domain.
 std::vector<QString> domainColors(const Topology& topology, const Model& model);
+/// The same for any model's geometry: its objects' names in the order made,
+/// each domain's objects (indices into them), and the domains a material's
+/// selection rule picks (a 3D model's resolveSelection3).
+std::vector<QString> domainColors(const QStringList& objectNames, const std::vector<QSet<int>>& domainObjects, const Model& model,
+                                  const std::function<QVector<int>(const QJsonObject&)>& materialDomains);
 
 /*!
  * A periodic condition's boundaries in two sides, one the other moved by

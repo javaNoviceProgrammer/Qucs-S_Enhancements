@@ -82,6 +82,13 @@ public:
     /// A node's icon, by its kind's glyph name: the one drawer of them,
     /// which the RF 2.5D panel draws its own tree with too.
     static QIcon nodeGlyph(const QString& icon);
+    /// A node's own colour (a geometry object's, a material's; invalid:
+    /// none), whether its kind has one, its swatch (none: a frame crossed),
+    /// and \a base with a dot of it: the drawers the 3D panel shares.
+    static QColor nodeColor(const qucs_s::fem::Node& node);
+    static bool hasNodeColor(const qucs_s::fem::Node& node);
+    static QIcon colorSwatch(const QColor& color);
+    static QIcon withColorDot(const QIcon& base, const QColor& color);
     /// The user's materials file (user_lib/materials.json).
     static QString userMaterialsFile();
     static QList<qucs_s::fem::MaterialEntry> userMaterials();
