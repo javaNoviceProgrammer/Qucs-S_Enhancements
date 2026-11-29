@@ -170,17 +170,17 @@ QString why(const Solved& sv)
 /// A channel of water between plates 2 mm apart (z = 0, 2), 20 mm along x
 /// and 4 mm across y, its sides (y = 0, 4) slipping: Poiseuille's flow
 /// between the plates - its resistance 12 µ L / (H³ W), 7.5e6 Pa per m³/s.
-Model channel(bool inertia = true, bool split = false)
+Model channel(bool inertia = true, bool split = false, int layers = 2)
 {
     Model m = model3d(1);
     if (split) {
         addBox(m, QStringLiteral("a"), 0, 0, 0, 10, 4, 2);
         addBox(m, QStringLiteral("b"), 10, 0, 0, 10, 4, 2);
-        zDivisions(m, QStringLiteral("a"), 2);
-        zDivisions(m, QStringLiteral("b"), 2);
+        zDivisions(m, QStringLiteral("a"), layers);
+        zDivisions(m, QStringLiteral("b"), layers);
     } else {
         addBox(m, QStringLiteral("duct"), 0, 0, 0, 20, 4, 2);
-        zDivisions(m, QStringLiteral("duct"), 2);
+        zDivisions(m, QStringLiteral("duct"), layers);
     }
     addMaterial(m, QStringLiteral("water"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}});
     const QString spf = addPhysics(m, QStringLiteral("flow"), {{"inertia", inertia}});
@@ -203,6 +203,8 @@ private slots:
     void fanAtTheIntake();
     void fanInTheDuct();
     void aThinWallShutsTheDuct();
+    void aPressureInletsTotalPressure();
+    void aPipeWhoseWallSlips();
     void heatCarriedFromTheWalls();
     void aLayerTooThinToResolve();
 };
@@ -395,8 +397,9 @@ void TestFem3Flow::aThinWallShutsTheDuct()
 {
     // A wall across the channel between its halves, 1 Pa against it: nothing
     // through (as the plane's: one pressure across it, 81 % of the open
-    // flow).
-    Model m = channel(false, true);
+    // flow) - Stokes' and Navier-Stokes'.
+    for (const bool inertia : {false, true}) {
+    Model m = channel(inertia, true);
     const QString spf = QStringLiteral("spf");
     addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"kind", "pressure"}, {"p0", "1[Pa]"}});
     addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
@@ -409,7 +412,57 @@ void TestFem3Flow::aThinWallShutsTheDuct()
         QVERIFY2(std::abs(global(s, QString::fromLatin1(q))) < 1e-9 * open, qPrintable(QStringLiteral("%1: %2").arg(q).arg(global(s, QString::fromLatin1(q)))));
     QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), 1, 1e-9), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), 1)));
     QVERIFY2(std::abs(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1)) < 1e-9, qPrintable(QString::number(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1))));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 9.97, 2, 1), 1, 1e-9), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 9.97, 2, 1), 1)));
+    QVERIFY2(std::abs(valueAt(s, QStringLiteral("spf.p"), 10.03, 2, 1)) < 1e-9, qPrintable(QString::number(valueAt(s, QStringLiteral("spf.p"), 10.03, 2, 1))));
     QVERIFY2(near(global(s, QStringLiteral("spf.Fx_wall1")), 1 * 0.002 * 0.004, 1e-6), qPrintable(says(global(s, QStringLiteral("spf.Fx_wall1")), 8e-6)));
+    for (const char* q : {"spf.Fy_wall1", "spf.Fz_wall1"})
+        QVERIFY2(std::abs(global(s, QString::fromLatin1(q))) < 1e-9 * 8e-6, qPrintable(QStringLiteral("%1: %2").arg(q).arg(global(s, QString::fromLatin1(q)))));
+    }
+}
+
+void TestFem3Flow::aPressureInletsTotalPressure()
+{
+    // Navier-Stokes from a pressure inlet of 0.6 Pa: its p0 the total
+    // pressure of the water at rest outside, ρu²/2 less where it comes in
+    // (as the plane's) - its gap in 10 layers.
+    Model m = channel(true, false, 10);
+    const QString spf = QStringLiteral("spf");
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"kind", "pressure"}, {"p0", "0.6[Pa]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    const double u = valueAt(s, QStringLiteral("spf.u"), 0, 2, 1), p = valueAt(s, QStringLiteral("spf.p"), 0, 2, 1);
+    const double want = 0.6 - 0.5 * 1000 * u * u;
+    qInfo("a 3D pressure inlet: %.4f Pa where it comes in at %.4f m/s (%.4f Pa)", p, u, want);
+    QVERIFY2(std::abs(p - want) < 0.05 * 0.5 * 1000 * u * u, qPrintable(says(p, want)));
+    QVERIFY2(global(s, QStringLiteral("spf.Q_inl1")) < 0.99 * 8e-8 && global(s, QStringLiteral("spf.Q_inl1")) > 0.8 * 8e-8,
+             qPrintable(QString::number(global(s, QStringLiteral("spf.Q_inl1")))));
+}
+
+void TestFem3Flow::aPipeWhoseWallSlips()
+{
+    // A pipe whose curved wall slips (by a penalty: it is no plane across an
+    // axis), 2 cm/s in evenly, 10 mPa at its outlet: the flow plug-like all
+    // along, the pressure the outlet's - none leaving through the wall it
+    // would push out of, were it not held.
+    Model m = model3d(0.3);
+    addCylinder(m, QStringLiteral("pipe"), 1, 5);
+    zDivisions(m, QStringLiteral("pipe"), 5);
+    addMaterial(m, QStringLiteral("water"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}});
+    const QString spf = addPhysics(m, QStringLiteral("flow"));
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1.1, -1.1, -0.1, 1.1, 1.1, 5.1));
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-2, -2, -0.01, 2, 2, 0.01), {{"U0", "0.02[m/s]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(-2, -2, 4.99, 2, 2, 5.01), {{"p0", "0.01[Pa]"}});
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_out1")), global(s, QStringLiteral("spf.Q_inl1")), 1e-4),
+             qPrintable(says(global(s, QStringLiteral("spf.Q_out1")), global(s, QStringLiteral("spf.Q_inl1")))));
+    for (const auto& pt : {std::array<double, 3>{0, 0, 2.5}, std::array<double, 3>{0.8, 0.3, 1}, std::array<double, 3>{-0.5, 0.7, 4}}) {
+        QVERIFY2(near(valueAt(s, QStringLiteral("spf.w"), pt[0], pt[1], pt[2]), 0.02, 1e-4), qPrintable(says(valueAt(s, QStringLiteral("spf.w"), pt[0], pt[1], pt[2]), 0.02)));
+        QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), pt[0], pt[1], pt[2]), 0.01, 1e-3), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), pt[0], pt[1], pt[2]), 0.01)));
+    }
 }
 
 void TestFem3Flow::heatCarriedFromTheWalls()

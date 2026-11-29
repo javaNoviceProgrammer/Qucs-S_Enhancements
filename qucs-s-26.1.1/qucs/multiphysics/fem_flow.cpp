@@ -516,7 +516,7 @@ bool FlowProblem::setup(QString* error)
 
     // The equations: u and v at each of the flow's nodes, p at its
     // triangles' corners - those a condition fixes fixed.
-    const int N = sp.size(), nn = int(mesh.nodes.size());
+    const int N = sp.size();
     // A thin wall (a Wall inside the flow): its nodes' pressure one of each
     // side - the triangles round a node apart where the wall parts them,
     // joined round a baffle's tip. One pressure across it tested both sides'
@@ -571,6 +571,7 @@ bool FlowProblem::setup(QString* error)
     }
     const int extras = int(a_extraNode.size());
     f.values.resize(std::size_t(3 * N + extras), 0.0);
+    f.sides = extras > 0 ? std::make_shared<const std::vector<int>>(a_split) : nullptr;
     a_eq.assign(std::size_t(3 * N + extras), -1);
     a_fixedBy.assign(std::size_t(3 * N + extras), -1);
     for (int e = 0; e < extras; ++e) a_eq[std::size_t(3 * N + e)] = 0;
@@ -642,14 +643,43 @@ bool FlowProblem::setup(QString* error)
             break;
         }
     }
-    // A pressure fixed nowhere: one node's held at 0, its level the rest's.
-    if (!a_open)
-        for (int dof = 0; dof < nn; ++dof)
-            if (a_eq[at(2, dof)] == 0) {
-                a_eq[at(2, dof)] = -3;
-                a_fixedBy[at(2, dof)] = -3;
-                break;
+    // Each part of the flow its thin walls close off (all of it, with none)
+    // whose pressure is fixed nowhere - no boundary of a pressure: one node's
+    // held at 0, its level the rest's (a box a wall cut in two was singular).
+    {
+        std::set<std::pair<int, int>> thin;
+        for (const FlowEdge& fe : a_edges) {
+            const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+            if (fe.interior && a_conditions[std::size_t(me.boundary)].kind == Condition::Wall) thin.insert(std::minmax(me.a, me.b));
+        }
+        const int nt = sp.elements();
+        std::vector<int> root(static_cast<std::size_t>(nt));
+        for (int t = 0; t < nt; ++t) root[std::size_t(t)] = t;
+        const std::function<int(int)> find = [&](int i) { return root[std::size_t(i)] == i ? i : root[std::size_t(i)] = find(root[std::size_t(i)]); };
+        std::map<std::pair<int, int>, int> byEdge;
+        for (int t = 0; t < nt; ++t) {
+            if (!fluid(t)) continue;
+            const auto& tv = mesh.triangles[std::size_t(t)];
+            for (int k = 0; k < 3; ++k) {
+                const auto key = std::minmax(tv[std::size_t(k)], tv[std::size_t((k + 1) % 3)]);
+                const auto [it, made] = byEdge.emplace(key, t);
+                if (!made && !thin.count(key)) root[std::size_t(find(t))] = find(it->second);
             }
+        }
+        std::set<int> open;
+        for (const FlowEdge& fe : a_edges) {
+            if (fe.interior) continue;
+            const Condition::Kind k = a_conditions[std::size_t(mesh.edges[std::size_t(fe.edge)].boundary)].kind;
+            if (k == Condition::Pressure || k == Condition::Outlet || k == Condition::Fan || k == Condition::None) open.insert(find(fe.tri));
+        }
+        std::set<int> held;
+        for (int t = 0; t < nt; ++t) {
+            if (!fluid(t) || open.count(find(t)) || !held.insert(find(t)).second) continue;
+            const std::size_t v = pressureAt(t, 0);
+            a_eq[v] = -3;
+            a_fixedBy[v] = -3;
+        }
+    }
     a_neq = 0;
     for (int& e : a_eq)
         if (e == 0) e = a_neq++;
@@ -809,8 +839,8 @@ void FlowProblem::dirichletValues()
             }
         }
     }
-    for (int dof = 0; dof < N; ++dof)
-        if (a_eq[at(2, dof)] == -3) f.values[at(2, dof)] = 0;
+    for (std::size_t v = at(2, 0); v < f.values.size(); ++v)
+        if (a_eq[v] == -3) f.values[v] = 0;
 }
 
 std::size_t FlowProblem::pressureAt(int t, int k) const
@@ -1395,6 +1425,15 @@ void FlowProblem::setGlobals()
                 ev.moveTo(fe.tri, xi, eta);
                 double val[3], gx[3], gy[3];
                 for (int comp = 0; comp < 3; ++comp) ev.component(a_fi, comp, val[comp], gx[comp], gy[comp]);
+                // (The pressure its triangle's own - a thin wall's side's:
+                // the nodes' read the other side's half across, a force
+                // across a shut duct 3 % of the one along it.)
+                {
+                    Shape s1;
+                    shapeAt(1, xi, eta, s1);
+                    val[2] = 0;
+                    for (int k = 0; k < 3; ++k) val[2] += s1.n[k] * f.values[pressureAt(fe.tri, k)];
+                }
                 const double mu = em.isConstant() ? em.constant() : ev.eval(em);
                 const double w = q[1] * jac * a_s.weight(x);
                 for (int comp = 0; comp < 2; ++comp) {

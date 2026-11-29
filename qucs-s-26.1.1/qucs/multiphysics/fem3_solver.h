@@ -73,6 +73,10 @@ struct Field3 {
     /// 7 a point), \a internalStride a prism's; empty: none.
     std::vector<double> internal;
     int internalStride = 0;
+    /// A laminar flow's thin walls: by prism and corner, its side's
+    /// pressure - an extra value after its 4n (-1: its node's own). Null:
+    /// none.
+    std::shared_ptr<const std::vector<int>> sides;
 };
 
 class PointEvaluator3;

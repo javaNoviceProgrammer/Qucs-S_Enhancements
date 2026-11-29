@@ -103,6 +103,10 @@ struct Field {
     /// Numbers that go with the field, the same in all its snapshots (a
     /// quantum wells physics' bands).
     std::shared_ptr<const std::vector<double>> fixed;
+    /// A laminar flow's thin walls: by triangle and corner, its side's
+    /// pressure - an extra value after its 3n (-1: its node's own). Null:
+    /// none.
+    std::shared_ptr<const std::vector<int>> sides;
     /// A semiconductor's way to its contacts' voltages, its last step: its
     /// unknowns a step before the solution and its contacts' voltages there
     /// - a sweep's next point starts on their line (empty: no step).

@@ -104,14 +104,18 @@ private slots:
     void startUpInTime();
     void aPressureInletsTotalPressure();
     void lidDrivenCavity();
+    void itsInertiaBroughtInBySteps();
     void cylinderInAChannel();
     void fanAtTheIntake();
     void fanInTheDuct();
     void fanCurveOfPoints();
     void aThinWallShutsTheDuct();
+    void aBaffleAndItsTip();
+    void aBoxAWallCutsInTwo();
     void heatCarriedFromTheWalls();
     void aLayerTooThinToResolve();
     void aPulseCarriedDownstream();
+    void aLayerJustResolved();
     void theExample();
 };
 
@@ -356,9 +360,9 @@ void TestFemFlow::lidDrivenCavity()
     for (double x = 0.18; x <= 0.30; x += 0.002) vmax = std::max(vmax, at(r, QStringLiteral("spf.v"), {x, 0.5}));
     for (double x = 0.75; x <= 0.87; x += 0.002) vmin = std::min(vmin, at(r, QStringLiteral("spf.v"), {x, 0.5}));
     qInfo("cavity's extremes: u %.5f (-0.21404), v %.5f (0.17957) and %.5f (-0.25380)", umin, vmax, vmin);
-    QVERIFY2(std::abs(umin + 0.2140424) < 0.002, qPrintable(says(umin, -0.2140424)));
-    QVERIFY2(std::abs(vmax - 0.1795728) < 0.002, qPrintable(says(vmax, 0.1795728)));
-    QVERIFY2(std::abs(vmin + 0.2538030) < 0.002, qPrintable(says(vmin, -0.2538030)));
+    QVERIFY2(std::abs(umin + 0.2140424) < 3e-4, qPrintable(says(umin, -0.2140424)));
+    QVERIFY2(std::abs(vmax - 0.1795728) < 3e-4, qPrintable(says(vmax, 0.1795728)));
+    QVERIFY2(std::abs(vmin + 0.2538030) < 3e-4, qPrintable(says(vmin, -0.2538030)));
     // The lid drags the fluid along: its force on the lid against it.
     QVERIFY2(global(r, QStringLiteral("spf.Fx_wall1")) < 0, qPrintable(QString::number(global(r, QStringLiteral("spf.Fx_wall1")))));
 }
@@ -517,8 +521,14 @@ void TestFemFlow::aThinWallShutsTheDuct()
         QVERIFY2(std::abs(at(r, QStringLiteral("spf.u"), {5, 1})) < 1e-9 * open / 0.002, qPrintable(QString::number(at(r, QStringLiteral("spf.u"), {5, 1}))));
         QVERIFY2(near(at(r, QStringLiteral("spf.p"), {5, 1}), 1, 1e-9), qPrintable(says(at(r, QStringLiteral("spf.p"), {5, 1}), 1)));
         QVERIFY2(std::abs(at(r, QStringLiteral("spf.p"), {15, 1})) < 1e-9, qPrintable(QString::number(at(r, QStringLiteral("spf.p"), {15, 1}))));
-        // What holds it: the pressure on its 2 mm.
+        // Right beside it each side's own (its triangles' corners' - the nodes'
+        // read the other side's half across them).
+        QVERIFY2(near(at(r, QStringLiteral("spf.p"), {9.97, 1}), 1, 1e-9), qPrintable(says(at(r, QStringLiteral("spf.p"), {9.97, 1}), 1)));
+        QVERIFY2(std::abs(at(r, QStringLiteral("spf.p"), {10.03, 1})) < 1e-9, qPrintable(QString::number(at(r, QStringLiteral("spf.p"), {10.03, 1}))));
+        QVERIFY2(std::abs(at(r, QStringLiteral("spf.px"), {9.97, 1})) < 1e-6, qPrintable(QString::number(at(r, QStringLiteral("spf.px"), {9.97, 1}))));
+        // What holds it: the pressure on its 2 mm, along the duct alone.
         QVERIFY2(near(global(r, QStringLiteral("spf.Fx_wall1")), 1 * 0.002, 1e-6), qPrintable(says(global(r, QStringLiteral("spf.Fx_wall1")), 0.002)));
+        QVERIFY2(std::abs(global(r, QStringLiteral("spf.Fy_wall1"))) < 1e-9 * 0.002, qPrintable(QString::number(global(r, QStringLiteral("spf.Fy_wall1")))));
     }
     // A wall and a fan on one boundary: the last one's, either way.
     const QString ends = QStringLiteral(R"(
@@ -532,6 +542,100 @@ void TestFemFlow::aThinWallShutsTheDuct()
     const Run wallLast = run(modelOf(duct(ends + fan + QStringLiteral(", ") + wall, true)));
     QVERIFY2(wallLast.error.isEmpty(), qPrintable(wallLast.error));
     QVERIFY2(std::abs(global(wallLast, QStringLiteral("spf.Q_out1"))) < 1e-9 * 2e-5, qPrintable(QString::number(global(wallLast, QStringLiteral("spf.Q_out1")))));
+    QVERIFY2(global(wallLast, QStringLiteral("spf.Q_fan1")) == 0, qPrintable(QString::number(global(wallLast, QStringLiteral("spf.Q_fan1")))));
+}
+
+void TestFemFlow::aBaffleAndItsTip()
+{
+    // A baffle up from the floor halfway across the duct, at x = 5 mm (the
+    // left side of an inner rectangle), its tip refined: the fluid goes over
+    // its tip - one pressure there, the triangles round it joined above it
+    // -, what comes in going out, the same through each section, less than
+    // the open duct's.
+    const Run r = run(modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "a", "size": ["20", "2"]},
+                                                 {"type": "rectangle", "name": "b", "position": ["5", "0"], "size": ["10", "1"]}],
+        "materials": [{"label": "water", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}}],
+        "physics": [{"type": "flow", "tag": "spf", "inertia": false, "features": [
+          {"type": "inlet", "kind": "pressure", "p0": "1[Pa]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
+          {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}},
+          {"type": "wall", "selection": {"box": [4.99, -0.01, 5.01, 1.01]}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.125", "features": [
+          {"type": "size", "level": "point", "selection": {"box": [4.99, 0.99, 5.01, 1.01]}, "hmax": "0.02"}]}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json").toUtf8()));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double Q = global(r, QStringLiteral("spf.Q_inl1"));
+    QVERIFY2(Q > 0 && Q < 0.9 / 30000, qPrintable(QString::number(Q)));
+    QVERIFY2(near(global(r, QStringLiteral("spf.Q_out1")), Q, 1e-9), qPrintable(says(global(r, QStringLiteral("spf.Q_out1")), Q)));
+    auto section = [&](double x) {
+        double sum = 0;
+        const int n = 800;
+        for (int k = 0; k <= n; ++k) {
+            const double y = 2.0 * k / n, w = (k == 0 || k == n) ? 0.5 : 1.0;
+            sum += w * at(r, QStringLiteral("spf.u"), {x, y});
+        }
+        return sum * 0.002 / n;
+    };
+    for (double x : {2.0, 4.0, 6.0, 12.0}) QVERIFY2(near(section(x), Q, 1e-3), qPrintable(QStringLiteral("x = %1 mm: ").arg(x) + says(section(x), Q)));
+    // A strip 0.02 mm thick in its place, cut out of the flow (its walls the
+    // flow's own, no thin wall): the same flow, to its thickness (0.6 %;
+    // its tip unrefined, the thin wall's passed 2.3 % more).
+    const Run strip = run(modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "a", "size": ["20", "2"]},
+                                                 {"type": "rectangle", "name": "s", "position": ["4.99", "0"], "size": ["0.02", "1"]}],
+        "materials": [{"label": "water", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}}],
+        "physics": [{"type": "flow", "tag": "spf", "inertia": false, "selection": {"only": ["a"]}, "features": [
+          {"type": "inlet", "kind": "pressure", "p0": "1[Pa]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
+          {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.125"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json").toUtf8()));
+    QVERIFY2(strip.error.isEmpty(), qPrintable(strip.error));
+    qInfo("a baffle: %.6e m³/s; a strip 0.02 mm thick %.6e", Q, global(strip, QStringLiteral("spf.Q_inl1")));
+    QVERIFY2(near(Q, global(strip, QStringLiteral("spf.Q_inl1")), 0.01), qPrintable(says(Q, global(strip, QStringLiteral("spf.Q_inl1")))));
+    // Over its tip the pressure one: the same just before and after it.
+    const double before = at(r, QStringLiteral("spf.p"), {4.98, 1.3}), after = at(r, QStringLiteral("spf.p"), {5.02, 1.3});
+    qInfo("a baffle: %.6e m³/s; over its tip %.5f and %.5f Pa", Q, before, after);
+    QVERIFY2(std::abs(before - after) < 0.02, qPrintable(QStringLiteral("%1 against %2").arg(before).arg(after)));
+}
+
+void TestFemFlow::aBoxAWallCutsInTwo()
+{
+    // The lid-driven box, a wall across it at y = 0.5 m: its lower half
+    // closed off - its own pressure level held, not singular -, at rest; the
+    // upper half driven.
+    const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "m", "geometry": [{"type": "rectangle", "name": "low", "size": ["1", "0.5"]},
+                                                {"type": "rectangle", "name": "high", "position": ["0", "0.5"], "size": ["1", "0.5"]}],
+        "materials": [{"label": "fluid", "rho": "1[kg/m^3]", "mu": "0.01[Pa*s]", "selection": {"all": true}}],
+        "physics": [{"type": "flow", "tag": "spf", "features": [
+          {"type": "wall", "moving": true, "uw": "1[m/s]", "selection": {"box": [-0.01, 0.99, 1.01, 1.01]}},
+          {"type": "wall", "selection": {"box": [-0.01, 0.49, 1.01, 0.51]}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.05"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json"));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY2(std::abs(at(r, QStringLiteral("spf.U"), {0.5, 0.25})) < 1e-9, qPrintable(QString::number(at(r, QStringLiteral("spf.U"), {0.5, 0.25}))));
+    QVERIFY2(at(r, QStringLiteral("spf.u"), {0.5, 0.95}) > 0.1 && at(r, QStringLiteral("spf.u"), {0.5, 0.6}) < -0.01,
+             qPrintable(QStringLiteral("%1, %2").arg(at(r, QStringLiteral("spf.u"), {0.5, 0.95})).arg(at(r, QStringLiteral("spf.u"), {0.5, 0.6}))));
+}
+
+void TestFemFlow::itsInertiaBroughtInBySteps()
+{
+    // The cavity at Re 1000, eight Newton steps allowed: from rest it does
+    // not converge, its inertia brought in by steps does - against Botella
+    // and Peyret's u least on the vertical middle, -0.38857 at y 0.1717.
+    const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "m", "geometry": [{"type": "rectangle", "name": "box", "size": ["1", "1"]}],
+        "materials": [{"label": "fluid", "rho": "1[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}}],
+        "physics": [{"type": "flow", "tag": "spf", "features": [
+          {"type": "wall", "moving": true, "uw": "1[m/s]", "selection": {"of": ["box"], "side": "top"}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.02"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary", "maxiter": 8}]}]})json"));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY2(r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("brought in by steps")), qPrintable(r.solution->log.join(QLatin1Char('\n'))));
+    double umin = 1;
+    for (double y = 0.12; y <= 0.22; y += 0.002) umin = std::min(umin, at(r, QStringLiteral("spf.u"), {0.5, y}));
+    qInfo("the cavity at Re 1000, by steps: u least %.5f (-0.38857)", umin);
+    QVERIFY2(near(umin, -0.38857, 0.002), qPrintable(says(umin, -0.38857)));
 }
 
 void TestFemFlow::heatCarriedFromTheWalls()
@@ -581,7 +685,7 @@ void TestFemFlow::aLayerTooThinToResolve()
     // the outflow - a layer 0.1 mm thick there, ten times thinner than an
     // element. Galerkin's alone wiggles from end to end; streamline upwind
     // keeps it at 0 up to the layer, within its bounds short of the last
-    // element (in it a quadratic one's SUPG dips a little).
+    // element (in it a quadratic one's SUPG dips to -0.085).
     const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1",
       "components": [{"unit": "m", "geometry": [{"type": "rectangle", "name": "slab", "size": ["1", "0.2"]}],
         "physics": [{"type": "heat", "tag": "ht", "features": [
@@ -671,6 +775,33 @@ void TestFemFlow::theExample()
     const double rise = num / den - 293.15, want = 0.3 / (1.204 * 1005 * Q);
     qInfo("the air out %.3f K warmer (%.3f K by its heat)", rise, want);
     QVERIFY2(near(rise, want, 0.03), qPrintable(says(rise, want)));
+}
+
+void TestFemFlow::aLayerJustResolved()
+{
+    // The same slab, its conduction 0.02: a layer at the outflow 20 mm thick
+    // on elements of 40 - T = (e^((x-1)/δ) - e^(-1/δ))/(1 - e^(-1/δ)). The
+    // upwinding of what is left of the whole equation (its conduction's
+    // second derivatives too): within 0.005 of it; of the convection alone
+    // 0.015.
+    const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "m", "geometry": [{"type": "rectangle", "name": "slab", "size": ["1", "0.2"]}],
+        "physics": [{"type": "heat", "tag": "ht", "features": [
+          {"type": "fluid", "source": "user", "k": "0.02[W/(m*K)]", "rho": "1[kg/m^3]", "Cp": "1[J/(kg*K)]", "velocity": "user",
+           "ux": "1[m/s]", "uy": "0[m/s]", "selection": {"all": true}},
+          {"type": "temperature", "T0": "0[K]", "selection": {"of": ["slab"], "side": "left"}},
+          {"type": "temperature", "T0": "1[K]", "selection": {"of": ["slab"], "side": "right"}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.04"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json"));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double delta = 0.02;
+    double worst = 0;
+    for (double x = 0.5; x < 1; x += 0.001) {
+        const double want = (std::exp((x - 1) / delta) - std::exp(-1 / delta)) / (1 - std::exp(-1 / delta));
+        worst = std::max(worst, std::abs(at(r, QStringLiteral("ht.T"), {x, 0.1}) - want));
+    }
+    qInfo("a layer just resolved: within %.4f K of its exponential", worst);
+    QVERIFY2(worst < 0.008, qPrintable(QString::number(worst)));
 }
 
 QTEST_GUILESS_MAIN(TestFemFlow)

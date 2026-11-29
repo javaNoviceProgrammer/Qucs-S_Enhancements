@@ -577,6 +577,7 @@ bool FlowProblem3::setup(QString* error)
     }
     const int extras = int(a_extraDof.size());
     f.values.resize(std::size_t(4 * N + extras), 0.0);
+    f.sides = extras > 0 ? std::make_shared<const std::vector<int>>(a_split) : nullptr;
     a_eq.assign(std::size_t(4 * N + extras), -1);
     a_fixedBy.assign(std::size_t(4 * N + extras), -1);
     for (int e = 0; e < extras; ++e) a_eq[std::size_t(4 * N + e)] = 0;
@@ -629,14 +630,57 @@ bool FlowProblem3::setup(QString* error)
             break;
         }
     }
-    if (!a_open)
-        for (int e = 0; e < sp.elements() && !a_open; ++e) {
+    // Each part of the flow its thin walls close off (all of it, with none)
+    // whose pressure is fixed nowhere: one node's held at 0 (as the plane's).
+    {
+        std::set<std::vector<int>> thin;
+        for (const FlowFace& ff : a_faces) {
+            const Mesh3::Face& mf = mesh.faces[std::size_t(ff.face)];
+            if (!ff.interior || a_conditions[std::size_t(mf.face)].kind != Condition::Wall) continue;
+            std::vector<int> key;
+            for (int v : mf.nodes)
+                if (v >= 0) key.push_back(v);
+            std::sort(key.begin(), key.end());
+            thin.insert(key);
+        }
+        const int E = sp.elements();
+        std::vector<int> root(static_cast<std::size_t>(E));
+        for (int e = 0; e < E; ++e) root[std::size_t(e)] = e;
+        const std::function<int(int)> find = [&](int i) { return root[std::size_t(i)] == i ? i : root[std::size_t(i)] = find(root[std::size_t(i)]); };
+        std::map<std::vector<int>, int> byFace;
+        static const int sidesOf[5][4] = {{0, 1, 2, -1}, {3, 4, 5, -1}, {0, 1, 4, 3}, {1, 2, 5, 4}, {2, 0, 3, 5}};
+        for (int e = 0; e < E; ++e) {
             if (!fluidDomain(mesh.domain[std::size_t(e)])) continue;
-            const std::size_t v = at(3, sp.dofs(e)[0]);
+            const auto& pv = mesh.prisms[std::size_t(e)];
+            for (const auto& fc : sidesOf) {
+                std::vector<int> key;
+                for (int i : fc)
+                    if (i >= 0) key.push_back(pv[std::size_t(i)]);
+                std::sort(key.begin(), key.end());
+                const auto [it, made] = byFace.emplace(key, e);
+                if (!made && !thin.count(key)) root[std::size_t(find(e))] = find(it->second);
+            }
+        }
+        std::set<int> open;
+        for (const FlowFace& ff : a_faces) {
+            if (ff.interior) continue;
+            const Mesh3::Face& mf = mesh.faces[std::size_t(ff.face)];
+            const Condition::Kind k = a_conditions[std::size_t(mf.face)].kind;
+            if (!(k == Condition::Pressure || k == Condition::Outlet || k == Condition::Fan || k == Condition::None)) continue;
+            std::vector<int> key;
+            for (int v : mf.nodes)
+                if (v >= 0) key.push_back(v);
+            std::sort(key.begin(), key.end());
+            if (const auto it = byFace.find(key); it != byFace.end()) open.insert(find(it->second));
+        }
+        std::set<int> held;
+        for (int e = 0; e < E; ++e) {
+            if (!fluidDomain(mesh.domain[std::size_t(e)]) || open.count(find(e)) || !held.insert(find(e)).second) continue;
+            const std::size_t v = pressureAt(e, 0);
             a_eq[v] = -3;
             a_fixedBy[v] = -3;
-            break;
         }
+    }
     a_neq = 0;
     for (int& e : a_eq)
         if (e == 0) e = a_neq++;
@@ -740,8 +784,8 @@ void FlowProblem3::dirichletValues()
             }
             f.values[v] = value;
         }
-    for (int dof = 0; dof < N; ++dof)
-        if (a_eq[at(3, dof)] == -3) f.values[at(3, dof)] = 0;
+    for (std::size_t v = at(3, 0); v < f.values.size(); ++v)
+        if (a_eq[v] == -3) f.values[v] = 0;
 }
 
 std::size_t FlowProblem3::pressureAt(int e, int k) const
@@ -1278,6 +1322,14 @@ void FlowProblem3::setGlobals()
                 ev.at(fp.prism, fp.xi, fp.eta, fp.zeta, fp.x);
                 double val[4], g[4][3];
                 for (int comp = 0; comp < 4; ++comp) ev.field(a_fi, comp, val[comp], g[comp]);
+                // (The pressure its prism's own, a thin wall's side's, as the
+                // plane's.)
+                {
+                    PrismShape s1;
+                    prismShapeAt(1, fp.xi, fp.eta, fp.zeta, s1);
+                    val[3] = 0;
+                    for (int k = 0; k < 6; ++k) val[3] += s1.n[k] * f.values[pressureAt(fp.prism, k)];
+                }
                 const double mu = em.isConstant() ? em.constant() : ev.eval(em);
                 for (int comp = 0; comp < 3; ++comp) {
                     const double t = mu * (g[comp][0] * nrm[0] + g[comp][1] * nrm[1] + g[comp][2] * nrm[2]) - val[3] * nrm[comp];
