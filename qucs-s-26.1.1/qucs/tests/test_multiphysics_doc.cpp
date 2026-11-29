@@ -38,6 +38,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalSpy>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTableWidget>
@@ -844,19 +845,20 @@ private slots:
         QCOMPARE(view->show(), GraphicsView::Show::Results);
         QVERIFY(doc->plotScene() && doc->plotScene()->surface);
 
-        // The toolbar: the plot's boxes, a stretch, then the pen, Zoom
-        // Extents and Save Image - those two icons now, not words.
+        // The toolbar: the plot's boxes, a stretch, then the pen, the ruler,
+        // Zoom Extents and Save Image - icons, not words.
         markup::PenButton* penButton = doc->penButton();
         QVERIFY(penButton != nullptr && penButton->isVisible());
         QWidget* bar = penButton->parentWidget();
         auto* row = qobject_cast<QHBoxLayout*>(bar->layout());
         QVERIFY(row != nullptr);
-        const int penAt = row->indexOf(penButton), fitAt = row->indexOf(doc->fitButton()), imageAt = row->indexOf(doc->imageButton());
-        QVERIFY2(penAt >= 0 && fitAt == penAt + 1 && imageAt == fitAt + 1 && imageAt == row->count() - 1,
-                 qPrintable(QStringLiteral("%1 %2 %3 of %4").arg(penAt).arg(fitAt).arg(imageAt).arg(row->count())));
+        const int penAt = row->indexOf(penButton), rulerAt = row->indexOf(doc->rulerButton()), fitAt = row->indexOf(doc->fitButton()),
+                  imageAt = row->indexOf(doc->imageButton());
+        QVERIFY2(penAt >= 0 && rulerAt == penAt + 1 && fitAt == rulerAt + 1 && imageAt == fitAt + 1 && imageAt == row->count() - 1,
+                 qPrintable(QStringLiteral("%1 %2 %3 %4 of %5").arg(penAt).arg(rulerAt).arg(fitAt).arg(imageAt).arg(row->count())));
         QVERIFY(row->itemAt(penAt - 1)->spacerItem() != nullptr);   // (the stretch before them)
         QVERIFY(row->indexOf(bar->findChild<QComboBox*>("mpPlotGroup")) < penAt);
-        for (QToolButton* b : {doc->fitButton(), doc->imageButton()}) {
+        for (QToolButton* b : {doc->rulerButton(), doc->fitButton(), doc->imageButton()}) {
             QCOMPARE(b->toolButtonStyle(), Qt::ToolButtonIconOnly);
             QVERIFY(!b->icon().isNull() && b->text().isEmpty());
             // Flat until hovered, taking no focus, styled as a layout tab's
@@ -867,7 +869,8 @@ private slots:
             QVERIFY(b->width() < 40);
             QVERIFY(!b->toolTip().isEmpty());
         }
-        QVERIFY(penButton->x() < doc->fitButton()->x() && doc->fitButton()->x() < doc->imageButton()->x());
+        QVERIFY(penButton->x() < doc->rulerButton()->x() && doc->rulerButton()->x() < doc->fitButton()->x()
+                && doc->fitButton()->x() < doc->imageButton()->x());
         QVERIFY(bar->findChild<QComboBox*>("mpPlotGroup")->geometry().right() < penButton->x());
         // Zoom Extents still fits it all.
         view->setView(QPointF(100, 100), view->scale() / 10);
@@ -1050,6 +1053,184 @@ private slots:
         QVERIFY2(QImage(png) != saved, "the strokes are not in the saved image");
         QVERIFY(app->drawingsOf(file, 0).second.isEmpty());
         markup::setCurrentPen(markup::Pen());
+    }
+
+    // The ruler, right of the pen, as a layout's tab has it: a drag measures,
+    // each end snapped to the geometry's corners and edges; Shift across or
+    // up only; Escape one thing at a time; it and the pen one at a time;
+    // Claude's through fem_plot.
+    void theRulerMeasures()
+    {
+        const QJsonObject model = QJsonDocument::fromJson(R"({"format": "qucs-s multiphysics 1",
+            "components": [{"unit": "mm", "geometry": [
+                {"type": "rectangle", "label": "plate", "position": ["0", "0"], "size": ["10", "2"]},
+                {"type": "circle", "label": "disc", "center": ["15", "1"], "radius": "1"}],
+              "materials": [{"label": "glass", "epsilonr": "4", "selection": {"all": true}}],
+              "mesh": {"size": "coarse"}}],
+            "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})").object();
+        QJsonObject r = call("fem_model", {{"action", "new"}, {"path", "ruler_plate"}, {"model", model}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        doc->showGeometry();
+        GraphicsView* view = doc->view();
+        QVERIFY(view->topology() != nullptr);
+        view->fit();
+        QToolButton* ruler = doc->rulerButton();
+        QVERIFY(ruler != nullptr && ruler->isVisible() && ruler->isCheckable() && !ruler->isChecked());
+        QCOMPARE(ruler->objectName(), QStringLiteral("mpRuler"));
+        QVERIFY(ruler->toolTip().startsWith("Ruler: drag to measure"));
+        QVERIFY(view->rulers().isEmpty());
+
+        const auto send = [view](QEvent::Type type, QPointF pixel, Qt::MouseButton button, Qt::MouseButtons held,
+                                 Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            QMouseEvent e(type, pixel, view->mapToGlobal(pixel), button, held, keys);
+            QCoreApplication::sendEvent(view, &e);
+        };
+        // A drag from pixel \a a to pixel \a b, in a few moves.
+        const auto drag = [&send](QPointF a, QPointF b, Qt::MouseButton button = Qt::LeftButton, Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            send(QEvent::MouseButtonPress, a, button, button, keys);
+            for (int i = 1; i <= 4; ++i) send(QEvent::MouseMove, a + (b - a) * i / 4.0, Qt::NoButton, button, keys);
+            send(QEvent::MouseButtonRelease, b, button, Qt::NoButton, keys);
+        };
+        // A point of the model \a dx, \a dy pixels from \a at.
+        const auto near = [view](QPointF at, double dx, double dy) { return view->toPixel(at) + QPointF(dx, dy); };
+        const auto same = [](QPointF a, QPointF b) { return QLineF(a, b).length() < 1e-9; };
+
+        // Put down, a drag pans and measures nothing.
+        const QPointF fitted = view->center();
+        drag(near(QPointF(2, 1), 0, 0), near(QPointF(6, 1), 0, 0));
+        QVERIFY(view->center() != fitted && view->rulers().isEmpty());
+        view->fit();
+
+        // Taken up: a drag from near a corner to near the next measures
+        // between the corners, the view not moved.
+        ruler->click();
+        QVERIFY(view->rulerActive());
+        QCOMPARE(view->cursor().shape(), Qt::CrossCursor);
+        const QPointF still = view->center();
+        drag(near(QPointF(0, 0), 3, -2), near(QPointF(10, 0), -2, 3));
+        QCOMPARE(view->center(), still);
+        QCOMPARE(view->rulers().size(), 1);
+        QLineF first = view->rulers().first();
+        QVERIFY2(same(first.p1(), QPointF(0, 0)) && same(first.p2(), QPointF(10, 0)),
+                 qPrintable(QStringLiteral("%1, %2 to %3, %4").arg(first.x1()).arg(first.y1()).arg(first.x2()).arg(first.y2())));
+        QCOMPARE(view->rulerText(first), QStringLiteral("10 mm"));
+        QCOMPARE(doc->rulerSaid(), QStringLiteral("Ruler: 10 mm (dx 10, dy 0) from 0, 0 to 10, 0"));
+        QVERIFY2(doc->statusLabel()->text().startsWith("Ruler: 10 mm"), qPrintable(doc->statusLabel()->text()));
+        // The pointer moved on: the ruler said, then where it is.
+        send(QEvent::MouseMove, near(QPointF(5, 1), 0, 0), Qt::NoButton, Qt::NoButton);
+        QVERIFY2(doc->statusLabel()->text().startsWith("Ruler: 10 mm (dx 10, dy 0) from 0, 0 to 10, 0 - x = "), qPrintable(doc->statusLabel()->text()));
+        // Drawn: the picture changes with it.
+        const QImage measured = view->picture();
+
+        // From near the top edge (no corner near) to nowhere, with Shift:
+        // the start on the edge, the end straight up from it.
+        drag(near(QPointF(4, 2), 1, -3), near(QPointF(4.4, 4), 0, 0), Qt::LeftButton, Qt::ShiftModifier);
+        QCOMPARE(view->rulers().size(), 2);
+        const QLineF up = view->rulers().last();
+        QVERIFY2(std::abs(up.y1() - 2) < 1e-9 && std::abs(up.x1() - 4) < 0.1, qPrintable(QStringLiteral("%1, %2").arg(up.x1()).arg(up.y1())));
+        QVERIFY2(up.x2() == up.x1() && up.y2() > 3.5, qPrintable(QStringLiteral("%1, %2").arg(up.x2()).arg(up.y2())));
+        // Without Shift, the end where it is let go (nothing near to snap to).
+        drag(near(QPointF(4, 2), 1, -3), near(QPointF(4.4, 4), 0, 0));
+        QVERIFY(std::abs(view->rulers().last().x2() - 4.4) < 0.05 && view->rulers().last().x2() != view->rulers().last().x1());
+        // A curved edge: the disc's, from just outside it.
+        const QPointF rim(15 + std::cos(M_PI / 4), 1 + std::sin(M_PI / 4));
+        drag(near(rim, 3, -3), near(QPointF(15, 4), 0, 0));
+        const QPointF onRim = view->rulers().last().p1();
+        QVERIFY2(std::abs(QLineF(onRim, QPointF(15, 1)).length() - 1) < 0.01 && !same(onRim, view->toModel(near(rim, 3, -3))),
+                 qPrintable(QStringLiteral("%1, %2").arg(onRim.x()).arg(onRim.y())));
+        QCOMPARE(view->rulers().size(), 4);
+        // A click alone measures nothing.
+        drag(near(QPointF(5, 5), 0, 0), near(QPointF(5, 5), 0, 0));
+        QCOMPARE(view->rulers().size(), 4);
+        // The middle button still pans; nothing picked under the pointer.
+        view->setPickLevel(qucs_s::fem::Level::Domain);
+        QSignalSpy picked(view, &GraphicsView::picked);
+        send(QEvent::MouseMove, near(QPointF(5, 1), 0, 0), Qt::NoButton, Qt::NoButton);
+        QCOMPARE(view->hovered(), -1);
+        drag(near(QPointF(5, 1), 0, 0), near(QPointF(5, 1), 0, 0));
+        QCOMPARE(picked.count(), 0);
+        QCOMPARE(view->hovered(), -1);
+        drag(near(QPointF(5, 1), 0, 0), near(QPointF(6, 1), 0, 0), Qt::MiddleButton);
+        QVERIFY(view->center() != still);
+        QCOMPARE(view->rulers().size(), 4);
+        view->setPickLevel(qucs_s::fem::Level::None);
+        view->fit();
+        QVERIFY2(view->picture() != measured, "the rulers drawn after the first are not drawn");
+        shoot(app, "ruler-model");
+
+        // The pen and the ruler one at a time.
+        doc->penButton()->click();
+        QVERIFY(view->penActive() && !view->rulerActive() && !ruler->isChecked());
+        ruler->click();
+        QVERIFY(view->rulerActive() && !view->penActive() && !doc->penButton()->isChecked());
+
+        // Escape: the ruler being drawn, then the rulers, then the ruler.
+        view->setFocus();
+        send(QEvent::MouseButtonPress, near(QPointF(0, 2), 0, 0), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, near(QPointF(3, 2), 0, 0), Qt::NoButton, Qt::LeftButton);
+        QVERIFY(view->measuring());
+        QCOMPARE(view->rulers().size(), 5);
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!view->measuring());
+        QCOMPARE(view->rulers().size(), 4);
+        send(QEvent::MouseButtonRelease, near(QPointF(3, 2), 0, 0), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(view->rulers().size(), 4);
+        QVERIFY(view->rulerActive());
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(view->rulers().isEmpty() && view->rulerActive());
+        QVERIFY2(!doc->statusLabel()->text().startsWith("Ruler"), qPrintable(doc->statusLabel()->text()));
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!view->rulerActive() && !ruler->isChecked());
+        QCOMPARE(view->cursor().shape(), Qt::ArrowCursor);
+        QVERIFY2(view->picture() != measured, "the rulers are still drawn once cleared");
+
+        // Kept as the geometry is built again, and in the picture saved.
+        ruler->click();
+        drag(near(QPointF(0, 0), 2, 2), near(QPointF(0, 2), 2, -2));
+        QCOMPARE(view->rulers().size(), 1);
+        QVERIFY(same(view->rulers().first().p2(), QPointF(0, 2)));
+        QString plate;
+        for (const qucs_s::fem::Node& n : doc->model().geometry().children)
+            if (n.label == QLatin1String("plate")) plate = n.tag;
+        r = call("fem_edit", {{"action", "set"}, {"tag", plate}, {"props", QJsonObject{{"size", QJsonArray{"10", "3"}}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        doc->showGeometry();
+        QVERIFY(std::abs(view->topology()->bounds.height() - 3) < 1e-9);
+        QCOMPARE(view->rulers().size(), 1);
+        QVERIFY(same(view->rulers().first().p2(), QPointF(0, 2)));
+
+        // Claude: fem_plot's rulers, snapped as a drag's ends are.
+        r = call("fem_plot", {{"show", "geometry"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QJsonArray rulers = json(r).value("rulers").toArray();
+        QVERIFY2(rulers.size() == 1 && json(r).value("rulers measure").toString().startsWith("the geometry's unit (mm)"), qPrintable(text(r)));
+        const double off = 2 / view->scale();   // two pixels
+        r = call("fem_plot", {{"rulers", QJsonArray{QJsonValue(QJsonArray{off, -off, 10 - off, off})}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        rulers = json(r).value("rulers").toArray();
+        QCOMPARE(rulers.size(), 2);
+        const QJsonObject drawn = rulers.at(1).toObject();
+        QCOMPARE(drawn.value("from").toArray(), (QJsonArray{0, 0}));
+        QCOMPARE(drawn.value("to").toArray(), (QJsonArray{10, 0}));
+        QCOMPARE(drawn.value("length").toDouble(), 10.0);
+        QCOMPARE(drawn.value("across").toDouble(), 10.0);
+        QCOMPARE(drawn.value("up").toDouble(), 0.0);
+        QCOMPARE(drawn.value("angle").toDouble(), 0.0);
+        QCOMPARE(rulers.at(0).toObject().value("angle").toDouble(), 90.0);
+        QCOMPARE(view->rulers().size(), 2);
+        QVERIFY(failed(call("fem_plot", {{"rulers", QJsonArray{QJsonValue(QJsonArray{1, 2, 3})}}})));
+        QVERIFY(failed(call("fem_plot", {{"rulers", "all"}})));
+        QCOMPARE(view->rulers().size(), 2);
+        r = call("fem_plot", {{"rulers", "clear"}});
+        QVERIFY2(!failed(r) && !json(r).contains("rulers") && view->rulers().isEmpty(), qPrintable(text(r)));
+        QVERIFY2(json(r).value("done").toString().contains("the rulers taken away"), qPrintable(text(r)));
+        // With none and no pen, fem_plot says only what it shows.
+        r = call("fem_plot", {{"show", "geometry"}});
+        QVERIFY2(!failed(r) && !json(r).contains("rulers") && !json(r).contains("pen"), qPrintable(text(r)));
+        ruler->click();
+        QVERIFY(!view->rulerActive());
     }
 
     // A model changed after it was solved: its solution kept on show,

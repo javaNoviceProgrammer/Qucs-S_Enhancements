@@ -287,7 +287,7 @@ void GraphicsView::setPickLevel(Level level)
 {
     a_pickLevel = level;
     a_hovered = -1;
-    setCursor(a_pen ? Qt::CrossCursor : level == Level::None ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    setCursor(restingCursor());
     redraw();
 }
 
@@ -447,6 +447,14 @@ bool GraphicsView::event(QEvent* event)
             return true;
         }
     }
+    // The ruler's Escape too: the one being drawn, the rulers, the ruler.
+    if (event->type() == QEvent::ShortcutOverride && (a_ruler || a_measuring || !a_rulers.isEmpty())) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier) {
+            event->accept();
+            return true;
+        }
+    }
     if (event->type() == QEvent::NativeGesture) {
         auto* g = static_cast<QNativeGestureEvent*>(event);
         if (g->gestureType() == Qt::ZoomNativeGesture) {
@@ -478,6 +486,19 @@ void GraphicsView::mousePressEvent(QMouseEvent* event)
         event->accept();
         return;
     }
+    // With the ruler up, the left button measures from where it is
+    // pressed, snapped (another button pressed meanwhile changes nothing).
+    if (a_measuring) return;
+    if (a_ruler && event->button() == Qt::LeftButton && (a_topology || a_mesh)) {
+        setFocus(Qt::MouseFocusReason);
+        const QPointF start = snapped(toModel(event->position()));
+        a_rulers.append(QLineF(start, start));
+        a_measuring = true;
+        redraw();
+        emit rulersChanged();
+        event->accept();
+        return;
+    }
     a_pressPos = a_lastPos = event->position().toPoint();
     a_pressed = event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton;
     a_dragging = event->button() == Qt::MiddleButton;
@@ -501,6 +522,20 @@ void GraphicsView::mouseMoveEvent(QMouseEvent* event)
         emit pointerMoved(toModel(pos), true);
         return;
     }
+    if (a_measuring && !a_rulers.isEmpty()) {
+        QPointF end = snapped(toModel(event->position()));
+        // With Shift: across or up only.
+        if (event->modifiers() & Qt::ShiftModifier) {
+            const QPointF start = a_rulers.last().p1();
+            if (std::abs(end.x() - start.x()) >= std::abs(end.y() - start.y())) end.setY(start.y());
+            else end.setX(start.x());
+        }
+        a_rulers.last().setP2(end);
+        redraw();
+        emit rulersChanged();
+        emit pointerMoved(toModel(pos), true);
+        return;
+    }
     if (a_pressed && (event->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
         if (!a_dragging && (pos - a_pressPos).manhattanLength() > 4) a_dragging = true;
         if (a_dragging) {
@@ -511,8 +546,9 @@ void GraphicsView::mouseMoveEvent(QMouseEvent* event)
         a_lastPos = pos;
         return;
     }
-    // (With the pen up nothing is picked: nothing lit under the pointer.)
-    if (a_pickLevel != Level::None && !a_pen) {
+    // (With the pen or the ruler up nothing is picked: nothing lit under
+    // the pointer.)
+    if (a_pickLevel != Level::None && !a_pen && !a_ruler) {
         const int h = entityAt(a_pickLevel, pos);
         if (h != a_hovered) {
             a_hovered = h;
@@ -534,11 +570,15 @@ void GraphicsView::mouseReleaseEvent(QMouseEvent* event)
         emit drawingChanged();
         return;
     }
+    if (a_measuring) {
+        if (event->button() == Qt::LeftButton) endMeasuring();
+        return;
+    }
     const bool click = a_pressed && !a_dragging && event->button() == Qt::LeftButton;
     a_pressed = false;
     if (a_dragging) {
         a_dragging = false;
-        setCursor(a_pen ? Qt::CrossCursor : a_pickLevel == Level::None ? Qt::ArrowCursor : Qt::PointingHandCursor);
+        setCursor(restingCursor());
     }
     if (click && a_pickLevel != Level::None) emit picked(a_pickLevel, entityAt(a_pickLevel, event->position()));
 }
@@ -552,15 +592,27 @@ void GraphicsView::keyPressEvent(QKeyEvent* event)
         if (!a_inking && !a_erasing) undoDrawing();
         return;
     }
-    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && (a_inking || a_erasing || a_pen)) {
+    // Escape, as a layout's tab has it: the stroke or the ruler being
+    // drawn, the rulers, then the pen or the ruler put down.
+    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier
+        && (a_inking || a_erasing || a_pen || a_ruler || a_measuring || !a_rulers.isEmpty())) {
         if (a_inking) {
             a_inking = false;
             a_stroke = qucs_s::markup::Stroke();
             redraw();
         } else if (a_erasing) {
             endInking();
-        } else {
+        } else if (a_measuring) {
+            a_measuring = false;
+            if (!a_rulers.isEmpty()) a_rulers.removeLast();
+            redraw();
+            emit rulersChanged();
+        } else if (!a_rulers.isEmpty()) {
+            clearRulers();
+        } else if (a_pen) {
             setPenActive(false);
+        } else {
+            setRulerActive(false);
         }
         return;
     }
@@ -592,6 +644,11 @@ void GraphicsView::contextMenuEvent(QContextMenuEvent* event)
 {
     auto* menu = new QMenu(this);
     menu->addAction(tr("Fit"), this, [this] { fit(); });
+    QAction* rulerAction = menu->addAction(tr("Ruler"));
+    rulerAction->setCheckable(true);
+    rulerAction->setChecked(a_ruler);
+    connect(rulerAction, &QAction::toggled, this, &GraphicsView::setRulerActive);
+    if (!a_rulers.isEmpty()) menu->addAction(tr("Clear the Rulers"), this, [this] { clearRulers(); });
     QAction* gpuAction = menu->addAction(tr("Draw with the GPU"));
     gpuAction->setCheckable(true);
     gpuAction->setChecked(gpu());
@@ -681,7 +738,8 @@ void GraphicsView::paintFrame(QPainter& p, GpuCanvas* gl)
         p.setPen(QColor(200, 40, 40));
         p.drawText(QRectF(10, 26, width() - 20, 40), Qt::AlignLeft | Qt::TextWordWrap, a_plot->problems.join(QLatin1Char('\n')));
     }
-    // What the pen drew, over all of it.
+    // The rulers, then what the pen drew, over all of it.
+    paintRulers(p, c);
     paintStrokes(p);
     a_gl = nullptr;
 }
@@ -702,6 +760,8 @@ void GraphicsView::paintStrokes(QPainter& p)
 void GraphicsView::setPenActive(bool active)
 {
     if (active == a_pen) return;
+    // (One at a time: the ruler put down.)
+    if (active) setRulerActive(false);
     a_pen = active;
     // Put down mid-stroke: the stroke let go, what an eraser took kept.
     if (!active) endInking();
@@ -709,7 +769,7 @@ void GraphicsView::setPenActive(bool active)
         a_hovered = -1;
         redraw();
     }
-    setCursor(active ? Qt::CrossCursor : a_pickLevel == Level::None ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    setCursor(restingCursor());
     emit penActiveChanged(active);
 }
 
@@ -768,6 +828,124 @@ void GraphicsView::eraseAt(QPointF pixel)
         redraw();
         emit drawingChanged();
     }
+}
+
+// ----------------------------------------------------------------------
+// The ruler
+
+Qt::CursorShape GraphicsView::restingCursor() const
+{
+    return a_pen || a_ruler ? Qt::CrossCursor : a_pickLevel == Level::None ? Qt::ArrowCursor : Qt::PointingHandCursor;
+}
+
+void GraphicsView::setRulerActive(bool active)
+{
+    if (active == a_ruler) return;
+    // (One at a time: the pen put down.)
+    if (active) setPenActive(false);
+    a_ruler = active;
+    // Put down mid-drag: the ruler kept as far as it was drawn.
+    if (!active) endMeasuring();
+    if (active && a_hovered >= 0) {
+        a_hovered = -1;
+        redraw();
+    }
+    setCursor(restingCursor());
+    emit rulerActiveChanged(active);
+}
+
+void GraphicsView::endMeasuring()
+{
+    if (!a_measuring) return;
+    a_measuring = false;
+    if (!a_rulers.isEmpty() && a_rulers.last().length() == 0) a_rulers.removeLast();
+    redraw();
+    emit rulersChanged();
+}
+
+void GraphicsView::addRuler(const QLineF& ruler)
+{
+    // (While one is drawn, before it: the drag's is the last.)
+    if (a_measuring && !a_rulers.isEmpty()) a_rulers.insert(a_rulers.size() - 1, ruler);
+    else a_rulers.append(ruler);
+    redraw();
+    emit rulersChanged();
+}
+
+bool GraphicsView::clearRulers()
+{
+    a_measuring = false;
+    if (a_rulers.isEmpty()) return false;
+    a_rulers.clear();
+    redraw();
+    emit rulersChanged();
+    return true;
+}
+
+QPointF GraphicsView::snapped(QPointF point) const
+{
+    if (!a_topology) return point;
+    const Topology& t = *a_topology;
+    const double reach = 6 / a_scale;
+    // A corner of the geometry first, then the nearest point of an edge.
+    if (const int i = t.pointAt(point, reach); i >= 0) return t.vertices[std::size_t(t.points[std::size_t(i)].vertex)];
+    double best = reach;
+    QPointF edge = point;
+    for (const Topology::Segment& seg : t.segments) {
+        if (seg.v0 < 0 || seg.v1 < 0) continue;
+        const QPointF a = t.vertices[std::size_t(seg.v0)], b = t.vertices[std::size_t(seg.v1)];
+        const QPointF ab = b - a;
+        const double len2 = QPointF::dotProduct(ab, ab);
+        const double u = len2 > 0 ? std::clamp(QPointF::dotProduct(point - a, ab) / len2, 0.0, 1.0) : 0.0;
+        const QPointF n = a + u * ab;
+        const double d = std::hypot(point.x() - n.x(), point.y() - n.y());
+        if (d <= best) {
+            best = d;
+            edge = n;
+        }
+    }
+    return edge;
+}
+
+QString GraphicsView::unitName() const
+{
+    if (!a_topology) return QString();
+    return a_topology->unitName == QLatin1String("um") ? QStringLiteral("µm") : a_topology->unitName;
+}
+
+QString GraphicsView::rulerText(const QLineF& ruler) const
+{
+    const QString length = formatNumber(ruler.length(), 6);
+    const QString unit = unitName();
+    return unit.isEmpty() ? length : tr("%1 %2").arg(length, unit);
+}
+
+void GraphicsView::paintRulers(QPainter& p, const Colors& c)
+{
+    if (a_rulers.isEmpty()) return;
+    p.save();
+    QFont font = p.font();
+    font.setPixelSize(11);
+    p.setFont(font);
+    const QFontMetricsF fm(font);
+    for (const QLineF& r : std::as_const(a_rulers)) {
+        const QPointF a = toPixel(r.p1()), b = toPixel(r.p2());
+        p.setPen(QPen(c.ink, 1.2));
+        p.drawLine(a, b);
+        // A tick across each end.
+        const QLineF line(a, b);
+        const QPointF normal = line.length() > 0 ? QPointF(-(b.y() - a.y()), b.x() - a.x()) / line.length() * 5 : QPointF(0, 5);
+        p.drawLine(a - normal, a + normal);
+        p.drawLine(b - normal, b + normal);
+        const QString text = rulerText(r);
+        const QRectF box = fm.boundingRect(text).adjusted(-3, -1, 3, 1);
+        const QRectF at((a + b) / 2 + QPointF(6, -6), box.size());
+        QColor paper = c.background;
+        paper.setAlpha(220);
+        p.fillRect(at, paper);
+        p.drawText(at, Qt::AlignCenter, text);
+    }
+    p.restore();
 }
 
 void GraphicsView::setAxisymmetric(bool on)
