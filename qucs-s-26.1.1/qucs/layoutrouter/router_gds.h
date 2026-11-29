@@ -52,6 +52,11 @@ struct Commit {
     QString target;             ///< the file written (may be the source)
     QString topCell;            ///< the cell the route cell is placed in (empty: the largest top cell)
     QString cell = QStringLiteral("ROUTES");
+    /// The job's route cell: the one whose shapes the routes were made
+    /// without. Only it may be replaced or taken away, and only while it
+    /// holds nothing but routes; any other cell already there with anything
+    /// in it is refused (its shapes were routed around, or are the design's).
+    QString routeCell = QStringLiteral("ROUTES");
     QStringList nets;           ///< the nets written (empty: every routed one)
     bool remove = false;        ///< take the route cell and its placements away instead
 };

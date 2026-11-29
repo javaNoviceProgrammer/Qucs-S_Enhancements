@@ -702,6 +702,35 @@ private slots:
     // reached the view through what was no longer a LayoutDoc: UBSan's
     // downcast on Linux, nothing seen on macOS. The cast below fails there on
     // every platform.)
+    // route_assign_pads took its pads and 'fixed' as given: 1e300 µm made
+    // the router's units out of a double's range, and with 'apply' the job
+    // kept a pad its own file then refused. Pads are held to what a job's
+    // coordinates may be.
+    void padsAreAssignedOnlyWithinRange()
+    {
+        MainGuard guard(app);
+        const QString chip = path("assign.gds");
+        writeChip(chip);
+        QJsonArray nets, pad;
+        pad.append(xy(100, 50));
+        nets.append(QJsonObject{{"name", "h"}, {"start", xy(0, 50)}, {"pads", pad}});
+        QJsonObject r = call("route_setup", {{"path", chip}, {"technology", technology()}, {"nets", nets}, {"terminals", "none"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        for (const QJsonArray& at : {xy(1e300, 0), xy(0, -2e7), QJsonArray{"a", 0}}) {
+            QJsonArray pads;
+            pads.append(at);
+            r = call("route_assign_pads", {{"path", chip}, {"pads", pads}, {"apply", true}});
+            QVERIFY2(failed(r), qPrintable(text(r)));
+            r = call("route_assign_pads", {{"path", chip}, {"fixed", QJsonObject{{"h", at}}}, {"apply", true}});
+            QVERIFY2(failed(r), qPrintable(text(r)));
+        }
+        // The job as it was: its pad, and read again from its file.
+        r = call("route_report", {{"path", chip}, {"what", "job"}});
+        const QJsonObject job = json(r).value("job").toObject();
+        QCOMPARE(job.value("nets").toArray().at(0).toObject().value("pads").toArray().at(0).toObject().value("at").toArray(), xy(100, 50));
+        QVERIFY2(!failed(call("route_run", {{"path", chip}, {"timeout", 60}})), "the job runs");
+    }
+
     void thePanelGoesBeforeItsDocument()
     {
         MainGuard guard(app);
