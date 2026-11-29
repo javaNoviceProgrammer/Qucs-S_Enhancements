@@ -721,6 +721,101 @@ private slots:
         QCOMPARE(again->view()->domainColors().at(std::size_t(r2)), QColor("#20a040"));
     }
 
+    // The colours' rules where the first test's model cannot show them: of
+    // two materials over a domain, the last's; of two objects over it, the
+    // latest's; an array's numbered objects (arr_1, arr_2) its colour; a
+    // colour no part of what an optimization's or a convergence check's
+    // result is of; and one that is no colour said, the view's drawn.
+    void colorRulesAndFingerprints()
+    {
+        const QJsonObject model = QJsonDocument::fromJson(R"({"format": "qucs-s multiphysics 1",
+            "components": [{"unit": "mm", "geometry": [
+                {"type": "rectangle", "label": "base", "position": ["0", "0"], "size": ["3", "1"]},
+                {"type": "rectangle", "label": "top", "position": ["1", "0"], "size": ["1", "1"]},
+                {"type": "rectangle", "label": "cell", "position": ["5", "0"], "size": ["0.5", "0.5"]},
+                {"type": "array", "label": "arr", "input": ["cell"], "count": ["2", "1"], "displacement": ["1", "0"]}],
+              "materials": [{"label": "first", "epsilonr": "2", "selection": {"all": true}},
+                            {"label": "second", "epsilonr": "3", "selection": {"objects": ["top"]}}],
+              "mesh": {"size": "coarse"}}],
+            "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})").object();
+        QJsonObject r = call("fem_model", {{"action", "new"}, {"path", "color_rules"}, {"model", model}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        doc->showGeometry();
+        panel()->setDocument(doc);
+        const std::shared_ptr<const Topology> t = doc->view()->topology();
+        QVERIFY(t != nullptr);
+        QVERIFY2(t->objectNames.contains("arr_1") && t->objectNames.contains("arr_2"), qPrintable(t->objectNames.join(", ")));
+        const int left = t->domainAt(QPointF(0.5, 0.5)), middle = t->domainAt(QPointF(1.5, 0.5)), right = t->domainAt(QPointF(2.5, 0.5));
+        const int copy1 = t->domainAt(QPointF(5.25, 0.25)), copy2 = t->domainAt(QPointF(6.25, 0.25));
+        QVERIFY(left >= 0 && middle >= 0 && right >= 0 && copy1 >= 0 && copy2 >= 0);
+        QVERIFY(left != middle && middle != right && copy1 != copy2);
+        auto tagOf = [](const qucs_s::fem::Node& parent, const QString& label) {
+            for (const qucs_s::fem::Node& n : parent.children)
+                if (n.label == label) return n.tag;
+            return QString();
+        };
+        auto colorsOf = [doc] { return domainColors(*doc->view()->topology(), doc->model()); };
+        const QString first = tagOf(doc->model().materials(), "first"), second = tagOf(doc->model().materials(), "second");
+        const QString base = tagOf(doc->model().geometry(), "base"), top = tagOf(doc->model().geometry(), "top");
+        const QString arr = tagOf(doc->model().geometry(), "arr");
+        // Two materials over the middle: the last's colour there, the first's
+        // elsewhere.
+        QVERIFY(panel()->setNodeColor(first, "#111111"));
+        QVERIFY(panel()->setNodeColor(second, "#222222"));
+        std::vector<QString> c = colorsOf();
+        QCOMPARE(c.at(std::size_t(left)), QStringLiteral("#111111"));
+        QCOMPARE(c.at(std::size_t(middle)), QStringLiteral("#222222"));
+        QCOMPARE(c.at(std::size_t(right)), QStringLiteral("#111111"));
+        // Two objects over the middle: the latest's (top, made after base);
+        // base's where it is alone.
+        QVERIFY(panel()->setNodeColor(base, "#333333"));
+        QVERIFY(panel()->setNodeColor(top, "#444444"));
+        c = colorsOf();
+        QCOMPARE(c.at(std::size_t(left)), QStringLiteral("#333333"));
+        QCOMPARE(c.at(std::size_t(middle)), QStringLiteral("#444444"));
+        QCOMPARE(c.at(std::size_t(right)), QStringLiteral("#333333"));
+        // An array's numbered copies: its colour on each.
+        QVERIFY(panel()->setNodeColor(arr, "#555555"));
+        c = colorsOf();
+        QCOMPARE(c.at(std::size_t(copy1)), QStringLiteral("#555555"));
+        QCOMPARE(c.at(std::size_t(copy2)), QStringLiteral("#555555"));
+        QCOMPARE(doc->view()->domainColors().at(std::size_t(copy2)), QColor("#555555"));
+
+        // What an optimization's and a convergence check's results are of:
+        // the same whatever the colours, not whatever the physics.
+        Model m = doc->model();
+        const qucs_s::fem::Node optimization = m.make("optimization");
+        const qucs_s::fem::Node convergence = m.make("convergence");
+        const QString optimized = optimizationSetup(m, optimization), converged = convergenceSetup(m, convergence);
+        Model recoloured = m;
+        recoloured.find(first)->props.insert("color", "#abcdef");
+        recoloured.find(base)->props.remove("color");
+        QCOMPARE(optimizationSetup(recoloured, optimization), optimized);
+        QCOMPARE(convergenceSetup(recoloured, convergence), converged);
+        Model changed = m;
+        changed.find(first)->props.insert("epsilonr", "7");
+        QVERIFY(optimizationSetup(changed, optimization) != optimized);
+        QVERIFY(convergenceSetup(changed, convergence) != converged);
+
+        // One that is no colour: taken, said, and the view's colour drawn.
+        for (const char* bad : {"notacolour", "#12345", "rgb(1,2,3)"}) {
+            r = call("fem_edit", {{"action", "set"}, {"tag", top}, {"props", QJsonObject{{"color", QString::fromLatin1(bad)}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QVERIFY2(json(r).value("check").toArray().contains(QStringLiteral("color: '%1' is not a colour (#rrggbb or a name); the view's colour is drawn")
+                                                                   .arg(QString::fromLatin1(bad))),
+                     qPrintable(text(r)));
+            QVERIFY(!doc->view()->domainColors().at(std::size_t(middle)).isValid());
+        }
+        for (const char* good : {"red", "#d02020"}) {
+            r = call("fem_edit", {{"action", "set"}, {"tag", top}, {"props", QJsonObject{{"color", QString::fromLatin1(good)}}}});
+            QVERIFY2(!failed(r) && !json(r).contains("check"), qPrintable(text(r)));
+            QCOMPARE(doc->view()->domainColors().at(std::size_t(middle)), QColor(QString::fromLatin1(good)));
+        }
+        doc->setDocChanged(false);
+    }
+
     // The pen, as the other viewers have it, at the toolbar's right with the
     // view's icons after it: a drag draws on the model rather than panning or
     // picking, through the geometry, the mesh and the results; Escape and
