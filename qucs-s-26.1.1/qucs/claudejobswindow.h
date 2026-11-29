@@ -111,6 +111,7 @@ private:
     QPushButton* a_kill = nullptr;
     QComboBox* a_filter = nullptr;
     QTimer* a_clock = nullptr;
+    QString a_detailsOf;       // the job the details are of
     bool a_nameFills = true;   // the Job column follows the window, until the user sizes it
     bool a_fitting = false;    // (fitName() setting it: no user's doing)
 };

@@ -26,8 +26,10 @@
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QTableWidget>
+#include <QTextCursor>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -633,7 +635,30 @@ void ClaudeJobsWindow::showDetails()
         if (!job->detail.isEmpty()) lines << QString() << job->detail;
         text = lines.join(QLatin1Char('\n'));
     }
-    if (a_details->toPlainText() != text) a_details->setPlainText(text);
+    if (a_details->toPlainText() == text) return;
+    const QString shown = job ? job->id : QString();
+    if (shown != a_detailsOf) {
+        // Another job: from its top.
+        a_detailsOf = shown;
+        a_details->setPlainText(text);
+        return;
+    }
+    // The same job, its text changed (its time, each second): where the
+    // reader has scrolled to stays, and what is selected. (Written again
+    // from the top each second, scrolled down it went back up.)
+    QScrollBar* down = a_details->verticalScrollBar();
+    QScrollBar* across = a_details->horizontalScrollBar();
+    const int top = down->value(), left = across->value();
+    const QTextCursor was = a_details->textCursor();
+    const int anchor = was.anchor(), position = was.position();
+    a_details->setPlainText(text);
+    const int end = int(text.size());
+    QTextCursor kept(a_details->document());
+    kept.setPosition(std::min(anchor, end));
+    kept.setPosition(std::min(position, end), QTextCursor::KeepAnchor);
+    a_details->setTextCursor(kept);
+    down->setValue(top);
+    across->setValue(left);
 }
 
 void ClaudeJobsWindow::changeEvent(QEvent* event)

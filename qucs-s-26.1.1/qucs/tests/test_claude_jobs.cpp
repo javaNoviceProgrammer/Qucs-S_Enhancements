@@ -27,12 +27,14 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextCursor>
 #include <QToolButton>
 
 #include <memory>
@@ -508,6 +510,51 @@ private slots:
         // Asked again: asked once.
         QVERIFY(Registry::instance().stop(b));
         QCOMPARE(second, 1);
+    }
+
+    // The details of a job going, scrolled down: there still as its text
+    // changes (its time, each second), what is selected too; another job's
+    // from its top. (Written again each second, they went back up.)
+    void theDetailsStayWhereTheyAreScrolled()
+    {
+        QStringList many;
+        for (int i = 0; i < 200; ++i) many << QStringLiteral("line %1 of what it runs").arg(i);
+        const QString going = aJob("Going", 10);
+        Registry::instance().update(going, [&many](Job& job) { job.detail = many.join('\n'); });
+        const QString other = aJob("Other", 20);
+        Registry::instance().update(other, [&many](Job& job) { job.detail = many.join('\n'); });
+        ClaudeJobsWindow* w = ClaudeJobsWindow::showWindow(nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        w->table()->selectRow(w->rowOf(going));
+        QPlainTextEdit* details = w->details();
+        QScrollBar* bar = details->verticalScrollBar();
+        QVERIFY(bar->maximum() > 20);
+        const int halfway = bar->maximum() / 2;
+        bar->setValue(halfway);
+        QTextCursor chosen(details->document());
+        chosen.setPosition(details->toPlainText().indexOf("line 120"));
+        chosen.setPosition(details->toPlainText().indexOf("line 121"), QTextCursor::KeepAnchor);
+        details->setTextCursor(chosen);
+        bar->setValue(halfway);
+        const QString selected = details->textCursor().selectedText();
+        QCOMPARE(selected, QStringLiteral("line 120 of what it runs") + QChar(0x2029));
+        // Its percentage, then its time: written again, where it was.
+        Registry::instance().update(going, [](Job& job) { job.percent = 11; });
+        QVERIFY(details->toPlainText().contains("11 %"));
+        QCOMPARE(bar->value(), halfway);
+        QCOMPARE(details->textCursor().selectedText(), selected);
+        Registry::instance().update(going, [](Job& job) { job.began = QDateTime::currentDateTime().addSecs(-75); });
+        QVERIFY(details->toPlainText().contains("1 min 15 s"));
+        QCOMPARE(bar->value(), halfway);
+        // Shorter: kept within it.
+        Registry::instance().update(going, [](Job& job) { job.detail = QStringLiteral("short"); });
+        QVERIFY(details->textCursor().position() <= details->toPlainText().size());
+        // Another job: from its top.
+        Registry::instance().update(going, [&many](Job& job) { job.detail = many.join('\n'); });
+        bar->setValue(halfway);
+        w->table()->selectRow(w->rowOf(other));
+        QVERIFY(details->toPlainText().startsWith("Other"));
+        QCOMPARE(bar->value(), 0);
     }
 
     // Kill, below the table: the chosen row's job stopped as its Stop stops
