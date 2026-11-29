@@ -453,6 +453,34 @@ QVector<QVector<Poly>> newMetal(const Problem& problem, const NetResult& route, 
     return newMetalWith(problem, m, route, net, byPlane);
 }
 
+QVector<OpenNotch> openNotches(const Problem& p, const Result& result)
+{
+    QVector<OpenNotch> out;
+    const int planes = int(p.tech.metals.size());
+    bool any = false;
+    for (int l = 0; l < planes; ++l) any = any || p.tech.notchOn(l) > 0;
+    if (!any) return out;
+    const MetalMap m = readMetal(p);
+    for (int n = 0; n < result.nets.size() && n < p.nets.size(); ++n) {
+        const NetResult& r = result.nets.at(n);
+        if (r.status != NetResult::Status::Routed && r.status != NetResult::Status::Kept) continue;
+        std::vector<std::vector<Box>> byPlane;
+        drawn(p, r, n, &byPlane, nullptr, nullptr);
+        for (int l = 0; l < planes; ++l)
+            for (const Poly& q : slotsOf(p, m, n, l, byPlane[std::size_t(l)], r.fills, p.units(p.tech.notchOn(l)))) {
+                // (as verify: one with metal of another in it is no notch)
+                bool foreign = false;
+                m.index[std::size_t(l)].query(boundsOf(q), [&](int j) {
+                    const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
+                    foreign = foreign || (ownerOf(m, s) != n && overlapArea(q, p.metal.at(s).outline) > 0);
+                    return !foreign;
+                });
+                if (!foreign) out.append({n, l, q});
+            }
+    }
+    return out;
+}
+
 Verification verify(const Problem& problem, const Result& result)
 {
     QElapsedTimer timer;

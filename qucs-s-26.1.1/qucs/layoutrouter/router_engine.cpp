@@ -873,7 +873,9 @@ bool Router::Impl::buildStatics()
     const Coord toMetal = p.units(t.toMetal), toTerminal = p.units(t.toTerminal);
 
     // Metal joined into pieces: boxes of a shape are one piece, shapes whose
-    // boxes join are one, and a cut joins the metals over and under it.
+    // boxes join are one - and shapes that touch only at a corner, as the
+    // check on the drawn shapes has them (and a deck: metal meeting at a
+    // point is shorted) - and a cut joins the metals over and under it.
     const int ns = int(p.metal.size());
     std::vector<int> parent(static_cast<std::size_t>(ns));
     std::iota(parent.begin(), parent.end(), 0);
@@ -904,7 +906,11 @@ bool Router::Impl::buildStatics()
         const auto& boxes = planeBoxes[std::size_t(l)];
         for (std::size_t i = 0; i < boxes.size(); ++i)
             metalIndex[std::size_t(l)].query(boxes[i], [&](int j) {
-                if (std::size_t(j) > i && boxes[i].joins(boxes[std::size_t(j)])) unite(planeShape[std::size_t(l)][i], planeShape[std::size_t(l)][std::size_t(j)]);
+                if (std::size_t(j) <= i) return true;
+                const int a = planeShape[std::size_t(l)][i], c = planeShape[std::size_t(l)][std::size_t(j)];
+                if (boxes[i].joins(boxes[std::size_t(j)])
+                    || (find(a) != find(c) && boxes[i].meets(boxes[std::size_t(j)]) && polyDistance(p.metal.at(a).outline, p.metal.at(c).outline) == 0))
+                    unite(a, c);
                 return true;
             });
     }
@@ -2618,10 +2624,76 @@ Result Router::run(const QStringList& which, const QVector<Kept>& kept, const Pr
             Result full = d->runAll(all, {}, progress);
             full.notes.prepend(QStringLiteral("Routing only what changed failed (%1 net(s)); everything was routed again").arg(r.failed()));
             fillNotches(d->p, &full);
-            if (full.failed() <= r.failed()) return full;
+            if (full.failed() <= r.failed()) r = full;
         }
     }
+    closeNotches(&r, progress);
     return r;
+}
+
+// A slot under the notch rule that no fill fits is a fault of the route
+// that leaves it (the lattice does not see slots): each such net routed
+// again with its slot kept out, on that metal, the others' routes kept; a
+// net that leaves one even so is reported as not routed.
+void Router::closeNotches(Result* r, const Progress& progress)
+{
+    QVector<OpenNotch> open = openNotches(d->p, *r);
+    const auto routed = [](const NetResult& x) { return x.status == NetResult::Status::Routed || x.status == NetResult::Status::Kept; };
+    QStringList all;   // the nets routed again, for the note
+    // Three times at most: a way round one slot may leave another.
+    for (int round = 0; round < 3 && !open.isEmpty(); ++round) {
+        QStringList again;
+        for (const OpenNotch& o : std::as_const(open)) {
+            const QString& name = d->p.nets.at(o.net).name;
+            KeepOut k;
+            k.name = QStringLiteral("%1's slot on %2").arg(name, d->p.tech.metals.at(o.metal).name);
+            // (grown by a unit: the metal round the slot only touches the slot
+            // itself, which a keep-out lets be)
+            k.outline = polyOf(boundsOf(o.slot).grown(1));
+            k.metals = {o.metal};
+            d->p.keepOuts.append(k);
+            if (!again.contains(name)) again << name;
+            if (!all.contains(name)) all << name;
+        }
+        QVector<Kept> keep;
+        for (int n = 0; n < r->nets.size() && n < d->p.nets.size(); ++n)
+            if (!again.contains(d->p.nets.at(n).name) && routed(r->nets.at(n))) keep.append({d->p.nets.at(n).name, r->nets.at(n)});
+        if (!d->prepare()) break;
+        Result second = d->runAll(again, keep, progress);
+        fillNotches(d->p, &second);
+        for (int n = 0; n < second.nets.size() && n < r->nets.size(); ++n) {
+            // The routes kept are this run's own: routed, not kept from the last.
+            if (second.nets.at(n).status == NetResult::Status::Kept && r->nets.at(n).status == NetResult::Status::Routed)
+                second.nets[n].status = NetResult::Status::Routed;
+            // A net not routed before is as it was (why it failed, or not run).
+            if (!again.contains(d->p.nets.at(n).name) && !routed(r->nets.at(n))) second.nets[n] = r->nets.at(n);
+        }
+        r->nets = second.nets;
+        for (const PassRow& row : std::as_const(second.passes)) r->passes.append(row);
+        r->statesSearched += second.statesSearched;
+        r->peakBytes = std::max(r->peakBytes, second.peakBytes);
+        r->seconds += second.seconds;
+        open = openNotches(d->p, *r);
+    }
+    if (!all.isEmpty())
+        r->notes << QStringLiteral("%1 net(s) left a slot under the notch rule that no fill fits, and were routed again with it kept out: %2")
+                        .arg(all.size())
+                        .arg(all.join(QStringLiteral(", ")));
+    for (const OpenNotch& o : std::as_const(open)) {
+        NetResult& x = r->nets[o.net];
+        if (!routed(x)) continue;
+        const Box b = boundsOf(o.slot);
+        x.status = NetResult::Status::Failed;
+        x.runs.clear();
+        x.vias.clear();
+        x.fills.clear();
+        x.cells.clear();
+        x.length = 0;
+        x.where = b.centre();
+        x.hasWhere = true;
+        x.reason = QStringLiteral("every way found leaves a slot under the notch rule against its own metal, near (%1, %2) µm, that no fill fits")
+                       .arg(micro(d->p.um(x.where.x)), micro(d->p.um(x.where.y)));
+    }
 }
 
 } // namespace qucs_s::router

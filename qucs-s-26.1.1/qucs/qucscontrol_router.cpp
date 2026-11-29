@@ -857,6 +857,13 @@ QJsonObject QucsControl::routeAssignPads(const QJsonObject& args)
         for (int k = 0; k < pads.size(); ++k)
             if (std::abs(pads[k].x - q.x) + std::abs(pads[k].y - q.y) <= p.units(1)) pad = k;
         if (pad < 0) return errorResult(tr("'fixed': %1's pad (%2, %3) is not among the pads.").arg(it.key()).arg(xy.at(0).toDouble()).arg(xy.at(1).toDouble()));
+        // A pad is one net's: a second given it would be passed over unsaid.
+        for (const auto& [other, taken] : std::as_const(fixed))
+            if (taken == pad)
+                return errorResult(tr("'fixed' gives %1 and %2 the same pad (%3, %4): a pad is paired with one net.")
+                                       .arg(names.at(other), it.key())
+                                       .arg(xy.at(0).toDouble())
+                                       .arg(xy.at(1).toDouble()));
         fixed.append({at, pad});
     }
     const QVector<int> pairing = assignPads(starts, pads, fixed);
