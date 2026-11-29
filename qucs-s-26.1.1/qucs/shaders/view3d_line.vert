@@ -1,7 +1,7 @@
 // Multiphysics 3D's lines: each segment an instance, a quad round it its
 // width in device pixels (square ends, as the CPU's brush), drawn a little
 // toward the eye - an edge on a face shows -, its depth tested; the Cut
-// clips it where it crosses; in perspective, its part nearer the eye than
+// cuts it where it crosses, in 3D; in perspective, its part nearer the eye than
 // the nearest left out.
 #version 440
 layout(location = 0) in float corner;   // 0 to 3, a strip's
@@ -46,6 +46,20 @@ vec4 project(vec3 p, float lift)
 void main()
 {
     vec3 qa = a, qb = b;
+    // (Cut where it crosses the Cut, in 3D, as the CPU cuts it: across the
+    // screen the quad is blended as the picture is, not as the line's own
+    // length is in perspective.)
+    if (clipOn > 0.5) {
+        float ca = dot(qa, clip.xyz), cb = dot(qb, clip.xyz);
+        if (ca > clip.w && cb > clip.w) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            vColor = color;
+            vAlong = 0.0;
+            return;
+        }
+        if (ca > clip.w) qa = qb + (qa - qb) * ((clip.w - cb) / (ca - cb));
+        else if (cb > clip.w) qb = qa + (qb - qa) * ((clip.w - ca) / (cb - ca));
+    }
     if (persp.x > 0.0) {
         float ea = persp.x - dot(qa - center.xyz, toward.xyz), eb = persp.x - dot(qb - center.xyz, toward.xyz);
         if (ea < persp.y && eb < persp.y) {
