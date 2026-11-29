@@ -2596,6 +2596,10 @@ private:
             // its reason - none left not run.
             for (int n = 0; n < r.nets.size(); ++n) {
                 if (r.nets.at(n).status == NetResult::Status::NotRun) bad << QStringLiteral("%1 not run").arg(router.problem().nets.at(n).name);
+                // Given no routes to keep, none is kept from a last run - not
+                // even those a reroute round a slot keeps as they were.
+                if (!how.startsWith(QLatin1String("kept")) && r.nets.at(n).status == NetResult::Status::Kept)
+                    bad << QStringLiteral("%1 kept, though no routes were given to keep").arg(router.problem().nets.at(n).name);
                 dropped += r.nets.at(n).reason.startsWith(QLatin1String("every way found leaves a slot"));
             }
             // (A notch no fill fits is a fault too: the net is routed again
