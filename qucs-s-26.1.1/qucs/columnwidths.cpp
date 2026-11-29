@@ -36,7 +36,11 @@ public:
         header->setSectionResizeMode(QHeaderView::Interactive);
         header->setStretchLastSection(false);
         header->setSectionsMovable(false);
+        // (Resized or shown; its font or style changed - and the header's -,
+        // its contents' widths with them, as ResizeToContents followed them.)
         view->viewport()->installEventFilter(this);
+        view->installEventFilter(this);
+        header->installEventFilter(this);
         connect(header, &QHeaderView::sectionResized, this, [this] {
             if (!a_fitting) a_dragged = true;
         });
@@ -71,7 +75,14 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (event->type() == QEvent::Resize || event->type() == QEvent::Show) later();
+        switch (event->type()) {
+        case QEvent::Resize:
+        case QEvent::Show:
+        case QEvent::FontChange:
+        case QEvent::StyleChange:
+        case QEvent::ApplicationFontChange: later(); break;
+        default: break;
+        }
         return QObject::eventFilter(watched, event);
     }
 

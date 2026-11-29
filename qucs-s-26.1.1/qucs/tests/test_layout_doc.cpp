@@ -758,9 +758,11 @@ private slots:
     }
 
     // The side's lists' columns, each resizable by hand: at first the name
-    // filling the width and the counts as wide as they are; dragged, kept
-    // as dragged (rows coming, the list resized); a handle's double-click,
-    // that column as wide as its contents.
+    // filling the width and the counts as wide as they are - again as the
+    // rows are made again or opened, the list resized, its font changed;
+    // dragged, kept as dragged (rows coming, the list resized); a handle's
+    // double-click, that column as wide as its contents; the header's menu
+    // laying them out again.
     void theListsColumnsAreResizable()
     {
         writeSample(path("columns.gds"), false);
@@ -777,14 +779,62 @@ private slots:
         }
         QTreeWidget* layers = doc->layerList();
         QHeaderView* header = layers->header();
-        // Fitted: the counts' column as wide as its contents, the names' the rest.
-        QTRY_COMPARE(header->sectionSize(0) + header->sectionSize(1), layers->viewport()->width());
-        QVERIFY(header->sectionSize(1) >= header->sectionSizeHint(1));
+        // (fitted: the counts' column as wide as its contents, the names' the rest)
+        const auto fitted = [](QTreeWidget* list) {
+            QHeaderView* h = list->header();
+            return h->sectionSize(0) + h->sectionSize(1) == list->viewport()->width()
+                   && h->sectionSize(1) == std::max(static_cast<QAbstractItemView*>(list)->sizeHintForColumn(1), h->sectionSizeHint(1));
+        };
+        QTRY_VERIFY(fitted(layers));
+        QVERIFY(!qucs_s::columnsDragged(header));
+        // Its rows made again; a row wider in its counts come and gone; the
+        // Cell tree's opened: fitted still.
+        doc->usePalette();
+        QTRY_VERIFY(fitted(layers));
+        const int narrow = header->sectionSize(1);
+        auto* wide = new QTreeWidgetItem({QStringLiteral("x"), QStringLiteral("999,999,999,999,999")});
+        layers->addTopLevelItem(wide);
+        QTRY_VERIFY(header->sectionSize(1) > narrow);
+        QTRY_VERIFY(fitted(layers));
+        delete layers->takeTopLevelItem(layers->indexOfTopLevelItem(wide));
+        QTRY_COMPARE(header->sectionSize(1), narrow);
+        doc->cellTree()->expandAll();
+        QTRY_VERIFY(fitted(doc->cellTree()));
+        // Resized, and its font larger: fitted to the new width and font.
+        const int before = layers->viewport()->width();
+        layers->resize(layers->width() + 30, layers->height());
+        QTRY_VERIFY(layers->viewport()->width() != before);
+        QTRY_VERIFY(fitted(layers));
+        // (its rows' font alone: the header, and so the list's middle, as
+        // tall; a row of counts wider than the header's word)
+        auto* counted = new QTreeWidgetItem({QStringLiteral("y"), QStringLiteral("888,888,888")});
+        layers->addTopLevelItem(counted);
+        QTRY_VERIFY(fitted(layers));
+        const int counts = header->sectionSize(1);
+        const int middle = layers->viewport()->height();
+        QFont big = layers->font();
+        big.setPointSizeF(big.pointSizeF() + 8);
+        header->setFont(header->font());
+        layers->setFont(big);
+        QCOMPARE(layers->viewport()->height(), middle);
+        QTRY_VERIFY(header->sectionSize(1) > counts);
+        QTRY_VERIFY(fitted(layers));
+        delete layers->takeTopLevelItem(layers->indexOfTopLevelItem(counted));
+        // Rows enough for a scroll bar: the list's middle narrower, the list
+        // not - fitted to it.
+        const int across = layers->viewport()->width();
+        QList<QTreeWidgetItem*> many;
+        for (int i = 0; i < 300; ++i) many << new QTreeWidgetItem({QStringLiteral("row %1").arg(i), QStringLiteral("1")});
+        layers->addTopLevelItems(many);
+        QTRY_VERIFY(layers->viewport()->width() < across);
+        QTRY_VERIFY(fitted(layers));
+        qDeleteAll(many);
+        QTRY_VERIFY(layers->viewport()->width() == across);
+        QTRY_VERIFY(fitted(layers));
         QVERIFY(!qucs_s::columnsDragged(header));
         // Dragged: kept, though the list is resized and its rows change.
         header->resizeSection(0, 60);
         QVERIFY(qucs_s::columnsDragged(header));
-        doc->setSidebarShown(true);
         layers->resize(layers->width() + 40, layers->height());
         doc->usePalette();   // (its rows made again)
         QTest::qWait(50);
@@ -792,6 +842,22 @@ private slots:
         // A handle's double-click: that column as wide as its contents.
         emit header->sectionHandleDoubleClicked(0);
         QVERIFY(header->sectionSize(0) > 60);
+        // The header's menu, Fit the Columns: fitted again, not dragged.
+        bool chosen = false;
+        QTimer::singleShot(0, [&chosen] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                for (QAction* a : menu->actions())
+                    if (a->text() == QLatin1String("Fit the Columns")) {
+                        a->trigger();
+                        chosen = true;
+                    }
+                menu->close();
+            }
+        });
+        emit header->customContextMenuRequested(QPoint(5, 5));
+        QVERIFY(chosen);
+        QVERIFY(!qucs_s::columnsDragged(header));
+        QTRY_VERIFY(fitted(layers));
     }
 
     // KLayout's context cell (data/klayout_context.py: a PCell placed, as
