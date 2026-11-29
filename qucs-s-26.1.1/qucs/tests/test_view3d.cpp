@@ -32,6 +32,7 @@
 #include <QTimer>
 #include <QtTest>
 
+#include <algorithm>
 #include <cmath>
 
 using qucs_s::fem::Box3;
@@ -172,6 +173,48 @@ void addSquare(View3D::Scene& s, double y, double z0, const QColor& color, int i
         t.opacity = opacity;
         s.triangles.push_back(t);
     }
+}
+
+/// Two see-through squares one behind the other, across x and z, seen from
+/// the front: blue at y -1, green at y 1, each \a opacity; in the scene's
+/// order front first, or (\a reversed) behind first.
+View3D::Scene layeredScene(bool reversed, float opacity = 0.5f)
+{
+    View3D::Scene s;
+    addSquare(s, -1, -0.5, QColor(40, 60, 230), 1, opacity);
+    addSquare(s, 1, -0.5, QColor(40, 200, 60), 2, opacity);
+    if (reversed) std::reverse(s.triangles.begin(), s.triangles.end());
+    return s;
+}
+
+/// Whether two colours are within \a by in each channel.
+bool near(QRgb a, QRgb b, int by)
+{
+    return std::abs(qRed(a) - qRed(b)) <= by && std::abs(qGreen(a) - qGreen(b)) <= by && std::abs(qBlue(a) - qBlue(b)) <= by;
+}
+
+QString rgbText(QRgb c)
+{
+    return QStringLiteral("(%1, %2, %3)").arg(qRed(c)).arg(qGreen(c)).arg(qBlue(c));
+}
+
+/// How many pixels of \a image are \a color's, each channel within 40.
+int pixelsOf(const QImage& image, QRgb color)
+{
+    int n = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x) n += near(image.pixel(x, y), color, 40);
+    return n;
+}
+
+/// The box round \a image's pixels of \a color, each channel within 40.
+QRect boxOf(const QImage& image, QRgb color)
+{
+    QRect r;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (near(image.pixel(x, y), color, 40)) r |= QRect(x, y, 1, 1);
+    return r;
 }
 
 /// How many pixels of row \a y are not the background's.
@@ -435,6 +478,161 @@ private slots:
         QCOMPARE(picture(solid).pixel(x, y), b.pixel(x, y));
     }
 
+    // Two see-through layers over each other: the farther drawn first - the
+    // pixel as the formula has it, opacity × the front's lit colour over the
+    // rest × (opacity × the back's over the background), within 2 -, the
+    // same in either order in the scene; drawn nearest first, it would be
+    // the back's over the front's.
+    void seeThroughLayersFarthestFirst()
+    {
+        auto pictureOf = [](const View3D::Scene& s) {
+            View3D v;
+            v.resize(400, 300);
+            v.setScene(s, true);
+            v.viewFrom(View3D::Preset::Front);
+            return v.picture();
+        };
+        View3D::Scene front, back;
+        addSquare(front, -1, -0.5, QColor(40, 60, 230), 1);
+        addSquare(back, 1, -0.5, QColor(40, 200, 60), 2);
+        const int x = 200, y = 150;
+        const QRgb f = pictureOf(front).pixel(x, y), b = pictureOf(back).pixel(x, y);
+        const QRgb bg = View3D().palette().color(QPalette::Base).rgb();
+        auto over = [](QRgb top, QRgb under, double a) {
+            auto mix = [a](int t, int u) { return int(std::lround(a * t + (1 - a) * u)); };
+            return qRgb(mix(qRed(top), qRed(under)), mix(qGreen(top), qGreen(under)), mix(qBlue(top), qBlue(under)));
+        };
+        const QRgb expected = over(f, over(b, bg, 0.5), 0.5), wrong = over(b, over(f, bg, 0.5), 0.5);
+        QVERIFY(!near(expected, wrong, 10));
+        for (bool reversed : {false, true}) {
+            const QRgb got = pictureOf(layeredScene(reversed)).pixel(x, y);
+            QVERIFY2(near(got, expected, 2), qPrintable(QStringLiteral("%1 against %2").arg(rgbText(got), rgbText(expected))));
+        }
+    }
+
+    // In perspective what is blended across a triangle is weighed by 1 / its
+    // distance: a floor going away from the eye, its colour from red near to
+    // blue far, drawn as two triangles as it is drawn as 64 strips (each
+    // strip's corners their own colours) - within 4 of it at all but 0.5 %
+    // of its smooth pixels; blended as the picture is, the middle of it
+    // tens apart.
+    void perspectiveBlendsByDistance()
+    {
+        auto floor = [](int strips) {
+            View3D::Scene s;
+            auto colorAt = [](double u) { return QColor::fromRgbF(1 - u, 0.1, u); };
+            for (int i = 0; i < strips; ++i) {
+                const double u0 = double(i) / strips, u1 = double(i + 1) / strips, y0 = -1 + 4 * u0, y1 = -1 + 4 * u1;
+                const Vec3 a{-1, y0, 0}, b{1, y0, 0}, c{1, y1, 0}, d{-1, y1, 0};
+                for (const auto& [tri, us] : {std::pair{std::array<Vec3, 3>{a, b, c}, std::array<double, 3>{u0, u0, u1}},
+                                              std::pair{std::array<Vec3, 3>{a, c, d}, std::array<double, 3>{u0, u1, u1}}}) {
+                    View3D::Triangle t;
+                    t.p = tri;
+                    t.shaded = true;
+                    t.colors = {colorAt(us[0]), colorAt(us[1]), colorAt(us[2])};
+                    s.triangles.push_back(t);
+                }
+            }
+            return s;
+        };
+        auto pictureOf = [](const View3D::Scene& s) {
+            View3D v;
+            v.resize(400, 300);
+            v.setScene(s, true);
+            v.setDirection(-90, 25);
+            v.setPerspective(true);
+            v.fit();
+            return v.picture();
+        };
+        const QImage whole = pictureOf(floor(1)), strips = pictureOf(floor(64));
+        const double apart = differingInside(strips, whole, 4);
+        qInfo("the floor as two triangles: %.3f %% of its smooth pixels more than 4 from it as strips", 100 * apart);
+        QVERIFY(apart < 0.005);
+    }
+
+    // In perspective a line on a face, and a dot, drawn toward the eye as
+    // orthographic: a tilted face's line across it shown at all but 5 % of
+    // the pixels it has alone, its dot all of them.
+    void linesOnFacesShowInPerspective()
+    {
+        const QRgb lineColor = qRgb(250, 0, 250), dotColor = qRgb(0, 230, 230);
+        auto sceneOf = [&](bool withFace) {
+            View3D::Scene s;
+            // A face tilted about x: y = z.
+            const Vec3 a{-1, -1, -1}, b{1, -1, -1}, c{1, 1, 1}, d{-1, 1, 1};
+            if (withFace)
+                for (const auto& tri : {std::array<Vec3, 3>{a, b, c}, std::array<Vec3, 3>{a, c, d}}) {
+                    View3D::Triangle t;
+                    t.p = tri;
+                    t.color = QColor(150, 150, 150);
+                    s.triangles.push_back(t);
+                }
+            View3D::Line l;
+            l.a = Vec3{-0.9, -0.3, -0.3};
+            l.b = Vec3{0.9, 0.4, 0.4};
+            l.color = QColor::fromRgb(lineColor);
+            s.lines.push_back(l);
+            View3D::Dot dot;
+            dot.p = Vec3{0.2, 0.6, 0.6};
+            dot.color = QColor::fromRgb(dotColor);
+            dot.radius = 3;
+            s.dots.push_back(dot);
+            s.bounds.add(a);
+            s.bounds.add(c);
+            return s;
+        };
+        auto pictureOf = [](const View3D::Scene& s) {
+            View3D v;
+            v.resize(400, 300);
+            v.setScene(s, true);
+            v.setDirection(-70, 20);
+            v.setPerspective(true);
+            v.fit();
+            return v.picture();
+        };
+        const QImage alone = pictureOf(sceneOf(false)), on = pictureOf(sceneOf(true));
+        const int lineAlone = pixelsOf(alone, lineColor), lineOn = pixelsOf(on, lineColor);
+        const int dotAlone = pixelsOf(alone, dotColor), dotOn = pixelsOf(on, dotColor);
+        qInfo("on the face: the line %d of its %d pixels, the dot %d of %d", lineOn, lineAlone, dotOn, dotAlone);
+        QVERIFY(lineAlone > 100 && dotAlone > 10);
+        QVERIFY(lineOn >= 0.95 * lineAlone);
+        QCOMPARE(dotOn, dotAlone);
+    }
+
+    // Fit in perspective centres what is drawn, its near corners larger: an
+    // elongated box from a corner, its margins left and right, top and
+    // bottom, within 2 pixels of each other (the axes' corner left out).
+    void perspectiveFitCentred()
+    {
+        View3D view;
+        view.resize(400, 300);
+        View3D::Scene s = boxScene(1);
+        for (View3D::Triangle& t : s.triangles)
+            for (Vec3& p : t.p) p = Vec3{p.x * 2, p.y, p.z};
+        s.lines.clear();
+        s.dots.clear();
+        view.setScene(s, true);
+        view.setDirection(-20, 35);
+        view.setPerspective(true);
+        view.fit();
+        const QImage image = view.picture();
+        const QRgb background = view.palette().color(QPalette::Base).rgb();
+        int x0 = image.width(), x1 = -1, y0 = image.height(), y1 = -1;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                if (x < 80 && y > image.height() - 80) continue;
+                if ((image.pixel(x, y) & 0xffffff) == (background & 0xffffff)) continue;
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+            }
+        const int left = x0, right = image.width() - 1 - x1, top = y0, bottom = image.height() - 1 - y1;
+        qInfo("margins: left %d, right %d, top %d, bottom %d", left, right, top, bottom);
+        QVERIFY(std::abs(left - right) <= 2);
+        QVERIFY(std::abs(top - bottom) <= 2);
+    }
+
     // The GPU draws what the CPU draws: a box's faces, a field's blended
     // colours over its top, the mesh's and the box's edges, its corners'
     // dots, the axes and the cut's words over them - from the corner, the
@@ -537,6 +735,47 @@ private slots:
         view.setPerspective(false);
         view.setDirection(-30, 20);
         QVERIFY(compare(QStringLiteral("glass")) < 0.04);
+        // Two see-through layers over each other, in either order in the
+        // scene: the middle pixel the CPU's, within 4. A new see-through
+        // scene, the camera not turned: put in order all the same.
+        auto middle = [&](const QString& what) {
+            const QImage gpu = canvas->grabFramebuffer(), cpu = view.picture(view.devicePixelRatioF());
+            const QRgb g = gpu.pixel(gpu.width() / 2, gpu.height() / 2), c = cpu.pixel(cpu.width() / 2, cpu.height() / 2);
+            qInfo("%s: the middle %s on the GPU, %s on the CPU", qPrintable(what), qPrintable(rgbText(g)), qPrintable(rgbText(c)));
+            return near(g, c, 4);
+        };
+        view.viewFrom(View3D::Preset::Front);
+        QVERIFY(!canvas->grabFramebuffer().isNull());
+        view.setScene(layeredScene(false), true);
+        QVERIFY(middle(QStringLiteral("layers")));
+        view.setScene(layeredScene(true), true);
+        QVERIFY(middle(QStringLiteral("layers reversed")));
+        // A line across the Cut in perspective: cut where it crosses, as the
+        // CPU cuts it - the box round its pixels the CPU's within 4 device
+        // pixels a side (the CPU's square brush, the GPU's quad).
+        View3D::Scene crossing;
+        View3D::Line l;
+        l.a = Vec3{-1, -1, -1};
+        l.b = Vec3{1, 1, 1};
+        l.color = QColor(255, 200, 0);
+        l.width = 3;
+        crossing.lines.push_back(l);
+        view.setScene(crossing, true);
+        view.viewFrom(View3D::Preset::Front);
+        view.setPerspective(true);
+        view.fit();
+        view.setClip(0, 0.5);
+        {
+            const QImage gpu = canvas->grabFramebuffer(), cpu = view.picture(view.devicePixelRatioF());
+            const QRect g = boxOf(gpu, qRgb(255, 200, 0)), c = boxOf(cpu, qRgb(255, 200, 0));
+            qInfo("a line across the Cut in perspective: from (%d, %d) to (%d, %d) on the GPU, (%d, %d) to (%d, %d) on the CPU", g.left(), g.top(),
+                  g.right(), g.bottom(), c.left(), c.top(), c.right(), c.bottom());
+            QVERIFY(c.width() > 100 && c.height() > 100);
+            QVERIFY(std::abs(g.left() - c.left()) <= 4 && std::abs(g.right() - c.right()) <= 4);
+            QVERIFY(std::abs(g.top() - c.top()) <= 4 && std::abs(g.bottom() - c.bottom()) <= 4);
+        }
+        view.setClip(-1, 0.5);
+        view.setPerspective(false);
         // Off: the CPU's, a view made after too.
         qucs_s::gpu::setWanted(qucs_s::gpu::Viewer::Multiphysics3D, false);
         QVERIFY(!view.gpu());

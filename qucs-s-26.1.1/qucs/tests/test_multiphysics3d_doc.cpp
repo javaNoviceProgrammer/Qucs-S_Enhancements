@@ -1468,6 +1468,15 @@ private slots:
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"show", "mesh"}, {"azimuth", 30}, {"elevation", 20}, {"zoom", 2}});
         QVERIFY2(!failed(r) && doc->show() == Multiphysics3DDoc::Show::Mesh, qPrintable(text(r)));
         QCOMPARE(doc->view()->azimuth(), 30.0);
+        QVERIFY(!json(r).value(QStringLiteral("camera")).toObject().value(QStringLiteral("perspective")).toBool());
+        // In perspective, said; refused as a word; orthographic again.
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"perspective", true}});
+        QVERIFY2(!failed(r) && doc->view()->perspective() && json(r).value(QStringLiteral("camera")).toObject().value(QStringLiteral("perspective")).toBool(),
+                 qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"perspective", "yes"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("true or false")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"perspective", false}});
+        QVERIFY2(!failed(r) && !doc->view()->perspective(), qPrintable(text(r)));
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", group}});
         QVERIFY2(!failed(r) && doc->show() == Multiphysics3DDoc::Show::Plot && doc->plotGroup() == group, qPrintable(text(r)));
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"expression", "T"}, {"contours", true}});
@@ -2482,6 +2491,27 @@ private slots:
         int seeThrough = 0;
         for (const View3D::Triangle& x : doc->view()->scene().triangles) seeThrough += x.opacity < 1;
         QVERIFY(seeThrough > 0);
+        // A face between the core and the cladding opaque, in the core's
+        // colour; the cladding's own faces see-through, in the cladding's.
+        int between = 0;
+        for (const View3D::Triangle& x : doc->view()->scene().triangles) {
+            if (x.id < 0) continue;
+            const Topology3::Face& f = t.faces[std::size_t(x.id)];
+            if (f.back == wireCore || f.front == wireCore) {
+                QCOMPARE(x.opacity, 1.0f);
+                QCOMPARE(x.color, Multiphysics3DDoc::domainColor(wireCore));
+                between += cladding.contains(f.back) || cladding.contains(f.front);
+            } else {
+                QCOMPARE(x.opacity, Multiphysics3DDoc::kTransparentOpacity);
+                QCOMPARE(x.color, Multiphysics3DDoc::domainColor(cladding.contains(f.back) ? f.back : f.front));
+            }
+        }
+        QVERIFY(between > 0);
+        // Chosen, see-through: its faces lit, still see-through.
+        panel()->selectNode(oxide);
+        int litSeeThrough = 0;
+        for (const View3D::Triangle& x : doc->view()->scene().triangles) litSeeThrough += x.color == highlight && x.opacity < 1;
+        QVERIFY(litSeeThrough > 0);
         r = call(QStringLiteral("fem_describe"), {{"path", file}});
         QVERIFY2(!failed(r) && text(r).contains(QStringLiteral("\"transparent\"")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", oxide}, {"visibility", "shown"}});

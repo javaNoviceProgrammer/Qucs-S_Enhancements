@@ -4435,6 +4435,12 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         if (!presets.contains(camera)) return errorResult(tr("'camera' is top, front, side or iso"));
         doc->view()->viewFrom(presets.value(camera));
     }
+    // (Perspective or orthographic: before the zoom, which fits the view.)
+    if (args.contains(QLatin1String("perspective"))) {
+        if (!args.value(QLatin1String("perspective")).isBool()) return errorResult(tr("'perspective' is true or false"));
+        doc->view()->setPerspective(args.value(QLatin1String("perspective")).toBool());
+        doc->view()->fit();
+    }
     if (args.contains(QLatin1String("azimuth")) || args.contains(QLatin1String("elevation")))
         doc->view()->setDirection(args.value(QLatin1String("azimuth")).toDouble(doc->view()->azimuth()),
                                   args.value(QLatin1String("elevation")).toDouble(doc->view()->elevation()));
@@ -4446,7 +4452,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
     }
     if (shownWhat.isEmpty()) {
         if (camera.isEmpty() && !args.contains(QLatin1String("azimuth")) && !args.contains(QLatin1String("elevation")) && !args.contains(QLatin1String("zoom"))
-            && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))) {
+            && !args.contains(QLatin1String("perspective")) && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))) {
             QStringList groups;
             for (const FNode& c : doc->model().results().children)
                 if (c.type == QLatin1String("plotgroup3d")) groups << QStringLiteral("%1 (%2)").arg(c.tag, c.name());
@@ -4458,7 +4464,9 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                     : doc->show() == Multiphysics3DDoc::Show::Mesh ? tr("the mesh") : tr("the geometry");
     }
     QJsonObject o{{QStringLiteral("shown"), shownWhat},
-                  {QStringLiteral("camera"), QJsonObject{{QStringLiteral("azimuth"), doc->view()->azimuth()}, {QStringLiteral("elevation"), doc->view()->elevation()}}},
+                  {QStringLiteral("camera"), QJsonObject{{QStringLiteral("azimuth"), doc->view()->azimuth()},
+                                                         {QStringLiteral("elevation"), doc->view()->elevation()},
+                                                         {QStringLiteral("perspective"), doc->view()->perspective()}}},
                   {QStringLiteral("picture"), tr("screenshot takes a picture of it")}};
     if (doc->show() == Multiphysics3DDoc::Show::Plot) o.insert(QStringLiteral("plot group"), doc->plotGroup());
     if (reused3) o.insert(QStringLiteral("reused"), tr("%1 has these plots already: shown, not made again").arg(group));
