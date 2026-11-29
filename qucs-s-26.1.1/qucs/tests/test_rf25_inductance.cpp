@@ -1504,9 +1504,11 @@ private slots:
     // edgeKey()'s nanometre and it paired with nothing. An octagonal
     // spiral of two metals read R at direct current 3.3 % over its own at 6
     // across and 1.5 % at 8. Here a pad far off has its lower edge 0.9 nm
-    // above each of a spiral's mitre corners: 16 sides inside the spiral
-    // paired with nothing, and its R 0.64 % over its own alone; now none,
-    // and its R as alone.
+    // above each of a spiral's mitre corners, and above four of them another
+    // 1.8 nm, the runs chained to it: 32 sides inside the spiral paired with
+    // nothing and it in pieces, no loop; now none, and its R as alone. A twin
+    // found by where the snapped corner went, not where it was: 16. (Its
+    // first form, pads 0.9 nm above corners along x alone, passed that.)
     void anOctagonalSpiralsCellsMeetAcrossItsMitres()
     {
         const rf::Stack stack = grounded(4.1, 6e-6, 3e-6, 3e7);
@@ -1518,26 +1520,39 @@ private slots:
         const rf::MeshSettings how = likeTheTab(25, 6);
         const rf::Mesh alone = rf::meshOf({spiral}, how, stack, 1e9);
         QVERIFY2(alone.ok(), qPrintable(alone.problems.join(" | ")));
-        // (The corners with one side along x and the other slanted: the
-        //  mitres' columns' - each line's y once.)
+        // (Where a corner with a side along x - a mitre's column's, on its
+        //  slanted side - is also a corner of a turned segment's cell, none
+        //  of whose sides is along x or y: the twins, each line's y once.)
         const double tol = 1e-6;
-        QList<double> mitres;
+        QList<QPointF> upright, turned;
         for (const rf::MeshCell& c : alone.cells)
             for (int i = 0, n = int(c.outline.size()); i < n; ++i) {
                 const QPointF p = c.outline.at(i), u = c.outline.at((i + n - 1) % n) - p, v = c.outline.at((i + 1) % n) - p;
-                const auto alongX = [&](QPointF d) { return std::abs(d.y()) <= tol && std::abs(d.x()) > tol; };
-                const auto slanted = [&](QPointF d) { return std::abs(d.x()) > tol && std::abs(d.y()) > tol; };
-                if (!((alongX(u) && slanted(v)) || (alongX(v) && slanted(u)))) continue;
-                if (std::none_of(mitres.cbegin(), mitres.cend(), [&](double y) { return std::abs(y - p.y()) < 0.01; })) mitres << p.y();
+                const auto axis = [&](QPointF d) { return (std::abs(d.x()) <= tol) != (std::abs(d.y()) <= tol); };
+                (axis(u) || axis(v) ? upright : turned) << p;
             }
+        QList<double> mitres;
+        for (const QPointF& p : std::as_const(turned)) {
+            if (std::none_of(upright.cbegin(), upright.cend(), [&](QPointF q) { return std::abs(q.x() - p.x()) < 1e-4 && std::abs(q.y() - p.y()) < 1e-4; }))
+                continue;
+            if (std::none_of(mitres.cbegin(), mitres.cend(), [&](double y) { return std::abs(y - p.y()) < 0.01; })) mitres << p.y();
+        }
         QVERIFY2(mitres.size() >= 6, qPrintable(QString::number(mitres.size())));
         QList<rf::Conductor> all{spiral};
+        const auto pad = [&all](double x0, double y0, double w, double h) {
+            rf::Conductor c;
+            c.layer = QStringLiteral("M1");
+            c.outline = QPolygonF(QList<QPointF>{{x0, y0}, {x0 + w, y0}, {x0 + w, y0 + h}, {x0, y0 + h}});
+            all << c;
+        };
         for (int k = 0; k < std::min(int(mitres.size()), 8); ++k) {
-            rf::Conductor pad;
-            pad.layer = QStringLiteral("M1");
-            const double x0 = 400 + 200 * k, y0 = mitres.at(k) + 0.0009;
-            pad.outline = QPolygonF(QList<QPointF>{{x0, y0}, {x0 + 100, y0}, {x0 + 100, y0 + 10}, {x0, y0 + 10}});
-            all << pad;
+            const double x0 = 400 + 200 * k;
+            pad(x0, mitres.at(k) + 0.0009, k < 4 ? 10 : 100, 10);
+            // (And on the first four, a pad of many cells 1.8 nm above, its
+            //  edge the run's most common: the corner moved 1.8 nm, past a
+            //  nanometre from its twin, which is found by where the corner
+            //  was, not where it went.)
+            if (k < 4) pad(x0 + 30, mitres.at(k) + 0.0018, 120, 2);
         }
         const rf::Mesh mesh = rf::meshOf(all, how, stack, 1e9);
         QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
