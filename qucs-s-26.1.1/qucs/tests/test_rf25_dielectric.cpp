@@ -468,6 +468,47 @@ private slots:
         QVERIFY2(edge < everywhere && edge > flushAir, qPrintable(QStringLiteral("an edge 30 µm off: %1 fF").arg(edge * 1e15)));
     }
 
+    // A substrate cut aslant across the plate's cells: the panels under a
+    // metal where a slanted side crosses it are triangles and pentagons, not
+    // rectangles, and their fields are averaged over points of them - two of
+    // a right triangle's four were on its long side, where its own field is
+    // half what it is inside it, and the plate read -28 fF. Cut to a square
+    // turned 45 degrees round it, half a diagonal d across, it is between the
+    // squares inside and round that, and falls as d does; turned less, it is
+    // the square's within a little.
+    void aSubstrateCutAslantIsBetweenTheSquaresInAndRoundIt()
+    {
+        const rf::Layers layers = substrate(9.8);
+        const QList<rf::ChargedCell> cells = plate(100, 100e-6);
+        rf::Layers air = layers;
+        air.slabs[0].epsr = 1;
+        const double bare = capacitance(coefficients(air, cells));
+        const auto turned = [](double half, double degrees) {
+            const double a = degrees * M_PI / 180, c = std::cos(a), s = std::sin(a);
+            QPolygonF q;
+            for (const QPointF v : {QPointF(-half, -half), QPointF(half, -half), QPointF(half, half), QPointF(-half, half)})
+                q << QPointF(50 + c * v.x() - s * v.y(), 50 + s * v.x() + c * v.y());
+            return q;
+        };
+        QStringList said;
+        double last = 0;
+        for (const double d : {120.0, 100.0, 95.0, 90.0, 75.0, 60.0}) {
+            const double diamond = ended(layers, cells, {turned(d / std::sqrt(2.0), 45)}, 1, &said);
+            const double inside = ended(layers, cells, {square(50 - d / 2, 50 + d / 2)}, 1, &said);
+            const double round = ended(layers, cells, {square(50 - d, 50 + d)}, 1, &said);
+            QVERIFY2(diamond > inside && diamond < round && diamond > bare && (last == 0 || diamond < last),
+                     qPrintable(QStringLiteral("d %1 µm: %2 fF, the squares in and round it %3 and %4, the last %5 | %6")
+                                    .arg(d).arg(diamond * 1e15).arg(inside * 1e15).arg(round * 1e15).arg(last * 1e15).arg(said.join(" | "))));
+            last = diamond;
+        }
+        const double straight = ended(layers, cells, {turned(80, 0)}, 1, &said);
+        for (const double degrees : {1.0, 15.0, 30.0, 45.0}) {
+            const double c = ended(layers, cells, {turned(80, degrees)}, 1, &said);
+            QVERIFY2(std::abs(c / straight - 1) < 0.015,
+                     qPrintable(QStringLiteral("turned %1 degrees: %2 fF, straight %3").arg(degrees).arg(c * 1e15).arg(straight * 1e15)));
+        }
+    }
+
     // Under a metal lid, the layer
     // that ends being the top one, the lid on it: its top is the lid's, with
     // no face of its own, as a bottom on the ground is the ground's. A plate
