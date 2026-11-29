@@ -29,6 +29,7 @@
 #include "rf25/rf25_model.h"
 #include "rf25doc.h"
 
+#include <QColor>
 #include <QPointer>
 #include <QDir>
 #include <QFileInfo>
@@ -1717,6 +1718,14 @@ QJsonObject QucsControl::femEdit(const QJsonObject& args)
                         if (!e.isValid())
                             checked << tr("%1: %2 does not read as an expression here (%3)").arg(it.key(), text.trimmed(), e.error());
                     }
+                }
+                // A colour that is none: said, and the view's colour drawn
+                // (taken, as a file's would be read).
+                if (def != nullptr && def->kind == PropertyDef::Color) {
+                    const QString text = v.toString().trimmed();
+                    if (!v.isString() || (!text.isEmpty() && !QColor::fromString(text).isValid()))
+                        checked << tr("%1: '%2' is not a colour (#rrggbb or a name); the view's colour is drawn")
+                                       .arg(it.key(), v.isString() ? text : QString::fromUtf8(QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact)));
                 }
                 if (def != nullptr && def->kind == PropertyDef::Expression && !def->unit.isEmpty()
                     && def->unit != QLatin1String("length") && def->unit != QLatin1String("angle") && v.isString())
