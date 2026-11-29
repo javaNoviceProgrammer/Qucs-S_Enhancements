@@ -23,7 +23,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 
 namespace qucs_s::fem::detail {
@@ -133,6 +135,9 @@ private:
     bool newton(double mass, const std::vector<double>* history, double inertia, int maxIterations, double tolerance, QString* error);
     /// A mid-edge degree of freedom's pressure: its ends' mean (linear).
     void pressureBetween();
+    /// Triangle \a t's corner \a k's pressure, its index in the values (a
+    /// thin wall's side's own).
+    std::size_t pressureAt(int t, int k) const;
     /// The volume flow through a feature's boundaries (m³/s) along its own
     /// sense: into an inlet, out of an outlet, along a fan's direction.
     double flowThrough(int feature) const;
@@ -155,7 +160,10 @@ private:
 
     std::vector<int> a_eq;                  // by value: its equation, -1 none, -3 fixed
     std::vector<int> a_fixedBy;             // by value: the condition's feature that fixes it (-2 the axis, -3 a held pressure)
-    std::vector<int> a_mids;                // by dof >= nodes: its edge's ends (2 each)
+    /// A thin wall's: by triangle and corner, the pressure of its side
+    /// where a wall's node has one of each (an extra unknown after the
+    /// field's 3n values, -1: the node's own), and each extra's node.
+    std::vector<int> a_split, a_extraNode;
     int a_neq = 0;
     std::unique_ptr<SparseLu<double>> a_lu;
     std::vector<int> a_outer, a_inner;
@@ -397,20 +405,28 @@ bool FlowProblem::setup(QString* error)
             if (b < 0 || b >= int(nb) || sides[std::size_t(b)] == 0) continue;
             if (a_axis[std::size_t(b)]) continue;
             if (c.kind == Condition::Wall && everywhere && sides[std::size_t(b)] == 2) continue;
-            if (c.kind == Condition::Fan) {
-                a_fans[std::size_t(info.fan)].on[std::size_t(b)] = 1;
-                if (sides[std::size_t(b)] == 2) {
-                    a_fanOf[std::size_t(b)] = info.fan;
-                    continue;
-                }
-            } else if (c.kind != Condition::Wall && sides[std::size_t(b)] == 2) {
+            if (c.kind != Condition::Wall && c.kind != Condition::Fan && sides[std::size_t(b)] == 2) {
                 problem(tr("%1: boundary %2 has the fluid on both sides - an inlet, an outlet or a slip is on the edge of the flow")
                             .arg(feature.name())
                             .arg(b + 1));
                 continue;
             }
-            a_conditions[std::size_t(b)] = c;
-            if (sides[std::size_t(b)] == 2) a_fanOf[std::size_t(b)] = -1;
+            // The last feature's: what was there before let go - a fan's
+            // boundary no longer its (a wall picked before a fan inside the
+            // flow stayed a wall, the fan's flow 0).
+            const std::size_t bi = std::size_t(b);
+            if (a_fanOf[bi] >= 0) a_fans[std::size_t(a_fanOf[bi])].on[bi] = 0;
+            a_fanOf[bi] = -1;
+            if (a_conditions[bi].kind == Condition::Fan) a_fans[std::size_t(a_features[std::size_t(a_conditions[bi].feature)].fan)].on[bi] = 0;
+            a_conditions[bi] = Condition();
+            if (c.kind == Condition::Fan) {
+                a_fans[std::size_t(info.fan)].on[bi] = 1;
+                if (sides[bi] == 2) {
+                    a_fanOf[bi] = info.fan;
+                    continue;
+                }
+            }
+            a_conditions[bi] = c;
         }
     }
     // An interior fan's band: the triangles with a corner on its line, the
@@ -501,8 +517,63 @@ bool FlowProblem::setup(QString* error)
     // The equations: u and v at each of the flow's nodes, p at its
     // triangles' corners - those a condition fixes fixed.
     const int N = sp.size(), nn = int(mesh.nodes.size());
-    a_eq.assign(std::size_t(3 * N), -1);
-    a_fixedBy.assign(std::size_t(3 * N), -1);
+    // A thin wall (a Wall inside the flow): its nodes' pressure one of each
+    // side - the triangles round a node apart where the wall parts them,
+    // joined round a baffle's tip. One pressure across it tested both sides'
+    // continuity together, and a duct shut by a wall passed 56 % of its
+    // open flow.
+    a_split.assign(std::size_t(3 * sp.elements()), -1);
+    a_extraNode.clear();
+    {
+        std::set<std::pair<int, int>> thin;
+        for (const FlowEdge& fe : a_edges) {
+            const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+            if (fe.interior && a_conditions[std::size_t(me.boundary)].kind == Condition::Wall) thin.insert(std::minmax(me.a, me.b));
+        }
+        std::map<int, std::vector<int>> around;
+        for (const auto& [a, b] : thin) {
+            around[a];
+            around[b];
+        }
+        for (int t = 0; t < sp.elements(); ++t) {
+            if (!fluid(t)) continue;
+            for (int v : mesh.triangles[std::size_t(t)])
+                if (const auto it = around.find(v); it != around.end()) it->second.push_back(t);
+        }
+        for (const auto& [node, tris] : around) {
+            const int m = int(tris.size());
+            std::vector<int> root(static_cast<std::size_t>(m));
+            for (int i = 0; i < m; ++i) root[std::size_t(i)] = i;
+            const std::function<int(int)> find = [&](int i) { return root[std::size_t(i)] == i ? i : root[std::size_t(i)] = find(root[std::size_t(i)]); };
+            for (int i = 0; i < m; ++i)
+                for (int j = i + 1; j < m; ++j)
+                    for (int o : mesh.triangles[std::size_t(tris[std::size_t(i)])]) {
+                        if (o == node) continue;
+                        const auto& tj = mesh.triangles[std::size_t(tris[std::size_t(j)])];
+                        if (std::find(tj.begin(), tj.end(), o) != tj.end() && !thin.count(std::minmax(node, o)))
+                            root[std::size_t(find(i))] = find(j);
+                    }
+            std::map<int, int> extraOf;   // by component's root: its extra (the first's none)
+            for (int i = 0; i < m; ++i) {
+                const int r = find(i);
+                if (extraOf.empty()) extraOf[r] = -1;
+                if (!extraOf.count(r)) {
+                    extraOf[r] = int(a_extraNode.size());
+                    a_extraNode.push_back(node);
+                }
+                const int e = extraOf[r];
+                if (e < 0) continue;
+                const auto& tv = mesh.triangles[std::size_t(tris[std::size_t(i)])];
+                for (int k = 0; k < 3; ++k)
+                    if (tv[std::size_t(k)] == node) a_split[std::size_t(3 * tris[std::size_t(i)] + k)] = e;
+            }
+        }
+    }
+    const int extras = int(a_extraNode.size());
+    f.values.resize(std::size_t(3 * N + extras), 0.0);
+    a_eq.assign(std::size_t(3 * N + extras), -1);
+    a_fixedBy.assign(std::size_t(3 * N + extras), -1);
+    for (int e = 0; e < extras; ++e) a_eq[std::size_t(3 * N + e)] = 0;
     for (int t = 0; t < sp.elements(); ++t) {
         if (!fluid(t)) continue;
         const int* dofs = sp.dofs(t);
@@ -515,7 +586,9 @@ bool FlowProblem::setup(QString* error)
     std::vector<int> priority(std::size_t(3 * N), 0);
     auto fix = [&](int c, int dof, int level, int by) {
         const std::size_t v = at(c, dof);
-        if (a_eq[v] == -1 || priority[v] > level) return;
+        // (Of two at one priority the later feature's: a thin wall's ends
+        // its own, not the walls' it meets.)
+        if (a_eq[v] == -1 || priority[v] > level || (priority[v] == level && a_fixedBy[v] > by)) return;
         priority[v] = level;
         a_eq[v] = -3;
         a_fixedBy[v] = by;
@@ -580,17 +653,6 @@ bool FlowProblem::setup(QString* error)
     a_neq = 0;
     for (int& e : a_eq)
         if (e == 0) e = a_neq++;
-    // The middles' ends, for their pressure.
-    a_mids.assign(std::size_t(2 * std::max(0, N - nn)), -1);
-    for (int t = 0; t < sp.elements(); ++t) {
-        const int* dofs = sp.dofs(t);
-        for (int k = 0; k < 3; ++k) {
-            const int mid = dofs[3 + k] - nn;
-            if (mid < 0) continue;
-            a_mids[std::size_t(2 * mid)] = dofs[k];
-            a_mids[std::size_t(2 * mid + 1)] = dofs[(k + 1) % 3];
-        }
-    }
     a_lu.reset();
     a_converged = true;
     return true;
@@ -669,6 +731,7 @@ void FlowProblem::initialize()
             for (int c = 0; c < 3; ++c) f.values[at(c, dof)] = evalAt(e[std::size_t(c)], p);
         }
     }
+    for (std::size_t e = 0; e < a_extraNode.size(); ++e) f.values[std::size_t(3 * sp.size()) + e] = f.values[at(2, a_extraNode[e])];
     dirichletValues();
     pressureBetween();
 }
@@ -750,14 +813,24 @@ void FlowProblem::dirichletValues()
         if (a_eq[at(2, dof)] == -3) f.values[at(2, dof)] = 0;
 }
 
+std::size_t FlowProblem::pressureAt(int t, int k) const
+{
+    const int e = a_split[std::size_t(3 * t + k)];
+    return e >= 0 ? std::size_t(3 * n() + e) : at(2, field().space->dofs(t)[k]);
+}
+
 void FlowProblem::pressureBetween()
 {
+    // A middle's: its ends' mean, of its triangle's side (a thin wall's
+    // middle one side's).
     Field& f = field();
-    const int nn = int(a_s.mesh().nodes.size());
-    for (std::size_t m = 0; 2 * m + 1 < a_mids.size(); ++m) {
-        const int a = a_mids[2 * m], b = a_mids[2 * m + 1];
-        if (a < 0 || b < 0) continue;
-        f.values[at(2, nn + int(m))] = 0.5 * (f.values[at(2, a)] + f.values[at(2, b)]);
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int d = mesh.domain[std::size_t(t)];
+        if (d < 0 || !f.domains[std::size_t(d)]) continue;
+        for (int k = 0; k < 3; ++k)
+            f.values[at(2, sp.dofs(t)[3 + k])] = 0.5 * (f.values[pressureAt(t, k)] + f.values[pressureAt(t, (k + 1) % 3)]);
     }
 }
 
@@ -810,11 +883,10 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
     const Field& f = field();
     const Space& sp = *f.space;
     const Mesh& mesh = a_s.mesh();
-    const int N = sp.size();
     const bool axi = a_s.axisymmetric();
     const double rhoInertia = a_inertia ? inertia : 0.0;
     F = Eigen::VectorXd::Zero(a_neq);
-    if (full) full->assign(std::size_t(3 * N), 0.0);
+    if (full) full->assign(f.values.size(), 0.0);
     if (trip) trip->clear();
     std::mutex lock;
     const TriangleRule& rule = triangleRule(5);
@@ -833,7 +905,7 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 gi[i] = at(0, dofs[i]);
                 gi[6 + i] = at(1, dofs[i]);
             }
-            for (int k = 0; k < 3; ++k) gi[12 + k] = at(2, dofs[k]);
+            for (int k = 0; k < 3; ++k) gi[12 + k] = pressureAt(t, k);
             double U[6], V[6], P[3], HU[6] = {}, HV[6] = {};
             for (int i = 0; i < 6; ++i) {
                 U[i] = f.values[gi[i]];
@@ -1160,6 +1232,7 @@ bool FlowProblem::newton(double mass, const std::vector<double>* history, double
     std::vector<Eigen::Triplet<double>> trip;
     Eigen::VectorXd F;
     Eigen::MatrixXd B, C;
+    double first = 0;
     for (int it = 0; it < maxIt; ++it) {
         if (cancelled()) {
             *error = tr("cancelled");
@@ -1167,6 +1240,10 @@ bool FlowProblem::newton(double mass, const std::vector<double>* history, double
         }
         fanFlows();
         assemble(mass, history, inertia, F, &trip, &B, &C, nullptr);
+        // (Its residual gone to rounding: converged - a flow of none, a duct a
+        // wall shuts, has no speed for its steps to be measured against.)
+        if (it == 0) first = F.norm();
+        else if (F.norm() <= 1e-12 * first) return true;
         Eigen::SparseMatrix<double> J(a_neq, a_neq);
         J.setFromTriplets(trip.begin(), trip.end());
         J.makeCompressed();

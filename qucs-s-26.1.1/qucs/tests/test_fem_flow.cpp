@@ -108,6 +108,7 @@ private slots:
     void fanAtTheIntake();
     void fanInTheDuct();
     void fanCurveOfPoints();
+    void aThinWallShutsTheDuct();
     void heatCarriedFromTheWalls();
     void aLayerTooThinToResolve();
     void aPulseCarriedDownstream();
@@ -492,6 +493,45 @@ void TestFemFlow::fanCurveOfPoints()
           {"type": "fan", "curve": "table", "points": [["2e-5", "1"], ["1e-5", "0"]], "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
           {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}})"))));
     QVERIFY(bad.error.contains(QLatin1String("must rise")));
+}
+
+void TestFemFlow::aThinWallShutsTheDuct()
+{
+    // A wall across the duct, between its halves, 1 Pa against it: nothing
+    // through - its nodes a pressure each side (one across it tested both
+    // sides' continuity together: 56 % of the open duct's flow went
+    // through), Stokes' and Navier-Stokes'. The pressure the inlet's on its
+    // side, the outlet's on the other.
+    for (const bool inertia : {false, true}) {
+        QByteArray json = duct(QStringLiteral(R"(
+          {"type": "inlet", "kind": "pressure", "p0": "1[Pa]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
+          {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}},
+          {"type": "wall", "selection": {"box": [9.99, -0.01, 10.01, 2.01]}})"),
+                               true);
+        if (inertia) json.replace(R"("inertia": false, )", "");
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double open = 1.0 / 30000;
+        for (const char* q : {"spf.Q_inl1", "spf.Q_out1"})
+            QVERIFY2(std::abs(global(r, QString::fromLatin1(q))) < 1e-9 * open, qPrintable(QStringLiteral("%1: %2").arg(q).arg(global(r, QString::fromLatin1(q)))));
+        QVERIFY2(std::abs(at(r, QStringLiteral("spf.u"), {5, 1})) < 1e-9 * open / 0.002, qPrintable(QString::number(at(r, QStringLiteral("spf.u"), {5, 1}))));
+        QVERIFY2(near(at(r, QStringLiteral("spf.p"), {5, 1}), 1, 1e-9), qPrintable(says(at(r, QStringLiteral("spf.p"), {5, 1}), 1)));
+        QVERIFY2(std::abs(at(r, QStringLiteral("spf.p"), {15, 1})) < 1e-9, qPrintable(QString::number(at(r, QStringLiteral("spf.p"), {15, 1}))));
+        // What holds it: the pressure on its 2 mm.
+        QVERIFY2(near(global(r, QStringLiteral("spf.Fx_wall1")), 1 * 0.002, 1e-6), qPrintable(says(global(r, QStringLiteral("spf.Fx_wall1")), 0.002)));
+    }
+    // A wall and a fan on one boundary: the last one's, either way.
+    const QString ends = QStringLiteral(R"(
+          {"type": "inlet", "kind": "pressure", "p0": "0[Pa]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
+          {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}},)");
+    const QString wall = QStringLiteral(R"({"type": "wall", "selection": {"box": [9.99, -0.01, 10.01, 2.01]}})");
+    const QString fan = QStringLiteral(R"({"type": "fan", "dp0": "1[Pa]", "Qmax": "5e-5[m^3/s]", "selection": {"box": [9.99, -0.01, 10.01, 2.01]}})");
+    const Run fanLast = run(modelOf(duct(ends + wall + QStringLiteral(", ") + fan, true)));
+    QVERIFY2(fanLast.error.isEmpty(), qPrintable(fanLast.error));
+    QVERIFY2(near(global(fanLast, QStringLiteral("spf.Q_fan1")), 2e-5, 1e-6), qPrintable(says(global(fanLast, QStringLiteral("spf.Q_fan1")), 2e-5)));
+    const Run wallLast = run(modelOf(duct(ends + fan + QStringLiteral(", ") + wall, true)));
+    QVERIFY2(wallLast.error.isEmpty(), qPrintable(wallLast.error));
+    QVERIFY2(std::abs(global(wallLast, QStringLiteral("spf.Q_out1"))) < 1e-9 * 2e-5, qPrintable(QString::number(global(wallLast, QStringLiteral("spf.Q_out1")))));
 }
 
 void TestFemFlow::heatCarriedFromTheWalls()
