@@ -1143,6 +1143,52 @@ private slots:
         }
     }
 
+    // A metal solved as its two faces, fed from below, rises with frequency
+    // as its cross-section does: what an internal port drives into its
+    // bottom face reaches the top through the walls, which were bars a tenth
+    // of their cells deep - half an ohm each at direct current - where the
+    // side face's surface impedance is nothing while the metal is thin
+    // beside its skin depth. A strip 500 by 10 µm of 3 µm metal on 10 µm,
+    // an internal port up from the ground at each end, read R 0.67, 1.09
+    // and 1.79 % higher at 0.2 GHz than at 10 MHz at 4, 10 and 20 across,
+    // and its L at 10 MHz 0.221, 0.241 and 0.263 nH; its section solved
+    // (rectangles graded to an eighth of a skin depth, their image in the
+    // ground) rises 0.15 %. Now within 0.3 % of that at each, its R at 10
+    // MHz the same at each to 0.1 % and its L to 2 %.
+    void aMetalFedFromBelowRisesAsItsSection()
+    {
+        rf::Stack faces = grounded(4.1, 10e-6, 0, 3e-6, 3.03e7);
+        faces.layers.last().twoSheets = true;
+        const rf::Conductor line = strip(0, 0, 500, 10);
+        QList<rf::FullWavePort> ports{internalPort(QPointF(2, 5), QStringLiteral("M1")), internalPort(QPointF(498, 5), QStringLiteral("M1"))};
+        for (rf::FullWavePort& p : ports) p.size = QSizeF(4, 10);
+        const QList<double> fs{10e6, 200e6};
+        QList<double> low, lows;
+        QStringList said;
+        for (const int across : {4, 10, 20}) {
+            rf::MeshSettings how;
+            how.cellsAcross = across;
+            const rf::Mesh mesh = rf::meshOf({line}, how, faces, fs.last());
+            const rf::FullWave w = rf::fullWaveOf(mesh, {line}, faces, ports, fs);
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            QList<std::complex<double>> series;   // (-1/Y12)
+            for (int k = 0; k < fs.size(); ++k) {
+                const auto& z = w.z.at(k);
+                series << (z.at(0).at(0) * z.at(1).at(1) - z.at(0).at(1) * z.at(1).at(0)) / z.at(0).at(1);
+            }
+            const double rise = series.at(1).real() / series.at(0).real() - 1;
+            low << series.at(0).real();
+            lows << series.at(0).imag() / (2 * M_PI * fs.first());
+            said << QStringLiteral("%1 across: R %2 Ohm at 10 MHz, %3 % higher at 0.2 GHz, L %4 nH at 10 MHz")
+                        .arg(across).arg(series.at(0).real(), 0, 'f', 5).arg(100 * rise, 0, 'f', 2).arg(lows.last() * 1e9, 0, 'f', 4);
+            QVERIFY2(std::abs(rise - 0.0015) < 0.003, qPrintable(said.join(QStringLiteral("; "))));
+        }
+        for (int m = 1; m < low.size(); ++m) {
+            QVERIFY2(std::abs(low.at(m) / low.first() - 1) < 0.001, qPrintable(said.join(QStringLiteral("; "))));
+            QVERIFY2(std::abs(lows.at(m) / lows.first() - 1) < 0.02, qPrintable(said.join(QStringLiteral("; "))));
+        }
+    }
+
     // With the charges eliminated, Z's terms come out up to some four
     // epsilons of the largest charges' term off, in Ohm: a loop whose
     // resistance far outweighs its reactance has that reactance in its
