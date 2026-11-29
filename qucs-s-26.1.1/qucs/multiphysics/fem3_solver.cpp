@@ -142,18 +142,53 @@ void Solution3::defineVariables()
             const char* names[4] = {"u", "v", "w", "p"};
             int g[3][3];
             int vel[3];
+            // (The pressure of each prism's own corners - linear on it, a thin
+            // wall's side's own, as the plane's.)
+            const auto pressureOf = [f](PointEvaluator3& e, int which) {
+                const Field3& fl = e.solution().fields()[std::size_t(f)];
+                const int pr = e.prism(), d = e.domain();
+                if (pr < 0 || d < 0 || d >= int(fl.domains.size()) || !fl.domains[std::size_t(d)] || !fl.space) return NaN;
+                const Space3& sp = *fl.space;
+                const int n = sp.size();
+                static const int corners[6] = {0, 1, 2, 12, 13, 14};
+                PrismShape sh;
+                prismShapeAt(1, e.xi(), e.eta(), e.zeta(), sh);
+                Space3::Map m{};
+                if (which > 0) m = sp.map(pr, e.xi(), e.eta(), e.zeta());
+                double v = 0;
+                for (int k = 0; k < 6; ++k) {
+                    const int x = fl.sides ? (*fl.sides)[std::size_t(6 * pr + k)] : -1;
+                    const std::size_t idx = x >= 0 ? std::size_t(4 * n + x) : std::size_t(3 * n + sp.dofs(pr)[corners[k]]);
+                    if (idx >= fl.values.size()) return NaN;
+                    double w = sh.n[k];
+                    if (which > 0) {
+                        double gr[3];
+                        Space3::gradient(m, sh.dxi[k], sh.deta[k], sh.dzeta[k], gr);
+                        w = gr[which - 1];
+                    }
+                    v += w * fl.values[idx];
+                }
+                return v;
+            };
             for (int c = 0; c < 4; ++c) {
                 const QString name = QString::fromLatin1(names[c]);
                 const Dim dim = c < 3 ? velocity : pressure;
                 const QString what = c < 3 ? tr("velocity, %1 component").arg(QString::fromLatin1(axis[c])) : tr("pressure");
-                const int slot = definePart(p + name, dim, what, f, c);
-                if (c < 3) vel[c] = slot;
-                definePart(name, dim, tr("%1 (%2)").arg(what, field.tag), f, c);
-                for (int a = 0; a < 3; ++a) {
-                    const int sg = definePart(p + name + QString::fromLatin1(axis[a]), dim / Dim::length(),
-                                              tr("%1's derivative in %2").arg(name, QString::fromLatin1(axis[a])), f, c, a);
-                    if (c < 3) g[c][a] = sg;
+                if (c == 3) {
+                    for (const QString& nm : {p + name, name})
+                        define(nm, dim, nm == name ? tr("%1 (%2)").arg(what, field.tag) : what, K::Derived, f, 0, 1,
+                               [pressureOf](PointEvaluator3& e) { return pressureOf(e, 0); });
+                    for (int a = 0; a < 3; ++a)
+                        define(p + name + QString::fromLatin1(axis[a]), dim / Dim::length(), tr("%1's derivative in %2").arg(name, QString::fromLatin1(axis[a])),
+                               K::Derived, f, 0, 1, [pressureOf, a](PointEvaluator3& e) { return pressureOf(e, a + 1); });
+                    continue;
                 }
+                const int slot = definePart(p + name, dim, what, f, c);
+                vel[c] = slot;
+                definePart(name, dim, tr("%1 (%2)").arg(what, field.tag), f, c);
+                for (int a = 0; a < 3; ++a)
+                    g[c][a] = definePart(p + name + QString::fromLatin1(axis[a]), dim / Dim::length(),
+                                         tr("%1's derivative in %2").arg(name, QString::fromLatin1(axis[a])), f, c, a);
             }
             define(p + QStringLiteral("U"), velocity, tr("velocity, magnitude (the speed)"), K::Derived, f, 0, 1, [vel](PointEvaluator3& e) {
                 const double a = e.value(vel[0]), b = e.value(vel[1]), c = e.value(vel[2]);

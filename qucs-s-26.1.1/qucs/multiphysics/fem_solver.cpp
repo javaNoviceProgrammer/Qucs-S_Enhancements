@@ -1151,16 +1151,45 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             const Dim velocity = Dim::of(1, 0, -1), rate = Dim::of(0, 0, -1), gradP = Dim::of(-2, 1, -2);
             const int su = component(p + QStringLiteral("u"), velocity, tr("velocity, %1 component").arg(a), K::Value, f, 0);
             const int sv = component(p + QStringLiteral("v"), velocity, tr("velocity, %1 component").arg(b), K::Value, f, 1);
-            component(p + QStringLiteral("p"), pressure, tr("pressure"), K::Value, f, 2);
+            // (The pressure of each triangle's own corners - linear on it, a
+            // thin wall's side's own: the nodes' alone beside one read the
+            // other side's half across the triangle.)
+            const auto pressureOf = [f](PointEvaluator& e, int which) {
+                const Solution& s = e.solution();
+                const Field& fl = s.fields()[std::size_t(f)];
+                const int t = e.triangle(), d = e.domain();
+                if (t < 0 || d < 0 || d >= int(fl.domains.size()) || !fl.domains[std::size_t(d)] || !fl.space) return NaN;
+                const Space& sp = *fl.space;
+                const int n = sp.size();
+                Shape sh;
+                shapeAt(1, e.xi(), e.eta(), sh);
+                Space::Map m{};
+                if (which > 0) m = sp.map(t, e.xi(), e.eta());
+                double v = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const int x = fl.sides ? (*fl.sides)[std::size_t(3 * t + k)] : -1;
+                    const std::size_t idx = x >= 0 ? std::size_t(3 * n + x) : std::size_t(2 * n + sp.dofs(t)[k]);
+                    if (idx >= fl.values.size()) return NaN;
+                    double w = sh.n[k];
+                    if (which > 0) {
+                        double gx = 0, gy = 0;
+                        Space::gradient(m, sh.dxi[k], sh.deta[k], gx, gy);
+                        w = which == 1 ? gx : gy;
+                    }
+                    v += w * fl.values[idx];
+                }
+                return v;
+            };
+            define(p + QStringLiteral("p"), pressure, tr("pressure"), K::Derived, f, [pressureOf](PointEvaluator& e) { return pressureOf(e, 0); });
             component(QStringLiteral("u"), velocity, tr("velocity, %1 component (%2)").arg(a, field.tag), K::Value, f, 0);
             component(QStringLiteral("v"), velocity, tr("velocity, %1 component (%2)").arg(b, field.tag), K::Value, f, 1);
-            component(QStringLiteral("p"), pressure, tr("pressure (%1)").arg(field.tag), K::Value, f, 2);
+            define(QStringLiteral("p"), pressure, tr("pressure (%1)").arg(field.tag), K::Derived, f, [pressureOf](PointEvaluator& e) { return pressureOf(e, 0); });
             const int ux = component(p + QStringLiteral("ux"), rate, tr("velocity u's derivative in x"), K::GradX, f, 0);
             const int uy = component(p + QStringLiteral("uy"), rate, tr("velocity u's derivative in y"), K::GradY, f, 0);
             const int vx = component(p + QStringLiteral("vx"), rate, tr("velocity v's derivative in x"), K::GradX, f, 1);
             const int vy = component(p + QStringLiteral("vy"), rate, tr("velocity v's derivative in y"), K::GradY, f, 1);
-            component(p + QStringLiteral("px"), gradP, tr("pressure gradient, x component"), K::GradX, f, 2);
-            component(p + QStringLiteral("py"), gradP, tr("pressure gradient, y component"), K::GradY, f, 2);
+            define(p + QStringLiteral("px"), gradP, tr("pressure gradient, x component"), K::Derived, f, [pressureOf](PointEvaluator& e) { return pressureOf(e, 1); });
+            define(p + QStringLiteral("py"), gradP, tr("pressure gradient, y component"), K::Derived, f, [pressureOf](PointEvaluator& e) { return pressureOf(e, 2); });
             define(p + QStringLiteral("U"), velocity, tr("velocity, magnitude (the speed)"), K::Derived, f,
                    [su, sv](PointEvaluator& e) { return std::hypot(e.value(su), e.value(sv)); });
             // (About the axis its φ component, ∂u/∂z - ∂v/∂r.)

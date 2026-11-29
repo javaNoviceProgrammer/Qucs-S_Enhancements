@@ -687,8 +687,8 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                         // upwinding is of what is left of the equation alone: a
                         // quadratic element's second derivatives (constant on a
                         // straight one; a curved one's left out). Without them a
-                        // layer too thin to resolve dipped to -0.08 of its jump
-                        // beside it; with them to -0.002.
+                        // layer just resolved (20 mm thick on elements of 40) was
+                        // 0.015 off its exponential; with them 0.005.
                         double lap[6] = {0, 0, 0, 0, 0, 0};
                         if (sp.order() == 2 && !sp.curved(t)) {
                             const double d = 1e-3;
