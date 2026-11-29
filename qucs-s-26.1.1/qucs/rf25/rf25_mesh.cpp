@@ -581,9 +581,22 @@ QList<Slab> piecesOf(const QPolygonF& outline, double merge = 0, double* moved =
             // 12,770 cells for a spiral of 6,500 - so it goes by its width
             // across the slab, its length across
             // the slabs.
+            // (A cut the whole of it: at its quarters as at its middle. By
+            //  its middle alone, a trace along x drawn with a jog of 45
+            //  degrees shorter than it is wide - its two arms overlapping
+            //  across the jog - had the slab both arms share, 203.5 µm long
+            //  and 6.5 deep, beyond its middle the other arm above it and
+            //  below: meshed as a conductor 203.5 µm wide across it, its
+            //  cells 20.35 µm both ways where ten were asked across its 10
+            //  µm, and its R 2.6 % under the same trace's as a strip.)
             const double e = 1e3 * tol;
-            const bool lowCut = whole.containsPoint(at(0.5 * (sp.u0[0] + sp.u1[0]), sp.c0 - e), Qt::OddEvenFill);
-            const bool highCut = whole.containsPoint(at(0.5 * (sp.u0[1] + sp.u1[1]), sp.c1 + e), Qt::OddEvenFill);
+            const auto cutAlong = [&](double from, double to, double c) {
+                for (const double t : {0.25, 0.5, 0.75})
+                    if (!whole.containsPoint(at(from + t * (to - from), c), Qt::OddEvenFill)) return false;
+                return true;
+            };
+            const bool lowCut = cutAlong(sp.u0[0], sp.u1[0], sp.c0 - e);
+            const bool highCut = cutAlong(sp.u0[1], sp.u1[1], sp.c1 + e);
             if (lowCut && highCut) {
                 const double sideA = std::hypot(sp.u0[1] - sp.u0[0], depth), sideB = std::hypot(sp.u1[1] - sp.u1[0], depth);
                 slab.feature = slab.rectangle ? wide : std::min(wide, wide * depth / std::max(sideA, sideB));
@@ -663,17 +676,24 @@ QList<Slab> piecesOf(const QPolygonF& outline, double merge = 0, double* moved =
 /// The centroid of \a outline, whose area is \a area (> 0).
 QPointF centroidOf(const QPolygonF& outline, double area)
 {
+    // (From its first corner, as areaOf() is: from the origin, a taper's
+    //  cells 5 mm out had their centroids some 1e-7 µm off, two runs along
+    //  one row of them were no longer on one axis, and their mutual was
+    //  taken as two runs side by side - 5.5 % over; the taper's L 0.05 %
+    //  under its own at the origin, and 0.3 % 14 cm out.)
+    if (outline.isEmpty()) return QPointF();
+    const QPointF o = outline.first();
     double cx = 0, cy = 0, twice = 0;
     const int n = int(outline.size());
     for (int i = 0; i < n; ++i) {
-        const QPointF p = outline.at(i), q = outline.at((i + 1) % n);
+        const QPointF p = outline.at(i) - o, q = outline.at((i + 1) % n) - o;
         const double cross = p.x() * q.y() - q.x() * p.y();
         twice += cross;
         cx += (p.x() + q.x()) * cross;
         cy += (p.y() + q.y()) * cross;
     }
     if (!(std::abs(twice) > 1e-12 * area)) return outline.boundingRect().center();
-    return QPointF(cx / (3 * twice), cy / (3 * twice));
+    return o + QPointF(cx / (3 * twice), cy / (3 * twice));
 }
 
 /// A strip's quadrilaterals along its centreline (Conductor::spine): each
@@ -1209,12 +1229,32 @@ void conform(QList<MeshCell>& cells, QList<int>& conductor)
     // hexagon's cells at 3.333 and 3.334 µm fell either side of a nanometre
     // and paired with nothing.
     {
+        // (Only the corners the pairing of sides along x or y needs: those
+        //  with a side along either - both their coordinates, a vertical
+        //  side's ends on a curve's slanted side paired by their y with a
+        //  neighbour's along x. Every corner's, a strip turned 45 degrees -
+        //  no side of its cells along either - had its corners, each where
+        //  its own frame put it, so many and so close at 20 across that a
+        //  run of them a nanometre apart spanned several, each moved to the
+        //  run's most common: its sides 2 nm off its outline, its far end's
+        //  face 2 nm off its line, and a loop's end there driving one of its
+        //  22 cells - a strip of 45-degree turns 15.3 squares, read 15.9 at
+        //  10 across, 16.7 at 20 and 16.9 at 40.)
+        const auto upright = [tol](const QPolygonF& o, int i) {
+            const int n = int(o.size());
+            for (const int j : {(i + n - 1) % n, (i + 1) % n}) {
+                const QPointF d = o.at(j) - o.at(i);
+                if ((std::abs(d.x()) <= tol) != (std::abs(d.y()) <= tol)) return true;
+            }
+            return false;
+        };
         QList<double> xs, ys;
         for (const MeshCell& c : std::as_const(cells))
-            for (const QPointF& p : std::as_const(c.outline)) {
-                xs << p.x();
-                ys << p.y();
-            }
+            for (int i = 0; i < c.outline.size(); ++i)
+                if (upright(c.outline, i)) {
+                    xs << c.outline.at(i).x();
+                    ys << c.outline.at(i).y();
+                }
         const auto runsOf = [tol](QList<double>& values) {
             std::sort(values.begin(), values.end());
             QList<double> taken(values.size());   // (each value's run's most common, at every value of it)
@@ -1246,8 +1286,13 @@ void conform(QList<MeshCell>& cells, QList<int>& conductor)
             const auto it = std::lower_bound(sorted.cbegin(), sorted.cend(), v);
             return it == sorted.cend() ? v : firsts.at(int(it - sorted.cbegin()));
         };
-        for (MeshCell& c : cells)
-            for (QPointF& p : c.outline) p = QPointF(snapped(xs, xFirst, p.x()), snapped(ys, yFirst, p.y()));
+        for (MeshCell& c : cells) {
+            const QPolygonF was = c.outline;
+            for (int i = 0; i < was.size(); ++i) {
+                const QPointF p = was.at(i);
+                if (upright(was, i)) c.outline[i] = QPointF(snapped(xs, xFirst, p.x()), snapped(ys, yFirst, p.y()));
+            }
+        }
         // Each cell's corners once, and a cell narrower than a nanometre -
         // left with no width by the snap - taken out: its neighbours either
         // side then have its line in common, and meet. Kept, its two sides on
@@ -3289,6 +3334,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     int perFeature = how.cellsAcross;
     double many = 0;
     bool fits = cut(perFeature, &many) && many <= most;
+    int over = perFeature;   // the fewest across known not to fit
     while (!fits && perFeature > 1) {
         const double was = many;
         const int fewer = std::max(1, int(std::floor(perFeature * std::sqrt(double(most) / std::max(1.0, many)))));
@@ -3305,6 +3351,32 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
         perFeature = tried;
         many = now;
         fits = cutOk && many <= most;
+        if (!fits) over = tried;
+    }
+    // As many across as fit, between the most that does and the fewest that
+    // does not: the count a cut gives up at is the squares of a shape's box
+    // it would clip, not the cells it would make - a sliver of 3,900 µm²
+    // turned 45 degrees, asked for at 40 across, gave up at 252,004 squares
+    // where it makes 22,830 cells, and was meshed at 7 across where 23 fit.
+    if (fits && over - perFeature > 1) {
+        int lo = perFeature, hi = over;
+        double loMany = many;
+        bool last = true;   // the mesh holds lo's cut
+        while (hi - lo > 1) {
+            const int mid = lo + (hi - lo) / 2;
+            double now = 0;
+            if (cut(mid, &now) && now <= most) {
+                lo = mid;
+                loMany = now;
+                last = true;
+            } else {
+                hi = mid;
+                last = false;
+            }
+        }
+        if (!last) cut(lo, &loMany);
+        perFeature = lo;
+        many = loMany;
     }
     turnedCells = turnedFor(perFeature);
     // (Its own mesh's fewer across alone said, of it: its other lines, the

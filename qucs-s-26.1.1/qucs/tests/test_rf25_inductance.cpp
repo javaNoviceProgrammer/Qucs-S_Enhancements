@@ -1618,6 +1618,66 @@ private slots:
                  qPrintable(inside.lines.join(" | ") + inside.problems.join(" | ")));
     }
 
+    // A strip of four turns of 45 degrees, 10 µm wide, its segments 35 and
+    // 25 µm long - 15.29 squares by a finite-volume solve of its own mesh's
+    // cells - the same at 10, 20 and 40 across, and its far end driven
+    // across its whole face as its near one is. Its turned cells' corners
+    // were snapped as the axes' lines are, a nanometre's runs of them
+    // chained over several at 20 across: its far face 2 nm off its line,
+    // one of its 22 cells driven, and 15.9, 16.7 and 16.9 squares.
+    void aStripOfTurnsIsDrivenAcrossBothItsFaces()
+    {
+        const rf::Stack stack = grounded(1, 100e-6, 1e-6, 5.8e7);
+        const QPolygonF spine({QPointF(0, 0), QPointF(25, 25), QPointF(50, 25), QPointF(75, 50), QPointF(100, 50), QPointF(125, 75)});
+        rf::Conductor stairs;
+        stairs.layer = QStringLiteral("M1");
+        stairs.spine = spine;
+        stairs.spineWidth = 10;
+        stairs.outline = rf::stripOutline(spine, 10);
+        const QRegularExpression faces(QStringLiteral("goes in across (\\d+) cell\\(s\\) of one face and out across (\\d+) of another"));
+        for (const int across : {10, 20, 40}) {
+            rf::MeshSettings how;
+            how.cellsAcross = across;
+            const rf::Mesh mesh = rf::meshOf({stairs}, how, stack, 1e9);
+            const rf::Inductance loop = rf::inductanceOf(mesh, {stairs}, stack, spine.first(), spine.last());
+            QVERIFY2(loop.ok(), qPrintable(loop.problems.join(" | ")));
+            const double squares = loop.rDc * 5.8e7 * 1e-6;
+            const QRegularExpressionMatch m = faces.match(loop.lines.join(' '));
+            QVERIFY2(m.hasMatch() && m.captured(1) == m.captured(2) && std::abs(squares / 15.29 - 1) < 3e-3,
+                     qPrintable(QStringLiteral("%1 across: %2 squares; %3").arg(across).arg(squares).arg(loop.lines.join(" | "))));
+        }
+    }
+
+    // A layout's loop is where it is drawn's no more than its rounding: a
+    // taper 200 µm long, 40 µm wide narrowing to 10, at the origin, 5 mm out
+    // and 14 cm out. Its slanted sides' cells' centroids were taken from the
+    // origin, some 1e-7 µm off 5 mm out, two runs along one row of them
+    // then side by side and not on one axis - their mutual 5.5 % over -,
+    // and its L read 0.05 % and 0.3 % under its own at the origin.
+    void aLoopIsTheSameWhereverItIsDrawn()
+    {
+        const rf::Stack stack = grounded(1, 100e-6, 1e-6, 5.8e7);
+        double l0 = 0, r0 = 0;
+        for (const QPointF& shift : {QPointF(0, 0), QPointF(5000.25, -3000.5), QPointF(1e5, 1e5)}) {
+            rf::Conductor taper;
+            taper.layer = QStringLiteral("M1");
+            for (const QPointF& p : {QPointF(0, 0), QPointF(200, 15), QPointF(200, 25), QPointF(0, 40)}) taper.outline << p + shift;
+            rf::MeshSettings how;
+            how.cellsAcross = 6;
+            const rf::Mesh mesh = rf::meshOf({taper}, how, stack, 1e9);
+            const rf::Inductance loop = rf::inductanceOf(mesh, {taper}, stack, QPointF(0, 20) + shift, QPointF(200, 20) + shift);
+            QVERIFY2(loop.ok(), qPrintable(loop.problems.join(" | ")));
+            if (shift.isNull()) {
+                l0 = loop.lDc;
+                r0 = loop.rDc;
+            }
+            QVERIFY2(std::abs(loop.lDc / l0 - 1) < 1e-9 && std::abs(loop.rDc / r0 - 1) < 1e-9,
+                     qPrintable(QStringLiteral("at %1, %2 µm: %3 pH and %4 Ohm, against %5 and %6 at the origin")
+                                    .arg(shift.x()).arg(shift.y()).arg(loop.lDc * 1e12, 0, 'g', 10).arg(loop.rDc, 0, 'g', 10)
+                                    .arg(l0 * 1e12, 0, 'g', 10).arg(r0, 0, 'g', 10)));
+        }
+    }
+
 };
 
 QTEST_MAIN(TestRf25Inductance)

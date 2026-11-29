@@ -1089,17 +1089,21 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 // (The bottom a hair inside its slab, as a charge on an
                 // interface belongs to the slab below it.)
                 p.z0 = side == 0 ? slab.z1 : slab.z0 + 1e-6 * t;
+                // (Its centroid from its first corner, as the mesh's cells'
+                //  are: from the origin, far out, its own size lost in the
+                //  products' rounding.)
+                const QPointF o = q.first();
                 double cx = 0, cy = 0, twice = 0;
                 for (int k = 0; k < q.size(); ++k) {
-                    const QPointF& a = q.at(k);
-                    const QPointF& b = q.at((k + 1) % q.size());
+                    const QPointF a = q.at(k) - o;
+                    const QPointF b = q.at((k + 1) % q.size()) - o;
                     const double c = a.x() * b.y() - b.x() * a.y();
                     twice += c;
                     cx += (a.x() + b.x()) * c;
                     cy += (a.y() + b.y()) * c;
-                    p.corners << Point3{a.x() * 1e-6, a.y() * 1e-6, p.z0};
+                    p.corners << Point3{q.at(k).x() * 1e-6, q.at(k).y() * 1e-6, p.z0};
                 }
-                p.centre = {cx / (3 * twice) * 1e-6, cy / (3 * twice) * 1e-6, p.z0};
+                p.centre = {(o.x() + cx / (3 * twice)) * 1e-6, (o.y() + cy / (3 * twice)) * 1e-6, p.z0};
                 const QRectF b = q.boundingRect();
                 p.size = std::max(b.width(), b.height()) * 1e-6;
                 p.area = area;

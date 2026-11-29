@@ -1183,6 +1183,21 @@ private slots:
         QVERIFY2(says(capped.problems, "more than this build will solve"), qPrintable(capped.problems.join(" | ")));
         QVERIFY2(says(capped.lines, "ask for a larger largest cell"), qPrintable(capped.lines.join(" | ")));
         QVERIFY(!says(capped.lines, "across instead"));
+        // As many across as fit, where the count a cut gives up at is far
+        // over the cells it makes: a sliver 300 by 26 µm turned 45 degrees,
+        // clipped square by square over its box, gave up at 40 across at
+        // the box's 252,004 squares - 22,830 cells - and was meshed at 7
+        // across (852 cells) where 23 fit (7,781).
+        rf::Conductor sliver;
+        sliver.layer = QStringLiteral("M1");
+        const double c = std::sqrt(0.5);
+        for (const QPointF& p : {QPointF(0, 0), QPointF(300, 0), QPointF(300, 26)}) sliver.outline << QPointF(c * (p.x() - p.y()), c * (p.x() + p.y()));
+        rf::MeshSettings forty = how;
+        forty.cellsAcross = 40;
+        const rf::Mesh slanted = rf::meshOf({sliver}, forty, m.stack(), 10e9);
+        QVERIFY2(slanted.ok() && says(slanted.warnings, "40 cells across a conductor would be more than the 8000 this build solves: 23 across instead")
+                     && slanted.cells.size() > 7000 && slanted.cells.size() <= rf::kMostCharges,
+                 qPrintable(QString::number(slanted.cells.size()) + ' ' + slanted.warnings.join(" | ")));
     }
 
     // Phase E: for a full-wave solve held compressed the mesh may have as
