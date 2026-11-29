@@ -21,9 +21,10 @@ namespace qucs_s {
  * \a view's columns (its \a header's sections) each made resizable by hand.
  * Until one is dragged, they are laid out as before: column \a fill takes
  * the width the others leave, each of the others as wide as its contents -
- * again as rows come and go and as the view is resized. Once one is dragged
- * they stay as dragged (a handle's double-click: that column as wide as its
- * contents); the header's right-click menu fits them again.
+ * again as rows come and go, as the view is resized and as its font or
+ * style changes. Once one is dragged they stay as dragged (a handle's
+ * double-click: that column as wide as its contents); the header's
+ * right-click menu fits them again.
  */
 void makeColumnsResizable(QAbstractItemView* view, QHeaderView* header, int fill);
 
