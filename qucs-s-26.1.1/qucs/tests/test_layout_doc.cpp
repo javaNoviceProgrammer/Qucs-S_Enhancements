@@ -805,6 +805,19 @@ private slots:
         layers->resize(layers->width() + 30, layers->height());
         QTRY_VERIFY(layers->viewport()->width() != before);
         QTRY_VERIFY(fitted(layers));
+        // The header's font alone larger: its title, wider, decides the
+        // counts' column - refitted, nothing else changed.
+        {
+            const int titled = header->sectionSize(1);
+            const QFont original = header->font();
+            QFont bigger = original;
+            bigger.setPointSizeF(bigger.pointSizeF() + 8);
+            header->setFont(bigger);
+            QTRY_VERIFY(header->sectionSize(1) > titled);
+            QTRY_VERIFY(fitted(layers));
+            header->setFont(original);
+            QTRY_COMPARE(header->sectionSize(1), titled);
+        }
         // (its rows' font alone: the header, and so the list's middle, as
         // tall; a row of counts wider than the header's word)
         auto* counted = new QTreeWidgetItem({QStringLiteral("y"), QStringLiteral("888,888,888")});
