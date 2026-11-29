@@ -68,6 +68,28 @@ struct EdgeBand {
 EdgeBand bandOf(const EdgeSolution& edge, double from, double to);
 
 /*!
+ * The band an edge run \a width (m) wide stands for: its face's strip from
+ * the edge, and of its half of the wall the part beyond that strip, every
+ * point nearer the wall than the face (x < t/2 - y) - in the share the
+ * faces' own current leaves it, 1 - |sech(gamma t/2)|, the slab's current
+ * at its middle over its faces': none at direct current, where each run is
+ * its own column of the metal, and all of it many skin depths thick, where
+ * the faces' current is in their skins and the wall's in its own.
+ *
+ * (The run carries all its half wall's current however narrow it is, its
+ * wall a filament from the face to the middle. Its band its strip alone,
+ * the band's resistance went as 1/w once the strip was narrower than the
+ * skin depth and the wall's current did not fall with it: a strip of 3 µm
+ * copper at 10 GHz read 28.0, 31.3 and 37.1 squares at 10, 16 and 30 cells
+ * across, where its cross-section solved says 29.2.)
+ */
+EdgeBand edgeRunOf(const EdgeSolution& edge, double width);
+
+/// That share, 1 - |sech(gamma t/2)|, of a metal \a thickness (m) thick of
+/// \a sigma S/m at \a frequency Hz.
+double edgeWallShare(double sigma, double thickness, double frequency);
+
+/*!
  * A part of a cell's charge, where the charge is spread over more than the
  * cell: on a metal solved as its two
  * faces a cell at the metal's edge, where its wall faces another

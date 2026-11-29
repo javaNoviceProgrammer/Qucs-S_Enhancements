@@ -63,6 +63,40 @@ private slots:
         QVERIFY(std::abs(atEdge.current) / w > 1.5 * std::abs(inside.current) / w);
     }
 
+    // An edge run's band (edgeRunOf()): at direct current its face's strip
+    // alone, each run its own column of the metal; many skin depths thick
+    // the wall's part beyond the strip too, so that what it loses on its
+    // current stays as the strip narrows - its wall's current does not
+    // narrow with it -, where the strip's alone goes as 1/w.
+    void anEdgeRunsBandHoldsItsWall()
+    {
+        const double sigma = 5.8e7, t = 3e-6;
+        const rf::EdgeSolution low = rf::solveEdge(sigma, t, 1e3);
+        for (const double w : {0.2e-6, 1e-6, 5e-6}) {
+            const rf::EdgeBand run = rf::edgeRunOf(low, w), strip = rf::bandOf(low, 0, w);
+            QVERIFY2(std::abs(run.loss / strip.loss - 1) < 1e-6 && std::abs(run.current / strip.current - 1.0) < 1e-6,
+                     qPrintable(QStringLiteral("w %1: %2 W/m against %3").arg(w).arg(run.loss).arg(strip.loss)));
+        }
+        const rf::EdgeSolution high = rf::solveEdge(sigma, t, 10e9);
+        const auto resistance = [](const rf::EdgeBand& b) { return b.loss / std::norm(b.current); };
+        // (Its resistance and current level out at the wall's - within 10 %
+        //  from 0.2 to 0.01 µm wide -, where the strip's alone doubles as it
+        //  halves under 0.1 µm.)
+        const double fine = resistance(rf::edgeRunOf(high, 0.01e-6));
+        const double carried = std::abs(rf::edgeRunOf(high, 0.01e-6).current);
+        for (const double w : {1e-6, 0.5e-6, 0.2e-6, 0.1e-6, 0.05e-6, 0.02e-6}) {
+            const rf::EdgeBand b = rf::edgeRunOf(high, w);
+            const double run = resistance(b), strip = resistance(rf::bandOf(high, 0, w));
+            QVERIFY2(run < fine && std::abs(b.current) > carried && (w > 0.2e-6 || std::abs(run / fine - 1) < 0.1)
+                         && (w > 0.1e-6 || std::abs(strip * w / (resistance(rf::bandOf(high, 0, w / 2)) * w / 2) - 1) < 0.01),
+                     qPrintable(QStringLiteral("w %1: %2 Ohm/m and %3 A, at 0.01 µm %4 and %5; the strip's alone %6")
+                                    .arg(w).arg(run).arg(std::abs(b.current)).arg(fine).arg(carried).arg(strip)));
+        }
+        // (Where the strip covers the wall's part, the two are one.)
+        const rf::EdgeBand run = rf::edgeRunOf(high, 2 * t), strip = rf::bandOf(high, 0, 2 * t);
+        QVERIFY2(std::abs(run.loss / strip.loss - 1) < 1e-12, qPrintable(QStringLiteral("%1 against %2").arg(run.loss).arg(strip.loss)));
+    }
+
     // Made once for a metal and a frequency, and the same when asked again.
     void anEdgeIsSolvedOnceAndKept()
     {

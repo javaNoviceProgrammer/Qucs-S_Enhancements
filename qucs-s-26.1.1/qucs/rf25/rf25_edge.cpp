@@ -172,6 +172,55 @@ EdgeBand bandOf(const EdgeSolution& edge, double from, double to)
     return band;
 }
 
+namespace {
+
+/// The integral over y from \a a to \a b of clamp(c - y, 0, m): each piece
+/// between its bends linear, so exactly by the trapezoid.
+double clampedIntegral(double a, double b, double c, double m)
+{
+    QList<double> at{a};
+    for (const double bend : {c - m, c})
+        if (bend > a && bend < b) at << bend;
+    at << b;
+    std::sort(at.begin(), at.end());
+    const auto value = [c, m](double y) { return std::clamp(c - y, 0.0, m); };
+    double sum = 0;
+    for (int k = 0; k + 1 < at.size(); ++k) sum += 0.5 * (value(at.at(k)) + value(at.at(k + 1))) * (at.at(k + 1) - at.at(k));
+    return sum;
+}
+
+} // namespace
+
+double edgeWallShare(double sigma, double thickness, double frequency)
+{
+    if (!(sigma > 0) || !(thickness > 0) || !(frequency > 0)) return 0;
+    const double delta = std::sqrt(1 / (M_PI * frequency * kMu0 * sigma));
+    const double a = thickness / (2 * delta);
+    if (a > 300) return 1;   // (cosh past a double; its reciprocal nought)
+    return 1 - std::abs(1.0 / std::cosh(std::complex<double>(a, a)));
+}
+
+EdgeBand edgeRunOf(const EdgeSolution& edge, double width)
+{
+    EdgeBand band;
+    if (!edge.ok() || !(width > 0)) return band;
+    const double half = edge.thickness / 2;
+    const double wall = edgeWallShare(edge.sigma, edge.thickness, edge.frequency);
+    for (int i = 0; i < edge.cells.size(); ++i) {
+        const QRectF& r = edge.cells.at(i);
+        // Its face's strip, and the wall's part beyond it - its area in
+        // the rectangle, width < x < t/2 - y, exactly.
+        const double strip = std::max(0.0, std::min(r.right(), width) - r.left());
+        const double from = std::max(r.left(), width);
+        const double beyond = r.right() > from ? clampedIntegral(r.top(), r.bottom(), half - from, r.right() - from) / r.height() : 0;
+        const double share = (strip + wall * beyond) / r.width();
+        if (!(share > 0)) continue;
+        band.current += edge.current.at(i) * share;
+        band.loss += std::norm(edge.current.at(i)) * share / (edge.sigma * r.width() * r.height());
+    }
+    return band;
+}
+
 QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf)
 {
     QHash<int, QList<ChargePart>> out;
