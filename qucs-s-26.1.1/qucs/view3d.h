@@ -72,6 +72,9 @@ public:
         QString title, low, high;
         std::vector<QRgb> table;
         bool shown = false;
+        /// Further colour bars, each under the one before: another plot's
+        /// colours (a group's streamlines after its surface).
+        std::vector<Legend> more;
     };
 
     explicit View3D(QWidget* parent = nullptr);

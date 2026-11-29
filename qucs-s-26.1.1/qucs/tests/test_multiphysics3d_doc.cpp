@@ -1136,6 +1136,49 @@ private slots:
                  qPrintable(doc->view()->legend().title));
         if (qEnvironmentVariableIsSet("QUCS_MP3_PICTURES"))   // (a picture to look at)
             QVERIFY(doc->view()->picture(2).save(QDir(qEnvironmentVariable("QUCS_MP3_PICTURES")).filePath(QStringLiteral("streamlines.png"))));
+        // After a surface in its group: the surface's legend, and the lines'
+        // own under it (by fem_plot too); the Plot box saying what the group
+        // colours by.
+        auto* plotBox = doc->findChild<QComboBox*>(QStringLiteral("mp3Plot"));
+        QVERIFY(plotBox);
+        m = doc->model();
+        {
+            FNode under = m.make(QStringLiteral("surface"));
+            under.props.insert(QStringLiteral("expression"), QStringLiteral("ht.T"));
+            FNode& fg = *m.find(flows);
+            fg.children.insert(fg.children.begin(), under);
+        }
+        QVERIFY(doc->setModel(m, QStringLiteral("a surface under the streamlines")));
+        QVERIFY(doc->showPlotGroup(flows));
+        QVERIFY2(doc->view()->legend().title.startsWith(QStringLiteral("ht.T")), qPrintable(doc->view()->legend().title));
+        QCOMPARE(int(doc->view()->legend().more.size()), 1);
+        QVERIFY2(doc->view()->legend().more[0].title.startsWith(QStringLiteral("|(ht.qx, ht.qy, ht.qz)|")),
+                 qPrintable(doc->view()->legend().more[0].title));
+        QCOMPARE(plotBox->currentText(), QStringLiteral("ht.T"));
+        // (The solution's own expression back where it is shown; another
+        // typed with a group shown, the solution shown by it.)
+        doc->showSolution();
+        doc->setPlotExpression(QStringLiteral("ht.normq"));
+        QVERIFY(doc->showPlotGroup(flows));
+        QCOMPARE(plotBox->currentText(), QStringLiteral("ht.T"));
+        doc->setPlotExpression(QStringLiteral("ht.T"));   // (what it says: nothing changed)
+        QCOMPARE(doc->show(), Multiphysics3DDoc::Show::Plot);
+        doc->showSolution();
+        QCOMPARE(plotBox->currentText(), QStringLiteral("ht.normq"));
+        QVERIFY(doc->showPlotGroup(flows));
+        plotBox->setEditText(QStringLiteral("ht.T*2"));
+        emit plotBox->lineEdit()->editingFinished();
+        QCOMPARE(doc->show(), Multiphysics3DDoc::Show::Solution);
+        QCOMPARE(doc->plotExpression(), QStringLiteral("ht.T*2"));
+        QVERIFY(doc->showPlotGroup(flows));
+        m = doc->model();
+        {
+            FNode& fg = *m.find(flows);
+            fg.children.erase(fg.children.begin());
+        }
+        QVERIFY(doc->setModel(m, QStringLiteral("the streamlines alone")));
+        QVERIFY(doc->showPlotGroup(flows));
+        QVERIFY(doc->view()->legend().more.empty());
         m = doc->model();
         for (FNode& c : m.find(flows)->children) {
             c.props.insert(QStringLiteral("positioning"), QStringLiteral("line"));
@@ -1159,6 +1202,15 @@ private slots:
         QCOMPARE(doc->view()->clipAxis(), 2);
         QVERIFY(std::abs(doc->view()->clipValue() - (top - 1)) < 1e-6 * std::max(1.0, top));
         QVERIFY(int(doc->view()->scene().triangles.size()) > whole);
+        // (The Cut box saying the group's clip cuts, where its own is none;
+        // a group without one, None again.)
+        auto* cutBox = doc->findChild<QComboBox*>(QStringLiteral("mp3Clip"));
+        QVERIFY(cutBox && cutBox->currentIndex() == 0);
+        QCOMPARE(cutBox->itemText(0), QStringLiteral("Plot group's (z)"));
+        QVERIFY(doc->showPlotGroup(sliced));
+        QCOMPARE(cutBox->itemText(0), QStringLiteral("None"));
+        QCOMPARE(doc->view()->clipAxis(), -1);
+        QVERIFY(doc->showPlotGroup(group));
         // An expression that does not read: said.
         doc->editNode(sliceTag, [](FNode& n) { n.props.insert(QStringLiteral("expression"), QStringLiteral("ht.nothing")); }, QStringLiteral("bad"));
         QVERIFY(doc->showPlotGroup(sliced));
@@ -2002,6 +2054,34 @@ private slots:
             QCOMPARE(first.size(), doc->view()->size());
         }
         QCOMPARE(doc->animationFrame(), -1);
+        // The Stress group's Deformation, scaled automatically, animated: one
+        // scale over the cycle - at φ = 90° the beam near rest, a loss
+        // factor's share of its swing, not fitted to the view again.
+        QVERIFY(doc->showPlotGroup(stress));
+        auto sum = [doc] {
+            double s = 0;
+            for (const View3D::Triangle& t : doc->view()->scene().triangles)
+                for (const Vec3& v : t.p) s += v.x + v.y + v.z;
+            return s;
+        };
+        auto scaleSaid = [doc] {
+            const QString title = doc->view()->legend().title;
+            const qsizetype at = title.indexOf(QStringLiteral("deformed "));
+            return at < 0 ? QString() : title.mid(at, title.indexOf(QLatin1Char(')'), at) - at);
+        };
+        QVERIFY(doc->showAnimationFrame(0));
+        const double s0 = sum();
+        const QString scale0 = scaleSaid();
+        QVERIFY(doc->showAnimationFrame(6));
+        const double s6 = sum();
+        const QString scale6 = scaleSaid();
+        QVERIFY(doc->showAnimationFrame(12));
+        const double s12 = sum(), still = 0.5 * (s0 + s12);
+        doc->endAnimation();
+        qInfo("harmonic: %g at 0°, %g at 90° from rest; %s, %s", s0 - still, s6 - still, qPrintable(scale0), qPrintable(scale6));
+        QVERIFY(std::abs(s0 - still) > 1e-3);
+        QVERIFY2(std::abs(s6 - still) < 0.05 * std::abs(s0 - still), qPrintable(QStringLiteral("%1 at 0°, %2 at 90°").arg(s0 - still).arg(s6 - still)));
+        QVERIFY2(!scale0.isEmpty() && scale0 == scale6, qPrintable(QStringLiteral("%1; %2").arg(scale0, scale6)));
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", tag}, {"animation", "beam3dharmonic_tool.png"}, {"frames", 6}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
         const QJsonObject animation = json(r).value(QStringLiteral("animation")).toObject();
@@ -2033,6 +2113,13 @@ private slots:
         Multiphysics3DDoc* doc = front();
         QVERIFY(doc);
         QTRY_VERIFY(doc->solution() && !doc->solutionStale() && doc->solution()->eigen);
+        // (Its unknowns as solved: the displacement's three a node, not the
+        // mesh's nodes.)
+        {
+            const Field3& f = doc->solution()->fields().front();
+            QVERIFY(f.space && f.count() == 3);
+            QCOMPARE(json(r).value(QStringLiteral("unknowns")).toInt(), 3 * f.space->size());
+        }
         QString moving;
         for (const FNode& c : doc->model().results().children)
             if (c.type == QLatin1String("plotgroup3d"))
@@ -2085,6 +2172,72 @@ private slots:
         qInfo("moved %g, then %g from rest", s0 - rest, s12 - rest);
         QVERIFY(std::abs(s0 - rest) > 1e-3);
         QVERIFY2(std::abs((s0 - rest) + (s12 - rest)) < 1e-6 * std::abs(s0 - rest), qPrintable(QStringLiteral("%1, %2").arg(s0 - rest).arg(s12 - rest)));
+        // The stress's legend, animated, its ends as read: the least - its
+        // von Mises at 90°, cos φ's rounding of nought - nought, neither end
+        // written as a power of ten.
+        QString stress;
+        for (const FNode& c : doc->model().results().children)
+            if (c.type == QLatin1String("plotgroup3d") && c.name() == QStringLiteral("Stress (%1)").arg(sm)) stress = c.tag;
+        QVERIFY(!stress.isEmpty());
+        QVERIFY(doc->showPlotGroup(stress));
+        QVERIFY(doc->showAnimationFrame(6));
+        const View3D::Legend ends = doc->view()->legend();
+        doc->endAnimation();
+        qInfo("stress animated: %s to %s", qPrintable(ends.low), qPrintable(ends.high));
+        QVERIFY2(ends.low == QStringLiteral("0 MPa"), qPrintable(ends.low));
+        QVERIFY2(!ends.high.contains(QLatin1Char('e')), qPrintable(ends.high));
+
+        // Through the tools: the mode shown and evaluated by 'mode', the
+        // answer saying it; one past the last, or a point with no sweep,
+        // refused - not the first shown without a word.
+        const auto sol = doc->solution();
+        QCOMPARE(sol->snapshotCount(), 2);
+        const double f1 = sol->snapshotFrequency(0), f2 = sol->snapshotFrequency(1);
+        QVERIFY(f2 > f1 && f1 > 0);
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", moving}, {"mode", 2}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(doc->shownTime(), 1);
+        QCOMPARE(json(r).value(QStringLiteral("mode")).toObject().value(QStringLiteral("mode")).toInt(), 2);
+        QVERIFY2(!json(r).contains(QStringLiteral("time")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"mode", 3}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 2}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("not swept")) && text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
+        QCOMPARE(doc->shownTime(), 1);
+        auto freq = [this, &file, &sm](const QJsonObject& more) {
+            QJsonObject args{{"path", file}, {"expression", sm + QStringLiteral(".freq")}};
+            for (auto it = more.begin(); it != more.end(); ++it) args.insert(it.key(), it.value());
+            return call(QStringLiteral("fem_evaluate"), args);
+        };
+        for (const auto& [mode, f] : {std::pair{1, f1}, std::pair{2, f2}}) {
+            r = freq({{"mode", mode}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const double v = json(r).value(QStringLiteral("values")).toArray().first().toObject().value(QStringLiteral("SI")).toDouble();
+            QVERIFY2(std::abs(v - f) < 1e-9 * f, qPrintable(text(r)));
+        }
+        r = freq({{"mode", 3}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
+        r = freq({{"all", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        {
+            const QJsonArray each = json(r).value(QStringLiteral("values")).toArray();
+            QCOMPARE(each.size(), 2);
+            QVERIFY2(each[0].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 1 (")), qPrintable(text(r)));
+            QVERIFY2(each[1].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 2 (")), qPrintable(text(r)));
+        }
+        r = freq({{"all", true}, {"mode", 2}});
+        QVERIFY2(!failed(r) && json(r).value(QStringLiteral("values")).toArray().size() == 1, qPrintable(text(r)));
+        QVERIFY2(json(r).value(QStringLiteral("values")).toArray().first().toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 2")),
+                 qPrintable(text(r)));
+        QCOMPARE(doc->shownTime(), 1);
+        // A plot of the solved fields added: read by them, nothing said; one
+        // that does not read, said.
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", moving}, {"type", "streamline"},
+                                              {"props", QJsonObject{{"x", sm + ".u"}, {"y", sm + ".v"}, {"z", sm + ".w"}}}});
+        QVERIFY2(!failed(r) && !json(r).contains(QStringLiteral("check")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", moving}, {"type", "surface"},
+                                              {"props", QJsonObject{{"expression", sm + ".nothing"}}}});
+        QVERIFY2(!failed(r) && QJsonDocument(json(r).value(QStringLiteral("check")).toArray()).toJson().contains("does not read"), qPrintable(text(r)));
     }
 
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z
@@ -2136,6 +2289,23 @@ private slots:
         auto* plot = front()->findChild<QComboBox*>(QStringLiteral("mp3Plot"));
         QVERIFY(plot);
         QTRY_VERIFY(plot->findText(QStringLiteral("mf.normB")) >= 0);
+        // Its default plots and the solution shown by |B|, not by A - a
+        // vector, no value of its own -: each drawn, nothing said; its
+        // unknowns A's on the edges and the gauge's, more than the nodes.
+        Multiphysics3DDoc* doc = front();
+        QCOMPARE(doc->plotExpression(), QStringLiteral("mf.normB"));
+        int groups = 0;
+        for (const FNode& c : doc->model().results().children)
+            if (c.type == QLatin1String("plotgroup3d")) {
+                ++groups;
+                QCOMPARE(c.children.front().text(QStringLiteral("expression")), QStringLiteral("mf.normB"));
+                QVERIFY(doc->showPlotGroup(c.tag));
+                QVERIFY2(doc->plotProblems().isEmpty(), qPrintable(doc->plotProblems().join(QStringLiteral("; "))));
+            }
+        QCOMPARE(groups, 2);
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY2(json(r).value(QStringLiteral("unknowns")).toInt() > int(doc->solution()->mesh().nodes.size()), qPrintable(text(r)));
     }
 
     /// A 3D model's physics through the panel: heat, electrostatics,
@@ -2284,9 +2454,15 @@ private slots:
         QCOMPARE(vis->popupMode(), QToolButton::InstantPopup);
         QStringList items;
         for (QAction* a : vis->menu()->actions())
-            if (!a->isSeparator()) items << a->text();
+            if (!a->isSeparator() && a->objectName() != QLatin1String("mp3VisibilityHint")) items << a->text();
         QCOMPARE(items, (QStringList{QStringLiteral("Show"), QStringLiteral("Hide"), QStringLiteral("Frame Only"), QStringLiteral("Transparent"),
                                      QStringLiteral("Show All")}));
+        // (No part chosen, none hidden: open still, saying to choose one
+        // first - not greyed as if broken.)
+        QAction* hint = doc->findChild<QAction*>(QStringLiteral("mp3VisibilityHint"));
+        QVERIFY(hint && hint->isVisible() && !hint->isEnabled());
+        QVERIFY(vis->isEnabled() && !doc->findChild<QAction*>(QStringLiteral("mp3VisibilityHide"))->isEnabled());
+        QVERIFY2(vis->toolTip().startsWith(QStringLiteral("Choose a part first")), qPrintable(vis->toolTip()));
     }
 
     /// What the view draws of each part: a feature or a material shown,
@@ -2390,7 +2566,7 @@ private slots:
         QCOMPARE(doc->focus(), oxide);
         QToolButton* vis = doc->visibilityButton();
         auto action = [doc](const char* name) { return doc->findChild<QAction*>(QString::fromLatin1(name)); };
-        QVERIFY(vis->isEnabled() && action("mp3VisibilityHide")->isEnabled());
+        QVERIFY(vis->isEnabled() && action("mp3VisibilityHide")->isEnabled() && !action("mp3VisibilityHint")->isVisible());
         QVERIFY(action("mp3VisibilityHide")->isChecked() && !action("mp3VisibilityShow")->isChecked());
         action("mp3VisibilityFrame")->trigger();
         QCOMPARE(doc->visibility(oxide), Multiphysics3DDoc::Visibility::Frame);
