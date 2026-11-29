@@ -2066,6 +2066,21 @@ private slots:
         QVERIFY2(!doc->view()->legend().title.contains(QStringLiteral("deformed")), qPrintable(doc->view()->legend().title));
         QVERIFY(doc->showAnimationFrame(12));
         const double s12 = sum();
+        // A field's own part (its w, read at the nodes as it is, not by the
+        // evaluator): swung too - one colour at φ = 90°.
+        doc->endAnimation();
+        QString sm, surface;
+        for (const FNode& c : doc->model().component().children)
+            if (c.type == QLatin1String("solid")) sm = c.tag;
+        for (const FNode& p : doc->model().find(moving)->children)
+            if (p.type == QLatin1String("surface")) surface = p.tag;
+        QVERIFY(!sm.isEmpty() && !surface.isEmpty());
+        doc->editNode(surface, [sm](FNode& n) { n.props.insert(QStringLiteral("expression"), sm + QStringLiteral(".w")); }, QStringLiteral("w"));
+        QVERIFY(doc->showPlotGroup(moving));
+        QVERIFY(doc->showAnimationFrame(0));
+        const int w0 = colours();
+        QVERIFY(doc->showAnimationFrame(6));
+        QVERIFY2(w0 > 10 && colours() == 1, qPrintable(QStringLiteral("w: %1 colours, then %2").arg(w0).arg(colours())));
         doc->endAnimation();
         qInfo("moved %g, then %g from rest", s0 - rest, s12 - rest);
         QVERIFY(std::abs(s0 - rest) > 1e-3);
