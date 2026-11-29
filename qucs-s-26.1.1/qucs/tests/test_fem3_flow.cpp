@@ -202,6 +202,7 @@ private slots:
     void startUpInTime();
     void fanAtTheIntake();
     void fanInTheDuct();
+    void aThinWallShutsTheDuct();
     void heatCarriedFromTheWalls();
     void aLayerTooThinToResolve();
 };
@@ -388,6 +389,27 @@ void TestFem3Flow::fanInTheDuct()
              qPrintable(says(valueAt(s, QStringLiteral("spf.u"), 10, 2, 1), 0.015)));
     QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), -0.15, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), -0.15)));
     QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1), 0.15, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1), 0.15)));
+}
+
+void TestFem3Flow::aThinWallShutsTheDuct()
+{
+    // A wall across the channel between its halves, 1 Pa against it: nothing
+    // through (as the plane's: one pressure across it, 81 % of the open
+    // flow).
+    Model m = channel(false, true);
+    const QString spf = QStringLiteral("spf");
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"kind", "pressure"}, {"p0", "1[Pa]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
+    addFeature(m, spf, QStringLiteral("flow/wall"), boxRule(9.99, -1, -1, 10.01, 5, 3));
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    const double open = 1.0 / 7.5e6;
+    for (const char* q : {"spf.Q_inl1", "spf.Q_out1"})
+        QVERIFY2(std::abs(global(s, QString::fromLatin1(q))) < 1e-9 * open, qPrintable(QStringLiteral("%1: %2").arg(q).arg(global(s, QString::fromLatin1(q)))));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), 1, 1e-9), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), 1)));
+    QVERIFY2(std::abs(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1)) < 1e-9, qPrintable(QString::number(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1))));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Fx_wall1")), 1 * 0.002 * 0.004, 1e-6), qPrintable(says(global(s, QStringLiteral("spf.Fx_wall1")), 8e-6)));
 }
 
 void TestFem3Flow::heatCarriedFromTheWalls()

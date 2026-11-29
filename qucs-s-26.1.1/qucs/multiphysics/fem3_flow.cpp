@@ -26,7 +26,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 #include <thread>
 
@@ -134,6 +136,7 @@ private:
     double evalAt(const Expression& e, const Vec3& x) const;
     void dirichletValues();
     void pressureBetween();
+    std::size_t pressureAt(int e, int k) const;
     void fanFlows();
     double flowThrough(int feature) const;
     /// Its outward normal at a face point (away from the fluid of the prism
@@ -158,6 +161,10 @@ private:
     std::vector<std::array<Expression, 4>> a_init;   // by domain
     double a_size = 1;
     std::vector<int> a_eq, a_fixedBy;
+    /// A thin wall's: by prism and corner, its side's pressure where a wall's
+    /// node has one of each (an extra after the field's 4n values; -1 the
+    /// node's own), and each extra's dof (as the plane's).
+    std::vector<int> a_split, a_extraDof;
     int a_neq = 0;
     std::unique_ptr<SparseLu<double>> a_lu;
     std::vector<int> a_outer, a_inner;
@@ -395,20 +402,26 @@ bool FlowProblem3::setup(QString* error)
         for (int b : picked) {
             if (b < 0 || b >= int(nb) || sides[std::size_t(b)] == 0) continue;
             if (c.kind == Condition::Wall && everywhere && sides[std::size_t(b)] == 2) continue;
-            if (c.kind == Condition::Fan) {
-                a_fans[std::size_t(info.fan)].on[std::size_t(b)] = 1;
-                if (sides[std::size_t(b)] == 2) {
-                    a_fanOf[std::size_t(b)] = info.fan;
-                    continue;
-                }
-            } else if (c.kind != Condition::Wall && sides[std::size_t(b)] == 2) {
+            if (c.kind != Condition::Wall && c.kind != Condition::Fan && sides[std::size_t(b)] == 2) {
                 problem(tr("%1: face %2 has the fluid on both sides - an inlet, an outlet or a slip is on the edge of the flow")
                             .arg(feature.name())
                             .arg(b + 1));
                 continue;
             }
-            a_conditions[std::size_t(b)] = c;
-            if (sides[std::size_t(b)] == 2) a_fanOf[std::size_t(b)] = -1;
+            // The last feature's: what was there let go (as the plane's).
+            const std::size_t bi = std::size_t(b);
+            if (a_fanOf[bi] >= 0) a_fans[std::size_t(a_fanOf[bi])].on[bi] = 0;
+            a_fanOf[bi] = -1;
+            if (a_conditions[bi].kind == Condition::Fan) a_fans[std::size_t(a_features[std::size_t(a_conditions[bi].feature)].fan)].on[bi] = 0;
+            a_conditions[bi] = Condition();
+            if (c.kind == Condition::Fan) {
+                a_fans[std::size_t(info.fan)].on[bi] = 1;
+                if (sides[bi] == 2) {
+                    a_fanOf[bi] = info.fan;
+                    continue;
+                }
+            }
+            a_conditions[bi] = c;
         }
     }
     // An interior fan's band.
@@ -501,8 +514,72 @@ bool FlowProblem3::setup(QString* error)
 
     // The equations: u, v, w at the flow's nodes, p at its prisms' corners.
     const int N = sp.size();
-    a_eq.assign(std::size_t(4 * N), -1);
-    a_fixedBy.assign(std::size_t(4 * N), -1);
+    // A thin wall: its nodes' pressure one of each side - the prisms round a
+    // node apart where the wall parts them, joined round a baffle's edge
+    // (as the plane's: one pressure across it, a channel shut by a wall
+    // passed 81 % of its open flow).
+    a_split.assign(std::size_t(6 * sp.elements()), -1);
+    a_extraDof.clear();
+    {
+        std::set<std::vector<int>> thin;
+        std::set<int> wallNodes;
+        for (const FlowFace& ff : a_faces) {
+            const Mesh3::Face& mf = mesh.faces[std::size_t(ff.face)];
+            if (!ff.interior || a_conditions[std::size_t(mf.face)].kind != Condition::Wall) continue;
+            std::vector<int> key;
+            for (int v : mf.nodes)
+                if (v >= 0) {
+                    key.push_back(v);
+                    wallNodes.insert(v);
+                }
+            std::sort(key.begin(), key.end());
+            thin.insert(key);
+        }
+        std::map<int, std::vector<int>> around;
+        for (int v : wallNodes) around[v];
+        for (int e = 0; e < sp.elements(); ++e) {
+            if (!fluidDomain(mesh.domain[std::size_t(e)])) continue;
+            for (int v : mesh.prisms[std::size_t(e)])
+                if (const auto it = around.find(v); it != around.end()) it->second.push_back(e);
+        }
+        for (const auto& [node, prisms] : around) {
+            const int m = int(prisms.size());
+            std::vector<int> root(static_cast<std::size_t>(m));
+            for (int i = 0; i < m; ++i) root[std::size_t(i)] = i;
+            const std::function<int(int)> find = [&](int i) { return root[std::size_t(i)] == i ? i : root[std::size_t(i)] = find(root[std::size_t(i)]); };
+            for (int i = 0; i < m; ++i)
+                for (int j = i + 1; j < m; ++j) {
+                    const auto& a = mesh.prisms[std::size_t(prisms[std::size_t(i)])];
+                    const auto& b = mesh.prisms[std::size_t(prisms[std::size_t(j)])];
+                    std::vector<int> shared;
+                    for (int v : a)
+                        if (std::find(b.begin(), b.end(), v) != b.end()) shared.push_back(v);
+                    // (A face between them: three nodes or four, one this.)
+                    if (shared.size() < 3) continue;
+                    std::sort(shared.begin(), shared.end());
+                    if (!thin.count(shared)) root[std::size_t(find(i))] = find(j);
+                }
+            std::map<int, int> extraOf;
+            for (int i = 0; i < m; ++i) {
+                const int r = find(i);
+                if (extraOf.empty()) extraOf[r] = -1;
+                const int e = prisms[std::size_t(i)];
+                const auto& pv = mesh.prisms[std::size_t(e)];
+                int k = 0;
+                while (k < 6 && pv[std::size_t(k)] != node) ++k;
+                if (!extraOf.count(r)) {
+                    extraOf[r] = int(a_extraDof.size());
+                    a_extraDof.push_back(sp.dofs(e)[Corners[k]]);
+                }
+                if (extraOf[r] >= 0 && k < 6) a_split[std::size_t(6 * e + k)] = extraOf[r];
+            }
+        }
+    }
+    const int extras = int(a_extraDof.size());
+    f.values.resize(std::size_t(4 * N + extras), 0.0);
+    a_eq.assign(std::size_t(4 * N + extras), -1);
+    a_fixedBy.assign(std::size_t(4 * N + extras), -1);
+    for (int e = 0; e < extras; ++e) a_eq[std::size_t(4 * N + e)] = 0;
     for (int e = 0; e < sp.elements(); ++e) {
         if (!fluidDomain(mesh.domain[std::size_t(e)])) continue;
         const int* dofs = sp.dofs(e);
@@ -513,7 +590,9 @@ bool FlowProblem3::setup(QString* error)
     std::vector<int> priority(std::size_t(4 * N), 0);
     auto fix = [&](int c, int dof, int level, int by) {
         const std::size_t v = at(c, dof);
-        if (a_eq[v] == -1 || priority[v] > level) return;
+        // (Of two at one priority the later feature's: a thin wall's ends
+        // its own, not the walls' it meets.)
+        if (a_eq[v] == -1 || priority[v] > level || (priority[v] == level && a_fixedBy[v] > by)) return;
         priority[v] = level;
         a_eq[v] = -3;
         a_fixedBy[v] = by;
@@ -603,6 +682,7 @@ void FlowProblem3::initialize()
             for (int c = 0; c < 4; ++c) f.values[at(c, dof)] = evalAt(init[std::size_t(c)], p);
         }
     }
+    for (std::size_t e = 0; e < a_extraDof.size(); ++e) f.values[std::size_t(4 * sp.size()) + e] = f.values[at(3, a_extraDof[e])];
     dirichletValues();
     pressureBetween();
 }
@@ -664,6 +744,12 @@ void FlowProblem3::dirichletValues()
         if (a_eq[at(3, dof)] == -3) f.values[at(3, dof)] = 0;
 }
 
+std::size_t FlowProblem3::pressureAt(int e, int k) const
+{
+    const int x = a_split[std::size_t(6 * e + k)];
+    return x >= 0 ? std::size_t(4 * n() + x) : at(3, a_s.fields()[std::size_t(a_fi)].space->dofs(e)[Corners[k]]);
+}
+
 void FlowProblem3::pressureBetween()
 {
     Field3& f = field();
@@ -679,7 +765,7 @@ void FlowProblem3::pressureBetween()
         if (d < 0 || !f.domains[std::size_t(d)]) continue;
         const int* dofs = sp.dofs(e);
         double corner[6];
-        for (int k = 0; k < 6; ++k) corner[k] = f.values[at(3, dofs[Corners[k]])];
+        for (int k = 0; k < 6; ++k) corner[k] = f.values[pressureAt(e, k)];
         for (int l = 0; l < 18; ++l) {
             if (l == 0 || l == 1 || l == 2 || l == 12 || l == 13 || l == 14) continue;
             double p = 0;
@@ -731,10 +817,9 @@ void FlowProblem3::assemble(double mass, const std::vector<double>* history, dou
     const Field3& f = a_s.fields()[std::size_t(a_fi)];
     const Space3& sp = *f.space;
     const Mesh3& mesh = a_s.mesh();
-    const int N = sp.size();
     const double ri0 = a_inertia ? inertia : 0.0;
     F = Eigen::VectorXd::Zero(a_neq);
-    if (full) full->assign(std::size_t(4 * N), 0.0);
+    if (full) full->assign(f.values.size(), 0.0);
     if (trip) trip->clear();
     std::mutex lock;
     const PrismRule& rule = prismRule(5, 3);
@@ -756,7 +841,7 @@ void FlowProblem3::assemble(double mass, const std::vector<double>* history, dou
                 std::size_t gi[60];
                 for (int i = 0; i < 18; ++i)
                     for (int c = 0; c < 3; ++c) gi[c * 18 + i] = at(c, dofs[i]);
-                for (int k = 0; k < 6; ++k) gi[54 + k] = at(3, dofs[Corners[k]]);
+                for (int k = 0; k < 6; ++k) gi[54 + k] = pressureAt(e, k);
                 double U[3][18], H[3][18] = {}, P[6];
                 for (int i = 0; i < 18; ++i)
                     for (int c = 0; c < 3; ++c) {
@@ -1051,6 +1136,7 @@ bool FlowProblem3::newton(const Options3& o, double inertia, QString* error)
     std::vector<Eigen::Triplet<double>> trip;
     Eigen::VectorXd F;
     Eigen::MatrixXd B, C;
+    double first = 0;
     for (int it = 0; it < maxIt; ++it) {
         if (o.cancelled && o.cancelled()) {
             *error = tr("cancelled");
@@ -1059,6 +1145,10 @@ bool FlowProblem3::newton(const Options3& o, double inertia, QString* error)
         o.tell(tr("%1: Newton's step %2").arg(a_node->name()).arg(it + 1));
         fanFlows();
         assemble(mass, history, inertia, F, &trip, &B, &C, nullptr);
+        // (Its residual gone to rounding: converged - a flow of none, a duct a
+        // wall shuts, has no speed for its steps to be measured against.)
+        if (it == 0) first = F.norm();
+        else if (F.norm() <= 1e-12 * first) return true;
         Eigen::SparseMatrix<double> J(a_neq, a_neq);
         J.setFromTriplets(trip.begin(), trip.end());
         J.makeCompressed();
