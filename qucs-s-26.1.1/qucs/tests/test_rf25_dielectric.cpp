@@ -475,7 +475,9 @@ private slots:
     // half what it is inside it, and the plate read -28 fF. Cut to a square
     // turned 45 degrees round it, half a diagonal d across, it is between the
     // squares inside and round that, and falls as d does; turned less, it is
-    // the square's within a little.
+    // the square's within a little. (Where it crosses the plate, its value
+    // too: each sample weighed by the area of the panel it stands for - each
+    // alike moved it 0.3 %, within the bounds.)
     void aSubstrateCutAslantIsBetweenTheSquaresInAndRoundIt()
     {
         const rf::Layers layers = substrate(9.8);
@@ -500,6 +502,9 @@ private slots:
                      qPrintable(QStringLiteral("d %1 µm: %2 fF, the squares in and round it %3 and %4, the last %5 | %6")
                                     .arg(d).arg(diamond * 1e15).arg(inside * 1e15).arg(round * 1e15).arg(last * 1e15).arg(said.join(" | "))));
             last = diamond;
+            const QMap<double, double> was{{100.0, 19.498e-15}, {95.0, 18.580e-15}, {60.0, 10.999e-15}};
+            QVERIFY2(!was.contains(d) || std::abs(diamond / was.value(d) - 1) < 1e-3,
+                     qPrintable(QStringLiteral("d %1 µm: %2 fF, not %3").arg(d).arg(diamond * 1e15, 0, 'f', 4).arg(was.value(d) * 1e15)));
         }
         const double straight = ended(layers, cells, {turned(80, 0)}, 1, &said);
         for (const double degrees : {1.0, 15.0, 30.0, 45.0}) {
