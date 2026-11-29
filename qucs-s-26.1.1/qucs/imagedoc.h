@@ -55,6 +55,16 @@ QSize svgSize(const QSvgRenderer& svg);
 /// it is shown: a photo turned upright); a null image when it cannot be
 /// read.
 QImage thumbnail(const QString& path, int side, QSize* size = nullptr);
+/// Whether the file \a path says how large its pixels are: a PNG's pHYs
+/// chunk, a JPEG's JFIF density in dots per inch or centimetre; for
+/// another format, whether Qt read \a frame's resolution as other than its
+/// own default. (Qt gives a picture that says nothing the screen's default,
+/// 72 dots per inch on a Mac and 96 elsewhere, so the two cannot be told
+/// apart from the picture alone.)
+bool saysResolution(const QString& path, const QImage& frame);
+/// The dots per inch \a frame is printed at, at its own size: its own when
+/// \a said and between 50 and 2400, else 96.
+qreal printResolution(const QImage& frame, bool said);
 
 /*!
  * A picture as a viewer shows it: in the middle of the view, the whole of
@@ -180,6 +190,12 @@ public:
 
     static constexpr qreal MinZoom = 0.01;
     static constexpr qreal MaxZoom = 64.0;
+    /// The largest the picture is shown, pixels a side: what the scroll
+    /// bars count (an SVG may say it is 40 million pixels wide).
+    static constexpr qint64 MostShown = qint64(1) << 30;
+    /// The largest zoom for this picture: MaxZoom, or less for one so large
+    /// that it would be shown larger than MostShown.
+    qreal maxZoom() const;
     /// From this zoom on the pixels' grid is drawn.
     static constexpr qreal GridZoom = 8.0;
 
@@ -425,6 +441,7 @@ private:
     bool a_playing = false;
     int a_frame = 0;
     int a_skipped = 0;
+    bool a_resolutionSaid = false;
     QPoint a_hover{-1, -1};
     std::unique_ptr<QSvgRenderer> a_svg;
 
