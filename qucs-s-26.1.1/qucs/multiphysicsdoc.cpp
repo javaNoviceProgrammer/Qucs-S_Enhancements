@@ -472,6 +472,10 @@ void MultiphysicsDoc::buildUi()
         row->addWidget(b);
         return b;
     };
+    // The ruler, as a layout's tab has it.
+    a_rulerButton = tool(LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Ruler),
+                         tr("Ruler: drag to measure, snapped to corners and edges (Shift: across or up only; Escape clears)"), "mpRuler");
+    a_rulerButton->setCheckable(true);
     a_fit = tool(LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Fit), tr("Zoom Extents: show it all (F)"), "mpFit");
     connect(a_fit, &QToolButton::clicked, this, [this] { a_view->fit(); });
     a_image = tool(LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Picture), tr("Save Image: the Graphics view as a PNG image"), "mpImage");
@@ -536,6 +540,14 @@ void MultiphysicsDoc::buildUi()
     connect(a_penButton, &qucs_s::markup::PenButton::clearPartRequested, a_view, [this] { a_view->clearDrawing(); });
     connect(a_penButton, &qucs_s::markup::PenButton::clearAllRequested, a_view, [this] { a_view->clearDrawing(); });
     connect(a_view, &GraphicsView::drawingChanged, this, &MultiphysicsDoc::updatePen);
+    // The ruler taken up and put down (the pen put down with it, and it
+    // with the pen); what the last ruler measures, in the status line.
+    connect(a_rulerButton, &QToolButton::toggled, a_view, &GraphicsView::setRulerActive);
+    connect(a_view, &GraphicsView::rulerActiveChanged, this, [this](bool on) {
+        const QSignalBlocker block(a_rulerButton);
+        a_rulerButton->setChecked(on);
+    });
+    connect(a_view, &GraphicsView::rulersChanged, this, &MultiphysicsDoc::showStatus);
     updatePen();
     a_bottom = new QTabWidget(a_splitter);
     a_bottom->setObjectName(QStringLiteral("mpBottom"));
@@ -631,7 +643,7 @@ void MultiphysicsDoc::restyleTools()
     //  own sheet, as RF 2.5D's tab has them - one on the bar would draw its
     //  words' buttons square.)
     const QString sheet = LayoutDoc::toolButtonRules(palette());
-    for (QToolButton* b : {static_cast<QToolButton*>(a_penButton), a_fit, a_image})
+    for (QToolButton* b : {static_cast<QToolButton*>(a_penButton), a_rulerButton, a_fit, a_image})
         if (b != nullptr && b->styleSheet() != sheet) b->setStyleSheet(sheet);
 }
 
@@ -4219,7 +4231,8 @@ void MultiphysicsDoc::pointerMoved(QPointF point, bool inside)
 {
     if (inside) a_lastPointer = point;
     if (!inside) {
-        a_status->clear();
+        a_pointerSaid.clear();
+        showStatus();
         return;
     }
     std::shared_ptr<const Topology> t = a_view->topology();
@@ -4231,13 +4244,31 @@ void MultiphysicsDoc::pointerMoved(QPointF point, bool inside)
     if (const ShownValues shown = shownValues()) {
         if (const std::optional<double> v = shown.at(point)) text += QStringLiteral("   %1 = %2").arg(shown.expression, shown.said(*v));
     }
-    a_status->setText(text);
+    a_pointerSaid = text;
+    showStatus();
+}
+
+void MultiphysicsDoc::showStatus()
+{
+    const QString ruler = rulerSaid();
+    if (ruler.isEmpty()) a_status->setText(a_pointerSaid);
+    else if (a_pointerSaid.isEmpty()) a_status->setText(ruler);
+    else a_status->setText(tr("%1 - %2").arg(ruler, a_pointerSaid));
+}
+
+QString MultiphysicsDoc::rulerSaid() const
+{
+    if (a_view->rulers().isEmpty()) return QString();
+    const QLineF r = a_view->rulers().last();
+    const QPointF d = r.p2() - r.p1();
+    return tr("Ruler: %1 (dx %2, dy %3) from %4, %5 to %6, %7")
+        .arg(a_view->rulerText(r), formatNumber(d.x(), 6), formatNumber(d.y(), 6), formatNumber(r.p1().x(), 6), formatNumber(r.p1().y(), 6),
+             formatNumber(r.p2().x(), 6), formatNumber(r.p2().y(), 6));
 }
 
 QString MultiphysicsDoc::unitName() const
 {
-    std::shared_ptr<const Topology> t = a_view->topology();
-    return t ? (t->unitName == QLatin1String("um") ? QStringLiteral("µm") : t->unitName) : QString();
+    return a_view->unitName();
 }
 
 ShownValues MultiphysicsDoc::shownValues()

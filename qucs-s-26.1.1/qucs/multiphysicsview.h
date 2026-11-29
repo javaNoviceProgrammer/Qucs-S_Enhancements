@@ -4,7 +4,8 @@
  *                      with a click, those of the node chosen shown), its
  *                      mesh, its results (a color map with its legend,
  *                      contours, arrows); panned, zoomed, the value under
- *                      the pointer; drawn on with the pen
+ *                      the pointer; drawn on with the pen, measured
+ *                      with the ruler
  *
  * This file is part of Qucs-S.
  *
@@ -20,6 +21,7 @@
 #include "markup.h"
 
 #include <QImage>
+#include <QLineF>
 #include <QPainterPath>
 #include <QWidget>
 
@@ -166,6 +168,33 @@ public:
     /// of what a prompt tells), or not; how many changed.
     int setAddressed(const QList<int>& ids, bool addressed = true);
 
+    /// The ruler, as a layout's tab has it: taken up, a left drag measures
+    /// (the middle button still pans, the wheel zooms), each end snapped
+    /// to a corner of the geometry or a point on its edges within a few
+    /// pixels (snapped()), with Shift across or up only; each ruler is
+    /// labelled with its length. Escape takes back the one being drawn,
+    /// then clears them, then puts the ruler down. It and the pen are one
+    /// at a time.
+    bool rulerActive() const { return a_ruler; }
+    void setRulerActive(bool active);
+    /// The rulers, the geometry's unit (y up); the last one is being drawn
+    /// while a drag lasts. They stay as the geometry is built again, and
+    /// through the mesh and the results.
+    const QList<QLineF>& rulers() const { return a_rulers; }
+    /// Whether a ruler's drag is under way.
+    bool measuring() const { return a_measuring; }
+    void addRuler(const QLineF& ruler);
+    /// Every ruler taken away; whether there were any.
+    bool clearRulers();
+    /// \a point (the geometry's unit) snapped as a ruler's end is: to the
+    /// nearest of the geometry's points within six pixels, else to the
+    /// nearest point of its boundaries within them, else as it is.
+    QPointF snapped(QPointF point) const;
+    /// A ruler's length as its label says it ("2.5 µm").
+    QString rulerText(const QLineF& ruler) const;
+    /// The geometry's unit as it is said ("µm"); empty with none built.
+    QString unitName() const;
+
 signals:
     /// A click on an entity of the pick level (\a entity -1: on none).
     void picked(qucs_s::fem::Level level, int entity);
@@ -174,6 +203,9 @@ signals:
     void penActiveChanged(bool active);
     /// A stroke drawn, erased, undone or cleared, or marked addressed.
     void drawingChanged();
+    void rulerActiveChanged(bool active);
+    /// A ruler drawn, drawn on, or taken away.
+    void rulersChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -219,6 +251,12 @@ private:
     void eraseAt(QPointF pixel);
     /// A stroke being drawn let go, what an eraser took kept.
     void endInking();
+    void paintRulers(QPainter& p, const Colors& c);
+    /// A ruler's drag ended: a ruler of no length taken away.
+    void endMeasuring();
+    /// The pointer when nothing is dragged: a cross with the pen or the
+    /// ruler up, a hand where a click picks.
+    Qt::CursorShape restingCursor() const;
 
     Show a_show = Show::Geometry;
     bool a_axisymmetric = false;
@@ -267,6 +305,10 @@ private:
     bool a_erasing = false;
     bool a_erased = false;
     QList<qucs_s::markup::Stroke> a_beforeErase;  // the strokes as an eraser's drag found them
+
+    bool a_ruler = false;
+    QList<QLineF> a_rulers;                        // the geometry's unit
+    bool a_measuring = false;                      // the last one being drawn
 };
 
 } // namespace qucs_s::fem

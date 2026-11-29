@@ -369,6 +369,15 @@ public:
     /// The pen, at the right of the toolbar: taken up, a drag on the
     /// Graphics view draws on the model (GraphicsView::drawing()).
     qucs_s::markup::PenButton* penButton() const { return a_penButton; }
+    /// The ruler, right of the pen, as a layout's tab has it: taken up, a
+    /// drag on the Graphics view measures, snapped to the geometry's
+    /// corners and edges (GraphicsView::setRulerActive()); the last ruler
+    /// is said in the status line (rulerSaid()). It and the pen are one at
+    /// a time.
+    QToolButton* rulerButton() const { return a_rulerButton; }
+    /// The last ruler as the status line says it - its length, its run
+    /// across and up, its ends -; empty where there is none.
+    QString rulerSaid() const;
     QToolButton* fitButton() const { return a_fit; }
     QToolButton* imageButton() const { return a_image; }
     /// What the color map shown reads at a point (none where results with
@@ -434,6 +443,8 @@ private:
     void fillInstanceBox();
     void watchFiles();
     void pointerMoved(QPointF point, bool inside);
+    /// The status line: the last ruler, then where the pointer is.
+    void showStatus();
     /// The view shows \a topology, each domain in its own colour where the
     /// model gives one (updateDomainColors()).
     void showTopology(std::shared_ptr<const qucs_s::fem::Topology> topology);
@@ -467,6 +478,7 @@ private:
     bool a_closed = false;    // its tab closed: deleted when no wait is
     bool a_viewPartial = false;   // the view a process step's state (showBuiltUpTo), not the whole geometry
     QPointF a_lastPointer;        // where the pointer was in the model (a process flow's cross-probe)
+    QString a_pointerSaid;        // what the status line says of it; empty: the pointer away
     bool a_geometryStale = true;
     std::shared_ptr<const qucs_s::fem::Mesh> a_mesh;
     bool a_meshStale = true;
@@ -508,6 +520,7 @@ private:
     QComboBox* a_plotBox = nullptr;
     QComboBox* a_instanceBox = nullptr;
     qucs_s::markup::PenButton* a_penButton = nullptr;
+    QToolButton* a_rulerButton = nullptr;
     QToolButton* a_fit = nullptr;
     QToolButton* a_image = nullptr;
     QWidget* a_progressRow = nullptr;
