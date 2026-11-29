@@ -193,9 +193,10 @@ QColor Multiphysics3DDoc::domainColor(int domain)
     return palette[domain % int(std::size(palette))];
 }
 
-std::vector<QColor> Multiphysics3DDoc::ownColors(const Topology3* topology) const
+const std::vector<QColor>& Multiphysics3DDoc::ownColors(const Topology3* topology) const
 {
-    if (!topology) return {};
+    static const std::vector<QColor> none;
+    if (!topology) return none;
     if (topology != a_colorsOf || a_revision != a_colorsRevision || a_ownColors.size() != topology->domains.size()) {
         a_ownColors.clear();
         for (const QString& name : domainColors3(*topology, a_model)) {
@@ -211,7 +212,7 @@ std::vector<QColor> Multiphysics3DDoc::ownColors(const Topology3* topology) cons
 QColor Multiphysics3DDoc::drawnColor(const Topology3* topology, int domain) const
 {
     if (domain >= 0) {
-        const std::vector<QColor> own = ownColors(topology);
+        const std::vector<QColor>& own = ownColors(topology);
         if (domain < int(own.size()) && own[std::size_t(domain)].isValid()) return own[std::size_t(domain)];
     }
     return domainColor(domain);
@@ -2903,7 +2904,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
     auto litOwn = [&](int f) {
         if (!t || f < 0 || a_highlightLevel != Level::Domain) return QColor();
         const Topology3::Face& face = t->faces[std::size_t(f)];
-        const std::vector<QColor> mine = ownColors(t);
+        const std::vector<QColor>& mine = ownColors(t);
         QColor own;
         for (const int side : {face.back, face.front}) {
             if (side < 0 || !lit.contains(side) || drawnRank(domainAs(side)) < 2) continue;
