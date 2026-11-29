@@ -1337,11 +1337,22 @@ QString Multiphysics3DDoc::plotExpression() const
 void Multiphysics3DDoc::setPlotExpression(const QString& text)
 {
     const QString t = text.trimmed();
+    // (What was typed taken: the box follows what is shown again.)
+    if (a_plotBox && a_plotBox->lineEdit()) a_plotBox->lineEdit()->setModified(false);
     // (A plot group shown: the box says what it colours by - left as it is,
-    // nothing changed; another expression, the solution shown by it.)
+    // nothing changed; another expression, the solution shown by it - one
+    // that does not read said, the group shown still.)
     if (a_show == Show::Plot) {
         const Node* g = a_model.find(a_plotGroup);
         if (t.isEmpty() || (g && t == groupExpression(*g))) return;
+        if (a_solution) {
+            const Expression e = Expression::compile(t, a_solution->scope());
+            if (!e.isValid()) {
+                say(tr("Plot %1: %2").arg(t, e.error()), true);
+                if (g && a_plotBox) a_plotBox->setEditText(groupExpression(*g));
+                return;
+            }
+        }
         a_plot = t;
         showSolution();
         return;
@@ -1933,18 +1944,26 @@ QColor colourIn(const std::vector<QRgb>& table, double lo, double hi, double v)
     return QColor::fromRgb(table[std::size_t(std::clamp(int(u * double(table.size() - 1) + 0.5), 0, int(table.size()) - 1))]);
 }
 
-/// A legend's end \a v (SI) of the range \a lo to \a hi, as read: nought
-/// where it is rounding's noise against the range (6e-15 MPa of 2.9e+05),
-/// and in its SI unit, prefixed, where the unit asked would write it far
-/// out (287.3 GPa, not 2.8728e+05 MPa).
-QString legendEnd(double v, double lo, double hi, const Dim& dim, const DisplayUnit& unit)
+/// A legend's ends \a lo and \a hi (SI), as read: nought where an end is
+/// rounding's noise against the range (6e-15 MPa of 2.9e+05), and both in
+/// their SI unit, prefixed, where the unit asked would write either far out
+/// (287.3 GPa, not 2.8728e+05 MPa) - \a said then that unit, for the title,
+/// else the unit asked's (none: the SI unit's).
+std::pair<QString, QString> legendEnds(double lo, double hi, const Dim& dim, const DisplayUnit& unit, QString* said)
 {
-    if (std::abs(v) <= 1e-9 * std::max(std::abs(lo), std::abs(hi))) v = 0;
-    if (!unit.name.isEmpty() && unit.offset == 0 && unit.scale > 0 && v != 0 && !unitName(dim).isEmpty()) {
-        const double asked = std::abs(v / unit.scale);
-        if (asked >= 1e4 || asked < 1e-3) return formatQuantity(v, dim);
+    const double size = std::max(std::abs(lo), std::abs(hi));
+    double ends[2] = {lo, hi};
+    bool far = false;
+    for (double& v : ends) {
+        if (std::abs(v) <= 1e-9 * size) v = 0;
+        if (!unit.name.isEmpty() && unit.offset == 0 && unit.scale > 0 && v != 0 && !unitName(dim).isEmpty()) {
+            const double asked = std::abs(v / unit.scale);
+            far = far || asked >= 1e4 || asked < 1e-3;
+        }
     }
-    return shown(v, dim, unit);
+    if (said) *said = far || unit.name.isEmpty() ? unitName(dim) : unit.name;
+    if (far) return {formatQuantity(ends[0], dim), formatQuantity(ends[1], dim)};
+    return {shown(ends[0], dim, unit), shown(ends[1], dim, unit)};
 }
 
 /// The numbers of a list - "1, 2", "range(0, 0.5, 2)", "linspace(...)" -:
@@ -2372,18 +2391,16 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
         if (!first) first = Coloured{e, what, unit, &table, lo, hi};
     }
     if (first) {
-        const QString said = first->unit.name.isEmpty() ? unitName(first->e.dim()) : first->unit.name;
+        QString said;
+        std::tie(legend.low, legend.high) = legendEnds(first->lo, first->hi, first->e.dim(), first->unit, &said);
         legend.title = said.isEmpty() ? first->text : QStringLiteral("%1 (%2)").arg(first->text, said);
-        legend.low = legendEnd(first->lo, first->lo, first->hi, first->e.dim(), first->unit);
-        legend.high = legendEnd(first->hi, first->lo, first->hi, first->e.dim(), first->unit);
         legend.table = *first->table;
         legend.shown = true;
         if (lineColours) {
             View3D::Legend more;
-            const QString unit = lineColours->unit.name.isEmpty() ? unitName(lineColours->e.dim()) : lineColours->unit.name;
+            QString unit;
+            std::tie(more.low, more.high) = legendEnds(lineColours->lo, lineColours->hi, lineColours->e.dim(), lineColours->unit, &unit);
             more.title = unit.isEmpty() ? lineColours->text : QStringLiteral("%1 (%2)").arg(lineColours->text, unit);
-            more.low = legendEnd(lineColours->lo, lineColours->lo, lineColours->hi, lineColours->e.dim(), lineColours->unit);
-            more.high = legendEnd(lineColours->hi, lineColours->lo, lineColours->hi, lineColours->e.dim(), lineColours->unit);
             more.table = *lineColours->table;
             more.shown = true;
             legend.more.push_back(std::move(more));
@@ -2946,8 +2963,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
         if (e.isValid()) {
             const QString unit = unitName(e.dim()).isEmpty() ? (e.dim().isNone() ? QString() : dimName(e.dim())) : unitName(e.dim());
             legend.title = unit.isEmpty() ? text : QStringLiteral("%1 (%2)").arg(text, unit);
-            legend.low = legendEnd(lo, lo, hi, e.dim(), DisplayUnit());
-            legend.high = legendEnd(hi, lo, hi, e.dim(), DisplayUnit());
+            std::tie(legend.low, legend.high) = legendEnds(lo, hi, e.dim(), DisplayUnit(), nullptr);
             legend.table = table;
             legend.shown = true;
         }
@@ -3057,7 +3073,9 @@ void Multiphysics3DDoc::updateScene(bool fit)
     if (a_plotBox && a_solution) {
         const Node* g = a_show == Show::Plot ? a_model.find(a_plotGroup) : nullptr;
         const QString says = g ? groupExpression(*g) : plotExpression();
-        if (!says.isEmpty() && a_plotBox->currentText() != says) a_plotBox->setEditText(says);
+        // (Not over what is being typed there: an animation's frames redraw.)
+        const bool typing = a_plotBox->lineEdit() && a_plotBox->lineEdit()->isModified();
+        if (!typing && !says.isEmpty() && a_plotBox->currentText() != says) a_plotBox->setEditText(says);
     }
     // (The Cut box's None the plot group's clip, where that is what cuts.)
     if (a_clipBox) {

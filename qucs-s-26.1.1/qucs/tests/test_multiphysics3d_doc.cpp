@@ -1166,6 +1166,12 @@ private slots:
         doc->showSolution();
         QCOMPARE(plotBox->currentText(), QStringLiteral("ht.normq"));
         QVERIFY(doc->showPlotGroup(flows));
+        // (One that does not read: said, the group shown still.)
+        plotBox->setEditText(QStringLiteral("ht.nothing2"));
+        emit plotBox->lineEdit()->editingFinished();
+        QCOMPARE(doc->show(), Multiphysics3DDoc::Show::Plot);
+        QVERIFY2(doc->messages().last().contains(QStringLiteral("ht.nothing2")), qPrintable(doc->messages().last()));
+        QCOMPARE(plotBox->currentText(), QStringLiteral("ht.T"));
         plotBox->setEditText(QStringLiteral("ht.T*2"));
         emit plotBox->lineEdit()->editingFinished();
         QCOMPARE(doc->show(), Multiphysics3DDoc::Show::Solution);
@@ -1380,7 +1386,7 @@ private slots:
         r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "T"}});
         QVERIFY2(failed(r) && text(r).contains(QStringLiteral("varies over the model")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "T"}, {"frequency", "1[GHz]"}});
-        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency' is a 2D model's")), qPrintable(text(r)));
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency' picks a study in frequency's")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "ht.Tmax"}, {"study", "nostudy"}});
         QVERIFY2(failed(r) && text(r).contains(QStringLiteral("fem_solve study=nostudy")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_build"), {{"path", file}, {"until", "blk1"}});
@@ -1940,11 +1946,42 @@ private slots:
         QFile::remove(file);
         QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m->toJson()).object()}, {"path", "beam3dharmonic"}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
+        // A plot of its field added before a solve: nothing said of it (no
+        // solution yet to read it by); taken away again.
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", m->results().tag}, {"type", "plotgroup3d"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QString early = json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("tag")).toString();
+        QVERIFY(!early.isEmpty());
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", early}, {"type", "surface"},
+                                              {"props", QJsonObject{{"expression", sm + ".w"}}}});
+        QVERIFY2(!failed(r) && !json(r).contains(QStringLiteral("check")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "delete"}, {"tag", early}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
         r = call(QStringLiteral("fem_solve"), {{"path", file}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
         Multiphysics3DDoc* doc = front();
         QVERIFY(doc);
         QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+        // (Its unknowns complex, counted once: three a node, as its log and
+        // the estimate count them.)
+        {
+            const Field3& f = doc->solution()->fields().front();
+            QVERIFY(f.space && f.count() == 3);
+            QCOMPARE(json(r).value(QStringLiteral("unknowns")).toInt(), 3 * f.space->size());
+        }
+        // Its frequency asked by 'frequency', the answer saying it; 'time'
+        // refused - its solution is no time's.
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"show", "solution"}, {"frequency", "20[kHz]"}});
+        QVERIFY2(!failed(r) && json(r).value(QStringLiteral("frequency")).toString() == QStringLiteral("20 kHz") && !json(r).contains(QStringLiteral("time")),
+                 qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "20[kHz]"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency'")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", sm + ".dmax"}, {"frequency", "20[kHz]"}});
+        QVERIFY2(!failed(r) && si(r).size() == 1 && si(r)[0] > 0, qPrintable(text(r)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", sm + ".dmax"}, {"frequency", "nothing[kHz]"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency' nothing[kHz]")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", sm + ".dmax"}, {"time", "1[ms]"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency'")), qPrintable(text(r)));
         QString stress;
         for (const FNode& c : doc->model().results().children)
             if (c.type == QLatin1String("plotgroup3d")) {
@@ -2082,6 +2119,22 @@ private slots:
         QVERIFY(std::abs(s0 - still) > 1e-3);
         QVERIFY2(std::abs(s6 - still) < 0.05 * std::abs(s0 - still), qPrintable(QStringLiteral("%1 at 0°, %2 at 90°").arg(s0 - still).arg(s6 - still)));
         QVERIFY2(!scale0.isEmpty() && scale0 == scale6, qPrintable(QStringLiteral("%1; %2").arg(scale0, scale6)));
+        // What is being typed in the Plot box kept over the frames, not
+        // written over by each.
+        {
+            auto* plotBox = doc->findChild<QComboBox*>(QStringLiteral("mp3Plot"));
+            QVERIFY(plotBox && plotBox->lineEdit());
+            QVERIFY(doc->showAnimationFrame(0));
+            plotBox->lineEdit()->setText(sm + QStringLiteral(".disp*2"));
+            plotBox->lineEdit()->setModified(true);
+            QVERIFY(doc->showAnimationFrame(1));
+            QVERIFY(doc->showAnimationFrame(2));
+            QCOMPARE(plotBox->currentText(), sm + QStringLiteral(".disp*2"));
+            doc->endAnimation();
+            plotBox->lineEdit()->setModified(false);
+            QVERIFY(doc->showPlotGroup(stress));
+            QCOMPARE(plotBox->currentText(), sm + QStringLiteral(".misespeak"));
+        }
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", tag}, {"animation", "beam3dharmonic_tool.png"}, {"frames", 6}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
         const QJsonObject animation = json(r).value(QStringLiteral("animation")).toObject();
@@ -2184,8 +2237,10 @@ private slots:
         const View3D::Legend ends = doc->view()->legend();
         doc->endAnimation();
         qInfo("stress animated: %s to %s", qPrintable(ends.low), qPrintable(ends.high));
-        QVERIFY2(ends.low == QStringLiteral("0 MPa"), qPrintable(ends.low));
+        QVERIFY2(ends.low == QStringLiteral("0 Pa"), qPrintable(ends.low));
         QVERIFY2(!ends.high.contains(QLatin1Char('e')), qPrintable(ends.high));
+        // (The ends in the SI unit's prefixes, the title's unit that unit.)
+        QVERIFY2(ends.title.contains(QStringLiteral("(Pa)")) && !ends.title.contains(QStringLiteral("MPa")), qPrintable(ends.title));
 
         // Through the tools: the mode shown and evaluated by 'mode', the
         // answer saying it; one past the last, or a point with no sweep,
@@ -2199,6 +2254,10 @@ private slots:
         QCOMPARE(doc->shownTime(), 1);
         QCOMPARE(json(r).value(QStringLiteral("mode")).toObject().value(QStringLiteral("mode")).toInt(), 2);
         QVERIFY2(!json(r).contains(QStringLiteral("time")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", "1[kHz]"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "1[ms]"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"mode", 3}});
         QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 2}});
