@@ -192,6 +192,10 @@ public:
     QPointF snapped(QPointF point) const;
     /// A ruler's length as its label says it ("2.5 µm").
     QString rulerText(const QLineF& ruler) const;
+    /// Where each ruler's label is drawn, in pixels, in the rulers' order:
+    /// beside its middle, moved down past the labels before it it would
+    /// cover (two rulers from one start).
+    QList<QRectF> rulerLabels() const;
     /// The geometry's unit as it is said ("µm"); empty with none built.
     QString unitName() const;
 
