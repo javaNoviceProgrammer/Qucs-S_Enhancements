@@ -723,21 +723,62 @@ double wallField(const Panel& p, const Point3& at, const Green& g1, const Green&
            + 0.5 * (along(g1, int(t1.size())) + along(g2, int(t2.size())));
 }
 
-/// Points of face panel \a p to average a field over: its middle, or a grid
-/// of \a n by \a n of them inside it.
-QList<Point3> samplesOf(const Panel& p, int n)
+/// A point of a face panel to average a field over, and its share of it.
+struct Sample {
+    Point3 at;
+    double weight = 1;
+};
+
+/// Points of face panel \a p to average a field over: its middle, or one in
+/// each square of an \a n by \a n grid over its box - a rectangle's at the
+/// squares' middles, each alike; another's at the centroid of what of the
+/// square is on it, weighed by its area. (Never on its edge: in the plane
+/// of a metal its own field there is half what it is inside it - a 45-degree
+/// cut's right triangle had two of its four grid points on its long side,
+/// and a plate on a substrate cut to a square turned 45 degrees round it
+/// read -28 fF, against 24 fF for the square not turned.)
+QList<Sample> samplesOf(const Panel& p, int n)
 {
-    if (n <= 1) return {p.centre};
+    if (n <= 1) return {{p.centre, 1}};
     QPolygonF outline;
     for (const Point3& q : p.corners) outline << QPointF(q[0], q[1]);
     const QRectF b = outline.boundingRect();
-    QList<Point3> out;
+    QList<Sample> out;
+    if (p.isRect) {
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                out << Sample{{b.left() + (i + 0.5) * b.width() / n, b.top() + (j + 0.5) * b.height() / n, p.z0}, 1.0 / (n * n)};
+        return out;
+    }
+    // (Each grid square cut from the panel, convex as it is, side by side.)
+    const auto keep = [](const QPolygonF& from, int axis, double at, bool below) {
+        QPolygonF kept;
+        const int m = int(from.size());
+        for (int k = 0; k < m; ++k) {
+            const QPointF a = from.at(k), c = from.at((k + 1) % m);
+            const double va = axis == 0 ? a.x() : a.y(), vc = axis == 0 ? c.x() : c.y();
+            const bool ina = below ? va <= at : va >= at, inc = below ? vc <= at : vc >= at;
+            if (ina) kept << a;
+            if (ina != inc) kept << a + (c - a) * ((at - va) / (vc - va));
+        }
+        return kept;
+    };
+    const double least = 1e-9 * p.area;
+    double total = 0;
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) {
-            const QPointF q(b.left() + (i + 0.5) * b.width() / n, b.top() + (j + 0.5) * b.height() / n);
-            if (outline.containsPoint(q, Qt::OddEvenFill)) out << Point3{q.x(), q.y(), p.z0};
+            const double x0 = b.left() + i * b.width() / n, x1 = b.left() + (i + 1) * b.width() / n;
+            const double y0 = b.top() + j * b.height() / n, y1 = b.top() + (j + 1) * b.height() / n;
+            QPolygonF piece = keep(keep(keep(keep(outline, 0, x0, false), 0, x1, true), 1, y0, false), 1, y1, true);
+            if (piece.size() < 3) continue;
+            const double area = areaOf(piece);
+            if (!(area > least)) continue;
+            const QPointF c = centroidOf(piece, area);
+            out << Sample{{c.x(), c.y(), p.z0}, area};
+            total += area;
         }
-    if (out.isEmpty()) out << p.centre;
+    if (out.isEmpty()) return {{p.centre, 1}};
+    for (Sample& s : out) s.weight /= total;
     return out;
 }
 
@@ -1398,18 +1439,18 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                         m(i, j) = (i == j ? 1.0 / pi.area : 0.0) - delta * outward * pairField(pj.box, pj.area, pj.centre, greens.field(zf, pj.z0, side));
                         continue;
                     }
-                    const QList<Point3> at = samplesFor(apart, pj.size);
+                    const QList<Sample> at = samplesFor(apart, pj.size);
                     double e = 0;
                     if (pj.kind == Panel::Wall) {
                         const std::array<double, 2> heights = gaussHeights(pj.z0, pj.z1);
                         const Green& g1 = greens.field(zf, heights[0], side);
                         const Green& g2 = greens.field(zf, heights[1], side);
-                        for (const Point3& q : at) e += wallField(pj, q, g1, g2);
+                        for (const Sample& q : at) e += q.weight * wallField(pj, q.at, g1, g2);
                     } else {
                         const Green& g = greens.field(zf, pj.z0, side);
-                        for (const Point3& q : at) e += horizontalField(pj.corners, pj.centre, pj.size, pj.area, q, g);
+                        for (const Sample& q : at) e += q.weight * horizontalField(pj.corners, pj.centre, pj.size, pj.area, q.at, g);
                     }
-                    m(i, j) = (i == j ? 1.0 / pi.area : 0.0) - delta * outward * e / at.size();
+                    m(i, j) = (i == j ? 1.0 / pi.area : 0.0) - delta * outward * e;
                 }
                 for (int c = 0; c < nc; ++c) {
                     const ChargedCell& cell = cells.at(c);
@@ -1423,10 +1464,10 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                         tq(i, c) = delta * outward * pairField(r, std::max(r.width() * r.height(), 1e-300), centre, g);
                         continue;
                     }
-                    const QList<Point3> at = samplesFor(apartFrom(centre), size);
+                    const QList<Sample> at = samplesFor(apartFrom(centre), size);
                     double e = 0;
-                    for (const Point3& q : at) e += horizontalField(corners, centre, size, std::max(r.width() * r.height(), 1e-300), q, g);
-                    tq(i, c) = delta * outward * e / at.size();
+                    for (const Sample& q : at) e += q.weight * horizontalField(corners, centre, size, std::max(r.width() * r.height(), 1e-300), q.at, g);
+                    tq(i, c) = delta * outward * e;
                 }
                 continue;
             }
