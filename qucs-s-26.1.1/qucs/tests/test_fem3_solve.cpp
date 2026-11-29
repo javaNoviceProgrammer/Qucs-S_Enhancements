@@ -1380,8 +1380,64 @@ private slots:
         QVERIFY(worst < 0.005);
         QVERIFY(circle.points.size() < 1000);
         QVERIFY(std::abs(circle.points.back().x - 1.3) < 1e-12 && std::abs(circle.points.back().y - 0.5) < 1e-12);
+        // Both ways: closed against the field, once round - not twice.
+        const std::size_t forward = circle.points.size();   // (circle is lines[0]: kept before lines is made again)
+        lines = streamlines3(sv.s(), round, seedsOnLine(Vec3{1.3, 0.5, 0.5}, Vec3{1.3, 0.5, 0.5}, 1), 0, none);
+        QCOMPARE(int(lines.size()), 1);
+        QVERIFY2(lines[0].points.size() <= forward + 1, qPrintable(QStringLiteral("%1 against %2").arg(lines[0].points.size()).arg(forward)));
         // Outside: none.
         QVERIFY(streamlines3(sv.s(), E, seedsOnLine(Vec3{5, 5, 5}, Vec3{5, 5, 5}, 1), 0, none).empty());
+        // A seed a hair outside its face: tried a hair to either side of
+        // it, inside; without its face's normal, none.
+        const double outside = 2 + 1e-5;
+        QCOMPARE(int(streamlines3(sv.s(), E, {Seed3{Vec3{outside, 0.5, 0.5}, Vec3{1, 0, 0}}}, 0, none).size()), 1);
+        QVERIFY(streamlines3(sv.s(), E, {Seed3{Vec3{outside, 0.5, 0.5}, Vec3{}}}, 0, none).empty());
+        // Seeds by area: a face of two triangles, one nine times the
+        // other's, holds nine times its seeds (90 and 10 of 100, within one).
+        Mesh3 two;
+        two.nodes = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{10, 0, 0}, Vec3{13, 0, 0}, Vec3{10, 3, 0}};
+        Mesh3::Face small, big;
+        small.nodes = {0, 1, 2, -1};
+        big.nodes = {3, 4, 5, -1};
+        small.face = big.face = 0;
+        two.faces = {small, big};
+        int inSmall = 0;
+        for (const Seed3& sd : seedsOnFaces(two, {0}, 100)) inSmall += sd.at.x < 5 ? 1 : 0;
+        QVERIFY2(std::abs(inSmall - 10) <= 1, qPrintable(QString::number(inSmall)));
+    }
+
+    // A field of order 1 that turns followed smoothly: V = x y on the
+    // walls, E = -(y, x) 1e6 V/m² within each prism a constant, its lines
+    // the hyperbolas x² - y² = c. Blended from the nodes, a line keeps to
+    // its hyperbola within 0.025 mm² (0.017 measured); read in each prism as
+    // it is, it turns at each face and wanders (0.041).
+    void streamlinesFollowAnOrder1FieldSmoothly()
+    {
+        Model m = model3d(0.25);
+        addBox(m, QStringLiteral("box"), 0, 0, 0, 2, 2, 1);
+        const QString es = addPhysics(m, QStringLiteral("electrostatics"), 1, QStringLiteral("1"));
+        addFeature(m, es, QStringLiteral("electrostatics/potential"), rule(R"({"exterior": true})"),
+                   QJsonObject{{QStringLiteral("V0"), QStringLiteral("1e6[V/m^2]*x*y")}});
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Scope& sc = sv.s().scope();
+        const std::array<Expression, 3> E{Expression::compile(QStringLiteral("es.Ex"), sc), Expression::compile(QStringLiteral("es.Ey"), sc),
+                                          Expression::compile(QStringLiteral("es.Ez"), sc)};
+        double worst = 0;
+        int points = 0;
+        for (const Vec3& seed : {Vec3{1.6, 0.6, 0.5}, Vec3{0.7, 1.5, 0.5}, Vec3{1.2, 0.3, 0.5}}) {
+            const std::vector<Streamline3> lines = streamlines3(sv.s(), E, seedsOnLine(seed, seed, 1), 0, Expression());
+            QCOMPARE(int(lines.size()), 1);
+            const double c = seed.x * seed.x - seed.y * seed.y;
+            for (const Vec3& p : lines[0].points) {
+                if (p.x < 0.25 || p.y < 0.25 || p.x > 1.75 || p.y > 1.75) continue;   // (the walls' cells aside)
+                worst = std::max(worst, std::abs(p.x * p.x - p.y * p.y - c));
+                ++points;
+            }
+        }
+        qInfo("%d points off their hyperbolas by %.3g mm² at most", points, worst);
+        QVERIFY(points > 50);
+        QVERIFY(worst < 0.025);
     }
 
     // Plots drawn deformed: a displacement linear in x, y and z, read at the

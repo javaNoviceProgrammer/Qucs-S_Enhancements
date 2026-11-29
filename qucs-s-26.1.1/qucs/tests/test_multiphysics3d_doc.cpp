@@ -1972,6 +1972,32 @@ private slots:
             QCOMPARE(quint8(bytes[actl + 7]), quint8(8));
             QCOMPARE(int(bytes.count("fcTL")), 8);
             QCOMPARE(int(bytes.count("fdAT")) >= 7, true);
+            // Each chunk's CRC its type's and data's; the fcTL and fdAT
+            // numbered 0, 1, 2... in turn across both (a viewer refuses it
+            // otherwise).
+            auto u32 = [&bytes](qsizetype at) {
+                return (quint32(quint8(bytes[at])) << 24) | (quint32(quint8(bytes[at + 1])) << 16) | (quint32(quint8(bytes[at + 2])) << 8)
+                       | quint32(quint8(bytes[at + 3]));
+            };
+            auto crc = [](const QByteArray& b) {
+                quint32 c = 0xFFFFFFFFu;
+                for (char ch : b) {
+                    c ^= quint8(ch);
+                    for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                }
+                return c ^ 0xFFFFFFFFu;
+            };
+            quint32 expected = 0;
+            int chunks = 0;
+            for (qsizetype at = 8; at + 12 <= bytes.size();) {
+                const quint32 n = u32(at);
+                const QByteArray body = bytes.mid(at + 4, qsizetype(n) + 4);
+                QCOMPARE(u32(at + 8 + qsizetype(n)), crc(body));
+                if (body.startsWith("fcTL") || body.startsWith("fdAT")) QCOMPARE(u32(at + 8), expected++);
+                ++chunks;
+                at += 12 + qsizetype(n);
+            }
+            QVERIFY(chunks > 16 && expected >= 15);
             const QImage first(apng);
             QCOMPARE(first.size(), doc->view()->size());
         }
@@ -1985,7 +2011,8 @@ private slots:
     }
 
     /// A solid's eigenmode animated: its Deformation swung through the
-    /// cycle - a quarter round at rest, half round the other way, as far.
+    /// cycle - a quarter round at rest, half round the other way, as far -
+    /// and its colours with it, the mode's times cos φ.
     void aSolidsModeAnimated()
     {
         std::optional<Model> m = Model::fromJson(QJsonDocument(loadedBeam()).toJson());
@@ -2022,8 +2049,21 @@ private slots:
         };
         QVERIFY(doc->showAnimationFrame(0));
         const double s0 = sum();
+        // (Its colours the mode's times cos φ: many at φ = 0.)
+        auto colours = [doc] {
+            QSet<QRgb> seen;
+            for (const View3D::Triangle& t : doc->view()->scene().triangles)
+                if (t.shaded)
+                    for (const QColor& c : t.colors) seen.insert(c.rgb());
+            return seen.size();
+        };
+        const int colours0 = colours();
         QVERIFY(doc->showAnimationFrame(6));
         const double rest = sum();
+        // At φ = 90°: at rest, its colours all nought's - one -, the legend
+        // not saying a scale of nearly nothing.
+        QVERIFY2(colours0 > 10 && colours() == 1, qPrintable(QStringLiteral("%1 colours, then %2").arg(colours0).arg(colours())));
+        QVERIFY2(!doc->view()->legend().title.contains(QStringLiteral("deformed")), qPrintable(doc->view()->legend().title));
         QVERIFY(doc->showAnimationFrame(12));
         const double s12 = sum();
         doc->endAnimation();

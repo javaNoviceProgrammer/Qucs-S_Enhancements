@@ -806,11 +806,13 @@ bool PointEvaluator3::field(int f, int part, double& u, double g[3])
     // (At a phase φ, of a field whose imaginary parts follow its real ones:
     // Re(û e^{jφ}) = re cos φ - im sin φ, its imaginary part re sin φ + im
     // cos φ.)
+    // (An eigenmode's at φ: its shape times cos φ, through its cycle.)
     const double phi = a_s.phase();
     const int count = field.count();
     const bool turned = phi != 0 && harmonicLayout(field);
+    const bool swung = phi != 0 && a_s.eigen && !turned;
     const int re = part % count;
-    const double wre = !turned ? 1.0 : part < count ? std::cos(phi) : std::sin(phi);
+    const double wre = swung ? std::cos(phi) : !turned ? 1.0 : part < count ? std::cos(phi) : std::sin(phi);
     const double wim = !turned ? 0.0 : part < count ? -std::sin(phi) : std::cos(phi);
     const std::size_t offset = std::size_t(turned ? re : part) * std::size_t(sp.size());
     const std::size_t offsetIm = std::size_t(re + count) * std::size_t(sp.size());

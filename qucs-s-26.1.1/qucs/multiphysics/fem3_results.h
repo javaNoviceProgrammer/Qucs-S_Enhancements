@@ -102,7 +102,7 @@ struct Streamline3 {
 };
 /// The curves along the vector field \a v from each of \a seeds, traced
 /// \a direction: 1 along it, -1 against it, 0 both ways (the two joined at
-/// the seed). v and the colour are their values at the mesh's nodes (as
+/// the seed; a loop closed against it not traced again along it). v and the colour are their values at the mesh's nodes (as
 /// nodalValues() gives them) blended across each prism, so a field constant
 /// in each prism is followed smoothly. Steps of the classic fourth order
 /// Runge-Kutta along v's
