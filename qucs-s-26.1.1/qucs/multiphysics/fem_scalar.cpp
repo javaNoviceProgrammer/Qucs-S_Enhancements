@@ -549,6 +549,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
     const bool mass = massCoef != 0;
     Field& fld = field();
     const Space& sp = *fld.space;
+    const bool lumped = sp.order() == 1;   // (its capacity's: below)
     const Mesh& mesh = a_s.mesh();
     const Solution::Coefficients& coef = a_s.coefficients()[std::size_t(a_fi)];
     const int per = sp.perElement();
@@ -633,13 +634,17 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                     if (!std::isfinite(px)) px = 0;
                     if (!std::isfinite(py)) py = 0;
                 }
-                // ∇N_i · C ∇N_j
+                // ∇N_i · C ∇N_j; the capacity's ∫ cap N_i N_j - at order 1
+                // lumped, each row's sum on its diagonal: consistent, a source
+                // switched on pulled its neighbours under where they started at
+                // the first steps (and the 3D prisms' are lumped alike).
                 for (int i = 0; i < per; ++i) {
                     F[i] += w * (px * gx[i] + py * gy[i]);
                     for (int j = 0; j < per; ++j) {
                         K[i * per + j] += w * (gx[i] * (cv[0] * gx[j] + cv[1] * gy[j]) + gy[i] * (cv[2] * gx[j] + cv[3] * gy[j]));
-                        if (mass) M[i * per + j] += w * capv * s.n[i] * s.n[j];
+                        if (mass && !lumped) M[i * per + j] += w * capv * s.n[i] * s.n[j];
                     }
+                    if (mass && lumped) M[i * per + i] += w * capv * s.n[i];
                     F[i] += w * fv * s.n[i];
                 }
                 if (selfReading) {
@@ -653,13 +658,18 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                         if (history) hpt += s.n[k] * (*history)[std::size_t(dofs[k])];
                     }
                     const double fluxx = dc[0] * ux + dc[1] * uy, fluxy = dc[2] * ux + dc[3] * uy;
-                    // The mass term's: d/du_j of cap(u) (a u - h) N_i.
+                    // The mass term's: d/du_j of cap(u) (a u - h) N_i - lumped,
+                    // its (a u - h) node i's own.
                     const double massTerm = mass ? dcap * (massCoef * upt - hpt) : 0;
-                    for (int i = 0; i < per; ++i)
+                    for (int i = 0; i < per; ++i) {
+                        const double own = mass && lumped
+                                               ? dcap * (massCoef * fld.values[std::size_t(dofs[i])] - (history ? (*history)[std::size_t(dofs[i])] : 0))
+                                               : massTerm;
                         for (int j = 0; j < per; ++j) {
-                            const double v = s.n[j] * (fluxx * gx[i] + fluxy * gy[i]) - df * s.n[j] * s.n[i] + massTerm * s.n[j] * s.n[i];
+                            const double v = s.n[j] * (fluxx * gx[i] + fluxy * gy[i]) - df * s.n[j] * s.n[i] + own * s.n[j] * s.n[i];
                             J[i * per + j] += w * v;
                         }
+                    }
                 }
             }
         }

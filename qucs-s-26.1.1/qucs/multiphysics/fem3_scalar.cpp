@@ -886,11 +886,17 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                             v += (gT[a][0] * C[2] + gT[a][1] * C[5]) * L[k] * t.n[b] * dL[l];
                             v += t.n[a] * dL[k] * (C[6] * gT[b][0] + C[7] * gT[b][1]) * L[l];
                             K[std::size_t(i * per + j)] += w * a_scale * v;
-                            // The capacity's: consistent in the plane, as the
-                            // triangles' in 2D, its factor along z lumped as the
-                            // in-plane term's is - a tall prism's two levels
-                            // otherwise coupled the wrong way at a short step.
-                            if (massed && k == l) Me[std::size_t(i * per + j)] += w * capv * t.n[a] * t.n[b] * L[k];
+                            // The capacity's: lumped, each row's sum on its
+                            // diagonal - along z, as the in-plane term's factor
+                            // is (a tall prism's two levels otherwise coupled
+                            // the wrong way at a short step), and in the plane
+                            // too: consistent there, a source switched on
+                            // pulled its neighbours under where they started at
+                            // the first steps (the chip heater's oxide 0.85 K
+                            // under 293.15 K at 2 µs). Lumped, nothing falls
+                            // under its start where the stiffness's couplings
+                            // are negative.
+                            if (massed && i == j) Me[std::size_t(i * per + j)] += w * capv * t.n[a] * L[k];
                         }
                     }
                 } else {

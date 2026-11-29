@@ -776,8 +776,8 @@ private slots:
     // its material, a user's tensor of the plane, a step in time, a physics
     // of the plane's alone.
     // A model uniform in z in time, as at rest: at every output time every
-    // degree of freedom is the 2D model's of its plan - its ρ Cp consistent
-    // in the plane, as the triangles' are, its factor along z lumped - and
+    // degree of freedom is the 2D model's of its plan - its ρ Cp lumped at
+    // order 1, in the plane as the triangles' are and along z, consistent at 2 - and
     // so is ht.Tmax: orders 1 and 2, BDF2's fixed steps, a source of t, a
     // held face, a film.
     void heatInTimeInvariantInZ()
@@ -973,6 +973,47 @@ private slots:
             const Field3& f = s.fields().front();
             const auto [lo, hi] = std::minmax_element(f.values.begin(), f.values.end());
             QVERIFY2(*lo >= 300 - 1e-9 && *hi <= 310 + 1e-9, qPrintable(QStringLiteral("t = %1 s: %2 to %3 K").arg(s.time()).arg(*lo, 0, 'f', 6).arg(*hi, 0, 'f', 6)));
+        }
+    }
+
+    // A slab heated over a strip of its width from t = 0, its bottom held at
+    // its start's 300 K, its steps short (1 µs against an element's 50 µs of
+    // diffusion): no temperature under its start's anywhere, at order 1 - the
+    // capacity lumped in the plane as along z. (Consistent in the plane, the
+    // strip's neighbours fell 0.26 K under 300 K at the first step as the
+    // strip rose 1 K: the chip heater's 0.85 K at 2 µs.)
+    void aStepSourceInTime()
+    {
+        Model m = model3d(0.1);
+        addBox(m, QStringLiteral("slab"), 0, 0, 0, 1, 1, 0.5);
+        const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
+        for (Node& c : m.find(ht)->children)
+            if (c.type == QLatin1String("heat/solid")) {
+                c.props.insert(QStringLiteral("rho"), QStringLiteral("1000[kg/m^3]"));
+                c.props.insert(QStringLiteral("Cp"), QStringLiteral("1000[J/(kg*K)]"));
+            } else if (c.type == QLatin1String("heat/init")) {
+                c.props.insert(QStringLiteral("T0"), QStringLiteral("300[K]"));
+            }
+        addFeature(m, ht, QStringLiteral("heat/source"), rule(R"({"all": true})"),
+                   QJsonObject{{QStringLiteral("Q0"), QStringLiteral("if(x < 0.25[mm], 1e12[W/m^3], 0[W/m^3])")}});
+        addFeature(m, ht, QStringLiteral("heat/temperature"), ofSide(QStringLiteral("slab"), QStringLiteral("bottom")),
+                   QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K]")}});
+        inTime(m, QJsonObject{{QStringLiteral("times"), QStringLiteral("0, 1[us], 2[us], 10[us]")},
+                              {QStringLiteral("stepping"), QStringLiteral("fixed")},
+                              {QStringLiteral("dt"), QStringLiteral("1[us]")},
+                              {QStringLiteral("method"), QStringLiteral("euler")},
+                              {QStringLiteral("solver"), QStringLiteral("direct")}});
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        Solution3& s = sv.s();
+        QCOMPARE(s.snapshotCount(), 4);
+        for (int i = 1; i < s.snapshotCount(); ++i) {
+            s.select(i);
+            const Field3& f = s.fields().front();
+            const auto [lo, hi] = std::minmax_element(f.values.begin(), f.values.end());
+            qInfo("t = %g s: %.6f to %.6f K", s.time(), *lo, *hi);
+            QVERIFY2(*lo >= 300 - 1e-9, qPrintable(QStringLiteral("t = %1 s: %2 K at least").arg(s.time()).arg(*lo, 0, 'f', 6)));
+            QVERIFY(*hi > 300);
         }
     }
 
