@@ -504,8 +504,16 @@ struct Router::Impl {
     struct Buffers;
     std::uint8_t staticAt(const NetState& n, int type, int plane, std::size_t c, const std::vector<std::uint8_t*>* table) const;
     bool exactClear(int net, int type, int plane, Pt centre, bool* costly) const;
+    /// A via a net's route has placed already: Technology::vias' index and its cell.
+    struct PlacedVia {
+        int via = 0;
+        int i = 0, j = 0;
+    };
+    /// \a placed: the vias of the net's tree so far, which a new via keeps
+    /// its cut spacing from as from those on its own way.
     bool search(int net, const std::vector<std::pair<quint64, float>>& sources, const Leg& target, const Box& window, bool strict, double present,
-                Buffers& b, std::vector<quint64>* path, const Bits* band, int bandTarget, Pt* nearest) const;
+                Buffers& b, std::vector<quint64>* path, const Bits* band, int bandTarget, Pt* nearest,
+                const std::vector<PlacedVia>* placed = nullptr) const;
     bool route(int net, bool strict, double present, Buffers& b, bool fullArea);
     void draw(int net);
     void stamp(int net, int sign);
@@ -988,7 +996,11 @@ bool Router::Impl::buildStatics()
                     });
                 if (in) leg.point = c;
             }
-            leg.tail = term.mode != Terminal::Mode::Anywhere;
+            // Anywhere on its shape, with no tail - and with no shape under it,
+            // its point, which a tail reaches as for the other modes.
+            leg.tail = term.mode != Terminal::Mode::Anywhere || leg.shape.empty();
+            if (term.mode == Terminal::Mode::Anywhere && leg.shape.empty() && leg.warning.isEmpty())
+                leg.warning = QStringLiteral("no shape under this terminal for 'anywhere': the line ends at its point");
         }
     }
 
@@ -1532,7 +1544,8 @@ quint64 Router::Impl::key(int n) const
 // The search
 
 bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& sources, const Leg& target, const Box& window, bool strict,
-                          double present, Buffers& b, std::vector<quint64>* path, const Bits* band, int bandTarget, Pt* nearest) const
+                          double present, Buffers& b, std::vector<quint64>* path, const Bits* band, int bandTarget, Pt* nearest,
+                          const std::vector<PlacedVia>* placed) const
 {
     const NetState& st = nets[std::size_t(n)];
     const Technology& t = p.tech;
@@ -1725,6 +1738,18 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                     }
                     back = std::uint32_t((std::size_t(bj) * std::size_t(ww) + std::size_t(bi)) * std::size_t(planes) + std::size_t(l));
                 }
+                // ... and of the vias its tree has already (its earlier legs':
+                // the way back stops where this leg leaves the tree).
+                for (std::size_t k = 0; placed && k < placed->size() && !nearVia; ++k) {
+                    const PlacedVia& pv = (*placed)[k];
+                    const Via& there = t.vias.at(pv.via);
+                    if (!(there.layer == here.layer)) continue;
+                    const Coord sizes = (size + p.units(there.outline())) / 2;
+                    const Coord need = std::max(gap, p.units(there.spacing));
+                    const double dx = double(std::max<Coord>(0, std::abs(Coord(pv.i - i)) * pitch - sizes));
+                    const double dy = double(std::max<Coord>(0, std::abs(Coord(pv.j - j)) * pitch - sizes));
+                    nearVia = dx * dx + dy * dy < double(need) * double(need) || (pv.i == i && pv.j == j);
+                }
             }
             if (nearVia) continue;
             bool blocked = false;
@@ -1792,20 +1817,34 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     std::vector<quint64> legPath, tree;
     std::vector<std::vector<quint64>> legs;
     std::vector<std::pair<quint64, float>> sources = st.terminals.front().cells;
+    // The vias placed so far, for the next leg to keep its own apart from.
+    std::vector<PlacedVia> placed;
+    const auto place = [&](const std::vector<quint64>& leg) {
+        for (std::size_t q = 1; q < leg.size(); ++q)
+            if (planeOf(leg[q - 1]) != planeOf(leg[q]) && cellOf(leg[q - 1]) == cellOf(leg[q])) {
+                const std::size_t c = cellOf(leg[q]);
+                placed.push_back({netVia[std::size_t(n)][std::size_t(std::min(planeOf(leg[q - 1]), planeOf(leg[q])))], int(c % std::size_t(nx)),
+                                  int(c / std::size_t(nx))});
+            }
+    };
     for (std::size_t t = 1; t < st.terminals.size(); ++t) {
         const Leg& target = st.terminals[t];
         if (t == 1 && st.hasGuide) {
             // Along the guide to its end, then on to the pad.
             std::vector<quint64> first;
-            const bool ok = search(n, sources, target, window, strict, present, b, &first, &st.guideBand, 0, nullptr);
+            const bool ok = search(n, sources, target, window, strict, present, b, &first, &st.guideBand, 0, nullptr, &placed);
             if (!ok) return false;
             std::vector<std::pair<quint64, float>> from{{first.back(), 0.f}};
             std::vector<quint64> second;
-            if (!search(n, from, target, window, strict, present, b, &second, nullptr, -1, nullptr)) return false;
+            place(first);
+            if (!search(n, from, target, window, strict, present, b, &second, nullptr, -1, nullptr, &placed)) return false;
             legPath = first;
             legPath.insert(legPath.end(), second.begin() + 1, second.end());
-        } else if (!search(n, sources, target, window, strict, present, b, &legPath, nullptr, -1, nullptr)) {
+            place(second);
+        } else if (!search(n, sources, target, window, strict, present, b, &legPath, nullptr, -1, nullptr, &placed)) {
             return false;
+        } else {
+            place(legPath);
         }
         legs.push_back(legPath);
         tree.insert(tree.end(), legPath.begin(), legPath.end());

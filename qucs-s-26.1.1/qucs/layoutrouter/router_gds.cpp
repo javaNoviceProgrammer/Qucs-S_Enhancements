@@ -196,6 +196,64 @@ bool refersTo(const gdstk::Reference* r, const gdstk::Cell* cell, const QByteArr
     return false;
 }
 
+// The GDS property a commit gives each polygon it writes: "qucs-s route
+// <net>". A cell all of whose polygons carry it is routes a commit wrote.
+constexpr uint16_t RouteAttribute = 126;
+const QByteArray RouteTag = QByteArrayLiteral("qucs-s route");
+
+bool writtenByACommit(const gdstk::Polygon* poly)
+{
+    const gdstk::PropertyValue* v = gdstk::get_gds_property(poly->properties, RouteAttribute);
+    return v && v->type == gdstk::PropertyType::String && QByteArray(reinterpret_cast<const char*>(v->bytes), int(v->count)).startsWith(RouteTag);
+}
+
+bool hasContents(const gdstk::Cell* cell)
+{
+    return cell->polygon_array.count + cell->flexpath_array.count + cell->robustpath_array.count + cell->reference_array.count + cell->label_array.count > 0;
+}
+
+// What \a cell holds that a commit never writes: placements, labels and
+// paths of its own, polygons off the technology's metal and cut layers or
+// (unless it is the job's route cell) no commit's, placements of it in
+// cells other than \a top. Empty: routes alone.
+QStringList notRoutes(const gdstk::Library& lib, const gdstk::Cell* cell, const gdstk::Cell* top, const QByteArray& name, const Technology& t,
+                      const QString& routeCell)
+{
+    QStringList what;
+    if (cell->reference_array.count > 0) what << QStringLiteral("%1 placement(s) of other cells").arg(cell->reference_array.count);
+    if (cell->label_array.count > 0) what << QStringLiteral("%1 label(s)").arg(cell->label_array.count);
+    if (cell->flexpath_array.count + cell->robustpath_array.count > 0)
+        what << QStringLiteral("%1 path(s)").arg(cell->flexpath_array.count + cell->robustpath_array.count);
+    const auto routing = [&](gdstk::Tag tag) {
+        const LayerId l{gdstk::get_layer(tag), gdstk::get_type(tag)};
+        for (const Metal& m : t.metals)
+            if (m.layer == l) return true;
+        for (const Via& v : t.vias)
+            if (v.layer == l) return true;
+        return false;
+    };
+    uint64_t other = 0, untagged = 0;
+    for (uint64_t i = 0; i < cell->polygon_array.count; ++i) {
+        other += !routing(cell->polygon_array[i]->tag);
+        untagged += !writtenByACommit(cell->polygon_array[i]);
+    }
+    if (other > 0) what << QStringLiteral("%1 shape(s) on layers the routes are not on").arg(other);
+    // (Shapes no commit wrote: the job's route cell may hold them - its
+    // shapes are left out of routing, as route_setup says - another cell not.)
+    if (untagged > 0 && QString::fromUtf8(name) != routeCell)
+        what << QStringLiteral("%1 shape(s) no commit wrote, which the routes were made around (the route cell is %2)").arg(untagged).arg(routeCell);
+    for (uint64_t c = 0; c < lib.cell_array.count; ++c) {
+        const gdstk::Cell* holder = lib.cell_array[c];
+        if (holder == top || holder == cell) continue;
+        for (uint64_t i = 0; i < holder->reference_array.count; ++i)
+            if (refersTo(holder->reference_array[i], cell, name)) {
+                what << QStringLiteral("a placement in %1").arg(QString::fromUtf8(holder->name));
+                break;
+            }
+    }
+    return what;
+}
+
 } // namespace
 
 CommitReport commitRoutes(const Commit& commit, const Problem& problem, const Result& result)
@@ -249,6 +307,15 @@ CommitReport commitRoutes(const Commit& commit, const Problem& problem, const Re
 
     gdstk::Cell* cell = lib.get_cell(cellName.constData());
     report.replaced = cell != nullptr;
+    // A cell already there is the commit's only when it is the route cell
+    // and holds routes alone: anything else would be the design's, lost.
+    if (cell && hasContents(cell)) {
+        if (const QStringList what = notRoutes(lib, cell, top, cellName, problem.tech, commit.routeCell); !what.isEmpty()) {
+            lib.free_all();
+            return fail(QStringLiteral("%1 holds more than routes (%2): it is left as it is - name another cell, or clear it by hand")
+                            .arg(commit.cell, what.join(QStringLiteral(", "))));
+        }
+    }
     if (commit.remove) {
         if (cell) {
             // Its placements, in every cell, then the cell.
@@ -299,6 +366,8 @@ CommitReport commitRoutes(const Commit& commit, const Problem& problem, const Re
             for (const DrawnShape& s : drawnShapes(problem, r, n)) {
                 auto* poly = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
                 poly->tag = gdstk::make_tag(s.layer.layer, s.layer.datatype);
+                const QByteArray tag = RouteTag + ' ' + problem.nets.at(n).name.toUtf8();
+                gdstk::set_gds_property(poly->properties, RouteAttribute, tag.constData(), uint64_t(tag.size()));
                 for (const QPointF& q : s.points) poly->point_array.append(gdstk::Vec2{q.x() * scale, q.y() * scale});
                 cell->polygon_array.append(poly);
                 ++report.polygons;

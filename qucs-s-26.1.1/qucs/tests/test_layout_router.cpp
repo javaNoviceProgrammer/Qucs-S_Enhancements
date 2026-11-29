@@ -1123,6 +1123,139 @@ private slots:
         QVERIFY(!commitRoutes(self, router.problem(), r).ok);
     }
 
+    void aCommitLeavesTheDesignsCellsAlone()
+    {
+        // A cell of the design named as the route cell was emptied and
+        // filled with routes (route_commit's 'cell'), or taken away with
+        // every placement of it ('remove'); its shapes had been routed
+        // around. A commit now replaces or removes only routes: shapes it
+        // wrote itself (each carries its GDS property), or the job's route
+        // cell holding routes alone.
+        QTemporaryDir dir;
+        const QString source = dir.filePath("chip.gds");
+        const auto rectOn = [](gdstk::Cell* c, double x0, double y0, double x1, double y1, uint32_t layer) {
+            auto* poly = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
+            *poly = gdstk::rectangle(gdstk::Vec2{x0, y0}, gdstk::Vec2{x1, y1}, gdstk::make_tag(layer, 0));
+            c->polygon_array.append(poly);
+        };
+        {
+            gdstk::Library lib = {};
+            lib.init("LIB", 1e-6, 1e-9);
+            auto* top = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+            top->init("TOP");
+            for (const auto& c : {std::pair{0.0, 0.0}, {100.0, 0.0}}) rectOn(top, c.first - 3, c.second - 3, c.first + 3, c.second + 3, 1);
+            auto* block = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+            block->init("BLOCK");
+            rectOn(block, 0, 0, 8, 8, 1);   // metal of the design, on a routing metal
+            auto* ref = static_cast<gdstk::Reference*>(gdstk::allocate_clear(sizeof(gdstk::Reference)));
+            ref->init(block);
+            ref->origin = gdstk::Vec2{40, 30};
+            top->reference_array.append(ref);
+            auto* old = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+            old->init("ROUTES");   // a route cell from before, with a label put in by hand
+            rectOn(old, -10, 40, 110, 42, 1);
+            auto* label = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+            label->init("note");
+            label->magnification = 1;
+            old->label_array.append(label);
+            lib.cell_array.append(top);
+            lib.cell_array.append(block);
+            lib.cell_array.append(old);
+            QCOMPARE(int(lib.write_gds(QFile::encodeName(source).constData(), 0, nullptr)), 0);
+            lib.free_all();
+        }
+        const auto cellOf = [](const QString& file, const char* name, int* polygons, int* labels) {
+            gdstk::Library lib = {};
+            QString error;
+            *polygons = *labels = -1;
+            if (!readLibrary(file, &lib, &error)) return;
+            if (gdstk::Cell* c = lib.get_cell(name)) {
+                *polygons = int(c->polygon_array.count);
+                *labels = int(c->label_array.count);
+            }
+            lib.free_all();
+        };
+        Problem p = problemOf(tech());
+        pad(p, 0, 0, 0);
+        pad(p, 0, 100, 0);
+        p.metal.append({rect(p, 40, 30, 48, 38), 0});
+        p.nets = {net("h", at(p, 0, 0), at(p, 100, 0))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        const Result r = router.run();
+        QCOMPARE(r.routed(), 1);
+        const QByteArray before = [&] {
+            QFile f(source);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
+        const auto unchanged = [&] {
+            QFile f(source);
+            return f.open(QIODevice::ReadOnly) && f.readAll() == before;
+        };
+        int polygons, labels;
+
+        // The design's cell: neither filled nor taken away.
+        Commit c;
+        c.source = c.target = source;
+        c.cell = "BLOCK";
+        CommitReport report = commitRoutes(c, router.problem(), r);
+        QVERIFY(!report.ok);
+        QVERIFY2(report.error.contains("BLOCK holds more than routes") && report.error.contains("no commit wrote"), qPrintable(report.error));
+        c.remove = true;
+        QVERIFY(!commitRoutes(c, router.problem(), r).ok);
+        QVERIFY(unchanged());
+        cellOf(source, "BLOCK", &polygons, &labels);
+        QCOMPARE(polygons, 1);
+
+        // The route cell with a label in it: left as it is.
+        c.cell = "ROUTES";
+        c.remove = false;
+        report = commitRoutes(c, router.problem(), r);
+        QVERIFY(!report.ok);
+        QVERIFY2(report.error.contains("1 label(s)"), qPrintable(report.error));
+        QVERIFY(unchanged());
+
+        // A cell of its own: written, written again, taken away - in GDSII
+        // and in OASIS, whose property is read back the same.
+        for (const QString& target : {dir.filePath("routed.gds"), dir.filePath("routed.oas")}) {
+            Commit w;
+            w.source = source;
+            w.target = target;
+            w.cell = "WIRES";
+            QVERIFY2((report = commitRoutes(w, router.problem(), r)).ok, qPrintable(report.error));
+            QVERIFY(!report.replaced);
+            w.source = target;
+            QVERIFY2((report = commitRoutes(w, router.problem(), r)).ok, qPrintable(report.error));
+            QVERIFY(report.replaced);
+            cellOf(target, "WIRES", &polygons, &labels);
+            QCOMPARE(polygons, int(drawnShapes(router.problem(), r.nets[0], 0).size()));
+            w.remove = true;
+            QVERIFY2((report = commitRoutes(w, router.problem(), r)).ok, qPrintable(report.error));
+            cellOf(target, "WIRES", &polygons, &labels);
+            QCOMPARE(polygons, -1);
+            cellOf(target, "BLOCK", &polygons, &labels);
+            QCOMPARE(polygons, 1);
+        }
+
+        // The job's route cell holding routes alone, though no commit wrote
+        // them (an earlier build's): replaced, as before.
+        {
+            gdstk::Library lib = {};
+            QString error;
+            QVERIFY2(readLibrary(source, &lib, &error), qPrintable(error));
+            gdstk::Cell* old = lib.get_cell("ROUTES");
+            QVERIFY(old);
+            old->label_array[0]->clear();
+            gdstk::free_allocation(old->label_array[0]);
+            old->label_array.clear();
+            QVERIFY2(writeLibrary(lib, source, &error), qPrintable(error));
+            lib.free_all();
+        }
+        report = commitRoutes(c, router.problem(), r);
+        QVERIFY2(report.ok, qPrintable(report.error));
+        QVERIFY(report.replaced);
+    }
+
     void theTechnologyIsReadKeyByKey()
     {
         QString e;
@@ -2075,6 +2208,330 @@ private slots:
         const Result r = router.run({}, {}, progress);
         QCOMPARE(r.stopped, QStringLiteral("cancelled"));
         QCOMPARE(r.nets.size(), 6);
+    }
+
+    // Random jobs, each routed whole, stopped after a random batch, on one
+    // thread and on three, and again with its routes kept after a net moved:
+    // whatever the router keeps, the check on the shapes drawn finds no fault
+    // in it - only nets not routed. QUCS_ROUTER_FUZZ=<seconds> to run it,
+    // QUCS_ROUTER_FUZZ_SEED=<n> its first round, QUCS_ROUTER_FUZZ_ONE=1 that
+    // round alone (with its routes printed).
+    void fuzzRandomJobs()
+    {
+        const int seconds = qEnvironmentVariableIntValue("QUCS_ROUTER_FUZZ");
+        if (seconds <= 0) QSKIP("QUCS_ROUTER_FUZZ=<seconds> to run it");
+        const quint32 first = quint32(qEnvironmentVariableIntValue("QUCS_ROUTER_FUZZ_SEED"));
+        const bool one = qEnvironmentVariableIsSet("QUCS_ROUTER_FUZZ_ONE");
+        QElapsedTimer clock;
+        clock.start();
+        int rounds = 0, faults = 0, notches = 0;
+        for (quint32 seed = first; clock.elapsed() < seconds * 1000LL; ++seed) {
+            ++rounds;
+            const QString fault = fuzzRound(seed, one, &notches);
+            if (!fault.isEmpty()) {
+                ++faults;
+                printf("FUZZ seed %u: %s\n", seed, qPrintable(fault));
+                fflush(stdout);
+            }
+            if (one) break;
+        }
+        printf("FUZZ %d rounds from seed %u, %d with faults; %d notch findings\n", rounds, first, faults, notches);
+        QCOMPARE(faults, 0);
+    }
+
+    void aTreesViasKeepTheirSpacing()
+    {
+        // The fuzzer's job that found it (seed 1144 as the generator was
+        // then): n2's second leg left the tree on M2 a cell from its first
+        // leg's via and dropped through a via of its own there - two 2 x 1
+        // arrays overlapping. A leg's search kept its via from the vias on
+        // its own way only, and that way stops where it leaves the tree.
+        QJsonObject o{{"name", "fuzz"},
+                      {"grid", 0.25},
+                      {"metals", QJsonArray{QJsonObject{{"name", "M1"}, {"layer", "1/0"}, {"direction", "h"}}, QJsonObject{{"name", "M2"}, {"layer", "2/0"}, {"direction", "v"}}}},
+                      {"vias", QJsonArray{QJsonObject{{"name", "V1"}, {"layer", "11/0"}, {"between", QJsonArray{"M1", "M2"}}, {"size", 2}, {"cuts", QJsonArray{2, 1}},
+                                                      {"cut_spacing", 1}, {"enclosure", 0.5}, {"spacing", 1}}}},
+                      {"classes", QJsonArray{QJsonObject{{"name", "signal"}, {"width", 3}}, QJsonObject{{"name", "wide"}, {"width", 6}, {"spacing", 1.5}}}},
+                      {"spacing", QJsonObject{{"same_layer", 1}, {"to_metal", 3}, {"to_terminal", 1}, {"notch", 1}}},
+                      {"obstacles", QJsonArray{QJsonObject{{"name", "etch"}, {"layer", "30/0"}, {"clearance", 1}}}},
+                      {"area", QJsonObject{{"margin", 20}}}};
+        Problem p = problemOf(tech(o));
+        const double boxes[][4] = {{74, 80.25, 84, 90.25},     {105, 94.5, 111, 100.5}, {167, 4.5, 177, 14.5},     {90.75, 33, 96.75, 39},
+                                   {22.5, 87, 32.5, 97},       {86.25, 130, 90.25, 134}, {-1.75, 13.75, 2.25, 17.75}, {130, 13.75, 136, 19.75},
+                                   {129.5, 98.25, 133.5, 102.25}, {132, 60.75, 136, 64.75}, {99.25, 132.25, 105.25, 138.25}, {12.25, 76.5, 16.25, 80.5},
+                                   {22, 27.5, 26, 31.5},       {40, 136, 44, 140},       {144.75, 115, 148.75, 119}, {60, 94.5, 70, 104.5}};
+        for (const auto& b : boxes) p.metal.append({rect(p, b[0], b[1], b[2], b[3]), 0});
+        p.metal.append({rect(p, 178.75, 55, 184.75, 61), 1});
+        struct End {
+            double x, y;
+            int metal;
+            Terminal::Mode mode;
+        };
+        const auto C = Terminal::Mode::Centre, E = Terminal::Mode::Exact;
+        const QVector<QPair<int, QVector<End>>> nets = {
+            {0, {{79, 85.25, -1, E}, {108, 97.5, -1, E}, {55.25, 42.5, 0, C}}},     {0, {{172, 9.5, 0, C}, {93.75, 36, 0, C}, {27.5, 92, 0, C}}},
+            {0, {{88.25, 132, 0, C}, {0.25, 15.75, 0, C}, {133, 16.75, 0, C}}},    {0, {{131.5, 100.25, 0, C}, {114.25, 70.5, 0, C}, {134, 62.75, 0, C}}},
+            {1, {{102.25, 135.25, -1, C}, {177.75, 77.5, 0, C}}},                  {0, {{59.25, 64, -1, C}, {14.25, 78.5, -1, C}, {24, 29.5, -1, C}}},
+            {0, {{181.75, 58, 1, C}, {42, 138, -1, C}}},                           {0, {{146.75, 117, 0, E}, {65, 99.5, -1, C}}}};
+        for (int n = 0; n < nets.size(); ++n) {
+            Net x;
+            x.name = QStringLiteral("n%1").arg(n);
+            x.netClass = nets.at(n).first;
+            for (const End& e : nets.at(n).second) x.terminals.append(at(p, e.x, e.y, e.metal, e.mode));
+            p.nets.append(x);
+        }
+        Router router(p);
+        QVERIFY(router.prepare());
+        const Result r = router.run();
+        const Verification v = verify(router.problem(), r);
+        for (const Finding& f : v.findings) QVERIFY2(f.kind == QLatin1String("unroutable"), qPrintable(f.text));
+        QCOMPARE(r.nets.at(2).status, NetResult::Status::Routed);
+        QVERIFY(r.nets.at(2).vias.size() >= 2);
+    }
+
+    // The rounds of fuzzRandomJobs that found faults, again (a round is its
+    // seed's): an 'anywhere' terminal with no shape under it left short of
+    // its point (5038, 5046). (The via of seeds 1116 and 1144 is
+    // aTreesViasKeepTheirSpacing: the generator has drawn more since.)
+    void theFuzzersFaultsStayFixed()
+    {
+        for (const quint32 seed : {1116u, 1144u, 5038u, 5046u}) {
+            const QString fault = fuzzRound(seed, false);
+            QVERIFY2(fault.isEmpty(), qPrintable(QStringLiteral("seed %1: %2").arg(seed).arg(fault)));
+        }
+    }
+
+private:
+    static QString fuzzRound(quint32 seed, bool print, int* notchFindings = nullptr)
+    {
+        int notches = 0;
+        struct Count {
+            int* to;
+            int* from;
+            ~Count()
+            {
+                if (to) *to += *from;
+            }
+        } count{notchFindings, &notches};
+        QRandomGenerator rng(seed);
+        const auto pick = [&](std::initializer_list<double> v) { return *(v.begin() + rng.bounded(int(v.size()))); };
+        const auto chance = [&](int percent) { return int(rng.bounded(100)) < percent; };
+        const double grid = pick({0.25, 0.5, 1, 1});
+        const double width = pick({1, 1.5, 2, 3});
+        const double space = pick({1, 1.5, 2, 3});
+        const int metals = 1 + int(rng.bounded(3));
+        QJsonArray ms, vs;
+        for (int m = 0; m < metals; ++m) {
+            ms.append(QJsonObject{{"name", QStringLiteral("M%1").arg(m + 1)}, {"layer", QStringLiteral("%1/0").arg(m + 1)},
+                                  {"direction", m % 2 ? "v" : (chance(80) ? "h" : "any")}});
+            if (m + 1 < metals) {
+                QJsonObject v{{"name", QStringLiteral("V%1").arg(m + 1)}, {"layer", QStringLiteral("%1/0").arg(m + 11)},
+                              {"between", QJsonArray{QStringLiteral("M%1").arg(m + 1), QStringLiteral("M%1").arg(m + 2)}},
+                              {"size", pick({0.5, 1, 2})}, {"enclosure", pick({0.25, 0.5, 1})}};
+                if (chance(30)) {
+                    v.insert("cuts", QJsonArray{1 + int(rng.bounded(2)), 1 + int(rng.bounded(2))});
+                    v.insert("cut_spacing", pick({0.5, 1}));
+                }
+                if (chance(60)) v.insert("spacing", pick({1, 2, 3}));
+                vs.append(v);
+            }
+        }
+        // Now and then a second via between M1 and M2, the wide class's.
+        const bool twoVias = metals > 1 && chance(25);
+        if (twoVias)
+            vs.append(QJsonObject{{"name", "VW"}, {"layer", "21/0"}, {"between", QJsonArray{"M1", "M2"}}, {"size", pick({1, 2})}, {"cuts", QJsonArray{2, 2}},
+                                  {"cut_spacing", 0.5}, {"enclosure", 0.5}, {"spacing", pick({1, 2})}});
+        QJsonObject spacing{{"same_layer", space}, {"to_metal", pick({1, 2, 3})}, {"to_terminal", pick({1, 2, 3})}};
+        if (chance(30)) spacing.insert("notch", pick({1, 2, 3}));
+        QJsonObject o{{"name", "fuzz"},
+                      {"grid", grid},
+                      {"metals", ms},
+                      {"vias", vs},
+                      {"classes", QJsonArray{QJsonObject{{"name", "signal"}, {"width", width}},
+                                             twoVias ? QJsonObject{{"name", "wide"}, {"width", width * 2}, {"spacing", space * 1.5}, {"vias", QJsonArray{"VW"}}}
+                                                     : QJsonObject{{"name", "wide"}, {"width", width * 2}, {"spacing", space * 1.5}}}},
+                      {"spacing", spacing},
+                      {"obstacles", QJsonArray{QJsonObject{{"name", "etch"}, {"layer", "30/0"}, {"clearance", pick({0, 1, 3})}}}},
+                      {"area", QJsonObject{{"margin", 20}}}};
+        if (chance(30)) {
+            QJsonArray rules;
+            rules.append(QJsonObject{{"name", "M1.S.1"}, {"type", "spacing"}, {"layer", "M1"}, {"min", space + pick({0.5, 1})}});
+            if (chance(50)) rules.append(QJsonObject{{"name", "M1.A.1"}, {"type", "area"}, {"layer", "M1"}, {"min", pick({4, 10, 30})}});
+            if (chance(30)) rules.append(QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", width}});
+            o.insert("rules", rules);
+        }
+        QString error;
+        const Technology t = readTechnology(o, &error);
+        if (!error.isEmpty()) return QStringLiteral("the technology refused: ") + error;
+        Problem p = problemOf(t);
+        p.options.threads = 2;
+        // Terminals well apart (no input fault for the check to find), pads
+        // under most, a few pieces of metal of no net, obstacles and
+        // keep-outs away from the terminals.
+        const double reach = std::max(14.0, chance(50) ? 2 * (width + space) + 6 : 4 * (2 * width + 2 * space) + 6);
+        const double sizeX = pick({80, 120, 200}), sizeY = sizeX * 0.7;
+        QVector<QPointF> used;
+        const auto spot = [&](QPointF* out) {
+            for (int tries = 0; tries < 200; ++tries) {
+                const QPointF c(std::round(rng.bounded(sizeX) / grid) * grid, std::round(rng.bounded(sizeY) / grid) * grid);
+                bool clear = true;
+                for (const QPointF& u : std::as_const(used)) clear = clear && std::hypot(c.x() - u.x(), c.y() - u.y()) >= reach;
+                if (!clear) continue;
+                used.append(c);
+                *out = c;
+                return true;
+            }
+            return false;
+        };
+        const int netCount = 2 + int(rng.bounded(16));
+        for (int n = 0; n < netCount; ++n) {
+            Net x;
+            x.name = QStringLiteral("n%1").arg(n);
+            x.netClass = chance(20) ? 1 : 0;
+            const int ends = chance(20) ? 3 : 2;
+            for (int e = 0; e < ends; ++e) {
+                QPointF c;
+                if (!spot(&c)) break;
+                const int metal = chance(70) ? 0 : int(rng.bounded(metals));
+                if (chance(80)) pad(p, metal, c.x(), c.y(), pick({4, 6, 10}));
+                const int mode = int(rng.bounded(20));
+                Terminal term = at(p, c.x(), c.y(), chance(50) ? metal : -1,
+                                   mode < 3 ? Terminal::Mode::Exact : (mode < 5 ? Terminal::Mode::Anywhere : Terminal::Mode::Centre));
+                x.terminals.append(term);
+            }
+            if (x.terminals.size() < 2) continue;
+            x.fixed = chance(4);
+            if (chance(10) && x.terminals.size() == 2) {
+                const Pt a = x.terminals.at(0).at, b = x.terminals.at(1).at;
+                x.guide = {a, Pt{b.x, a.y}};
+                x.band = p.units(10);
+            }
+            p.nets.append(x);
+        }
+        if (p.nets.isEmpty()) return {};
+        for (int k = int(rng.bounded(6)); k > 0; --k) {
+            QPointF c;
+            if (!spot(&c)) break;
+            const double s = pick({3, 6, 12});
+            const Poly box = rect(p, c.x() - s / 2, c.y() - s / 2, c.x() + s / 2, c.y() + s / 2);
+            switch (rng.bounded(3)) {
+            case 0: p.metal.append({box, int(rng.bounded(metals))}); break;
+            case 1: p.obstacles.append({box, 0}); break;
+            default: {
+                KeepOut k;
+                k.name = QStringLiteral("k%1").arg(p.keepOuts.size());
+                k.outline = box;
+                if (chance(50)) k.metals = {int(rng.bounded(metals))};
+                k.letThrough = KeepOut::LetThrough(rng.bounded(3));
+                if (chance(30) && !p.nets.isEmpty()) k.except = {p.nets.at(int(rng.bounded(p.nets.size()))).name};
+                p.keepOuts.append(k);
+            }
+            }
+        }
+        // Pads and pieces of metal of different terminals as near as their
+        // spacing (touching at a corner, say) are a fault of the job itself:
+        // such a round is passed over (with no draw, so that later rounds
+        // stay their seeds').
+        for (int a = 0; a < p.metal.size(); ++a)
+            for (int b = a + 1; b < p.metal.size(); ++b)
+                if (p.metal.at(a).layer == p.metal.at(b).layer
+                    && boxDistance2(boundsOf(p.metal.at(a).outline), boundsOf(p.metal.at(b).outline)) < double(p.units(t.toTerminal + t.toMetal)) * double(p.units(t.toTerminal + t.toMetal)))
+                    return {};
+        if (print) {
+            printf("technology %s\n", QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
+            for (const Net& x : std::as_const(p.nets)) {
+                printf("net %s class %d:", qPrintable(x.name), x.netClass);
+                for (const Terminal& term : x.terminals) printf(" (%g, %g) m%d mode %d", p.um(term.at.x), p.um(term.at.y), term.metal, int(term.mode));
+                printf("%s\n", x.guide.empty() ? "" : " guided");
+            }
+            for (const Shape& s : std::as_const(p.metal)) printf("metal %d box %g %g %g %g\n", s.layer, p.um(boundsOf(s.outline).x0), p.um(boundsOf(s.outline).y0), p.um(boundsOf(s.outline).x1), p.um(boundsOf(s.outline).y1));
+            for (const Shape& s : std::as_const(p.obstacles)) printf("obstacle box %g %g %g %g\n", p.um(boundsOf(s.outline).x0), p.um(boundsOf(s.outline).y0), p.um(boundsOf(s.outline).x1), p.um(boundsOf(s.outline).y1));
+            for (const KeepOut& k : std::as_const(p.keepOuts)) printf("keep-out %s metals %d\n", qPrintable(k.name), int(k.metals.size()));
+        }
+        const auto faultsOf = [&](const Router& router, const Result& r, const QString& how) -> QString {
+            if (r.nets.size() != router.problem().nets.size()) return how + QStringLiteral(": %1 results for %2 nets").arg(r.nets.size()).arg(router.problem().nets.size());
+            const Verification v = verify(router.problem(), r);
+            QStringList bad;
+            // (A notch no fill fits is reported, as Technology::notch says:
+            // counted, not a fault.)
+            for (const Finding& f : v.findings)
+                if (f.kind == QLatin1String("notch")) ++notches;
+                else if (f.kind != QLatin1String("unroutable")) bad << f.kind + QStringLiteral(": ") + f.text;
+            if (print)
+                for (int n = 0; n < r.nets.size(); ++n) {
+                    const NetResult& x = r.nets.at(n);
+                    printf("%s %s: %d status %s\n", qPrintable(how), qPrintable(router.problem().nets.at(n).name), int(x.status), qPrintable(x.reason));
+                    for (const Run& run : x.runs) printf("  run m%d (%g, %g) (%g, %g) w %g\n", run.metal, p.um(run.a.x), p.um(run.a.y), p.um(run.b.x), p.um(run.b.y), p.um(run.width));
+                    for (const ViaPlaced& vp : x.vias) printf("  via %d (%g, %g)\n", vp.via, p.um(vp.at.x), p.um(vp.at.y));
+                }
+            return bad.isEmpty() ? QString() : how + QStringLiteral(": ") + bad.join(QStringLiteral(" | "));
+        };
+        // Whole.
+        int batches = 0;
+        Result whole;
+        {
+            Router router(p);
+            if (!router.prepare()) return {};   // refused before a run: nothing to check
+            Progress progress;
+            progress.batch = [&] { ++batches; };
+            whole = router.run({}, {}, progress);
+            const QString f = faultsOf(router, whole, QStringLiteral("whole"));
+            if (!f.isEmpty()) return f;
+        }
+        // Stopped after a random batch.
+        if (batches > 0) {
+            Router router(p);
+            router.prepare();
+            const int stopAt = 1 + int(rng.bounded(batches));
+            std::atomic_bool cancel{false};
+            int seen = 0;
+            Progress progress;
+            progress.cancel = &cancel;
+            progress.batch = [&] {
+                if (++seen == stopAt) cancel = true;
+            };
+            const QString f = faultsOf(router, router.run({}, {}, progress), QStringLiteral("stopped after batch %1 of %2").arg(stopAt).arg(batches));
+            if (!f.isEmpty()) return f;
+        }
+        // One thread and three: the same routes.
+        {
+            Problem q = p;
+            q.options.threads = 1;
+            Router a(q);
+            a.prepare();
+            const Result ra = a.run();
+            q.options.threads = 3;
+            Router b(q);
+            b.prepare();
+            const Result rb = b.run();
+            for (int n = 0; n < ra.nets.size() && n < rb.nets.size(); ++n) {
+                const NetResult &x = ra.nets.at(n), &y = rb.nets.at(n);
+                bool same = x.status == y.status && x.runs.size() == y.runs.size() && x.vias.size() == y.vias.size();
+                for (int k = 0; same && k < x.runs.size(); ++k) same = x.runs.at(k).a == y.runs.at(k).a && x.runs.at(k).b == y.runs.at(k).b;
+                if (!same) return QStringLiteral("net %1 routed differently on one thread and on three").arg(p.nets.at(n).name);
+            }
+        }
+        // Kept: one net's last pad moved, everything routed again from the
+        // routes kept.
+        {
+            QVector<Kept> kept;
+            for (int n = 0; n < whole.nets.size(); ++n)
+                if (whole.nets.at(n).status == NetResult::Status::Routed) kept.append({p.nets.at(n).name, whole.nets.at(n)});
+            Problem q = p;
+            const int moved = int(rng.bounded(q.nets.size()));
+            Terminal& last = q.nets[moved].terminals.last();
+            QPointF c;
+            if (spot(&c)) {
+                last.at = {q.units(c.x()), q.units(c.y())};
+                if (chance(70)) pad(q, last.metal < 0 ? 0 : last.metal, c.x(), c.y());
+            }
+            Router router(q);
+            if (router.prepare()) {
+                const QString f = faultsOf(router, router.run({}, kept), QStringLiteral("kept, %1 moved").arg(q.nets.at(moved).name));
+                if (!f.isEmpty()) return f;
+            }
+        }
+        return {};
     }
 };
 

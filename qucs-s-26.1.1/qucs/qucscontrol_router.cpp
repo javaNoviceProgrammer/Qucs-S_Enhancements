@@ -766,6 +766,7 @@ QJsonObject QucsControl::routeCommit(const QJsonObject& args)
     else return errorResult(tr("Where to? 'save_as' (a .gds or .oas beside the layout or anywhere) or 'in_place' true (the layout itself is written)."));
     c.topCell = s->job.cell;
     c.cell = args.value(QLatin1String("cell")).toString(s->job.routeCell);
+    c.routeCell = s->job.routeCell;
     for (const QJsonValue& n : args.value(QLatin1String("nets")).toArray()) c.nets << n.toString();
     c.remove = remove;
     const CommitReport report = commitRoutes(c, *s->resultProblem(), s->result());
@@ -825,11 +826,21 @@ QJsonObject QucsControl::routeAssignPads(const QJsonObject& args)
     }
     QVector<Pt> starts, pads;
     for (int i : nets) starts << p.nets.at(i).terminals.at(0).at;
+    // [x, y] µm, finite and as far as a job's coordinates may be (10 m): a
+    // pad set from it is written to the job, which reads it again.
+    const auto padAt = [&](const QJsonValue& v, Pt* out) {
+        const QJsonArray xy = v.toArray();
+        if (xy.size() != 2) return false;
+        for (const QJsonValue& c : xy)
+            if (!c.isDouble() || !std::isfinite(c.toDouble()) || std::abs(c.toDouble()) > 1e7) return false;
+        *out = Pt{p.units(xy.at(0).toDouble()), p.units(xy.at(1).toDouble())};
+        return true;
+    };
     if (args.contains(QLatin1String("pads"))) {
         for (const QJsonValue& v : args.value(QLatin1String("pads")).toArray()) {
-            const QJsonArray xy = v.toArray();
-            if (xy.size() != 2 || !xy.at(0).isDouble() || !xy.at(1).isDouble()) return errorResult(tr("'pads' are [x, y] in µm."));
-            pads << Pt{p.units(xy.at(0).toDouble()), p.units(xy.at(1).toDouble())};
+            Pt at;
+            if (!padAt(v, &at)) return errorResult(tr("'pads' are [x, y] in µm, each within 10 m."));
+            pads << at;
         }
     } else {
         for (int i : nets) pads << p.nets.at(i).terminals.at(1).at;
@@ -838,9 +849,10 @@ QJsonObject QucsControl::routeAssignPads(const QJsonObject& args)
     const QJsonObject keep = args.value(QLatin1String("fixed")).toObject();
     for (auto it = keep.begin(); it != keep.end(); ++it) {
         const int at = int(names.indexOf(it.key()));
+        Pt q;
+        if (at < 0 || !padAt(it.value(), &q))
+            return errorResult(tr("'fixed' maps a net it pairs to its pad [x, y] (µm, within 10 m): %1 is not one.").arg(it.key()));
         const QJsonArray xy = it.value().toArray();
-        if (at < 0 || xy.size() != 2) return errorResult(tr("'fixed' maps a net it pairs to its pad [x, y]: %1 is not one.").arg(it.key()));
-        const Pt q{p.units(xy.at(0).toDouble()), p.units(xy.at(1).toDouble())};
         int pad = -1;
         for (int k = 0; k < pads.size(); ++k)
             if (std::abs(pads[k].x - q.x) + std::abs(pads[k].y - q.y) <= p.units(1)) pad = k;

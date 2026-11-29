@@ -608,6 +608,7 @@ QString RouterPanel::commit(const QString& file, bool allowFindings)
     c.target = file;
     c.topCell = a_session->job.cell;
     c.cell = a_session->job.routeCell;
+    c.routeCell = a_session->job.routeCell;
     const CommitReport report = commitRoutes(c, *a_session->resultProblem(), a_session->result());
     if (!report.ok) return report.error;
     a_status->setText(tr("%1 net(s), %2 shapes, written as the cell %3 in %4%5")
