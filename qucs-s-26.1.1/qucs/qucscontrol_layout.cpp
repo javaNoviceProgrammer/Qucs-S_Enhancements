@@ -994,9 +994,6 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
     const bool byLayers = args.contains(QLatin1String("layers"));
     const QJsonValue layersSpec = args.value(QLatin1String("layers"));
     const QJsonValue depth = args.value(QLatin1String("depth"));
-    if (args.contains(QLatin1String("depth")) && depthAsked(depth) < 0 && depth.toString() != QLatin1String("all"))
-        return done(errorResult(tr("'depth' is how many levels are drawn: all, or a whole number from 0 (0: the cell's own shapes, the cells it "
-                                   "places as frames).")));
     const bool textsGiven = args.contains(QLatin1String("texts"));
     const bool texts = args.value(QLatin1String("texts")).toBool();
     const QJsonValue grid = args.value(QLatin1String("grid"));
@@ -1242,6 +1239,10 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
         }
     }
 
+    // A layout's depth (an RF 2.5D model's refused above, as its own).
+    if (args.contains(QLatin1String("depth")) && depthAsked(depth) < 0 && depth.toString() != QLatin1String("all"))
+        return done(errorResult(tr("'depth' is how many levels are drawn: all, or a whole number from 0 (0: the cell's own shapes, the cells it "
+                                   "places as frames).")));
     // Read again first, where it is open: its read goes on in the
     // background, and what is asked is done once it has ended.
     std::shared_ptr<const Layout> beforeReload;   // (to say what changed)
