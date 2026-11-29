@@ -24,6 +24,8 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <functional>
+
 class QLabel;
 class QListWidget;
 class QMenu;
@@ -58,6 +60,15 @@ public:
     bool moveNode(const QString& tag, int by);
     bool setNodeEnabled(const QString& tag, bool enabled);
     bool renameNode(const QString& tag, const QString& label);
+    /// Node \a tag's own colour - a geometry object's or a material's: its
+    /// domains drawn in it - set (a name, "#3a7bd5") or (empty) taken away,
+    /// the view's colour back; one step of Undo. False where its kind has
+    /// none.
+    bool setNodeColor(const QString& tag, const QString& color);
+    /// What Choose Colour… asks with, given the colour now (invalid: none);
+    /// an invalid answer chooses none. Unset: a colour dialog (the tests set
+    /// their own: a dialog would wait for a click).
+    void setColorChooser(std::function<QColor(const QColor&)> chooser) { a_colorChooser = std::move(chooser); }
 
     // For the tests.
     QTreeWidget* tree() const { return a_tree; }
@@ -111,6 +122,9 @@ private:
     QListWidget* a_recent = nullptr;
     QSplitter* a_splitter = nullptr;
     QTreeWidget* a_tree = nullptr;
+    std::function<QColor(const QColor&)> a_colorChooser;
+    /// A colour asked for, the dialog's or the tests' (a_colorChooser).
+    QColor chooseColor(const QColor& now, const QString& title);
     QScrollArea* a_scroll = nullptr;
     QWidget* a_form = nullptr;
     QPushButton* a_pick = nullptr;

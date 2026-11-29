@@ -57,6 +57,7 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTimer>
+#include <QColorDialog>
 #include <QToolButton>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -744,6 +745,59 @@ private:
     bool a_taking = false;
 };
 
+
+/// A colour as a node writes it ("#3a7bd5", a name); invalid where it is
+/// none or not one.
+QColor nodeColor(const Node& node)
+{
+    const QString text = node.text(QStringLiteral("color")).trimmed();
+    return text.isEmpty() ? QColor() : QColor::fromString(text);
+}
+
+/// Whether \a node's kind has a colour of its own (a 2D geometry object's,
+/// a material's).
+bool hasColor(const Node& node)
+{
+    const NodeKind* k = node.kind();
+    if (!k) return false;
+    for (const PropertyDef& p : k->properties)
+        if (p.kind == PropertyDef::Color) return true;
+    return false;
+}
+
+/// A swatch of \a color, 16 pixels, framed; none (invalid): a frame crossed.
+QIcon swatchIcon(const QColor& color)
+{
+    const qreal dpr = 2;
+    QPixmap pm(int(16 * dpr), int(16 * dpr));
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor frame = QApplication::palette().color(QPalette::Mid);
+    p.setPen(QPen(frame, 1));
+    p.setBrush(color.isValid() ? QBrush(color) : QBrush(Qt::NoBrush));
+    p.drawRoundedRect(QRectF(1.5, 1.5, 13, 13), 2.5, 2.5);
+    if (!color.isValid()) p.drawLine(QPointF(3.5, 12.5), QPointF(12.5, 3.5));
+    return QIcon(pm);
+}
+
+/// \a base with a dot of \a color at its lower right: a node drawn in a
+/// colour of its own, told in the tree.
+QIcon withColorDot(const QIcon& base, const QColor& color)
+{
+    const qreal dpr = 2;
+    QPixmap pm(int(16 * dpr), int(16 * dpr));
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    base.paint(&p, QRect(0, 0, 16, 16));
+    p.setPen(QPen(QApplication::palette().color(QPalette::Base), 1.5));
+    p.setBrush(color);
+    p.drawEllipse(QPointF(11.5, 11.5), 4, 4);
+    return QIcon(pm);
+}
 } // namespace
 
 // ------------------------------------------------------------------ The panel
@@ -975,7 +1029,9 @@ void MultiphysicsPanel::addItems(QTreeWidgetItem* parent, const Node& node)
             icon = QStringLiteral("opt-") + (center ? QStringLiteral("center") : method);
             if (center) method = QStringLiteral("center");
         }
-        item->setIcon(0, glyph(icon));
+        // (Drawn in a colour of its own: a dot of it on its glyph.)
+        const QColor own = hasColor(c) ? nodeColor(c) : QColor();
+        item->setIcon(0, own.isValid() ? withColorDot(glyph(icon), own) : glyph(icon));
         item->setData(0, TagRole, c.tag);
         Qt::ItemFlags flags = item->flags();
         if (k && !k->fixed) flags |= Qt::ItemIsEditable;
@@ -1208,6 +1264,21 @@ QMenu* MultiphysicsPanel::menuFor(const QString& tag)
             QString why;
             if (!writeMaterials(userMaterialsFile(), mine, &why)) QMessageBox::warning(this, tr("My Materials"), why);
         });
+    // A geometry object's or a material's own colour: its domains drawn in it.
+    if (hasColor(*n) && a_doc->model().space() != Spaces::ThreeD) {
+        if (!menu->actions().isEmpty() && !menu->actions().last()->isSeparator()) menu->addSeparator();
+        QAction* color = menu->addAction(swatchIcon(nodeColor(*n)), tr("Color..."), this, [this, tag] {
+            const Node* node = a_doc->model().find(tag);
+            if (!node) return;
+            const QColor chosen = chooseColor(nodeColor(*node), tr("Color of %1").arg(node->name()));
+            if (chosen.isValid()) setNodeColor(tag, chosen.name());
+        });
+        color->setObjectName(QStringLiteral("mpNodeColor"));
+        if (!n->text(QStringLiteral("color")).trimmed().isEmpty()) {
+            QAction* automatic = menu->addAction(tr("Automatic Color"), this, [this, tag] { setNodeColor(tag, QString()); });
+            automatic->setObjectName(QStringLiteral("mpNodeColorAutomatic"));
+        }
+    }
     if (!menu->actions().isEmpty() && !menu->actions().last()->isSeparator()) menu->addSeparator();
     const bool editable = k && !k->fixed;
     if (editable) {
@@ -1331,6 +1402,25 @@ bool MultiphysicsPanel::setNodeEnabled(const QString& tag, bool enabled)
 {
     if (!a_doc) return false;
     return a_doc->editNode(tag, [enabled](Node& n) { n.enabled = enabled; }, enabled ? tr("Enable") : tr("Disable"));
+}
+
+bool MultiphysicsPanel::setNodeColor(const QString& tag, const QString& color)
+{
+    if (!a_doc) return false;
+    const Node* n = a_doc->model().find(tag);
+    if (!n || !hasColor(*n)) return false;
+    const QString text = color.trimmed();
+    if (n->text(QStringLiteral("color")).trimmed() == text) return true;
+    return a_doc->editNode(tag, [text](Node& node) {
+        if (text.isEmpty()) node.props.remove(QStringLiteral("color"));
+        else node.props.insert(QStringLiteral("color"), text);
+    }, text.isEmpty() ? tr("Automatic Color") : tr("Change Color"));
+}
+
+QColor MultiphysicsPanel::chooseColor(const QColor& now, const QString& title)
+{
+    if (a_colorChooser) return a_colorChooser(now);
+    return QColorDialog::getColor(now.isValid() ? now : QColor(0x3a, 0x7b, 0xd5), this, title);
 }
 
 bool MultiphysicsPanel::renameNode(const QString& tag, const QString& label)
@@ -1625,6 +1715,36 @@ QWidget* MultiphysicsPanel::makeEditor(const Node& node, const PropertyDef& p)
         edit->setObjectName(QStringLiteral("mpEdit_") + key);
         connect(edit, &QLineEdit::editingFinished, this, [this, key, edit] { commit(key, edit->text()); });
         return edit;
+    }
+    case PropertyDef::Color: {
+        // Its swatch and name, a colour dialog behind it; Automatic takes it
+        // away, the view's colour back.
+        auto* w = new QWidget(a_form);
+        auto* h = new QHBoxLayout(w);
+        h->setContentsMargins(0, 0, 0, 0);
+        const QColor now = nodeColor(node);
+        auto* pick = new QToolButton(w);
+        pick->setObjectName(QStringLiteral("mpEdit_") + key);
+        pick->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        pick->setIcon(swatchIcon(now));
+        pick->setText(now.isValid() ? now.name() : tr("Automatic"));
+        pick->setToolTip(p.tooltip);
+        auto* automatic = new QToolButton(w);
+        automatic->setObjectName(QStringLiteral("mpEdit_") + key + QStringLiteral("_automatic"));
+        automatic->setText(tr("Automatic"));
+        automatic->setToolTip(tr("The view's own colour again"));
+        automatic->setEnabled(!node.text(key).trimmed().isEmpty());
+        h->addWidget(pick);
+        h->addWidget(automatic);
+        h->addStretch(1);
+        // (Through setNodeColor(), as the tree's menu: Automatic takes the
+        //  key away rather than writing it empty.)
+        connect(pick, &QToolButton::clicked, this, [this, now] {
+            const QColor chosen = chooseColor(now, tr("Color"));
+            if (chosen.isValid()) setNodeColor(a_shownTag, chosen.name());
+        });
+        connect(automatic, &QToolButton::clicked, this, [this] { setNodeColor(a_shownTag, QString()); });
+        return w;
     }
     case PropertyDef::Choice: {
         auto* box = new QComboBox(a_form);

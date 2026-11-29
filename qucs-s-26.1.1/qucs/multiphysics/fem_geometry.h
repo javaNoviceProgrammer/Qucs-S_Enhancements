@@ -204,6 +204,14 @@ QVector<int> resolveSelection(const Topology& topology, const Model& model, Leve
 /// boundaries of trace (bottom)".
 QString describeSelection(const QJsonObject& rule, Level level);
 
+/// The colour each domain of \a topology is drawn in by \a model's own
+/// choice, as its nodes write it ("#3a7bd5", a name; empty: the view's
+/// colour by domain): the colour of a geometry feature whose objects hold
+/// the domain - the latest object that has one, a feature found by its
+/// objects' names (its name, or its name numbered, name_1) -, else that of
+/// the last enabled material whose selection has the domain.
+std::vector<QString> domainColors(const Topology& topology, const Model& model);
+
 /*!
  * A periodic condition's boundaries in two sides, one the other moved by
  * \a shift (the geometry's unit; from the source to the destination, the

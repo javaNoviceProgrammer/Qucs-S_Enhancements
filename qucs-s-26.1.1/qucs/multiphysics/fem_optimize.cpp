@@ -855,7 +855,7 @@ QString optimizationSetup(const Model& model, const Node& node)
         if (!varied.contains(p.toObject().value(QStringLiteral("name")).toString().trimmed())) parameters.append(p);
     setup.insert(QStringLiteral("parameters"), parameters);
     setup.insert(QStringLiteral("functions"), whole.value(QStringLiteral("functions")));
-    setup.insert(QStringLiteral("components"), whole.value(QStringLiteral("components")));
+    setup.insert(QStringLiteral("components"), Model::withoutAppearance(whole.value(QStringLiteral("components")).toArray()));
     setup.insert(QStringLiteral("studies"), whole.value(QStringLiteral("studies")));
     QJsonObject mine = node.props;
     mine.remove(QStringLiteral("result"));

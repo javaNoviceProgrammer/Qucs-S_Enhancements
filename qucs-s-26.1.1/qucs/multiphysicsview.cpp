@@ -268,6 +268,14 @@ void GraphicsView::setHighlight(Level level, const QVector<int>& entities)
     redraw();
 }
 
+void GraphicsView::setDomainColors(const std::vector<QColor>& colors)
+{
+    if (colors == a_domainColors) return;
+    a_domainColors = colors;
+    // (The GPU's fills follow domainFill() at each frame.)
+    redraw();
+}
+
 void GraphicsView::setMarks(const QVector<QPointF>& at)
 {
     if (a_marks == at) return;
@@ -820,8 +828,16 @@ void GraphicsView::paintGeometry(QPainter& p, const Colors& c, bool faded)
 {
     if (!a_topology) return;
     const Topology& t = *a_topology;
-    auto boundaryPen = [this, &c](int b) {
-        const bool chosen = a_highlightLevel == Level::Boundary && a_highlight.contains(b);
+    // A chosen domain drawn in a colour of its own keeps it: its outline is
+    // what tells it chosen.
+    const auto outlined = [this, &t](int b) {
+        if (a_highlightLevel != Level::Domain || b < 0 || b >= int(t.boundaries.size())) return false;
+        for (const int d : {t.boundaries[std::size_t(b)].up, t.boundaries[std::size_t(b)].down})
+            if (d >= 0 && a_highlight.contains(d) && ownColor(d).isValid()) return true;
+        return false;
+    };
+    auto boundaryPen = [this, &c, &outlined](int b) {
+        const bool chosen = (a_highlightLevel == Level::Boundary && a_highlight.contains(b)) || outlined(b);
         const bool hover = a_pickLevel == Level::Boundary && a_hovered == b;
         return std::make_pair(hover ? c.hover : chosen ? c.highlight : c.boundary, hover || chosen ? 3.0 : 1.2);
     };
@@ -875,12 +891,21 @@ void GraphicsView::paintGeometry(QPainter& p, const Colors& c, bool faded)
     }
 }
 
+QColor GraphicsView::ownColor(int d) const
+{
+    return d >= 0 && d < int(a_domainColors.size()) ? a_domainColors[std::size_t(d)] : QColor();
+}
+
 QColor GraphicsView::domainFill(int d, const Colors& c, bool faded) const
 {
     const bool dark = qucs_s::ink::isDark(c.background);
-    QColor fill = domainColor(d, dark);
+    // Its own colour where the model gives one, else the view's by domain.
+    const QColor own = ownColor(d);
+    QColor fill = own.isValid() ? own : domainColor(d, dark);
     if (faded) fill.setAlpha(110);
-    if (a_highlightLevel == Level::Domain && a_highlight.contains(d)) fill = c.highlight.lighter(dark ? 100 : 160);
+    // (Chosen, a domain of its own colour keeps it - the colour just chosen
+    //  is seen at once -, outlined in the highlight's colour instead.)
+    if (a_highlightLevel == Level::Domain && a_highlight.contains(d) && !own.isValid()) fill = c.highlight.lighter(dark ? 100 : 160);
     if (a_pickLevel == Level::Domain && a_hovered == d) fill = c.hover.lighter(dark ? 110 : 150);
     return fill;
 }

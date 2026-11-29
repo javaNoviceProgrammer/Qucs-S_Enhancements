@@ -645,7 +645,7 @@ QString propertyLine(const PropertyDef& p, bool names = false)
     // (As PropertyDef::Kind has them, in its order.)
     static const char* kindNames[] = {"expression", "pair", "text", "choice", "bool", "integer", "selection", "objects",
                                       "points", "physics", "study", "rows", "terminal", "file", "time or frequency",
-                                      "sweep point", "dataset", "node tag"};
+                                      "sweep point", "dataset", "node tag", "colour: #rrggbb or a name; empty, the view's"};
     const int ki = int(p.kind);
     QString line = p.key + QStringLiteral(": ") + p.label;
     if (!p.unit.isEmpty()) line += QStringLiteral(" [%1]").arg(p.unit);
