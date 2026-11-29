@@ -217,7 +217,9 @@ public:
     static QColor domainColor(int domain);
     /// Each domain's own colour in \a topology (invalid: none) - a geometry
     /// object's, else its material's (fem::domainColors3()).
-    std::vector<QColor> ownColors(const qucs_s::fem::Topology3* topology) const;
+    /// (Kept until the topology or the model changes: a reference, read
+    /// face by face without a copy.)
+    const std::vector<QColor>& ownColors(const qucs_s::fem::Topology3* topology) const;
     /// What domain \a domain of \a topology is drawn in: its own colour, else
     /// domainColor().
     QColor drawnColor(const qucs_s::fem::Topology3* topology, int domain) const;
