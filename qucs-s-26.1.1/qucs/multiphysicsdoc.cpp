@@ -3947,6 +3947,17 @@ void MultiphysicsDoc::addDefaultPlots(const QString& study)
             plot(g2, QStringLiteral("deformation"), {{"x", t + QStringLiteral(".u")}, {"y", t + QStringLiteral(".v")}});
             place(g2);
             Q_UNUSED(axi);
+        } else if (f.type == QLatin1String("flow")) {
+            // Its speed with the velocity's direction; its pressure.
+            Node g = group(tr("Velocity (%1)").arg(t));
+            plot(g, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".U")}, {"colors", QStringLiteral("rainbow")}});
+            plot(g, QStringLiteral("arrow"), {{"x", t + QStringLiteral(".u")}, {"y", t + QStringLiteral(".v")}, {"scaling", QStringLiteral("normalized")},
+                                              {"color", QStringLiteral("white")}});
+            place(g);
+            Node g2 = group(tr("Pressure (%1)").arg(t));
+            plot(g2, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".p")}, {"colors", QStringLiteral("coolwarm")}});
+            plot(g2, QStringLiteral("contour"), {{"expression", t + QStringLiteral(".p")}, {"levels", 15}});
+            place(g2);
         } else if (f.type == QLatin1String("modes")) {
             // A mode's electric field (its transverse part as arrows) and the
             // power it carries.
@@ -4113,6 +4124,12 @@ void MultiphysicsDoc::addDefaultPlots(const QString& study)
                 chief.clear();
                 if (!f.terminals.empty()) chief << t + QStringLiteral("L_") + f.terminals.front().name;
                 chief << t + QStringLiteral("W");
+            } else if (f.type == QLatin1String("flow")) {
+                // Its largest speed; the flows through its inlets, outlets
+                // and fans.
+                chief = {t + QStringLiteral("Umax")};
+                for (const Variable& g : sol->globals())
+                    if (g.name.startsWith(t + QStringLiteral("Q_"))) chief << g.name;
             } else if (f.type == QLatin1String("modes")) {
                 chief = {t + QStringLiteral("neff")};
             } else if (f.type == QLatin1String("resonator")) {

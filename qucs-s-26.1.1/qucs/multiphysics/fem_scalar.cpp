@@ -90,6 +90,9 @@ private:
     std::vector<std::vector<Natural>> a_natural;   // by boundary
     std::vector<TerminalDef> a_terminals;
     std::vector<Expression> a_init;           // by domain: the initial value (heat)
+    /// By domain: a fluid's velocity, the heat it carries (heat's Fluid;
+    /// invalid: none).
+    std::vector<std::pair<Expression, Expression>> a_velocity;
     double a_totalSource = 0;
     double a_energy = 0;
     double a_sink = NaN;
@@ -158,6 +161,7 @@ bool ScalarProblem::setup(QString* error)
     a_natural.assign(topo.boundaries.size(), {});
     a_terminals.clear();
     a_init.assign(topo.domains.size(), Expression());
+    a_velocity.assign(topo.domains.size(), {});
     // The volume of each domain (m³; about the axis, round it), for a total
     // power spread over some.
     std::vector<double> volume(topo.domains.size(), 0);
@@ -179,7 +183,7 @@ bool ScalarProblem::setup(QString* error)
         const QVector<int> picked = resolveSelection(topo, model, k->selection, feature.selection(), &why);
         if (!why.isEmpty()) problem(tr("%1: %2").arg(feature.name(), why));
         if (k->selection == Level::Domain) {
-            if (feature.type == modelFeature) {
+            if (feature.type == modelFeature || (a_heat && feature.type == QLatin1String("heat/fluid"))) {
                 for (int d : picked) modelOf[std::size_t(d)] = &feature;
                 continue;
             }
@@ -444,6 +448,34 @@ bool ScalarProblem::setup(QString* error)
                     coef.capacity[std::size_t(d)] = Expression::compile(QStringLiteral("(") + rho + QStringLiteral(")*(") + cp + QLatin1Char(')'),
                                                                       a_s.pointScope());
             }
+            // A fluid: the heat its velocity carries, ρ Cp u·∇T - its ρ Cp
+            // needed at rest too.
+            if (feat->type == QLatin1String("heat/fluid")) {
+                if (!coef.capacity[std::size_t(d)].isValid())
+                    problem(tr("domain %1 (%2): a fluid's density and heat capacity are needed - the heat it carries is ρ Cp u·∇T")
+                                .arg(d + 1)
+                                .arg(object));
+                QString ux, uy;
+                if (feat->text(QStringLiteral("velocity")) == QLatin1String("user")) {
+                    ux = feat->text(QStringLiteral("ux"));
+                    uy = feat->text(QStringLiteral("uy"));
+                } else {
+                    const QStringList tags = feat->list(QStringLiteral("flow"));
+                    const QString tag = tags.isEmpty() ? QStringLiteral("spf") : tags.first();
+                    const int fi = a_s.fieldIndex(tag);
+                    if (fi < 0 || a_s.fields()[std::size_t(fi)].type != QLatin1String("flow")) {
+                        problem(tr("%1: there is no laminar flow %2 (enabled) to take its velocity from").arg(feat->name(), tag));
+                        continue;
+                    }
+                    ux = tag + QStringLiteral(".u");
+                    uy = tag + QStringLiteral(".v");
+                }
+                const Expression ex = compile(ux, *feat, QStringLiteral("ux")), ey = compile(uy, *feat, QStringLiteral("uy"));
+                if (ex.isValid() && ey.isValid()) {
+                    a_velocity[std::size_t(d)] = {ex, ey};
+                    a_symmetric = false;
+                }
+            }
         }
     }
     // A piezoelectric solid's polarization, e S: where a solid mechanics'
@@ -492,6 +524,7 @@ bool ScalarProblem::setup(QString* error)
     for (const char* part : parts)
         for (const Expression& e : coef.named[QStringLiteral("c") + QString::fromLatin1(part)]) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
     for (const Expression& e : coef.capacity) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
+    for (const auto& [ex, ey] : a_velocity) a_matrixVaries = a_matrixVaries || (ex.isValid() && (a_s.varies(ex) || a_s.varies(ey)));
     for (const auto& list : a_natural)
         for (const Natural& n : list) a_matrixVaries = a_matrixVaries || (n.q.isValid() && a_s.varies(n.q));
     a_sourcesVary = false;
@@ -577,7 +610,9 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
             const Expression& cap = coef.capacity[std::size_t(dom)];
             const std::vector<Expression>& sources = coef.sources[std::size_t(dom)];
             const double sourceScale = coef.sourceScale[std::size_t(dom)];
-            bool constant = (!mass || cap.isConstant());
+            const std::pair<Expression, Expression>& vel = a_velocity[std::size_t(dom)];
+            const bool moving = vel.first.isValid();
+            bool constant = (!mass || cap.isConstant()) && !moving;
             for (const Expression* ce : c) constant = constant && ce->isConstant();
             for (const Expression& s : sources) constant = constant && s.isConstant();
             const int degree = sp.curved(t) || a_s.axisymmetric() ? 5 : constant ? (sp.order() == 1 ? 2 : 4) : (sp.order() == 1 ? 2 : 4);
@@ -625,6 +660,70 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                 fv *= sourceScale;
                 df *= sourceScale;
                 for (int i = 0; i < per; ++i) Space::gradient(m, s.dxi[i], s.deta[i], gx[i], gy[i]);
+                // A fluid's: ∫ N_i ρCp u·∇N_j, and streamline upwind (SUPG)
+                // - the test function N_i + τ u·∇N_i on what is not
+                // diffusion: τ = h/(2 ρCp |u|) (coth Pe - 1/Pe), Pe = ρCp |u|
+                // h / 2k, h the element's size along the flow (a quadratic
+                // one's half).
+                if (moving) {
+                    const double ux = ev.eval(vel.first), uy = ev.eval(vel.second);
+                    const double rc = mass ? capv : ev.eval(cap);
+                    const double speed = std::hypot(ux, uy);
+                    if (std::isfinite(speed) && speed > 0 && std::isfinite(rc) && rc > 0) {
+                        Shape s1;
+                        shapeAt(1, q[0], q[1], s1);
+                        double sum = 0;
+                        for (int k = 0; k < 3; ++k) {
+                            double g1x = 0, g1y = 0;
+                            Space::gradient(m, s1.dxi[k], s1.deta[k], g1x, g1y);
+                            sum += std::abs(ux * g1x + uy * g1y);
+                        }
+                        const double h = (sum > 0 ? 2 * speed / sum : 0) / sp.order();
+                        const double kk = std::max(0.5 * (cv[0] + cv[3]), 1e-300);
+                        const double pe = rc * speed * h / (2 * kk);
+                        const double xi = pe > 1e-3 ? 1 / std::tanh(pe) - 1 / pe : pe / 3;
+                        const double tau = h * xi / (2 * rc * speed);
+                        // The residual's conduction too, -∇·(k ∇N_j), so the
+                        // upwinding is of what is left of the equation alone: a
+                        // quadratic element's second derivatives (constant on a
+                        // straight one; a curved one's left out). Without them a
+                        // layer too thin to resolve dipped to -0.08 of its jump
+                        // beside it; with them to -0.002.
+                        double lap[6] = {0, 0, 0, 0, 0, 0};
+                        if (sp.order() == 2 && !sp.curved(t)) {
+                            const double d = 1e-3;
+                            Shape a, b, c, e;
+                            shapeAt(2, q[0] + d, q[1], a);
+                            shapeAt(2, q[0] - d, q[1], b);
+                            shapeAt(2, q[0], q[1] + d, c);
+                            shapeAt(2, q[0], q[1] - d, e);
+                            for (int j = 0; j < per; ++j) {
+                                // The reference Hessian, then H = invT Href invTᵀ.
+                                const double hxx = (a.dxi[j] - b.dxi[j]) / (2 * d), hyy = (c.deta[j] - e.deta[j]) / (2 * d);
+                                const double hxy = 0.5 * ((a.deta[j] - b.deta[j]) / (2 * d) + (c.dxi[j] - e.dxi[j]) / (2 * d));
+                                const double Href[2][2] = {{hxx, hxy}, {hxy, hyy}};
+                                double H[2][2] = {{0, 0}, {0, 0}};
+                                for (int r1 = 0; r1 < 2; ++r1)
+                                    for (int c1 = 0; c1 < 2; ++c1)
+                                        for (int k1 = 0; k1 < 2; ++k1)
+                                            for (int k2 = 0; k2 < 2; ++k2) H[r1][c1] += m.invT[r1][k1] * Href[k1][k2] * m.invT[c1][k2];
+                                lap[j] = -(cv[0] * H[0][0] + cv[1] * H[0][1] + cv[2] * H[1][0] + cv[3] * H[1][1]);
+                            }
+                        }
+                        double adv[6], P[6];
+                        for (int j = 0; j < per; ++j) {
+                            adv[j] = rc * (ux * gx[j] + uy * gy[j]);
+                            P[j] = tau * (ux * gx[j] + uy * gy[j]);
+                        }
+                        for (int i = 0; i < per; ++i) {
+                            for (int j = 0; j < per; ++j) {
+                                K[i * per + j] += w * (s.n[i] * adv[j] + P[i] * (adv[j] + lap[j]));
+                                if (mass) M[i * per + j] += w * P[i] * rc * s.n[j];
+                            }
+                            F[i] += w * P[i] * fv;
+                        }
+                    }
+                }
                 // A polarization P's: ∫ P·∇N_i (∇·D = ρ, D = ε0 ε E + P).
                 double px = 0, py = 0;
                 if (!pxs.empty() && pxs[std::size_t(dom)].isValid()) {

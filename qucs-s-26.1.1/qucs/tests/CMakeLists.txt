@@ -114,6 +114,7 @@ qucs_add_fem_test(test_fem3_solve)
 # deformation, hyperelasticity, plasticity, contact, Hertz's) - by their place
 # in the test, its init(). Together past 900 s under ASan.
 qucs_add_fem_test(test_fem3_solid)
+qucs_add_fem_test(test_fem3_flow)
 set_property(TEST test_fem3_solid APPEND PROPERTY ENVIRONMENT "QUCS_TEST_PART=1")
 add_test(NAME test_fem3_solid_nonlinear COMMAND test_fem3_solid)
 set_tests_properties(test_fem3_solid_nonlinear PROPERTIES
@@ -155,6 +156,7 @@ qucs_add_fem_test(test_fem3_wavetd)
 qucs_add_fem_test(test_fem_amg)
 qucs_add_fem_test(test_fem_sparse)
 qucs_add_fem_test(test_fem_physics)
+qucs_add_fem_test(test_fem_flow)
 qucs_add_fem_test(test_fem_magnetics)
 qucs_add_fem_test(test_fem_layout)
 qucs_add_fem_test(test_fem_waves)

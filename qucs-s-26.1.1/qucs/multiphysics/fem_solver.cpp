@@ -654,6 +654,7 @@ std::unique_ptr<Problem> makeSemiconductorProblem(Solution& solution, int field)
 std::unique_ptr<Problem> makeRayProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeQuantumProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makePdeProblem(Solution& solution, int field);
+std::unique_ptr<Problem> makeFlowProblem(Solution& solution, int field);
 
 std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
 {
@@ -663,6 +664,7 @@ std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
     if (type == QLatin1String("quantum")) return makeQuantumProblem(solution, field);
     if (type == QLatin1String("pde")) return makePdeProblem(solution, field);
     if (type == QLatin1String("solid")) return makeElasticProblem(solution, field);
+    if (type == QLatin1String("flow")) return makeFlowProblem(solution, field);
     if (type == QLatin1String("magnetic")) return makeMagneticProblem(solution, field);
     if (type == QLatin1String("modes")) return makeModeProblem(solution, field);
     if (type == QLatin1String("waves")) return makeWaveProblem(solution, field);
@@ -703,6 +705,10 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.variable = QStringLiteral("u");
         f.dim = Dim::length();
         f.planeStress = p.text(QStringLiteral("model")) == QLatin1String("planestress");
+    } else if (p.type == QLatin1String("flow")) {
+        // The velocity (u, v) and its pressure p.
+        f.variable = QStringLiteral("u");
+        f.dim = Dim::of(1, 0, -1);
     } else if (p.type == QLatin1String("magnetic")) {
         // The magnetic vector potential out of the plane (round the axis).
         f.variable = axisymmetric ? QStringLiteral("Aphi") : QStringLiteral("Az");
@@ -745,6 +751,7 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.dim = Dim::voltage();
     }
     if (p.type == QLatin1String("solid")) f.components = QStringList{QStringLiteral("u"), QStringLiteral("v")};
+    else if (p.type == QLatin1String("flow")) f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("p")};
     // (Its real and imaginary parts: in the frequency domain it is complex.)
     else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
@@ -1134,6 +1141,38 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                        const StressState s = st(e);
                        return -(s.s1 + s.s2 + s.s3) / 3;
                    });
+            continue;
+        }
+        if (field.type == QLatin1String("flow")) {
+            // Its velocity, pressure, their gradients; the speed, the
+            // vorticity, ρ and µ.
+            const QString a = axisymmetric ? tr("radial") : tr("x");
+            const QString b = axisymmetric ? tr("axial") : tr("y");
+            const Dim velocity = Dim::of(1, 0, -1), rate = Dim::of(0, 0, -1), gradP = Dim::of(-2, 1, -2);
+            const int su = component(p + QStringLiteral("u"), velocity, tr("velocity, %1 component").arg(a), K::Value, f, 0);
+            const int sv = component(p + QStringLiteral("v"), velocity, tr("velocity, %1 component").arg(b), K::Value, f, 1);
+            component(p + QStringLiteral("p"), pressure, tr("pressure"), K::Value, f, 2);
+            component(QStringLiteral("u"), velocity, tr("velocity, %1 component (%2)").arg(a, field.tag), K::Value, f, 0);
+            component(QStringLiteral("v"), velocity, tr("velocity, %1 component (%2)").arg(b, field.tag), K::Value, f, 1);
+            component(QStringLiteral("p"), pressure, tr("pressure (%1)").arg(field.tag), K::Value, f, 2);
+            const int ux = component(p + QStringLiteral("ux"), rate, tr("velocity u's derivative in x"), K::GradX, f, 0);
+            const int uy = component(p + QStringLiteral("uy"), rate, tr("velocity u's derivative in y"), K::GradY, f, 0);
+            const int vx = component(p + QStringLiteral("vx"), rate, tr("velocity v's derivative in x"), K::GradX, f, 1);
+            const int vy = component(p + QStringLiteral("vy"), rate, tr("velocity v's derivative in y"), K::GradY, f, 1);
+            component(p + QStringLiteral("px"), gradP, tr("pressure gradient, x component"), K::GradX, f, 2);
+            component(p + QStringLiteral("py"), gradP, tr("pressure gradient, y component"), K::GradY, f, 2);
+            define(p + QStringLiteral("U"), velocity, tr("velocity, magnitude (the speed)"), K::Derived, f,
+                   [su, sv](PointEvaluator& e) { return std::hypot(e.value(su), e.value(sv)); });
+            // (About the axis its φ component, ∂u/∂z - ∂v/∂r.)
+            define(p + QStringLiteral("vort"), rate, axisymmetric ? tr("vorticity, round the axis: ∂u/∂z - ∂v/∂r") : tr("vorticity: ∂v/∂x - ∂u/∂y"),
+                   K::Derived, f, [axisymmetric, uy, vx](PointEvaluator& e) { return axisymmetric ? e.value(uy) - e.value(vx) : e.value(vx) - e.value(uy); });
+            define(p + QStringLiteral("divu"), rate, tr("the velocity's divergence (nought, solved)"), K::Derived, f,
+                   [axisymmetric, ux, vy, su](PointEvaluator& e) {
+                       const double r = e.point().x();
+                       return e.value(ux) + e.value(vy) + (axisymmetric && r > 0 ? e.value(su) / r : 0.0);
+                   });
+            coefficient(p + QStringLiteral("rho"), Dim::of(-3, 1), tr("density"), f, QStringLiteral("rho"));
+            coefficient(p + QStringLiteral("mu"), Dim::of(-1, 1, -1), tr("dynamic viscosity"), f, QStringLiteral("mu"));
             continue;
         }
         if (field.type == QLatin1String("resonator")) {

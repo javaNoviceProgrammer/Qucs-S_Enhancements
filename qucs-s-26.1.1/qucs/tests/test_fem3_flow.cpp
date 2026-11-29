@@ -1,0 +1,448 @@
+/*
+ * test_fem3_flow.cpp - laminar flow in 3D against what is known: Poiseuille's
+ *                      flow between plates (its sides slip: exact on
+ *                      quadratic prisms), Hagen-Poiseuille's pipe along z, a
+ *                      fan's operating point at a duct's intake and inside
+ *                      it, the heat a developed flow between plates carries
+ *                      from its walls (Nusselt's 7.54)
+ *
+ * This file is part of Qucs-S.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+#include "fem3_results.h"
+#include "fem_results.h"
+#include "fem3_solver.h"
+#include "fem_solver.h"
+
+#include <QJsonDocument>
+#include <QtTest>
+
+#include <cmath>
+
+using namespace qucs_s::fem;
+
+namespace {
+
+QJsonArray pairOf(double a, double b)
+{
+    return QJsonArray{QString::number(a, 'g', 17), QString::number(b, 'g', 17)};
+}
+
+QJsonObject boxRule(double x0, double y0, double z0, double x1, double y1, double z1)
+{
+    QJsonArray b;
+    for (double v : {x0, y0, z0, x1, y1, z1}) b.append(v);
+    return QJsonObject{{QStringLiteral("box"), b}};
+}
+
+QJsonObject objects(const QString& object)
+{
+    return QJsonObject{{QStringLiteral("objects"), QJsonArray{object}}};
+}
+
+Model model3d(double hmax)
+{
+    Model m = Model::blank3d();
+    m.mesh().props.insert(QStringLiteral("custom"), true);
+    m.mesh().props.insert(QStringLiteral("hmax"), QString::number(hmax, 'g', 17));
+    return m;
+}
+
+void addBox(Model& m, const QString& label, double x, double y, double z, double w, double d, double h)
+{
+    Node n = m.make(QStringLiteral("box"));
+    n.label = label;
+    n.props.insert(QStringLiteral("position"), pairOf(x, y));
+    n.props.insert(QStringLiteral("size"), pairOf(w, d));
+    n.props.insert(QStringLiteral("z"), QString::number(z, 'g', 17));
+    n.props.insert(QStringLiteral("height"), QString::number(h, 'g', 17));
+    m.add(m.geometry().tag, n);
+}
+
+void addCylinder(Model& m, const QString& label, double r, double h)
+{
+    Node n = m.make(QStringLiteral("cylinder"));
+    n.label = label;
+    n.props.insert(QStringLiteral("center"), pairOf(0, 0));
+    n.props.insert(QStringLiteral("radius"), QString::number(r, 'g', 17));
+    n.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+    n.props.insert(QStringLiteral("height"), QString::number(h, 'g', 17));
+    m.add(m.geometry().tag, n);
+}
+
+void zDivisions(Model& m, const QString& object, int count)
+{
+    Node z = m.make(QStringLiteral("mesh/zdistribution"));
+    z.props.insert(QStringLiteral("selection"), objects(object));
+    z.props.insert(QStringLiteral("count"), count);
+    m.add(m.mesh().tag, z);
+}
+
+void addMaterial(Model& m, const QString& label, const QJsonObject& props)
+{
+    Node mat = m.make(QStringLiteral("material"));
+    mat.label = label;
+    for (auto it = props.begin(); it != props.end(); ++it) mat.props.insert(it.key(), it.value());
+    mat.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("all"), true}});
+    m.add(m.materials().tag, mat);
+}
+
+QString addPhysics(Model& m, const QString& type, const QJsonObject& props = {})
+{
+    Node p = m.make(type);
+    for (auto it = props.begin(); it != props.end(); ++it) p.props.insert(it.key(), it.value());
+    const QString tag = p.tag;
+    m.add(m.component().tag, p);
+    return tag;
+}
+
+void addFeature(Model& m, const QString& physics, const QString& type, const QJsonObject& selection, const QJsonObject& props = {})
+{
+    Node f = m.make(type);
+    f.props.insert(QStringLiteral("selection"), selection);
+    for (auto it = props.begin(); it != props.end(); ++it) f.props.insert(it.key(), it.value());
+    QString why;
+    QVERIFY2(m.add(physics, f, -1, &why) != nullptr, qPrintable(why));
+}
+
+struct Solved {
+    std::shared_ptr<const Mesh3> mesh;
+    StudyResult3 r;
+    QString error;
+    Solution3& s() const { return *r.solution; }
+};
+
+Solved solve(const Model& m)
+{
+    Solved out;
+    const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+    const GeometryBuild3 g = buildGeometry3(m, *ps);
+    if (!g.ok()) {
+        out.error = QStringLiteral("geometry: ") + g.errors.value(g.failedAt);
+        return out;
+    }
+    const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+    if (!mb.mesh) {
+        out.error = QStringLiteral("mesh: ") + mb.error;
+        return out;
+    }
+    out.mesh = mb.mesh;
+    out.r = solveStudy3(m, ps, mb.mesh);
+    out.error = out.r.error;
+    return out;
+}
+
+double valueAt(const Solution3& s, const QString& text, double x, double y, double z)
+{
+    PointEvaluator3 ev(s);
+    const double k = s.mesh().unitScale;
+    if (!ev.at(Vec3{x * k, y * k, z * k})) return std::nan("");
+    return ev.eval(Expression::compile(text, s.pointScope()));
+}
+
+double global(const Solution3& s, const QString& name)
+{
+    const std::optional<double> v = s.global(name);
+    if (!v) {
+        QStringList names;
+        for (const Variable& g : s.globals()) names << g.name;
+        qWarning("no global %s (%s)", qPrintable(name), qPrintable(names.join(QLatin1String(", "))));
+    }
+    return v.value_or(std::nan(""));
+}
+
+bool near(double got, double want, double relative, double absolute = 0)
+{
+    return std::abs(got - want) <= relative * std::abs(want) + absolute;
+}
+
+QString says(double got, double want) { return QStringLiteral("%1, wanted %2").arg(got, 0, 'g', 8).arg(want, 0, 'g', 8); }
+
+QString why(const Solved& sv)
+{
+    return sv.error + QLatin1Char('\n') + sv.r.log.join(QLatin1Char('\n'));
+}
+
+/// A channel of water between plates 2 mm apart (z = 0, 2), 20 mm along x
+/// and 4 mm across y, its sides (y = 0, 4) slipping: Poiseuille's flow
+/// between the plates - its resistance 12 µ L / (H³ W), 7.5e6 Pa per m³/s.
+Model channel(bool inertia = true, bool split = false)
+{
+    Model m = model3d(1);
+    if (split) {
+        addBox(m, QStringLiteral("a"), 0, 0, 0, 10, 4, 2);
+        addBox(m, QStringLiteral("b"), 10, 0, 0, 10, 4, 2);
+        zDivisions(m, QStringLiteral("a"), 2);
+        zDivisions(m, QStringLiteral("b"), 2);
+    } else {
+        addBox(m, QStringLiteral("duct"), 0, 0, 0, 20, 4, 2);
+        zDivisions(m, QStringLiteral("duct"), 2);
+    }
+    addMaterial(m, QStringLiteral("water"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}});
+    const QString spf = addPhysics(m, QStringLiteral("flow"), {{"inertia", inertia}});
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1, -0.01, -1, 21, 0.01, 3));
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1, 3.99, -1, 21, 4.01, 3));
+    return m;
+}
+
+} // namespace
+
+class TestFem3Flow : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void poiseuilleBetweenPlates();
+    void developingFlowAsThePlanes();
+    void hagenPoiseuillePipe();
+    void startUpInTime();
+    void fanAtTheIntake();
+    void fanInTheDuct();
+    void heatCarriedFromTheWalls();
+    void aLayerTooThinToResolve();
+};
+
+void TestFem3Flow::poiseuilleBetweenPlates()
+{
+    // A developed parabola coming in, 1 cm/s on average: u = 1.5 U at the
+    // middle all along, the pressure falling by 12 µ U L / H² - exact, the
+    // prisms' velocity quadratic in z; the plates carrying what the pressure
+    // pushes.
+    Model m = channel();
+    const QString spf = QStringLiteral("spf");
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"U0", "6*0.01[m/s]*z*(2[mm]-z)/(2[mm])^2"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    const double U = 0.01, H = 0.002, W = 0.004, L = 0.02, mu = 1e-3;
+    for (double x : {2.0, 10.0, 18.0})
+        for (double y : {0.5, 2.0, 3.5}) {
+            QVERIFY2(near(valueAt(s, QStringLiteral("spf.u"), x, y, 1), 1.5 * U, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.u"), x, y, 1), 1.5 * U)));
+            QVERIFY2(near(valueAt(s, QStringLiteral("spf.u"), x, y, 0.5), 1.5 * U * 0.75, 1e-5),
+                     qPrintable(says(valueAt(s, QStringLiteral("spf.u"), x, y, 0.5), 1.125 * U)));
+            QVERIFY2(std::abs(valueAt(s, QStringLiteral("spf.v"), x, y, 0.7)) < 1e-6 * U && std::abs(valueAt(s, QStringLiteral("spf.w"), x, y, 0.7)) < 1e-6 * U,
+                     qPrintable(QStringLiteral("%1, %2").arg(valueAt(s, QStringLiteral("spf.v"), x, y, 0.7)).arg(valueAt(s, QStringLiteral("spf.w"), x, y, 0.7))));
+        }
+    const double drop = 12 * mu * U * L / (H * H);
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 0, 2, 1), drop, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 0, 2, 1), drop)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.px"), 7, 1, 0.3), -drop / L, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.px"), 7, 1, 0.3), -drop / L)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.U"), 7, 1, 1), 1.5 * U, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.U"), 7, 1, 1), 1.5 * U)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.vorty"), 7, 1, 0), 6 * U / H, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.vorty"), 7, 1, 0), 6 * U / H)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_inl1")), U * H * W, 1e-6), qPrintable(says(global(s, QStringLiteral("spf.Q_inl1")), U * H * W)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_out1")), U * H * W, 1e-5), qPrintable(says(global(s, QStringLiteral("spf.Q_out1")), U * H * W)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Umax")), 1.5 * U, 1e-6), qPrintable(says(global(s, QStringLiteral("spf.Umax")), 1.5 * U)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Fx_wall_spf")), drop * H * W, 1e-4), qPrintable(says(global(s, QStringLiteral("spf.Fx_wall_spf")), drop * H * W)));
+}
+
+void TestFem3Flow::developingFlowAsThePlanes()
+{
+    // Water coming in at 5 cm/s across plates 2 mm apart - Re 100 -, its
+    // profile developing toward the parabola over some 10 mm: the inertia's
+    // term at work. Its sides slipping, the 3D channel is the plane's: its
+    // middle's speed along it as the 2D solver has it (no code of theirs
+    // shared) - to five digits on 20 layers across the gap (on 10, 1.7 %
+    // short at 16 mm: the inlet's corners).
+    Model m = model3d(0.2);
+    addBox(m, QStringLiteral("duct"), 0, 0, 0, 20, 0.6, 2);
+    zDivisions(m, QStringLiteral("duct"), 20);
+    addMaterial(m, QStringLiteral("water"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}});
+    const QString spf = addPhysics(m, QStringLiteral("flow"));
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1, -0.01, -1, 21, 0.01, 3));
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1, 0.59, -1, 21, 0.61, 3));
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 2, 3), {{"U0", "0.05[m/s]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 2, 3));
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    QString err;
+    std::optional<Model> plane = Model::fromJson(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "duct", "size": ["20", "2"]}],
+        "materials": [{"label": "water", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}}],
+        "physics": [{"type": "flow", "tag": "spf", "features": [
+          {"type": "inlet", "U0": "0.05[m/s]", "selection": {"of": ["duct"], "side": "left"}},
+          {"type": "outlet", "selection": {"of": ["duct"], "side": "right"}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.1"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json", &err);
+    QVERIFY2(plane, qPrintable(err));
+    const std::shared_ptr<ParameterScope> ps = evaluateParameters(*plane);
+    const GeometryBuild g = buildGeometry(*plane, *ps);
+    QVERIFY(g.ok());
+    const StudyRun run = runStudy(*plane, ps, g.topology, nullptr, QString());
+    QVERIFY2(run.ok(), qPrintable(run.error));
+    const Solution& s2 = *run.solutions.back();
+    const Locator locator(s2.mesh());
+    double worst = 0;
+    for (double x : {1.0, 2.0, 4.0, 8.0, 16.0}) {
+        QString why2;
+        const double planar = evaluateAt(s2, locator, QStringLiteral("spf.u"), QPointF(x, 1), &why2).value_or(NAN);
+        const double solid = valueAt(sv.s(), QStringLiteral("spf.u"), x, 0.3, 1);
+        worst = std::max(worst, std::abs(solid - planar) / planar);
+        QVERIFY2(near(solid, planar, 0.002), qPrintable(QStringLiteral("x = %1 mm: ").arg(x) + says(solid, planar)));
+    }
+    qInfo("developing flow: 3D against the plane's, its middle's speed within %.3f %%; at 16 mm %.5f m/s (developed 0.075)", 100 * worst,
+          valueAt(sv.s(), QStringLiteral("spf.u"), 16, 0.3, 1));
+    // Developing: faster at the middle the further along.
+    QVERIFY(valueAt(sv.s(), QStringLiteral("spf.u"), 2, 0.3, 1) < valueAt(sv.s(), QStringLiteral("spf.u"), 8, 0.3, 1));
+}
+
+void TestFem3Flow::hagenPoiseuillePipe()
+{
+    // A pipe of radius 1 mm, 10 mm up along z: w = 2 U (1 - r²/R²) in at
+    // its bottom, the pressure falling by 8 µ L U / R², Q = π R² U - its
+    // circle a polygon of quadratic arcs.
+    Model m = model3d(0.25);
+    addCylinder(m, QStringLiteral("pipe"), 1, 10);
+    zDivisions(m, QStringLiteral("pipe"), 10);
+    addMaterial(m, QStringLiteral("water"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}});
+    const QString spf = addPhysics(m, QStringLiteral("flow"));
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-2, -2, -0.01, 2, 2, 0.01), {{"U0", "2*0.02[m/s]*(1-(x^2+y^2)/(1[mm])^2)"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(-2, -2, 9.99, 2, 2, 10.01));
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    const double U = 0.02, R = 0.001, L = 0.01, mu = 1e-3;
+    const double drop = 8 * mu * L * U / (R * R);
+    const double wc = valueAt(s, QStringLiteral("spf.w"), 0, 0, 5), p0 = valueAt(s, QStringLiteral("spf.p"), 0.3, 0, 0);
+    qInfo("a 3D pipe: w %.6f m/s at its axis (%.6f), the pressure %.6f Pa in (%.6f), Q %.6e m³/s (%.6e)", wc, 2 * U, p0, drop,
+          global(s, QStringLiteral("spf.Q_out1")), M_PI * R * R * U);
+    QVERIFY2(near(wc, 2 * U, 0.01), qPrintable(says(wc, 2 * U)));
+    QVERIFY2(near(p0, drop, 0.02), qPrintable(says(p0, drop)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_out1")), global(s, QStringLiteral("spf.Q_inl1")), 1e-3),
+             qPrintable(says(global(s, QStringLiteral("spf.Q_out1")), global(s, QStringLiteral("spf.Q_inl1")))));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_inl1")), M_PI * R * R * U, 0.01), qPrintable(says(global(s, QStringLiteral("spf.Q_inl1")), M_PI * R * R * U)));
+    QVERIFY2(std::abs(valueAt(s, QStringLiteral("spf.u"), 0.3, 0.2, 5)) < 1e-3 * U, qPrintable(QString::number(valueAt(s, QStringLiteral("spf.u"), 0.3, 0.2, 5))));
+}
+
+void TestFem3Flow::startUpInTime()
+{
+    // The channel's water at rest, 8 mPa across its 20 mm switched on: its
+    // middle's speed as the plane's series has it, G H²/8µ - Σ (odd n) 4 G
+    // H²/(µ π³ n³) (-1)^((n-1)/2) exp(-n² π² ν t / H²) - Stokes'.
+    Model m = channel(false);
+    const QString spf = QStringLiteral("spf");
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"kind", "pressure"}, {"p0", "0.04[Pa]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
+    for (Node& c : m.root.children)
+        if (c.type == QLatin1String("study")) {
+            for (Node& st : c.children) st.enabled = false;
+            Node step = m.make(QStringLiteral("transient"));
+            step.props.insert(QStringLiteral("times"), QStringLiteral("range(0, 0.5, 2)"));
+            step.props.insert(QStringLiteral("rtol"), QStringLiteral("1e-5"));
+            QVERIFY(m.add(c.tag, step) != nullptr);
+            break;
+        }
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    Solution3& s = sv.s();
+    QCOMPARE(s.snapshotCount(), 5);
+    const double G = 0.04 / 0.02, H = 0.002, mu = 1e-3, nu = 1e-6;
+    auto exact = [&](double t) {
+        double u = G * H * H / (8 * mu);
+        for (int n = 1; n < 200; n += 2) u -= 4 * G * H * H / (mu * std::pow(M_PI * n, 3)) * ((n / 2) % 2 ? -1 : 1) * std::exp(-n * n * M_PI * M_PI * nu * t / (H * H));
+        return u;
+    };
+    for (int k = 1; k < s.snapshotCount(); ++k) {
+        s.select(k);
+        const double t = s.snapshotTime(k), want = exact(t), got = valueAt(s, QStringLiteral("spf.u"), 10, 2, 1);
+        QVERIFY2(near(got, want, 0.01), qPrintable(QStringLiteral("t = %1 s: ").arg(t) + says(got, want)));
+    }
+}
+
+void TestFem3Flow::fanAtTheIntake()
+{
+    // An intake fan of 1 Pa at no flow, 2e-7 m³/s free: where its curve
+    // meets the channel's 7.5e6 Pa per m³/s, 8e-8 m³/s at 0.6 Pa - Stokes'
+    // (its p0 the static pressure), exact.
+    Model m = channel(false);
+    const QString spf = QStringLiteral("spf");
+    addFeature(m, spf, QStringLiteral("flow/fan"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"dp0", "1[Pa]"}, {"Qmax", "2e-7[m^3/s]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_fan1")), 8e-8, 1e-5), qPrintable(says(global(s, QStringLiteral("spf.Q_fan1")), 8e-8)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.dp_fan1")), 0.6, 1e-5), qPrintable(says(global(s, QStringLiteral("spf.dp_fan1")), 0.6)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 0, 2, 1), 0.6, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 0, 2, 1), 0.6)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_out1")), 8e-8, 1e-5), qPrintable(says(global(s, QStringLiteral("spf.Q_out1")), 8e-8)));
+}
+
+void TestFem3Flow::fanInTheDuct()
+{
+    // The same fan between the duct's two halves, open at both ends: the
+    // same operating point, its jump spread over the prisms beside it.
+    Model m = channel(false, true);
+    const QString spf = QStringLiteral("spf");
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 5, 3), {{"kind", "pressure"}, {"p0", "0[Pa]"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(19.99, -1, -1, 20.01, 5, 3));
+    addFeature(m, spf, QStringLiteral("flow/fan"), boxRule(9.99, -1, -1, 10.01, 5, 3), {{"dp0", "1[Pa]"}, {"Qmax", "2e-7[m^3/s]"}});
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_fan1")), 8e-8, 1e-5), qPrintable(says(global(s, QStringLiteral("spf.Q_fan1")), 8e-8)));
+    QVERIFY2(near(global(s, QStringLiteral("spf.Q_out1")), 8e-8, 1e-5), qPrintable(says(global(s, QStringLiteral("spf.Q_out1")), 8e-8)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.u"), 10, 2, 1), 1.5 * 8e-8 / (0.002 * 0.004), 1e-5),
+             qPrintable(says(valueAt(s, QStringLiteral("spf.u"), 10, 2, 1), 0.015)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), -0.15, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 5, 2, 1), -0.15)));
+    QVERIFY2(near(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1), 0.15, 1e-5), qPrintable(says(valueAt(s, QStringLiteral("spf.p"), 15, 2, 1), 0.15)));
+}
+
+void TestFem3Flow::heatCarriedFromTheWalls()
+{
+    // The developed flow between the plates, 1 mm apart now, the plates at
+    // 310 K and 300 K coming in: down the channel the temperature's
+    // difference from them decays as exp(-λx), λ = Nu k / (ρ Cp U H²), Nu
+    // 7.5407 (Pe 200), the flow's velocity carrying the heat.
+    Model m = model3d(0.25);
+    addBox(m, QStringLiteral("duct"), 0, 0, 0, 40, 1, 1);
+    zDivisions(m, QStringLiteral("duct"), 4);
+    addMaterial(m, QStringLiteral("fluid"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}, {"k", "0.1[W/(m*K)]"}, {"Cp", "2000[J/(kg*K)]"}});
+    const QString spf = addPhysics(m, QStringLiteral("flow"));
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1, -0.01, -1, 41, 0.01, 2));
+    addFeature(m, spf, QStringLiteral("flow/symmetry"), boxRule(-1, 0.99, -1, 41, 1.01, 2));
+    addFeature(m, spf, QStringLiteral("flow/inlet"), boxRule(-0.01, -1, -1, 0.01, 2, 2), {{"U0", "6*0.01[m/s]*z*(1[mm]-z)/(1[mm])^2"}});
+    addFeature(m, spf, QStringLiteral("flow/outlet"), boxRule(39.99, -1, -1, 40.01, 2, 2));
+    const QString ht = addPhysics(m, QStringLiteral("heat"), {{"order", "2"}});
+    addFeature(m, ht, QStringLiteral("heat/fluid"), QJsonObject{{QStringLiteral("all"), true}});
+    addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(-1, -1, -0.01, 41, 2, 0.01), {{"T0", "310[K]"}});
+    addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(-1, -1, 0.99, 41, 2, 1.01), {{"T0", "310[K]"}});
+    addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(-0.01, -1, -1, 0.01, 2, 2), {{"T0", "300[K]"}});
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const Solution3& s = sv.s();
+    const double t1 = 310 - valueAt(s, QStringLiteral("ht.T"), 20, 0.5, 0.5), t2 = 310 - valueAt(s, QStringLiteral("ht.T"), 35, 0.5, 0.5);
+    const double nu = std::log(t1 / t2) / 0.015 * 1000 * 2000 * 0.01 * 1e-6 / 0.1;
+    qInfo("heat carried in 3D: Nu %.4f (7.5407)", nu);
+    QVERIFY2(near(nu, 7.5407, 0.02), qPrintable(says(nu, 7.5407)));
+}
+
+void TestFem3Flow::aLayerTooThinToResolve()
+{
+    // Heat carried at 1 m/s against a conduction of 1e-4 through a bar 1 m
+    // long: 0 in, 1 held at the outflow - a layer 0.1 mm thick, far thinner
+    // than a prism. Streamline upwind keeps it at 0 to within a few prisms of
+    // the layer (Galerkin's alone wiggles from end to end; the linear prisms
+    // dip 0.07 K two prisms short of it).
+    Model m = model3d(0.05);
+    addBox(m, QStringLiteral("bar"), 0, 0, 0, 1000, 100, 100);
+    m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("50"));
+    zDivisions(m, QStringLiteral("bar"), 2);
+    const QString ht = addPhysics(m, QStringLiteral("heat"));
+    addFeature(m, ht, QStringLiteral("heat/fluid"), QJsonObject{{QStringLiteral("all"), true}},
+               {{"source", "user"}, {"k", "1e-4[W/(m*K)]"}, {"rho", "1[kg/m^3]"}, {"Cp", "1[J/(kg*K)]"}, {"velocity", "user"}, {"ux", "1[m/s]"}});
+    addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(-0.01, -1, -1, 0.01, 101, 101), {{"T0", "0[K]"}});
+    addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(999.99, -1, -1, 1000.01, 101, 101), {{"T0", "1[K]"}});
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    double upstream = 0;
+    for (double x = 10; x < 800; x += 13)
+        for (double y : {20.0, 50.0, 80.0}) upstream = std::max(upstream, std::abs(valueAt(sv.s(), QStringLiteral("ht.T"), x, y, 50)));
+    qInfo("a layer too thin in 3D: upstream within %.2e K", upstream);
+    QVERIFY2(upstream < 1e-3, qPrintable(QString::number(upstream)));
+}
+
+QTEST_GUILESS_MAIN(TestFem3Flow)
+#include "test_fem3_flow.moc"

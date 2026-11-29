@@ -20,6 +20,7 @@
 #include <QElapsedTimer>
 
 #include <algorithm>
+#include <tuple>
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -59,6 +60,7 @@ const std::vector<FieldKind>& fieldKinds()
                                                  {"electrostatics", "V", Dim::voltage(), 0},
                                                  {"currents", "V", Dim::voltage(), 0},
                                                  {"solid", "u", Dim::length(), 0},
+                                                 {"flow", "u", Dim::of(1, 0, -1), 0},
                                                  {"magnetic", "A", Dim::of(1, 1, -2, -1), 0},
                                                  {"semiconductor", "V", Dim::voltage(), 0}};
     return kinds;
@@ -131,6 +133,56 @@ void Solution3::defineVariables()
         }
         if (field.type == QLatin1String("semiconductor")) {
             defineSemiconductor(f);
+            continue;
+        }
+        if (field.type == QLatin1String("flow")) {
+            // Its velocity and pressure, their gradients; the speed, the
+            // vorticity, the divergence; ρ and µ.
+            const Dim velocity = Dim::of(1, 0, -1), rate = Dim::of(0, 0, -1), pressure = Dim::of(-1, 1, -2);
+            const char* names[4] = {"u", "v", "w", "p"};
+            int g[3][3];
+            int vel[3];
+            for (int c = 0; c < 4; ++c) {
+                const QString name = QString::fromLatin1(names[c]);
+                const Dim dim = c < 3 ? velocity : pressure;
+                const QString what = c < 3 ? tr("velocity, %1 component").arg(QString::fromLatin1(axis[c])) : tr("pressure");
+                const int slot = definePart(p + name, dim, what, f, c);
+                if (c < 3) vel[c] = slot;
+                definePart(name, dim, tr("%1 (%2)").arg(what, field.tag), f, c);
+                for (int a = 0; a < 3; ++a) {
+                    const int sg = definePart(p + name + QString::fromLatin1(axis[a]), dim / Dim::length(),
+                                              tr("%1's derivative in %2").arg(name, QString::fromLatin1(axis[a])), f, c, a);
+                    if (c < 3) g[c][a] = sg;
+                }
+            }
+            define(p + QStringLiteral("U"), velocity, tr("velocity, magnitude (the speed)"), K::Derived, f, 0, 1, [vel](PointEvaluator3& e) {
+                const double a = e.value(vel[0]), b = e.value(vel[1]), c = e.value(vel[2]);
+                return std::sqrt(a * a + b * b + c * c);
+            });
+            int w[3];
+            w[0] = define(p + QStringLiteral("vortx"), rate, tr("vorticity, x component"), K::Derived, f, 0, 1,
+                          [g](PointEvaluator3& e) { return e.value(g[2][1]) - e.value(g[1][2]); });
+            w[1] = define(p + QStringLiteral("vorty"), rate, tr("vorticity, y component"), K::Derived, f, 0, 1,
+                          [g](PointEvaluator3& e) { return e.value(g[0][2]) - e.value(g[2][0]); });
+            w[2] = define(p + QStringLiteral("vortz"), rate, tr("vorticity, z component"), K::Derived, f, 0, 1,
+                          [g](PointEvaluator3& e) { return e.value(g[1][0]) - e.value(g[0][1]); });
+            define(p + QStringLiteral("vort"), rate, tr("vorticity, magnitude"), K::Derived, f, 0, 1, [w](PointEvaluator3& e) {
+                const double a = e.value(w[0]), b = e.value(w[1]), c = e.value(w[2]);
+                return std::sqrt(a * a + b * b + c * c);
+            });
+            define(p + QStringLiteral("divu"), rate, tr("the velocity's divergence (nought, solved)"), K::Derived, f, 0, 1,
+                   [g](PointEvaluator3& e) { return e.value(g[0][0]) + e.value(g[1][1]) + e.value(g[2][2]); });
+            for (const auto& [key, dim, what] : {std::tuple{QStringLiteral("rho"), Dim::of(-3, 1), tr("density")},
+                                                 std::tuple{QStringLiteral("mu"), Dim::of(-1, 1, -1), tr("dynamic viscosity")}}) {
+                const QString k = key;
+                define(p + k, dim, what, K::Derived, f, 0, 1, [f, k](PointEvaluator3& e) {
+                    const auto& named = e.solution().coefficients()[std::size_t(f)].named;
+                    const auto it = named.find(k);
+                    const int d = e.domain();
+                    if (it == named.end() || d < 0 || d >= int(it->second.size()) || !it->second[std::size_t(d)].isValid()) return NaN;
+                    return e.eval(it->second[std::size_t(d)]);
+                });
+            }
             continue;
         }
         define(p + field.variable, field.dim, tr("the dependent variable"), K::Value, f);
@@ -2219,6 +2271,9 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         f.type = p->type;
         f.variable = QString::fromLatin1(k->variable);
         if (p->type == QLatin1String("solid")) f.components = {QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("w")};
+        // (A laminar flow's velocity and pressure: Taylor-Hood's, the velocity
+        // on the quadratic prism.)
+        if (p->type == QLatin1String("flow")) f.components = {QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("w"), QStringLiteral("p")};
         // (A semiconductor's potential and carriers, and its doping: of
         // order 1, its box method's.)
         if (p->type == QLatin1String("semiconductor"))
@@ -2227,7 +2282,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                             QStringLiteral("Tp")};
         f.dim = k->dim;
         f.initial = k->initial;
-        const int order = p->text(QStringLiteral("order")) == QLatin1String("2") && p->type != QLatin1String("semiconductor") ? 2 : 1;
+        const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor") ? 2 : 1;
         if (!spaces[order]) spaces[order] = std::make_shared<Space3>(mesh, order);
         f.space = spaces[order];
         f.values.assign(std::size_t(f.space->size()) * std::size_t(f.count()), f.initial);
@@ -2268,7 +2323,8 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                 continue;
             }
             if (nonzeros[order] < 0) nonzeros[order] = patternNonzeros(*f.space);
-            Estimate3 e = estimateOn(*f.space, nonzeros[order], solver, componentsOf(f.type));
+            // (A laminar flow's saddle point by LU alone.)
+            Estimate3 e = estimateOn(*f.space, nonzeros[order], f.type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(f.type));
             if (f.type == QLatin1String("solid")) solidHarmonic(e, harmonicFrequencies(*study, s->parameters().scope));
             e.physics = f.tag;
             if (const Node* p = s->model().find(f.tag)) e.name = p->name();
@@ -2322,6 +2378,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     for (int i = 0; i < int(s->fields().size()); ++i) {
         const QString& type = s->fields()[std::size_t(i)].type;
         problems.push_back(type == QLatin1String("solid")           ? detail3::makeSolidProblem3(*s, i)
+                           : type == QLatin1String("flow")          ? detail3::makeFlowProblem3(*s, i)
                            : type == QLatin1String("magnetic")      ? detail3::makeMagneticProblem3(*s, i)
                            : type == QLatin1String("semiconductor") ? detail3::makeSemiconductorProblem3(*s, i)
                                                                     : detail3::makeScalarProblem3(*s, i));
