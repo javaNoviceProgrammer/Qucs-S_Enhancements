@@ -100,6 +100,12 @@ public:
     bool axisymmetric() const { return a_axisymmetric; }
     std::shared_ptr<const PlotScene> plot() const { return a_plot; }
 
+    /// Each domain's own colour, by domain (an invalid colour, or none past
+    /// the end: the view's colour by domain) - a geometry object's or a
+    /// material's (fem::domainColors()).
+    void setDomainColors(const std::vector<QColor>& colors);
+    const std::vector<QColor>& domainColors() const { return a_domainColors; }
+
     /// The entities of \a level shown as chosen (the node's selection).
     void setHighlight(Level level, const QVector<int>& entities);
     Level highlightLevel() const { return a_highlightLevel; }
@@ -205,6 +211,8 @@ private:
     void canvasFailed();
     void buildMeshPath();
     QColor domainFill(int d, const Colors& c, bool faded) const;
+    /// Domain \a d's own colour (invalid: none).
+    QColor ownColor(int d) const;
     static QColor qualityColor(double quality);
     static QColor rayColor(const PlotScene::Rays& rays, std::size_t ray, std::size_t point);
     void paintStrokes(QPainter& p);
@@ -224,6 +232,8 @@ private:
     bool a_meshPathBuilt = false;
     std::vector<QPainterPath> a_contourPaths;    // by contour plot and level, flattened
     std::vector<QColor> a_contourColors;
+
+    std::vector<QColor> a_domainColors;          // each domain's own, invalid: the view's
 
     Level a_highlightLevel = Level::None;
     QVector<int> a_highlight;

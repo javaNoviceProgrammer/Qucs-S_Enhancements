@@ -65,6 +65,7 @@ struct PropertyDef {
         SweepPoint,   ///< a point of a study's sweep, from 1 (0: the last)
         Dataset,      ///< a cut line or cut point of the results, by tag
         Reference,    ///< a node of the kinds in choices, by tag (a Line Parameters node)
+        Color,        ///< a colour the view draws it in: "#rrggbb" or a name; empty, the default
     };
     QString key;
     QString label;
@@ -207,6 +208,11 @@ public:
     static std::optional<Model> fromJson(const QByteArray& json, QString* error = nullptr);
     QByteArray toJson() const;
     QJsonObject toObject() const;
+    /// \a components (as toObject() writes them) without what only says how
+    /// they are drawn - a geometry object's and a material's colour -: what a
+    /// built geometry, a mesh, a solution or a run is of. A colour changed
+    /// leaves them as they are.
+    static QJsonArray withoutAppearance(const QJsonArray& components);
 
     Node root;
 

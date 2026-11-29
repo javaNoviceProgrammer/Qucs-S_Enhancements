@@ -1905,6 +1905,55 @@ std::shared_ptr<Topology> formUnion(const std::vector<GObject>& objects, const s
     return topology;
 }
 
+// ------------------------------------------------------------------ Colours
+
+std::vector<QString> domainColors(const Topology& topology, const Model& model)
+{
+    std::vector<QString> out(topology.domains.size());
+    // Each feature's colour by the name its objects take (a later feature of
+    // the same name over an earlier one).
+    QHash<QString, QString> byName;
+    for (const Node& f : model.geometry().children) {
+        if (!f.enabled) continue;
+        const QString color = f.text(QStringLiteral("color")).trimmed();
+        if (color.isEmpty()) continue;
+        byName.insert(f.label.isEmpty() ? f.tag : f.label, color);
+    }
+    std::vector<QString> ofObject(std::size_t(topology.objectNames.size()));
+    if (!byName.isEmpty())
+        for (int i = 0; i < topology.objectNames.size(); ++i) {
+            const QString& name = topology.objectNames.at(i);
+            QString color = byName.value(name);
+            // (An array's or a transform's objects numbered: name_1, name_2.)
+            if (color.isEmpty()) {
+                const qsizetype under = name.lastIndexOf(QLatin1Char('_'));
+                bool digits = under > 0 && under + 1 < name.size();
+                for (qsizetype k = under + 1; digits && k < name.size(); ++k) digits = name.at(k).isDigit();
+                if (digits) color = byName.value(name.left(under));
+            }
+            ofObject[std::size_t(i)] = color;
+        }
+    // Materials' colours, the last over the earlier as a solve takes them.
+    std::vector<QString> ofMaterial(out.size());
+    for (const Node& m : model.materials().children) {
+        if (!m.enabled) continue;
+        const QString color = m.text(QStringLiteral("color")).trimmed();
+        if (color.isEmpty()) continue;
+        QString why;
+        for (int d : resolveSelection(topology, model, Level::Domain, m.selection(), &why))
+            if (d >= 0 && d < int(ofMaterial.size())) ofMaterial[std::size_t(d)] = color;
+    }
+    for (std::size_t d = 0; d < out.size(); ++d) {
+        // The latest object over the domain that has a colour (a later one
+        // drawn over an earlier), else its material's.
+        int best = -1;
+        for (int o : topology.domains[d].objects)
+            if (o > best && o < int(ofObject.size()) && !ofObject[std::size_t(o)].isEmpty()) best = o;
+        out[d] = best >= 0 ? ofObject[std::size_t(best)] : ofMaterial[d];
+    }
+    return out;
+}
+
 // ------------------------------------------------------------------ Selections
 
 namespace {

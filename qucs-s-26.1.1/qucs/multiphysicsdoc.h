@@ -434,6 +434,10 @@ private:
     void fillInstanceBox();
     void watchFiles();
     void pointerMoved(QPointF point, bool inside);
+    /// The view shows \a topology, each domain in its own colour where the
+    /// model gives one (updateDomainColors()).
+    void showTopology(std::shared_ptr<const qucs_s::fem::Topology> topology);
+    void updateDomainColors();
     /// The pen's menu as the drawing is; the toolbar's icons' style sheet.
     void updatePen();
     void restyleTools();

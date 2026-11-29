@@ -114,7 +114,9 @@ struct Sections {
 Sections sections(const Model& m)
 {
     const QJsonObject o = m.toObject();
-    const QJsonObject c = o.value(QStringLiteral("components")).toArray().first().toObject();
+    // (A geometry object's or a material's colour is how it is drawn, not
+    //  what is built, meshed or solved.)
+    const QJsonObject c = Model::withoutAppearance(o.value(QStringLiteral("components")).toArray()).first().toObject();
     Sections s;
     s.parameters = compact(o.value(QStringLiteral("parameters"))) + compact(o.value(QStringLiteral("functions")));
     s.geometry = compact(c.value(QStringLiteral("geometry"))) + compact(c.value(QStringLiteral("unit")));
@@ -807,6 +809,25 @@ bool MultiphysicsDoc::editNode(const QString& tag, const std::function<void(Node
     return true;
 }
 
+void MultiphysicsDoc::showTopology(std::shared_ptr<const Topology> topology)
+{
+    a_view->setTopology(topology);
+    updateDomainColors();
+}
+
+void MultiphysicsDoc::updateDomainColors()
+{
+    // The model's own colours for the geometry shown: a geometry object's,
+    // else its material's (an unreadable one: the view's).
+    std::vector<QColor> colors;
+    if (std::shared_ptr<const Topology> t = a_view->topology())
+        for (const QString& name : domainColors(*t, a_model)) {
+            const QColor c = QColor::fromString(name);
+            colors.push_back(c.isValid() ? c : QColor());
+        }
+    a_view->setDomainColors(colors);
+}
+
 void MultiphysicsDoc::applyModel(const Model& model, bool read)
 {
     const Model before = a_model;
@@ -820,6 +841,7 @@ void MultiphysicsDoc::applyModel(const Model& model, bool read)
     fillPlotBox();
     updateOptimizationPage();
     updateConvergencePage();
+    updateDomainColors();
     emit modelChanged();
     updateState();
     updateHighlight();
@@ -1019,7 +1041,7 @@ bool MultiphysicsDoc::installGeometry(const GeometryBuild& built, qint64 ms, QSt
                 .arg(t.points.size())
                 .arg(ms));
     }
-    a_view->setTopology(a_geometry.topology);
+    showTopology(a_geometry.topology);
     if (a_view->show() == GraphicsView::Show::Mesh) a_view->setMesh(nullptr);
     watchFiles();
     updateState();
@@ -1842,7 +1864,7 @@ bool MultiphysicsDoc::showRefinedMesh(const QString& tag, QString* error)
         if (error) *error = tr("No refined mesh in memory: it is not kept with the model. Run the check again to see it.");
         return false;
     }
-    a_view->setTopology(mesh->topology);
+    showTopology(mesh->topology);
     a_view->setMesh(mesh);
     a_view->setShow(GraphicsView::Show::Mesh);
     say(tr("The refined mesh: %1 triangles (the model's own mesh is as it was: Build Mesh shows it).").arg(QLocale().toString(qlonglong(mesh->triangles.size()))));
@@ -2282,7 +2304,7 @@ void MultiphysicsDoc::updateState()
 void MultiphysicsDoc::showGeometry()
 {
     a_viewPartial = false;
-    a_view->setTopology(a_geometry.topology);
+    showTopology(a_geometry.topology);
     a_view->setShow(GraphicsView::Show::Geometry);
     updateState();
     updateHighlight();
@@ -2362,7 +2384,7 @@ qucs_s::fem::GeometryBuild MultiphysicsDoc::presentStep(const QString& tag, cons
     // whole again.)
     for (const ProcessStepReport& s : partial.processSteps)
         if (s.tag == tag) say(tr("After %1: %2").arg(name, s.said));
-    a_view->setTopology(partial.topology);
+    showTopology(partial.topology);
     a_view->setShow(GraphicsView::Show::Geometry);
     a_viewPartial = true;
     updateState();
@@ -2371,7 +2393,7 @@ qucs_s::fem::GeometryBuild MultiphysicsDoc::presentStep(const QString& tag, cons
 
 void MultiphysicsDoc::showMesh()
 {
-    a_view->setTopology(a_geometry.topology);
+    showTopology(a_geometry.topology);
     a_view->setMesh(a_meshStale ? nullptr : a_mesh);
     a_view->setShow(a_meshStale || !a_mesh ? GraphicsView::Show::Geometry : GraphicsView::Show::Mesh);
     if (a_meshStale || !a_mesh) say(tr("No mesh yet: Build Mesh."));
@@ -2550,7 +2572,7 @@ bool MultiphysicsDoc::showPlotGroup(const QString& tag, QString* error)
     a_scene = scene;
     a_plotGroup = tag;
     a_instanceLabel = label;
-    a_view->setTopology(sol->meshPtr()->topology);
+    showTopology(sol->meshPtr()->topology);
     a_view->setMesh(sol->meshPtr());
     a_view->setPlot(scene);
     a_view->setShow(GraphicsView::Show::Results);

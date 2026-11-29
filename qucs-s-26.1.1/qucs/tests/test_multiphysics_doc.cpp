@@ -527,6 +527,200 @@ private slots:
         QVERIFY(solved);
     }
 
+    // A geometry object's or a material's own colour, over the view's colour
+    // by domain: set in the settings (a colour dialog, Automatic) or the
+    // tree's menu, one step of Undo each, a dot on the node's icon, kept in
+    // the file, through Claude's tools - and how it is drawn alone: nothing
+    // built, meshed or solved again, no solution old.
+    void geometryAndMaterialColors()
+    {
+        const QJsonObject model = QJsonDocument::fromJson(R"({"format": "qucs-s multiphysics 1",
+            "components": [{"unit": "mm", "geometry": [
+                {"type": "rectangle", "label": "left", "position": ["0", "0"], "size": ["1", "1"]},
+                {"type": "rectangle", "label": "right", "position": ["1", "0"], "size": ["1", "1"]}],
+              "materials": [{"label": "copper", "epsilonr": "2", "selection": {"objects": ["left"]}},
+                            {"label": "glass", "epsilonr": "5", "selection": {"objects": ["right"]}}],
+              "physics": [{"type": "electrostatics", "tag": "es", "order": "1", "features": [
+                {"type": "terminal", "name": "1", "selection": {"of": ["left"], "side": "left"}},
+                {"type": "ground", "selection": {"of": ["right"], "side": "right"}}]}],
+              "mesh": {"size": "coarse"}}],
+            "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})").object();
+        QJsonObject r = call("fem_model", {{"action", "new"}, {"path", "colors"}, {"model", model}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call("fem_solve");
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        QVERIFY(doc->solution() && !doc->solutionStale());
+        doc->showGeometry();
+        GraphicsView* view = doc->view();
+        panel()->setDocument(doc);
+        const auto tagOf = [doc](const qucs_s::fem::Node& parent, const QString& label) {
+            for (const qucs_s::fem::Node& n : parent.children)
+                if (n.label == label) return n.tag;
+            return QString();
+        };
+        const QString left = tagOf(doc->model().geometry(), "left"), right = tagOf(doc->model().geometry(), "right");
+        const QString copper = tagOf(doc->model().materials(), "copper"), glass = tagOf(doc->model().materials(), "glass");
+        QVERIFY(!left.isEmpty() && !right.isEmpty() && !copper.isEmpty() && !glass.isEmpty());
+        const std::shared_ptr<const Topology> topology = view->topology();
+        QVERIFY(topology && topology->domains.size() == 2);
+        const int leftDomain = topology->domainAt(QPointF(0.5, 0.5)), rightDomain = topology->domainAt(QPointF(1.5, 0.5));
+        QVERIFY(leftDomain >= 0 && rightDomain >= 0 && leftDomain != rightDomain);
+        // The colour drawn in the middle of a domain.
+        const auto drawn = [view](QPointF at) {
+            const QImage image = view->picture();
+            return image.pixelColor((view->toPixel(at) * image.devicePixelRatio()).toPoint());
+        };
+        const auto own = [view](int d) { return d < int(view->domainColors().size()) ? view->domainColors()[std::size_t(d)] : QColor(); };
+        const QColor leftBefore = drawn(QPointF(0.5, 0.5));
+        QVERIFY(!own(leftDomain).isValid() && !own(rightDomain).isValid());
+        const int undoAt = doc->undoStack()->index();
+
+        // A material's: its domain drawn in it, the other as it was.
+        QVERIFY(panel()->setNodeColor(glass, "#d02020"));
+        QCOMPARE(own(rightDomain), QColor("#d02020"));
+        QCOMPARE(drawn(QPointF(1.5, 0.5)), QColor("#d02020"));
+        QCOMPARE(drawn(QPointF(0.5, 0.5)), leftBefore);
+        QCOMPARE(doc->undoStack()->index(), undoAt + 1);
+        // How it is drawn alone: the solution not old, the mesh not stale.
+        QVERIFY(!doc->solutionStale());
+        QVERIFY(!doc->meshStale());
+        // A geometry object's comes before its material's.
+        QVERIFY(panel()->setNodeColor(right, "#20a040"));
+        QCOMPARE(drawn(QPointF(1.5, 0.5)), QColor("#20a040"));
+        // In the settings: the colour dialog's answer, then Automatic.
+        panel()->selectNode(left);
+        QApplication::processEvents();
+        QWidget* row = panel()->editorFor("color");
+        QVERIFY(row != nullptr);
+        auto* pick = row->findChild<QToolButton*>("mpEdit_color");
+        auto* automatic = row->findChild<QToolButton*>("mpEdit_color_automatic");
+        QVERIFY(pick && automatic);
+        QCOMPARE(pick->text(), QStringLiteral("Automatic"));
+        QVERIFY(!automatic->isEnabled());
+        QColor offered;
+        panel()->setColorChooser([&offered](const QColor& now) {
+            offered = now;
+            return QColor(0x20, 0x60, 0xd0);
+        });
+        const qint64 iconBefore = [this, &left] {
+            QTreeWidgetItemIterator it(panel()->tree());
+            for (; *it; ++it)
+                if ((*it)->data(0, Qt::UserRole + 1).toString() == left) return (*it)->icon(0).cacheKey();
+            return qint64(0);
+        }();
+        pick->click();
+        QVERIFY(!offered.isValid());   // (none before)
+        QCOMPARE(doc->model().find(left)->text("color"), QStringLiteral("#2060d0"));
+        // (Chosen in the tree, its domain is lit as the node's: its own colour
+        //  is the view's to draw once it is not.)
+        QCOMPARE(own(leftDomain), QColor(0x20, 0x60, 0xd0));
+        // Its icon now has the colour's dot.
+        {
+            QTreeWidgetItemIterator it(panel()->tree());
+            QTreeWidgetItem* item = nullptr;
+            for (; *it; ++it)
+                if ((*it)->data(0, Qt::UserRole + 1).toString() == left) item = *it;
+            QVERIFY(item != nullptr);
+            QVERIFY(item->icon(0).cacheKey() != iconBefore);
+            const QImage icon = item->icon(0).pixmap(QSize(16, 16), 2.0).toImage();
+            QCOMPARE(icon.pixelColor(23, 23), QColor(0x20, 0x60, 0xd0));
+        }
+        panel()->selectNode(left);
+        QApplication::processEvents();
+        row = panel()->editorFor("color");
+        pick = row->findChild<QToolButton*>("mpEdit_color");
+        automatic = row->findChild<QToolButton*>("mpEdit_color_automatic");
+        QCOMPARE(pick->text(), QStringLiteral("#2060d0"));
+        QVERIFY(automatic->isEnabled());
+        automatic->click();
+        QVERIFY(!doc->model().find(left)->props.contains("color"));
+        QVERIFY(!own(leftDomain).isValid());
+        // Undo puts it back, a step a change.
+        doc->undo();
+        QCOMPARE(own(leftDomain), QColor(0x20, 0x60, 0xd0));
+        doc->undo();
+        QVERIFY(!own(leftDomain).isValid());
+        // A study chosen, nothing lit: what is drawn is the domains' colours.
+        panel()->selectNode(doc->model().studies().front()->tag);
+        QApplication::processEvents();
+        QVERIFY(view->highlighted().isEmpty());
+        QCOMPARE(drawn(QPointF(0.5, 0.5)), leftBefore);
+        const QColor edgeBefore = drawn(QPointF(0, 0.5));
+        // The tree's menu: Color… for a geometry object and a material, and
+        // Automatic Color once one is set; none for a physics' feature.
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(copper));
+            QAction* color = menu->findChild<QAction*>("mpNodeColor");
+            QVERIFY(color != nullptr);
+            QVERIFY(menu->findChild<QAction*>("mpNodeColorAutomatic") == nullptr);
+            panel()->setColorChooser([](const QColor&) { return QColor("#e0a000"); });
+            color->trigger();
+            QCOMPARE(drawn(QPointF(0.5, 0.5)), QColor("#e0a000"));
+        }
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(copper));
+            QAction* automatic = menu->findChild<QAction*>("mpNodeColorAutomatic");
+            QVERIFY(automatic != nullptr);
+            automatic->trigger();
+            QCOMPARE(drawn(QPointF(0.5, 0.5)), leftBefore);
+        }
+        const qucs_s::fem::Node& es = *doc->model().physics().front();
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(es.children.front().tag));
+            QVERIFY(menu->findChild<QAction*>("mpNodeColor") == nullptr);
+        }
+        // A chooser's no (a dialog cancelled) changes nothing.
+        panel()->setColorChooser([](const QColor&) { return QColor(); });
+        const int before = doc->undoStack()->index();
+        {
+            std::unique_ptr<QMenu> menu(panel()->menuFor(copper));
+            menu->findChild<QAction*>("mpNodeColor")->trigger();
+        }
+        QCOMPARE(doc->undoStack()->index(), before);
+        panel()->setColorChooser({});
+
+        // Through Claude's tools: fem_edit sets it, fem_describe's format says it.
+        r = call("fem_edit", {{"action", "set"}, {"tag", copper}, {"props", QJsonObject{{"color", "purple"}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(drawn(QPointF(0.5, 0.5)), QColor("purple"));
+        // Chosen, its domain keeps the colour - seen as soon as it is chosen -
+        // and is outlined in the highlight's colour instead.
+        panel()->selectNode(copper);
+        QApplication::processEvents();
+        QVERIFY(view->highlighted().contains(leftDomain));
+        QCOMPARE(drawn(QPointF(0.5, 0.5)), QColor("purple"));
+        QVERIFY2(drawn(QPointF(0, 0.5)) != edgeBefore, "a chosen domain of its own colour is not outlined");
+        shoot(app, "colors");
+        r = call("fem_describe", {{"what", "format"}});
+        QVERIFY2(text(r).contains("color: Color (colour: #rrggbb or a name"), qPrintable(text(r).left(400)));
+        // Nothing built, meshed or solved again for any of it.
+        QVERIFY(!doc->solutionStale());
+        QVERIFY(!doc->meshStale());
+        // Kept in the file, and drawn so when it is opened again.
+        const QString file = doc->getDocName();
+        QVERIFY(app->saveFile(doc));
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray saved = f.readAll();
+        QVERIFY2(saved.contains("\"color\": \"#d02020\"") && saved.contains("\"color\": \"#20a040\"") && saved.contains("\"color\": \"purple\""),
+                 saved.constData());
+        f.close();
+        doc->setDocChanged(false);
+        app->closeAllFiles();
+        MultiphysicsDoc* again = open(file);
+        QVERIFY(again != nullptr);
+        again->showGeometry();
+        QApplication::processEvents();
+        const std::shared_ptr<const Topology> t2 = again->view()->topology();
+        QVERIFY(t2 != nullptr);
+        const int l2 = t2->domainAt(QPointF(0.5, 0.5)), r2 = t2->domainAt(QPointF(1.5, 0.5));
+        QCOMPARE(again->view()->domainColors().size(), t2->domains.size());
+        QCOMPARE(again->view()->domainColors().at(std::size_t(l2)), QColor("purple"));
+        QCOMPARE(again->view()->domainColors().at(std::size_t(r2)), QColor("#20a040"));
+    }
+
     // The pen, as the other viewers have it, at the toolbar's right with the
     // view's icons after it: a drag draws on the model rather than panning or
     // picking, through the geometry, the mesh and the results; Escape and

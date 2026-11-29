@@ -1036,7 +1036,8 @@ QString convergenceSetup(const Model& model, const Node& node)
     setup.insert(QStringLiteral("studies"), whole.value(QStringLiteral("studies")));
     // (Its own sizes kept do not make it old: the result read "changed since" the
     // moment Keep Refined Mesh had written them - the review of 063142f.)
-    QJsonArray components = whole.value(QStringLiteral("components")).toArray();
+    // (Nor a geometry object's or a material's colour: how it is drawn.)
+    QJsonArray components = Model::withoutAppearance(whole.value(QStringLiteral("components")).toArray());
     for (int i = 0; i < components.size(); ++i) {
         QJsonObject c = components.at(i).toObject();
         QJsonObject mesh = c.value(QStringLiteral("mesh")).toObject();

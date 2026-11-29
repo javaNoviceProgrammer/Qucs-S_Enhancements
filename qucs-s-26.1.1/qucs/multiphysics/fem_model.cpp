@@ -235,6 +235,17 @@ P bhRows()
     return p;
 }
 
+/// The 2D geometry features whose objects are named as they are (or numbered
+/// from it, name_1...): those a colour of their own can be found for.
+const QStringList& objectColorKinds()
+{
+    static const QStringList kinds{QStringLiteral("rectangle"), QStringLiteral("circle"),   QStringLiteral("ellipse"),
+                                   QStringLiteral("polygon"),   QStringLiteral("move"),     QStringLiteral("rotate"),
+                                   QStringLiteral("scale"),     QStringLiteral("mirror"),   QStringLiteral("array"),
+                                   QStringLiteral("union"),     QStringLiteral("difference"), QStringLiteral("intersection")};
+    return kinds;
+}
+
 QList<NodeKind> makeKinds()
 {
     QList<NodeKind> k;
@@ -4691,6 +4702,24 @@ QList<NodeKind> makeKinds()
                 p.spaces = Spaces::TwoD;
         }
     }
+    // A colour of its own, over the view's colour by domain: each 2D feature
+    // that makes objects named as it is (its objects' domains), and each
+    // material (its domains). A feature's comes before a material's.
+    for (NodeKind& kind : k) {
+        const bool feature = kind.group == QLatin1String("geometry") && objectColorKinds().contains(kind.type);
+        if (!feature && kind.type != QLatin1String("material")) continue;
+        P color;
+        color.key = QStringLiteral("color");
+        color.label = tr("Color");
+        color.kind = P::Color;
+        color.defaultValue = QString();
+        color.spaces = Spaces::TwoD;
+        color.tooltip = feature ? tr("The colour its domains are drawn in, over the view's own colours and its material's; "
+                                     "empty: theirs. \"#3a7bd5\" or a name")
+                                : tr("The colour its domains are drawn in, over the view's own colours; a geometry "
+                                     "object's colour comes before it; empty: the view's. \"#3a7bd5\" or a name");
+        kind.properties.append(color);
+    }
     return k;
 }
 
@@ -5748,6 +5777,26 @@ std::optional<Model> Model::fromJson(const QByteArray& json, QString* error)
                 c.props.insert(QStringLiteral("order"), c.type == QLatin1String("solid") ? QStringLiteral("2") : QStringLiteral("1"));
     if (error) *error = problems.join(QLatin1String("; "));
     return m;
+}
+
+QJsonArray Model::withoutAppearance(const QJsonArray& components)
+{
+    QJsonArray out;
+    for (const QJsonValue& v : components) {
+        QJsonObject c = v.toObject();
+        for (const char* section : {"geometry", "materials"}) {
+            QJsonArray items = c.value(QLatin1String(section)).toArray();
+            for (int i = 0; i < items.size(); ++i) {
+                QJsonObject item = items.at(i).toObject();
+                if (!item.contains(QStringLiteral("color"))) continue;
+                item.remove(QStringLiteral("color"));
+                items.replace(i, item);
+            }
+            if (c.contains(QLatin1String(section))) c.insert(QLatin1String(section), items);
+        }
+        out.append(c);
+    }
+    return out;
 }
 
 QJsonObject Model::toObject() const
