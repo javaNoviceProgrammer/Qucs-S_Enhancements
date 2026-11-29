@@ -2141,6 +2141,24 @@ private slots:
         QCOMPARE(animation.value(QStringLiteral("frames")).toInt(), 6);
         QVERIFY(QFileInfo(animation.value(QStringLiteral("file")).toString()).size() > 1000);
         QVERIFY(QFileInfo::exists(path(QStringLiteral("beam3dharmonic_tool.png"))));
+        // Two frequencies solved: 'frequency' shows the one nearest it, the
+        // answer saying it.
+        QString step;
+        for (const FNode& st : doc->model().root.children)
+            if (st.type == QLatin1String("study"))
+                for (const FNode& c : st.children)
+                    if (c.type == QLatin1String("frequency") && c.enabled) step = c.tag;
+        QVERIFY(!step.isEmpty());
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", step}, {"props", QJsonObject{{"frequencies", "20[kHz], 40[kHz]"}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale() && doc->solution()->snapshotCount() == 2);
+        for (const auto& [asked, shown, said] : {std::tuple{"41[kHz]", 1, "40 kHz"}, std::tuple{"19[kHz]", 0, "20 kHz"}}) {
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"show", "solution"}, {"frequency", asked}});
+            QVERIFY2(!failed(r) && json(r).value(QStringLiteral("frequency")).toString() == QLatin1String(said), qPrintable(text(r)));
+            QCOMPARE(doc->shownTime(), shown);
+        }
     }
 
     /// A solid's eigenmode animated: its Deformation swung through the
