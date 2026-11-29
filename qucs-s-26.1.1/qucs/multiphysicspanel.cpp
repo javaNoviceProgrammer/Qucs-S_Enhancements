@@ -906,6 +906,26 @@ MultiphysicsPanel::MultiphysicsPanel(QWidget* parent) : QWidget(parent)
     a_pages->setCurrentWidget(a_start);
 }
 
+QColor MultiphysicsPanel::nodeColor(const Node& node)
+{
+    return ::nodeColor(node);
+}
+
+bool MultiphysicsPanel::hasNodeColor(const Node& node)
+{
+    return hasColor(node);
+}
+
+QIcon MultiphysicsPanel::colorSwatch(const QColor& color)
+{
+    return swatchIcon(color);
+}
+
+QIcon MultiphysicsPanel::withColorDot(const QIcon& base, const QColor& color)
+{
+    return ::withColorDot(base, color);
+}
+
 QIcon MultiphysicsPanel::nodeGlyph(const QString& icon)
 {
     return glyph(icon);

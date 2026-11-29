@@ -21,6 +21,8 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <functional>
+
 class QListWidget;
 class QMenu;
 class QPushButton;
@@ -56,6 +58,12 @@ public:
     /// What the 3D view draws of node \a tag (its menu's Show, Hide, Frame
     /// Only): a step of Undo.
     bool setNodeVisibility(const QString& tag, Multiphysics3DDoc::Visibility visibility);
+    /// Node \a tag's own colour - a geometry object's or a material's: its
+    /// domains drawn in it - set or (empty) taken away; a step of Undo. False
+    /// where its kind has none.
+    bool setNodeColor(const QString& tag, const QString& color);
+    /// What Color… asks with (the tests'); unset, a colour dialog.
+    void setColorChooser(std::function<QColor(const QColor&)> chooser) { a_colorChooser = std::move(chooser); }
 
     // For the tests.
     QTreeWidget* tree() const { return a_tree; }
@@ -96,6 +104,8 @@ private:
     QListWidget* a_recent = nullptr;
     QSplitter* a_splitter = nullptr;
     QTreeWidget* a_tree = nullptr;
+    std::function<QColor(const QColor&)> a_colorChooser;
+    QColor chooseColor(const QColor& now, const QString& title);
     QScrollArea* a_scroll = nullptr;
     QWidget* a_form = nullptr;
     QHash<QString, QWidget*> a_editors;

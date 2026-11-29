@@ -204,6 +204,10 @@ QVector<int> resolveSelection3(const Topology3& topology, const Model& model, Le
 /// \a rule said for a reader, a 3D model's way: "faces 1, 3", "the faces of
 /// trace (top)".
 QString describeSelection3(const QJsonObject& rule, Level level);
+/// Each domain's colour by \a model's own choice, as domainColors() gives a
+/// 2D model's: a geometry feature's whose solids hold it (by their names),
+/// else its material's; empty, the view's.
+std::vector<QString> domainColors3(const Topology3& topology, const Model& model);
 
 } // namespace qucs_s::fem
 

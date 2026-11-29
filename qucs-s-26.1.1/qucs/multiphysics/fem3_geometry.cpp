@@ -1901,6 +1901,17 @@ QVector<int> resolveSelection3(const Topology3& topology, const Model& model, Le
     return out;
 }
 
+std::vector<QString> domainColors3(const Topology3& topology, const Model& model)
+{
+    std::vector<QSet<int>> objects;
+    objects.reserve(topology.domains.size());
+    for (const Topology3::Domain& d : topology.domains) objects.push_back(d.objects);
+    return domainColors(topology.objectNames, objects, model, [&](const QJsonObject& rule) {
+        QString why;
+        return resolveSelection3(topology, model, Level::Domain, rule, &why);
+    });
+}
+
 QString describeSelection3(const QJsonObject& rule, Level level)
 {
     const QString plural = level == Level::Domain ? tr("domains") : level == Level::Boundary ? tr("faces") : level == Level::Edge ? tr("edges") : tr("points");

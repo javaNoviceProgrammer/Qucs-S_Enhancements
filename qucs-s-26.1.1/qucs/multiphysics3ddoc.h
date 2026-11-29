@@ -212,8 +212,15 @@ public:
     View3D* view() const { return a_view; }
     /// What it said, in order (its messages pane's lines).
     QStringList messages() const { return a_messages; }
-    /// The domains' colours, by number: what the view draws them in.
+    /// The domains' colours, by number: what the view draws them in where
+    /// the model gives none of its own.
     static QColor domainColor(int domain);
+    /// Each domain's own colour in \a topology (invalid: none) - a geometry
+    /// object's, else its material's (fem::domainColors3()).
+    std::vector<QColor> ownColors(const qucs_s::fem::Topology3* topology) const;
+    /// What domain \a domain of \a topology is drawn in: its own colour, else
+    /// domainColor().
+    QColor drawnColor(const qucs_s::fem::Topology3* topology, int domain) const;
 
     // What the view draws of each part: the view's alone - the geometry,
     // the mesh and a solve read none of it -, kept in the file
@@ -341,6 +348,10 @@ private:
     mutable std::shared_ptr<qucs_s::fem::ParameterScope> a_parameters;
     mutable quint64 a_parametersRevision = 0;
     quint64 a_revision = 1;
+    // ownColors()' last answer: of which topology, at which revision.
+    mutable const qucs_s::fem::Topology3* a_colorsOf = nullptr;
+    mutable quint64 a_colorsRevision = 0;
+    mutable std::vector<QColor> a_ownColors;
     quint64 a_solvedRevision = 1;   // of what a solve reads: a job of another, not kept
 
     qucs_s::fem::GeometryBuild3 a_geometry;

@@ -119,7 +119,9 @@ Parts partsOf(const Model& model)
     // is built, meshed and solved as before.)
     Model m = model;
     clearVisibility(m.root);
-    const QJsonObject o = m.toObject();
+    QJsonObject o = m.toObject();
+    // (Nor its colours: a geometry object's, a material's.)
+    o.insert(QStringLiteral("components"), Model::withoutAppearance(o.value(QStringLiteral("components")).toArray()));
     const QJsonObject c = o.value(QStringLiteral("components")).toArray().at(0).toObject();
     Parts p;
     p.geometry = compact(o.value(QStringLiteral("parameters"))) + compact(o.value(QStringLiteral("functions")))
@@ -189,6 +191,30 @@ QColor Multiphysics3DDoc::domainColor(int domain)
                                      QColor(186, 200, 160), QColor(214, 170, 214), QColor(170, 186, 214), QColor(200, 200, 200)};
     if (domain < 0) return QColor(190, 190, 190);
     return palette[domain % int(std::size(palette))];
+}
+
+std::vector<QColor> Multiphysics3DDoc::ownColors(const Topology3* topology) const
+{
+    if (!topology) return {};
+    if (topology != a_colorsOf || a_revision != a_colorsRevision || a_ownColors.size() != topology->domains.size()) {
+        a_ownColors.clear();
+        for (const QString& name : domainColors3(*topology, a_model)) {
+            const QColor c = name.isEmpty() ? QColor() : QColor::fromString(name);
+            a_ownColors.push_back(c.isValid() ? c : QColor());
+        }
+        a_colorsOf = topology;
+        a_colorsRevision = a_revision;
+    }
+    return a_ownColors;
+}
+
+QColor Multiphysics3DDoc::drawnColor(const Topology3* topology, int domain) const
+{
+    if (domain >= 0) {
+        const std::vector<QColor> own = ownColors(topology);
+        if (domain < int(own.size()) && own[std::size_t(domain)].isValid()) return own[std::size_t(domain)];
+    }
+    return domainColor(domain);
 }
 
 Multiphysics3DDoc::Multiphysics3DDoc(QucsApp* app, const QString& name) : QFrame(), QucsDoc(app, name)
@@ -2140,7 +2166,7 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             const std::vector<QRgb>& table = colorTable(QStringLiteral("rainbow"));
             for (const Mesh3::Face& f : m.faces) {
                 const Topology3::Face* tf = t && f.face >= 0 && f.face < int(t->faces.size()) ? &t->faces[std::size_t(f.face)] : nullptr;
-                const QColor colour = quality ? colourIn(table, 0, 1, faceQuality(m, f)) : domainColor(tf ? std::max(tf->back, tf->front) : -1);
+                const QColor colour = quality ? colourIn(table, 0, 1, faceQuality(m, f)) : drawnColor(t, tf ? std::max(tf->back, tf->front) : -1);
                 const Vec3 a = nodeAt(f.nodes[0]), b = nodeAt(f.nodes[1]), c = nodeAt(f.nodes[2]);
                 scene.triangles.push_back({{a, b, c}, colour, f.face});
                 if (f.quad) scene.triangles.push_back({{a, c, nodeAt(f.nodes[3])}, colour, f.face});
@@ -2871,17 +2897,40 @@ void Multiphysics3DDoc::updateScene(bool fit)
         const std::vector<int>& on = t->edges[std::size_t(e)].faces;
         return std::any_of(on.begin(), on.end(), faceFramedLit);
     };
+    // A face lit by a chosen domain of its own colour keeps that colour - the
+    // colour just chosen is seen at once - and its edges are lit instead
+    // (invalid: a side lit that has none of its own, lit as before).
+    auto litOwn = [&](int f) {
+        if (!t || f < 0 || a_highlightLevel != Level::Domain) return QColor();
+        const Topology3::Face& face = t->faces[std::size_t(f)];
+        const std::vector<QColor> mine = ownColors(t);
+        QColor own;
+        for (const int side : {face.back, face.front}) {
+            if (side < 0 || !lit.contains(side) || drawnRank(domainAs(side)) < 2) continue;
+            if (side >= int(mine.size()) || !mine[std::size_t(side)].isValid()) return QColor();
+            own = mine[std::size_t(side)];
+        }
+        return own;
+    };
+    auto edgeOwnLit = [&](int e) {
+        if (!t || e < 0 || e >= int(t->edges.size()) || a_highlightLevel != Level::Domain) return false;
+        const std::vector<int>& on = t->edges[std::size_t(e)].faces;
+        return std::any_of(on.begin(), on.end(), [&](int f) { return faceLit(f) && litOwn(f).isValid(); });
+    };
     auto faceColor = [&](int f) {
-        if (faceLit(f)) return Highlight;
+        if (faceLit(f)) {
+            const QColor own = litOwn(f);
+            return own.isValid() ? own : Highlight;
+        }
         const Topology3::Face& face = t->faces[std::size_t(f)];
         // (Between a part shown and one hidden, framed or see-through: the
         // shown one's; between a see-through one and one not drawn, its.)
         const Drawn& d = drawnOf(t);
         if (d.any) {
             auto rank = [&d](int domain) { return domain >= 0 && domain < int(d.domain.size()) ? drawnRank(d.domain[std::size_t(domain)]) : 0; };
-            if (rank(face.back) != rank(face.front)) return domainColor(rank(face.back) > rank(face.front) ? face.back : face.front);
+            if (rank(face.back) != rank(face.front)) return drawnColor(t, rank(face.back) > rank(face.front) ? face.back : face.front);
         }
-        return domainColor(std::max(face.back, face.front));
+        return drawnColor(t, std::max(face.back, face.front));
     };
     if (a_show == Show::Solution && a_solution) {
         // Its faces coloured by the expression at their nodes, and the cut's
@@ -3028,7 +3077,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
         }
         for (int e = 0; e < int(t->edges.size()); ++e) {
             const bool on = a_highlightLevel == Level::Edge && lit.contains(e);
-            const bool framed = !on && edgeFramedLit(e);
+            const bool framed = !on && (edgeFramedLit(e) || edgeOwnLit(e));
             // (Edges not drawn: a chosen one, or a framed part's, all the same.)
             if (!a_drawEdges && !on && !framed) continue;
             const QColor color = on || framed ? Highlight : ghost ? wireColor : edgeColor;
