@@ -1817,6 +1817,33 @@ private slots:
         }
     }
 
+    // A lossy, conducting layer that ends with no shape near the
+    // conductors is what is beyond its shapes there, its loss and
+    // conduction too: the plan set its slab's permittivity to air's and
+    // left it the layer's tan delta and conductivity, which the full wave
+    // reads from the slab.
+    void aLossyLayerThatEndsFarFromTheConductorsIsAir()
+    {
+        rf::Stack lossy = grounded(4, 100e-6, 0.05, 1e-6, 5.8e7);
+        for (rf::Layer& l : lossy.layers)
+            if (l.kind == rf::Layer::Substrate) l.sigma = 0.5;
+        const rf::Stack air = grounded(1, 100e-6, 0, 1e-6, 5.8e7);
+        const QList<rf::Conductor> conductors{strip(0, 0, 600, 100)};
+        const rf::Mesh mesh = meshed(conductors, 2, 100e-6, 4);
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 50)), edgePort(QPointF(600, 50))};
+        rf::FullWaveControl control;
+        control.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(20000, 20000, 2, 2))}, 1.0};   // a speck 20 mm off
+        const rf::FullWave far = rf::fullWaveOf(mesh, conductors, lossy, ports, {5e9}, 1e-6, &control);
+        const rf::FullWave inAir = rf::fullWaveOf(mesh, conductors, air, ports, {5e9});
+        QVERIFY2(far.ok() && inAir.ok(), qPrintable(why(far) + why(inAir)));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                QVERIFY2(std::abs(far.s.at(0).at(i).at(j) - inAir.s.at(0).at(i).at(j)) < 1e-9,
+                         qPrintable(QStringLiteral("S%1%2 (%3, %4) against air's (%5, %6)").arg(i + 1).arg(j + 1)
+                                        .arg(far.s.at(0).at(i).at(j).real()).arg(far.s.at(0).at(i).at(j).imag())
+                                        .arg(inAir.s.at(0).at(i).at(j).real()).arg(inAir.s.at(0).at(i).at(j).imag())));
+    }
+
     // A metal solved as its two faces (its "Solved as"): a sheet at its
     // bottom and one at its top, joined along its edges by its walls, each
     // face with its slab's surface impedance and the two coupled through

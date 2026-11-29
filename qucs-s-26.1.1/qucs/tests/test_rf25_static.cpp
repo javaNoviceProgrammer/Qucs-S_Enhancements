@@ -645,6 +645,37 @@ private slots:
         QVERIFY2(!ended.ok() && says(ended.problems, "SUB ends") && says(ended.problems, "fewer cells across"), qPrintable(ended.problems.join(" | ")));
     }
 
+    // A layer that ends with none of its shapes near the conductors is
+    // what it is beyond them there - and is solved so, not only said to
+    // be. With no region of its own left to correct, the solve took the
+    // stack as drawn, the layer everywhere: a laminate line far from a
+    // die read the die's underfill, oxide and silicon over it, 39.3 Ohm
+    // odd mode where they are air gives 50.8.
+    void aLayerThatEndsFarFromTheConductorsIsWhatItIsBeyondItsShapes()
+    {
+        const QList<rf::Conductor> line{strip(0, 0, 400, 50)};
+        const rf::Mesh mesh = meshed(line, 10);
+        const rf::Extraction everywhere = rf::extract(mesh, line, grounded(4, 50e-6));
+        const rf::Extraction air = rf::extract(mesh, line, grounded(1, 50e-6));
+        rf::ExtractControl ends;
+        rf::Extent e;
+        e.layer = QStringLiteral("SUB");
+        e.shapes = {QPolygonF(QRectF(10000, 10000, 2, 2))};   // a speck 10 mm off
+        e.beyond = 1;
+        ends.extents << e;
+        rf::Stack lossy = grounded(4, 50e-6);
+        lossy.layers[1].tand = 0.05;   // (and none of its loss or conduction)
+        lossy.layers[1].sigma = 10;
+        const rf::Extraction speck = rf::extract(mesh, line, lossy, 1e-6, {}, &ends);
+        QVERIFY2(everywhere.ok() && air.ok() && speck.ok(), qPrintable((everywhere.problems + air.problems + speck.problems).join(" | ")));
+        QVERIFY2(says(speck.lines, "SUB has no shape within") && !says(speck.lines, "SUB conducts"), qPrintable(speck.lines.join(" | ")));
+        const double c = speck.c.at(0).at(0), inAir = air.c.at(0).at(0), under = everywhere.c.at(0).at(0);
+        QVERIFY2(std::abs(c / inAir - 1) < 1e-9 && under > 2 * inAir,
+                 qPrintable(QStringLiteral("C %1 F, in air %2, the layer everywhere %3").arg(c).arg(inAir).arg(under)));
+        QVERIFY2(std::abs(speck.c0.at(0).at(0) / air.c0.at(0).at(0) - 1) < 1e-9, qPrintable(QString::number(speck.c0.at(0).at(0))));
+        QVERIFY2(!speck.dielectricLoss.isEmpty() && speck.dielectricLoss.at(0).at(0) == 0, qPrintable(QString::number(speck.dielectricLoss.value(0).value(0))));
+    }
+
     void aPlateOverAGroundPlaneIsItsParallelPlateValuePlusFringing()
     {
         const double h = 10e-6;

@@ -1096,6 +1096,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // background - each such layer as it is beyond its shapes -, and its
     // shapes' polarization added to the potential coefficients below.
     DielectricPlan plan;
+    plan.background = stackLayers;
     if (control != nullptr && !control->extents.isEmpty()) {
         QRectF around;
         for (const MeshCell& c : mesh.cells) around = around.united(scaled(c.outline.boundingRect(), micrometre));
@@ -1106,7 +1107,16 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         }
         out.lines += plan.lines;
     }
-    const Layers layers0 = plan.isEmpty() ? stackLayers : plan.background;
+    // (The background whenever a plan was made: a layer with no shape near
+    //  the conductors leaves the plan no region, but is still what it is
+    //  beyond its shapes there. The stack as drawn, taken for a plan with
+    //  no region, put it everywhere - a laminate line far from a die read
+    //  the die's underfill, oxide and silicon over it, 39.3 Ohm odd mode
+    //  where air gives 50.8 - while the plan's line said eps_r 1.)
+    const Layers layers0 = plan.background;
+    // (Such a layer's slab is what is beyond its shapes, with none of the
+    //  layer's own loss or conduction.)
+    const QStringList farFromAll = plan.beyondOnly;
     // The same stack with every dielectric vacuum, for C0 - and, where a
     // layer is magnetic, each its 1/mur by duality (Pucel and Masse, IEEE
     // Trans. MTT 20(5), 1972): the magnetic problem of a quasi-TEM line is
@@ -1144,7 +1154,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     //  over its permittivity eleven times for nothing.)
     QList<const Layer*> conductingLayers, barelyConducting;
     for (const Layer& l : stack.layers)
-        if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.sigma > 0)
+        if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.sigma > 0 && !farFromAll.contains(l.name))
             (l.sigma / (2 * M_PI * 1e6 * kEps0 * std::max(1.0, l.epsr)) >= 1e-3 ? conductingLayers : barelyConducting) << &l;
     for (const Layer* l : std::as_const(barelyConducting))
         out.lines << tr("%1 conducts (%2 S/m), its loss tangent of that under a thousandth at 1 MHz and less above: left out.")
@@ -2033,8 +2043,9 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.tand > 0) lossy = true;
     if (lossy) {
         // (Counted for the bar: the slabs whose tan delta is above nought.)
-        const auto tandOf = [&stack, &layers0](int k) {
+        const auto tandOf = [&stack, &layers0, &farFromAll](int k) {
             double tand = 0;
+            if (farFromAll.contains(layers0.slabs.at(k).name)) return tand;
             for (const Layer& l : stack.layers)
                 if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.name == layers0.slabs.at(k).name)
                     tand = l.tand;

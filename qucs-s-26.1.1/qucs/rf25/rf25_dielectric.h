@@ -126,6 +126,7 @@ struct DielectricPlan {
         QList<QPolygonF> outline;   ///< m, within the box
     };
     QList<Region> regions;
+    QStringList beyondOnly;      ///< the layers with no shape within the box: the background's beyond, and no region
     QRectF box;                  ///< m: the conductors' box grown by the margin
     QStringList problems;
     QStringList lines;

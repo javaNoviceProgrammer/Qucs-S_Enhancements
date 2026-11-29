@@ -251,6 +251,11 @@ DielectricPlan dielectricPlan(const Layers& layers, const QList<Extent>& extents
             r.outline << m;
         }
         if (r.outline.isEmpty()) {
+            // (What is beyond its shapes, its loss and conduction too: the
+            //  full wave's slabs carry theirs, and air read lossy there.)
+            plan.background.slabs[slab].tand = 0;
+            plan.background.slabs[slab].sigma = 0;
+            plan.beyondOnly << e.layer;
             plan.lines << tr("%1 has no shape within %2 µm of the conductors: it is as beyond its shapes there, eps_r %3.")
                               .arg(e.layer).arg(margin * 1e6, 0, 'g', 3).arg(e.beyond);
             continue;
