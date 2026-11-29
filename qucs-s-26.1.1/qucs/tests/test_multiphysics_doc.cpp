@@ -1158,6 +1158,41 @@ private slots:
         view->setPickLevel(qucs_s::fem::Level::None);
         view->fit();
         QVERIFY2(view->picture() != measured, "the rulers drawn after the first are not drawn");
+        // The labels over none before them: the two from one start had
+        // theirs in one place, and the later is moved down; the first is
+        // beside its middle.
+        const QList<QRectF> labels = view->rulerLabels();
+        QCOMPARE(labels.size(), 4);
+        for (int i = 0; i < labels.size(); ++i)
+            for (int j = 0; j < i; ++j)
+                QVERIFY2(!labels.at(i).intersects(labels.at(j)), qPrintable(QStringLiteral("label %1 over label %2").arg(i).arg(j)));
+        const auto beside = [&](int i) {
+            const QLineF& l = view->rulers().at(i);
+            return QRectF((view->toPixel(l.p1()) + view->toPixel(l.p2())) / 2 + QPointF(6, -6), labels.at(i).size());
+        };
+        QCOMPARE(labels.at(0), beside(0));
+        QCOMPARE(labels.at(1), beside(1));
+        QVERIFY2(beside(2).intersects(labels.at(1)), "the two from one start would not have had their labels over each other");
+        QVERIFY(labels.at(2).left() == beside(2).left() && labels.at(2).top() > beside(2).top());
+        // Drawn there: the picture changed by its text where it was moved to.
+        {
+            const QList<QLineF> kept = view->rulers();
+            const QImage with = view->picture();
+            view->clearRulers();
+            const QImage without = view->picture();
+            for (const QLineF& l : kept) view->addRuler(l);
+            const auto changed = [&](const QRectF& in) {
+                int n = 0;
+                const qreal dpr = with.devicePixelRatio();
+                const QRect px = QRectF(in.topLeft() * dpr, in.size() * dpr).toAlignedRect() & with.rect();
+                for (int y = px.top(); y <= px.bottom(); ++y)
+                    for (int x = px.left(); x <= px.right(); ++x)
+                        n += with.pixel(x, y) != without.pixel(x, y);
+                return n;
+            };
+            // (339 of its 1100 pixels here; 0 with it drawn beside its middle.)
+            QVERIFY2(changed(labels.at(2)) > 50, qPrintable(QString::number(changed(labels.at(2)))));
+        }
         shoot(app, "ruler-model");
 
         // The pen and the ruler one at a time.
@@ -1166,24 +1201,38 @@ private slots:
         ruler->click();
         QVERIFY(view->rulerActive() && !view->penActive() && !doc->penButton()->isChecked());
 
-        // Escape: the ruler being drawn, then the rulers, then the ruler.
+        // Escape: the ruler being drawn, then the rulers, then the ruler -
+        // each the view's ahead of the window's shortcuts: it claims the key
+        // first (ShortcutOverride, as Qt asks the focus before its
+        // shortcuts), while it has something to end.
+        const auto claimsEscape = [view] {
+            QKeyEvent over(QEvent::ShortcutOverride, Qt::Key_Escape, Qt::NoModifier);
+            over.ignore();
+            QCoreApplication::sendEvent(view, &over);
+            return over.isAccepted();
+        };
         view->setFocus();
         send(QEvent::MouseButtonPress, near(QPointF(0, 2), 0, 0), Qt::LeftButton, Qt::LeftButton);
         send(QEvent::MouseMove, near(QPointF(3, 2), 0, 0), Qt::NoButton, Qt::LeftButton);
         QVERIFY(view->measuring());
         QCOMPARE(view->rulers().size(), 5);
+        QVERIFY(claimsEscape());
         QTest::keyClick(view, Qt::Key_Escape);
         QVERIFY(!view->measuring());
         QCOMPARE(view->rulers().size(), 4);
         send(QEvent::MouseButtonRelease, near(QPointF(3, 2), 0, 0), Qt::LeftButton, Qt::NoButton);
         QCOMPARE(view->rulers().size(), 4);
         QVERIFY(view->rulerActive());
+        QVERIFY(claimsEscape());
         QTest::keyClick(view, Qt::Key_Escape);
         QVERIFY(view->rulers().isEmpty() && view->rulerActive());
         QVERIFY2(!doc->statusLabel()->text().startsWith("Ruler"), qPrintable(doc->statusLabel()->text()));
+        QVERIFY(claimsEscape());
         QTest::keyClick(view, Qt::Key_Escape);
         QVERIFY(!view->rulerActive() && !ruler->isChecked());
         QCOMPARE(view->cursor().shape(), Qt::ArrowCursor);
+        // (The ruler down and none drawn, Escape is the window's.)
+        QVERIFY(!claimsEscape());
         QVERIFY2(view->picture() != measured, "the rulers are still drawn once cleared");
 
         // Kept as the geometry is built again, and in the picture saved.

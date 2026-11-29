@@ -920,15 +920,38 @@ QString GraphicsView::rulerText(const QLineF& ruler) const
     return unit.isEmpty() ? length : tr("%1 %2").arg(length, unit);
 }
 
+static QFont rulerFont(QFont font)
+{
+    font.setPixelSize(11);
+    return font;
+}
+
+QList<QRectF> GraphicsView::rulerLabels() const
+{
+    const QFontMetricsF fm(rulerFont(font()));
+    QList<QRectF> labels;
+    for (const QLineF& r : std::as_const(a_rulers)) {
+        const QRectF box = fm.boundingRect(rulerText(r)).adjusted(-3, -1, 3, 1);
+        QRectF at((toPixel(r.p1()) + toPixel(r.p2())) / 2 + QPointF(6, -6), box.size());
+        // Down past any label before it that it would cover.
+        for (int moved = 0; moved < 50; ++moved) {
+            const auto over = std::find_if(labels.cbegin(), labels.cend(), [&](const QRectF& l) { return l.intersects(at); });
+            if (over == labels.cend()) break;
+            at.moveTop(over->bottom() + 1);
+        }
+        labels << at;
+    }
+    return labels;
+}
+
 void GraphicsView::paintRulers(QPainter& p, const Colors& c)
 {
     if (a_rulers.isEmpty()) return;
     p.save();
-    QFont font = p.font();
-    font.setPixelSize(11);
-    p.setFont(font);
-    const QFontMetricsF fm(font);
-    for (const QLineF& r : std::as_const(a_rulers)) {
+    p.setFont(rulerFont(font()));
+    const QList<QRectF> labels = rulerLabels();
+    for (qsizetype i = 0; i < a_rulers.size(); ++i) {
+        const QLineF& r = a_rulers.at(i);
         const QPointF a = toPixel(r.p1()), b = toPixel(r.p2());
         p.setPen(QPen(c.ink, 1.2));
         p.drawLine(a, b);
@@ -937,13 +960,10 @@ void GraphicsView::paintRulers(QPainter& p, const Colors& c)
         const QPointF normal = line.length() > 0 ? QPointF(-(b.y() - a.y()), b.x() - a.x()) / line.length() * 5 : QPointF(0, 5);
         p.drawLine(a - normal, a + normal);
         p.drawLine(b - normal, b + normal);
-        const QString text = rulerText(r);
-        const QRectF box = fm.boundingRect(text).adjusted(-3, -1, 3, 1);
-        const QRectF at((a + b) / 2 + QPointF(6, -6), box.size());
         QColor paper = c.background;
         paper.setAlpha(220);
-        p.fillRect(at, paper);
-        p.drawText(at, Qt::AlignCenter, text);
+        p.fillRect(labels.at(i), paper);
+        p.drawText(labels.at(i), Qt::AlignCenter, rulerText(r));
     }
     p.restore();
 }
