@@ -313,6 +313,50 @@ QSize svgSize(const QSvgRenderer& svg)
     return QSize(300, 150);
 }
 
+bool saysResolution(const QString& path, const QImage& frame)
+{
+    QFile file(path);
+    const QByteArray head = file.open(QIODevice::ReadOnly) ? file.read(8) : QByteArray();
+    const auto be32 = [](const QByteArray& b, int at) {
+        return (quint32(quint8(b[at])) << 24) | (quint32(quint8(b[at + 1])) << 16) | (quint32(quint8(b[at + 2])) << 8) | quint32(quint8(b[at + 3]));
+    };
+    if (head.startsWith("\x89PNG\r\n\x1a\n")) {
+        // The chunks before the pixels: a pHYs among them, or not.
+        for (int n = 0; n < 4096; ++n) {
+            const QByteArray chunk = file.read(8);
+            if (chunk.size() < 8) return false;
+            const QByteArray type = chunk.mid(4, 4);
+            if (type == "pHYs") return true;
+            if (type == "IDAT" || type == "IEND") return false;
+            if (!file.seek(file.pos() + qint64(be32(chunk, 0)) + 4)) return false;
+        }
+        return false;
+    }
+    if (head.startsWith("\xff\xd8")) {
+        // The JFIF segment's density: its units 1 (per inch) or 2 (per
+        // centimetre) - 0 is an aspect ratio alone. (Qt reads no other.)
+        file.seek(2);
+        for (int n = 0; n < 64; ++n) {
+            const QByteArray marker = file.read(4);
+            if (marker.size() < 4 || quint8(marker[0]) != 0xff) return false;
+            const int length = (quint8(marker[2]) << 8) | quint8(marker[3]);
+            if (quint8(marker[1]) == 0xe0) {
+                const QByteArray jfif = file.read(std::max(0, length - 2));
+                return jfif.startsWith(QByteArray("JFIF\0", 5)) && jfif.size() > 7 && (jfif[7] == 1 || jfif[7] == 2);
+            }
+            if (quint8(marker[1]) == 0xda || length < 2 || !file.seek(file.pos() + length - 2)) return false;
+        }
+        return false;
+    }
+    return frame.dotsPerMeterX() != QImage(1, 1, QImage::Format_ARGB32).dotsPerMeterX();
+}
+
+qreal printResolution(const QImage& frame, bool said)
+{
+    const qreal own = frame.dotsPerMeterX() * 0.0254;
+    return said && own >= 50 && own <= 2400 ? own : 96;
+}
+
 QImage thumbnail(const QString& path, int side, QSize* size)
 {
     if (side <= 0) return {};
@@ -513,8 +557,12 @@ void ImageView::relayout()
             // SVG is as sharp at any size.
             if (a_fit == Fit::Auto && a_svg == nullptr) z = std::min<qreal>(z, 1.0);
         }
-        a_zoom = std::clamp(z, MinZoom, MaxZoom);
+        a_zoom = std::clamp(z, MinZoom, maxZoom());
     }
+    // No larger than the scroll bars count, however the zoom was set - a
+    // step, a part shown whole, a picture read again larger at the zoom
+    // kept.
+    a_zoom = std::min(a_zoom, maxZoom());
     const QSizeF size = QSizeF(shown) * a_zoom;
     a_contentSize = QSize(std::max(vp.width(), int(std::ceil(size.width())) + 2 * Margin),
                           std::max(vp.height(), int(std::ceil(size.height())) + 2 * Margin));
@@ -529,6 +577,12 @@ void ImageView::updateScrollBars()
     horizontalScrollBar()->setPageStep(vp.width());
     verticalScrollBar()->setRange(0, std::max(0, a_contentSize.height() - vp.height()));
     verticalScrollBar()->setPageStep(vp.height());
+}
+
+qreal ImageView::maxZoom() const
+{
+    const qint64 side = std::max(a_size.width(), a_size.height());
+    return side > 0 ? std::clamp(qreal(MostShown) / qreal(side), MinZoom, MaxZoom) : MaxZoom;
 }
 
 void ImageView::zoomTo(qreal zoom, QPointF anchor)
@@ -1190,6 +1244,7 @@ struct ImageDoc::Picture {
     bool animated = false;
     int first = 0;     // the frame shown first: an icon's largest size
     int skipped = 0;   // frames not read: they would not fit in memory
+    bool resolutionSaid = false;   // the file says how large its pixels are
     std::unique_ptr<QSvgRenderer> svg;
 };
 
@@ -1592,6 +1647,7 @@ bool ImageDoc::read(const QString& path, Picture* into, QString* why)
         return false;
     }
     into->animated = animated && into->frames.size() > 1;
+    into->resolutionSaid = qucs_s::image::saysResolution(path, into->frames.first());
     // An icon: its largest size first.
     static const QStringList icons = {QStringLiteral("ico"), QStringLiteral("icns"), QStringLiteral("cur")};
     if (!into->animated && icons.contains(into->format)) {
@@ -1620,6 +1676,7 @@ void ImageDoc::show(Picture& picture, bool keepView)
     a_delays = picture.delays;
     a_animated = picture.animated;
     a_skipped = picture.skipped;
+    a_resolutionSaid = picture.resolutionSaid;
     // The view lets go of an SVG before it goes.
     std::unique_ptr<QSvgRenderer> old = std::move(a_svg);
     a_svg = std::move(picture.svg);
@@ -1783,7 +1840,7 @@ void ImageDoc::updateZoomBox()
     const QString fit = fitName(a_view->fit());
     a_zoomBox->setEditText(fit.isEmpty() ? percent : QStringLiteral("%1 (%2)").arg(fit, percent));
     a_zoomOutButton->setEnabled(a_view->zoom() > ImageView::MinZoom + 1e-9);
-    a_zoomInButton->setEnabled(a_view->zoom() < ImageView::MaxZoom - 1e-9);
+    a_zoomInButton->setEnabled(a_view->zoom() < a_view->maxZoom() - 1e-9);
 }
 
 void ImageDoc::updateFrameBar()
@@ -1922,6 +1979,12 @@ QJsonArray ImageDoc::readDrawing(bool points) const
     const markup::Drawing& d = a_view->drawing();
     const bool byFrame = drawnByFrame();
     for (const QString& part : d.parts()) {
+        // (Only the frames the file has now: one read again with fewer
+        //  keeps the strokes of those gone, not shown, not told - as a
+        //  presentation's slides.)
+        bool numbered = false;
+        const int n = part.toInt(&numbered);
+        if (!numbered || n < 1 || n > (byFrame ? frameCount() : 1)) continue;
         const QList<markup::Stroke> strokes = d.on(part);
         QList<QPointF> tips;
         QList<int> heads;
@@ -2133,8 +2196,18 @@ int ImageDoc::save()
     }
     a_source = a_DocName;
     watch();
+    // Converted from several pictures - an animation, a TIFF's pages, an
+    // icon's sizes - to a format of one: the one shown alone, and said.
+    const int frames = frameCount(), shown = a_frame + 1;
     // Converted: shown as it is now - its format, its colours.
     if (!same) reload();
+    if (!same && frames > 1 && a_App != nullptr)
+        a_App->statusBar()->showMessage(tr("%1 holds the picture that was shown alone, %2 of the %3: a %4 holds one picture.")
+                                            .arg(QFileInfo(a_DocName).fileName())
+                                            .arg(shown)
+                                            .arg(frames)
+                                            .arg(to.toUpper()),
+                                        10000);
     return 0;
 }
 
@@ -2150,11 +2223,9 @@ void ImageDoc::print(QPrinter* printer, QPainter* painter, bool printAll, bool f
     const QRectF piece = !printAll && !selection.isEmpty() ? QRectF(selection) : QRectF(QPointF(0, 0), QSizeF(imageSize()));
     const int turns = a_view->turns();
     const QSizeF shown = turns % 2 != 0 ? piece.size().transposed() : piece.size();
-    qreal dpi = 96;
-    if (a_svg == nullptr) {
-        const qreal own = a_frames.at(a_frame).dotsPerMeterX() * 0.0254;
-        if (own >= 50 && own <= 2400) dpi = own;
-    }
+    // (Not Qt's default for a file that says nothing, which is the
+    //  screen's: 72 on a Mac, a third larger.)
+    const qreal dpi = a_svg == nullptr ? qucs_s::image::printResolution(a_frames.at(a_frame), a_resolutionSaid) : 96;
     QSizeF size = shown * (printer->resolution() / dpi);
     const qreal fits = std::min(area.width() / shown.width(), area.height() / shown.height());
     if (fitToPage || size.width() > area.width() || size.height() > area.height()) size = shown * fits;

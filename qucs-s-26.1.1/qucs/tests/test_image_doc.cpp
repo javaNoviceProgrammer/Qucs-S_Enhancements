@@ -1440,6 +1440,18 @@ private slots:
         QCOMPARE(view->drawing().count(QStringLiteral("1")), 1);
         d->setFrame(0);
         QVERIFY(clearHere->isEnabled());
+        // Read again with fewer pictures: the strokes of the frames gone are
+        // not read or told, not "the picture"'s (F3).
+        markup::Stroke third = view->drawing().strokes().first();
+        third.on = QStringLiteral("3");
+        view->addStroke(third);
+        QCOMPARE(d->readDrawing().size(), 2);
+        QVERIFY(probe().save(file, "PNG"));   // (a PNG by its content, under the icon's name)
+        QVERIFY(d->reload());
+        QCOMPARE(d->frameCount(), 1);
+        QCOMPARE(d->readDrawing().size(), 1);
+        QVERIFY2(d->drawingSentences().startsWith(QStringLiteral("the picture, stroke 1:")) && d->drawingSentences().count(QStringLiteral(", stroke ")) == 1,
+                 qPrintable(d->drawingSentences()));
         QVERIFY(!control->callNow("show_picture", {{"pen", false}, {"drawings", "clear"}}, 30000).value("isError").toBool());
         app->slotFileClose(app->DocumentTab->currentIndex());
 
@@ -1458,6 +1470,169 @@ private slots:
         a->setPlaying(false);
         a->setFrame(1);
         QCOMPARE(a->view()->part(), QStringLiteral("1"));
+        app->slotFileClose(app->DocumentTab->currentIndex());
+    }
+
+    // Printed at its own size at what its file says, or 96 dots per inch
+    // when it says nothing - not at Qt's default for a file that says
+    // nothing, which is the screen's: 72 on a Mac, so a plot came out a
+    // third larger there (F1). Whether a file
+    // says: a PNG's pHYs, a JPEG's JFIF density in dots per inch; else
+    // what Qt read, against its default.
+    void aPictureIsPrintedAtTheResolutionItsFileSays()
+    {
+        QImage at72 = probe();
+        at72.setDotsPerMeterX(2835);
+        at72.setDotsPerMeterY(2835);
+        QByteArray said;
+        {
+            QBuffer b(&said);
+            b.open(QIODevice::WriteOnly);
+            QVERIFY(at72.save(&b, "PNG"));
+        }
+        const int phys = said.indexOf("pHYs");
+        QVERIFY(phys > 4);
+        QByteArray silent = said;
+        silent.remove(phys - 4, 4 + 4 + 9 + 4);   // its length, type, data and check
+        const QString saidFile = dir.filePath("ws/said72.png"), silentFile = dir.filePath("ws/silent.png");
+        QVERIFY(writeBytes(saidFile, said));
+        QVERIFY(writeBytes(silentFile, silent));
+        QVERIFY(qucs_s::image::saysResolution(saidFile, QImage(saidFile)));
+        QVERIFY(!qucs_s::image::saysResolution(silentFile, QImage(silentFile)));
+        // A JPEG: its JFIF density in dots per inch, or an aspect ratio alone.
+        QByteArray jpeg;
+        {
+            QBuffer b(&jpeg);
+            b.open(QIODevice::WriteOnly);
+            QVERIFY(at72.save(&b, "JPEG"));
+        }
+        QVERIFY(jpeg.mid(6, 5) == QByteArray("JFIF\0", 5));
+        QCOMPARE(int(jpeg.at(13)), 1);
+        const QString jpegFile = dir.filePath("ws/said.jpg"), aspectFile = dir.filePath("ws/aspect.jpg");
+        QVERIFY(writeBytes(jpegFile, jpeg));
+        jpeg[13] = 0;
+        QVERIFY(writeBytes(aspectFile, jpeg));
+        QVERIFY(qucs_s::image::saysResolution(jpegFile, QImage(jpegFile)));
+        QVERIFY(!qucs_s::image::saysResolution(aspectFile, QImage(aspectFile)));
+        // Another format: Qt's default is "nothing said".
+        QImage bmp(4, 4, QImage::Format_RGB32);
+        QVERIFY(!qucs_s::image::saysResolution(dir.filePath("ws/none.bmp"), bmp));
+        bmp.setDotsPerMeterX(bmp.dotsPerMeterX() + 1000);
+        QVERIFY(qucs_s::image::saysResolution(dir.filePath("ws/none.bmp"), bmp));
+        // What it is printed at: a picture of 72 dots per inch that says
+        // nothing (a Mac's default) at 96, one that says 72 at 72.
+        QCOMPARE(qucs_s::image::printResolution(at72, false), 96.0);
+        QVERIFY(std::abs(qucs_s::image::printResolution(at72, true) - 72) < 0.1);
+        QImage odd = at72;
+        odd.setDotsPerMeterX(10);
+        QCOMPARE(qucs_s::image::printResolution(odd, true), 96.0);
+        // In the tab: one that says 72 is printed at 72, one that says
+        // nothing at 96 (40 pixels on a printer of 1200).
+        QPrinter printer(QPrinter::HighResolution);
+        const auto printedWidth = [this, &printer](const QString& file) {
+            ImageDoc* d = open(file);
+            if (d == nullptr) return -1;
+            d->view()->setTurns(0);
+            QImage page(1000, 1000, QImage::Format_RGB32);
+            page.fill(Qt::white);
+            {
+                QPainter painter(&page);
+                d->print(&printer, &painter, true, false);
+            }
+            int width = 0;
+            for (int x = 0; x < page.width(); ++x)
+                if (!near(page.pixelColor(x, 10), Qt::white)) ++width;
+            app->slotFileClose(app->DocumentTab->currentIndex());
+            return width;
+        };
+        const int at72Width = printedWidth(saidFile), silentWidth = printedWidth(silentFile);
+        QVERIFY2(std::abs(at72Width - 40 * printer.resolution() / 72) <= 2, qPrintable(QString::number(at72Width)));
+        QVERIFY2(std::abs(silentWidth - 40 * printer.resolution() / 96) <= 2, qPrintable(QString::number(silentWidth)));
+    }
+
+    // A picture so large that zoomed in it would be shown larger than the
+    // scroll bars count: zoomed no further than they do, so that all of it
+    // can still be scrolled to. An SVG that said it was 40 million pixels
+    // wide, at 64 times, was 2.56 billion: its scroll bars had no range,
+    // its middle alone in sight, and that not where it was (F2).
+    void aHugePictureIsZoomedNoFurtherThanItCanBeScrolled()
+    {
+        const QString file = dir.filePath("ws/huge.svg");
+        QVERIFY(writeBytes(file, "<svg xmlns='http://www.w3.org/2000/svg' width='40000000' height='40000000' viewBox='0 0 100 100'>"
+                                 "<rect width='50' height='100' fill='red'/></svg>"));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr);
+        ImageView* v = d->view();
+        QVERIFY(v->maxZoom() < ImageView::MaxZoom && v->maxZoom() > 1);
+        v->setZoom(64);
+        QApplication::processEvents();
+        QCOMPARE(v->zoom(), v->maxZoom());
+        QVERIFY(v->pictureRect().width() <= ImageView::MostShown + 1);
+        QVERIFY(v->horizontalScrollBar()->maximum() > 0 && v->verticalScrollBar()->maximum() > 0);
+        // Its far corner can be scrolled to.
+        v->horizontalScrollBar()->setValue(v->horizontalScrollBar()->maximum());
+        v->verticalScrollBar()->setValue(v->verticalScrollBar()->maximum());
+        QVERIFY(v->pictureRect().right() <= v->viewport()->width());
+        QVERIFY(v->pictureRect().bottom() <= v->viewport()->height());
+        // No further in: a step, the toolbar's button, a part shown whole.
+        const qreal top = v->zoom();
+        v->zoomStep(true);
+        QCOMPARE(v->zoom(), top);
+        QToolButton* zoomIn = nullptr;
+        for (QToolButton* b : d->findChildren<QToolButton*>())
+            if (b->toolTip() == QStringLiteral("Zoom in")) zoomIn = b;
+        QVERIFY(zoomIn != nullptr && !zoomIn->isEnabled());
+        v->setFit(ImageView::Fit::Auto);
+        QVERIFY(zoomIn->isEnabled());
+        v->showRect(QRectF(0, 0, 2, 2));
+        QCOMPARE(v->zoom(), v->maxZoom());
+        v->setFit(ImageView::Fit::Auto);
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        // A small one at 64 times, written again huge: the zoom it keeps no
+        // larger than the scroll bars count.
+        const QString grows = dir.filePath("ws/grows.svg");
+        QVERIFY(writeBytes(grows, kSvg));
+        ImageDoc* g = open(grows);
+        QVERIFY(g != nullptr);
+        g->view()->setZoom(64);
+        QVERIFY(writeBytes(grows, "<svg xmlns='http://www.w3.org/2000/svg' width='40000000' height='20000000' viewBox='0 0 100 50'>"
+                                  "<rect width='50' height='50' fill='red'/></svg>"));
+        QVERIFY(g->reload());
+        QVERIFY2(g->view()->zoom() <= g->view()->maxZoom() + 1e-9, qPrintable(QString::number(g->view()->zoom())));
+        QVERIFY(g->view()->horizontalScrollBar()->maximum() > 0);
+        g->view()->setFit(ImageView::Fit::Auto);
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        // A picture of a usual size still goes to 64 times.
+        ImageDoc* small = open(png);
+        QCOMPARE(small->view()->maxZoom(), ImageView::MaxZoom);
+        small->view()->setZoom(64);
+        QCOMPARE(small->view()->zoom(), 64.0);
+        small->view()->setFit(ImageView::Fit::Auto);
+    }
+
+    // Several pictures saved as a format of one (an animation as a PNG):
+    // the one shown alone, and the status bar says so - it was silent, the
+    // others gone from the copy without a word (F4).
+    void severalPicturesSavedAsOneSaySo()
+    {
+        QList<QImage> frames;
+        for (const QColor& c : {kRed, kGreen, kBlue}) {
+            QImage f(12, 8, QImage::Format_RGB32);
+            f.fill(c);
+            frames << f;
+        }
+        const QString file = dir.filePath("ws/saved.gif");
+        QVERIFY(writeBytes(file, gif(frames, {100, 100, 100})));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr);
+        d->setPlaying(false);
+        d->setFrame(1);
+        const QString copy = dir.filePath("ws/saved-as.png");
+        QVERIFY(app->saveDocumentAs(d, copy));
+        QVERIFY(near(QImage(copy).pixelColor(1, 1), kGreen));
+        const QString said = app->statusBar()->currentMessage();
+        QVERIFY2(said.contains(QStringLiteral("saved-as.png")) && said.contains(QStringLiteral("2 of the 3")) && said.contains(QStringLiteral("PNG")),
+                 qPrintable(said));
         app->slotFileClose(app->DocumentTab->currentIndex());
     }
 
