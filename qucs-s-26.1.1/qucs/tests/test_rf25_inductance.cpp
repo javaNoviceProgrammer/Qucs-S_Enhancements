@@ -1495,6 +1495,87 @@ private slots:
         }
     }
 
+    // An octagonal spiral's cells meet across every mitre. A mitre's column
+    // is its straight segment's, the corners on its slanted side snapped to
+    // their runs as corners with a side along x; the turned segment's cells
+    // along that side, with no side along x or y, were not, and where a run
+    // took a corner a nanometre away - drawn there by another shape's line
+    // anywhere in the layout - the side's two middles fell either side of
+    // edgeKey()'s nanometre and it paired with nothing. An octagonal
+    // spiral of two metals read R at direct current 3.3 % over its own at 6
+    // across and 1.5 % at 8. Here a pad far off has its lower edge 0.9 nm
+    // above each of a spiral's mitre corners: 16 sides inside the spiral
+    // paired with nothing, and its R 0.64 % over its own alone; now none,
+    // and its R as alone.
+    void anOctagonalSpiralsCellsMeetAcrossItsMitres()
+    {
+        const rf::Stack stack = grounded(4.1, 6e-6, 3e-6, 3e7);
+        QList<QPointF> line = mohanCentreLine(8, 1.5, 200, 8, 4);
+        for (QPointF& p : line) p += QPointF(-71.3, 93.7);
+        rf::Conductor spiral = widened(line, 8);
+        spiral.spine = QPolygonF(line);
+        spiral.spineWidth = 8;
+        const rf::MeshSettings how = likeTheTab(25, 6);
+        const rf::Mesh alone = rf::meshOf({spiral}, how, stack, 1e9);
+        QVERIFY2(alone.ok(), qPrintable(alone.problems.join(" | ")));
+        // (The corners with one side along x and the other slanted: the
+        //  mitres' columns' - each line's y once.)
+        const double tol = 1e-6;
+        QList<double> mitres;
+        for (const rf::MeshCell& c : alone.cells)
+            for (int i = 0, n = int(c.outline.size()); i < n; ++i) {
+                const QPointF p = c.outline.at(i), u = c.outline.at((i + n - 1) % n) - p, v = c.outline.at((i + 1) % n) - p;
+                const auto alongX = [&](QPointF d) { return std::abs(d.y()) <= tol && std::abs(d.x()) > tol; };
+                const auto slanted = [&](QPointF d) { return std::abs(d.x()) > tol && std::abs(d.y()) > tol; };
+                if (!((alongX(u) && slanted(v)) || (alongX(v) && slanted(u)))) continue;
+                if (std::none_of(mitres.cbegin(), mitres.cend(), [&](double y) { return std::abs(y - p.y()) < 0.01; })) mitres << p.y();
+            }
+        QVERIFY2(mitres.size() >= 6, qPrintable(QString::number(mitres.size())));
+        QList<rf::Conductor> all{spiral};
+        for (int k = 0; k < std::min(int(mitres.size()), 8); ++k) {
+            rf::Conductor pad;
+            pad.layer = QStringLiteral("M1");
+            const double x0 = 400 + 200 * k, y0 = mitres.at(k) + 0.0009;
+            pad.outline = QPolygonF(QList<QPointF>{{x0, y0}, {x0 + 100, y0}, {x0 + 100, y0 + 10}, {x0, y0 + 10}});
+            all << pad;
+        }
+        const rf::Mesh mesh = rf::meshOf(all, how, stack, 1e9);
+        QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
+        // (A side pairs where another cell has one with the same middle to a
+        //  nanometre, as edgeKey() pairs them; one that does not, on the
+        //  spiral's own outline, is its edge.)
+        const auto onOutline = [&](QPointF p) {
+            const int n = int(spiral.outline.size());
+            for (int i = 0; i < n; ++i) {
+                const QPointF a = spiral.outline.at(i), d = spiral.outline.at((i + 1) % n) - a;
+                const double t = std::clamp(((p - a).x() * d.x() + (p - a).y() * d.y()) / (d.x() * d.x() + d.y() * d.y()), 0.0, 1.0);
+                if (std::hypot(a.x() + t * d.x() - p.x(), a.y() + t * d.y() - p.y()) < 2e-3) return true;
+            }
+            return false;
+        };
+        QHash<QPair<qint64, qint64>, QList<QLineF>> sides;
+        for (const rf::MeshCell& c : mesh.cells) {
+            if (c.centre.x() > 300) continue;
+            for (int i = 0, n = int(c.outline.size()); i < n; ++i) {
+                const QPointF a = c.outline.at(i), b = c.outline.at((i + 1) % n), m = (a + b) / 2;
+                sides[{std::llround(m.x() * 1e3), std::llround(m.y() * 1e3)}] << QLineF(a, b);
+            }
+        }
+        int unpaired = 0;
+        QString first;
+        for (auto it = sides.cbegin(); it != sides.cend(); ++it)
+            if (it.value().size() == 1 && !onOutline(it.value().first().center()) && unpaired++ == 0) {
+                const QLineF l = it.value().first();
+                first = QStringLiteral(": the first (%1, %2) to (%3, %4)").arg(l.x1(), 0, 'f', 6).arg(l.y1(), 0, 'f', 6).arg(l.x2(), 0, 'f', 6).arg(l.y2(), 0, 'f', 6);
+            }
+        QVERIFY2(unpaired == 0, qPrintable(QStringLiteral("%1 side(s) inside the spiral paired with nothing%2").arg(unpaired).arg(first)));
+        const rf::Inductance own = rf::inductanceOf(alone, {spiral}, stack, line.first(), line.last());
+        const rf::Inductance beside = rf::inductanceOf(mesh, all, stack, line.first(), line.last());
+        QVERIFY2(own.ok() && beside.ok(), qPrintable((own.problems + beside.problems).join(" | ")));
+        const QString said = QStringLiteral("R %1 Ohm beside the pads, %2 alone").arg(beside.rDc, 0, 'f', 5).arg(own.rDc, 0, 'f', 5);
+        QVERIFY2(std::abs(beside.rDc / own.rDc - 1) < 1e-4, qPrintable(said));
+    }
+
     // A loop's ends on a slanted face take the whole face:
     // its cells' corners up to 0.7 nm off the face's line,
     // they were looked for within 1e-6 of its length, and the current went

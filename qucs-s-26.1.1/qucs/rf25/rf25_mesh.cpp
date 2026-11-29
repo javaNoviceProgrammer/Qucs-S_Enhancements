@@ -1263,12 +1263,62 @@ void conform(QList<MeshCell>& cells, QList<int>& conductor)
             const auto it = std::lower_bound(sorted.cbegin(), sorted.cend(), v);
             return it == sorted.cend() ? v : firsts.at(int(it - sorted.cbegin()));
         };
-        for (MeshCell& c : cells) {
-            const QPolygonF was = c.outline;
+        QList<QPolygonF> before;
+        before.reserve(cells.size());
+        for (const MeshCell& c : std::as_const(cells)) before << c.outline;
+        QList<QList<bool>> slanted(cells.size());
+        for (int k = 0; k < cells.size(); ++k) {
+            MeshCell& c = cells[k];
+            const QPolygonF& was = before.at(k);
+            slanted[k] = QList<bool>(was.size(), false);
             for (int i = 0; i < was.size(); ++i) {
                 const QPointF p = was.at(i);
                 if (upright(was, i)) c.outline[i] = QPointF(snapped(xs, xFirst, p.x()), snapped(ys, yFirst, p.y()));
+                else slanted[k][i] = true;
             }
+        }
+        // The other corners, as points: each where the first corner within a
+        // nanometre of it both ways went - as all were before the snap, so
+        // that one moved by its run is still found -, else kept where it is.
+        // A corner kept never moves, so nothing chains along a line as the
+        // runs above would. Left as each cell's frame put them, two cells
+        // along a slanted side had its ends a hair apart - or a nanometre,
+        // where one of the two had a side along x and was snapped -, their
+        // middles either side of edgeKey()'s nanometre, and the side paired
+        // with nothing: an octagonal spiral of turns at 45 degrees read R
+        // 3.3 % over its own at 6 across.
+        {
+            struct Kept {
+                QPointF was, now;
+            };
+            QHash<QPair<qint64, qint64>, QList<Kept>> kept;
+            const auto bin = [tol](double v) { return qint64(std::floor(v / tol)); };
+            const auto near = [&](QPointF p, QPointF* found) {
+                const qint64 bx = bin(p.x()), by = bin(p.y());
+                for (qint64 i = bx - 1; i <= bx + 1; ++i)
+                    for (qint64 j = by - 1; j <= by + 1; ++j) {
+                        const auto it = kept.constFind({i, j});
+                        if (it == kept.cend()) continue;
+                        for (const Kept& q : *it)
+                            if (std::abs(q.was.x() - p.x()) <= tol && std::abs(q.was.y() - p.y()) <= tol) {
+                                *found = q.now;
+                                return true;
+                            }
+                    }
+                return false;
+            };
+            const auto keep = [&](QPointF was, QPointF now) { kept[{bin(was.x()), bin(was.y())}] << Kept{was, now}; };
+            for (int k = 0; k < cells.size(); ++k)
+                for (int i = 0; i < cells.at(k).outline.size(); ++i)
+                    if (!slanted.at(k).at(i)) keep(before.at(k).at(i), cells.at(k).outline.at(i));
+            for (int k = 0; k < cells.size(); ++k)
+                for (int i = 0; i < cells.at(k).outline.size(); ++i) {
+                    if (!slanted.at(k).at(i)) continue;
+                    const QPointF p = before.at(k).at(i);
+                    QPointF q;
+                    if (near(p, &q)) cells[k].outline[i] = q;
+                    else keep(p, p);
+                }
         }
         // Each cell's corners once, and a cell narrower than a nanometre -
         // left with no width by the snap - taken out: its neighbours either
