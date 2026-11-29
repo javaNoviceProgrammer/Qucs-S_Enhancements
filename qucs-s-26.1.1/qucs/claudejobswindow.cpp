@@ -638,15 +638,24 @@ void ClaudeJobsWindow::showDetails()
         if (!job->parentTask.isEmpty()) lines << tr("Run by the agent: %1").arg(job->parentTask);
         if (!job->detail.isEmpty()) lines << QString() << job->detail;
         text = lines.join(QLatin1Char('\n'));
+        // (A line's end of two characters as the document keeps it, written
+        // whole: one break. Each character of the text is then one place in
+        // the document. A lone return is one break there already.)
+        text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
     }
-    if (a_details->toPlainText() == text) return;
     const QString shown = job ? job->id : QString();
     if (shown != a_detailsOf) {
         // Another job: from its top.
         a_detailsOf = shown;
+        a_detailsText = text;
         a_details->setPlainText(text);
         return;
     }
+    // (What was written, not what the document gives back: a no-break space
+    // comes back a space, a line separator a line's end, and the two never
+    // matched - the span ran from the time to the last of them each second,
+    // and the view and the selection went with it to the end.)
+    if (text == a_detailsText) return;
     // The same job, its text changed (its time, each second): only what
     // changed written over, so the view stays on the lines the reader has
     // scrolled to and the selection on its words. (Written whole, the view
@@ -655,7 +664,8 @@ void ClaudeJobsWindow::showDetails()
     // counted one row, so the same value named a later line at each rewrite.
     // A selection kept by its place moved off its words as a line above it
     // changed length.)
-    const QString old = a_details->toPlainText();
+    const QString old = a_detailsText;
+    a_detailsText = text;
     const qsizetype most = std::min(old.size(), text.size());
     qsizetype head = 0;
     while (head < most && old.at(head) == text.at(head)) ++head;
