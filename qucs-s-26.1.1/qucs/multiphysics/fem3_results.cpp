@@ -55,6 +55,7 @@ std::vector<double> nodalValues(const Solution3& s, const Expression& e)
         // PointEvaluator3::field() reads them.)
         const double phi = s.phase();
         const bool turned = phi != 0 && harmonicLayout(field) && part < field.count();
+        const double swing = phi != 0 && s.eigen && !harmonicLayout(field) ? std::cos(phi) : 1.0;   // (an eigenmode's)
         const std::size_t size = field.space ? std::size_t(field.space->size()) : 0;
         const std::size_t offset = std::size_t(part) * size, offsetIm = std::size_t(part + field.count()) * size;
         const double c = std::cos(phi), sn = std::sin(phi);
@@ -65,7 +66,7 @@ std::vector<double> nodalValues(const Solution3& s, const Expression& e)
                 if (offset + std::size_t(n) >= field.values.size()) continue;
                 double v = field.values[offset + std::size_t(n)];
                 if (turned) v = c * v - sn * field.values[offsetIm + std::size_t(n)];
-                out[std::size_t(n)] = v;
+                out[std::size_t(n)] = swing * v;
             }
         }
         return out;
@@ -470,9 +471,10 @@ std::vector<Streamline3> streamlines3(const Solution3& s, const std::array<Expre
         line.value.push_back(value);
         return true;
     };
-    // One way from the seed: its points after the seed.
-    auto trace = [&](const Vec3& seed, double sign) {
+    // One way from the seed: its points after the seed; whether it closed.
+    auto trace = [&](const Vec3& seed, double sign, bool* closed) {
         Streamline3 line;
+        *closed = false;
         Vec3 x = seed;
         double travelled = 0;
         for (int step = 0; step < 4000; ++step) {
@@ -498,6 +500,7 @@ std::vector<Streamline3> streamlines3(const Solution3& s, const std::array<Expre
             // (Back at its seed: closed.)
             if (travelled > 4 * h && (x - seed).norm() < 0.75 * h) {
                 record(line, seed);
+                *closed = true;
                 break;
             }
         }
@@ -514,8 +517,9 @@ std::vector<Streamline3> streamlines3(const Solution3& s, const std::array<Expre
         }
         if (!in) continue;
         Streamline3 line;
+        bool closed = false;
         if (direction <= 0) {
-            const Streamline3 back = trace(start, -1);
+            const Streamline3 back = trace(start, -1, &closed);
             for (std::size_t i = back.points.size(); i-- > 0;) {
                 line.points.push_back(back.points[i]);
                 line.prism.push_back(back.prism[i]);
@@ -524,8 +528,10 @@ std::vector<Streamline3> streamlines3(const Solution3& s, const std::array<Expre
             }
         }
         if (!record(line, start)) continue;
-        if (direction >= 0) {
-            const Streamline3 ahead = trace(start, 1);
+        // (Closed against the field: the whole loop already, not again.)
+        if (direction >= 0 && !closed) {
+            bool closedAhead = false;
+            const Streamline3 ahead = trace(start, 1, &closedAhead);
             line.points.insert(line.points.end(), ahead.points.begin(), ahead.points.end());
             line.prism.insert(line.prism.end(), ahead.prism.begin(), ahead.prism.end());
             line.ref.insert(line.ref.end(), ahead.ref.begin(), ahead.ref.end());

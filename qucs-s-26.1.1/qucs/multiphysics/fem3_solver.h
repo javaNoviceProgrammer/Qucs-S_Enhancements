@@ -148,7 +148,8 @@ public:
     void setFrequency(double f) { a_frequency = f; }
     /// The phase φ (rad) a frequency domain's solid is read at: each of its
     /// parts Re(û e^{jφ}) - its displacement, strain, stress, a Deformation
-    /// -, its _im parts Im(û e^{jφ}). 0: as solved.
+    /// -, its _im parts Im(û e^{jφ}); an Eigenfrequency step's mode its
+    /// fields times cos φ (its shape through its cycle). 0: as solved.
     double phase() const { return a_phase; }
     void setPhase(double radians) { a_phase = radians; }
     /// An eigenmode expansion's results, by physics: its device as read, and

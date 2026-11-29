@@ -2038,9 +2038,16 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             std::optional<double> scale;
             if (p.text(QStringLiteral("scaling")) == QLatin1String("manual"))
                 scale = evaluateConstant(p.text(QStringLiteral("scale")), sol->parameters().scope, Dim()).value_or(1);
+            // (An eigenmode animated: its shape - read at rest, scaled as it
+            // is - swung through the cycle, nought where cos φ is.)
+            const bool swung = animatedPhase && sol->eigen;
+            if (swung) sol->setPhase(0);
             Deformation3 d = deformation3(*sol, u, scale);
-            // (An eigenmode animated: its shape swung through the cycle.)
-            if (animatedPhase && sol->eigen) d.used *= std::cos(a_anim.phase);
+            if (swung) {
+                sol->setPhase(phase);
+                const double c = std::cos(a_anim.phase);
+                d.used *= std::abs(c) < 1e-12 ? 0.0 : c;
+            }
             if (!d.error.isEmpty()) a_plotProblems << tr("%1: %2").arg(p.name(), d.error);
             else deformation = std::move(d);
         }

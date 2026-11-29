@@ -8594,6 +8594,7 @@ private slots:
         QVERIFY(asked("create_subcircuit", {{"save_as", outside + "/sub.sch"}}).contains("writes"));
         QVERIFY(asked("fem_model", {{"action", "new"}, {"path", outside + "/m"}}).contains("writes " + shown(real + "/m.qfem")));
         QVERIFY(asked("fem_model", {{"action", "save"}, {"as", outside + "/m2"}}).contains("writes"));
+        QVERIFY(asked("fem_plot", {{"animation", outside + "/anim.png"}}).contains("writes " + shown(real + "/anim.png")));   // (a 3D model's animation)
         said = asked("rf25_hfss_export", {{"file", outside + "/h.py"}});
         QVERIFY2(said.contains("writes " + shown(real + "/h.py")) && said.contains(shown(real + "/h.xml")) && said.contains(shown(real + "/h.gds")), qPrintable(said));
         said = asked("rf25_stack_export", {{"file", outside + "/s.proc"}});
