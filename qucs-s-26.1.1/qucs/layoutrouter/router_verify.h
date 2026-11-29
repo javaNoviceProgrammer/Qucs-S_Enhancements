@@ -58,6 +58,16 @@ Verification verify(const Problem& problem, const Result& result);
 /// (those there before are dropped). Nothing when the rule is 0.
 void fillNotches(const Problem& problem, Result* result);
 
+/// A slot under the notch rule that a routed net leaves against its own
+/// metal and no fill closed: the net, the metal, the slot.
+struct OpenNotch {
+    int net = 0;
+    int metal = 0;
+    Poly slot;
+};
+/// The slots verify() reports as notches, after fillNotches().
+QVector<OpenNotch> openNotches(const Problem& problem, const Result& result);
+
 /// The new metal of each net, on each metal: its runs and landings less
 /// its own metal (exposed for the tests).
 QVector<QVector<Poly>> newMetal(const Problem& problem, const NetResult& route, int net);

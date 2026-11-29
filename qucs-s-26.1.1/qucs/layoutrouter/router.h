@@ -129,9 +129,10 @@ struct Technology {
     double toMetal = 0;         ///< to metal of no net, µm
     double toTerminal = 0;      ///< to another net's contact or pad (the shapes its terminals are on), µm
     /// A slot narrower than this between a net's line and its own metal is
-    /// filled with the net's metal where that keeps clear, and is a finding
-    /// where it cannot be; 0: neither. Read as 'same_layer' when the
-    /// technology does not give it.
+    /// filled with the net's metal where that keeps clear; where it cannot
+    /// be, the net is routed again with the slot kept out (three times at
+    /// most), and failing that reported as not routed; 0: neither. Read as
+    /// 'same_layer' when the technology does not give it.
     double notch = 0;
     QVector<ObstacleRule> obstacles;
     /// The design rules as given, and what they come to by metal (index):
@@ -406,6 +407,7 @@ public:
     void releaseMaps();
 
 private:
+    void closeNotches(Result* r, const Progress& progress);
     struct Impl;
     std::unique_ptr<Impl> d;
 };

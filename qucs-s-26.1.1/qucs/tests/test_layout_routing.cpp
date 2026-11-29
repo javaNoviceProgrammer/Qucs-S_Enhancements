@@ -724,6 +724,22 @@ private slots:
             r = call("route_assign_pads", {{"path", chip}, {"fixed", QJsonObject{{"h", at}}}, {"apply", true}});
             QVERIFY2(failed(r), qPrintable(text(r)));
         }
+        // Two nets given one pad by 'fixed': refused, not the second passed
+        // over unsaid.
+        {
+            QJsonArray two, padH, padV;
+            padH.append(xy(100, 50));
+            padV.append(xy(50, 100));
+            two.append(QJsonObject{{"name", "h"}, {"start", xy(0, 50)}, {"pads", padH}});
+            two.append(QJsonObject{{"name", "v"}, {"start", xy(50, 0)}, {"pads", padV}});
+            r = call("route_setup", {{"path", chip}, {"technology", technology()}, {"nets", two}, {"terminals", "none"}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call("route_assign_pads", {{"path", chip}, {"fixed", QJsonObject{{"h", xy(100, 50)}, {"v", xy(100, 50)}}}, {"apply", true}});
+            QVERIFY(failed(r));
+            QVERIFY2(text(r).contains("the same pad"), qPrintable(text(r)));
+            r = call("route_setup", {{"path", chip}, {"technology", technology()}, {"nets", nets}, {"terminals", "none"}, {"clear", true}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+        }
         // The job as it was: its pad, and read again from its file.
         r = call("route_report", {{"path", chip}, {"what", "job"}});
         const QJsonObject job = json(r).value("job").toObject();

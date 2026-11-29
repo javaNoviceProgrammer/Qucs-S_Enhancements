@@ -2344,6 +2344,26 @@ private slots:
         QCOMPARE(faults, 0);
     }
 
+    void padsMeetingAtACornerAreOnePiece()
+    {
+        // Two nets' pads corner to corner: one piece of metal to the check
+        // on the drawn shapes (a short), and so to the router - the job is
+        // refused as for pads that overlap, not routed and then found short.
+        Problem p = problemOf(tech());
+        p.metal.append({rect(p, 50, 27, 60, 37), 0});
+        p.metal.append({rect(p, 60, 17, 70, 27), 0});
+        pad(p, 0, 0, 32);
+        pad(p, 0, 120, 22);
+        p.nets = {net("a", at(p, 55, 32), at(p, 0, 32)), net("b", at(p, 65, 22), at(p, 120, 22))};
+        Router router(p);
+        QVERIFY(!router.prepare());
+        QVERIFY2(router.error().contains("Nets a and b have terminals on the same metal"), qPrintable(router.error()));
+        // Apart by a unit: two pieces, routed.
+        p.metal[1] = {rect(p, 60.001, 17, 70, 26.999), 0};
+        Router apart(p);
+        QVERIFY2(apart.prepare(), qPrintable(apart.error()));
+    }
+
     void aTreesViasKeepTheirSpacing()
     {
         // The fuzzer's job that found it (seed 1144 as the generator was
@@ -2396,20 +2416,35 @@ private slots:
 
     // The rounds of fuzzRandomJobs that found faults, again (a round is its
     // seed's): an 'anywhere' terminal with no shape under it left short of
-    // its point (5038, 5046). (The via of seeds 1116 and 1144 is
-    // aTreesViasKeepTheirSpacing: the generator has drawn more since.)
+    // its point (5038, 5046); a slot under the notch rule that no fill fits,
+    // left by a run whole (7203), stopped (9139) and from kept routes (9177,
+    // 9195). (The via of seeds 1116 and 1144 is aTreesViasKeepTheirSpacing:
+    // the generator has drawn more since.)
     void theFuzzersFaultsStayFixed()
     {
-        for (const quint32 seed : {1116u, 1144u, 5038u, 5046u}) {
-            const QString fault = fuzzRound(seed, false);
+        for (const quint32 seed : {1116u, 1144u, 5038u, 5046u, 7203u, 9139u, 9177u, 9195u}) {
+            int givenUp = 0;
+            const QString fault = fuzzRound(seed, false, nullptr, &givenUp);
             QVERIFY2(fault.isEmpty(), qPrintable(QStringLiteral("seed %1: %2").arg(seed).arg(fault)));
+            // 9177's net finds its way round its slot, once the keep-out
+            // takes in the metal that only touches the slot.
+            if (seed == 9177) QCOMPARE(givenUp, 0);
         }
     }
 
 private:
-    static QString fuzzRound(quint32 seed, bool print, int* notchFindings = nullptr)
+    static QString fuzzRound(quint32 seed, bool print, int* notchFindings = nullptr, int* givenUp = nullptr)
     {
         int notches = 0;
+        int dropped = 0;   // nets given up over a slot no fill fits
+        struct Dropped {
+            int* to;
+            int* from;
+            ~Dropped()
+            {
+                if (to) *to += *from;
+            }
+        } droppedCount{givenUp, &dropped};
         struct Count {
             int* to;
             int* from;
@@ -2557,11 +2592,18 @@ private:
             if (r.nets.size() != router.problem().nets.size()) return how + QStringLiteral(": %1 results for %2 nets").arg(r.nets.size()).arg(router.problem().nets.size());
             const Verification v = verify(router.problem(), r);
             QStringList bad;
-            // (A notch no fill fits is reported, as Technology::notch says:
-            // counted, not a fault.)
-            for (const Finding& f : v.findings)
+            // Every net was asked for: each routed, kept, fixed or failed with
+            // its reason - none left not run.
+            for (int n = 0; n < r.nets.size(); ++n) {
+                if (r.nets.at(n).status == NetResult::Status::NotRun) bad << QStringLiteral("%1 not run").arg(router.problem().nets.at(n).name);
+                dropped += r.nets.at(n).reason.startsWith(QLatin1String("every way found leaves a slot"));
+            }
+            // (A notch no fill fits is a fault too: the net is routed again
+            // around it, or not routed. Counted as well.)
+            for (const Finding& f : v.findings) {
                 if (f.kind == QLatin1String("notch")) ++notches;
-                else if (f.kind != QLatin1String("unroutable")) bad << f.kind + QStringLiteral(": ") + f.text;
+                if (f.kind != QLatin1String("unroutable")) bad << f.kind + QStringLiteral(": ") + f.text;
+            }
             if (print)
                 for (int n = 0; n < r.nets.size(); ++n) {
                     const NetResult& x = r.nets.at(n);
