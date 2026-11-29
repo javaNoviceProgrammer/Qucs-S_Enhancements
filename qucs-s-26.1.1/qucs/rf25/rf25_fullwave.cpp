@@ -2146,15 +2146,28 @@ template <typename Add> void ownImpedances(const Context& c, double f, Add rawAd
             //  share, its twin's alike through the metal strip by strip; its
             //  walls, those with a rise.)
             const QList<Context::Part>& theirs = c.parts.value(twin);
-            Complex wallOwn, wallAcross;
-            faceImpedances(run.sigma, run.width, f, &wallOwn, &wallAcross);
-            Complex self(0, 0), mutual(0, 0);
             int walls = 0;
+            for (const Context::Part& part : parts) walls += part.run.rise > 0 ? 1 : 0;
+            // (The metal behind a wall: a strip one cell across its own
+            //  width; at one edge of a wider metal its cell's column at
+            //  direct current, and the wall's own part of the section, half
+            //  its thickness deep, as far as the faces' current leaves it -
+            //  the band's share of it (edgeRunOf()). As deep as the edge
+            //  cell was wide, a cell narrower than the skin depth made the
+            //  wall a thin slab, its reactance nothing: a strip of 3 µm
+            //  copper at 10 GHz read 31.8 squares at 40 across with the
+            //  band mended. Half the thickness deep at every frequency, a
+            //  square loop of wire read 1 % over its own L at 10 Hz.)
+            double depth = run.width;
+            if (walls == 1 && run.sigma > 0 && f > 0 && run.thickness / 2 > run.width)
+                depth += edgeWallShare(run.sigma, run.thickness, f) * (run.thickness / 2 - run.width);
+            Complex wallOwn, wallAcross;
+            faceImpedances(run.sigma, depth, f, &wallOwn, &wallAcross);
+            Complex self(0, 0), mutual(0, 0);
             for (int p = 0; p < parts.size(); ++p) {
                 const Context::Part& part = parts.at(p);
                 if (part.run.rise > 0) {
                     self += wallOwn * (run.length() / part.run.rise) * part.weight * part.weight;
-                    ++walls;
                     continue;
                 }
                 self += own * (run.length() / part.run.width) * part.weight * part.weight;
@@ -2163,15 +2176,16 @@ template <typename Add> void ownImpedances(const Context& c, double f, Add rawAd
             }
             // Its parts' current is even across each; the edge's is not, and
             // loses more: the band of the edge's cross-section the run is -
-            // its face's strip from the edge, its half of the wall -, solved
-            // (rf25_edge.h), loses what its rectangles do. The run's own
+            // its face's strip from the edge, its half of the wall
+            // (edgeRunOf()) -, solved (rf25_edge.h), loses what its
+            // rectangles do. The run's own
             // resistance is made what leaves the band's loss once its twin's
             // share through the metal is taken (one wall: a strip a cell wide
             // with both its walls is left even).
             if (walls == 1 && run.sigma > 0) {
                 const auto edge = edgeSolution(run.sigma, run.thickness, f);
                 if (edge && edge->ok()) {
-                    const EdgeBand band = bandOf(*edge, 0, run.width);
+                    const EdgeBand band = edgeRunOf(*edge, run.width);
                     const double carried = std::norm(band.current);
                     // (The run's resistance R with R |I|^2 + Re(mutual) |I|^2
                     //  the band's loss over the run's length, I the band's

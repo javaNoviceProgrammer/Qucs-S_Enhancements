@@ -1102,6 +1102,47 @@ private slots:
         }
     }
 
+    // A metal solved as its two faces converges as its cells narrow past
+    // its skin depth: the strip 200 by 20 µm of 3 µm copper 100 µm over a
+    // ground, at 10 and 30 GHz (skin depths 0.66 and 0.38 µm), against its
+    // cross-section solved at each (29.21 and 50.11 squares of its direct
+    // current's: rectangles graded to an eighth of a skin depth, their
+    // image in the ground). Its edge run carries all its half wall's
+    // current however narrow it is, and its loss was its band's of the
+    // edge's strip alone (rf25_edge.h's edgeRunOf()), its wall as deep as
+    // the cell was wide: 33.2 and 37.1 squares at 20 and 30 across at 10
+    // GHz, still rising, and 55.9 at 30 across at 30 GHz.
+    void aMetalAsItsTwoFacesConvergesPastItsSkinDepth()
+    {
+        rf::Stack faces = grounded(1, 100e-6, 0, 3e-6, 5.8e7);
+        faces.layers.last().twoSheets = true;
+        const rf::Conductor line = strip(0, 0, 200, 20);
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 10), QString(), QPointF(-1, 0)),
+                                            edgePort(QPointF(200, 10), QString(), QPointF(1, 0))};
+        const double thick = 1 / (5.8e7 * 3e-6);
+        const QList<double> fs{10e9, 30e9}, solved{29.21, 50.11};
+        QList<QList<double>> squares;
+        for (const int across : {20, 30}) {
+            rf::MeshSettings how;
+            how.cellsAcross = across;
+            const rf::Mesh mesh = rf::meshOf({line}, how, faces, fs.last());
+            const rf::FullWave w = rf::fullWaveOf(mesh, {line}, faces, ports, fs);
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            QList<double> at;
+            for (int k = 0; k < fs.size(); ++k) {
+                const auto& z = w.z.at(k);
+                at << ((z.at(0).at(0) * z.at(1).at(1) - z.at(0).at(1) * z.at(1).at(0)) / z.at(0).at(1)).real() / thick;   // (-1/Y12)
+            }
+            squares << at;
+        }
+        for (int k = 0; k < fs.size(); ++k) {
+            const QString said = QStringLiteral("%1 GHz: %2 and %3 squares at 20 and 30 across, its section's %4")
+                                     .arg(fs.at(k) / 1e9).arg(squares.at(0).at(k)).arg(squares.at(1).at(k)).arg(solved.at(k));
+            QVERIFY2(std::abs(squares.at(1).at(k) / squares.at(0).at(k) - 1) < 0.015, qPrintable(said));
+            for (int m = 0; m < 2; ++m) QVERIFY2(std::abs(squares.at(m).at(k) / solved.at(k) - 1) < 0.02, qPrintable(said));
+        }
+    }
+
     // With the charges eliminated, Z's terms come out up to some four
     // epsilons of the largest charges' term off, in Ohm: a loop whose
     // resistance far outweighs its reactance has that reactance in its
