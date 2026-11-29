@@ -1067,6 +1067,20 @@ private slots:
         };
         QVERIFY(shaded() > 100);
         QVERIFY(doc->view()->legend().shown && doc->view()->legend().title.startsWith(QStringLiteral("ht.T")));
+        // Its surface see-through by its opacity: each of its triangles.
+        {
+            QString surfaceTag;
+            for (const FNode& p : doc->model().find(group)->children)
+                if (p.type == QLatin1String("surface")) surfaceTag = p.tag;
+            QVERIFY(!surfaceTag.isEmpty());
+            doc->editNode(surfaceTag, [](FNode& n) { n.props.insert(QStringLiteral("opacity"), QStringLiteral("0.5")); }, QStringLiteral("see-through"));
+            QVERIFY(doc->showPlotGroup(group));
+            int halfway = 0;
+            for (const View3D::Triangle& t : doc->view()->scene().triangles) halfway += t.shaded && t.opacity == 0.5f;
+            QCOMPARE(halfway, shaded());
+            doc->editNode(surfaceTag, [](FNode& n) { n.props.remove(QStringLiteral("opacity")); }, QStringLiteral("opaque"));
+            QVERIFY(doc->showPlotGroup(group));
+        }
         QVERIFY2(doc->plotProblems().isEmpty(), qPrintable(doc->plotProblems().join(QStringLiteral("; "))));
         // The slice's group, then an isosurface and arrows in it.
         QVERIFY(doc->showPlotGroup(sliced));

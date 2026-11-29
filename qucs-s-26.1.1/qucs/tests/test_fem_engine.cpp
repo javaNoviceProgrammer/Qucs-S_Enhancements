@@ -29,6 +29,7 @@
 #include <QtTest>
 
 #include <cmath>
+#include <map>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -183,6 +184,7 @@ private slots:
     void convergenceRates();
     void barResistance();
     void slabWithConvection();
+    void surfaceSmoothing();
     void pipeConduction();
     void heatSource();
     void jouleHeating();
@@ -1071,6 +1073,71 @@ void TestFemEngine::slabWithConvection()
     QVERIFY2(s.error.isEmpty() && s.warning.isEmpty(), qPrintable(s.error + s.warning));
     QVERIFY(std::abs(s.max - 100) < 1e-9);
     QVERIFY(std::abs(s.min - (tRight - 273.15)) < 1e-6);
+}
+
+// A surface's values smoothed: a slab heated through its volume (order 1:
+// ht.qx constant in each triangle, a mosaic) has several values at a node
+// as each triangle reads it, one smoothed - within the plain values'
+// range -; T, continuous, the same either way. Two materials (k 1 and 4)
+// across x = 5: smoothed inside each domain, the interface keeps two values
+// of dT/dx, its jump; smoothed everywhere, one between them.
+void TestFemEngine::surfaceSmoothing()
+{
+    auto valuesAt = [](const SurfaceData& s) {
+        std::map<std::pair<long long, long long>, std::vector<double>> at;
+        for (std::size_t i = 0; i < s.points.size(); ++i)
+            if (std::isfinite(s.values[i])) at[{std::llround(s.points[i].x() * 1e6), std::llround(s.points[i].y() * 1e6)}].push_back(s.values[i]);
+        return at;
+    };
+    auto spread = [](const std::vector<double>& v) { return *std::max_element(v.begin(), v.end()) - *std::min_element(v.begin(), v.end()); };
+    const Model m = modelOf(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [
+        {"type": "rectangle", "name": "slab", "size": ["10", "4"]}],
+        "materials": [{"label": "m", "k": "1[W/(m*K)]", "selection": {"all": true}}],
+        "physics": [{"type": "heat", "tag": "ht", "order": "1", "features": [
+          {"type": "temperature", "T0": "300[K]", "selection": {"of": ["slab"], "side": "left"}},
+          {"type": "temperature", "T0": "300[K]", "selection": {"of": ["slab"], "side": "right"}},
+          {"type": "source", "Q0": "1e8[W/m^3]", "selection": {"all": true}}]}],
+        "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})");
+    const Run r = run(m);
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const SurfaceData plain = surfaceData(*r.solution, QStringLiteral("ht.qx")),
+                      smooth = surfaceData(*r.solution, QStringLiteral("ht.qx"), {}, nullptr, Smoothing::Domains);
+    QVERIFY(plain.error.isEmpty() && smooth.error.isEmpty());
+    double plainSpread = 0, smoothSpread = 0;
+    for (const auto& [where, v] : valuesAt(plain)) plainSpread = std::max(plainSpread, spread(v));
+    for (const auto& [where, v] : valuesAt(smooth)) smoothSpread = std::max(smoothSpread, spread(v));
+    qInfo("ht.qx at a node: %g W/m² apart plain, %g smoothed", plainSpread, smoothSpread);
+    QVERIFY(plainSpread > 1e3);
+    QVERIFY(smoothSpread < 1e-9 * std::max(std::abs(plain.min), std::abs(plain.max)));
+    QVERIFY(smooth.min >= plain.min && smooth.max <= plain.max);
+    const SurfaceData t0 = surfaceData(*r.solution, QStringLiteral("T")), t1 = surfaceData(*r.solution, QStringLiteral("T"), {}, nullptr, Smoothing::Domains);
+    for (std::size_t i = 0; i < t0.values.size(); ++i) QVERIFY(std::abs(t0.values[i] - t1.values[i]) < 1e-9 * t0.values[i]);
+    // Two materials: dT/dx jumps 4 to 1 across x = 5.
+    const Model two = modelOf(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [
+        {"type": "rectangle", "name": "a", "size": ["5", "4"]}, {"type": "rectangle", "name": "b", "position": ["5", "0"], "size": ["5", "4"]}],
+        "materials": [{"label": "soft", "k": "1[W/(m*K)]", "selection": {"only": ["a"]}}, {"label": "hard", "k": "4[W/(m*K)]", "selection": {"only": ["b"]}}],
+        "physics": [{"type": "heat", "tag": "ht", "order": "1", "features": [
+          {"type": "temperature", "T0": "400[K]", "selection": {"of": ["a"], "side": "left"}},
+          {"type": "temperature", "T0": "300[K]", "selection": {"of": ["b"], "side": "right"}}]}],
+        "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})");
+    const Run r2 = run(two);
+    QVERIFY2(r2.error.isEmpty(), qPrintable(r2.error));
+    // (dT/dx: -16 K/mm in a, -4 in b.)
+    const QString gradient = QStringLiteral("ht.gradTx");
+    const SurfaceData inside = surfaceData(*r2.solution, gradient, {}, nullptr, Smoothing::Domains),
+                      everywhere = surfaceData(*r2.solution, gradient, {}, nullptr, Smoothing::Everywhere);
+    QVERIFY2(inside.error.isEmpty() && everywhere.error.isEmpty(), qPrintable(inside.error + everywhere.error));
+    int interface = 0;
+    for (const auto& [where, v] : valuesAt(inside))
+        if (where.first == 5000000) {
+            ++interface;
+            QVERIFY2(spread(v) > 10e3, qPrintable(QString::number(spread(v))));   // (K/m: 16 and 4 K/mm both there)
+        }
+    QVERIFY(interface >= 2);
+    for (const auto& [where, v] : valuesAt(everywhere))
+        if (where.first == 5000000) QVERIFY(spread(v) < 1e-6);
 }
 
 void TestFemEngine::pipeConduction()

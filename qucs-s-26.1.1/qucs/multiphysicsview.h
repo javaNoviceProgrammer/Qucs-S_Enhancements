@@ -44,6 +44,8 @@ struct PlotScene {
     QString colors = QStringLiteral("rainbow");
     QString surfaceLabel;            ///< "V (V)", for the legend
     double min = 0, max = 1;         ///< the color range
+    /// 1 opaque; less, the geometry drawn under its colours, seen through.
+    double opacity = 1;
     struct Contours {
         ContourData data;
         QString colors;              ///< "single" or a color table

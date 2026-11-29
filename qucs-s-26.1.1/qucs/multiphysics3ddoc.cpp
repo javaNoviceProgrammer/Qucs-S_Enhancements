@@ -2213,6 +2213,13 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
         const std::vector<QRgb>& table = colorTable(tableName);
         double lo = 0, hi = 0;
         if (type == QLatin1String("surface")) {
+            // (See-through by its opacity: what is behind seen through it.)
+            const QString opacityText = p.text(QStringLiteral("opacity")).trimmed();
+            QString why;
+            const std::optional<double> opacityValue =
+                evaluateConstant(opacityText.isEmpty() ? QStringLiteral("1") : opacityText, sol->parameters().scope, Dim(), &why);
+            if (!opacityValue) a_plotProblems << tr("%1's opacity: %2").arg(p.name(), why);
+            const float opacity = float(opacityValue ? std::clamp(*opacityValue, 0.0, 1.0) : 1.0);
             const std::vector<double> nodal = nodalValues(*sol, e);
             std::vector<double> on;
             for (const Mesh3::Face& f : m.faces)
@@ -2224,6 +2231,7 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                 a.shaded = true;
                 a.colors = {colourIn(table, lo, hi, nodal[std::size_t(n0)]), colourIn(table, lo, hi, nodal[std::size_t(n1)]),
                             colourIn(table, lo, hi, nodal[std::size_t(n2)])};
+                a.opacity = opacity;
                 scene.triangles.push_back(a);
                 if (f.quad) {
                     const int n3 = f.nodes[3];
@@ -2231,6 +2239,7 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                     b.shaded = true;
                     b.colors = {colourIn(table, lo, hi, nodal[std::size_t(n0)]), colourIn(table, lo, hi, nodal[std::size_t(n2)]),
                                 colourIn(table, lo, hi, nodal[std::size_t(n3)])};
+                    b.opacity = opacity;
                     scene.triangles.push_back(b);
                 }
             }

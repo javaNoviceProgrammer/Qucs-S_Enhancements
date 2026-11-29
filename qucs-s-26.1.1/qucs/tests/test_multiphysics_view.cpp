@@ -183,6 +183,38 @@ private slots:
         QCOMPARE(again.pixel(a.toPoint()), picture.pixel(b.toPoint()));
     }
 
+    // A see-through surface: the geometry drawn under its colours - a pixel
+    // inside the square opacity × the surface's colour over the rest × the
+    // geometry's there (within 3 in each channel), at 0.4; at 1 the
+    // surface's alone.
+    void aSeeThroughSurface()
+    {
+        auto mesh = gridMesh(10);
+        GraphicsView view;
+        view.setGpu(false);
+        view.resize(400, 300);
+        view.setTopology(squareTopology());
+        view.setMesh(mesh);
+        view.setShow(GraphicsView::Show::Results);
+        view.setView(QPointF(0.5, 0.5), 240);
+        auto surface = sceneOf(*mesh, [](QPointF p) { return p.x() - 0.5; }, false);
+        auto geometry = std::make_shared<PlotScene>();   // (no surface: the geometry under)
+        const QPoint at = (view.toPixel(QPointF(0.37, 0.41)) * view.devicePixelRatioF()).toPoint();
+        view.setPlot(surface);
+        const QRgb full = view.picture().pixel(at);
+        view.setPlot(geometry);
+        const QRgb under = view.picture().pixel(at);
+        auto seeThrough = std::make_shared<PlotScene>(*surface);
+        seeThrough->opacity = 0.4;
+        view.setPlot(seeThrough);
+        const QRgb blended = view.picture().pixel(at);
+        QVERIFY(full != under);
+        auto mix = [](int a, int b) { return 0.4 * a + 0.6 * b; };
+        QVERIFY2(std::abs(qRed(blended) - mix(qRed(full), qRed(under))) <= 3 && std::abs(qGreen(blended) - mix(qGreen(full), qGreen(under))) <= 3
+                     && std::abs(qBlue(blended) - mix(qBlue(full), qBlue(under))) <= 3,
+                 qPrintable(QStringLiteral("%1 over %2: %3").arg(full, 8, 16).arg(under, 8, 16).arg(blended, 8, 16)));
+    }
+
     // Without a GPU (the offscreen platform) the CPU draws, asked for one
     // or not; a view made after the same.
     void theGpuWhenThereIsNone()
@@ -440,6 +472,18 @@ private slots:
         view.setPlot(scene);
         view.setShow(GraphicsView::Show::Results);
         QVERIFY(compare(QStringLiteral("surface")) < 0.03);
+        // See-through, over the geometry: the same, a pixel inside within 6.
+        {
+            auto seeThrough = std::make_shared<PlotScene>(*scene);
+            seeThrough->opacity = 0.4;
+            view.setPlot(seeThrough);
+            QVERIFY(compare(QStringLiteral("see-through")) < 0.03);
+            const QPoint at = (view.toPixel(QPointF(0.37, 0.41)) * view.devicePixelRatioF()).toPoint();
+            const QColor gpu = canvas->grabFramebuffer().pixelColor(at), cpu = view.picture().pixelColor(at);
+            qInfo("see-through: %s (GPU), %s (CPU)", qPrintable(gpu.name()), qPrintable(cpu.name()));
+            QVERIFY(std::abs(gpu.red() - cpu.red()) <= 6 && std::abs(gpu.green() - cpu.green()) <= 6 && std::abs(gpu.blue() - cpu.blue()) <= 6);
+            view.setPlot(scene);
+        }
         // A zoom: the GPU's frames, no raster.
         const int rasters = view.rasters(), frames = view.gpuFrames();
         for (int k = 0; k < 10; ++k) {

@@ -2443,7 +2443,11 @@ bool MultiphysicsDoc::showPlotGroup(const QString& tag, QString* error)
         if (!p.enabled) continue;
         if (p.type == QLatin1String("surface")) {
             const QString expr = p.text(QStringLiteral("expression"));
-            scene->values = surfaceData(*sol, expr, p.text(QStringLiteral("unit")), deform);
+            const QString smoothing = p.text(QStringLiteral("smoothing"));
+            scene->values = surfaceData(*sol, expr, p.text(QStringLiteral("unit")), deform,
+                                        smoothing == QLatin1String("none")         ? Smoothing::None
+                                        : smoothing == QLatin1String("everywhere") ? Smoothing::Everywhere
+                                                                                   : Smoothing::Domains);
             if (!scene->values.error.isEmpty()) {
                 scene->problems << tr("%1: %2").arg(p.name(), scene->values.error);
                 continue;
@@ -2451,6 +2455,13 @@ bool MultiphysicsDoc::showPlotGroup(const QString& tag, QString* error)
             if (!scene->values.warning.isEmpty()) scene->problems << tr("%1: %2").arg(p.name(), scene->values.warning);
             scene->surface = true;
             scene->colors = p.text(QStringLiteral("colors"));
+            {
+                QString why;
+                const QString opacity = p.text(QStringLiteral("opacity")).trimmed();
+                const std::optional<double> o = evaluateConstant(opacity.isEmpty() ? QStringLiteral("1") : opacity, sol->parameters().scope, Dim(), &why);
+                if (!o) scene->problems << tr("%1's opacity: %2").arg(p.name(), why);
+                scene->opacity = o ? std::clamp(*o, 0.0, 1.0) : 1.0;
+            }
             scene->min = scene->values.min;
             scene->max = scene->values.max;
             if (p.text(QStringLiteral("range")) == QLatin1String("manual")) {

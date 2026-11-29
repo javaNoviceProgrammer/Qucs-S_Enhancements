@@ -29,6 +29,8 @@ struct FillUniforms {
     float corr[16];
     float center[2];
     float scale[2];
+    float opacity;   // (a surface's: fem_surface's)
+    float pad[3];
 };
 struct LineUniforms {
     float corr[16];
@@ -221,6 +223,7 @@ void GpuCanvas::drawTriangles(QPainter& p, Batch& b, bool surface)
     u.center[1] = float(c.y());
     u.scale[0] = float(2 * s / std::max(1, width()));
     u.scale[1] = float(2 * s / std::max(1, height()));
+    u.opacity = surface && a_view->a_plot ? float(a_view->a_plot->opacity) : 1.0f;
     const int offset = slot(&u, sizeof(u));
     if (offset < 0) return;
     QRhiGraphicsPipeline* pipeline = surface ? a_surface.get() : a_fill.get();
