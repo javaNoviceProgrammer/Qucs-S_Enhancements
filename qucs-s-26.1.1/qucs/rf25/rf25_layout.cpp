@@ -105,10 +105,16 @@ bool flagIn(const Node& node, const QString& key, bool fallback)
 
 double areaOf(const QPolygonF& polygon)
 {
+    // (Each corner taken from the first: a polygon's own size, not where it
+    //  lies, in the products. From the origin, a cell of 1 µm² 5 mm out had
+    //  terms of 2.5e7 µm² cancelling to it - some 1e-9 µm² of rounding, and
+    //  as much again of its centroid's, which moved its runs off their axis.)
+    if (polygon.isEmpty()) return 0;
+    const QPointF o = polygon.first();
     double twice = 0;
     for (int i = 0, n = polygon.size(); i < n; ++i) {
-        const QPointF& a = polygon.at(i);
-        const QPointF& b = polygon.at((i + 1) % n);
+        const QPointF a = polygon.at(i) - o;
+        const QPointF b = polygon.at((i + 1) % n) - o;
         twice += a.x() * b.y() - b.x() * a.y();
     }
     return std::abs(twice) / 2;
