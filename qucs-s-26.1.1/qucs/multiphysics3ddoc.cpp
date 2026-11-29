@@ -1251,10 +1251,11 @@ bool Multiphysics3DDoc::showPlotGroup(const QString& tag, QString* error)
 namespace {
 
 /// What field \a f is shown by: its variable - a magnetic field's |B|, its
-/// potential A a vector of no value of its own.
+/// potential A a vector of no value of its own; a flow's speed.
 QString shownVariable(const Field3& f)
 {
-    return f.tag + QLatin1Char('.') + (f.type == QLatin1String("magnetic") ? QStringLiteral("normB") : f.variable);
+    return f.tag + QLatin1Char('.')
+           + (f.type == QLatin1String("magnetic") ? QStringLiteral("normB") : f.type == QLatin1String("flow") ? QStringLiteral("U") : f.variable);
 }
 
 /// The expression plot group \a g colours by: its first coloured plot's.
@@ -1322,6 +1323,35 @@ bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fie
                 moved.props.insert(QStringLiteral("y"), t + QStringLiteral(".v"));
                 moved.props.insert(QStringLiteral("z"), t + QStringLiteral(".w"));
                 m.add(group, moved);
+                any = true;
+            }
+            continue;
+        }
+        if (f.type == QLatin1String("flow")) {
+            // Its speed on a slice with streamlines from its boundaries; its
+            // pressure on them.
+            const QString t = f.tag;
+            Node g = m.make(QStringLiteral("plotgroup3d"));
+            g.label = tr("Velocity (%1)").arg(t);
+            if (const Node* added = m.add(results, g)) {
+                Node slice = m.make(QStringLiteral("slice"));
+                slice.props.insert(QStringLiteral("expression"), t + QStringLiteral(".U"));
+                slice.props.insert(QStringLiteral("colors"), QStringLiteral("rainbow"));
+                m.add(added->tag, slice);
+                Node lines = m.make(QStringLiteral("streamline"));
+                lines.props.insert(QStringLiteral("x"), t + QStringLiteral(".u"));
+                lines.props.insert(QStringLiteral("y"), t + QStringLiteral(".v"));
+                lines.props.insert(QStringLiteral("z"), t + QStringLiteral(".w"));
+                m.add(added->tag, lines);
+                any = true;
+            }
+            Node g2 = m.make(QStringLiteral("plotgroup3d"));
+            g2.label = tr("Pressure (%1)").arg(t);
+            if (const Node* added = m.add(results, g2)) {
+                Node plot = m.make(QStringLiteral("surface"));
+                plot.props.insert(QStringLiteral("expression"), t + QStringLiteral(".p"));
+                plot.props.insert(QStringLiteral("colors"), QStringLiteral("coolwarm"));
+                m.add(added->tag, plot);
                 any = true;
             }
             continue;
@@ -1412,6 +1442,10 @@ void Multiphysics3DDoc::fillPlotChoices()
         }
         if (f.type == QLatin1String("magnetic")) {
             for (const char* v : {"normB", "Bx", "By", "Bz", "normH", "Wm", "Az"}) a_plotBox->addItem(p + QString::fromLatin1(v));
+            continue;
+        }
+        if (f.type == QLatin1String("flow")) {
+            for (const char* v : {"U", "p", "u", "v", "w", "vort"}) a_plotBox->addItem(p + QString::fromLatin1(v));
             continue;
         }
         a_plotBox->addItem(p + f.variable);

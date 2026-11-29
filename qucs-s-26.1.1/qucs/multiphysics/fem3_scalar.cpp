@@ -186,6 +186,10 @@ private:
     std::vector<std::vector<Natural>> a_natural;  // by face
     std::vector<TerminalDef> a_terminals;
     std::vector<Expression> a_init;               // by domain
+    /// By domain: a fluid's velocity (heat's Fluid; invalid: none), and
+    /// whether any domain has one - its matrix then not symmetric.
+    std::vector<std::array<Expression, 3>> a_velocity;
+    bool a_moving = false;
     std::vector<double> a_volume;                 // by domain (m³)
     bool a_self = false;
     bool a_polarized = false;   // a piezoelectric solid's polarization (es)
@@ -241,6 +245,8 @@ bool ScalarProblem3::setup(QString* error)
     a_natural.assign(F, {});
     a_terminals.clear();
     a_init.assign(D, Expression());
+    a_velocity.assign(D, {});
+    a_moving = false;
     // Each domain's volume (m³), for a total power spread over some.
     a_volume.assign(D, 0);
     {
@@ -259,7 +265,7 @@ bool ScalarProblem3::setup(QString* error)
         const QVector<int> picked = resolveSelection3(topo, model, k->selection, feature.selection(), &why);
         if (!why.isEmpty()) problem(tr("%1: %2").arg(feature.name(), why));
         if (k->selection == Level::Domain) {
-            if (feature.type == modelFeature) {
+            if (feature.type == modelFeature || (a_heat && feature.type == QLatin1String("heat/fluid"))) {
                 for (int d : picked) modelOf[std::size_t(d)] = &feature;
                 continue;
             }
@@ -486,6 +492,39 @@ bool ScalarProblem3::setup(QString* error)
                 if (er.isValid() && ec.isValid())
                     coef.capacity[std::size_t(d)] = Expression::compile(QStringLiteral("(") + rho + QStringLiteral(")*(") + cp + QLatin1Char(')'),
                                                                        a_s.pointScope());
+            }
+            // A fluid: the heat its velocity carries, ρ Cp u·∇T (the plane's).
+            if (feat->type == QLatin1String("heat/fluid")) {
+                if (!coef.capacity[std::size_t(d)].isValid())
+                    problem(tr("domain %1: a fluid's density and heat capacity are needed - the heat it carries is ρ Cp u·∇T").arg(d + 1));
+                QString u[3];
+                if (feat->text(QStringLiteral("velocity")) == QLatin1String("user")) {
+                    u[0] = feat->text(QStringLiteral("ux"));
+                    u[1] = feat->text(QStringLiteral("uy"));
+                    u[2] = feat->text(QStringLiteral("uz"));
+                } else {
+                    const QStringList tags = feat->list(QStringLiteral("flow"));
+                    const QString tag = tags.isEmpty() ? QStringLiteral("spf") : tags.first();
+                    const int fi = a_s.fieldIndex(tag);
+                    if (fi < 0 || a_s.fields()[std::size_t(fi)].type != QLatin1String("flow")) {
+                        problem(tr("%1: there is no laminar flow %2 (enabled) to take its velocity from").arg(feat->name(), tag));
+                        continue;
+                    }
+                    u[0] = tag + QStringLiteral(".u");
+                    u[1] = tag + QStringLiteral(".v");
+                    u[2] = tag + QStringLiteral(".w");
+                }
+                const char* keys[3] = {"ux", "uy", "uz"};
+                std::array<Expression, 3> e;
+                bool ok = true;
+                for (int a = 0; a < 3; ++a) {
+                    e[std::size_t(a)] = compile(u[a].trimmed().isEmpty() ? QStringLiteral("0[m/s]") : u[a], *feat, QString::fromLatin1(keys[a]));
+                    ok = ok && e[std::size_t(a)].isValid();
+                }
+                if (ok) {
+                    a_velocity[std::size_t(d)] = e;
+                    a_moving = true;
+                }
             }
         }
     }
@@ -797,6 +836,8 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
             const bool polarized = std::size_t(d) < pol[0]->size() && (*pol[0])[std::size_t(d)].isValid();
             // (A step in time's capacity, ρ Cp.)
             const bool massed = mass != 0 && coef.capacity[std::size_t(d)].isValid();
+            const std::array<Expression, 3>& vel = a_velocity[std::size_t(d)];
+            const bool moving = vel[0].isValid();
             const Expression& cap = coef.capacity[std::size_t(d)];
             double capv = massed && cap.isConstant() ? cap.constant() : 0;
             std::fill(K.begin(), K.end(), 0.0);
@@ -813,7 +854,7 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                 PrismShape s;
                 prismShapeAt(sp.order(), qp[0], qp[1], qp[2], s);
                 for (int i = 0; i < per; ++i) Space3::gradient(m, s.dxi[i], s.deta[i], s.dzeta[i], &grads[std::size_t(3 * i)]);
-                if (!constant || sourced || polarized || (massed && !cap.isConstant())) ev.at(e, qp[0], qp[1], qp[2], m.x);
+                if (!constant || sourced || polarized || moving || (massed && !cap.isConstant())) ev.at(e, qp[0], qp[1], qp[2], m.x);
                 if (polarized) {
                     double P[3];
                     for (int c = 0; c < 3; ++c) {
@@ -857,6 +898,56 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                 if (!constant)
                     for (int k = 0; k < 9; ++k) C[k] = c[std::size_t(k)].isConstant() ? c[std::size_t(k)].constant() : ev.eval(c[std::size_t(k)]);
                 if (massed && !cap.isConstant()) capv = ev.eval(cap);
+                // A fluid's: ∫ N_i ρCp u·∇N_j, streamline upwind (SUPG) - the
+                // test function N_i + τ u·∇N_i on what is not conduction, its
+                // capacity too, τ = h/(2 ρCp |u|) (coth Pe - 1/Pe), Pe = ρCp
+                // |u| h / 2k, h the prism's size along the flow (a quadratic
+                // one's half). (The residual's conduction left out: a
+                // quadratic prism's second derivatives the plane's are not.)
+                if (moving) {
+                    double uq[3];
+                    for (int a = 0; a < 3; ++a) {
+                        uq[a] = ev.eval(vel[std::size_t(a)]);
+                        if (!std::isfinite(uq[a])) uq[a] = 0;
+                    }
+                    const double rc = cap.isValid() ? (cap.isConstant() ? cap.constant() : ev.eval(cap)) : 0.0;
+                    const double speed = std::sqrt(uq[0] * uq[0] + uq[1] * uq[1] + uq[2] * uq[2]);
+                    if (speed > 0 && std::isfinite(rc) && rc > 0) {
+                        PrismShape s1;
+                        prismShapeAt(1, qp[0], qp[1], qp[2], s1);
+                        double sum = 0;
+                        for (int k = 0; k < 6; ++k) {
+                            double g1[3];
+                            Space3::gradient(m, s1.dxi[k], s1.deta[k], s1.dzeta[k], g1);
+                            sum += std::abs(uq[0] * g1[0] + uq[1] * g1[1] + uq[2] * g1[2]);
+                        }
+                        const double h = (sum > 0 ? 2 * speed / sum : 0) / sp.order();
+                        const double kk = std::max(a_scale * (C[0] + C[4] + C[8]) / 3, 1e-300);
+                        const double pe = rc * speed * h / (2 * kk);
+                        const double xi = pe > 1e-3 ? 1 / std::tanh(pe) - 1 / pe : pe / 3;
+                        const double tau = h * xi / (2 * rc * speed);
+                        double src = 0;
+                        if (sourced) {
+                            for (const Expression& sv : sources) src += ev.eval(sv);
+                            src *= coef.sourceScale[std::size_t(d)];
+                            if (!std::isfinite(src)) src = 0;
+                        }
+                        std::vector<double> adv(static_cast<std::size_t>(per)), P(static_cast<std::size_t>(per));
+                        for (int j = 0; j < per; ++j) {
+                            const double* gj = &grads[std::size_t(3 * j)];
+                            const double ug = uq[0] * gj[0] + uq[1] * gj[1] + uq[2] * gj[2];
+                            adv[std::size_t(j)] = rc * ug;
+                            P[std::size_t(j)] = tau * ug;
+                        }
+                        for (int i = 0; i < per; ++i) {
+                            for (int j = 0; j < per; ++j) {
+                                K[std::size_t(i * per + j)] += w * (s.n[i] + P[std::size_t(i)]) * adv[std::size_t(j)];
+                                if (massed) Me[std::size_t(i * per + j)] += w * P[std::size_t(i)] * rc * s.n[j];
+                            }
+                            Fe[std::size_t(i)] += w * P[std::size_t(i)] * src;
+                        }
+                    }
+                }
                 if (sp.order() == 1) {
                     // A linear prism lumped: its in-plane term's factor along z,
                     // ∫ L_k L_l dz, and its vertical term's in the plane, ∫ T_a
@@ -1125,7 +1216,8 @@ bool ScalarProblem3::solve(const Options3& o, QString* error)
             if (!sys.solve(r, delta, name, &a_s.log, error)) return false;
             x += delta;
         } else {
-            if (!sys.factorize(a.A, o.solver, 1, o.tolerance, name, &a_s.log, error)) return false;
+            // (A fluid's heat carried: its matrix not symmetric.)
+            if (!sys.factorize(a.A, o.solver, 1, o.tolerance, name, &a_s.log, error, !a_moving)) return false;
             if (!sys.solve(b, x, name, &a_s.log, error)) return false;
         }
         // The field: each dof's equation's value, or its fixed one.

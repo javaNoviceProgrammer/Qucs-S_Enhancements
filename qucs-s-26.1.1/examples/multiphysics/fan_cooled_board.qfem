@@ -1,0 +1,43 @@
+{
+    "format": "qucs-s multiphysics 1",
+    "title": "Three chips on a board, cooled by a fan",
+    "description": "A side view of a channel 20 mm high over a board, 50 mm deep: a small fan at its left blows room air (by its linear curve, 0.1 Pa at no flow, 0.2 l/s free) over three chips of 0.1 W each, out at its right. Laminar Flow finds where the fan's curve meets the channel's resistance (spf.Q_fan1, spf.dp_fan1) and the air's path round the chips - an eddy behind each -, Heat Transfer the heat it carries off them (Fluid on the air, the chips' own conduction). A Reynolds number of about 180: laminar, as the physics is (the air drawn in from rest, its pressure ½ρu² less where it comes in). A real fan's air, ten times faster, is turbulent: there a laminar model is indicative, a heat transfer coefficient (Heat Flux, convective) the usual first estimate.",
+    "parameters": [
+        {"name": "P", "expression": "0.1[W]", "description": "each chip's power"},
+        {"name": "depth", "expression": "50[mm]", "description": "the channel's depth (the model's thickness)"},
+        {"name": "dp0", "expression": "0.1[Pa]", "description": "the fan's static pressure at no flow"},
+        {"name": "Qmax", "expression": "2e-4[m^3/s]", "description": "the fan's free delivery"},
+        {"name": "Tin", "expression": "293.15[K]", "description": "the room air's temperature"}
+    ],
+    "components": [{
+        "unit": "mm",
+        "thickness": "depth",
+        "geometry": [
+            {"type": "rectangle", "label": "channel", "size": ["100", "20"]},
+            {"type": "rectangle", "label": "chip1", "position": ["20", "0"], "size": ["10", "4"]},
+            {"type": "rectangle", "label": "chip2", "position": ["45", "0"], "size": ["10", "4"]},
+            {"type": "rectangle", "label": "chip3", "position": ["70", "0"], "size": ["10", "4"]},
+            {"type": "form union"}
+        ],
+        "materials": [
+            {"label": "air", "rho": "1.204[kg/m^3]", "Cp": "1005[J/(kg*K)]", "k": "0.0257[W/(m*K)]", "mu": "1.814e-5[Pa*s]",
+             "selection": {"only": ["channel"]}},
+            {"label": "package", "k": "20[W/(m*K)]", "rho": "2500[kg/m^3]", "Cp": "800[J/(kg*K)]", "selection": {"only": ["chip1", "chip2", "chip3"]}}
+        ],
+        "physics": [
+            {"type": "flow", "tag": "spf", "label": "Air", "selection": {"only": ["channel"]}, "features": [
+                {"type": "fan", "label": "Fan", "direction": ["1", "0"], "dp0": "dp0", "Qmax": "Qmax", "selection": {"box": [-0.01, -0.01, 0.01, 20.01]}},
+                {"type": "outlet", "label": "Out", "selection": {"box": [99.99, -0.01, 100.01, 20.01]}}
+            ]},
+            {"type": "heat", "tag": "ht", "label": "Heat", "features": [
+                {"type": "fluid", "label": "Air", "selection": {"only": ["channel"]}},
+                {"type": "source", "label": "Chips", "kind": "power", "P0": "3*P", "selection": {"only": ["chip1", "chip2", "chip3"]}},
+                {"type": "temperature", "label": "Room air", "T0": "Tin", "selection": {"box": [-0.01, -0.01, 0.01, 20.01]}}
+            ]}
+        ],
+        "mesh": {"size": "normal", "features": [
+            {"type": "size", "level": "domain", "selection": {"only": ["chip1", "chip2", "chip3"]}, "hmax": "1"}
+        ]}
+    }],
+    "studies": [{"type": "study", "label": "Fan on", "steps": [{"type": "stationary"}]}]
+}

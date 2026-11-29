@@ -2832,6 +2832,31 @@ private slots:
         QVERIFY(!Multiphysics3DDoc::addDefaultPlots(m, fields));
     }
 
+    /// A laminar flow's default plots: its speed on a slice with streamlines
+    /// of its velocity, its pressure on its boundaries.
+    void aFlowsDefaultPlots()
+    {
+        Model m = Model::blank3d();
+        qucs_s::fem::Field3 flow;
+        flow.tag = QStringLiteral("spf");
+        flow.type = QStringLiteral("flow");
+        flow.variable = QStringLiteral("u");
+        flow.components = {QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("w"), QStringLiteral("p")};
+        QVERIFY(Multiphysics3DDoc::addDefaultPlots(m, {flow}));
+        QStringList labels, kinds;
+        for (const FNode& g : m.results().children) {
+            if (g.type != QLatin1String("plotgroup3d")) continue;
+            labels << g.label;
+            for (const FNode& p : g.children)
+                kinds << p.type + QLatin1Char(':')
+                             + (p.type == QLatin1String("streamline") ? p.text(QStringLiteral("x")) + QLatin1Char(',') + p.text(QStringLiteral("y")) + QLatin1Char(',')
+                                                                            + p.text(QStringLiteral("z"))
+                                                                      : p.text(QStringLiteral("expression")));
+        }
+        QCOMPARE(labels, (QStringList{"Velocity (spf)", "Pressure (spf)"}));
+        QCOMPARE(kinds, (QStringList{"slice:spf.U", "streamline:spf.u,spf.v,spf.w", "surface:spf.p"}));
+    }
+
     /// A part's visibility by the tools - fem_edit set 'visibility', fem_describe
     /// giving it, undo_history naming the step, undo 'to' it - and a part
     /// chosen lighting what it owns, never what is hidden or framed.

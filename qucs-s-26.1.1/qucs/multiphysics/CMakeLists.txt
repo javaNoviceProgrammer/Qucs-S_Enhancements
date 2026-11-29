@@ -27,6 +27,7 @@ set(FEM_SRCS
   fem_scalar.cpp
   fem3_scalar.cpp
   fem3_solid.cpp
+  fem3_flow.cpp
   fem3_magnetic.cpp
   fem3_ams.cpp
   fem3_bands.cpp
@@ -50,6 +51,7 @@ set(FEM_SRCS
   fem_optics.cpp
   fem_line.cpp
   fem_pde.cpp
+  fem_flow.cpp
   fem_process.cpp
   fem_process_dopants.cpp
   fem_process_ions.cpp

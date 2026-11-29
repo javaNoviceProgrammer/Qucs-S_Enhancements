@@ -331,7 +331,7 @@ QList<NodeKind> makeKinds()
           shownIf(expr(QStringLiteral("thickness"), tr("Out-of-plane thickness"), QStringLiteral("m"), QStringLiteral("1[m]"),
                        tr("What a charge, a current, a power or a force of the 2D model is for: per this length out of the plane")),
                   QStringLiteral("space=2D"))},
-         {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"),
+         {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
           QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
           QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
           QStringLiteral("waves3t")},
@@ -940,6 +940,7 @@ QList<NodeKind> makeKinds()
           spatial(QStringLiteral("k"), tr("Thermal conductivity k"), QStringLiteral("W/(m*K)"), QString(), tensor),
           spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QString()),
           spatial(QStringLiteral("Cp"), tr("Heat capacity Cp"), QStringLiteral("J/(kg*K)"), QString()),
+          spatial(QStringLiteral("mu"), tr("Dynamic viscosity µ"), QStringLiteral("Pa*s"), QString(), tr("A fluid's: what laminar flow takes")),
           spatial(QStringLiteral("tand"), tr("Loss tangent tan δ"), QString(), QString(),
                   tr("Of a dielectric: a line's conductance per metre G = ω C tan δ. %1").arg(alongAxes)),
           spatial(QStringLiteral("mur"), tr("Relative permeability µr"), QString(), QString(), tensor),
@@ -1161,8 +1162,9 @@ QList<NodeKind> makeKinds()
          {selectionProp(),
           choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")}, {tr("Linear"), tr("Quadratic")},
                  QStringLiteral("2"))},
-         {QStringLiteral("heat/solid"), QStringLiteral("heat/init"), QStringLiteral("heat/source"), QStringLiteral("heat/insulation"),
-          QStringLiteral("heat/temperature"), QStringLiteral("heat/flux"), QStringLiteral("heat/radiation"), QStringLiteral("heat/linesource")},
+         {QStringLiteral("heat/solid"), QStringLiteral("heat/fluid"), QStringLiteral("heat/init"), QStringLiteral("heat/source"),
+          QStringLiteral("heat/insulation"), QStringLiteral("heat/temperature"), QStringLiteral("heat/flux"), QStringLiteral("heat/radiation"),
+          QStringLiteral("heat/linesource")},
          {QStringLiteral("heat/solid"), QStringLiteral("heat/insulation"), QStringLiteral("heat/init")}, false, false, QStringLiteral("ht"),
          tr("The temperature T of conduction: ρ Cp ∂T/∂t - ∇·(k ∇T) = Q (at steady state without its first term).")});
     add({QStringLiteral("heat/solid"), tr("Solid"), QStringLiteral("ht"), QStringLiteral("domainfeature"), Level::Domain,
@@ -1177,6 +1179,34 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("sld"),
          tr("q = -k ∇T on its domains; k (and for a study in time ρ and Cp) from their material or as given - k a tensor too: a "
             "laminate's in its plane and across it, a crystal's along its axes.")});
+    {
+        P flowTag;
+        flowTag.key = QStringLiteral("flow");
+        flowTag.label = tr("Laminar flow");
+        flowTag.kind = P::Physics;
+        flowTag.defaultValue = QJsonArray{QStringLiteral("spf")};
+        flowTag.tooltip = tr("The laminar flow whose velocity carries the heat");
+        flowTag.showIf = QStringLiteral("velocity=flow");
+        add({QStringLiteral("heat/fluid"), tr("Fluid"), QStringLiteral("ht"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(none), source,
+              shownIf(spatial(QStringLiteral("k"), tr("Thermal conductivity k"), QStringLiteral("W/(m*K)"), QStringLiteral("0.0257[W/(m*K)]")),
+                      QStringLiteral("source=user")),
+              shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")),
+                      QStringLiteral("source=user")),
+              shownIf(spatial(QStringLiteral("Cp"), tr("Heat capacity Cp"), QStringLiteral("J/(kg*K)"), QStringLiteral("1005[J/(kg*K)]")),
+                      QStringLiteral("source=user")),
+              choice(QStringLiteral("velocity"), tr("Velocity"), {QStringLiteral("flow"), QStringLiteral("user")},
+                     {tr("A laminar flow's"), tr("User defined")}, QStringLiteral("flow")),
+              flowTag,
+              shownIf(spatial(QStringLiteral("ux"), tr("Velocity ux"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
+              shownIf(spatial(QStringLiteral("uy"), tr("Velocity uy"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
+              inSpaces(shownIf(spatial(QStringLiteral("uz"), tr("Velocity uz"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
+                       Spaces::ThreeD)},
+             {}, {}, false, false, QStringLiteral("fld"),
+             tr("Heat a moving fluid carries as it conducts: ρ Cp (∂T/∂t + u·∇T) - ∇·(k ∇T) = Q, u a laminar flow's velocity (or as "
+                "given) - streamline upwind stabilized (SUPG), so a flow fast against its conduction stays smooth. Its ρ and Cp "
+                "needed at rest too.")});
+    }
     add({QStringLiteral("heat/init"), tr("Initial Values"), QStringLiteral("ht"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), spatial(QStringLiteral("T0"), tr("Temperature T"), QStringLiteral("K"), QStringLiteral("293.15[K]"),
                                    tr("Of x and y: where a study in time starts, and Newton's first guess"))},
@@ -1366,6 +1396,112 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("dmp"),
          tr("A solid's damping in a Frequency Domain step: (K (1 + jη) + jω (αdM M + βdK K) - ω² M) u = F. At rest and in its "
             "eigenfrequencies it does nothing.")});
+
+    // Laminar flow.
+    add({QStringLiteral("flow"), tr("Laminar Flow"), QStringLiteral("physics"), QStringLiteral("flow"), Level::Domain,
+         {selectionProp(),
+          flag(QStringLiteral("inertia"), tr("Inertia (Navier-Stokes)"), true,
+               tr("Its inertial term ρ(u·∇)u: off, Stokes (creeping) flow - slow, viscous, linear"))},
+         {QStringLiteral("flow/fluid"), QStringLiteral("flow/init"), QStringLiteral("flow/wall"), QStringLiteral("flow/inlet"),
+          QStringLiteral("flow/outlet"), QStringLiteral("flow/symmetry"), QStringLiteral("flow/fan"), QStringLiteral("flow/force")},
+         {QStringLiteral("flow/fluid"), QStringLiteral("flow/wall"), QStringLiteral("flow/init")}, false, false, QStringLiteral("spf"),
+         tr("The velocity (u, v) and pressure p of an incompressible Newtonian fluid: ρ(∂u/∂t + (u·∇)u) = -∇p + µ∇²u + F, ∇·u = 0 - "
+            "on Taylor-Hood elements (the velocity quadratic, the pressure linear), by Newton's method; in the plane, about an "
+            "axis, or in 3D (u, v, w) on prisms. Laminar: no turbulence model - air through a fan (a Reynolds number of 10⁴ and more) is turbulent, and what it "
+            "gives there is indicative. Heat Transfer's Fluid takes its velocity.")});
+    add({QStringLiteral("flow/fluid"), tr("Fluid Properties"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(), source,
+          shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")),
+                  QStringLiteral("source=user")),
+          shownIf(spatial(QStringLiteral("mu"), tr("Dynamic viscosity µ"), QStringLiteral("Pa*s"), QStringLiteral("1.814e-5[Pa*s]"),
+                          tr("Of the temperature too (ht.T): taken where it is, its gradient's own term left out")),
+                  QStringLiteral("source=user"))},
+         {}, {}, false, false, QStringLiteral("fp"),
+         tr("ρ and µ on its domains, from their material or as given.")});
+    add({QStringLiteral("flow/init"), tr("Initial Values"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(),
+          spatial(QStringLiteral("u0"), tr("Velocity u (x)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")),
+          spatial(QStringLiteral("v0"), tr("Velocity v (y)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")),
+          inSpaces(spatial(QStringLiteral("w0"), tr("Velocity w (z)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), Spaces::ThreeD),
+          spatial(QStringLiteral("p0"), tr("Pressure p"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"))},
+         {}, {}, false, false, QStringLiteral("init"), tr("The velocity and pressure at the start: a study in time's, and Newton's first guess.")});
+    add({QStringLiteral("flow/wall"), tr("Wall"), QStringLiteral("spf"), QStringLiteral("ground"), Level::Boundary,
+         {selectionProp(),
+          flag(QStringLiteral("moving"), tr("Moving wall"), false, tr("The wall moves along itself (a lid, a belt): the fluid on it moves with it")),
+          shownIf(spatial(QStringLiteral("uw"), tr("Wall velocity uw (x)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("moving=true")),
+          shownIf(spatial(QStringLiteral("vw"), tr("Wall velocity vw (y)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("moving=true")),
+          inSpaces(shownIf(spatial(QStringLiteral("ww"), tr("Wall velocity ww (z)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("moving=true")),
+                   Spaces::ThreeD)},
+         {}, {}, false, false, QStringLiteral("wall"),
+         tr("No slip: the fluid at rest on it, or moving with it. Where no other condition is - on the boundaries of the flow; "
+            "an interior boundary, the fluid on both sides, only where chosen by its number or object: a thin wall.")});
+    add({QStringLiteral("flow/inlet"), tr("Inlet"), QStringLiteral("spf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none),
+          choice(QStringLiteral("kind"), tr("Given"), {QStringLiteral("normal"), QStringLiteral("velocity"), QStringLiteral("pressure")},
+                 {tr("Normal inflow velocity U0"), tr("Velocity (u0, v0)"), tr("Pressure p0")}, QStringLiteral("normal")),
+          shownIf(spatial(QStringLiteral("U0"), tr("Normal inflow velocity U0"), QStringLiteral("m/s"), QStringLiteral("0.1[m/s]"),
+                          tr("Into the domain, along its normal: of x, y and t - a developed channel's parabola across a height H, 6*U*y*(H-y)/H^2 (U its mean)")),
+                  QStringLiteral("kind=normal")),
+          shownIf(spatial(QStringLiteral("u0"), tr("Velocity u0 (x)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("kind=velocity")),
+          shownIf(spatial(QStringLiteral("v0"), tr("Velocity v0 (y)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("kind=velocity")),
+          inSpaces(shownIf(spatial(QStringLiteral("w0"), tr("Velocity w0 (z)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("kind=velocity")),
+                   Spaces::ThreeD),
+          shownIf(spatial(QStringLiteral("p0"), tr("Pressure p0"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"),
+                          tr("The total pressure of the fluid at rest outside, no viscous stress across it: where it comes in its "
+                             "pressure ρ(u·n)²/2 less (Navier-Stokes'), the flow through it what the pressure makes")),
+                  QStringLiteral("kind=pressure"))},
+         {}, {}, false, false, QStringLiteral("inl"),
+         tr("Where the fluid comes in: at a velocity given, or a pressure. spf.Q_<tag> the flow in through it.")});
+    add({QStringLiteral("flow/outlet"), tr("Outlet"), QStringLiteral("spf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none), spatial(QStringLiteral("p0"), tr("Pressure p0"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"))},
+         {}, {}, false, false, QStringLiteral("out"),
+         tr("Where the fluid leaves, at pressure p0, no viscous stress across it: µ ∂u/∂n - p n = -p0 n - a developed profile leaves "
+            "undisturbed; where an eddy brings fluid back in through it, the energy it would bring taken out (ρ/2 (u·n) u: p0 "
+            "its total pressure there). "
+            "spf.Q_<tag> the flow out through it.")});
+    add({QStringLiteral("flow/symmetry"), tr("Symmetry / Slip"), QStringLiteral("spf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none)}, {}, {}, false, false, QStringLiteral("sym"),
+         tr("No flow across it (u·n = 0), no shear along it: a line of symmetry, or a wall the fluid slips on.")});
+    {
+        P points;
+        points.key = QStringLiteral("points");
+        points.label = tr("Fan curve");
+        points.kind = P::Rows;
+        points.choiceLabels = {tr("Q (m³/s)"), tr("Δp (Pa)")};
+        points.defaultValue = QJsonArray();
+        points.tooltip = tr("Its datasheet's points: flow and pressure rise, the flow rising (numbers in m³/s and Pa, or with units) - "
+                            "straight between, held beyond");
+        points.showIf = QStringLiteral("curve=table");
+        add({QStringLiteral("flow/fan"), tr("Fan"), QStringLiteral("spf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none),
+              pair(QStringLiteral("direction"), tr("Blows toward"), QString(), QStringLiteral("1"), QStringLiteral("0"),
+                   tr("The direction it blows the air through the boundary (x, y); on the edge of the flow, in (an intake) or out "
+                      "(an exhaust)")),
+              inSpaces(expr(QStringLiteral("dirz"), tr("Blows toward, z"), QString(), QStringLiteral("0"), tr("A 3D model's direction's z")),
+                       Spaces::ThreeD),
+              choice(QStringLiteral("curve"), tr("Fan curve"), {QStringLiteral("linear"), QStringLiteral("table")},
+                     {tr("Linear: Δp0 at no flow, none at Qmax"), tr("Points (Q, Δp)")}, QStringLiteral("linear")),
+              shownIf(expr(QStringLiteral("dp0"), tr("Static pressure at no flow Δp0"), QStringLiteral("Pa"), QStringLiteral("50[Pa]")),
+                      QStringLiteral("curve=linear")),
+              shownIf(expr(QStringLiteral("Qmax"), tr("Free delivery Qmax"), QStringLiteral("m^3/s"), QStringLiteral("0.01[m^3/s]"),
+                           tr("The flow with no pressure against it. A 2D model's flow is through its out-of-plane thickness")),
+                      QStringLiteral("curve=linear")),
+              points,
+              expr(QStringLiteral("p0"), tr("Ambient pressure p0"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"),
+                   tr("On the edge of the flow: the pressure outside, the fan's other side"))},
+             {}, {}, false, false, QStringLiteral("fan"),
+             tr("A fan on a boundary: its pressure rise Δp(Q) by its curve, at the flow Q through it along its direction - inside the "
+                "flow (an interior boundary: a fan in a duct) a jump of Δp across it, on its edge (an intake or exhaust fan) the "
+                "pressure p0 ± Δp, the air drawn in from rest (its pressure ρ(u·n)²/2 less where it comes in). Q in m³/s: a 2D "
+                "model's through its thickness, about an axis all round. Its operating point spf.Q_<tag> and spf.dp_<tag>.")});
+    }
+    add({QStringLiteral("flow/force"), tr("Volume Force"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(none), spatial(QStringLiteral("Fx"), tr("Fx"), QStringLiteral("N/m^3"), QStringLiteral("0[N/m^3]")),
+          spatial(QStringLiteral("Fy"), tr("Fy"), QStringLiteral("N/m^3"), QStringLiteral("0[N/m^3]"),
+                  tr("Its weight: -spf.rho*g_const; buoyancy about a reference T0 (Boussinesq's): spf.rho*g_const*beta*(ht.T - T0)")),
+          inSpaces(spatial(QStringLiteral("Fz"), tr("Fz"), QStringLiteral("N/m^3"), QStringLiteral("0[N/m^3]"), tr("A 3D model's weight is along -z")),
+                   Spaces::ThreeD)},
+         {}, {}, false, false, QStringLiteral("vf"), tr("A force per volume on the fluid: its weight, buoyancy.")});
 
     // Magnetic fields.
     add({QStringLiteral("magnetic"), tr("Magnetic Fields"), QStringLiteral("physics"), QStringLiteral("mf"), Level::Domain,
@@ -4629,7 +4765,7 @@ QList<NodeKind> makeKinds()
         {QStringLiteral("semiconductor/impact"), {QStringLiteral("currents"), QStringLiteral("driving"), QStringLiteral("model"), QStringLiteral("an"), QStringLiteral("bn"), QStringLiteral("ap"), QStringLiteral("bp"), QStringLiteral("an2"), QStringLiteral("bn2"), QStringLiteral("ap2"), QStringLiteral("bp2"), QStringLiteral("E0"), QStringLiteral("betan"), QStringLiteral("betap"), QStringLiteral("Eph")}}};
     auto solvedIn3D = [](const QString& type) {
         if (semi3.count(type)) return true;
-        for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic"})
+        for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic", "flow"})
             if (type == QLatin1String(p) || type.startsWith(QLatin1String(p) + QLatin1Char('/'))) return true;
         return type == QLatin1String("study") || type == QLatin1String("stationary") || type == QLatin1String("transient")
                || type == QLatin1String("sweep") || type == QLatin1String("eigenfrequency") || type == QLatin1String("frequency");
@@ -4769,7 +4905,7 @@ QStringList childKinds(const Node& parent, unsigned space)
 
 QStringList physicsTypes()
 {
-    return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"),
+    return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
             QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
             QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
             QStringLiteral("waves3t")};

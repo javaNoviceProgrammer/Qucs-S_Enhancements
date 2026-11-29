@@ -97,6 +97,7 @@ QString tr(const char* text)
 
 const QStringList BasicKeys = {QStringLiteral("epsilonr"), QStringLiteral("tand"), QStringLiteral("sigma"),
                                   QStringLiteral("k"),        QStringLiteral("rho"),  QStringLiteral("Cp"),
+                                  QStringLiteral("mu"),
                                   QStringLiteral("mur"),      QStringLiteral("BH"),   QStringLiteral("Br"),
                                   QStringLiteral("E"),        QStringLiteral("nu"),   QStringLiteral("alpha"),
                                   QStringLiteral("n"),        QStringLiteral("kappa"), QStringLiteral("dndT"),
@@ -1639,12 +1640,12 @@ const QList<MaterialEntry>& builtinMaterials()
                {"Cp", "800[J/(kg*K)]"}}),
         // Fluids.
         entry("Air", "Fluids", "Dry air at 20 °C and 1 atm (an insulator: no conductivity)", {{"epsilonr", "1"}, {"k", "0.0257[W/(m*K)]"},
-              {"rho", "1.204[kg/m^3]"}, {"Cp", "1005[J/(kg*K)]"}, {"mur", "1"}, {"n", "1"}}),
+              {"rho", "1.204[kg/m^3]"}, {"Cp", "1005[J/(kg*K)]"}, {"mu", "1.814e-5[Pa*s]"}, {"mur", "1"}, {"n", "1"}}),
         with(entry("Water", "Fluids",
                    "Pure water at 20 °C; n and κ from 0.2 to 200 µm (Daimon and Masumura's Sellmeier to 1 µm, Hale and Querry's "
                    "beyond: 1.318 at 1550 nm, κ 1e-4 there - its absorption bands at 1.45, 1.94 and 2.95 µm)",
                    {{"epsilonr", "80.1"}, {"sigma", "5.5e-6[S/m]"}, {"k", "0.598[W/(m*K)]"}, {"rho", "998[kg/m^3]"}, {"Cp", "4182[J/(kg*K)]"},
-                    {"mur", "1"}, {"nrange", "0.2[um] 200[um]"}}),
+                    {"mu", "1.002e-3[Pa*s]"}, {"mur", "1"}, {"nrange", "0.2[um] 200[um]"}}),
              {{"n", waterIndex()}, {"kappa", waterExtinction()}}),
     };
     static const QList<MaterialEntry> held = heldOutsideRange(list);

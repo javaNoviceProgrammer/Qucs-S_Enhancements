@@ -1410,6 +1410,60 @@ private slots:
         QVERIFY(!doc->getDocChanged());
     }
 
+    // A fan blowing air over a heated chip, through Claude's tools: laminar
+    // flow and heat solved in turn, its default plots, its fan's operating
+    // point - and the chip cooler the harder the fan blows.
+    void aFanCoolsAChipThroughTheTools()
+    {
+        QJsonObject r = call("fem_describe", {{"what", "format"}});
+        QStringList types;
+        for (const QJsonValue& k : json(r).value("kinds").toArray()) types << k.toObject().value("type").toString();
+        for (const char* t : {"flow", "flow/fan", "flow/inlet", "flow/outlet", "flow/wall", "heat/fluid"}) QVERIFY2(types.contains(QString::fromLatin1(t)), t);
+        QVERIFY(json(r).value("format").toString().contains("Laminar flow (\"flow\", tag spf)"));
+        auto model = [](const QString& dp0) {
+            return QJsonDocument::fromJson(QStringLiteral(R"({"format": "qucs-s multiphysics 1",
+                "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "label": "duct", "size": ["40", "10"]},
+                    {"type": "rectangle", "label": "chip", "position": ["15", "0"], "size": ["10", "2"]}],
+                  "materials": [{"label": "air", "rho": "1.204[kg/m^3]", "mu": "1.814e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]",
+                                 "selection": {"only": ["duct"]}},
+                                {"label": "aluminium", "k": "200[W/(m*K)]", "rho": "2700[kg/m^3]", "Cp": "900[J/(kg*K)]", "selection": {"only": ["chip"]}}],
+                  "physics": [{"type": "flow", "tag": "spf", "selection": {"only": ["duct"]}, "features": [
+                      {"type": "fan", "direction": ["1", "0"], "dp0": "%1", "Qmax": "0.01[m^3/s]", "selection": {"box": [-0.01, -0.01, 0.01, 10.01]}},
+                      {"type": "outlet", "selection": {"box": [39.99, -0.01, 40.01, 10.01]}}]},
+                    {"type": "heat", "tag": "ht", "features": [
+                      {"type": "fluid", "selection": {"only": ["duct"]}},
+                      {"type": "source", "Q0": "1e6[W/m^3]", "selection": {"only": ["chip"]}},
+                      {"type": "temperature", "T0": "300[K]", "selection": {"box": [-0.01, -0.01, 0.01, 10.01]}}]}],
+                  "mesh": {"size": "normal"}}],
+                "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})").arg(dp0).toUtf8()).object();
+        };
+        double tmax[2] = {0, 0}, flow[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            r = call("fem_model", {{"action", "new"}, {"path", k == 0 ? "fan_weak" : "fan_strong"}, {"model", model(k == 0 ? "0.005[Pa]" : "0.02[Pa]")}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call("fem_solve");
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+            QVERIFY(doc && doc->solution());
+            tmax[k] = doc->solution()->global(QStringLiteral("ht.Tmax")).value_or(0);
+            flow[k] = doc->solution()->global(QStringLiteral("spf.Q_fan1")).value_or(0);
+            QVERIFY2(flow[k] > 0 && doc->solution()->global(QStringLiteral("spf.dp_fan1")).value_or(0) > 0, qPrintable(text(r)));
+            QVERIFY2(json(r).value("globals").toObject().contains("spf.Q_fan1"), qPrintable(text(r)));
+            QStringList groups;
+            for (const qucs_s::fem::Node& g : doc->model().results().children)
+                if (g.type == QLatin1String("plotgroup")) groups << g.name();
+            for (const char* g : {"Velocity (spf)", "Pressure (spf)", "Temperature (ht)"}) QVERIFY2(groups.contains(QString::fromUtf8(g)), qPrintable(groups.join(", ")));
+            // The air's speed read as the plots read it.
+            QJsonArray above;
+            above.append(QJsonArray{20, 6});
+            r = call("fem_evaluate", {{"expression", "spf.U"}, {"at", above}});
+            QVERIFY2(!failed(r) && json(r).value("values").toArray().first().toObject().value("SI").toDouble() > 0, qPrintable(text(r)));
+        }
+        qInfo("a fan cools a chip: %.4g m³/s, %.2f K; %.4g m³/s, %.2f K", flow[0], tmax[0], flow[1], tmax[1]);
+        QVERIFY2(flow[1] > 2 * flow[0], qPrintable(QStringLiteral("%1 against %2").arg(flow[1]).arg(flow[0])));
+        QVERIFY2(tmax[1] < tmax[0] && tmax[1] > 300, qPrintable(QStringLiteral("%1 K against %2 K").arg(tmax[1]).arg(tmax[0])));
+    }
+
     // An error as the model has it: said, nothing half done.
     void claudesToolsSayWhatIsWrong()
     {

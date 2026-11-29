@@ -284,7 +284,7 @@ qint64 patternNonzeros(const Space3& space, int threads)
 
 int componentsOf(const QString& type)
 {
-    return type == QLatin1String("solid") || type == QLatin1String("semiconductor") ? 3 : 1;
+    return type == QLatin1String("flow") ? 4 : type == QLatin1String("solid") || type == QLatin1String("semiconductor") ? 3 : 1;
 }
 
 Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components)
@@ -341,13 +341,14 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
     qint64 nonzeros[3] = {0, 0, 0};
     for (const Node* p : model.physics()) {
         if (!p->enabled) continue;
-        const int order = p->text(QStringLiteral("order")) == QLatin1String("2") && p->type != QLatin1String("semiconductor") ? 2 : 1;
+        const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor") ? 2 : 1;
         if (!spaces[order]) {
             spaces[order] = std::make_shared<Space3>(mesh, order);
             nonzeros[order] = patternNonzeros(*spaces[order]);
         }
         Estimate3 e = p->type == QLatin1String("magnetic") ? estimateMagnetic3(mesh, order, frequencies, solver, solvesOf(p))
-                                                           : estimateOn(*spaces[order], nonzeros[order], solver, componentsOf(p->type));
+                                                           : estimateOn(*spaces[order], nonzeros[order], p->type == QLatin1String("flow") ? QStringLiteral("direct") : solver,
+                                                                        componentsOf(p->type));
         if (p->type == QLatin1String("solid")) solidHarmonic(e, frequencies);
         e.physics = p->tag;
         e.name = p->name();
