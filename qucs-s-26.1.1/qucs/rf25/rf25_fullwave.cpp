@@ -1170,6 +1170,11 @@ struct Context {
         double weight = 1;
     };
     QList<QList<Part>> parts;
+    /// Each run that is a wall of a metal solved as its two faces, from a
+    /// cell along its edge up to the same cell of its top face, and the
+    /// wall's length along the edge, m: its current the side face's,
+    /// running up it (ownImpedances()).
+    QHash<int, double> wallLength;
     /// Each run with parts as one filament where its current is on the whole
     /// (and its image): what a pair far apart takes (staticPair()).
     QList<Filament> centroid, centroidImage;
@@ -2206,9 +2211,23 @@ template <typename Add> void ownImpedances(const Context& c, double f, Add rawAd
     // surface impedance of a quarter of its depth - 1/(sigma area) at direct
     // current, (1 + j)/(sigma delta) round its perimeter once the skin is
     // thinner.
+    // A metal's wall between its two faces is no bar but the metal's side
+    // face, the current that passes between the faces running up it: its
+    // surface impedance, the metal's whole behind it, over its length along
+    // the edge - Zs t/l, nothing where the metal is thin beside its skin
+    // depth and the faces are one metal. As a bar a tenth of its cell deep
+    // it was 1/(sigma area) at direct current, half an ohm along a cell 4
+    // µm long and 0.5 deep of 3 µm copper: what an internal port or a via
+    // drives into one face reached the other through it, and a strip of
+    // such copper fed from below read R 1.1 % over its own at 0.2 GHz at 10
+    // across, 1.8 % at 20, where its cross-section solved rises 0.15 %.
     for (const Via& v : c.vias) {
         const Filament& run = c.runs.at(v.run);
-        if (v.side > 0 && run.sigma > 0) rawAdd(v.run, v.run, surfaceImpedance(run.sigma, v.side / 4, f) * run.length() / (4 * v.side));
+        if (!(run.sigma > 0)) continue;
+        if (const double along = c.wallLength.value(v.run, 0.0); along > 0)   // (a metre's slab: the half space)
+            rawAdd(v.run, v.run, surfaceImpedance(run.sigma, 1.0, f) * run.length() / along);
+        else if (v.side > 0)
+            rawAdd(v.run, v.run, surfaceImpedance(run.sigma, v.side / 4, f) * run.length() / (4 * v.side));
     }
 }
 
@@ -4997,7 +5016,17 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     int grounded = 0;
     QSet<int> walled;   // (the runs that are a metal's walls, between its faces)
     for (const ViaRun& v : viaRuns) {
-        if (!v.cells.isEmpty() && v.cells.first() >= thick.cells) walled << int(c.runs.size());
+        if (!v.cells.isEmpty() && v.cells.first() >= thick.cells) {
+            walled << int(c.runs.size());
+            // (Its cells' sides along the edge: the first of each outline,
+            //  as thickened() stands it.)
+            double along = 0;
+            for (const int cell : v.cells) {
+                const QPolygonF& o = mesh.cells.at(cell).outline;
+                if (o.size() >= 2) along += std::hypot(o.at(1).x() - o.at(0).x(), o.at(1).y() - o.at(0).y());
+            }
+            if (along > 0) c.wallLength.insert(int(c.runs.size()), along * micrometre);
+        }
         Via via;
         via.run = int(c.runs.size());
         via.span = v.span;
