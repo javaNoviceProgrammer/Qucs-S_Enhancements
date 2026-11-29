@@ -1619,9 +1619,10 @@ private slots:
     }
 
     // A strip of four turns of 45 degrees, 10 µm wide, its segments 35 and
-    // 25 µm long - 15.29 squares by a finite-volume solve of its own mesh's
-    // cells - the same at 10, 20 and 40 across, and its far end driven
-    // across its whole face as its near one is. Its turned cells' corners
+    // 25 µm long - 15.25 squares by order-one finite elements on its five
+    // trapezoids, 8 to 64 across (15.226, 15.243, 15.248, 15.250), extrapolated
+    // - the same at 10, 20 and 40 across, and its far end driven across its
+    // whole face as its near one is. Its turned cells' corners
     // were snapped as the axes' lines are, a nanometre's runs of them
     // chained over several at 20 across: its far face 2 nm off its line,
     // one of its 22 cells driven, and 15.9, 16.7 and 16.9 squares.
@@ -1643,9 +1644,42 @@ private slots:
             QVERIFY2(loop.ok(), qPrintable(loop.problems.join(" | ")));
             const double squares = loop.rDc * 5.8e7 * 1e-6;
             const QRegularExpressionMatch m = faces.match(loop.lines.join(' '));
-            QVERIFY2(m.hasMatch() && m.captured(1) == m.captured(2) && std::abs(squares / 15.29 - 1) < 3e-3,
+            QVERIFY2(m.hasMatch() && m.captured(1) == m.captured(2) && std::abs(squares / 15.25 - 1) < 3e-3,
                      qPrintable(QStringLiteral("%1 across: %2 squares; %3").arg(across).arg(squares).arg(loop.lines.join(" | "))));
         }
+    }
+
+    // A trace along x drawn as a polygon with a jog of 45 degrees shorter
+    // than it is wide - 10 µm wide, the jog 4.95 µm long, its two arms
+    // overlapping across it - its R its own as a strip's, 20.38 squares at 10
+    // across. The slab both arms share was taken as a crossing of a conductor
+    // running across the slabs, its sides tested at their middles alone, and
+    // meshed by its length: cells 20.35 µm long both ways, 192 cells, 19.84
+    // squares.
+    void aJogShorterThanItsTraceIsWideIsMeshedAsTheTrace()
+    {
+        const rf::Stack stack = grounded(1, 100e-6, 1e-6, 5.8e7);
+        const QPolygonF spine({QPointF(0, 0), QPointF(100, 0), QPointF(103.5, 3.5), QPointF(203.5, 3.5)});
+        rf::Conductor strip;
+        strip.layer = QStringLiteral("M1");
+        strip.spine = spine;
+        strip.spineWidth = 10;
+        strip.outline = rf::stripOutline(spine, 10);
+        rf::Conductor polygon;
+        polygon.layer = QStringLiteral("M1");
+        polygon.outline = strip.outline;
+        rf::MeshSettings how;
+        how.cellsAcross = 10;
+        const auto squares = [&](const rf::Conductor& c, int* cells) {
+            const rf::Mesh mesh = rf::meshOf({c}, how, stack, 1e9);
+            *cells = int(mesh.cells.size());
+            const rf::Inductance loop = rf::inductanceOf(mesh, {c}, stack, spine.first(), spine.last());
+            return loop.ok() ? loop.rDc * 5.8e7 * 1e-6 : -1.0;
+        };
+        int asStrip = 0, asPolygon = 0;
+        const double s = squares(strip, &asStrip), p = squares(polygon, &asPolygon);
+        QVERIFY2(s > 0 && std::abs(p / s - 1) < 5e-3 && asPolygon > 1000,
+                 qPrintable(QStringLiteral("%1 squares in %2 cells as a polygon, %3 in %4 as a strip").arg(p).arg(asPolygon).arg(s).arg(asStrip)));
     }
 
     // A layout's loop is where it is drawn's no more than its rounding: a

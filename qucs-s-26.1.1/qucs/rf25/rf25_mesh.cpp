@@ -673,29 +673,6 @@ QList<Slab> piecesOf(const QPolygonF& outline, double merge = 0, double* moved =
     return chosen.slabs;
 }
 
-/// The centroid of \a outline, whose area is \a area (> 0).
-QPointF centroidOf(const QPolygonF& outline, double area)
-{
-    // (From its first corner, as areaOf() is: from the origin, a taper's
-    //  cells 5 mm out had their centroids some 1e-7 µm off, two runs along
-    //  one row of them were no longer on one axis, and their mutual was
-    //  taken as two runs side by side - 5.5 % over; the taper's L 0.05 %
-    //  under its own at the origin, and 0.3 % 14 cm out.)
-    if (outline.isEmpty()) return QPointF();
-    const QPointF o = outline.first();
-    double cx = 0, cy = 0, twice = 0;
-    const int n = int(outline.size());
-    for (int i = 0; i < n; ++i) {
-        const QPointF p = outline.at(i) - o, q = outline.at((i + 1) % n) - o;
-        const double cross = p.x() * q.y() - q.x() * p.y();
-        twice += cross;
-        cx += (p.x() + q.x()) * cross;
-        cy += (p.y() + q.y()) * cross;
-    }
-    if (!(std::abs(twice) > 1e-12 * area)) return outline.boundingRect().center();
-    return o + QPointF(cx / (3 * twice), cy / (3 * twice));
-}
-
 /// A strip's quadrilaterals along its centreline (Conductor::spine): each
 /// segment's left and right corners at its two ends, mitred as
 /// stripOutline() makes its outline. Empty where a segment's side runs back

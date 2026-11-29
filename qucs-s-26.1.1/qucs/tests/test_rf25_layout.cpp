@@ -2490,6 +2490,28 @@ private slots:
                                     .arg(fs[k] / 1e9).arg(lp.gamma.real()).arg(lp.gamma.imag() / k0).arg(alpha).arg(beta / k0)));
         }
     }
+    // A polygon's area and centroid are its own wherever it lies: a cell of
+    // 0.074 µm² 5 mm and 14 cm out as at the origin, to its corners' own
+    // rounding - the mesh's cells' and the dielectric's panels' alike. From
+    // the origin, products of 2.5e7 µm² cancelling to it, its area was 1.5e-8
+    // off 5 mm out and 1.5e-5 14 cm out, its centroid 2.4e-5 µm and 0.5 µm
+    // (outside it).
+    void aPolygonsAreaIsItsOwnWhereverItLies()
+    {
+        const QPolygonF cell({QPointF(0, 0), QPointF(0.35, 0), QPointF(0.35, 0.175), QPointF(0.1, 0.3)});
+        const double here = rf::areaOf(cell);
+        QCOMPARE(here, 0.074375);
+        const QPointF middle = rf::centroidOf(cell, here);
+        for (const QPointF& shift : {QPointF(5000.25, -3000.5), QPointF(1e5, 1e5)}) {
+            const QPolygonF moved = cell.translated(shift);
+            const double there = rf::areaOf(moved);
+            const QPointF off = rf::centroidOf(moved, there) - shift - middle;
+            QVERIFY2(std::abs(there / here - 1) < 1e-9 && std::hypot(off.x(), off.y()) < 1e-9,
+                     qPrintable(QStringLiteral("at %1, %2 µm: %3 µm², its centroid %4, %5 µm off")
+                                    .arg(shift.x()).arg(shift.y()).arg(there, 0, 'g', 15).arg(off.x()).arg(off.y())));
+        }
+    }
+
     void aStripsBendIsCutSquareToItsCentreline()
     {
         const rf::Model m = shaped({boxOn("M1", 0, 0, 10, 10)});
