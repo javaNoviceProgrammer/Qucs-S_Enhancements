@@ -46,6 +46,10 @@ inline constexpr double kBooleanGrid = 1e-3;
 
 /// \a polygon's area, positive whichever way it is wound.
 double areaOf(const QPolygonF& polygon);
+/// The centroid of \a outline, whose area is \a area (> 0): its bounding
+/// box's middle where its signed area is none. Taken from its first corner,
+/// as areaOf() is, so that where it lies costs none of its digits.
+QPointF centroidOf(const QPolygonF& outline, double area);
 /// The length of \a polygon's boundary.
 double perimeterOf(const QPolygonF& polygon);
 /// How wide a conductor drawn as \a polygon is: the short side of the
