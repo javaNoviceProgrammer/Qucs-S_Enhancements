@@ -69,6 +69,8 @@
 #include "isolated_settings.h"
 #include "layout.h"
 #include "layoutdoc.h"
+#include "columnwidths.h"
+#include <QHeaderView>
 #include "layoutedit.h"
 #include "layoutrouter/router.h"
 #include "layoutrouter/router_gds.h"
@@ -753,6 +755,43 @@ private slots:
         QVERIFY2(zipped, qPrintable(error));
         QVERIFY(zipped->compressed);
         QCOMPARE(flattened(*zipped, "TOP"), flattened(*gds, "TOP"));
+    }
+
+    // The side's lists' columns, each resizable by hand: at first the name
+    // filling the width and the counts as wide as they are; dragged, kept
+    // as dragged (rows coming, the list resized); a handle's double-click,
+    // that column as wide as its contents.
+    void theListsColumnsAreResizable()
+    {
+        writeSample(path("columns.gds"), false);
+        LayoutDoc* doc = open(path("columns.gds"));
+        QVERIFY(doc != nullptr);
+        doc->resize(900, 700);
+        doc->show();
+        QTreeWidget* nets = doc->findChild<QTreeWidget*>(QStringLiteral("layoutNets"));
+        QVERIFY(nets != nullptr);
+        for (QTreeWidget* list : {doc->cellTree(), doc->layerList(), nets}) {
+            QHeaderView* header = list->header();
+            for (int c = 0; c < header->count(); ++c) QCOMPARE(header->sectionResizeMode(c), QHeaderView::Interactive);
+            QVERIFY(!header->stretchLastSection());
+        }
+        QTreeWidget* layers = doc->layerList();
+        QHeaderView* header = layers->header();
+        // Fitted: the counts' column as wide as its contents, the names' the rest.
+        QTRY_COMPARE(header->sectionSize(0) + header->sectionSize(1), layers->viewport()->width());
+        QVERIFY(header->sectionSize(1) >= header->sectionSizeHint(1));
+        QVERIFY(!qucs_s::columnsDragged(header));
+        // Dragged: kept, though the list is resized and its rows change.
+        header->resizeSection(0, 60);
+        QVERIFY(qucs_s::columnsDragged(header));
+        doc->setSidebarShown(true);
+        layers->resize(layers->width() + 40, layers->height());
+        doc->usePalette();   // (its rows made again)
+        QTest::qWait(50);
+        QCOMPARE(header->sectionSize(0), 60);
+        // A handle's double-click: that column as wide as its contents.
+        emit header->sectionHandleDoubleClicked(0);
+        QVERIFY(header->sectionSize(0) > 60);
     }
 
     // KLayout's context cell (data/klayout_context.py: a PCell placed, as
