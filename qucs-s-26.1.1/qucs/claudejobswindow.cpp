@@ -29,7 +29,9 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTableWidget>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -227,6 +229,8 @@ ClaudeJobsWindow::ClaudeJobsWindow(QWidget* parent)
     a_details = new QPlainTextEdit(split);
     a_details->setObjectName(QStringLiteral("claudeJobsDetails"));
     a_details->setReadOnly(true);
+    // (Its text written over each second: no step of undo for each.)
+    a_details->setUndoRedoEnabled(false);
     a_details->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     a_details->setPlaceholderText(tr("Choose a job to see all that is known of it."));
     split->addWidget(a_details);
@@ -643,22 +647,33 @@ void ClaudeJobsWindow::showDetails()
         a_details->setPlainText(text);
         return;
     }
-    // The same job, its text changed (its time, each second): where the
-    // reader has scrolled to stays, and what is selected. (Written again
-    // from the top each second, scrolled down it went back up.)
+    // The same job, its text changed (its time, each second): only what
+    // changed written over, so the view stays on the lines the reader has
+    // scrolled to and the selection on its words. (Written whole, the view
+    // went back to the top; and with the bar's value set back, it still
+    // drifted: after setPlainText nothing is laid out, a wrapped line above
+    // counted one row, so the same value named a later line at each rewrite.
+    // A selection kept by its place moved off its words as a line above it
+    // changed length.)
+    const QString old = a_details->toPlainText();
+    const qsizetype most = std::min(old.size(), text.size());
+    qsizetype head = 0;
+    while (head < most && old.at(head) == text.at(head)) ++head;
+    if (head > 0 && text.at(head - 1).isHighSurrogate()) --head;   // (not half a character)
+    qsizetype tail = 0;
+    while (tail < most - head && old.at(old.size() - 1 - tail) == text.at(text.size() - 1 - tail)) ++tail;
+    if (tail > 0 && old.at(old.size() - tail).isLowSurrogate()) --tail;
+    // The line at the top, followed through the edit: lines come or gone
+    // above it (an Ended line, at its end) move the view with it.
     QScrollBar* down = a_details->verticalScrollBar();
-    QScrollBar* across = a_details->horizontalScrollBar();
-    const int top = down->value(), left = across->value();
-    const QTextCursor was = a_details->textCursor();
-    const int anchor = was.anchor(), position = was.position();
-    a_details->setPlainText(text);
-    const int end = int(text.size());
-    QTextCursor kept(a_details->document());
-    kept.setPosition(std::min(anchor, end));
-    kept.setPosition(std::min(position, end), QTextCursor::KeepAnchor);
-    a_details->setTextCursor(kept);
-    down->setValue(top);
-    across->setValue(left);
+    const int value = down->value();
+    const QTextCursor top(a_details->document()->findBlockByLineNumber(value));
+    const int topLine = top.block().firstLineNumber();
+    QTextCursor edit(a_details->document());
+    edit.setPosition(int(head));
+    edit.setPosition(int(old.size() - tail), QTextCursor::KeepAnchor);
+    edit.insertText(text.mid(head, text.size() - head - tail));
+    if (const int moved = top.block().firstLineNumber() - topLine; moved != 0) down->setValue(value + moved);
 }
 
 void ClaudeJobsWindow::changeEvent(QEvent* event)

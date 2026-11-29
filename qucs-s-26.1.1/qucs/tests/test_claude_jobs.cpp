@@ -512,46 +512,96 @@ private slots:
         QCOMPARE(second, 1);
     }
 
-    // The details of a job going, scrolled down: there still as its text
-    // changes (its time, each second), what is selected too; another job's
-    // from its top. (Written again each second, they went back up.)
+    // The details of a job going, scrolled down: on the same line still as
+    // its text changes (its time, each second; its percentage; its end),
+    // with lines that wrap above it; what is selected on its words; another
+    // job's from its top. (Written whole each second they went back up, and
+    // with the bar's value set back they drifted down: the bar's value is
+    // the same, the line under it not, so the line at the top is what is
+    // compared.)
     void theDetailsStayWhereTheyAreScrolled()
     {
+        QTest::failOnWarning(QRegularExpression("QTextCursor"));
         QStringList many;
-        for (int i = 0; i < 200; ++i) many << QStringLiteral("line %1 of what it runs").arg(i);
-        const QString going = aJob("Going", 10);
-        Registry::instance().update(going, [&many](Job& job) { job.detail = many.join('\n'); });
+        for (int i = 0; i < 200; ++i)
+            many << (i % 5 == 0 ? QStringLiteral("line %1, long: %2").arg(i).arg(QStringLiteral("words that wrap ").repeated(40))
+                                : QStringLiteral("line %1 of what it runs").arg(i));
+        const QString going = aJob("Going", 10);   // (no way to stop: a line of why, gone at its end)
+        Registry::instance().update(going, [&many](Job& job) {
+            job.detail = many.join('\n');
+            job.began = QDateTime::currentDateTime().addSecs(-5);
+        });
         const QString other = aJob("Other", 20);
         Registry::instance().update(other, [&many](Job& job) { job.detail = many.join('\n'); });
         ClaudeJobsWindow* w = ClaudeJobsWindow::showWindow(nullptr);
         QVERIFY(QTest::qWaitForWindowExposed(w));
         w->table()->selectRow(w->rowOf(going));
         QPlainTextEdit* details = w->details();
+        QVERIFY(!details->document()->isUndoRedoEnabled());   // (written over each second: no undo steps)
         QScrollBar* bar = details->verticalScrollBar();
-        QVERIFY(bar->maximum() > 20);
-        const int halfway = bar->maximum() / 2;
-        bar->setValue(halfway);
+        const auto topLine = [details, bar] { return details->document()->findBlockByLineNumber(bar->value()).text(); };
+        QVERIFY(bar->maximum() > 40);
+        bar->setValue(bar->maximum() / 2);
+        const QString atTop = topLine();
+        QVERIFY2(atTop.startsWith("line "), qPrintable(atTop));
         QTextCursor chosen(details->document());
-        chosen.setPosition(details->toPlainText().indexOf("line 120"));
-        chosen.setPosition(details->toPlainText().indexOf("line 121"), QTextCursor::KeepAnchor);
+        chosen.setPosition(details->toPlainText().indexOf("line 121 "));
+        chosen.setPosition(details->toPlainText().indexOf("line 122 "), QTextCursor::KeepAnchor);
         details->setTextCursor(chosen);
-        bar->setValue(halfway);
+        bar->setValue(bar->maximum() / 2);
+        const QString line = topLine();
         const QString selected = details->textCursor().selectedText();
-        QCOMPARE(selected, QStringLiteral("line 120 of what it runs") + QChar(0x2029));
-        // Its percentage, then its time: written again, where it was.
-        Registry::instance().update(going, [](Job& job) { job.percent = 11; });
-        QVERIFY(details->toPlainText().contains("11 %"));
-        QCOMPARE(bar->value(), halfway);
+        QCOMPARE(selected, QStringLiteral("line 121 of what it runs") + QChar(0x2029));
+        // Written again thirteen times, its time and its percentage changing
+        // length: the same line at the top, the same words selected.
+        const int seconds[] = {15, 115, 125, 5, 3600, 15, 59, 61, 7, 600, 3599, 3661, 20};
+        int percent = 10;
+        for (const int s : seconds) {
+            percent = percent == 9 ? 11 : 9;
+            Registry::instance().update(going, [s, percent](Job& job) {
+                job.began = QDateTime::currentDateTime().addSecs(-s);
+                job.percent = percent;
+            });
+            QVERIFY(details->toPlainText().contains(QStringLiteral("%1 %").arg(percent)));
+            QCOMPARE(topLine(), line);
+            QCOMPARE(details->textCursor().selectedText(), selected);
+        }
+        // A line come above it (what it last said), then one gone: the view
+        // goes with its line.
+        Registry::instance().update(going, [](Job& job) { job.said = QStringLiteral("Filling the matrix."); });
+        QVERIFY(details->toPlainText().contains("Last said: Filling the matrix."));
+        QCOMPARE(topLine(), line);
         QCOMPARE(details->textCursor().selectedText(), selected);
-        Registry::instance().update(going, [](Job& job) { job.began = QDateTime::currentDateTime().addSecs(-75); });
-        QVERIFY(details->toPlainText().contains("1 min 15 s"));
-        QCOMPARE(bar->value(), halfway);
-        // Shorter: kept within it.
+        // (One character of two halves changed for another sharing its first
+        // half: the text right. Qt writes it right from the second half too;
+        // the window writes whole characters.)
+        Registry::instance().update(going, [](Job& job) { job.said = QString::fromUtf8("Filling \U0001F600 the matrix."); });
+        Registry::instance().update(going, [](Job& job) { job.said = QString::fromUtf8("Filling \U0001F601 the matrix."); });
+        QVERIFY(details->toPlainText().contains(QString::fromUtf8("Last said: Filling \U0001F601 the matrix.\n")));
+        QCOMPARE(details->document()->findBlockByNumber(details->document()->find(QStringLiteral("Last said")).blockNumber()).text(),
+                 QString::fromUtf8("Last said: Filling \U0001F601 the matrix."));
+        QCOMPARE(topLine(), line);
+        Registry::instance().update(going, [](Job& job) { job.said.clear(); });
+        QVERIFY(!details->toPlainText().contains("Last said: "));
+        QCOMPARE(topLine(), line);
+        // Its end: an Ended line and its outcome come above, the line of why
+        // no Stop gone; still the same line at the top, the same words.
+        Registry::instance().update(going, [](Job& job) {
+            job.status = Status::Finished;
+            job.ended = QDateTime::currentDateTime();
+            job.outcome = QStringLiteral("It converged.");
+        });
+        QVERIFY(details->toPlainText().contains("Ended: "));
+        QVERIFY(details->toPlainText().contains("Outcome: It converged."));
+        QCOMPARE(topLine(), line);
+        QCOMPARE(details->textCursor().selectedText(), selected);
+        // Shorter than where it was: what is left, and no cursor past it.
         Registry::instance().update(going, [](Job& job) { job.detail = QStringLiteral("short"); });
+        QVERIFY(details->toPlainText().endsWith("\nshort"));
         QVERIFY(details->textCursor().position() <= details->toPlainText().size());
         // Another job: from its top.
         Registry::instance().update(going, [&many](Job& job) { job.detail = many.join('\n'); });
-        bar->setValue(halfway);
+        bar->setValue(bar->maximum() / 2);
         w->table()->selectRow(w->rowOf(other));
         QVERIFY(details->toPlainText().startsWith("Other"));
         QCOMPARE(bar->value(), 0);
