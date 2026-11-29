@@ -25,9 +25,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <thread>
+#include <unordered_map>
 
 namespace qucs_s::fem {
 
@@ -271,7 +273,7 @@ DisplayUnit displayUnitOf(const Solution& solution, const QString& expression, c
 
 // ------------------------------------------------------------------ Surfaces
 
-SurfaceData surfaceData(const Solution& solution, const QString& expression, const QString& unit, Deformation* deformation)
+SurfaceData surfaceData(const Solution& solution, const QString& expression, const QString& unit, Deformation* deformation, Smoothing smoothing)
 {
     SurfaceData out;
     const Expression e = Expression::compile(expression, solution.scope());
@@ -338,6 +340,44 @@ SurfaceData surfaceData(const Solution& solution, const QString& expression, con
             }
         }
     });
+    if (smoothing != Smoothing::None && !out.points.empty()) {
+        // Each place's values - of one domain, or of all - their mean: a
+        // place to a billionth of the model's size (an edge's middle mapped
+        // from its two triangles alike), before the points move.
+        const QRectF b = mesh.bounds();
+        const double grain = 1e-9 * std::max({b.width(), b.height(), 1e-300});
+        struct Place {
+            long long x, y;
+            int domain;
+            bool operator==(const Place& o) const { return x == o.x && y == o.y && domain == o.domain; }
+        };
+        struct PlaceHash {
+            std::size_t operator()(const Place& p) const
+            {
+                std::uint64_t h = std::uint64_t(p.x) * 0x9E3779B97F4A7C15ull;
+                h ^= std::uint64_t(p.y) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+                h ^= std::uint64_t(std::uint32_t(p.domain)) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+                return std::size_t(h);
+            }
+        };
+        std::unordered_map<Place, std::pair<double, int>, PlaceHash> sums;
+        sums.reserve(out.points.size() / 2);
+        auto keyOf = [&](std::size_t i) {
+            const int domain = smoothing == Smoothing::Domains && i / std::size_t(perTri) < mesh.domain.size() ? mesh.domain[i / std::size_t(perTri)] : 0;
+            return Place{std::llround(out.points[i].x() / grain), std::llround(out.points[i].y() / grain), domain};
+        };
+        for (std::size_t i = 0; i < out.points.size(); ++i)
+            if (std::isfinite(out.values[i])) {
+                auto& [sum, count] = sums[keyOf(i)];
+                sum += out.values[i];
+                ++count;
+            }
+        for (std::size_t i = 0; i < out.points.size(); ++i)
+            if (std::isfinite(out.values[i])) {
+                const auto& [sum, count] = sums[keyOf(i)];
+                out.values[i] = sum / count;
+            }
+    }
     if (deformation) {
         // Moved: the largest displacement a tenth of the model, or as given.
         double largest = 0;

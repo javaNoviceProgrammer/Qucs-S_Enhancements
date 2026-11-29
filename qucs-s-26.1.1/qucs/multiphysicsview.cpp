@@ -1007,6 +1007,8 @@ void GraphicsView::paintResults(QPainter& p, const Colors& c)
         return;
     }
     if (a_plot->surface) {
+        // (See-through: the geometry under its colours.)
+        if (a_plot->opacity < 1) paintGeometry(p, c, true);
 #ifdef QUCS_GPU_VIEW
         if (a_gl) {
             a_gl->drawSurface(p);
@@ -1017,7 +1019,10 @@ void GraphicsView::paintResults(QPainter& p, const Colors& c)
                 rasterize();
             QImage shown = a_raster;
             shown.setDevicePixelRatio(devicePixelRatioF());
+            p.save();
+            p.setOpacity(a_plot->opacity);
             p.drawImage(QPointF(0, 0), shown);
+            p.restore();
         }
     } else {
         paintGeometry(p, c, true);

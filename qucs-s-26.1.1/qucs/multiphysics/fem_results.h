@@ -102,7 +102,12 @@ struct SurfaceData {
     DisplayUnit unit;
     QString error, warning;
 };
-SurfaceData surfaceData(const Solution& solution, const QString& expression, const QString& unit = {}, Deformation* deformation = nullptr);
+/// How a surface's values at a node are made of its triangles': each its
+/// own (None), the mean of those of one domain (Domains: a jump between
+/// materials kept), or of all (Everywhere).
+enum class Smoothing { None, Domains, Everywhere };
+SurfaceData surfaceData(const Solution& solution, const QString& expression, const QString& unit = {}, Deformation* deformation = nullptr,
+                        Smoothing smoothing = Smoothing::None);
 
 /// An expression along a line from \a a to \a b (the geometry's unit), at
 /// \a count points: where (and how far along, in metres), and its value

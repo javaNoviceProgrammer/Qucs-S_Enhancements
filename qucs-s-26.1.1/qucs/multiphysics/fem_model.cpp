@@ -4048,7 +4048,14 @@ QList<NodeKind> makeKinds()
               choice(QStringLiteral("range"), tr("Range"), {QStringLiteral("auto"), QStringLiteral("manual")}, {tr("Automatic"), tr("Manual")},
                      QStringLiteral("auto")),
               shownIf(expr(QStringLiteral("min"), tr("Minimum"), QString(), QStringLiteral("0")), QStringLiteral("range=manual")),
-              shownIf(expr(QStringLiteral("max"), tr("Maximum"), QString(), QStringLiteral("1")), QStringLiteral("range=manual"))},
+              shownIf(expr(QStringLiteral("max"), tr("Maximum"), QString(), QStringLiteral("1")), QStringLiteral("range=manual")),
+              inSpaces(choice(QStringLiteral("smoothing"), tr("Smoothing"), {QStringLiteral("domains"), QStringLiteral("none"), QStringLiteral("everywhere")},
+                              {tr("Inside each domain"), tr("None: each triangle its own"), tr("Everywhere")}, QStringLiteral("domains"),
+                              tr("Each node's value the mean of its triangles' there - inside each domain, a jump between materials kept -: "
+                                 "a gradient (a field, a current, a flux) blended across its triangles, not a mosaic of them")),
+                       Spaces::TwoD),
+              expr(QStringLiteral("opacity"), tr("Opacity"), QString(), QStringLiteral("1"),
+                   tr("1 opaque, less see-through: the geometry (in 3D, what is behind) seen through its colours"))},
              {}, {}, false, false, QStringLiteral("surf"), tr("An expression in colour over the domains.")});
         add({QStringLiteral("contour"), tr("Contour"), QStringLiteral("plot"), QStringLiteral("contour"), Level::None,
              {spatial(QStringLiteral("expression"), tr("Expression"), QString(), QStringLiteral("V")), unit,

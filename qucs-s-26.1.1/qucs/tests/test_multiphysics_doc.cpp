@@ -15,6 +15,9 @@
  * (at your option) any later version.
  */
 #include <QtTest>
+
+#include <map>
+#include <tuple>
 #include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
@@ -472,6 +475,44 @@ private slots:
             if (g.label == QLatin1String("Electric Field")) QVERIFY2(doc->showPlotGroup(g.tag, &why), qPrintable(why));
         QVERIFY(!doc->plotScene()->arrows.empty());
         shoot(app, "03-microstrip-field");
+        // Its surface smoothed inside each domain by default - one value a
+        // node in each, where each triangle had its own -, none on asking;
+        // its opacity the scene's.
+        auto spreadAtNodes = [doc] {
+            const qucs_s::fem::SurfaceData& s = doc->plotScene()->values;
+            // (Each point's domain: its triangle's - three points a triangle,
+            // or twelve where it is split in four.)
+            const std::vector<int>& domains = doc->mesh()->domain;
+            const std::size_t perTriangle = s.points.size() / std::max<std::size_t>(1, domains.size());
+            std::map<std::tuple<long long, long long, int>, std::pair<double, double>> at;
+            double widest = 0;
+            for (std::size_t i = 0; i < s.points.size(); ++i) {
+                if (!std::isfinite(s.values[i])) continue;
+                const int domain = domains[std::min(domains.size() - 1, i / std::max<std::size_t>(1, perTriangle))];
+                auto& [lo, hi] = at.try_emplace({std::llround(s.points[i].x() * 1e6), std::llround(s.points[i].y() * 1e6), domain},
+                                                s.values[i], s.values[i]).first->second;
+                lo = std::min(lo, s.values[i]);
+                hi = std::max(hi, s.values[i]);
+                widest = std::max(widest, hi - lo);
+            }
+            return widest / std::max(std::abs(s.max), 1e-300);
+        };
+        QString fieldSurface;
+        for (const qucs_s::fem::Node& g : doc->model().results().children)
+            if (g.label == QLatin1String("Electric Field"))
+                for (const qucs_s::fem::Node& p : g.children)
+                    if (p.type == QLatin1String("surface")) fieldSurface = p.tag;
+        QVERIFY(!fieldSurface.isEmpty());
+        const double smoothSpread = spreadAtNodes();
+        QVERIFY(doc->editNode(fieldSurface, [](qucs_s::fem::Node& n) {
+            n.props.insert(QStringLiteral("smoothing"), QStringLiteral("none"));
+            n.props.insert(QStringLiteral("opacity"), QStringLiteral("0.4"));
+        }, QStringLiteral("plain, see-through")));
+        const double plainSpread = spreadAtNodes();
+        qInfo("the field at a node: %.3g of its greatest apart plain, %.3g smoothed", plainSpread, smoothSpread);
+        QVERIFY(plainSpread > 0.01 && plainSpread > 10 * smoothSpread);
+        QCOMPARE(doc->plotScene()->opacity, 0.4);
+        shoot(app, "03b-microstrip-field-plain-see-through");
         // The mesh shown.
         doc->showMesh();
         QCOMPARE(doc->view()->show(), GraphicsView::Show::Mesh);
