@@ -112,6 +112,7 @@ private slots:
     void aThinWallShutsTheDuct();
     void aBaffleAndItsTip();
     void aBoxAWallCutsInTwo();
+    void aClosedCanAboutItsAxis();
     void heatCarriedFromTheWalls();
     void aLayerTooThinToResolve();
     void aPulseCarriedDownstream();
@@ -616,6 +617,30 @@ void TestFemFlow::aBoxAWallCutsInTwo()
     QVERIFY2(std::abs(at(r, QStringLiteral("spf.U"), {0.5, 0.25})) < 1e-9, qPrintable(QString::number(at(r, QStringLiteral("spf.U"), {0.5, 0.25}))));
     QVERIFY2(at(r, QStringLiteral("spf.u"), {0.5, 0.95}) > 0.1 && at(r, QStringLiteral("spf.u"), {0.5, 0.6}) < -0.01,
              qPrintable(QStringLiteral("%1, %2").arg(at(r, QStringLiteral("spf.u"), {0.5, 0.95})).arg(at(r, QStringLiteral("spf.u"), {0.5, 0.6}))));
+}
+
+void TestFemFlow::aClosedCanAboutItsAxis()
+{
+    // Water in a closed can about its axis, 1 mm across and 2 mm high, its
+    // weight on it: its pressure held at a node (the axis no opening), at
+    // rest the pressure ρ g Δz deeper down; its lid turning it (a ring of
+    // speed), the same to a part in a thousand.
+    for (const bool lid : {false, true}) {
+        const QString wall = lid ? QStringLiteral(R"(, {"type": "wall", "moving": true, "uw": "0.01[m/s]*x*(1[mm]-x)/(1[mm])^2", "selection": {"box": [-0.01, 1.99, 1.01, 2.01]}})")
+                                 : QString();
+        const Run r = run(modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [{"type": "rectangle", "name": "can", "size": ["1", "2"]}],
+            "materials": [{"label": "water", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}}],
+            "physics": [{"type": "flow", "tag": "spf", "inertia": false, "features": [
+              {"type": "force", "Fy": "-1000*9.81[N/m^3]", "selection": {"all": true}}%1]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "0.1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json").arg(wall).toUtf8()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double dp = at(r, QStringLiteral("spf.p"), {0.5, 0.5}) - at(r, QStringLiteral("spf.p"), {0.5, 1.5});
+        QVERIFY2(near(dp, 1000 * 9.81 * 1e-3, lid ? 1e-3 : 1e-9), qPrintable(says(dp, 9.81)));
+        const double umax = global(r, QStringLiteral("spf.Umax"));
+        QVERIFY2(lid ? umax > 1e-3 : umax < 1e-12, qPrintable(QString::number(umax)));
+    }
 }
 
 void TestFemFlow::itsInertiaBroughtInBySteps()

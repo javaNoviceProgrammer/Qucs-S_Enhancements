@@ -669,6 +669,9 @@ bool FlowProblem::setup(QString* error)
         std::set<int> open;
         for (const FlowEdge& fe : a_edges) {
             if (fe.interior) continue;
+            // (The axis no opening: its condition none, as no feature's on it -
+            // a closed can about its axis was singular.)
+            if (a_axis[std::size_t(mesh.edges[std::size_t(fe.edge)].boundary)]) continue;
             const Condition::Kind k = a_conditions[std::size_t(mesh.edges[std::size_t(fe.edge)].boundary)].kind;
             if (k == Condition::Pressure || k == Condition::Outlet || k == Condition::Fan || k == Condition::None) open.insert(find(fe.tri));
         }
