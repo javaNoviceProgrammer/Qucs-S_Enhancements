@@ -4097,11 +4097,11 @@ QList<NodeKind> makeKinds()
                         "Deformation at one moment of the cycle; its amplitude solid.disp and the peak of its von Mises "
                         "solid.misespeak at any")),
               shownIf(expr(QStringLiteral("phase"), tr("Phase φ"), QString(), QStringLiteral("0"), tr("In degrees")), QStringLiteral("phasemode=fixed"))},
-             {QStringLiteral("surface"), QStringLiteral("slice"), QStringLiteral("isosurface"), QStringLiteral("arrowvolume"), QStringLiteral("meshplot"),
-              QStringLiteral("deformation")},
+             {QStringLiteral("surface"), QStringLiteral("slice"), QStringLiteral("isosurface"), QStringLiteral("arrowvolume"),
+              QStringLiteral("streamline"), QStringLiteral("meshplot"), QStringLiteral("deformation")},
              {}, false, false, QStringLiteral("pg3d"),
-             tr("Plots of a 3D solution shown together in its tab's view: its boundaries coloured, slices, isosurfaces, arrows, the "
-                "mesh - at the tab's time and point, or the group's own.")});
+             tr("Plots of a 3D solution shown together in its tab's view: its boundaries coloured, slices, isosurfaces, arrows, "
+                "streamlines, the mesh - at the tab's time and point, or the group's own.")});
         add({QStringLiteral("slice"), tr("Slice"), QStringLiteral("plot"), QStringLiteral("slice"), Level::None,
              {spatial(QStringLiteral("expression"), tr("Expression"), QString(), QStringLiteral("V")), unit, colors, range, least, most,
               choice(QStringLiteral("plane"), tr("Plane"), {QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z"), QStringLiteral("normal")},
@@ -4138,6 +4138,30 @@ QList<NodeKind> makeKinds()
                      {tr("Proportional"), tr("Normalized")}, QStringLiteral("proportional")),
               text(QStringLiteral("color"), tr("Color"), QStringLiteral("black"))},
              {}, {}, false, false, QStringLiteral("arwv"), tr("A vector field as arrows on a grid through the model.")});
+        add({QStringLiteral("streamline"), tr("Streamline"), QStringLiteral("plot"), QStringLiteral("streamline"), Level::Boundary,
+             {spatial(QStringLiteral("x"), tr("x component"), QString(), QStringLiteral("es.Ex")),
+              spatial(QStringLiteral("y"), tr("y component"), QString(), QStringLiteral("es.Ey")),
+              spatial(QStringLiteral("z"), tr("z component"), QString(), QStringLiteral("es.Ez")),
+              choice(QStringLiteral("positioning"), tr("Starting points"), {QStringLiteral("boundary"), QStringLiteral("line")},
+                     {tr("Spread over boundaries"), tr("Along a line")}, QStringLiteral("boundary")),
+              shownIf(selectionProp(QJsonObject{{QStringLiteral("all"), true}}, Level::Boundary), QStringLiteral("positioning=boundary")),
+              shownIf(text(QStringLiteral("start"), tr("Line from"), QStringLiteral("0, 0, 0"), tr("x, y, z in the geometry's unit")),
+                      QStringLiteral("positioning=line")),
+              shownIf(text(QStringLiteral("end"), tr("Line to"), QStringLiteral("1, 0, 0"), tr("x, y, z in the geometry's unit")),
+                      QStringLiteral("positioning=line")),
+              integer(QStringLiteral("count"), tr("Number of streamlines"), 20, tr("Their starting points, evenly spread: 1 to 500")),
+              choice(QStringLiteral("direction"), tr("Traced"), {QStringLiteral("both"), QStringLiteral("forward"), QStringLiteral("backward")},
+                     {tr("Both ways"), tr("Along the field"), tr("Against the field")}, QStringLiteral("both")),
+              choice(QStringLiteral("by"), tr("Color by"), {QStringLiteral("magnitude"), QStringLiteral("expression"), QStringLiteral("single")},
+                     {tr("The field's magnitude"), tr("An expression"), tr("One color")}, QStringLiteral("magnitude")),
+              shownIf(spatial(QStringLiteral("expression"), tr("Expression"), QString(), QStringLiteral("V")), QStringLiteral("by=expression")),
+              shownIf(unit, QStringLiteral("by=expression")), shownIf(colors, QStringLiteral("by!=single")),
+              shownIf(range, QStringLiteral("by!=single")), least, most,
+              shownIf(text(QStringLiteral("color"), tr("Color"), QStringLiteral("black")), QStringLiteral("by=single")),
+              integer(QStringLiteral("width"), tr("Line width"), 2, tr("In pixels: 1 to 8"))},
+             {}, {}, false, false, QStringLiteral("str"),
+             tr("A vector field's streamlines: curves everywhere along it, traced through the model from starting points spread "
+                "over boundaries or along a line, until they leave where it is defined, stop or close on themselves.")});
         add({QStringLiteral("derived"), tr("Derived Values"), QString(), QStringLiteral("derived"), Level::None, {},
              {QStringLiteral("global"), QStringLiteral("integral"), QStringLiteral("average"), QStringLiteral("maximum"),
               QStringLiteral("minimum"), QStringLiteral("pointeval"), QStringLiteral("lineparams"), QStringLiteral("confinement"),
@@ -4635,7 +4659,7 @@ QList<NodeKind> makeKinds()
         // A 3D model's plot groups and their plots (surfaces and the mesh as
         // the plane's are).
         if (kind.type == QLatin1String("plotgroup3d") || kind.type == QLatin1String("slice") || kind.type == QLatin1String("isosurface")
-            || kind.type == QLatin1String("arrowvolume"))
+            || kind.type == QLatin1String("arrowvolume") || kind.type == QLatin1String("streamline"))
             kind.spaces = Spaces::ThreeD;
         if (kind.type == QLatin1String("surface") || kind.type == QLatin1String("meshplot") || kind.type == QLatin1String("deformation"))
             kind.spaces = Spaces::All;

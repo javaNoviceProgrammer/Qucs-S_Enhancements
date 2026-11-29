@@ -1318,6 +1318,72 @@ private slots:
         }
     }
 
+    // Streamlines: in a uniform field from a line of seeds, straight lines
+    // along it to the box's wall (y and z as they started, within 1e-9 mm),
+    // both ways from wall to wall, coloured by |E|; seeds spread over a
+    // face, on it, each line through the box; a field round an axis, a
+    // circle closed on itself - its radius within 0.5 % all the way round,
+    // stopped well before its steps run out; a seed outside the model, none.
+    void streamlinesTraced()
+    {
+        Model m = model3d(0.25);
+        addBox(m, QStringLiteral("box"), 0, 0, 0, 2, 1, 1);
+        const QString es = addPhysics(m, QStringLiteral("electrostatics"), 1, QStringLiteral("1"));
+        addFeature(m, es, QStringLiteral("electrostatics/potential"), rule(R"({"exterior": true})"), QJsonObject{{QStringLiteral("V0"), QStringLiteral("1e3[V/m]*x")}});
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Scope& sc = sv.s().scope();
+        const std::array<Expression, 3> E{Expression::compile(QStringLiteral("es.Ex"), sc), Expression::compile(QStringLiteral("es.Ey"), sc),
+                                          Expression::compile(QStringLiteral("es.Ez"), sc)};
+        const Expression none;
+        // Forward, along E (-x): from x = 1.9 to the wall at 0.
+        std::vector<Streamline3> lines = streamlines3(sv.s(), E, seedsOnLine(Vec3{1.9, 0.1, 0.5}, Vec3{1.9, 0.9, 0.5}, 4), 1, none);
+        QCOMPARE(int(lines.size()), 4);
+        for (const Streamline3& l : lines) {
+            QCOMPARE(l.points.front().x, 1.9);
+            QVERIFY2(l.points.back().x < 0.02, qPrintable(QString::number(l.points.back().x)));
+            for (const Vec3& p : l.points)
+                QVERIFY2(std::abs(p.y - l.points.front().y) < 1e-9 && std::abs(p.z - 0.5) < 1e-9, qPrintable(QStringLiteral("%1, %2").arg(p.y).arg(p.z)));
+            for (double v : l.value) QVERIFY2(std::abs(v - 1e3) < 1e-6, qPrintable(QString::number(v)));
+            QCOMPARE(l.points.size(), l.prism.size());
+        }
+        // Both ways: wall to wall, against E first.
+        lines = streamlines3(sv.s(), E, seedsOnLine(Vec3{1, 0.2, 0.3}, Vec3{1, 0.2, 0.3}, 1), 0, none);
+        QCOMPARE(int(lines.size()), 1);
+        QVERIFY2(lines[0].points.front().x > 1.98 && lines[0].points.back().x < 0.02,
+                 qPrintable(QStringLiteral("%1 to %2").arg(lines[0].points.front().x).arg(lines[0].points.back().x)));
+        // Over the face at x = 2: on it, each line across.
+        const Mesh3& mesh = sv.s().mesh();
+        QVector<int> right;
+        for (const Mesh3::Face& f : mesh.faces) {
+            bool all = true;
+            for (int i = 0; i < (f.quad ? 4 : 3); ++i) all = all && std::abs(mesh.nodes[std::size_t(f.nodes[std::size_t(i)])].x - 2) < 1e-12;
+            if (all && !right.contains(f.face)) right << f.face;
+        }
+        QCOMPARE(right.size(), 1);
+        const std::vector<Seed3> seeds = seedsOnFaces(mesh, right, 10);
+        QCOMPARE(int(seeds.size()), 10);
+        for (const Seed3& sd : seeds) QVERIFY(std::abs(sd.at.x - 2) < 1e-12 && sd.at.y >= 0 && sd.at.y <= 1 && sd.at.z >= 0 && sd.at.z <= 1);
+        lines = streamlines3(sv.s(), E, seeds, 0, none);
+        QCOMPARE(int(lines.size()), 10);
+        for (const Streamline3& l : lines) QVERIFY(l.points.front().x > 1.99 && l.points.back().x < 0.02);
+        // Round an axis along z through (1, 0.5): a circle of 0.3 mm.
+        const Scope& point = sv.s().pointScope();
+        const std::array<Expression, 3> round{Expression::compile(QStringLiteral("-(y - 0.5[mm])/1[m]"), point),
+                                              Expression::compile(QStringLiteral("(x - 1[mm])/1[m]"), point), Expression::compile(QStringLiteral("0"), point)};
+        lines = streamlines3(sv.s(), round, seedsOnLine(Vec3{1.3, 0.5, 0.5}, Vec3{1.3, 0.5, 0.5}, 1), 1, none);
+        QCOMPARE(int(lines.size()), 1);
+        const Streamline3& circle = lines[0];
+        double worst = 0;
+        for (const Vec3& p : circle.points) worst = std::max(worst, std::abs(std::hypot(p.x - 1, p.y - 0.5) - 0.3) / 0.3);
+        qInfo("a circle: %zu points, its radius within %.2e", circle.points.size(), worst);
+        QVERIFY(worst < 0.005);
+        QVERIFY(circle.points.size() < 1000);
+        QVERIFY(std::abs(circle.points.back().x - 1.3) < 1e-12 && std::abs(circle.points.back().y - 0.5) < 1e-12);
+        // Outside: none.
+        QVERIFY(streamlines3(sv.s(), E, seedsOnLine(Vec3{5, 5, 5}, Vec3{5, 5, 5}, 1), 0, none).empty());
+    }
+
     // Plots drawn deformed: a displacement linear in x, y and z, read at the
     // nodes, moves each node by itself times the scale (in the geometry's
     // unit), and a slice's, an isosurface's and an arrow's points - inside

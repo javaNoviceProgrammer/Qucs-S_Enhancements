@@ -45,6 +45,7 @@
 #include <QProgressBar>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QBuffer>
 #include <QSaveFile>
 #include <QSlider>
 #include <QSplitter>
@@ -346,6 +347,19 @@ void Multiphysics3DDoc::buildUi()
             });
             a->setObjectName(QStringLiteral("mp3Export_") + key);
         }
+        // (What is shown, animated: an animated PNG.)
+        menu->addSeparator();
+        QAction* animation = menu->addAction(tr("Animation as APNG…"), this, [this] {
+            const QFileInfo model(getDocName());
+            const QString start = (model.fileName().isEmpty() ? QDir::home().absoluteFilePath(QStringLiteral("animation"))
+                                                              : model.absoluteDir().absoluteFilePath(model.completeBaseName()))
+                                  + QStringLiteral(".png");
+            const QString path = QFileDialog::getSaveFileName(this, tr("Export Animation"), start, tr("Animated PNG (*.png *.apng);;All files (*)"));
+            if (path.isEmpty()) return;
+            const QString why = exportAnimation(path);
+            if (!why.isEmpty()) QMessageBox::warning(this, tr("Export Animation"), why);
+        });
+        animation->setObjectName(QStringLiteral("mp3Export_animation"));
         a_exportButton->setMenu(menu);
     }
     row->addSpacing(8);
@@ -509,6 +523,20 @@ void Multiphysics3DDoc::buildUi()
         a_perspectiveAction->setToolTip(tr("A perspective camera, near parts drawn larger; else orthographic"));
         a_drawButton->setMenu(menu);
     }
+    // Play: what is shown animated - a frequency domain's solid through its
+    // cycle, else its snapshots in turn.
+    a_playButton = button(tr("Play"), tr("Animate what is shown: a frequency domain's solid through its cycle, else its output times in turn"),
+                          "mp3Play");
+    a_playButton->setCheckable(true);
+    a_playButton->setEnabled(false);
+    connect(a_playButton, &QToolButton::toggled, this, [this](bool on) {
+        if (on != playing()) play(on);
+    });
+    a_animTimer = new QTimer(this);
+    connect(a_animTimer, &QTimer::timeout, this, [this] {
+        if (!a_anim.active || a_anim.frames <= 0) return;
+        showAnimationFrame((a_anim.frame + 1) % a_anim.frames);
+    });
     row->addStretch(1);
     a_stage = new QLabel(viewBar);
     a_stage->setObjectName(QStringLiteral("mp3Stage"));
@@ -732,6 +760,7 @@ std::shared_ptr<ParameterScope> Multiphysics3DDoc::parameters() const
 
 void Multiphysics3DDoc::applyModel(const Model& model, bool read)
 {
+    endAnimation();
     const Parts before = partsOf(a_model), after = partsOf(model);
     a_model = model;
     a_model.fileName = a_DocName;
@@ -807,6 +836,7 @@ bool Multiphysics3DDoc::meshing() const
 
 void Multiphysics3DDoc::compute(const QString& study, const QString& solver, bool force)
 {
+    endAnimation();
     if (a_closed) return;
     a_study = study;
     a_asked.solver = solver;
@@ -1128,6 +1158,7 @@ void Multiphysics3DDoc::updateState()
 
 void Multiphysics3DDoc::showGeometry()
 {
+    endAnimation();
     a_show = Show::Geometry;
     updateScene();
     updateState();
@@ -1135,6 +1166,7 @@ void Multiphysics3DDoc::showGeometry()
 
 void Multiphysics3DDoc::showMesh()
 {
+    endAnimation();
     if (!a_mesh || a_meshStale) {
         say(tr("No mesh of the model as it is: Build Mesh first"), true);
         a_show = Show::Geometry;
@@ -1166,6 +1198,7 @@ void Multiphysics3DDoc::fillShowChoices()
 
 bool Multiphysics3DDoc::showPlotGroup(const QString& tag, QString* error)
 {
+    endAnimation();
     auto fail = [this, error](const QString& why) {
         if (error) *error = why;
         say(why, true);
@@ -1256,6 +1289,7 @@ bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fie
 
 void Multiphysics3DDoc::showSolution()
 {
+    endAnimation();
     if (!a_solution) {
         say(tr("Not solved yet: Compute first"), true);
         updateState();
@@ -1577,6 +1611,7 @@ int Multiphysics3DDoc::shownPoint() const
 
 void Multiphysics3DDoc::setShownPoint(int index)
 {
+    endAnimation();
     if (index < 0 || index >= int(a_solutions.size()) || a_solutions[std::size_t(index)] == a_solution) return;
     // (The output time shown kept, where the point has it.)
     const int time = shownTime();
@@ -1595,6 +1630,7 @@ int Multiphysics3DDoc::shownTime() const
 
 void Multiphysics3DDoc::setShownTime(int index)
 {
+    endAnimation();
     if (!a_solution || a_solution->snapshotCount() == 0) return;
     a_solution->select(index);
     if (a_timeBox && a_timeBox->currentIndex() != a_solution->selected()) a_timeBox->setCurrentIndex(a_solution->selected());
@@ -1909,7 +1945,11 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
     if (point > 0 && point <= int(a_solutions.size())) sol = a_solutions[std::size_t(point) - 1].get();
     const int before = sol->selected();
     const QString time = g.text(QStringLiteral("time")).trimmed();
-    if (!time.isEmpty() && sol->snapshotCount() > 0) {
+    const bool animated = a_anim.active && a_anim.kind != Animation::None;
+    if (animated && a_anim.kind == Animation::Snapshots) {
+        // (An animation's frame: its snapshot, the group's own time aside.)
+        sol->select(a_anim.frame);
+    } else if (!time.isEmpty() && sol->snapshotCount() > 0) {
         QString why;
         if (const std::optional<double> t = evaluateConstant(time, sol->parameters().scope, Dim::of(0, 0, 1), &why)) sol->select(sol->snapshotAt(*t));
         else a_plotProblems << tr("%1's time: %2").arg(g.name(), why);
@@ -1937,6 +1977,9 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             else a_plotProblems << tr("%1's phase: %2").arg(g.name(), why);
         }
     }
+    // (An animation's frame: its phase through the cycle.)
+    const bool animatedPhase = animated && a_anim.kind == Animation::Phase;
+    if (animatedPhase) phase = a_anim.phase;
     sol->setPhase(phase);
     // Its clip: the axis, where across the model.
     const QString clip = g.text(QStringLiteral("clip"));
@@ -1961,13 +2004,15 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
     };
     std::optional<Coloured> first;
     // A coloured plot's range: its values', or its own given.
-    auto rangeOf = [&sol](const Node& p, const DisplayUnit& unit, const std::vector<double>& values) {
+    auto rangeOf = [this, &sol](const Node& p, const DisplayUnit& unit, const std::vector<double>& values) {
         double lo = std::numeric_limits<double>::infinity(), hi = -lo;
         for (double v : values)
             if (std::isfinite(v)) {
                 lo = std::min(lo, v);
                 hi = std::max(hi, v);
             }
+        // (Animated: the widest of its frames'.)
+        if (lo <= hi) animatedRange(p.tag, lo, hi);
         if (p.text(QStringLiteral("range")) == QLatin1String("manual")) {
             const std::optional<double> a = evaluateConstant(p.text(QStringLiteral("min")), sol->parameters().scope, Dim());
             const std::optional<double> b = evaluateConstant(p.text(QStringLiteral("max")), sol->parameters().scope, Dim());
@@ -1994,6 +2039,8 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             if (p.text(QStringLiteral("scaling")) == QLatin1String("manual"))
                 scale = evaluateConstant(p.text(QStringLiteral("scale")), sol->parameters().scope, Dim()).value_or(1);
             Deformation3 d = deformation3(*sol, u, scale);
+            // (An eigenmode animated: its shape swung through the cycle.)
+            if (animatedPhase && sol->eigen) d.used *= std::cos(a_anim.phase);
             if (!d.error.isEmpty()) a_plotProblems << tr("%1: %2").arg(p.name(), d.error);
             else deformation = std::move(d);
         }
@@ -2068,6 +2115,88 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                                                      tip.z - h * d.z + side * 0.5 * h * across.z},
                                            colour, 1.5f, -1});
             }
+            continue;
+        }
+        if (type == QLatin1String("streamline")) {
+            const std::array<QString, 3> texts{p.text(QStringLiteral("x")), p.text(QStringLiteral("y")), p.text(QStringLiteral("z"))};
+            const std::array<Expression, 3> v{Expression::compile(texts[0], sol->scope()), Expression::compile(texts[1], sol->scope()),
+                                              Expression::compile(texts[2], sol->scope())};
+            bool ok = true;
+            for (const Expression& e : v)
+                if (!e.isValid()) {
+                    a_plotProblems << tr("%1: %2").arg(p.name(), e.error());
+                    ok = false;
+                    break;
+                }
+            if (!ok) continue;
+            // Its starting points: over boundaries, or along a line.
+            const int count = std::clamp(p.integer(QStringLiteral("count")), 1, 500);
+            std::vector<Seed3> seeds;
+            if (p.text(QStringLiteral("positioning")) == QLatin1String("line")) {
+                std::array<Vec3, 2> ends;
+                for (int i = 0; i < 2 && ok; ++i) {
+                    const QStringList parts = p.text(i == 0 ? QStringLiteral("start") : QStringLiteral("end")).split(QLatin1Char(','));
+                    double c[3] = {0, 0, 0};
+                    ok = parts.size() == 3;
+                    for (int j = 0; j < 3 && ok; ++j) {
+                        const std::optional<double> x = evaluateConstant(parts[j].trimmed(), sol->parameters().scope, Dim());
+                        ok = x.has_value();
+                        if (ok) c[j] = *x;
+                    }
+                    ends[std::size_t(i)] = Vec3{c[0], c[1], c[2]};
+                }
+                if (!ok) {
+                    a_plotProblems << tr("%1: its line's ends are x, y, z each (numbers or parameters, in the geometry's unit)").arg(p.name());
+                    continue;
+                }
+                seeds = seedsOnLine(ends[0], ends[1], count);
+            } else if (t) {
+                seeds = seedsOnFaces(m, resolveSelection3(*t, a_model, Level::Boundary, p.selection()), count);
+            }
+            // Coloured by the field's magnitude, an expression, or one colour.
+            const QString by = p.text(QStringLiteral("by"));
+            const QString colourText = by == QLatin1String("expression")
+                                           ? p.text(QStringLiteral("expression"))
+                                           : QStringLiteral("sqrt((%1)*(%1) + (%2)*(%2) + (%3)*(%3))").arg(texts[0], texts[1], texts[2]);
+            const Expression colourExpr = Expression::compile(colourText, sol->scope());
+            if (by != QLatin1String("single") && !colourExpr.isValid()) {
+                a_plotProblems << tr("%1: %2").arg(p.name(), colourExpr.error());
+                continue;
+            }
+            const int direction = p.text(QStringLiteral("direction")) == QLatin1String("forward")    ? 1
+                                  : p.text(QStringLiteral("direction")) == QLatin1String("backward") ? -1
+                                                                                                     : 0;
+            const std::vector<Streamline3> lines = streamlines3(*sol, v, seeds, direction, colourExpr);
+            if (lines.empty()) {
+                a_plotProblems << tr("%1: no streamline - none of its %2 starting points is where its field is defined and not nought")
+                                      .arg(p.name())
+                                      .arg(seeds.size());
+                continue;
+            }
+            QString warning;
+            const DisplayUnit unit = by == QLatin1String("expression") ? displayUnit(p.text(QStringLiteral("unit")), colourExpr.dim(), &warning)
+                                                                       : displayUnit(QString(), colourExpr.dim(), &warning);
+            if (!warning.isEmpty()) a_plotProblems << tr("%1: %2").arg(p.name(), warning);
+            const QString tableName = p.text(QStringLiteral("colors")).isEmpty() ? QStringLiteral("rainbow") : p.text(QStringLiteral("colors"));
+            const std::vector<QRgb>& table = colorTable(tableName);
+            std::vector<double> values;
+            for (const Streamline3& l : lines) values.insert(values.end(), l.value.begin(), l.value.end());
+            double lo = 0, hi = 0;
+            if (by != QLatin1String("single")) std::tie(lo, hi) = rangeOf(p, unit, values);
+            QColor single(p.text(QStringLiteral("color")));
+            if (!single.isValid()) single = text;
+            const float width = float(std::clamp(p.integer(QStringLiteral("width")), 1, 8));
+            for (const Streamline3& l : lines)
+                for (std::size_t i = 0; i + 1 < l.points.size(); ++i) {
+                    const Vec3 a = def ? def->at(m, l.prism[i], l.ref[i], l.points[i]) : l.points[i];
+                    const Vec3 b = def ? def->at(m, l.prism[i + 1], l.ref[i + 1], l.points[i + 1]) : l.points[i + 1];
+                    const QColor colour = by == QLatin1String("single") ? single : colourIn(table, lo, hi, 0.5 * (l.value[i] + l.value[i + 1]));
+                    scene.lines.push_back({a, b, colour, width, -1});
+                }
+            if (by != QLatin1String("single") && !first)
+                first = Coloured{colourExpr,
+                                 by == QLatin1String("expression") ? colourText : QStringLiteral("|(%1, %2, %3)|").arg(texts[0], texts[1], texts[2]),
+                                 unit, &table, lo, hi};
             continue;
         }
         if (type != QLatin1String("surface") && type != QLatin1String("slice") && type != QLatin1String("isosurface")) continue;
@@ -2175,7 +2304,7 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
         legend.shown = true;
         a_plotRange = {first->lo, first->hi};
         if (def) legend.title += tr(" (deformed %1×)").arg(formatNumber(def->used, 3));
-        if (harmonicSolid && (phase != 0 || g.text(QStringLiteral("phasemode")) == QLatin1String("largest")))
+        if ((harmonicSolid || animatedPhase) && (phase != 0 || animatedPhase || g.text(QStringLiteral("phasemode")) == QLatin1String("largest")))
             legend.title += tr(" at φ = %1°").arg(formatNumber(phase * 180 / M_PI, 3));
         // The clip's cut face, as the first coloured plot is.
         if (*clipAxis >= 0)
@@ -2210,6 +2339,305 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
     }
     sol->setPhase(phaseBefore);
     if (sol->selected() != before && before >= 0) sol->select(before);
+}
+
+// ------------------------------------------------------------------ Animation
+
+namespace {
+
+quint32 crc32Of(const QByteArray& bytes)
+{
+    static quint32 table[256];
+    static const bool made = [] {
+        for (quint32 n = 0; n < 256; ++n) {
+            quint32 c = n;
+            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[n] = c;
+        }
+        return true;
+    }();
+    Q_UNUSED(made);
+    quint32 c = 0xFFFFFFFFu;
+    for (char b : bytes) c = table[(c ^ quint8(b)) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+
+void putU32(QByteArray& to, quint32 v)
+{
+    to.append(char(v >> 24)).append(char(v >> 16)).append(char(v >> 8)).append(char(v));
+}
+
+quint32 u32At(const QByteArray& from, qsizetype at)
+{
+    return (quint32(quint8(from[at])) << 24) | (quint32(quint8(from[at + 1])) << 16) | (quint32(quint8(from[at + 2])) << 8) | quint32(quint8(from[at + 3]));
+}
+
+void putU16(QByteArray& to, quint16 v)
+{
+    to.append(char(v >> 8)).append(char(v));
+}
+
+/// A PNG chunk: its length, type, data and CRC.
+QByteArray chunk(const char* type, const QByteArray& data)
+{
+    QByteArray body(type, 4);
+    body += data;
+    QByteArray out;
+    putU32(out, quint32(data.size()));
+    out += body;
+    putU32(out, crc32Of(body));
+    return out;
+}
+
+struct PngChunk {
+    QByteArray type, data;
+};
+
+/// \a png's chunks, or none where it is not a PNG.
+std::vector<PngChunk> chunksOf(const QByteArray& png)
+{
+    std::vector<PngChunk> out;
+    if (!png.startsWith("\x89PNG\r\n\x1a\n")) return out;
+    qsizetype at = 8;
+    while (at + 12 <= png.size()) {
+        const quint32 n = u32At(png, at);
+        if (at + 12 + qsizetype(n) > png.size()) return {};
+        out.push_back({png.mid(at + 4, 4), png.mid(at + 8, qsizetype(n))});
+        at += 12 + qsizetype(n);
+    }
+    return out;
+}
+
+} // namespace
+
+QByteArray Multiphysics3DDoc::apngOf(const std::vector<QImage>& frames, int delayMs, QString* error)
+{
+    // Each frame a PNG of its own; the first's IHDR and IDAT the default
+    // image (frame 0), the others' IDAT as fdAT, each after its fcTL.
+    QByteArray out("\x89PNG\r\n\x1a\n", 8);
+    QByteArray ihdr;
+    std::vector<std::vector<PngChunk>> each;
+    for (const QImage& f : frames) {
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        if (!f.convertToFormat(QImage::Format_RGB32).save(&buffer, "PNG")) {
+            if (error) *error = tr("a frame could not be written as a PNG");
+            return {};
+        }
+        each.push_back(chunksOf(png));
+        if (each.back().empty() || each.back().front().type != "IHDR") {
+            if (error) *error = tr("a frame could not be written as a PNG");
+            return {};
+        }
+        if (ihdr.isEmpty()) ihdr = each.back().front().data;
+        else if (each.back().front().data != ihdr) {
+            if (error) *error = tr("the frames are not all of one size");
+            return {};
+        }
+    }
+    if (each.empty()) {
+        if (error) *error = tr("no frames");
+        return {};
+    }
+    out += chunk("IHDR", ihdr);
+    QByteArray actl;
+    putU32(actl, quint32(each.size()));
+    putU32(actl, 0);   // (played over and over)
+    out += chunk("acTL", actl);
+    const quint32 width = u32At(ihdr, 0), height = u32At(ihdr, 4);
+    quint32 sequence = 0;
+    for (std::size_t i = 0; i < each.size(); ++i) {
+        QByteArray fctl;
+        putU32(fctl, sequence++);
+        putU32(fctl, width);
+        putU32(fctl, height);
+        putU32(fctl, 0);
+        putU32(fctl, 0);
+        putU16(fctl, quint16(std::clamp(delayMs, 1, 65535)));
+        putU16(fctl, 1000);
+        fctl.append(char(0)).append(char(0));   // (none disposed, its pixels its own)
+        out += chunk("fcTL", fctl);
+        for (const PngChunk& c : each[i]) {
+            if (c.type != "IDAT") continue;
+            if (i == 0) {
+                out += chunk("IDAT", c.data);
+            } else {
+                QByteArray fdat;
+                putU32(fdat, sequence++);
+                fdat += c.data;
+                out += chunk("fdAT", fdat);
+            }
+        }
+    }
+    out += chunk("IEND", QByteArray());
+    return out;
+}
+
+Solution3* Multiphysics3DDoc::animatedSolution() const
+{
+    if (!a_solution) return nullptr;
+    if (a_show == Show::Plot) {
+        const Node* g = a_model.find(a_plotGroup);
+        if (!g) return nullptr;
+        const int point = g->integer(QStringLiteral("point"));
+        if (point > 0 && point <= int(a_solutions.size())) return a_solutions[std::size_t(point) - 1].get();
+        return a_solution.get();
+    }
+    return a_show == Show::Solution ? a_solution.get() : nullptr;
+}
+
+Multiphysics3DDoc::Animation Multiphysics3DDoc::animationKind() const
+{
+    const Solution3* sol = animatedSolution();
+    if (!sol) return Animation::None;
+    // A frequency domain's solid: its cycle; an eigenmode's Deformation: its
+    // shape swung through it.
+    for (const Field3& f : sol->fields())
+        if (f.type == QLatin1String("solid") && harmonicLayout(f)) return Animation::Phase;
+    if (sol->eigen && a_show == Show::Plot)
+        if (const Node* g = a_model.find(a_plotGroup))
+            for (const Node& p : g->children)
+                if (p.enabled && p.type == QLatin1String("deformation")) return Animation::Phase;
+    return sol->snapshotCount() > 1 ? Animation::Snapshots : Animation::None;
+}
+
+int Multiphysics3DDoc::animationFrames() const
+{
+    switch (animationKind()) {
+    case Animation::Phase: return 24;
+    case Animation::Snapshots: return animatedSolution()->snapshotCount();
+    case Animation::None: break;
+    }
+    return 0;
+}
+
+void Multiphysics3DDoc::animatedRange(const QString& key, double& lo, double& hi)
+{
+    if (!a_anim.active || !std::isfinite(lo) || !std::isfinite(hi)) return;
+    const auto it = a_anim.ranges.find(key);
+    if (a_anim.collecting) {
+        if (it == a_anim.ranges.end()) a_anim.ranges[key] = {lo, hi};
+        else it->second = {std::min(it->second.first, lo), std::max(it->second.second, hi)};
+    } else if (it != a_anim.ranges.end()) {
+        lo = it->second.first;
+        hi = it->second.second;
+    }
+}
+
+bool Multiphysics3DDoc::showAnimationFrame(int frame)
+{
+    if (!a_anim.active) {
+        // Begun: what it animates, and each plot's range over its frames.
+        const Animation kind = animationKind();
+        if (kind == Animation::None) return false;
+        a_anim = AnimationState();
+        a_anim.kind = kind;
+        a_anim.frames = animationFrames();
+        a_anim.active = true;
+        a_anim.collecting = true;
+        for (int k = 0; k < a_anim.frames; ++k) {
+            a_anim.frame = k;
+            a_anim.phase = 2 * M_PI * k / a_anim.frames;
+            updateScene();
+        }
+        a_anim.collecting = false;
+    }
+    a_anim.frame = std::clamp(frame, 0, std::max(0, a_anim.frames - 1));
+    a_anim.phase = 2 * M_PI * a_anim.frame / std::max(1, a_anim.frames);
+    updateScene();
+    return true;
+}
+
+void Multiphysics3DDoc::endAnimation()
+{
+    if (a_animTimer) a_animTimer->stop();
+    if (a_playButton && a_playButton->isChecked()) {
+        const QSignalBlocker block(a_playButton);
+        a_playButton->setChecked(false);
+        a_playButton->setText(tr("Play"));
+    }
+    if (!a_anim.active) return;
+    a_anim = AnimationState();
+    updateScene();
+}
+
+bool Multiphysics3DDoc::playing() const
+{
+    return a_animTimer && a_animTimer->isActive();
+}
+
+void Multiphysics3DDoc::play(bool on)
+{
+    if (!on) {
+        endAnimation();
+        return;
+    }
+    if (!showAnimationFrame(0)) {
+        say(tr("Nothing to animate: a plot group or the solution of a frequency domain's solid, an eigenmode's Deformation, or a "
+               "study with output times, frequencies or modes"),
+            true);
+        endAnimation();
+        return;
+    }
+    // (A cycle in two seconds; snapshots ten a second.)
+    a_animTimer->start(a_anim.kind == Animation::Phase ? 2000 / std::max(1, a_anim.frames) : 100);
+    if (a_playButton) {
+        const QSignalBlocker block(a_playButton);
+        a_playButton->setChecked(true);
+        a_playButton->setText(tr("Pause"));
+    }
+}
+
+void Multiphysics3DDoc::updatePlayButton()
+{
+    if (!a_playButton) return;
+    const Animation kind = animationKind();
+    a_playButton->setEnabled(kind != Animation::None);
+    a_playButton->setToolTip(kind == Animation::Phase       ? tr("Animate the solid through its cycle (24 frames)")
+                             : kind == Animation::Snapshots ? tr("Animate its %1 snapshots in turn").arg(animationFrames())
+                                                            : tr("Animate what is shown: a frequency domain's solid through its cycle, an "
+                                                                 "eigenmode's Deformation, or a solution's output times in turn"));
+}
+
+QString Multiphysics3DDoc::exportAnimation(const QString& path, int frames)
+{
+    const Animation kind = animationKind();
+    if (kind == Animation::None)
+        return tr("Nothing to animate: show a plot group or the solution of a frequency domain's solid, an eigenmode with a Deformation, "
+                  "or a study with output times, frequencies or modes");
+    const bool wasPlaying = playing();
+    endAnimation();
+    // (Its own frames a cycle; each snapshot once.)
+    a_anim.kind = kind;
+    a_anim.frames = kind == Animation::Phase ? std::clamp(frames > 0 ? frames : 24, 2, 360) : animationFrames();
+    a_anim.active = true;
+    a_anim.collecting = true;
+    for (int k = 0; k < a_anim.frames; ++k) {
+        a_anim.frame = k;
+        a_anim.phase = 2 * M_PI * k / a_anim.frames;
+        updateScene();
+    }
+    a_anim.collecting = false;
+    std::vector<QImage> pictures;
+    for (int k = 0; k < a_anim.frames; ++k) {
+        a_anim.frame = k;
+        a_anim.phase = 2 * M_PI * k / a_anim.frames;
+        updateScene();
+        pictures.push_back(a_view->picture());
+    }
+    const int delay = kind == Animation::Phase ? 2000 / a_anim.frames : 100;
+    const int count = a_anim.frames;
+    endAnimation();
+    if (wasPlaying) play(true);
+    QString why;
+    const QByteArray data = apngOf(pictures, delay, &why);
+    if (data.isEmpty()) return tr("The animation could not be made: %1").arg(why);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        return tr("%1 could not be written: %2").arg(QDir::toNativeSeparators(path), file.errorString());
+    say(tr("Animation: %1 written, %2 frames").arg(QFileInfo(path).fileName()).arg(count));
+    return QString();
 }
 
 QString Multiphysics3DDoc::exportTo(const QString& path, const QString& format) const
@@ -2354,7 +2782,13 @@ void Multiphysics3DDoc::updateScene(bool fit)
     if (a_show == Show::Solution && a_solution) {
         // Its faces coloured by the expression at their nodes, and the cut's
         // slice of it where the view is cut.
-        const Solution3& sol = *a_solution;
+        Solution3& sol = *a_solution;
+        // (An animation's frame: its snapshot or its phase - as they were
+        // after.)
+        const int snapshotBefore = sol.selected();
+        const double phaseBefore = sol.phase();
+        if (a_anim.active && a_anim.kind == Animation::Snapshots) sol.select(a_anim.frame);
+        if (a_anim.active && a_anim.kind == Animation::Phase) sol.setPhase(a_anim.phase);
         const Mesh3& m = sol.mesh();
         t = m.topology.get();
         const QString text = plotExpression();
@@ -2363,8 +2797,9 @@ void Multiphysics3DDoc::updateScene(bool fit)
         std::vector<double> nodal(m.nodes.size(), std::numeric_limits<double>::quiet_NaN());
         std::vector<SliceTriangle> cut;
         if (e.isValid()) {
-            if (a_plotCache.solution != a_solution || a_plotCache.snapshot != sol.selected() || a_plotCache.text != text)
-                a_plotCache = {a_solution, sol.selected(), text, nodalValues(sol, e)};
+            if (a_plotCache.solution != a_solution || a_plotCache.snapshot != sol.selected() || a_plotCache.text != text
+                || a_plotCache.phase != sol.phase())
+                a_plotCache = {a_solution, sol.selected(), text, nodalValues(sol, e), sol.phase()};
             nodal = a_plotCache.nodal;
             const int axis = a_clipBox->currentData().toInt();
             if (axis >= 0 && t) {
@@ -2386,6 +2821,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
                     hi = std::max(hi, v);
                 }
         if (!(hi >= lo)) lo = hi = 0;
+        else animatedRange(QStringLiteral(" solution"), lo, hi);
         a_plotRange = {lo, hi};
         const QColor none(190, 190, 190);
         auto colourOf = [&table, lo, hi, none](double v) {
@@ -2428,6 +2864,8 @@ void Multiphysics3DDoc::updateScene(bool fit)
             legend.table = table;
             legend.shown = true;
         }
+        sol.setPhase(phaseBefore);
+        if (sol.selected() != snapshotBefore && snapshotBefore >= 0) sol.select(snapshotBefore);
     } else if (a_show == Show::Plot && a_solution && a_model.find(a_plotGroup)) {
         int axis = -1;
         double share = 0.5;
@@ -2521,6 +2959,9 @@ void Multiphysics3DDoc::updateScene(bool fit)
                    dots.end());
     }
     Q_UNUSED(text);
+    // (Its frames' ranges being found: nothing drawn.)
+    if (a_anim.collecting) return;
+    if (!a_anim.active) updatePlayButton();
     a_view->setEmptyText(d.none ? tr("Every part is hidden: Visibility > Show All draws them again.")
                          : t && !t->domains.empty() ? QString()
                          : a_geometryStale && a_job ? tr("Building the geometry…")

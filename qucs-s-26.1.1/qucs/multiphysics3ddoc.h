@@ -26,6 +26,7 @@
 #include <QFrame>
 
 #include <functional>
+#include <map>
 #include <memory>
 
 class QAction;
@@ -261,6 +262,36 @@ public:
     /// step, stl, stlbinary, obj; msh, inp, bdf -, every domain; empty, or
     /// why not (nothing built, the file not written).
     QString exportTo(const QString& path, const QString& format) const;
+    // An animation of what is shown - a plot group or the solution: a
+    // frequency domain's solid through its cycle (an eigenmode's Deformation
+    // too), else its snapshots in turn (output times, frequencies, modes,
+    // wavelengths). Each plot's colour range the widest of its frames' (not
+    // where its own is manual).
+    enum class Animation { None, Phase, Snapshots };
+    /// What it would animate now.
+    Animation animationKind() const;
+    /// Its frames: 24 a cycle, or the snapshots.
+    int animationFrames() const;
+    /// Played in the view, frame after frame (the view bar's Play), or
+    /// stopped - drawn as it was before.
+    void play(bool on);
+    bool playing() const;
+    /// Frame \a frame drawn (its ranges found first, where it is not under
+    /// way): false where nothing is animated. endAnimation() draws it as it
+    /// was.
+    bool showAnimationFrame(int frame);
+    void endAnimation();
+    /// The animation's frame drawn, -1 none.
+    int animationFrame() const { return a_anim.active ? a_anim.frame : -1; }
+    /// The animation written to \a path as an animated PNG (APNG: a
+    /// browser's, a viewer's), \a frames a cycle (0: 24; snapshots: each),
+    /// the view's size, its legend and axes; empty, or why not.
+    QString exportAnimation(const QString& path, int frames = 0);
+    /// The view bar's Play.
+    QToolButton* playButton() const { return a_playButton; }
+    /// \a frames as an animated PNG, each shown \a delayMs: its bytes, or
+    /// none and why.
+    static QByteArray apngOf(const std::vector<QImage>& frames, int delayMs, QString* error = nullptr);
     bool drawsVertices() const { return a_drawVertices; }
     bool drawsEdges() const { return a_drawEdges; }
     bool drawsNodes() const { return a_drawNodes; }
@@ -345,7 +376,26 @@ private:
         int snapshot = -1;
         QString text;
         std::vector<double> nodal;
+        double phase = 0;
     };
+    struct AnimationState {
+        Animation kind = Animation::None;
+        bool active = false;      ///< its frames being drawn
+        bool collecting = false;  ///< its frames' ranges being found: nothing drawn
+        int frame = 0, frames = 0;
+        double phase = 0;         ///< rad
+        std::map<QString, std::pair<double, double>> ranges;   ///< by plot's tag
+    };
+    AnimationState a_anim;
+    QTimer* a_animTimer = nullptr;
+    QToolButton* a_playButton = nullptr;
+    /// The solution an animation is of: the plot group's point's, or the tab's.
+    qucs_s::fem::Solution3* animatedSolution() const;
+    /// \a lo, \a hi a plot's (\a key) range: the widest seen while its
+    /// frames' ranges are found, then that.
+    void animatedRange(const QString& key, double& lo, double& hi);
+    /// The Play button as what is shown can be animated.
+    void updatePlayButton();
     PlotCache a_plotCache;
     bool a_closed = false;
 

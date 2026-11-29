@@ -355,6 +355,187 @@ std::vector<Arrow3> arrows3(const Solution3& s, const std::array<Expression, 3>&
     return out;
 }
 
+// ------------------------------------------------------------ Streamlines
+
+std::vector<Seed3> seedsOnFaces(const Mesh3& m, const QVector<int>& faces, int count)
+{
+    std::vector<Seed3> out;
+    count = std::clamp(count, 1, 500);
+    // The mesh's triangles on those faces, each its area's share of the whole.
+    struct Tri {
+        Vec3 a, b, c, normal;
+        double area;
+    };
+    std::vector<Tri> tris;
+    const QSet<int> on(faces.begin(), faces.end());
+    double total = 0;
+    for (const Mesh3::Face& f : m.faces) {
+        if (!on.contains(f.face)) continue;
+        const int n = f.quad ? 4 : 3;
+        for (int k = 1; k + 1 < n; ++k) {
+            const Vec3 a = m.nodes[std::size_t(f.nodes[0])], b = m.nodes[std::size_t(f.nodes[std::size_t(k)])],
+                       c = m.nodes[std::size_t(f.nodes[std::size_t(k + 1)])];
+            const Vec3 w = (b - a).cross(c - a);
+            const double area = 0.5 * w.norm();
+            if (!(area > 0) || !std::isfinite(area)) continue;
+            tris.push_back({a, b, c, w.normalized(), area});
+            total += area;
+        }
+    }
+    if (tris.empty() || !(total > 0)) return out;
+    // Point i at (i + ½) / count of the area summed in the triangles' order,
+    // within its triangle by the low-discrepancy pair of its rank there.
+    std::size_t at = 0;
+    double before = 0;
+    for (int i = 0; i < count; ++i) {
+        const double target = (i + 0.5) / count * total;
+        while (at + 1 < tris.size() && before + tris[at].area < target) before += tris[at++].area;
+        const Tri& t = tris[at];
+        // (A square's point, folded into the triangle.)
+        double u = std::fmod(0.5 + i * 0.6180339887498949, 1.0), w = std::clamp((target - before) / t.area, 0.0, 1.0);
+        if (u + w > 1) {
+            u = 1 - u;
+            w = 1 - w;
+        }
+        out.push_back({t.a + (t.b - t.a) * u + (t.c - t.a) * w, t.normal});
+    }
+    return out;
+}
+
+std::vector<Seed3> seedsOnLine(const Vec3& from, const Vec3& to, int count)
+{
+    std::vector<Seed3> out;
+    count = std::clamp(count, 1, 500);
+    for (int i = 0; i < count; ++i) out.push_back({from + (to - from) * ((i + 0.5) / count), Vec3{}});
+    return out;
+}
+
+std::vector<Streamline3> streamlines3(const Solution3& s, const std::array<Expression, 3>& v, const std::vector<Seed3>& seeds, int direction,
+                                      const Expression& colour)
+{
+    std::vector<Streamline3> out;
+    for (const Expression& e : v)
+        if (!e.isValid()) return out;
+    const Mesh3& m = s.mesh();
+    if (m.prisms.empty() || !m.topology) return out;
+    const double k = m.unitScale;
+    const Box3& box = m.topology->bounds;
+    const double volume = std::max((box.x1 - box.x0) * (box.y1 - box.y0) * (box.z1 - box.z0), 1e-300);
+    const double h = std::cbrt(volume / double(m.prisms.size())) / 3;   // (the geometry's unit)
+    const double hair = 1e-6 * std::max(box.diagonal(), 1e-300);
+    PointEvaluator3 ev(s);
+    // v and the colour at the nodes - each prism's corners averaged, as a
+    // surface is coloured -, blended across each prism: a field of order 1
+    // (constant in each prism) followed smoothly, not turned at each face.
+    const std::array<std::vector<double>, 3> nodal{nodalValues(s, v[0]), nodalValues(s, v[1]), nodalValues(s, v[2])};
+    const std::vector<double> nodalColour = colour.isValid() ? nodalValues(s, colour) : std::vector<double>();
+    auto blend = [&](const std::vector<double>& at, double* out) {
+        const int e = ev.prism();
+        if (e < 0 || e >= int(m.prisms.size()) || at.size() != m.nodes.size()) return false;
+        const double l[3] = {1 - ev.xi() - ev.eta(), ev.xi(), ev.eta()}, z = ev.zeta();
+        double sum = 0;
+        for (int c = 0; c < 6; ++c) {
+            const double value = at[std::size_t(m.prisms[std::size_t(e)][std::size_t(c)])];
+            if (!std::isfinite(value)) return false;
+            sum += l[c % 3] * (c < 3 ? 1 - z : z) * value;
+        }
+        *out = sum;
+        return true;
+    };
+    // v where the evaluator stands: blended, or read there where a corner
+    // has none.
+    auto vectorHere = [&] {
+        Vec3 a;
+        if (!blend(nodal[0], &a.x) || !blend(nodal[1], &a.y) || !blend(nodal[2], &a.z)) a = Vec3{ev.eval(v[0]), ev.eval(v[1]), ev.eval(v[2])};
+        return a;
+    };
+    // v's direction at x (the geometry's unit), and whether it is defined.
+    auto field = [&](const Vec3& x, Vec3* d) {
+        if (!ev.at(Vec3{k * x.x, k * x.y, k * x.z})) return false;
+        const Vec3 a = vectorHere();
+        const double n = a.norm();
+        if (!std::isfinite(n) || !(n > 0)) return false;
+        *d = a / n;
+        return true;
+    };
+    // The point's place and value, read where the evaluator stands.
+    auto record = [&](Streamline3& line, const Vec3& x) {
+        if (!ev.at(Vec3{k * x.x, k * x.y, k * x.z})) return false;
+        double value = std::numeric_limits<double>::quiet_NaN();
+        if (colour.isValid() && !blend(nodalColour, &value)) value = ev.eval(colour);
+        if (!colour.isValid()) value = vectorHere().norm();
+        line.points.push_back(x);
+        line.prism.push_back(ev.prism());
+        line.ref.push_back({ev.xi(), ev.eta(), ev.zeta()});
+        line.value.push_back(value);
+        return true;
+    };
+    // One way from the seed: its points after the seed.
+    auto trace = [&](const Vec3& seed, double sign) {
+        Streamline3 line;
+        Vec3 x = seed;
+        double travelled = 0;
+        for (int step = 0; step < 4000; ++step) {
+            Vec3 k1, k2, k3, k4;
+            if (!field(x, &k1)) break;
+            if (!field(x + k1 * (0.5 * sign * h), &k2) || !field(x + k2 * (0.5 * sign * h), &k3) || !field(x + k3 * (sign * h), &k4)) {
+                // (Its last part to the edge of where v is: along its direction
+                // there, the edge found by halving.)
+                Vec3 last = x;
+                double part = 0.5 * h;
+                for (int i = 0; i < 30; ++i, part *= 0.5) {
+                    const Vec3 next = last + k1 * (sign * part);
+                    Vec3 d;
+                    if (field(next, &d)) last = next;
+                }
+                if ((last - x).norm() > 0) record(line, last);
+                break;
+            }
+            const Vec3 next = x + (k1 + k2 * 2 + k3 * 2 + k4) * (sign * h / 6);
+            if (!record(line, next)) break;
+            travelled += (next - x).norm();
+            x = next;
+            // (Back at its seed: closed.)
+            if (travelled > 4 * h && (x - seed).norm() < 0.75 * h) {
+                record(line, seed);
+                break;
+            }
+        }
+        return line;
+    };
+    for (const Seed3& seed : seeds) {
+        // Where a prism holds it, or a hair to either side of its face.
+        Vec3 start = seed.at, d;
+        bool in = field(start, &d);
+        for (double side : {1.0, -1.0}) {
+            if (in || seed.normal.norm() == 0) break;
+            start = seed.at + seed.normal * (side * hair * 10);
+            in = field(start, &d);
+        }
+        if (!in) continue;
+        Streamline3 line;
+        if (direction <= 0) {
+            const Streamline3 back = trace(start, -1);
+            for (std::size_t i = back.points.size(); i-- > 0;) {
+                line.points.push_back(back.points[i]);
+                line.prism.push_back(back.prism[i]);
+                line.ref.push_back(back.ref[i]);
+                line.value.push_back(back.value[i]);
+            }
+        }
+        if (!record(line, start)) continue;
+        if (direction >= 0) {
+            const Streamline3 ahead = trace(start, 1);
+            line.points.insert(line.points.end(), ahead.points.begin(), ahead.points.end());
+            line.prism.insert(line.prism.end(), ahead.prism.begin(), ahead.prism.end());
+            line.ref.insert(line.ref.end(), ahead.ref.begin(), ahead.ref.end());
+            line.value.insert(line.value.end(), ahead.value.begin(), ahead.value.end());
+        }
+        if (line.points.size() >= 2) out.push_back(std::move(line));
+    }
+    return out;
+}
+
 // ------------------------------------------------------------ Deformation
 
 double largestPhase(const Solution3& s, int f)

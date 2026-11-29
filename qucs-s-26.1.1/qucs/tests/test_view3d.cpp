@@ -620,7 +620,7 @@ private slots:
         int x0 = image.width(), x1 = -1, y0 = image.height(), y1 = -1;
         for (int y = 0; y < image.height(); ++y)
             for (int x = 0; x < image.width(); ++x) {
-                if (x < 80 && y > image.height() - 80) continue;
+                if (x < 100 && y > image.height() - 100) continue;
                 if ((image.pixel(x, y) & 0xffffff) == (background & 0xffffff)) continue;
                 x0 = std::min(x0, x);
                 x1 = std::max(x1, x);

@@ -557,6 +557,11 @@ void QucsControl::filesOutside(const QString& tool, const QJsonObject& a, Guarde
         }
     } else if (tool == QLatin1String("fem_model") || tool == QLatin1String("fem_export")) {
         for (const QString& file : femFilesWritten(tool, a)) write(file);
+    } else if (tool == QLatin1String("fem_plot") && !text("animation").isEmpty()) {
+        // (A 3D model's animation: beside the model, or as named.)
+        const QString given = text("animation");
+        write(QFileInfo(given).isAbsolute() ? QDir::cleanPath(given)
+                                            : QDir::cleanPath(QDir(beside.isEmpty() ? QucsSettings.QucsWorkDir.absolutePath() : beside).filePath(given)));
     } else if (tool == QLatin1String("rf25_hfss_export")) {
         // The script, and by its name beside it the GDSII and the control file.
         const QString name = doc != nullptr ? doc->getDocName() : QString();
