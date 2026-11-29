@@ -26,6 +26,9 @@
 #include <QWindow>
 #include <QClipboard>
 #include <QElapsedTimer>
+#include <QSignalSpy>
+#include <QTableWidget>
+#include <QDialog>
 #include <QRandomGenerator>
 #include <QFontDatabase>
 #include <QJsonArray>
@@ -690,6 +693,76 @@ private slots:
     // An OASIS file of the same layout - compressed blocks, a shape's
     // repetition kept as one, properties of its own, a layer's name - read
     // as the GDSII one is, shape for shape; a gzipped GDSII file too.
+    // An array of more than 32,767 columns: GDSII's two bytes read
+    // unsigned, as KLayout reads them - from 32,768 to 65,535 they were
+    // one column.
+    void aGdsiiArrayOfManyColumnsIsWhole()
+    {
+        {
+            gdstk::Library lib = {};
+            lib.init("WIDE", 1e-6, 1e-9);
+            gdstk::Cell* leaf = newCell(lib, "LEAF");
+            addRectangle(leaf, {0, 0}, {1, 1}, 1);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            gdstk::Reference* r = place(top, leaf, {0, 0});
+            r->repetition.type = gdstk::RepetitionType::Rectangular;
+            r->repetition.columns = 40000;
+            r->repetition.rows = 2;
+            r->repetition.spacing = {2, 3};
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("wide.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        LayoutDoc* doc = open(path("wide.gds"));
+        QVERIFY(doc != nullptr);
+        const Layout& layout = *doc->layout();
+        const Cell& top = layout.cells.at(layout.mainCell());
+        QCOMPARE(top.name, QString("TOP"));
+        QCOMPARE(top.instances.size(), 1);
+        QVERIFY(top.instances.at(0).repetition >= 0);
+        const Repetition& r = top.repetitions.at(top.instances.at(0).repetition);
+        QCOMPARE(r.columns, quint64(40000));
+        QCOMPARE(r.rows, quint64(2));
+        QCOMPARE(top.bounds, QRectF(0, 0, 79999, 4));
+    }
+
+    // A repetition of a long list of offsets (OASIS's explicit kind)
+    // searched in time: each copy's number found by its place - it was
+    // looked for through the list, 7 s for 100,000 - and a grid's as
+    // copyAt() has it.
+    void aLongListOfCopiesIsSearchedInTime()
+    {
+        {
+            gdstk::Library lib = {};
+            lib.init("EXPLICIT", 1e-6, 1e-9);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            gdstk::Polygon* p = addRectangle(top, {0, 0}, {0.5, 0.5}, 1);
+            p->repetition.type = gdstk::RepetitionType::Explicit;
+            for (int i = 1; i <= 100000; ++i) p->repetition.offsets.append(gdstk::Vec2{double(i % 1000), double(i / 1000) * 1.3});
+            QCOMPARE(lib.write_oas(QFile::encodeName(path("explicit.oas")).constData(), 0, 6, OASIS_CONFIG_DETECT_ALL), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        QElapsedTimer t;
+        t.start();
+        const QJsonObject j = json(call("find_shapes", {{"path", "explicit.oas"}, {"layer", "1/0"}, {"limit", 5}}));
+        const qint64 ms = t.elapsed();
+        QCOMPARE(j.value("found").toString(), QString("100000 or more"));
+        const QJsonArray shapes = j.value("shapes").toArray();
+        QCOMPARE(shapes.size(), 5);
+        for (int k = 0; k < 5; ++k) QCOMPARE(shapes.at(k).toObject().value("copy").toString(), QString("%1 of 100001").arg(k + 1));
+        QVERIFY2(ms < 2000, qPrintable(QString::number(ms)));
+        Repetition grid;
+        grid.columns = 4;
+        grid.rows = 3;
+        grid.v1 = QPointF(2, 0.5);
+        grid.v2 = QPointF(-0.5, 3);
+        int seen = 0;
+        grid.forEachCopy(QRectF(0, 0, 1, 1), QRectF(), [&](QPointF off, quint64 copy) {
+            seen += copy == copyAt(grid, off);
+            return true;
+        });
+        QCOMPARE(seen, 12);
+    }
+
     void anOasisLayoutHasTheSameShapesItsBlocksRepetitionsAndNames()
     {
         QString error;
@@ -871,6 +944,33 @@ private slots:
         QVERIFY(chosen);
         QVERIFY(!qucs_s::columnsDragged(header));
         QTRY_VERIFY(fitted(layers));
+        // The cross-section's stack, its dialog just opened: fitted, not
+        // taken for dragged (sized again after it was made resizable, it was,
+        // its Material column short of the table's right by 79 pixels).
+        bool seen = false, dragged = true, filled = false;
+        QTimer poll;
+        int tries = 0;
+        connect(&poll, &QTimer::timeout, this, [&] {
+            for (QWidget* w : QApplication::topLevelWidgets()) {
+                auto* table = qobject_cast<QDialog*>(w) ? w->findChild<QTableWidget*>(QStringLiteral("crossSectionStack")) : nullptr;
+                if (table == nullptr) continue;
+                QHeaderView* h = table->horizontalHeader();
+                int sum = 0;
+                for (int c = 0; c < h->count(); ++c) sum += h->sectionSize(c);
+                filled = sum == table->viewport()->width();
+                if (!filled && ++tries < 100) return;
+                seen = true;
+                dragged = qucs_s::columnsDragged(h);
+                static_cast<QDialog*>(w)->reject();
+            }
+        });
+        poll.start(20);
+        QString why;
+        doc->crossSection(QLineF(10, 0.5, 12, 0.5), nullptr, &why);
+        poll.stop();
+        QVERIFY(seen);
+        QVERIFY(!dragged);
+        QVERIFY(filled);
     }
 
     // KLayout's context cell (data/klayout_context.py: a PCell placed, as
@@ -1670,6 +1770,78 @@ private slots:
         // Nothing there: nothing selected.
         click(view, view->toPixel(QPointF(12.8, 1.8)));
         QVERIFY(!view->selection().has_value());
+        // A path of a placement magnified 2.5: as wide as it is drawn (it was
+        // said as wide as in its cell), as find_shapes says it.
+        {
+            gdstk::Library lib = {};
+            lib.init("MAGNIFIED", 1e-6, 1e-9);
+            gdstk::Cell* wire = newCell(lib, "WIRE");
+            auto* line = static_cast<gdstk::FlexPath*>(gdstk::allocate_clear(sizeof(gdstk::FlexPath)));
+            line->num_elements = 1;
+            line->elements = static_cast<gdstk::FlexPathElement*>(gdstk::allocate_clear(sizeof(gdstk::FlexPathElement)));
+            line->init({0, 0.5}, 0.2, 0, 0.001, gdstk::make_tag(2, 0));
+            line->simple_path = true;
+            line->scale_width = true;
+            line->elements[0].end_type = gdstk::EndType::Flush;
+            line->segment(gdstk::Vec2{2, 0.5}, nullptr, nullptr, false);
+            wire->flexpath_array.append(line);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            place(top, wire, {0, 0})->magnification = 2.5;
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("magnified.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        doc = open(path("magnified.gds"));
+        QVERIFY(doc != nullptr);
+        view = doc->view();
+        view->showRegion(QRectF(QPointF(0, 0), QPointF(5, 2.5)));
+        click(view, view->toPixel(QPointF(2.5, 1.25)));
+        QVERIFY2(doc->infoLabel()->text().startsWith("Path on 2/0") && doc->infoLabel()->text().contains("0.5 µm wide"),
+                 qPrintable(doc->infoLabel()->text()));
+        QCOMPARE(json(call("find_shapes", {{"path", "magnified.gds"}, {"at", QJsonArray{2.5, 1.25}}})).value("shapes").toArray().at(0).toObject().value("width").toDouble(),
+                 0.5);
+    }
+
+    // A double-click on a copy of an array placement: its cell shown, the
+    // copies near the point alone looked at - with a box of no size, an
+    // array's every copy was: 3 s for 900 million.
+    void aDoubleClickOnAnArrayLooksNearItOnly()
+    {
+        {
+            gdstk::Library lib = {};
+            lib.init("ARRAY", 1e-6, 1e-9);
+            gdstk::Cell* leaf = newCell(lib, "LEAF");
+            addRectangle(leaf, {0, 0}, {1, 1}, 1);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            gdstk::Reference* r = place(top, leaf, {0, 0});
+            r->repetition.type = gdstk::RepetitionType::Rectangular;
+            r->repetition.columns = 30000;
+            r->repetition.rows = 30000;
+            r->repetition.spacing = {2, 2};
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("array_click.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        LayoutDoc* doc = open(path("array_click.gds"));
+        QVERIFY(doc != nullptr);
+        int leaf = -1;
+        for (int c = 0; c < doc->layout()->cells.size(); ++c)
+            if (doc->layout()->cells.at(c).name == QLatin1String("LEAF")) leaf = c;
+        LayoutView* view = doc->view();
+        view->showRegion(QRectF(QPointF(30000, 30000), QPointF(30010, 30010)));
+        QSignalSpy asked(view, &LayoutView::cellRequested);
+        const auto doubleClick = [view](QPointF at) {
+            const QPointF p = view->toPixel(at);
+            QMouseEvent e(QEvent::MouseButtonDblClick, p, view->mapToGlobal(p), Qt::LeftButton, Qt::LeftButton, {});
+            QCoreApplication::sendEvent(view, &e);
+        };
+        QElapsedTimer t;
+        t.start();
+        doubleClick(QPointF(30000.5, 30000.5));   // (copy 15,000 of each way)
+        const qint64 ms = t.elapsed();
+        QCOMPARE(asked.count(), 1);
+        QCOMPARE(asked.at(0).at(0).toInt(), leaf);
+        QVERIFY2(ms < 1000, qPrintable(QString::number(ms)));
+        doubleClick(QPointF(30001.5, 30000.5));   // (between two copies)
+        QCOMPARE(asked.count(), 1);
     }
 
     // The pen on a layout (markup.h). Taken up from the toolbar, a drag
@@ -2047,10 +2219,39 @@ private slots:
         drag(view, view->toPixel(QPointF(10, 0)), view->toPixel(QPointF(12, 0.37)), Qt::ShiftModifier);
         QCOMPARE(view->rulers().size(), 2);
         QCOMPARE(view->rulers().last().p1().y(), view->rulers().last().p2().y());
+        // The right button pressed and let go while it is dragged: the ruler
+        // dragged on to its end, no menu, and measuring no longer (it took
+        // the drag over, left the ruler half drawn and still measuring, and
+        // Escape then took that one alone away).
+        const auto send = [view](QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons held) {
+            QMouseEvent e(type, at, view->mapToGlobal(at), button, held, {});
+            QCoreApplication::sendEvent(view, &e);
+        };
+        QSignalSpy menus(view, &LayoutView::menuRequested);
+        const QPointF a = view->toPixel(QPointF(10, 0)), b = view->toPixel(QPointF(12, 1));
+        send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, (a + b) / 2, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonPress, (a + b) / 2, Qt::RightButton, Qt::LeftButton | Qt::RightButton);
+        send(QEvent::MouseButtonRelease, (a + b) / 2, Qt::RightButton, Qt::LeftButton);
+        send(QEvent::MouseMove, b, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(view->rulers().size(), 3);
+        QCOMPARE(view->rulers().last(), QLineF(QPointF(10, 0), QPointF(12, 1)));
+        QCOMPARE(menus.count(), 0);
         QTest::keyClick(view, Qt::Key_Escape);   // the rulers
         QVERIFY(view->rulers().isEmpty());
         QTest::keyClick(view, Qt::Key_Escape);   // ruler mode
         QCOMPARE(view->mode(), LayoutView::Mode::Select);
+        // A box dragged to zoom, Escape before it is let go: no zoom, no
+        // menu (the box was zoomed to all the same).
+        const double scale = view->scale();
+        send(QEvent::MouseButtonPress, a, Qt::RightButton, Qt::RightButton);
+        send(QEvent::MouseMove, b, Qt::NoButton, Qt::RightButton);
+        send(QEvent::MouseMove, b + QPointF(5, 5), Qt::NoButton, Qt::RightButton);
+        QTest::keyClick(view, Qt::Key_Escape);
+        send(QEvent::MouseButtonRelease, b + QPointF(5, 5), Qt::RightButton, Qt::NoButton);
+        QCOMPARE(view->scale(), scale);
+        QCOMPARE(menus.count(), 0);
     }
 
     // For a tab that places things on the layout - the RF 2.5D tab's ports:
@@ -2158,7 +2359,7 @@ private slots:
     }
 
     // Written again by another program: read again, the view where it
-    // was, a hidden layer still hidden, the new cell there.
+    // was, a hidden layer still hidden, the rulers kept, the new cell there.
     void aLayoutWrittenAgainIsReadAgainWhereItWas()
     {
         writeSample(path("changing.gds"), false);
@@ -2169,6 +2370,7 @@ private slots:
         const QPointF center = view->center();
         const double scale = view->scale();
         doc->setLayerVisible(1, false);   // 2/0
+        view->addRuler(QLineF(10, 0, 12, 1));
         QSignalSpy reloaded(doc, &LayoutDoc::reloaded);
         QTest::qWait(1100);   // (a file time of another second)
         writeSample(path("changing.gds"), false, 0, true);
@@ -2178,6 +2380,8 @@ private slots:
         QCOMPARE(view->scale(), scale);
         QVERIFY(!view->styles().at(doc->layout()->layerIndex({2, 0})).visible);
         QCOMPARE(doc->layerList()->topLevelItemCount(), 7);
+        QCOMPARE(view->rulers(), QList<QLineF>{QLineF(10, 0, 12, 1)});
+        QVERIFY2(doc->infoLabel()->text().startsWith("Ruler: 2.236 µm"), qPrintable(doc->infoLabel()->text()));
     }
 
     // The ⋯ menu's Background: the canvas light or dark whatever the
@@ -3798,6 +4002,58 @@ private slots:
         return ok;
     }
 
+    // The layer list's Hide All, Show All and Show Only This: every layer
+    // at once - one by one, each went through every row of the list, 1.1 s
+    // for 4000 layers.
+    void manyLayersAreShownAndHiddenAtOnce()
+    {
+        {
+            gdstk::Library lib = {};
+            lib.init("MANY", 1e-6, 1e-9);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            for (int i = 0; i < 4000; ++i) addRectangle(top, {double(i), 0}, {i + 0.5, 1}, uint32_t(i % 1000), uint32_t(i / 1000));
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("many_layers.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        LayoutDoc* doc = open(path("many_layers.gds"));
+        QVERIFY(doc != nullptr);
+        QCOMPARE(doc->layout()->layers.size(), 4000);
+        QTreeWidget* layers = doc->layerList();
+        const auto choose = [layers](const QString& entry) {
+            QPointer<QMenu> menu = menu_owner_close::menuUp(
+                [layers] { emit layers->customContextMenuRequested(layers->visualItemRect(layers->topLevelItem(1)).center()); });
+            if (menu.isNull()) return qint64(-1);
+            QAction* chosen = nullptr;
+            for (QAction* a : menu->actions())
+                if (a->text() == entry) chosen = a;
+            if (chosen == nullptr) return qint64(-1);
+            QElapsedTimer t;
+            t.start();
+            chosen->trigger();
+            const qint64 ms = t.elapsed();
+            menu->close();
+            return ms;
+        };
+        const auto shown = [doc] {
+            int n = 0;
+            for (const LayerStyle& s : doc->view()->styles()) n += s.visible;
+            return n;
+        };
+        qint64 ms = choose(QStringLiteral("Hide All"));
+        QVERIFY2(ms >= 0 && ms < 400, qPrintable(QString::number(ms)));
+        QCOMPARE(shown(), 0);
+        for (int i = 0; i < layers->topLevelItemCount(); ++i) QCOMPARE(layers->topLevelItem(i)->checkState(0), Qt::Unchecked);
+        ms = choose(QStringLiteral("Show All"));
+        QVERIFY2(ms >= 0 && ms < 400, qPrintable(QString::number(ms)));
+        QCOMPARE(shown(), 4000);
+        ms = choose(QStringLiteral("Show Only This"));
+        QVERIFY2(ms >= 0 && ms < 400, qPrintable(QString::number(ms)));
+        QCOMPARE(shown(), 1);
+        QVERIFY(doc->view()->styles().at(layers->topLevelItem(1)->data(0, Qt::UserRole).toInt()).visible);
+        QCOMPARE(layers->topLevelItem(1)->checkState(0), Qt::Checked);
+        QCOMPARE(layers->topLevelItem(0)->checkState(0), Qt::Unchecked);
+    }
+
     // A layer shown or hidden on the GPU at once: its buffers kept, hidden,
     // not drawn - none made again; one hidden from the start flattened
     // alone and added when shown. (Made again whole at each, a chip's
@@ -4303,6 +4559,30 @@ private slots:
         QCOMPARE(j.value("nets lit").toArray().at(0).toObject().value("shape count").toInt(), 5);
         QCOMPARE(j.value("nets lit").toArray().at(1).toObject().value("name").toString(), QString("net 2"));
         QCOMPARE(doc->highlightedNets().size(), 2);
+        // The first taken away: the other keeps its name and colour (named by
+        // its place in the list, it became net 1, coloured as the first was).
+        {
+            const QColor second = view->highlights().at(1).color;
+            QCOMPARE(j.value("nets lit").toArray().at(1).toObject().value("colour").toString(), second.name());
+            QTreeWidget* nets = doc->netList();
+            QPointer<QMenu> menu = menu_owner_close::menuUp(
+                [nets] { emit nets->customContextMenuRequested(nets->visualItemRect(nets->topLevelItem(0)).center()); });
+            QVERIFY(menu != nullptr);
+            QAction* away = nullptr;
+            for (QAction* a : menu->actions())
+                if (a->text() == QLatin1String("Take IN Away")) away = a;
+            QVERIFY(away != nullptr);
+            away->trigger();
+            menu->close();
+            QCOMPARE(doc->highlightedNets().size(), 1);
+            QCOMPARE(doc->highlightedNetName(0), QString("net 2"));
+            QCOMPARE(nets->topLevelItem(0)->text(0), QString("net 2"));
+            QCOMPARE(view->highlights().at(0).color, second);
+            // Another lit: the number free, 1, and the first's colour.
+            j = json(call("show_layout", {{"path", "nets.gds"}, {"highlight_net", QJsonObject{{"at", QJsonArray{325, 45}}, {"layer", "1/0"}}}}));
+            QCOMPARE(doc->highlightedNets().size(), 2);
+            QCOMPARE(view->highlights().at(1).color, LayoutView::highlightColor(0));
+        }
         // The layout those nets were traced on, once the file is read again:
         // let go (the call's hook on the tab, which held it, let go with
         // its answer).
@@ -4444,6 +4724,44 @@ private slots:
         QVERIFY(failed(wrong));
         QVERIFY2(text(wrong).contains("No layer is 99/0") && text(wrong).contains("1/0"), qPrintable(text(wrong)));
         QVERIFY(failed(call("find_shapes", {{"path", "sample.gds"}, {"at", QJsonArray{1}}})));
+        // Regions of no width or height - a point, a line - are regions: a
+        // point took every shape of the layout, a line every copy of a
+        // repetition (the row of ten squares at y = 20).
+        j = json(call("find_shapes", {{"path", "sample.oas"}, {"region", QJsonArray{0.25, 0.25, 0.25, 0.25}}}));
+        QCOMPARE(j.value("found").toInt(), 1);
+        j = json(call("find_shapes", {{"path", "sample.oas"}, {"region", QJsonArray{0, 0, 0, 0}}}));
+        QCOMPARE(j.value("found").toInt(), 1);
+        j = json(call("find_shapes", {{"path", "sample.oas"}, {"region", QJsonArray{0, 20.1, 2.1, 20.1}}}));
+        QCOMPARE(j.value("found").toInt(), 3);
+        j = json(call("find_shapes", {{"path", "sample.oas"}, {"region", QJsonArray{0, 0.25, 0.3, 0.25}}}));
+        QCOMPARE(j.value("found").toInt(), 1);
+        // A depth: past an int, every level; not a whole number, refused (each
+        // was 0).
+        QCOMPARE(json(call("find_shapes", {{"path", "sample.gds"}, {"depth", 1e10}})).value("found").toInt(),
+                 json(call("find_shapes", {{"path", "sample.gds"}})).value("found").toInt());
+        QVERIFY(failed(call("find_shapes", {{"path", "sample.gds"}, {"depth", 2.5}})));
+        QVERIFY(failed(call("find_placements", {{"path", "sample.gds"}, {"cell", "VIA"}, {"depth", 2.5}})));
+        // A text of a repetition (OASIS has them): its copy by where it is,
+        // as a shape's - it was its place among the copies found.
+        {
+            gdstk::Library lib = {};
+            lib.init("TEXTS", 1e-6, 1e-9);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            auto* t = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+            t->init("T");
+            t->origin = {-10, -10};
+            t->tag = gdstk::make_tag(10, 0);
+            t->repetition.type = gdstk::RepetitionType::Rectangular;
+            t->repetition.columns = 5;
+            t->repetition.rows = 1;
+            t->repetition.spacing = {3, 0};
+            top->label_array.append(t);
+            QCOMPARE(lib.write_oas(QFile::encodeName(path("texts.oas")).constData(), 0, 6, OASIS_CONFIG_DETECT_ALL), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        j = json(call("find_shapes", {{"path", "texts.oas"}, {"at", QJsonArray{-1, -10}}}));
+        QCOMPARE(j.value("found").toInt(), 1);
+        QCOMPARE(j.value("shapes").toArray().at(0).toObject().value("copy").toString(), QString("4 of 5"));
     }
 
     void show_layoutShowsACellRegionAndLayers()
@@ -4521,6 +4839,16 @@ private slots:
         QVERIFY(doc->view()->labelsShown() && doc->labelsButton()->isChecked());
         QVERIFY2(json(r).value("drawn").toObject().value("texts").toInt() > 0 && !json(r).contains("texts hidden"), qPrintable(text(r)));
         QCOMPARE(QucsSettingsFile().value("LayoutViewer/labels", false).toBool(), true);
+        // A depth not a whole number refused, the depth kept; one past an
+        // int every level (each was 0, the cell's own shapes, nothing said).
+        call("show_layout", {{"path", "sample.gds"}, {"depth", 1}});
+        r = call("show_layout", {{"path", "sample.gds"}, {"depth", 2.5}});
+        QVERIFY2(failed(r) && text(r).contains("'depth'"), qPrintable(text(r)));
+        QCOMPARE(doc->depth(), 1);
+        QVERIFY(!failed(call("show_layout", {{"path", "sample.gds"}, {"depth", 1e10}})));
+        QCOMPARE(doc->depth(), -1);
+        QVERIFY(failed(call("show_layout", {{"path", "sample.gds"}, {"depth", -1}})));
+        QCOMPARE(doc->depth(), -1);
     }
 
     // find_shapes by what a text says: a part of it, or * and ?, in any case.

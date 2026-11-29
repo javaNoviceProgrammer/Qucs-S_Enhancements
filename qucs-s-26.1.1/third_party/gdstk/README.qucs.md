@@ -57,9 +57,12 @@ the read ends with an error (or what was read before the damage):
     of no characters at its index -1, more Raith data than its struct).
   - A boundary of no points; a path's XY of its first point only; an array
     placement with fewer than three corners; a placement with no cell name;
-    columns or rows of none or fewer (divided by); a structure named twice
+    columns or rows of none (divided by); a structure named twice
     (listed twice, then freed twice).
 - `include/gdstk/utils.hpp`: `FTELL64`, beside `FSEEK64`.
+
+**An array's columns and rows read unsigned**, as KLayout reads them
+(`read_gds()`): from 32,768 to 65,535 they were negative, and so one.
 
 `test_layout_doc` reads every cut of its sample files and 400 changed copies
 of each, the same each run, in CI's sanitizer build too; L2's and L3's files

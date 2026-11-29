@@ -456,6 +456,7 @@ private:
 
     enum class Drag { None, Pan, Zoom, Ruler, Box, Ink, Erase };
     Drag a_drag = Drag::None;
+    Qt::MouseButton a_dragButton = Qt::NoButton;   // (the one that began it, and ends it)
     QPoint a_pressPos;
     QPoint a_lastPos;
     bool a_moved = false;
@@ -523,6 +524,8 @@ public:
     int depth() const;
     void setDepth(int depth);
     void setLayerVisible(int layer, bool visible);
+    /// \a layers shown or hidden together (the list's rows gone through once).
+    void setLayersVisible(const QList<int>& layers, bool visible);
     /// A layer drawn in \a colour, its frame and fill, as the layer list's
     /// Colour… does (until other layer properties are loaded).
     void setLayerColour(int layer, const QColor& colour);
@@ -615,6 +618,8 @@ public:
     const QList<qucs_s::layout::TracedNet>& highlightedNets() const { return a_lit; }
     /// A net lit's name: its first text, else "net n".
     QString highlightedNetName(int index) const;
+    /// Its colour over the layout, kept while it is lit.
+    QColor highlightedNetColor(int index) const;
     void clearHighlightedNets();
 
     /// A layer's swatch as the layer list shows it, \a ratio device pixels
@@ -694,7 +699,9 @@ private:
     void fillRecentMenu();
     /// A group's row checked as its layers are.
     void updateGroupItems();
-    void setLayersVisible(const QList<int>& layers, bool visible);
+    QList<int> allLayers() const;
+    /// \a layer shown, every other hidden.
+    void showOnly(int layer);
     void updateSwatches();
     /// \a apply to this tab and to every other layout tab.
     void everyLayoutTab(const std::function<void(LayoutDoc*)>& apply);
@@ -750,6 +757,7 @@ private:
     QTreeWidget* a_layers = nullptr;
     QTreeWidget* a_nets = nullptr;
     QList<qucs_s::layout::TracedNet> a_lit;
+    QList<int> a_litNumbers;   // each lit net's, its name's and colour's while it is lit (by a_lit's order)
     QList<qucs_s::layout::NetTracing> a_tracing;
     void fillNetList();
     qucs_s::layout::LayoutView* a_view = nullptr;

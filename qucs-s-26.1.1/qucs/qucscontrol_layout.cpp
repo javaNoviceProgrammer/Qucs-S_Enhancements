@@ -616,6 +616,24 @@ QJsonObject netJson(const Layout& layout, const QVector<LayerStyle>& styles, con
 }
 
 
+
+// A depth asked: a whole number, 0 or more (past what an int holds: every
+// level); -1 when it is none of these. (QJsonValue::toInt() gave 0 for 2.5
+// or 1e10 - the cell's own shapes alone, with nothing said.)
+int depthAsked(const QJsonValue& v)
+{
+    if (!v.isDouble()) return -1;
+    const double d = v.toDouble();
+    if (d < 0 || d != std::floor(d)) return -1;
+    return d >= double(1 << 20) ? (1 << 20) : int(d);
+}
+
+// A region asked, a point at the origin too: a box of no size there is a
+// query's "everywhere", and gave every shape of the layout.
+QRectF pointRegion(const QRectF& r)
+{
+    return r.isNull() && r.topLeft().isNull() ? QRectF(-1e-9, -1e-9, 2e-9, 2e-9) : r;
+}
 } // namespace
 
 // ----------------------------------------------------------------------
@@ -840,6 +858,8 @@ void QucsControl::findShapes(const QJsonObject& args, const Done& done)
     const bool byLayer = args.contains(QLatin1String("layer"));
     const QJsonValue layerSpec = args.value(QLatin1String("layer"));
     const QJsonValue depthGiven = args.value(QLatin1String("depth"));
+    if (args.contains(QLatin1String("depth")) && depthAsked(depthGiven) < 0)
+        return done(errorResult(tr("'depth' is how many levels below the cell are looked into, a whole number from 0 (all when not given).")));
     const bool texts = args.value(QLatin1String("texts")).toBool(true);
     // The texts by what they say: one that has it, or matches it with * and
     // ? - as the cell panel's find matches cells' names, in any case.
@@ -926,7 +946,7 @@ void QucsControl::findShapes(const QJsonObject& args, const Done& done)
                 return;
             }
         }
-        if (depthGiven.isDouble()) q.depth = std::max(0, depthGiven.toInt());
+        if (depthGiven.isDouble()) q.depth = depthAsked(depthGiven);
         q.labels = texts || byText;
         QPointF point;
         const bool atPoint = at.size() == 2;
@@ -935,8 +955,8 @@ void QucsControl::findShapes(const QJsonObject& args, const Done& done)
             point = QPointF(at.at(0).toDouble(), at.at(1).toDouble());
             q.region = QRectF(point - QPointF(tolerance, tolerance), QSizeF(2 * tolerance, 2 * tolerance));
         } else if (region.size() == 4) {
-            q.region = QRectF(QPointF(region.at(0).toDouble(), region.at(1).toDouble()), QPointF(region.at(2).toDouble(), region.at(3).toDouble()))
-                           .normalized();
+            q.region = pointRegion(QRectF(QPointF(region.at(0).toDouble(), region.at(1).toDouble()),
+                                          QPointF(region.at(2).toDouble(), region.at(3).toDouble())).normalized());
         }
         constexpr quint64 kCountUpTo = 100000;
         quint64 count = 0;
@@ -974,6 +994,9 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
     const bool byLayers = args.contains(QLatin1String("layers"));
     const QJsonValue layersSpec = args.value(QLatin1String("layers"));
     const QJsonValue depth = args.value(QLatin1String("depth"));
+    if (args.contains(QLatin1String("depth")) && depthAsked(depth) < 0 && depth.toString() != QLatin1String("all"))
+        return done(errorResult(tr("'depth' is how many levels are drawn: all, or a whole number from 0 (0: the cell's own shapes, the cells it "
+                                   "places as frames).")));
     const bool textsGiven = args.contains(QLatin1String("texts"));
     const bool texts = args.value(QLatin1String("texts")).toBool();
     const QJsonValue grid = args.value(QLatin1String("grid"));
@@ -1301,9 +1324,12 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
                 done(errorResult(error));
                 return;
             }
-            for (int i = 0; i < on.size(); ++i) doc->setLayerVisible(i, on.at(i));
+            QList<int> shown, hidden;
+            for (int i = 0; i < on.size(); ++i) (on.at(i) ? shown : hidden) << i;
+            doc->setLayersVisible(hidden, false);
+            doc->setLayersVisible(shown, true);
         }
-        if (depth.isDouble()) doc->setDepth(depth.toInt());
+        if (depth.isDouble()) doc->setDepth(depthAsked(depth));
         else if (depth.toString() == QLatin1String("all")) doc->setDepth(-1);
         if (textsGiven) doc->setLabelsShown(texts);
         if (grid.isBool()) doc->setGridShown(grid.toBool());
@@ -1503,7 +1529,7 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
                     one.insert(QStringLiteral("from"), said);
                     if (index >= 0) {
                         one.insert(QStringLiteral("name"), held->highlightedNetName(index));
-                        one.insert(QStringLiteral("colour"), LayoutView::highlightColor(index).name());
+                        one.insert(QStringLiteral("colour"), held->highlightedNetColor(index).name());
                     }
                     lit->append(one);
                 }
@@ -1525,6 +1551,8 @@ void QucsControl::findPlacements(const QJsonObject& args, const Done& done)
     const QJsonArray region = args.value(QLatin1String("region")).toArray();
     if (args.contains(QLatin1String("region")) && region.size() != 4) return done(errorResult(tr("'region' is [x1, y1, x2, y2] in µm.")));
     const QJsonValue depthGiven = args.value(QLatin1String("depth"));
+    if (args.contains(QLatin1String("depth")) && depthAsked(depthGiven) < 0)
+        return done(errorResult(tr("'depth' is how many levels below 'in' are looked into, a whole number from 0 (all when not given).")));
     if (args.contains(QLatin1String("limit")) && !(args.value(QLatin1String("limit")).toInt(0) >= 1
                                                    && args.value(QLatin1String("limit")).toInt(0) <= 1000))
         return done(errorResult(tr("'limit' is how many placements to list at most, 1 to 1000 (50 when not given): %1 is none of "
@@ -1544,10 +1572,10 @@ void QucsControl::findPlacements(const QJsonObject& args, const Done& done)
         }
         Query q;
         q.cell = in;
-        if (depthGiven.isDouble()) q.depth = std::max(0, depthGiven.toInt());
+        if (depthGiven.isDouble()) q.depth = depthAsked(depthGiven);
         if (region.size() == 4)
-            q.region = QRectF(QPointF(region.at(0).toDouble(), region.at(1).toDouble()), QPointF(region.at(2).toDouble(), region.at(3).toDouble()))
-                           .normalized();
+            q.region = pointRegion(QRectF(QPointF(region.at(0).toDouble(), region.at(1).toDouble()),
+                                          QPointF(region.at(2).toDouble(), region.at(3).toDouble())).normalized());
         constexpr quint64 kCountUpTo = 100000;
         quint64 count = 0;
         QJsonArray list;
