@@ -13,6 +13,7 @@
 #include "layoutdoc.h"
 
 #include "apptheme.h"
+#include "columnwidths.h"
 #include "elidedlabel.h"
 #include "gpurendering.h"
 #ifdef QUCS_GPU_VIEW
@@ -1903,17 +1904,13 @@ void LayoutDoc::buildUi()
     a_cells = new QTreeWidget(a_side);
     a_cells->setHeaderLabels({tr("Cell"), tr("Placed")});
     a_cells->setToolTip(tr("The cells: the top ones, and in each what it places and how often. A click shows one."));
-    a_cells->header()->setStretchLastSection(false);
-    a_cells->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    a_cells->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    qucs_s::makeColumnsResizable(a_cells, a_cells->header(), 0);
     a_cells->setUniformRowHeights(true);
     a_layers = new QTreeWidget(a_side);
     a_layers->setHeaderLabels({tr("Layer"), tr("Shapes")});
     a_layers->setToolTip(tr("The layers: tick to show. Right-click for more."));
     a_layers->setRootIsDecorated(false);
-    a_layers->header()->setStretchLastSection(false);
-    a_layers->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    a_layers->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    qucs_s::makeColumnsResizable(a_layers, a_layers->header(), 0);
     a_layers->setUniformRowHeights(true);
     a_layers->setContextMenuPolicy(Qt::CustomContextMenu);
     a_nets = new QTreeWidget(a_side);
@@ -1921,10 +1918,7 @@ void LayoutDoc::buildUi()
     a_nets->setHeaderLabels({tr("Net"), tr("Length µm"), tr("Vias")});
     a_nets->setToolTip(tr("The nets lit (right-click a shape: Highlight Net). A click shows one; Escape in the layout takes them all away."));
     a_nets->setRootIsDecorated(false);
-    a_nets->header()->setStretchLastSection(false);
-    a_nets->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    a_nets->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    a_nets->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    qucs_s::makeColumnsResizable(a_nets, a_nets->header(), 0);
     a_nets->setUniformRowHeights(true);
     a_nets->setContextMenuPolicy(Qt::CustomContextMenu);
     a_nets->hide();
@@ -3362,7 +3356,7 @@ bool askStack(QWidget* parent, const QString& title, QList<qucs_s::fem::StackRow
                                       QCoreApplication::translate("LayoutDoc", "z (µm)"),
                                       QCoreApplication::translate("LayoutDoc", "Thickness (µm)"),
                                       QCoreApplication::translate("LayoutDoc", "Material")});
-    table->horizontalHeader()->setStretchLastSection(true);
+    qucs_s::makeColumnsResizable(table, table->horizontalHeader(), 4);
     QStringList materials{QString()};
     for (const qucs_s::fem::MaterialEntry& e : qucs_s::fem::builtinMaterials()) materials << e.name;
     auto setRow = [&](int r, const qucs_s::fem::StackRow& row) {

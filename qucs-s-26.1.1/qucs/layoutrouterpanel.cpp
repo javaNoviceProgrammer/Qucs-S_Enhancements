@@ -11,6 +11,7 @@
  */
 #include "layoutrouterpanel.h"
 
+#include "columnwidths.h"
 #include "layoutdoc.h"
 #include "layoutrouter/router_gds.h"
 #include "layoutrouting.h"
@@ -92,10 +93,7 @@ RouterPanel::RouterPanel(LayoutDoc* doc, QWidget* parent) : QWidget(parent), a_d
 
     a_nets = new QTableWidget(0, 4, this);
     a_nets->setHorizontalHeaderLabels({tr("Net"), tr("Class"), tr("Pads"), tr("Status")});
-    a_nets->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    a_nets->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    a_nets->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    a_nets->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    qucs_s::makeColumnsResizable(a_nets, a_nets->horizontalHeader(), 1);
     a_nets->verticalHeader()->hide();
     a_nets->setSelectionBehavior(QAbstractItemView::SelectRows);
     a_nets->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -149,7 +147,7 @@ RouterPanel::RouterPanel(LayoutDoc* doc, QWidget* parent) : QWidget(parent), a_d
     a_findings->setHeaderLabels({tr("Finding"), tr("Net"), tr("Where (µm)")});
     a_findings->setRootIsDecorated(false);
     a_findings->setToolTip(tr("What the check on the shapes drawn found: a click shows it"));
-    a_findings->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    qucs_s::makeColumnsResizable(a_findings, a_findings->header(), 2);
     layout->addWidget(a_findings, 1);
 
     a_commit = button(tr("Commit…"), tr("Write the routes into the layout as a cell of their own, placed in the cell routed - replaced on the next commit"), this);
