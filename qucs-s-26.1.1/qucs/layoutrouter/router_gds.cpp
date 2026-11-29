@@ -201,6 +201,21 @@ bool refersTo(const gdstk::Reference* r, const gdstk::Cell* cell, const QByteArr
 constexpr uint16_t RouteAttribute = 126;
 const QByteArray RouteTag = QByteArrayLiteral("qucs-s route");
 
+// The property's value for net \a net: at most 126 bytes, as GDSII has a
+// PROPVALUE (gdstk writes a longer one off the standard, saying so on
+// stderr), the net's name cut short to fit - whole characters - when it is
+// long. The prefix alone tells a commit's polygons.
+QByteArray routeTag(const QString& net)
+{
+    QString name = net;
+    QByteArray tag = RouteTag + ' ' + name.toUtf8();
+    while (tag.size() > 126 && !name.isEmpty()) {
+        name.chop(name.size() >= 2 && name.at(name.size() - 1).isLowSurrogate() ? 2 : 1);
+        tag = RouteTag + ' ' + name.toUtf8();
+    }
+    return tag;
+}
+
 bool writtenByACommit(const gdstk::Polygon* poly)
 {
     const gdstk::PropertyValue* v = gdstk::get_gds_property(poly->properties, RouteAttribute);
@@ -366,7 +381,7 @@ CommitReport commitRoutes(const Commit& commit, const Problem& problem, const Re
             for (const DrawnShape& s : drawnShapes(problem, r, n)) {
                 auto* poly = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
                 poly->tag = gdstk::make_tag(s.layer.layer, s.layer.datatype);
-                const QByteArray tag = RouteTag + ' ' + problem.nets.at(n).name.toUtf8();
+                const QByteArray tag = routeTag(problem.nets.at(n).name);
                 gdstk::set_gds_property(poly->properties, RouteAttribute, tag.constData(), uint64_t(tag.size()));
                 for (const QPointF& q : s.points) poly->point_array.append(gdstk::Vec2{q.x() * scale, q.y() * scale});
                 cell->polygon_array.append(poly);

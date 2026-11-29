@@ -1123,6 +1123,84 @@ private slots:
         QVERIFY(!commitRoutes(self, router.problem(), r).ok);
     }
 
+    void aLongNetNamesTagStaysWithinGds()
+    {
+        // GDSII holds a property's value to 126 bytes; gdstk writes a longer
+        // one off the standard (and says so on stderr). A net named at length
+        // - 150 two-byte characters - has its name cut short in the tag, at a
+        // whole character, and its polygons are still the commit's.
+        QTemporaryDir dir;
+        const QString source = dir.filePath("chip.gds"), routed = dir.filePath("routed.gds");
+        {
+            gdstk::Library lib = {};
+            lib.init("LIB", 1e-6, 1e-9);
+            auto* top = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+            top->init("TOP");
+            for (const double x : {0.0, 100.0}) {
+                auto* poly = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
+                *poly = gdstk::rectangle(gdstk::Vec2{x - 3, -3}, gdstk::Vec2{x + 3, 3}, gdstk::make_tag(1, 0));
+                top->polygon_array.append(poly);
+            }
+            lib.cell_array.append(top);
+            QCOMPARE(int(lib.write_gds(QFile::encodeName(source).constData(), 0, nullptr)), 0);
+            lib.free_all();
+        }
+        Problem p = problemOf(tech());
+        pad(p, 0, 0, 0);
+        pad(p, 0, 100, 0);
+        const QString name = QString(150, QChar(0x00E9));
+        p.nets = {net(name, at(p, 0, 0), at(p, 100, 0))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        const Result r = router.run();
+        QCOMPARE(r.routed(), 1);
+        Commit c;
+        c.source = source;
+        c.target = routed;
+        CommitReport report = commitRoutes(c, router.problem(), r);
+        QVERIFY2(report.ok, qPrintable(report.error));
+        {
+            gdstk::Library lib = {};
+            QString error;
+            QVERIFY2(readLibrary(routed, &lib, &error), qPrintable(error));
+            gdstk::Cell* cell = lib.get_cell("ROUTES");
+            QVERIFY(cell && cell->polygon_array.count > 0);
+            for (uint64_t i = 0; i < cell->polygon_array.count; ++i) {
+                const gdstk::PropertyValue* v = gdstk::get_gds_property(cell->polygon_array[i]->properties, 126);
+                QVERIFY(v && v->type == gdstk::PropertyType::String);
+                QByteArray tag(reinterpret_cast<const char*>(v->bytes), int(v->count));
+                QVERIFY2(tag.size() <= 126, qPrintable(QString::number(tag.size())));
+                while (tag.endsWith('\0')) tag.chop(1);   // (GDSII pads a string to an even length)
+                QVERIFY(tag.startsWith("qucs-s route "));
+                const QString back = QString::fromUtf8(tag.mid(13));
+                QVERIFY(!back.contains(QChar::ReplacementCharacter));
+                QVERIFY(name.startsWith(back) && back.size() >= 50);
+            }
+            lib.free_all();
+        }
+        c.source = routed;
+        QVERIFY2((report = commitRoutes(c, router.problem(), r)).ok, qPrintable(report.error));
+        QVERIFY(report.replaced);
+    }
+
+    void aShapelessAnywhereTerminalIsReachedAtItsPoint()
+    {
+        // 'anywhere' on a terminal with no shape under it: its point, which
+        // the line reaches with a tail, and the reading says so.
+        Problem p = problemOf(tech());
+        pad(p, 0, 100, 0);
+        p.nets = {net("a", at(p, 0.5, 0.25, -1, Terminal::Mode::Anywhere), at(p, 100, 0))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        bool said = false;
+        for (const TerminalReading& t : router.terminals()) said = said || (t.index == 0 && t.note.contains("no shape under this terminal for 'anywhere'"));
+        QVERIFY(said);
+        const Result r = router.run();
+        QCOMPARE(r.routed(), 1);
+        const Verification v = verify(router.problem(), r);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+    }
+
     void aCommitLeavesTheDesignsCellsAlone()
     {
         // A cell of the design named as the route cell was emptied and
@@ -1235,6 +1313,33 @@ private slots:
             QCOMPARE(polygons, -1);
             cellOf(target, "BLOCK", &polygons, &labels);
             QCOMPARE(polygons, 1);
+        }
+
+        // A cell of the router's own, placed in another cell besides the
+        // top: the design's now, left as it is.
+        {
+            const QString placed = dir.filePath("placed.gds");
+            Commit w;
+            w.source = source;
+            w.target = placed;
+            w.cell = "WIRES";
+            QVERIFY2((report = commitRoutes(w, router.problem(), r)).ok, qPrintable(report.error));
+            gdstk::Library lib = {};
+            QString error;
+            QVERIFY2(readLibrary(placed, &lib, &error), qPrintable(error));
+            auto* ref = static_cast<gdstk::Reference*>(gdstk::allocate_clear(sizeof(gdstk::Reference)));
+            ref->init(lib.get_cell("WIRES"));
+            lib.get_cell("BLOCK")->reference_array.append(ref);
+            QVERIFY2(writeLibrary(lib, placed, &error), qPrintable(error));
+            lib.free_all();
+            w.source = placed;
+            report = commitRoutes(w, router.problem(), r);
+            QVERIFY(!report.ok);
+            QVERIFY2(report.error.contains("a placement in BLOCK"), qPrintable(report.error));
+            w.remove = true;
+            QVERIFY(!commitRoutes(w, router.problem(), r).ok);
+            cellOf(placed, "WIRES", &polygons, &labels);
+            QCOMPARE(polygons, int(drawnShapes(router.problem(), r.nets[0], 0).size()));
         }
 
         // The job's route cell holding routes alone, though no commit wrote
