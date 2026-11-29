@@ -633,6 +633,43 @@ private slots:
         QVERIFY(std::abs(top - bottom) <= 2);
     }
 
+    // Its words over the picture: two legends one under the other, each its
+    // own colours; the Cut's words at the bottom, beside the axes - nothing
+    // above the first legend's title, where they were drawn over it.
+    void overlayLegendsAndCut()
+    {
+        View3D view;
+        view.resize(400, 300);
+        view.setScene(View3D::Scene{}, true);
+        View3D::Legend legend;
+        legend.title = QStringLiteral("T (K)");
+        legend.low = QStringLiteral("1");
+        legend.high = QStringLiteral("2");
+        legend.table = std::vector<QRgb>(8, qRgb(230, 20, 20));
+        legend.shown = true;
+        View3D::Legend lines = legend;
+        lines.title = QStringLiteral("|q| (W/m²)");
+        lines.table = std::vector<QRgb>(8, qRgb(20, 20, 230));
+        legend.more.push_back(lines);
+        view.setLegend(legend);
+        view.setClip(1, 0.5);
+        const QImage image = view.picture();
+        const QRgb background = view.palette().color(QPalette::Base).rgb() & 0xffffff;
+        auto inked = [&image, background](int x0, int y0, int x1, int y1) {
+            int n = 0;
+            for (int y = std::max(0, y0); y < std::min(image.height(), y1); ++y)
+                for (int x = std::max(0, x0); x < std::min(image.width(), x1); ++x) n += (image.pixel(x, y) & 0xffffff) != background;
+            return n;
+        };
+        // (The bars: 40 to 118 and 152 to 230 of 300 high, at 14 from the right
+        // edge's 30.)
+        const QColor upper = image.pixelColor(view.width() - 23, 80), lower = image.pixelColor(view.width() - 23, 190);
+        QVERIFY2(upper.red() > 200 && upper.blue() < 60, qPrintable(upper.name()));
+        QVERIFY2(lower.blue() > 200 && lower.red() < 60, qPrintable(lower.name()));
+        QVERIFY2(inked(0, 0, view.width(), 16) == 0, qPrintable(QString::number(inked(0, 0, view.width(), 16))));
+        QVERIFY(inked(84, view.height() - 30, view.width() / 2, view.height() - 12) > 20);
+    }
+
     // The GPU draws what the CPU draws: a box's faces, a field's blended
     // colours over its top, the mesh's and the box's edges, its corners'
     // dots, the axes and the cut's words over them - from the corner, the

@@ -381,7 +381,8 @@ void Multiphysics3DDoc::buildUi()
     a_plotBox->setObjectName(QStringLiteral("mp3Plot"));
     a_plotBox->setEditable(true);
     a_plotBox->setMinimumContentsLength(10);
-    a_plotBox->setToolTip(tr("What the solution is coloured by: a variable (ht.T, es.normE, ec.Qrh, solid.mises...) or an expression of them"));
+    a_plotBox->setToolTip(tr("What the solution is coloured by: a variable (ht.T, es.normE, ec.Qrh, solid.mises...) or an expression of them. "
+                             "With a plot group shown, what it colours by - another expression shows the solution by that"));
     a_plotBox->setEnabled(false);
     row->addWidget(a_plotBox);
     connect(a_plotBox, &QComboBox::activated, this, [this](int) { setPlotExpression(a_plotBox->currentText()); });
@@ -470,6 +471,11 @@ void Multiphysics3DDoc::buildUi()
     {
         auto* menu = new QMenu(a_visibilityButton);
         menu->setObjectName(QStringLiteral("mp3VisibilityMenu"));
+        // (Nothing chosen that is a part: said first - the button open, not
+        // greyed as if it were broken.)
+        a_visibilityHint = menu->addAction(tr("Choose a part first: a solid's feature or a material, in the tree or the view"));
+        a_visibilityHint->setObjectName(QStringLiteral("mp3VisibilityHint"));
+        a_visibilityHint->setEnabled(false);
         // (None checked where the node chosen is not a part.)
         auto* group = new QActionGroup(menu);
         group->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
@@ -1215,6 +1221,27 @@ bool Multiphysics3DDoc::showPlotGroup(const QString& tag, QString* error)
     return true;
 }
 
+namespace {
+
+/// What field \a f is shown by: its variable - a magnetic field's |B|, its
+/// potential A a vector of no value of its own.
+QString shownVariable(const Field3& f)
+{
+    return f.tag + QLatin1Char('.') + (f.type == QLatin1String("magnetic") ? QStringLiteral("normB") : f.variable);
+}
+
+/// The expression plot group \a g colours by: its first coloured plot's.
+QString groupExpression(const Node& g)
+{
+    for (const Node& p : g.children)
+        if (p.enabled
+            && (p.type == QLatin1String("surface") || p.type == QLatin1String("slice") || p.type == QLatin1String("isosurface")))
+            return p.text(QStringLiteral("expression")).trimmed();
+    return {};
+}
+
+} // namespace
+
 void Multiphysics3DDoc::addDefaultPlots()
 {
     if (!a_solution) return;
@@ -1239,7 +1266,7 @@ bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fie
         done.insert(f.tag);
         const Node* physics = m.find(f.tag);
         const QString name = physics && physics->kind() ? physics->kind()->title : f.type;
-        const QString variable = f.tag + QLatin1Char('.') + f.variable;
+        const QString variable = shownVariable(f);
         if (f.type == QLatin1String("solid")) {
             // Its stress and displacement on its boundaries, drawn where it
             // has moved (as the plane's are). A frequency domain's: the peak
@@ -1303,16 +1330,22 @@ void Multiphysics3DDoc::showSolution()
 QString Multiphysics3DDoc::plotExpression() const
 {
     if (!a_plot.isEmpty()) return a_plot;
-    if (a_solution && !a_solution->fields().empty()) {
-        const Field3& f = a_solution->fields().front();
-        return f.tag + QLatin1Char('.') + f.variable;
-    }
+    if (a_solution && !a_solution->fields().empty()) return shownVariable(a_solution->fields().front());
     return {};
 }
 
 void Multiphysics3DDoc::setPlotExpression(const QString& text)
 {
     const QString t = text.trimmed();
+    // (A plot group shown: the box says what it colours by - left as it is,
+    // nothing changed; another expression, the solution shown by it.)
+    if (a_show == Show::Plot) {
+        const Node* g = a_model.find(a_plotGroup);
+        if (t.isEmpty() || (g && t == groupExpression(*g))) return;
+        a_plot = t;
+        showSolution();
+        return;
+    }
     if (t == a_plot) return;
     a_plot = t;
     if (a_solution && !t.isEmpty()) {
@@ -1846,11 +1879,11 @@ void Multiphysics3DDoc::updateVisibilityButton()
     a_frameAction->setChecked(can && v == Visibility::Frame);
     a_transparentAction->setChecked(can && v == Visibility::Transparent);
     a_showAllAction->setEnabled(anyHidden());
-    a_visibilityButton->setEnabled(can || anyHidden());
+    a_visibilityHint->setVisible(!can);
     const Node* n = a_model.find(a_focus);
     a_visibilityButton->setToolTip(can && n ? tr("How the view draws %1: shown, hidden, its frame alone or see-through").arg(n->name())
-                                            : tr("How the view draws the part chosen in the tree (a solid's feature, a material): shown, hidden, "
-                                                 "its frame alone or see-through"));
+                                            : tr("Choose a part first - a solid's feature or a material, in the tree or the view -: the view "
+                                                 "draws it shown, hidden, its frame alone or see-through"));
 }
 
 void Multiphysics3DDoc::updateHighlight()
@@ -1898,6 +1931,20 @@ QColor colourIn(const std::vector<QRgb>& table, double lo, double hi, double v)
     if (!std::isfinite(v)) return QColor(190, 190, 190);
     const double u = hi > lo ? (v - lo) / (hi - lo) : 0.5;
     return QColor::fromRgb(table[std::size_t(std::clamp(int(u * double(table.size() - 1) + 0.5), 0, int(table.size()) - 1))]);
+}
+
+/// A legend's end \a v (SI) of the range \a lo to \a hi, as read: nought
+/// where it is rounding's noise against the range (6e-15 MPa of 2.9e+05),
+/// and in its SI unit, prefixed, where the unit asked would write it far
+/// out (287.3 GPa, not 2.8728e+05 MPa).
+QString legendEnd(double v, double lo, double hi, const Dim& dim, const DisplayUnit& unit)
+{
+    if (std::abs(v) <= 1e-9 * std::max(std::abs(lo), std::abs(hi))) v = 0;
+    if (!unit.name.isEmpty() && unit.offset == 0 && unit.scale > 0 && v != 0 && !unitName(dim).isEmpty()) {
+        const double asked = std::abs(v / unit.scale);
+        if (asked >= 1e4 || asked < 1e-3) return formatQuantity(v, dim);
+    }
+    return shown(v, dim, unit);
 }
 
 /// The numbers of a list - "1, 2", "range(0, 0.5, 2)", "linspace(...)" -:
@@ -2003,6 +2050,8 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
         double lo = 0, hi = 0;
     };
     std::optional<Coloured> first;
+    // (A streamline plot's after it: a second legend.)
+    std::optional<Coloured> lineColours;
     // A coloured plot's range: its values', or its own given.
     auto rangeOf = [this, &sol](const Node& p, const DisplayUnit& unit, const std::vector<double>& values) {
         double lo = std::numeric_limits<double>::infinity(), hi = -lo;
@@ -2047,6 +2096,13 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                 sol->setPhase(phase);
                 const double c = std::cos(a_anim.phase);
                 d.used *= std::abs(c) < 1e-12 ? 0.0 : c;
+            } else if (animated && !scale && d.largest > 0) {
+                // (Any other animation, scaled automatically: one scale over
+                // its frames, its largest displacement's - each frame fitted
+                // on its own would cancel the motion it shows.)
+                double lo = 0, largest = d.largest;
+                animatedRange(p.tag + QStringLiteral(" deformation"), lo, largest);
+                if (largest > 0) d.used *= d.largest / largest;
             }
             if (!d.error.isEmpty()) a_plotProblems << tr("%1: %2").arg(p.name(), d.error);
             else deformation = std::move(d);
@@ -2200,10 +2256,14 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                     const QColor colour = by == QLatin1String("single") ? single : colourIn(table, lo, hi, 0.5 * (l.value[i] + l.value[i + 1]));
                     scene.lines.push_back({a, b, colour, width, -1});
                 }
-            if (by != QLatin1String("single") && !first)
-                first = Coloured{colourExpr,
-                                 by == QLatin1String("expression") ? colourText : QStringLiteral("|(%1, %2, %3)|").arg(texts[0], texts[1], texts[2]),
-                                 unit, &table, lo, hi};
+            // (Its colours the legend's - or, after another coloured plot,
+            // a legend of their own under it.)
+            if (by != QLatin1String("single")) {
+                Coloured c{colourExpr, by == QLatin1String("expression") ? colourText : QStringLiteral("|(%1, %2, %3)|").arg(texts[0], texts[1], texts[2]),
+                           unit, &table, lo, hi};
+                if (!first) first = std::move(c);
+                else if (!lineColours) lineColours = std::move(c);
+            }
             continue;
         }
         if (type != QLatin1String("surface") && type != QLatin1String("slice") && type != QLatin1String("isosurface")) continue;
@@ -2314,10 +2374,20 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
     if (first) {
         const QString said = first->unit.name.isEmpty() ? unitName(first->e.dim()) : first->unit.name;
         legend.title = said.isEmpty() ? first->text : QStringLiteral("%1 (%2)").arg(first->text, said);
-        legend.low = shown(first->lo, first->e.dim(), first->unit);
-        legend.high = shown(first->hi, first->e.dim(), first->unit);
+        legend.low = legendEnd(first->lo, first->lo, first->hi, first->e.dim(), first->unit);
+        legend.high = legendEnd(first->hi, first->lo, first->hi, first->e.dim(), first->unit);
         legend.table = *first->table;
         legend.shown = true;
+        if (lineColours) {
+            View3D::Legend more;
+            const QString unit = lineColours->unit.name.isEmpty() ? unitName(lineColours->e.dim()) : lineColours->unit.name;
+            more.title = unit.isEmpty() ? lineColours->text : QStringLiteral("%1 (%2)").arg(lineColours->text, unit);
+            more.low = legendEnd(lineColours->lo, lineColours->lo, lineColours->hi, lineColours->e.dim(), lineColours->unit);
+            more.high = legendEnd(lineColours->hi, lineColours->lo, lineColours->hi, lineColours->e.dim(), lineColours->unit);
+            more.table = *lineColours->table;
+            more.shown = true;
+            legend.more.push_back(std::move(more));
+        }
         a_plotRange = {first->lo, first->hi};
         if (def) legend.title += tr(" (deformed %1×)").arg(formatNumber(def->used, 3));
         if ((harmonicSolid || animatedPhase) && (phase != 0 || animatedPhase || g.text(QStringLiteral("phasemode")) == QLatin1String("largest")))
@@ -2699,6 +2769,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
     if (!a_view) return;
     // (The tab's Cut; a plot group's own clip below, where it has none.)
     if (a_clipBox) a_view->setClip(a_clipBox->currentData().toInt(), a_clipSlider->value() / 100.0);
+    int groupClip = -1;
     View3D::Scene scene;
     View3D::Legend legend;
     const Topology3* t = a_geometry.topology.get();
@@ -2875,8 +2946,8 @@ void Multiphysics3DDoc::updateScene(bool fit)
         if (e.isValid()) {
             const QString unit = unitName(e.dim()).isEmpty() ? (e.dim().isNone() ? QString() : dimName(e.dim())) : unitName(e.dim());
             legend.title = unit.isEmpty() ? text : QStringLiteral("%1 (%2)").arg(text, unit);
-            legend.low = formatQuantity(lo, e.dim());
-            legend.high = formatQuantity(hi, e.dim());
+            legend.low = legendEnd(lo, lo, hi, e.dim(), DisplayUnit());
+            legend.high = legendEnd(hi, lo, hi, e.dim(), DisplayUnit());
             legend.table = table;
             legend.shown = true;
         }
@@ -2888,7 +2959,10 @@ void Multiphysics3DDoc::updateScene(bool fit)
         plotGroupScene(*a_model.find(a_plotGroup), *a_solution, scene, legend, &axis, &share);
         t = a_solution->mesh().topology.get();
         // (The group's own clip, where the tab's Cut is none.)
-        if (a_clipBox->currentData().toInt() < 0) a_view->setClip(axis, share);
+        if (a_clipBox->currentData().toInt() < 0) {
+            a_view->setClip(axis, share);
+            groupClip = axis;
+        }
     } else if (a_show == Show::Mesh && a_mesh && !a_meshStale && a_mesh->topology) {
         const Mesh3& m = *a_mesh;
         t = m.topology.get();
@@ -2978,6 +3052,22 @@ void Multiphysics3DDoc::updateScene(bool fit)
     // (Its frames' ranges being found: nothing drawn.)
     if (a_anim.collecting) return;
     if (!a_anim.active) updatePlayButton();
+    // (The Plot box: what the plot group shown colours by, else what the
+    // solution is.)
+    if (a_plotBox && a_solution) {
+        const Node* g = a_show == Show::Plot ? a_model.find(a_plotGroup) : nullptr;
+        const QString says = g ? groupExpression(*g) : plotExpression();
+        if (!says.isEmpty() && a_plotBox->currentText() != says) a_plotBox->setEditText(says);
+    }
+    // (The Cut box's None the plot group's clip, where that is what cuts.)
+    if (a_clipBox) {
+        static const char* axes[3] = {"x", "y", "z"};
+        a_clipBox->setItemText(0, groupClip >= 0 ? tr("Plot group's (%1)").arg(QLatin1String(axes[groupClip])) : tr("None"));
+        a_clipBox->setItemData(0, groupClip >= 0 ? tr("The plot group shown cuts the model across %1 (its Clip); a cut here is "
+                                                      "drawn in place of it").arg(QLatin1String(axes[groupClip]))
+                                                 : QString(),
+                               Qt::ToolTipRole);
+    }
     a_view->setEmptyText(d.none ? tr("Every part is hidden: Visibility > Show All draws them again.")
                          : t && !t->domains.empty() ? QString()
                          : a_geometryStale && a_job ? tr("Building the geometry…")

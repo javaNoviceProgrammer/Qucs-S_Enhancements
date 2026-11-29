@@ -1689,8 +1689,14 @@ QJsonObject QucsControl::femEdit(const QJsonObject& args)
                             for (const QJsonValue& inner : one.toArray()) gather(inner);
                     };
                     gather(v);
+                    // (A 3D plot's field: read with the solved physics'
+                    // variables, ht.T and mf.Bx, as its plot reads it; not
+                    // solved yet, none to read it by.)
+                    const bool ofFields = def->spatial && three != nullptr && k->group == QLatin1String("plot");
+                    const std::shared_ptr<const qucs_s::fem::Solution3> solved = ofFields ? three->solution() : nullptr;
                     for (const QString& text : std::as_const(written)) {
-                        const Expression e = Expression::compile(text, scope->scope);
+                        const Expression e = Expression::compile(text, solved ? solved->scope() : scope->scope);
+                        if (ofFields && !solved) continue;
                         // A number that is no number: refused here, whatever
                         // the unit. A rectangle of 1e308 by 1e308, or of
                         // nan, was taken without a word and broke the
@@ -4036,9 +4042,12 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
     Q_UNUSED(args);
     const auto s = doc->solution();
     if (!s || doc->solutionStale()) return errorResult(tr("Not solved: %1").arg(doc->messages().isEmpty() ? tr("see the model's messages") : doc->messages().last()));
-    int unknowns = 0;
+    // (Its unknowns as solved: each field's values - a vector's components,
+    // a magnetic field's edges and its gauge's multiplier, a harmonic
+    // response's imaginary parts -, not the mesh's nodes.)
+    qint64 unknowns = 0;
     for (const Field3& f : s->fields())
-        if (f.space) unknowns += f.space->size();
+        if (f.space || f.edges) unknowns += qint64(f.values.size());
     QJsonObject o{{QStringLiteral("model"), titleOf(doc)}, {QStringLiteral("seconds"), s->seconds}, {QStringLiteral("unknowns"), unknowns}};
     QJsonArray log;
     const QStringList& lines = s->log;
@@ -4159,10 +4168,10 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
     if (expression.isEmpty()) return errorResult(tr("'expression': what is evaluated (ht.T, es.normE, ht.Tmax...)"));
     // (A wavelength or frequency: an eigenmode expansion's, solved over them.)
     const bool spectral = doc->solution() && doc->solution()->spectral;
-    for (const char* key : {"step", "x", "frequency", "mode", "state"})
+    for (const char* key : {"step", "x", "frequency", "state"})
         if (args.contains(QLatin1String(key)) && !(spectral && QLatin1String(key) == QLatin1String("frequency")))
             return errorResult(tr("'%1' is a 2D model's: a 3D model's studies are at rest, in time, over wavelengths (an eigenmode expansion's: "
-                                  "'frequency' its wavelength or frequency) and swept.")
+                                  "'frequency' its wavelength or frequency), of eigenfrequencies ('mode') and swept.")
                                    .arg(QLatin1String(key)));
     const Solutions3& set = doc->solutions();
     if (set.empty() || !doc->solution()) return errorResult(tr("The study is not solved yet: fem_solve solves it."));
@@ -4172,10 +4181,33 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
     QString why;
     const QJsonValue timeArg = spectral && args.contains(QLatin1String("frequency")) ? args.value(QLatin1String("frequency")) : args.value(QLatin1String("time"));
     const QString time = timeArg.isDouble() ? formatNumber(timeArg.toDouble(), 15) : timeArg.toString();
-    const std::vector<Instance3> at = all ? instances3(set, true) : instances3(set, false, args.value(QLatin1String("point")).toInt(0), time, &why);
+    // (An Eigenfrequency study's mode: from 1.)
+    const bool hasMode = args.contains(QLatin1String("mode"));
+    const int mode = args.value(QLatin1String("mode")).toInt(0);
+    if (hasMode) {
+        if (!doc->solution()->eigen || doc->solution()->snapshotCount() == 0)
+            return errorResult(tr("'mode' is an Eigenfrequency study's: the mode, from 1 - the study solved has none."));
+        if (mode < 1 || mode > doc->solution()->snapshotCount())
+            return errorResult(tr("'mode' %1: the study has %2 modes (from 1)").arg(mode).arg(doc->solution()->snapshotCount()));
+    }
+    std::vector<Instance3> at = all ? instances3(set, true) : instances3(set, false, args.value(QLatin1String("point")).toInt(0), time, &why);
     if (at.empty()) return errorResult(why.isEmpty() ? tr("There is no such solution.") : why);
     if (!all && args.value(QLatin1String("point")).toInt(0) > int(set.size()))
-        return errorResult(tr("'point' %1: the sweep has %2 points (from 1)").arg(args.value(QLatin1String("point")).toInt()).arg(set.size()));
+        return errorResult(set.size() <= 1 ? tr("'point' %1: the study is not swept - it has one solution%2")
+                                                 .arg(args.value(QLatin1String("point")).toInt())
+                                                 .arg(doc->solution()->eigen ? tr(" (its modes are 'mode')") : QString())
+                                           : tr("'point' %1: the sweep has %2 points (from 1)").arg(args.value(QLatin1String("point")).toInt()).arg(set.size()));
+    if (hasMode) {
+        // (That mode alone, at each point.)
+        std::vector<Instance3> each;
+        for (Instance3 in : at) {
+            if (!each.empty() && each.back().point == in.point) continue;
+            in.snapshot = mode - 1;
+            if (all) in.label = set.size() > 1 ? tr("%1, mode %2").arg(set[std::size_t(in.point)]->label).arg(mode) : tr("mode %1").arg(mode);
+            each.push_back(in);
+        }
+        at = std::move(each);
+    }
     const QString unitText = args.value(QLatin1String("unit")).toString();
     const int shownWas = doc->shownTime();
     QJsonArray values;
@@ -4317,7 +4349,7 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
 
 QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& args)
 {
-    for (const char* key : {"step", "sims", "x", "depth", "species", "active", "measured", "contours", "frequency", "mode"})
+    for (const char* key : {"step", "sims", "x", "depth", "species", "active", "measured", "contours", "frequency"})
         if (args.contains(QLatin1String(key)))
             return errorResult(tr("'%1' is a 2D model's: a 3D model's plots are its 3D Plot Groups' (surfaces, slices, isosurfaces).")
                                    .arg(QLatin1String(key)));
@@ -4334,11 +4366,25 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                                                                    "mode's index")
                                                                     .arg(QFileInfo(dat).completeBaseName().chopped(QStringLiteral("_spectrum").size()))}});
     }
-    // The time and point shown: those asked.
-    if (args.contains(QLatin1String("point")) && doc->solutions().size() > 1) {
+    // The time, point and mode shown: those asked.
+    if (args.contains(QLatin1String("point"))) {
         const int point = args.value(QLatin1String("point")).toInt();
-        if (point > int(doc->solutions().size())) return errorResult(tr("'point' %1: the sweep has %2 points (from 1)").arg(point).arg(doc->solutions().size()));
-        doc->setShownPoint(point <= 0 ? int(doc->solutions().size()) - 1 : point - 1);
+        // (One past the last refused - with no sweep, any past 1: not taken
+        // without a word, the first shown still.)
+        if (point > int(doc->solutions().size()))
+            return errorResult(doc->solutions().size() <= 1
+                                   ? tr("'point' %1: the study is not swept - it has one solution%2").arg(point).arg(
+                                         doc->solution() && doc->solution()->eigen ? tr(" (its modes are 'mode')") : QString())
+                                   : tr("'point' %1: the sweep has %2 points (from 1)").arg(point).arg(doc->solutions().size()));
+        if (doc->solutions().size() > 1) doc->setShownPoint(point <= 0 ? int(doc->solutions().size()) - 1 : point - 1);
+    }
+    if (args.contains(QLatin1String("mode"))) {
+        const auto s = doc->solution();
+        if (!s || !s->eigen || s->snapshotCount() == 0)
+            return errorResult(tr("'mode' is an Eigenfrequency study's: the mode shown, from 1 - the study solved has none."));
+        const int mode = args.value(QLatin1String("mode")).toInt();
+        if (mode < 1 || mode > s->snapshotCount()) return errorResult(tr("'mode' %1: the study has %2 modes (from 1)").arg(mode).arg(s->snapshotCount()));
+        doc->setShownTime(mode - 1);
     }
     if (args.contains(QLatin1String("time")) && doc->solution() && doc->solution()->snapshotCount() > 0) {
         const QJsonValue v = args.value(QLatin1String("time"));
@@ -4469,7 +4515,8 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
     }
     if (shownWhat.isEmpty()) {
         if (camera.isEmpty() && !args.contains(QLatin1String("azimuth")) && !args.contains(QLatin1String("elevation")) && !args.contains(QLatin1String("zoom"))
-            && !args.contains(QLatin1String("perspective")) && !args.contains(QLatin1String("animation")) && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))) {
+            && !args.contains(QLatin1String("perspective")) && !args.contains(QLatin1String("animation")) && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))
+            && !args.contains(QLatin1String("mode"))) {
             QStringList groups;
             for (const FNode& c : doc->model().results().children)
                 if (c.type == QLatin1String("plotgroup3d")) groups << QStringLiteral("%1 (%2)").arg(c.tag, c.name());
@@ -4497,8 +4544,24 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                                                        {QStringLiteral("from"), doc->view()->legend().low},
                                                        {QStringLiteral("to"), doc->view()->legend().high},
                                                        {QStringLiteral("SI"), QJsonArray{doc->plotRange().first, doc->plotRange().second}}});
-    if (doc->solution() && doc->solution()->snapshotCount() > 0)
-        o.insert(QStringLiteral("time"), formatQuantity(doc->solution()->time(), Dim::of(0, 0, 1)));
+    // (Another plot's colours - streamlines after a surface -: a legend each.)
+    if (doc->view()->legend().shown && !doc->view()->legend().more.empty()) {
+        QJsonArray more;
+        for (const View3D::Legend& l : doc->view()->legend().more)
+            more.append(QJsonObject{{QStringLiteral("title"), l.title}, {QStringLiteral("from"), l.low}, {QStringLiteral("to"), l.high}});
+        o.insert(QStringLiteral("more legends"), more);
+    }
+    // (Which snapshot is shown, as its study has them: an output time, a
+    // mode, a wavelength or a frequency.)
+    if (const auto s = doc->solution(); s && s->snapshotCount() > 0) {
+        const int k = s->selected();
+        if (s->eigen)
+            o.insert(QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), k + 1},
+                                                         {QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1))}});
+        else if (s->spectral) o.insert(QStringLiteral("wavelength"), formatQuantity(299792458.0 / s->snapshotFrequency(k), Dim::length()));
+        else if (s->smallSignal || s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
+        else o.insert(QStringLiteral("time"), formatQuantity(s->time(), Dim::of(0, 0, 1)));
+    }
     if (doc->solutions().size() > 1 && doc->solution()) o.insert(QStringLiteral("point"), doc->solution()->label);
     if (!doc->plotProblems().isEmpty()) o.insert(QStringLiteral("problems"), QJsonArray::fromStringList(doc->plotProblems()));
     return jsonResult(o);

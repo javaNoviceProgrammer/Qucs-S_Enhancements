@@ -623,27 +623,41 @@ void View3D::paintOverlay(QPainter& p, const QSizeF& size) const
         p.setPen(a.color);
         p.drawText(QRectF(tip + away * 9 - QPointF(8, 8), QSizeF(16, 16)), Qt::AlignCenter, a.name);
     }
+    // (The Cut's place, beside the axes: clear of the legend's title.)
     if (a_clipAxis >= 0) {
         p.setPen(text);
-        p.drawText(QRectF(8, 6, size.width() - 16, 18), Qt::AlignRight | Qt::AlignVCenter,
+        p.drawText(QRectF(84, size.height() - 30, std::max(0.0, size.width() - 92), 18), Qt::AlignLeft | Qt::AlignVCenter,
                    tr("Cut at %1 of %2").arg(QStringLiteral("%1 %").arg(qRound(a_clipAt * 100)),
                                              a_clipAxis == 0 ? QStringLiteral("x") : a_clipAxis == 1 ? QStringLiteral("y") : QStringLiteral("z")));
     }
-    // The legend: a colour bar at the right, its values at its ends.
+    // The legends: colour bars at the right, each its title over it and its
+    // values at its ends - several one under another.
+    std::vector<const Legend*> bars;
     if (a_legend.shown && !a_legend.table.empty()) {
-        const double barH = std::max(60.0, size.height() - 110), top = 40;
-        const QRectF bar(size.width() - 30, top, 14, barH);
-        const int n = int(a_legend.table.size());
-        for (int i = 0; i < n; ++i) {
-            const double y0 = bar.bottom() - barH * (i + 1) / n, y1 = bar.bottom() - barH * i / n;
-            p.fillRect(QRectF(bar.left(), y0, bar.width(), y1 - y0 + 0.5), QColor::fromRgb(a_legend.table[std::size_t(i)]));
+        bars.push_back(&a_legend);
+        for (const Legend& l : a_legend.more)
+            if (l.shown && !l.table.empty()) bars.push_back(&l);
+    }
+    if (!bars.empty()) {
+        const double top = 40, gap = 34;
+        const double whole = std::max(60.0 * double(bars.size()), size.height() - 110);
+        const double barH = (whole - gap * double(bars.size() - 1)) / double(bars.size());
+        for (std::size_t k = 0; k < bars.size(); ++k) {
+            const Legend& l = *bars[k];
+            const double at = top + double(k) * (barH + gap);
+            const QRectF bar(size.width() - 30, at, 14, barH);
+            const int n = int(l.table.size());
+            for (int i = 0; i < n; ++i) {
+                const double y0 = bar.bottom() - barH * (i + 1) / n, y1 = bar.bottom() - barH * i / n;
+                p.fillRect(QRectF(bar.left(), y0, bar.width(), y1 - y0 + 0.5), QColor::fromRgb(l.table[std::size_t(i)]));
+            }
+            p.setPen(text);
+            p.drawRect(bar);
+            const QRectF labels(8, 0, size.width() - 44, 0);
+            p.drawText(QRectF(labels.left(), bar.top() - 2, labels.width(), 16), Qt::AlignRight | Qt::AlignVCenter, l.high);
+            p.drawText(QRectF(labels.left(), bar.bottom() - 14, labels.width(), 16), Qt::AlignRight | Qt::AlignVCenter, l.low);
+            p.drawText(QRectF(8, at - 22, size.width() - 16, 16), Qt::AlignRight | Qt::AlignVCenter, l.title);
         }
-        p.setPen(text);
-        p.drawRect(bar);
-        const QRectF labels(8, 0, size.width() - 44, 0);
-        p.drawText(QRectF(labels.left(), bar.top() - 2, labels.width(), 16), Qt::AlignRight | Qt::AlignVCenter, a_legend.high);
-        p.drawText(QRectF(labels.left(), bar.bottom() - 14, labels.width(), 16), Qt::AlignRight | Qt::AlignVCenter, a_legend.low);
-        p.drawText(QRectF(8, top - 22, size.width() - 16, 16), Qt::AlignRight | Qt::AlignVCenter, a_legend.title);
     }
 }
 

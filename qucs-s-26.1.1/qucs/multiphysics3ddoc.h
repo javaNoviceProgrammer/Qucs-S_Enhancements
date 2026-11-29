@@ -432,6 +432,7 @@ private:
     QAction* a_hideAction = nullptr;
     QAction* a_frameAction = nullptr;
     QAction* a_transparentAction = nullptr;
+    QAction* a_visibilityHint = nullptr;   ///< "choose a part first", where none is
     QAction* a_showAllAction = nullptr;
     QAction* a_perspectiveAction = nullptr;
     QLabel* a_stage = nullptr;
