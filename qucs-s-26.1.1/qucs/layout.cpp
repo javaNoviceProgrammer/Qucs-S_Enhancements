@@ -58,6 +58,17 @@ bool meets(const QRectF& a, const QRectF& b)
     return a.left() <= b.right() && b.left() <= a.right() && a.top() <= b.bottom() && b.top() <= a.bottom();
 }
 
+// A region of no width or height - a point, a line - given a breadth too
+// small to matter: a repetition takes a box of none for everywhere, and
+// gave every copy of an array for a line or a point.
+QRectF solid(const QRectF& r)
+{
+    if (r.width() > 0 && r.height() > 0) return r;
+    const double tiny = 1e-9 * std::max({1.0, std::abs(r.left()), std::abs(r.top()), std::abs(r.right()), std::abs(r.bottom())});
+    const double dx = r.width() > 0 ? 0 : tiny, dy = r.height() > 0 ? 0 : tiny;
+    return r.adjusted(-dx, -dy, dx, dy);
+}
+
 struct Box {
     double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
     bool empty = true;
@@ -520,10 +531,17 @@ QRectF Repetition::extent(const QRectF& r) const
 
 bool Repetition::forEach(const QRectF& r, const QRectF& visible, const std::function<bool(QPointF)>& each) const
 {
+    return forEachCopy(r, visible, [&each](QPointF o, quint64) { return each(o); });
+}
+
+bool Repetition::forEachCopy(const QRectF& r, const QRectF& visible, const std::function<bool(QPointF, quint64)>& each) const
+{
     if (type == Type::Explicit) {
-        for (const QPointF& o : offsets)
+        for (qsizetype k = 0; k < offsets.size(); ++k) {
+            const QPointF& o = offsets.at(k);
             if (!visible.isValid() || meets(r.translated(o), visible))
-                if (!each(o)) return false;
+                if (!each(o, quint64(k))) return false;
+        }
         return true;
     }
     quint64 c0 = 0, c1 = columns - 1, r0 = 0, r1 = rows - 1;
@@ -582,7 +600,7 @@ bool Repetition::forEach(const QRectF& r, const QRectF& visible, const std::func
         for (quint64 column = c0; column <= c1; ++column) {
             const QPointF o = double(column) * v1 + double(row) * v2;
             if (!visible.isValid() || meets(r.translated(o), visible))
-                if (!each(o)) return false;
+                if (!each(o, row * columns + column)) return false;
         }
     return true;
 }
@@ -1514,7 +1532,8 @@ RenderStats countDrawn(const Layout& layout, const RenderOptions& options)
 void search(const Layout& layout, const Query& query, const std::function<bool(const Found&)>& each)
 {
     if (query.cell < 0 || query.cell >= layout.cells.size()) return;
-    const bool everywhere = !query.region.isValid() && query.region.isNull();
+    // (Everywhere: no region at all - a point is a region.)
+    const bool everywhere = query.region.isNull() && query.region.topLeft().isNull();
     const auto wanted = [&](quint32 layer) { return query.layers.isEmpty() || (int(layer) < query.layers.size() && query.layers.at(int(layer))); };
     bool going = true;
     QVector<int> via;
@@ -1529,7 +1548,7 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
                 via.removeLast();
                 return;
             }
-            vis = inverse.mapRect(query.region);
+            vis = solid(inverse.mapRect(query.region));
         }
         const auto inSight = [&](const QRectF& r) { return everywhere || meets(r, vis); };
         for (int i = 0; going && i < cell.shapes.size(); ++i) {
@@ -1540,8 +1559,8 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
                 continue;
             }
             const Repetition& r = cell.repetitions.at(sh.repetition);
-            r.forEach(sh.bounds, everywhere ? QRectF() : vis, [&](QPointF off) {
-                going = each(Found{c, i, -1, copyAt(r, off), QTransform::fromTranslate(off.x(), off.y()) * T, via});
+            r.forEachCopy(sh.bounds, everywhere ? QRectF() : vis, [&](QPointF off, quint64 copy) {
+                going = each(Found{c, i, -1, copy, QTransform::fromTranslate(off.x(), off.y()) * T, via});
                 return going;
             });
         }
@@ -1554,9 +1573,10 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
                     if (inSight(at)) going = each(Found{c, -1, i, 0, T, via});
                     continue;
                 }
-                quint64 copy = 0;
-                cell.repetitions.at(l.repetition).forEach(at, everywhere ? QRectF() : vis, [&](QPointF off) {
-                    going = each(Found{c, -1, i, copy++, QTransform::fromTranslate(off.x(), off.y()) * T, via});
+                // (Its copy by its place, as a shape's: counted, the copies in
+                // the region were numbered from the first there.)
+                cell.repetitions.at(l.repetition).forEachCopy(at, everywhere ? QRectF() : vis, [&](QPointF off, quint64 copy) {
+                    going = each(Found{c, -1, i, copy, QTransform::fromTranslate(off.x(), off.y()) * T, via});
                     return going;
                 });
             }
@@ -1618,7 +1638,8 @@ void placements(const Layout& layout, const Query& query, int placed, const std:
             }
     }
     if (!holds.at(query.cell)) return;
-    const bool everywhere = !query.region.isValid() && query.region.isNull();
+    // (Everywhere: no region at all - a point is a region.)
+    const bool everywhere = query.region.isNull() && query.region.topLeft().isNull();
     bool going = true;
     QVector<int> via;
     // (Its captures named: GCC 12 and 13 fall over a long lambda that takes
@@ -1635,7 +1656,7 @@ void placements(const Layout& layout, const Query& query, int placed, const std:
                 via.removeLast();
                 return;
             }
-            vis = inverse.mapRect(query.region);
+            vis = solid(inverse.mapRect(query.region));
         }
         for (int i = 0; going && i < cell.instances.size(); ++i) {
             const Instance& inst = cell.instances.at(i);
@@ -1656,7 +1677,7 @@ void placements(const Layout& layout, const Query& query, int placed, const std:
                 continue;
             }
             const Repetition& r = cell.repetitions.at(inst.repetition);
-            r.forEach(one, everywhere ? QRectF() : vis, [&](QPointF off) { return at(off, copyAt(r, off)); });
+            r.forEachCopy(one, everywhere ? QRectF() : vis, at);
         }
         via.removeLast();
     };

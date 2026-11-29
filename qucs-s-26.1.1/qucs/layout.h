@@ -68,6 +68,9 @@ struct Repetition {
     /// \a visible - a grid's found without going through all of them -
     /// until it returns false (then false).
     bool forEach(const QRectF& r, const QRectF& visible, const std::function<bool(QPointF)>& each) const;
+    /// The same with each copy's number (copyAt()'s): found by its place,
+    /// not looked for - an explicit list's was, through the list.
+    bool forEachCopy(const QRectF& r, const QRectF& visible, const std::function<bool(QPointF, quint64)>& each) const;
 };
 
 /// Properties of an element or a cell: names and values, as text. A
@@ -478,7 +481,7 @@ struct Found {
 
 struct Query {
     int cell = -1;
-    QRectF region;              ///< µm, the cell's coordinates; empty: everywhere
+    QRectF region;              ///< µm, the cell's coordinates (a point, a line too); none (QRectF()): everywhere
     int depth = 1 << 20;        ///< levels below the cell looked into
     QVector<bool> layers;       ///< by Layout::layers' index; empty: all
     bool labels = true;

@@ -1296,9 +1296,10 @@ Library read_gds(const char* filename, double unit, double tolerance, const Set<
                 if (reference) {
                     Repetition* repetition = &reference->repetition;
                     repetition->type = RepetitionType::Rectangular;
-                    // (Qucs-S: none or fewer is one - a division by it follows)
-                    repetition->columns = data16[0] > 0 ? data16[0] : 1;
-                    repetition->rows = data16[1] > 0 ? data16[1] : 1;
+                    // (Qucs-S: none is one - a division by it follows; read
+                    // unsigned, as KLayout reads them: 40,000 columns were one)
+                    repetition->columns = udata16[0] > 0 ? udata16[0] : 1;
+                    repetition->rows = udata16[1] > 0 ? udata16[1] : 1;
                 }
                 break;
             case GdsiiRecord::TEXTTYPE:

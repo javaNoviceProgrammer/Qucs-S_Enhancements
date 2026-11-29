@@ -81,6 +81,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <limits>
 
@@ -1373,7 +1374,8 @@ bool LayoutView::event(QEvent* event)
     if (event->type() == QEvent::ShortcutOverride) {
         auto* key = static_cast<QKeyEvent*>(event);
         if (key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier
-            && (a_measuring || a_tracingNet || a_selection || !a_highlights.isEmpty() || !a_rulers.isEmpty() || a_mode != Mode::Select)) {
+            && (a_measuring || a_tracingNet || a_selection || !a_highlights.isEmpty() || !a_rulers.isEmpty() || a_mode != Mode::Select
+                || a_drag == Drag::Zoom || a_drag == Drag::Box)) {
             event->accept();
             return true;
         }
@@ -1410,8 +1412,19 @@ void LayoutView::wheelEvent(QWheelEvent* event)
 void LayoutView::mousePressEvent(QMouseEvent* event)
 {
     setFocus();
-    // (Another button pressed while a stroke is drawn changes nothing.)
-    if (a_drag == Drag::Ink || a_drag == Drag::Erase) return;
+    // (Another button pressed while a stroke is drawn, a ruler, a box or a
+    // pan dragged changes nothing: a right click took a ruler's drag over,
+    // left it half drawn and still measuring - Escape then took it away. A
+    // drag whose button is no longer held lost its release: begun anew.)
+    if (a_drag == Drag::Ink || a_drag == Drag::Erase || (a_drag != Drag::None && (event->buttons() & a_dragButton))) return;
+    if (a_drag == Drag::Ruler) {
+        a_measuring = false;
+        if (!a_rulers.isEmpty() && a_rulers.last().length() == 0) a_rulers.removeLast();
+        emit rulersChanged();
+    }
+    a_drag = Drag::None;
+    a_zoomBox = QRect();
+    a_dragButton = event->button();
     a_pressPos = a_lastPos = event->position().toPoint();
     a_moved = false;
     if (event->button() == Qt::LeftButton && a_mode == Mode::Draw && !drawingPart().isEmpty()) {
@@ -1513,8 +1526,8 @@ void LayoutView::mouseMoveEvent(QMouseEvent* event)
 void LayoutView::mouseReleaseEvent(QMouseEvent* event)
 {
     const Drag drag = a_drag;
-    // (A stroke ends with the button that began it.)
-    if ((drag == Drag::Ink || drag == Drag::Erase) && event->button() != Qt::LeftButton) return;
+    // (A drag ends with the button that began it.)
+    if (drag != Drag::None && event->button() != a_dragButton) return;
     a_drag = Drag::None;
     a_pickModifiers = event->modifiers();
     switch (drag) {
@@ -1571,6 +1584,10 @@ void LayoutView::mouseDoubleClickEvent(QMouseEvent* event)
     if (!a_layout || a_cell < 0 || event->button() != Qt::LeftButton || a_mode != Mode::Select) return;
     const QPointF at = toLayout(event->position());
     const Cell& cell = a_layout->cells.at(a_cell);
+    // (Copies looked at near the point only: a box of no size is none, and
+    // an array's every copy was looked at - seconds for 900 million.)
+    const double near = 0.5 / a_scale;
+    const QRectF here(at - QPointF(near, near), QSizeF(2 * near, 2 * near));
     int best = -1;
     double bestArea = 0;
     for (const Instance& inst : cell.instances) {
@@ -1585,7 +1602,7 @@ void LayoutView::mouseDoubleClickEvent(QMouseEvent* event)
             return true;
         };
         if (inst.repetition < 0) check(QPointF());
-        else cell.repetitions.at(inst.repetition).forEach(one, QRectF(at, QSizeF(0, 0)), check);
+        else cell.repetitions.at(inst.repetition).forEach(one, here, check);
     }
     if (best >= 0) emit cellRequested(best);
 }
@@ -1612,9 +1629,14 @@ void LayoutView::keyPressEvent(QKeyEvent* event)
         emit gridToggleRequested();
         break;
     case Qt::Key_Escape:
-        // One thing at a time: the stroke or the ruler being drawn, the
-        // selection, the rulers, the mode.
-        if (a_drag == Drag::Ink) {
+        // One thing at a time: the stroke, the box or the ruler being
+        // drawn, the selection, the rulers, the mode.
+        if (a_drag == Drag::Zoom || a_drag == Drag::Box) {
+            // (Its release then zooms to nothing, picks nothing.)
+            a_drag = Drag::None;
+            a_zoomBox = QRect();
+            update();
+        } else if (a_drag == Drag::Ink) {
             a_drag = Drag::None;
             a_stroke = markup::Stroke();
             update();
@@ -2098,16 +2120,12 @@ void LayoutDoc::buildUi()
         QTreeWidgetItem* item = a_layers->itemAt(at);
         const int layer = item != nullptr ? item->data(0, Qt::UserRole).toInt() : -1;
         auto* menu = new QMenu(this);
-        menu->addAction(tr("Show All"), this, [this] {
-            for (int i = 0; i < a_view->styles().size(); ++i) setLayerVisible(i, true);
-        });
-        menu->addAction(tr("Hide All"), this, [this] {
-            for (int i = 0; i < a_view->styles().size(); ++i) setLayerVisible(i, false);
-        });
+        // (All at once: one by one, each went through every row - 1.1 s
+        //  for 4000 layers.)
+        menu->addAction(tr("Show All"), this, [this] { setLayersVisible(allLayers(), true); });
+        menu->addAction(tr("Hide All"), this, [this] { setLayersVisible(allLayers(), false); });
         if (layer >= 0) {
-            menu->addAction(tr("Show Only This"), this, [this, layer] {
-                for (int i = 0; i < a_view->styles().size(); ++i) setLayerVisible(i, i == layer);
-            });
+            menu->addAction(tr("Show Only This"), this, [this, layer] { showOnly(layer); });
             menu->addAction(tr("Colour…"), this, [this, layer] {
                 QVector<LayerStyle> styles = a_view->styles();
                 const QColor c = QColorDialog::getColor(styles[layer].frame, this, tr("The Colour of %1").arg(a_layout->layers.at(layer).key.text()));
@@ -2142,6 +2160,7 @@ void LayoutDoc::buildUi()
     connect(a_view, &LayoutView::highlightsChanged, this, [this] {
         if (a_view->highlights().isEmpty() && !a_lit.isEmpty()) {
             a_lit.clear();
+            a_litNumbers.clear();
             fillNetList();
         }
     });
@@ -2160,6 +2179,7 @@ void LayoutDoc::buildUi()
             menu->addAction(tr("Take %1 Away").arg(highlightedNetName(i)), this, [this, i] {
                 if (i >= a_lit.size()) return;
                 a_lit.removeAt(i);
+                a_litNumbers.removeAt(i);
                 fillNetList();
             });
         menu->addAction(tr("Take Every Net Away"), this, &LayoutDoc::clearHighlightedNets);
@@ -2425,7 +2445,11 @@ void LayoutDoc::layoutReady(bool keepView)
     for (int i = 0; i < styles.size(); ++i)
         if (shown.contains(a_layout->layers.at(i).key)) styles[i].visible = shown.value(a_layout->layers.at(i).key);
     stopTracingNets();
+    // (Read again: its rulers kept, as the view and the pen's strokes are -
+    // a layout written again at each run of its generator lost them.)
+    const QList<QLineF> rulers = keepView ? a_view->rulers() : QList<QLineF>();
     a_view->setLayout(a_layout);
+    for (const QLineF& r : rulers) a_view->addRuler(r);
     a_view->setStyles(styles);
     a_stack->setCurrentIndex(0);
     a_toolbar->setEnabled(true);
@@ -2734,6 +2758,21 @@ void LayoutDoc::setLayersVisible(const QList<int>& layers, bool visible)
     updateGroupItems();
 }
 
+QList<int> LayoutDoc::allLayers() const
+{
+    QList<int> all(a_view->styles().size());
+    std::iota(all.begin(), all.end(), 0);
+    return all;
+}
+
+void LayoutDoc::showOnly(int layer)
+{
+    QList<int> others = allLayers();
+    others.removeOne(layer);
+    setLayersVisible(others, false);
+    setLayersVisible({layer}, true);
+}
+
 void LayoutDoc::setLayerColour(int layer, const QColor& colour)
 {
     QVector<LayerStyle> styles = a_view->styles();
@@ -2962,7 +3001,10 @@ QString LayoutDoc::describe(const Found& found) const
     QString text;
     if (sh.kind == ShapeKind::Path && sh.path >= 0) {
         const PathInfo& path = cell.paths.at(sh.path);
-        text = tr("Path on %1 %2: %3 points, %4 µm wide%5").arg(layerText(sh.layer), where).arg(path.count).arg(um(path.width))
+        // (Its width as placed, as its points are: a magnified placement's
+        // path was said as wide as in its cell.)
+        const double width = path.width * std::sqrt(std::abs(found.transform.determinant()));
+        text = tr("Path on %1 %2: %3 points, %4 µm wide%5").arg(layerText(sh.layer), where).arg(path.count).arg(um(width))
                    .arg(path.ends.isEmpty() ? QString() : tr(", ends %1").arg(path.ends));
     } else {
         text = tr("Polygon on %1 %2: %3 points").arg(layerText(sh.layer), where).arg(sh.count);
@@ -3222,7 +3264,13 @@ void LayoutDoc::highlightNetLater(const QVector<Found>& seeds, const qucs_s::lay
                     if (then) then(a_lit.at(i), i);
                     return;
                 }
+        // (Its number the least not in use: its name and colour kept while
+        // it is lit - by its place in the list, the nets after one taken
+        // away were named and coloured again.)
+        int number = 1;
+        while (a_litNumbers.contains(number)) ++number;
         a_lit.append(net);
+        a_litNumbers.append(number);
         fillNetList();
         if (then) then(net, int(a_lit.size()) - 1);
     });
@@ -3248,12 +3296,18 @@ QString LayoutDoc::highlightedNetName(int index) const
 {
     if (index < 0 || index >= a_lit.size()) return {};
     const QVector<qucs_s::layout::NetLabel>& labels = a_lit.at(index).labels;
-    return labels.isEmpty() ? tr("net %1").arg(index + 1) : labels.first().text;
+    return labels.isEmpty() ? tr("net %1").arg(index < a_litNumbers.size() ? a_litNumbers.at(index) : index + 1) : labels.first().text;
+}
+
+QColor LayoutDoc::highlightedNetColor(int index) const
+{
+    return LayoutView::highlightColor(index >= 0 && index < a_litNumbers.size() ? a_litNumbers.at(index) - 1 : index);
 }
 
 void LayoutDoc::clearHighlightedNets()
 {
     a_lit.clear();
+    a_litNumbers.clear();
     fillNetList();
 }
 
@@ -3265,7 +3319,7 @@ void LayoutDoc::fillNetList()
         const qucs_s::layout::TracedNet& net = a_lit.at(i);
         LayoutView::NetHighlight h;
         h.name = highlightedNetName(i);
-        h.color = LayoutView::highlightColor(i);
+        h.color = highlightedNetColor(i);
         h.bounds = net.bounds;
         for (const qucs_s::layout::NetShape& s : net.shapes) h.shapes << s.outline;
         lit << h;
@@ -3370,8 +3424,9 @@ bool askStack(QWidget* parent, const QString& title, QList<qucs_s::fem::StackRow
         box->setCurrentText(row.material);
         table->setCellWidget(r, 4, box);
     };
+    // (Its columns fitted by makeColumnsResizable: sized here too, they were
+    // taken for dragged, and stayed so.)
     for (int r = 0; r < int(rows.size()); ++r) setRow(r, rows[r]);
-    table->resizeColumnsToContents();
     v->addWidget(table, 1);
     auto* buttons = new QHBoxLayout;
     auto* add = new QPushButton(QCoreApplication::translate("LayoutDoc", "Add a Row"), &dialog);
@@ -3471,7 +3526,7 @@ bool LayoutDoc::showLayerAlone(const LayerKey& key, const QLineF& cut)
     for (int i = 0; i < a_layout->layers.size(); ++i)
         if (a_layout->layers.at(i).key == key) found = i;
     if (found < 0) return false;
-    for (int i = 0; i < a_layout->layers.size(); ++i) setLayerVisible(i, i == found);
+    showOnly(found);
     if (cut.length() > 0) showCut(cut);
     return true;
 }
