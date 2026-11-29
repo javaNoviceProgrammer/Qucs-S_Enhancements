@@ -625,7 +625,9 @@ QString formatText3D()
         "recombination, Fowler-Nordheim tunnelling (semi.Ifn), a magnetic field Bx, By, Bz (the Hall effect), a lattice temperature TL "
         "(ht.T: semi.H its heat source); at rest, in time, and small-signal in a \"frequency\" step (semi.G_<k>_<l>, semi.C_<k>_<l>; "
         "\"noise\": semi.Sn_<contact>, Fshot_; lit, Hop_); semi.V, n, p, Ec, Efn, Jz, R, H, Tn; semi.I_<contact>, semi.Q_<contact>. Results: \"plotgroup3d\" (\"clip\" x, y or z at \"clipat\") of \"surface\" (the boundaries coloured), "
-        "\"slice\", \"isosurface\", \"arrowvolume\", \"meshplot\" and \"deformation\" (x, y, z: the group's plots drawn moved); derived values \"global\", \"integral\", \"average\", "
+        "\"slice\", \"isosurface\", \"arrowvolume\", \"streamline\" (x, y, z: the field; \"positioning\" boundary - its \"selection\" - or line \"start\" \"end\", "
+        "\"count\", \"direction\", \"by\" magnitude, expression or single), \"meshplot\" and \"deformation\" (x, y, z: the group's plots drawn moved); "
+        "derived values \"global\", \"integral\", \"average\", "
         "\"maximum\" and \"minimum\" (\"level\" domain, boundary or edge) and \"pointeval\" (\"coordinates3\" rows of x, y, z); "
         "exports \"vtu\" (ParaView) and \"fieldexport\" (\"zrange\", \"nz\" its z). A geometry feature (Form Union not) or "
         "a material may carry \"visibility\": \"hidden\" (not drawn), \"frame\" (its edges alone) or \"transparent\" (its faces "
@@ -4437,7 +4439,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
     }
     // (Perspective or orthographic: before the zoom, which fits the view.)
     if (args.contains(QLatin1String("perspective"))) {
-        if (!args.value(QLatin1String("perspective")).isBool()) return errorResult(tr("'perspective' is true or false"));
+        // (Of another type: refused by the schema's check before this.)
         doc->view()->setPerspective(args.value(QLatin1String("perspective")).toBool());
         doc->view()->fit();
     }
@@ -4450,9 +4452,24 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         doc->view()->fit();
         doc->view()->zoomBy(z);
     }
+    // What is shown animated, written as an animated PNG: beside the model,
+    // or as named.
+    QString animation;
+    int animationFrames = 0;
+    if (args.contains(QLatin1String("animation"))) {
+        const QString given = args.value(QLatin1String("animation")).toString().trimmed();
+        if (given.isEmpty()) return errorResult(tr("'animation' is the file the animation is written to (an animated PNG: name.png)"));
+        const QString beside = doc->getDocName().isEmpty() ? QucsSettings.QucsWorkDir.absolutePath() : QFileInfo(doc->getDocName()).absolutePath();
+        animation = QFileInfo(given).isAbsolute() ? QDir::cleanPath(given) : QDir::cleanPath(QDir(beside).filePath(given));
+        if (const QString why = unaskedWrite(animation); !why.isEmpty()) return errorResult(why);
+        const int frames = args.value(QLatin1String("frames")).toInt(0);
+        if (const QString why = doc->exportAnimation(animation, frames); !why.isEmpty()) return errorResult(why);
+        animationFrames = doc->animationFrames();
+        if (doc->animationKind() == Multiphysics3DDoc::Animation::Phase && frames > 0) animationFrames = std::clamp(frames, 2, 360);
+    }
     if (shownWhat.isEmpty()) {
         if (camera.isEmpty() && !args.contains(QLatin1String("azimuth")) && !args.contains(QLatin1String("elevation")) && !args.contains(QLatin1String("zoom"))
-            && !args.contains(QLatin1String("perspective")) && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))) {
+            && !args.contains(QLatin1String("perspective")) && !args.contains(QLatin1String("animation")) && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))) {
             QStringList groups;
             for (const FNode& c : doc->model().results().children)
                 if (c.type == QLatin1String("plotgroup3d")) groups << QStringLiteral("%1 (%2)").arg(c.tag, c.name());
@@ -4469,6 +4486,11 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                                                          {QStringLiteral("perspective"), doc->view()->perspective()}}},
                   {QStringLiteral("picture"), tr("screenshot takes a picture of it")}};
     if (doc->show() == Multiphysics3DDoc::Show::Plot) o.insert(QStringLiteral("plot group"), doc->plotGroup());
+    if (!animation.isEmpty())
+        o.insert(QStringLiteral("animation"),
+                 QJsonObject{{QStringLiteral("file"), QDir::toNativeSeparators(animation)},
+                             {QStringLiteral("frames"), animationFrames},
+                             {QStringLiteral("of"), doc->animationKind() == Multiphysics3DDoc::Animation::Phase ? tr("the cycle") : tr("the snapshots")}});
     if (reused3) o.insert(QStringLiteral("reused"), tr("%1 has these plots already: shown, not made again").arg(group));
     if (doc->view()->legend().shown)
         o.insert(QStringLiteral("legend"), QJsonObject{{QStringLiteral("title"), doc->view()->legend().title},

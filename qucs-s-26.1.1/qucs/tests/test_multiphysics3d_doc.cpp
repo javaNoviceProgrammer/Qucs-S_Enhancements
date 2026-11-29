@@ -559,7 +559,7 @@ private slots:
         const QByteArray text = step.readAll();
         QVERIFY(text.startsWith("ISO-10303-21;"));
         QCOMPARE(int(text.count("=MANIFOLD_SOLID_BREP(")), int(doc->geometry().topology->domains.size()));
-        QCOMPARE(doc->exportButton()->menu()->actions().size(), 7);   // (six, and a separator)
+        QCOMPARE(doc->exportButton()->menu()->actions().size(), 9);   // (six, the animation, two separators)
         // The mesh: its nodes drawn where asked, then written.
         doc->buildMesh();
         QVERIFY(doc->waitForIdle());
@@ -878,6 +878,18 @@ private slots:
         QVERIFY2(std::abs(doc->plotRange().second - 293.15) < 1e-9 && std::abs(doc->plotRange().first - 293.15) < 1e-9,
                  qPrintable(QStringLiteral("%1 to %2").arg(doc->plotRange().first).arg(doc->plotRange().second)));
         QCOMPARE(times->currentIndex(), 0);
+        // Animated: its three output times in turn, the range the widest of
+        // theirs at each; the tab's time as it was after.
+        QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Snapshots);
+        QCOMPARE(doc->animationFrames(), 3);
+        QVERIFY(doc->showAnimationFrame(0));
+        QVERIFY2(std::abs(doc->plotRange().first - 293.15) < 1e-9 && std::abs(doc->plotRange().second - hot) < 1e-9 * hot,
+                 qPrintable(QStringLiteral("%1 to %2").arg(doc->plotRange().first).arg(doc->plotRange().second)));
+        QVERIFY(doc->showAnimationFrame(2));
+        QVERIFY(std::abs(doc->plotRange().second - hot) < 1e-9 * hot);
+        QCOMPARE(doc->shownTime(), 0);
+        doc->endAnimation();
+        QVERIFY(std::abs(doc->plotRange().second - 293.15) < 1e-9);
     }
 
     /// A Parametric Sweep computed in the tab: its points in the Point box,
@@ -1081,6 +1093,47 @@ private slots:
         QCOMPARE(doc->show(), Multiphysics3DDoc::Show::Plot);
         QVERIFY2(int(doc->view()->scene().triangles.size()) > triangles, qPrintable(QStringLiteral("%1, then %2").arg(triangles).arg(doc->view()->scene().triangles.size())));
         QVERIFY2(int(doc->view()->scene().lines.size()) > lines + 100, qPrintable(QStringLiteral("%1, then %2").arg(lines).arg(doc->view()->scene().lines.size())));
+        // Streamlines of the heat's flux from every boundary: its lines (2
+        // pixels wide), coloured by |q|; alone in a group, its legend; a line
+        // of starting points that does not read, said.
+        m = doc->model();
+        FNode flow = m.make(QStringLiteral("streamline"));
+        flow.props.insert(QStringLiteral("x"), QStringLiteral("ht.qx"));
+        flow.props.insert(QStringLiteral("y"), QStringLiteral("ht.qy"));
+        flow.props.insert(QStringLiteral("z"), QStringLiteral("ht.qz"));
+        flow.props.insert(QStringLiteral("count"), 15);
+        FNode flowGroup = m.make(QStringLiteral("plotgroup3d"));
+        const FNode* flowAdded = m.add(m.results().tag, flowGroup);
+        QVERIFY(flowAdded);
+        const QString flows = flowAdded->tag;
+        QVERIFY(m.add(flows, flow));
+        QVERIFY(doc->setModel(m, QStringLiteral("streamlines")));
+        QVERIFY(doc->showPlotGroup(flows));
+        QVERIFY2(doc->plotProblems().isEmpty(), qPrintable(doc->plotProblems().join(QStringLiteral("; "))));
+        int streamed = 0;
+        QSet<QRgb> streamColours;
+        for (const View3D::Line& l : doc->view()->scene().lines)
+            if (l.width == 2) {
+                ++streamed;
+                streamColours.insert(l.color.rgb());
+            }
+        QVERIFY2(streamed > 100 && streamColours.size() > 3, qPrintable(QStringLiteral("%1 segments, %2 colours").arg(streamed).arg(streamColours.size())));
+        QVERIFY2(doc->view()->legend().shown && doc->view()->legend().title.startsWith(QStringLiteral("|(ht.qx, ht.qy, ht.qz)|")),
+                 qPrintable(doc->view()->legend().title));
+        if (qEnvironmentVariableIsSet("QUCS_MP3_PICTURES"))   // (a picture to look at)
+            QVERIFY(doc->view()->picture(2).save(QDir(qEnvironmentVariable("QUCS_MP3_PICTURES")).filePath(QStringLiteral("streamlines.png"))));
+        m = doc->model();
+        for (FNode& c : m.find(flows)->children) {
+            c.props.insert(QStringLiteral("positioning"), QStringLiteral("line"));
+            c.props.insert(QStringLiteral("start"), QStringLiteral("0, nowhere, 0"));
+        }
+        QVERIFY(doc->setModel(m, QStringLiteral("a bad line")));
+        QVERIFY(doc->showPlotGroup(flows));
+        QVERIFY2(doc->plotProblems().join(QLatin1Char(' ')).contains(QStringLiteral("line's ends")), qPrintable(doc->plotProblems().join(QStringLiteral("; "))));
+        m = doc->model();
+        QVERIFY(m.remove(flows));
+        QVERIFY(doc->setModel(m, QStringLiteral("no streamlines")));
+        QVERIFY(doc->showPlotGroup(sliced));
         // A clip across z of the first, through the oxide: its cut face.
         QVERIFY(doc->showPlotGroup(group));
         const int whole = int(doc->view()->scene().triangles.size());
@@ -1861,6 +1914,108 @@ private slots:
         QVERIFY(doc->showPlotGroup(tag));
         const double most = std::max(std::abs(doc->plotRange().first), std::abs(doc->plotRange().second));
         QVERIFY2(most > 20 * quarter && most > 0, qPrintable(QStringLiteral("%1 at 90°, %2 where it moves most").arg(quarter).arg(most)));
+        // Animated through its cycle: 24 frames, each at its phase (the
+        // legend says it), w's colours swinging, its range the widest of its
+        // frames' - the same at each -, Play playing them; stopped, drawn as
+        // before.
+        QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Phase);
+        QCOMPARE(doc->animationFrames(), 24);
+        QVERIFY(doc->playButton()->isEnabled());
+        QVERIFY(doc->showAnimationFrame(0));
+        const auto range0 = doc->plotRange();
+        const std::vector<View3D::Triangle> frame0 = doc->view()->scene().triangles;
+        QVERIFY(doc->showAnimationFrame(6));
+        QVERIFY2(doc->view()->legend().title.contains(QStringLiteral("at φ = 90°")), qPrintable(doc->view()->legend().title));
+        if (qEnvironmentVariableIsSet("QUCS_MP3_PICTURES"))   // (a picture to look at)
+            QVERIFY(doc->view()->picture(2).save(QDir(qEnvironmentVariable("QUCS_MP3_PICTURES")).filePath(QStringLiteral("harmonic-frame6.png"))));
+        QCOMPARE(doc->plotRange(), range0);
+        QVERIFY2(std::abs(range0.second) >= 0.999 * most || std::abs(range0.first) >= 0.999 * most,
+                 qPrintable(QStringLiteral("%1 to %2, %3 at most").arg(range0.first).arg(range0.second).arg(most)));
+        int changed = 0;
+        for (std::size_t i = 0; i < frame0.size() && i < doc->view()->scene().triangles.size(); ++i)
+            changed += frame0[i].colors[0] != doc->view()->scene().triangles[i].colors[0];
+        QVERIFY2(changed > 10, qPrintable(QString::number(changed)));
+        doc->endAnimation();
+        QCOMPARE(doc->animationFrame(), -1);
+        QVERIFY(doc->view()->legend().title.contains(QStringLiteral("at φ")) && !doc->view()->legend().title.contains(QStringLiteral("φ = 90°")));
+        doc->play(true);
+        QVERIFY(doc->playing() && doc->playButton()->isChecked());
+        QTRY_VERIFY(doc->animationFrame() >= 2);
+        doc->play(false);
+        QVERIFY(!doc->playing() && !doc->playButton()->isChecked() && doc->animationFrame() == -1);
+        // Written as an animated PNG: 8 frames, each its fcTL, the first the
+        // image a viewer without animation shows; by fem_plot too.
+        const QString apng = path(QStringLiteral("beam3dharmonic.png"));
+        QFile::remove(apng);
+        QVERIFY2(doc->exportAnimation(apng, 8).isEmpty(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        {
+            QFile f(apng);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray bytes = f.readAll();
+            QVERIFY(bytes.startsWith("\x89PNG\r\n\x1a\n"));
+            const qsizetype actl = bytes.indexOf("acTL");
+            QVERIFY(actl > 0 && actl < bytes.indexOf("IDAT"));
+            QCOMPARE(quint8(bytes[actl + 7]), quint8(8));
+            QCOMPARE(int(bytes.count("fcTL")), 8);
+            QCOMPARE(int(bytes.count("fdAT")) >= 7, true);
+            const QImage first(apng);
+            QCOMPARE(first.size(), doc->view()->size());
+        }
+        QCOMPARE(doc->animationFrame(), -1);
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", tag}, {"animation", "beam3dharmonic_tool.png"}, {"frames", 6}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QJsonObject animation = json(r).value(QStringLiteral("animation")).toObject();
+        QCOMPARE(animation.value(QStringLiteral("frames")).toInt(), 6);
+        QVERIFY(QFileInfo(animation.value(QStringLiteral("file")).toString()).size() > 1000);
+        QVERIFY(QFileInfo::exists(path(QStringLiteral("beam3dharmonic_tool.png"))));
+    }
+
+    /// A solid's eigenmode animated: its Deformation swung through the
+    /// cycle - a quarter round at rest, half round the other way, as far.
+    void aSolidsModeAnimated()
+    {
+        std::optional<Model> m = Model::fromJson(QJsonDocument(loadedBeam()).toJson());
+        QVERIFY(m);
+        for (FNode& st : m->root.children)
+            if (st.type == QLatin1String("study")) {
+                for (FNode& step : st.children) step.enabled = false;
+                FNode e = m->make(QStringLiteral("eigenfrequency"));
+                e.props.insert(QStringLiteral("count"), 2);
+                st.children.push_back(e);
+            }
+        const QString file = path(QStringLiteral("beam3dmodes.qfem3d"));
+        QFile::remove(file);
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m->toJson()).object()}, {"path", "beam3dmodes"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Multiphysics3DDoc* doc = front();
+        QVERIFY(doc);
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale() && doc->solution()->eigen);
+        QString moving;
+        for (const FNode& c : doc->model().results().children)
+            if (c.type == QLatin1String("plotgroup3d"))
+                for (const FNode& p : c.children)
+                    if (p.type == QLatin1String("deformation")) moving = c.tag;
+        QVERIFY(!moving.isEmpty());
+        QVERIFY(doc->showPlotGroup(moving));
+        QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Phase);
+        auto sum = [doc] {
+            double s = 0;
+            for (const View3D::Triangle& t : doc->view()->scene().triangles)
+                for (const Vec3& v : t.p) s += v.x + v.y + v.z;
+            return s;
+        };
+        QVERIFY(doc->showAnimationFrame(0));
+        const double s0 = sum();
+        QVERIFY(doc->showAnimationFrame(6));
+        const double rest = sum();
+        QVERIFY(doc->showAnimationFrame(12));
+        const double s12 = sum();
+        doc->endAnimation();
+        qInfo("moved %g, then %g from rest", s0 - rest, s12 - rest);
+        QVERIFY(std::abs(s0 - rest) > 1e-3);
+        QVERIFY2(std::abs((s0 - rest) + (s12 - rest)) < 1e-6 * std::abs(s0 - rest), qPrintable(QStringLiteral("%1, %2").arg(s0 - rest).arg(s12 - rest)));
     }
 
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z
@@ -2507,11 +2662,19 @@ private slots:
             }
         }
         QVERIFY(between > 0);
-        // Chosen, see-through: its faces lit, still see-through.
+        // Chosen, see-through: each face with the cladding on either side
+        // lit and drawn, those it owns alone still see-through.
         panel()->selectNode(oxide);
         int litSeeThrough = 0;
-        for (const View3D::Triangle& x : doc->view()->scene().triangles) litSeeThrough += x.color == highlight && x.opacity < 1;
+        QSet<int> litFaces, claddingFaces;
+        for (const View3D::Triangle& x : doc->view()->scene().triangles) {
+            litSeeThrough += x.color == highlight && x.opacity < 1;
+            if (x.id >= 0 && x.color == highlight) litFaces.insert(x.id);
+        }
+        for (int f = 0; f < int(t.faces.size()); ++f)
+            if (cladding.contains(t.faces[std::size_t(f)].back) || cladding.contains(t.faces[std::size_t(f)].front)) claddingFaces.insert(f);
         QVERIFY(litSeeThrough > 0);
+        QCOMPARE(litFaces, claddingFaces);
         r = call(QStringLiteral("fem_describe"), {{"path", file}});
         QVERIFY2(!failed(r) && text(r).contains(QStringLiteral("\"transparent\"")), qPrintable(text(r)));
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", oxide}, {"visibility", "shown"}});

@@ -595,7 +595,7 @@ void View3D::paintOverlay(QPainter& p, const QSizeF& size) const
     }
     // The axes as the camera turns them, at the bottom left.
     const Camera c = camera();
-    const QPointF origin(34, size.height() - 34);
+    const QPointF origin(42, size.height() - 42);
     struct Axis {
         Vec3 v;
         QColor color;
@@ -605,11 +605,23 @@ void View3D::paintOverlay(QPainter& p, const QSizeF& size) const
                           {{0, 1, 0}, QColor(46, 160, 67), QStringLiteral("y")},
                           {{0, 0, 1}, QColor(41, 98, 255), QStringLiteral("z")}};
     for (const Axis& a : axes) {
-        const QPointF tip = origin + QPointF(a.v.dot(c.right), -a.v.dot(c.up)) * 24;
+        const QPointF along(a.v.dot(c.right), -a.v.dot(c.up));
+        const QPointF tip = origin + along * 24;
         p.setPen(QPen(a.color, 2));
         p.drawLine(origin, tip);
+        // Its letter beyond its tip, clear of the line: along it, or - an
+        // axis toward the eye, its line a dot - away from the other two.
+        const double length = std::hypot(along.x(), along.y());
+        QPointF away = length > 0.2 ? along / length : QPointF(-0.7, 0.7);
+        if (length <= 0.2) {
+            QPointF others;
+            for (const Axis& b : axes)
+                if (&b != &a) others += QPointF(b.v.dot(c.right), -b.v.dot(c.up));
+            const double n = std::hypot(others.x(), others.y());
+            if (n > 0.2) away = -others / n;
+        }
         p.setPen(a.color);
-        p.drawText(QRectF(tip - QPointF(8, 8), QSizeF(16, 16)), Qt::AlignCenter, a.name);
+        p.drawText(QRectF(tip + away * 9 - QPointF(8, 8), QSizeF(16, 16)), Qt::AlignCenter, a.name);
     }
     if (a_clipAxis >= 0) {
         p.setPen(text);

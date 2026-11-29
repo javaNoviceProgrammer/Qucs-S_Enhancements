@@ -77,6 +77,44 @@ struct Arrow3 {
 };
 std::vector<Arrow3> arrows3(const Solution3& solution, const std::array<Expression, 3>& v, const Box3& box, int nx, int ny, int nz);
 
+/// A streamline's starting point (the geometry's unit) and, where it is on
+/// a face, that face's normal: tried a hair to either side of it where no
+/// prism holds the point itself.
+struct Seed3 {
+    Vec3 at;
+    Vec3 normal;
+};
+/// \a count starting points spread evenly by area over the mesh's faces on
+/// the geometry's faces \a faces - each mesh face's share its area's, each
+/// point in its own part of its face (the same points each time).
+std::vector<Seed3> seedsOnFaces(const Mesh3& mesh, const QVector<int>& faces, int count);
+/// \a count starting points evenly along the line from \a from to \a to,
+/// each in the middle of its part.
+std::vector<Seed3> seedsOnLine(const Vec3& from, const Vec3& to, int count);
+
+/// A streamline: its points (the geometry's unit), each in its prism at its
+/// (ξ, η, ζ), and the value it is coloured by there (SI).
+struct Streamline3 {
+    std::vector<Vec3> points;
+    std::vector<int> prism;
+    std::vector<std::array<double, 3>> ref;
+    std::vector<double> value;
+};
+/// The curves along the vector field \a v from each of \a seeds, traced
+/// \a direction: 1 along it, -1 against it, 0 both ways (the two joined at
+/// the seed). v and the colour are their values at the mesh's nodes (as
+/// nodalValues() gives them) blended across each prism, so a field constant
+/// in each prism is followed smoothly. Steps of the classic fourth order
+/// Runge-Kutta along v's
+/// direction, each a fraction of the mesh's cell (the model's volume over its
+/// prisms, its cube root, a third of it); a curve stops where it leaves where
+/// v is defined, where v is nought or not finite, where it comes back to its
+/// seed (closed), or after 4000 steps a way. Each point's value \a colour's
+/// where it is valid, else |v|. A seed no prism holds, nor a hair to either
+/// side of its face, is left out.
+std::vector<Streamline3> streamlines3(const Solution3& solution, const std::array<Expression, 3>& v, const std::vector<Seed3>& seeds,
+                                      int direction, const Expression& colour);
+
 /// Plots drawn where a solid has moved: each node's displacement (m), the
 /// x, y and z of a Deformation plot's expressions, times a scale - asked (0:
 /// drawn at rest; less than 0, the other way), or (none) the largest a
