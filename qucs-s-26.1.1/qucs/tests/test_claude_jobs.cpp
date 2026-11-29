@@ -607,6 +607,74 @@ private slots:
         QCOMPARE(bar->value(), 0);
     }
 
+    // Characters the document gives back other than written, near the end
+    // of the details: the view and the selection stay as the time changes.
+    // (Compared with what the document gave back, the text never matched:
+    // the span written over ran from the time to them each second, and the
+    // view and the selection went with it to the end.)
+    void oddCharactersLeaveTheDetailsWhereTheyAre_data()
+    {
+        QTest::addColumn<QString>("odd");
+        QTest::newRow("no-break space") << QString(QChar(0x00a0));
+        QTest::newRow("return and line feed") << QStringLiteral("\r\n");
+        QTest::newRow("line separator") << QString(QChar(0x2028));
+        QTest::newRow("lone return") << QStringLiteral("\r");
+    }
+    void oddCharactersLeaveTheDetailsWhereTheyAre()
+    {
+        QFETCH(QString, odd);
+        QTest::failOnWarning(QRegularExpression("QTextCursor"));
+        QStringList many;
+        for (int i = 0; i < 200; ++i)
+            many << (i % 5 == 0 ? QStringLiteral("line %1, long: %2").arg(i).arg(QStringLiteral("words that wrap ").repeated(40))
+                                : QStringLiteral("line %1 of what it runs").arg(i));
+        many[195] = QStringLiteral("line 195 with") + odd + QStringLiteral("this in it");
+        const QString going = aJob("Going", 10);
+        // (Below what changes, and above it: in why it cannot be stopped,
+        // a line before its time.)
+        Registry::instance().update(going, [&many, &odd](Job& job) {
+            job.detail = many.join('\n');
+            job.began = QDateTime::currentDateTime().addSecs(-5);
+            job.whyNoStop = QStringLiteral("It has") + odd + QStringLiteral("no way to stop.");
+        });
+        const QString other = aJob("Other");
+        ClaudeJobsWindow* w = ClaudeJobsWindow::showWindow(nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        // (Chosen after another: its details written whole, with them in.)
+        w->table()->selectRow(w->rowOf(other));
+        w->table()->selectRow(w->rowOf(going));
+        QPlainTextEdit* details = w->details();
+        QScrollBar* bar = details->verticalScrollBar();
+        const auto topLine = [details, bar] { return details->document()->findBlockByLineNumber(bar->value()).text(); };
+        bar->setValue(bar->maximum() / 2);
+        QTextCursor chosen(details->document());
+        chosen.setPosition(details->toPlainText().indexOf("line 121 "));
+        chosen.setPosition(details->toPlainText().indexOf("line 122 "), QTextCursor::KeepAnchor);
+        details->setTextCursor(chosen);
+        bar->setValue(bar->maximum() / 2);
+        const QString line = topLine();
+        const QString selected = details->textCursor().selectedText();
+        QCOMPARE(selected, QStringLiteral("line 121 of what it runs") + QChar(0x2029));
+        for (const int seconds : {15, 115, 125}) {
+            Registry::instance().update(going, [seconds](Job& job) { job.began = QDateTime::currentDateTime().addSecs(-seconds); });
+            QCOMPARE(topLine(), line);
+            QCOMPARE(details->textCursor().selectedText(), selected);
+            QVERIFY(details->document()->find(QStringLiteral("Time: ")).block().text().startsWith(QStringLiteral("Time: ")));
+        }
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Time: 2 min 5 s\n")));
+        // What is shown: as written, a line's end of either kind one break.
+        // (As the document gives it back: a no-break space a space, a line
+        // separator a line's end.)
+        const QString as = odd == QChar(0x00a0) ? QStringLiteral(" ") : QStringLiteral("\n");
+        const QString shown = details->toPlainText();
+        QVERIFY2(shown.contains(QStringLiteral("Why no Stop: It has") + as + QStringLiteral("no way to stop.\n")), qPrintable(shown.left(300)));
+        QVERIFY(shown.contains(QStringLiteral("line 195 with") + as + QStringLiteral("this in it")));
+        // And written again by its time: still so.
+        Registry::instance().update(going, [](Job& job) { job.began = QDateTime::currentDateTime().addSecs(-3); });
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Time: 3 s\n")));
+        QCOMPARE(topLine(), line);
+    }
+
     // Kill, below the table: the chosen row's job stopped as its Stop stops
     // it, there however narrow the window (the row's Stop, the last column,
     // was out of sight where the table scrolled).
