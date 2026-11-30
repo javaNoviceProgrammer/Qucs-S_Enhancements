@@ -2706,6 +2706,88 @@ private slots:
     // stored at rest does - the depletion layer's change the same for
     // both -, 0.85 to 1.02 of it (a sanitized build's, coarser, 0.8 to
     // 1.05).
+    void aRecoverysCurrentToItsTolerance()
+    {
+        // A p 1e16 | n⁺ 1e18 silicon bar switched from 0.7 V to -2 V in 1 ns:
+        // its reverse current, through its stored charge's seven decades of
+        // tail, to the steps' tolerance. The steps' error was the field's
+        // alone, against its largest change - the majority carriers moving
+        // at the depletion's edges, which hid the stored charge: at the
+        // default rtol 1e-3 the current 11 % short at 3 ns, rtol 1e-5 no
+        // better. The contacts' currents measured too: the default 1.4 % from
+        // rtol 1e-4's at 3 and 5 ns, 2.1 % at 30 ns, 4.2 % at 50 ns and 5.4 %
+        // at 70 ns, its tail 1e-9 of its peak.
+        // (A sanitized build: to 5 ns, a coarser mesh.)
+        const bool slow = slowBuild();
+        auto recovery = [slow](const char* rtol, bool itsOwn = true, const char* until = nullptr) {
+            const QByteArray json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "um",
+                "geometry": [{"type": "rectangle", "label": "pfar", "position": ["0", "0"], "size": ["4", "0.2"]},
+                             {"type": "rectangle", "label": "pnear", "position": ["4", "0"], "size": ["1", "0.2"]},
+                             {"type": "rectangle", "label": "nnear", "position": ["5", "0"], "size": ["0.2", "0.2"]},
+                             {"type": "rectangle", "label": "nfar", "position": ["5.2", "0"], "size": ["4.8", "0.2"]}],
+                "materials": [{"material": "Silicon", "selection": {"all": true}}],
+                "physics": [{"type": "semiconductor", "tag": "semi", "features": [
+                  %6
+                  {"type": "doping", "dopant": "acceptor", "N0": "1e16[1/cm^3]", "selection": {"only": ["pfar", "pnear"]}},
+                  {"type": "doping", "dopant": "donor", "N0": "1e18[1/cm^3]", "selection": {"only": ["nnear", "nfar"]}},
+                  {"type": "srh", "source": "user", "taun": "1[us]", "taup": "1[us]", "Et": "0[eV]", "dependence": "none", "selection": {"all": true}},
+                  {"type": "ohmic", "name": "a", "V0": "0.7[V] - 2.7[V]*min(time/1[ns], 1)", "selection": {"of": ["pfar"], "side": "left"}},
+                  {"type": "ohmic", "name": "c", "V0": "0[V]", "selection": {"of": ["nfar"], "side": "right"}}]}],
+                "mesh": {"size": "normal", "custom": true, "hmax": "%3", "features": [
+                  {"type": "size", "level": "domain", "hmax": "%4", "selection": {"only": ["pnear"]}},
+                  {"type": "size", "level": "domain", "hmax": "%5", "selection": {"only": ["nnear"]}}]}}],
+              "studies": [{"type": "study", "steps": [{"type": "transient", "rtol": "%1", "times": "%2"}]}]})json")
+                                         .arg(QLatin1String(rtol),
+                                              until ? QString::fromLatin1(until)
+                                              : slow ? QStringLiteral("0, 1[ns], 3[ns], 5[ns]")
+                                                     : QStringLiteral("0, 1[ns], 3[ns], 5[ns], 10[ns], 30[ns], 50[ns], 70[ns]"),
+                                              slow ? QStringLiteral("0.2") : QStringLiteral("0.1"), slow ? QStringLiteral("0.05") : QStringLiteral("0.02"),
+                                              slow ? QStringLiteral("0.02") : QStringLiteral("0.01"),
+                                              itsOwn ? QStringLiteral(R"x({"type": "model", "source": "user", "epsilonr": "11.7", "Eg": "1.12[eV]", "chi": "4.05[eV]", "Nc": "2.8e19[1/cm^3]",
+                   "Nv": "1.04e19[1/cm^3]", "mobility": "masetti", "mmaxn": "1417[cm^2/(V*s)]", "mmaxp": "470.5[cm^2/(V*s)]", "selection": {"all": true}},)x")
+                                                     : QString())
+                                         .toUtf8();
+            const Run r = run(modelOf(json));
+            std::map<double, double> I;
+            int steps = 0;
+            if (!r.error.isEmpty() || r.study.solutions.empty()) {
+                qWarning("recovery at rtol %s: %s", rtol, qPrintable(r.error));
+                return std::pair{I, steps};
+            }
+            Solution& s = *r.study.solutions.front();
+            for (int k = 0; k < s.snapshotCount(); ++k) {
+                s.select(k);
+                I[std::round(s.snapshotTime(k) * 1e12) / 1e12] = global(s, QStringLiteral("semi.I_a"));
+            }
+            for (const QString& line : s.log)
+                if (line.contains(QLatin1String(" steps taken"))) steps = line.section(QLatin1String(": "), 1).section(QLatin1Char(' '), 0, 0).toInt();
+            return std::pair{I, steps};
+        };
+        QElapsedTimer clock;
+        clock.start();
+        const auto [byDefault, defaultSteps] = recovery("1e-3");
+        const auto [fine, fineSteps] = recovery("1e-4");
+        QVERIFY(!byDefault.empty() && byDefault.size() == fine.size());
+        QStringList said;
+        for (const auto& [t, I] : byDefault) {
+            if (t < 2e-9) continue;
+            const double off = I / fine.at(t) - 1;
+            said << QStringLiteral("%1 ns: %2 A, %3 %").arg(t * 1e9).arg(I, 0, 'g', 5).arg(100 * off, 0, 'f', 2);
+            QVERIFY2(std::abs(off) < (t < 20e-9 ? 0.03 : t < 40e-9 ? 0.04 : t < 60e-9 ? 0.07 : 0.12), qPrintable(said.join(QLatin1String("; "))));
+        }
+        qInfo("recovery at rtol 1e-3 against 1e-4 (%d and %d steps, %lld ms): %s", defaultSteps, fineSteps, clock.elapsed(),
+              qPrintable(said.join(QLatin1String("; "))));
+        QVERIFY(fineSteps > defaultSteps && defaultSteps > 0);
+        // Never measured past its rounding: the library's silicon (its tail
+        // under 1e-10 A by 27 ns) at rtol 1e-4 - without, the step made
+        // smaller till it was too small at 27.4 ns.
+        if (!slow) {
+            const auto [library, librarySteps] = recovery("1e-4", false, "0, 1[ns], 30[ns]");
+            QVERIFY2(library.size() == 3 && librarySteps > 0, "a recovery measured past its rounding: its step became too small");
+        }
+    }
+
     void exampleReverseRecovery()
     {
         const bool slow = slowBuild();

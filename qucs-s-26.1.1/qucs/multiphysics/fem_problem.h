@@ -335,6 +335,15 @@ public:
     virtual void setGlobals() = 0;
     /// Whether it has a time derivative (heat), for a step in time.
     virtual bool hasMass() const { return false; }
+    /// What a step in time is measured on besides the field (as solved
+    /// last): a semiconductor's contacts' currents, which the field's own
+    /// largest change does not see - its majority carriers' moves swamp
+    /// the stored charge a reverse recovery's current is. Each with its
+    /// rounding, below which a step cannot measure it.
+    struct StepMonitor {
+        double value = 0, rounding = 0;
+    };
+    virtual std::vector<StepMonitor> stepMonitors() const { return {}; }
     /// Whether its last solve's Newton's method converged (one that did not
     /// leaves its field as the last step had it, and says so in the log).
     virtual bool converged() const { return true; }

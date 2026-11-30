@@ -1609,6 +1609,8 @@ MeshSizes meshSizes(const Model& model, const ParameterScope& parameters, const 
         }
         return v;
     };
+    // (The sizes the Size features ask for: each to be met.)
+    std::vector<std::pair<double, QString>> asked;
     s.domainMax.assign(topology.domains.size(), Infinity);
     s.boundaryMax.assign(topology.boundaries.size(), Infinity);
     s.pointMax.assign(topology.points.size(), Infinity);
@@ -1624,6 +1626,7 @@ MeshSizes meshSizes(const Model& model, const ParameterScope& parameters, const 
             std::vector<double>& target = level == Level::Domain ? s.domainMax : level == Level::Boundary ? s.boundaryMax : s.pointMax;
             for (int i : picked)
                 if (i >= 0 && i < int(target.size())) target[std::size_t(i)] = std::min(target[std::size_t(i)], h);
+            if (!picked.isEmpty() && h < Infinity) asked.push_back({h, f.name()});
         } else if (f.type == QLatin1String("mesh/adapted")) {
             // A mesh convergence check's sizes, kept: "x y h" each.
             for (const QJsonValue& v : f.value(QStringLiteral("points")).toArray()) {
@@ -1643,6 +1646,27 @@ MeshSizes meshSizes(const Model& model, const ParameterScope& parameters, const 
             if (!why.isEmpty()) problems << tr("%1: %2").arg(f.name(), why);
             const int n = std::clamp(f.integer(QStringLiteral("count")), 1, 100000);
             for (int i : picked) s.boundaryCount[std::size_t(i)] = n;
+        }
+    }
+    // A Size feature's size under the smallest element: met, the smallest
+    // lowered to it - as the largest element's own is. The preset's
+    // smallest is a part of the geometry's extent (normal, 3e-4): a domain
+    // of 0.1 nm in a strip of 2 µm was meshed at 0.6 nm without a word, a
+    // gate oxide's accumulation layer of 1 nm under-resolved - its
+    // Fowler-Nordheim current, as the field's 25th power, 5-16 % high.
+    // The smallest given (Customize's hmin) is kept, and said.
+    if (!asked.empty()) {
+        QString hminWhy;
+        const bool hminGiven = flagIn(m, QStringLiteral("custom"), parameters.scope, &hminWhy) && !m.text(QStringLiteral("hmin")).trimmed().isEmpty();
+        for (const auto& [h, name] : asked) {
+            if (!(h < s.hmin)) continue;
+            if (!hminGiven) {
+                s.hmin = h;
+                continue;
+            }
+            const QString unit = topology.unitName.isEmpty() ? QString() : QStringLiteral(" ") + topology.unitName;
+            problems << tr("%1's size %2%3 is under the mesh's minimum element size (hmin) %4%3: elements no smaller than that")
+                            .arg(name, QString::number(h, 'g', 4), unit, QString::number(s.hmin, 'g', 4));
         }
     }
     // Layered regions: each a rectangle (its area its box's), a grid of its
