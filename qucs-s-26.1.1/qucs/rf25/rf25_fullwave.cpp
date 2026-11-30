@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <thread>
 #include <tuple>
@@ -1069,6 +1070,8 @@ struct PairTable {
     }
 };
 
+struct Kernels;
+
 struct Context {
     Layers layers;
     QList<Filament> runs;                ///< in the plane, then the vias
@@ -1140,6 +1143,16 @@ struct Context {
     int nw = 0, nhMetals = 0;
     QList<int> wallLow, wallHigh;        ///< each panel's cells below and above it (-1 below: the ground)
     QList<double> wallShare;             ///< how far up from the one to the other, 0 to 1
+    /// The walls' tie's kernels (Kernels::tieWalls()), made once for every
+    /// frequency where they are the same at each - no layer's permittivity
+    /// changing with the frequency: none dispersive, and none conducting.
+    /// Made by the first frequency that wants them, under its lock.
+    struct StillKernels {
+        std::mutex lock;
+        bool same = false;
+        std::shared_ptr<const Kernels> kernels;
+    };
+    std::shared_ptr<StillKernels> still = std::make_shared<StillKernels>();
     /// Each port's current into the charges (and out of an internal
     /// port's other metal): charges x columns. A port is one column, or a
     /// coplanar one a column against each conductor beside it.
@@ -1751,10 +1764,14 @@ Kernels::Kernels(const Context& context, double frequency, int threads, const La
     // a thread each, they waited on the slowest: a coplanar line's at
     // 10 GHz, its walls' via's 0.46 s where its three pairs took 0.14 to
     // 0.21. One after another, all four take some 55 ms on 24 threads.)
-    const int nh = c.nh;
+    // (At the frequency the metals' heights' pairs alone: no cell is at a
+    //  wall's panel's height, and the walls' tie is of its own kernels'
+    //  tables - tieWalls(). Each of the tie's pairs built here too took the
+    //  walls' cost half as much again, with nothing to show for it.)
+    const int nh = c.nh, made = still != nullptr || c.nhMetals == 0 ? nh : c.nhMetals;
     pairOf = QList<int>(nh * nh, -1);
-    for (int i = 0; i < nh; ++i)
-        for (int j = i; j < nh; ++j) {
+    for (int i = 0; i < made; ++i)
+        for (int j = i; j < made; ++j) {
             WaveGreen g(layers, c.heights.at(i), c.heights.at(j), greensAt, c.rhoMax);
             if (!g.ok()) {
                 problems << g.problems();
@@ -2666,7 +2683,16 @@ void Kernels::tieWalls(int threads)
         s.sigma = 0;
         s.dispersive = false;
     }
-    const Kernels still(c, f, threads, &frozen);
+    // (Made once where they are the same at every frequency: Context::still.)
+    std::shared_ptr<const Kernels> stillMade;
+    if (c.still->same) {
+        const std::lock_guard<std::mutex> hold(c.still->lock);
+        if (c.still->kernels == nullptr) c.still->kernels = std::make_shared<const Kernels>(c, f, threads, &frozen);
+        stillMade = c.still->kernels;
+    } else {
+        stillMade = std::make_shared<const Kernels>(c, f, threads, &frozen);
+    }
+    const Kernels& still = *stillMade;
     if (!still.problems.isEmpty()) {
         problems << still.problems;
         return;
@@ -6392,6 +6418,17 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         }
     }
     for (int a = 0; a < nr; ++a) c.hRun[a] = a < c.planar ? heightIndex(c.runs.at(a).z0) : -1;
+    // (The walls' tie's kernels the same at every frequency where no layer's
+    //  permittivity changes with it: Context::still.)
+    {
+        bool same = true;
+        const auto steady = [&same](const Layers& layers) {
+            for (const Layers::Slab& slab : layers.slabs) same = same && slab.sigma == 0 && !slab.dispersive;
+        };
+        steady(c.layers);
+        for (const Layers& layers : std::as_const(c.profileLossy)) steady(layers);
+        c.still->same = same;
+    }
     // Each port's own path to the cells it drives (PortPath): up from the
     // ground, or from the cells of the metal an internal port is driven
     // from, shared out between them as the port shares its current; its
@@ -7241,7 +7278,14 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         out.ends = mapped;
     }
     out.lines << tr("The Green's functions of %1 pair(s) of heights, tabulated to %2 mm at each frequency.")
-                     .arg(c.nh * (c.nh + 1) / 2).arg(c.rhoMax * 1e3, 0, 'g', 3);
+                     .arg(c.nhMetals * (c.nhMetals + 1) / 2).arg(c.rhoMax * 1e3, 0, 'g', 3);
+    // (And the walls' tie's, unretarded, of their panels' heights with them.)
+    if (c.nw > 0)
+        out.lines << (c.still->same ? tr("The vias' walls' tie: the near field's Green's functions of %1 pair(s) of heights, the "
+                                         "panels' with the metals', made once.")
+                                    : tr("The vias' walls' tie: the near field's Green's functions of %1 pair(s) of heights, the "
+                                         "panels' with the metals', made at each frequency - a layer's permittivity changes with it."))
+                         .arg(c.nh * (c.nh + 1) / 2);
     return out;
 }
 

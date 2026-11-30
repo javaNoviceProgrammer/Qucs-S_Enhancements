@@ -4476,14 +4476,18 @@ private slots:
 
         // Two vias of one layer, unlike - four slices up the one, eight up the
         // other, as the mesh beside each has them -: eight up each, their
-        // panels at the same heights, ten in all with the metals'.
+        // panels at the same heights, ten in all with the metals' - of the
+        // walls' tie alone, made once; at the frequency the metals' three.
         const QList<rf::Conductor> unlike = post(0, 50) + post(200);
         const rf::Mesh um = evenly(unlike, 4, 25e-6, 1);
         const QList<rf::FullWavePort> up = {internalPort(QPointF(25, 25), QStringLiteral("M1")), internalPort(QPointF(250, 50), QStringLiteral("M1"))};
         const rf::FullWave twin = rf::fullWaveOf(um, unlike, stackOf(1, 0, 1), up, {f});
         const rf::Extraction eu = rf::extract(um, unlike, stackOf(1, 0, 1));
         QVERIFY2(twin.ok() && eu.ok(), qPrintable(why(twin)));
-        QVERIFY2(says(twin.lines, "The Green's functions of 55 pair(s) of heights"), qPrintable(twin.lines.join(" | ")));
+        QVERIFY2(says(twin.lines, "The Green's functions of 3 pair(s) of heights")
+                     && says(twin.lines, "The vias' walls' tie: the near field's Green's functions of 55 pair(s) of heights, the panels' "
+                                         "with the metals', made once"),
+                 qPrintable(twin.lines.join(" | ")));
         for (const auto& [i, j] : {std::pair(0, 0), std::pair(1, 1), std::pair(0, 1)})
             QVERIFY2(near(cOf(twin, i, j, 2), eu.maxwell.at(i).at(j), 1e-2),
                      qPrintable(QStringLiteral("C%1%2 %3 fF, quasi-static %4").arg(i + 1).arg(j + 1).arg(fF(cOf(twin, i, j, 2)), fF(eu.maxwell.at(i).at(j)))));
