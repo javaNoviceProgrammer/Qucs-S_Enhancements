@@ -241,6 +241,16 @@ DielectricPlan dielectricPlan(const Layers& layers, const QList<Extent>& extents
         r.inside = true;
         const QList<QPolygonF> region = clipTo(shapes, boxPolygon);
         plan.background.slabs[slab].epsr = e.beyond;
+        // (Its loss and conduction too: the layer's inside its shapes alone
+        //  - the region's -, none beyond them. The full wave's slabs carry
+        //  theirs, and the slab, beyond's permittivity, kept the layer's tan
+        //  delta and conductivity everywhere: as one shape over everything
+        //  a microstrip on 0.5 S/m read |S21| 0.9696 where the layer
+        //  everywhere reads 0.9820.)
+        r.tand = plan.background.slabs[slab].tand;
+        r.sigma = plan.background.slabs[slab].sigma;
+        plan.background.slabs[slab].tand = 0;
+        plan.background.slabs[slab].sigma = 0;
         // (Beyond its shapes it is what is there, the same at every
         //  frequency: air, or what the layer map says.)
         plan.background.slabs[slab].dispersive = false;
@@ -251,10 +261,6 @@ DielectricPlan dielectricPlan(const Layers& layers, const QList<Extent>& extents
             r.outline << m;
         }
         if (r.outline.isEmpty()) {
-            // (What is beyond its shapes, its loss and conduction too: the
-            //  full wave's slabs carry theirs, and air read lossy there.)
-            plan.background.slabs[slab].tand = 0;
-            plan.background.slabs[slab].sigma = 0;
             plan.beyondOnly << e.layer;
             plan.lines << tr("%1 has no shape within %2 µm of the conductors: it is as beyond its shapes there, eps_r %3.")
                               .arg(e.layer).arg(margin * 1e6, 0, 'g', 3).arg(e.beyond);
@@ -936,8 +942,64 @@ double DielectricCorrection::at(int i, int j) const
     return delta.size() > 0 ? delta(i, j) : 0.0;
 }
 
+void ComplexCorrection::apply(const Eigen::VectorXcd& x, Eigen::VectorXcd& y) const
+{
+    if (factored) y += u * (v.transpose() * x);
+    else if (delta.size() > 0) y += delta * x;
+}
+
+std::complex<double> ComplexCorrection::at(int i, int j) const
+{
+    // (A product, not dot(): that conjugates its first.)
+    if (factored) return (u.row(i) * v.row(j).transpose())(0, 0);
+    return delta.size() > 0 ? delta(i, j) : std::complex<double>(0, 0);
+}
+
+double DielectricCorrection::bytesAtFrequency() const
+{
+    if (kept == nullptr) return 0;
+    // (The complex system and its LU, the panels' charges and what they put
+    //  on the cells - whole, or its two complex factors.)
+    const double nb = double(kept->field.rows()), nc = double(kept->charge.cols());
+    return 32 * nb * nb + 16 * nb * nc * (factored ? 5 : 2) + (factored ? 0 : 32 * nc * nc);
+}
+
+ComplexCorrection DielectricCorrection::atFrequency(double frequency) const
+{
+    ComplexCorrection out;
+    out.factored = factored;
+    if (kept == nullptr) return out;
+    const Panels& k = *kept;
+    const double omega = 2 * M_PI * std::max(frequency, 1e-3);
+    const auto nb = k.field.rows();
+    QList<std::complex<double>> contrast;
+    for (int r = 0; r < k.inside.size(); ++r)
+        contrast << kEps0 * std::complex<double>(k.inside.at(r), -k.inside.at(r) * k.tand.at(r)) - std::complex<double>(0, k.sigma.at(r) / omega)
+                        - kEps0 * k.beyond.at(r);
+    Eigen::MatrixXcd m(nb, nb), t(nb, k.charge.cols());
+    for (Eigen::Index i = 0; i < nb; ++i) {
+        const std::complex<double> d = contrast.at(k.region.at(int(i)));
+        m.row(i) = -d * k.field.row(i).cast<std::complex<double>>();
+        m(i, i) += k.overArea[i];
+        t.row(i) = d * k.charge.row(i).cast<std::complex<double>>();
+    }
+    const Eigen::MatrixXcd x = Eigen::PartialPivLU<Eigen::MatrixXcd>(m).solve(t);
+    const Eigen::MatrixXcd onCells = k.onCells.cast<std::complex<double>>();
+    if (factored) {
+        out.u.resize(onCells.rows(), 2 * nb);
+        out.v.resize(onCells.rows(), 2 * nb);
+        out.u << onCells, 0.5 * x.transpose();
+        out.v << 0.5 * x.transpose(), onCells;
+    } else {
+        const Eigen::MatrixXcd d = onCells * x;
+        out.delta = 0.5 * (d + d.transpose());
+    }
+    return out;
+}
+
 DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QList<ChargedCell>& given, bool factored,
-                                          const std::atomic_bool* stop, int mostPanels, const std::function<void(int, int)>& progress)
+                                          const std::atomic_bool* stop, int mostPanels, const std::function<void(int, int)>& progress,
+                                          bool frequencies)
 {
     // A metal a hair off a region's face - an oxide of some nanometres
     // between - taken as on it: the step its field is read over is some
@@ -1510,6 +1572,33 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
     if (stop != nullptr && stop->load()) {
         out.problems << tr("Stopped.");
         return out;
+    }
+    // (A lossy or conducting region's: the system kept with each panel's
+    //  contrast taken out, to be solved at a frequency with it complex.)
+    bool lossy = false;
+    for (const DielectricPlan::Region& r : plan.regions) lossy = lossy || r.tand > 0 || r.sigma > 0;
+    if (frequencies && lossy) {
+        auto k = std::make_shared<DielectricCorrection::Panels>();
+        k->overArea.resize(nb);
+        k->field.resize(nb, nb);
+        k->charge.resize(nb, nc);
+        for (int i = 0; i < nb; ++i) {
+            const double d = plan.regions.at(panels.at(i).region).delta * kEps0;
+            k->overArea[i] = 1.0 / panels.at(i).area;
+            k->field.row(i) = -m.row(i) / d;
+            k->field(i, i) += k->overArea[i] / d;
+            k->charge.row(i) = tq.row(i) / d;
+            k->region << panels.at(i).region;
+        }
+        k->onCells = pcb;
+        for (const DielectricPlan::Region& r : plan.regions) {
+            const double beyond = plan.background.slabs.at(r.slab).epsr;
+            k->inside << beyond + r.delta;
+            k->beyond << beyond;
+            k->tand << r.tand;
+            k->sigma << r.sigma;
+        }
+        out.kept = std::move(k);
     }
     const Eigen::PartialPivLU<Eigen::MatrixXd> lu(m);
     const Eigen::MatrixXd x = lu.solve(tq);   // nb x nc: the panels' charges of each cell's
