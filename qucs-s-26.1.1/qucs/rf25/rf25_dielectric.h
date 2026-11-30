@@ -171,6 +171,15 @@ struct DielectricCorrection {
     /// own coefficients of its charge are to take it too, the sum then made
     /// symmetric. Empty where no cell is buried.
     QList<double> buried;
+    /// Each buried cell's region, of the plan's; -1 where it is in none.
+    /// Empty where no cell is buried.
+    QList<int> buriedIn;
+    /// Cell \a c's share of its charge the field sees (buried) at
+    /// \a frequency: where its region is lossy or conducts and its panels
+    /// are kept (atFrequency()), of its permittivity inside complex - the
+    /// bound charge on the metal's face lagging as the dielectric's own
+    /// does; buried's elsewhere.
+    std::complex<double> buriedAt(int c, double frequency) const;
     QStringList lines;
     QStringList problems;
     bool ok() const { return problems.isEmpty(); }

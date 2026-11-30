@@ -964,6 +964,17 @@ double DielectricCorrection::bytesAtFrequency() const
     return 32 * nb * nb + 16 * nb * nc * (factored ? 5 : 2) + (factored ? 0 : 32 * nc * nc);
 }
 
+std::complex<double> DielectricCorrection::buriedAt(int c, double frequency) const
+{
+    if (c < 0 || c >= buried.size()) return 1.0;
+    const int r = c < buriedIn.size() ? buriedIn.at(c) : -1;
+    if (r < 0 || kept == nullptr || r >= kept->inside.size()) return buried.at(c);
+    const double omega = 2 * M_PI * std::max(frequency, 1e-3);
+    const std::complex<double> inside =
+        std::complex<double>(kept->inside.at(r), -kept->inside.at(r) * kept->tand.at(r)) - std::complex<double>(0, kept->sigma.at(r) / (omega * kEps0));
+    return kept->beyond.at(r) / inside;
+}
+
 ComplexCorrection DielectricCorrection::atFrequency(double frequency) const
 {
     ComplexCorrection out;
@@ -983,6 +994,11 @@ ComplexCorrection DielectricCorrection::atFrequency(double frequency) const
         m(i, i) += k.overArea[i];
         t.row(i) = d * k.charge.row(i).cast<std::complex<double>>();
     }
+    // (A buried cell's charge as the field sees it at this frequency: its
+    //  column made of its share there, not of its static one - a via's wall
+    //  through a lossy layer ended over everything read next to no loss.)
+    for (int c = 0; c < buried.size() && c < t.cols(); ++c)
+        if (c < buriedIn.size() && buriedIn.at(c) >= 0 && buried.at(c) != 0) t.col(c) *= buriedAt(c, frequency) / buried.at(c);
     const Eigen::MatrixXcd x = Eigen::PartialPivLU<Eigen::MatrixXcd>(m).solve(t);
     const Eigen::MatrixXcd onCells = k.onCells.cast<std::complex<double>>();
     if (factored) {
@@ -1034,8 +1050,10 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
     {
         bool any = false;
         QList<double> buried(nc, 1.0);
+        QList<int> buriedIn(nc, -1);
         for (int c = 0; c < nc; ++c)
-            for (const DielectricPlan::Region& r : plan.regions) {
+            for (int k = 0; k < plan.regions.size(); ++k) {
+                const DielectricPlan::Region& r = plan.regions.at(k);
                 const Layers::Slab& s = layers.slabs.at(r.slab);
                 const double tol = 1e-9 * (s.z1 - s.z0);
                 if (!(cells.at(c).z > s.z0 + tol && cells.at(c).z < s.z1 - tol)) continue;
@@ -1043,10 +1061,14 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 for (const QPolygonF& o : r.outline) within = within || o.containsPoint(cells.at(c).rect.center(), Qt::OddEvenFill);
                 if (!within) continue;
                 buried[c] = s.epsr / (s.epsr + r.delta);
+                buriedIn[c] = k;
                 any = true;
                 break;
             }
-        if (any) out.buried = buried;
+        if (any) {
+            out.buried = buried;
+            out.buriedIn = buriedIn;
+        }
     }
     const int most = mostPanels > 0 ? mostPanels : dielectricMostPanels();
     QList<QRectF> rects;

@@ -4321,6 +4321,191 @@ private slots:
     // 100 µm of 9.8 as in vacuum. The two-port is reciprocal and passive -
     // in vacuum too, where a port's path without a field had S give back
     // 2e-5 of a wave - and joined: the line's wave passes.
+    // A via as tall as it is wide or taller carries charge on its walls in
+    // the full wave too, the quasi-static solve's panels tied to the cells
+    // its via joins (Context::nw, Kernels::walls): a cube over a ground read
+    // 7.64 fF at 10 MHz with its via a wire between two sheets, where the
+    // quasi-static solve reads 9.387. The two solves alike for two posts,
+    // compressed as dense, through a layer ended over everything as drawn
+    // everywhere, lossy, cut by a plane of symmetry, four times as tall as
+    // wide, unlike on one layer, and beside a pillar to the ground.
+    void aViaAsTallAsItIsWideCarriesChargeOnItsWallsFullWave()
+    {
+        const double a = 100e-6, f = 1e7, omega = 2 * M_PI * f;
+        const auto stackOf = [&](double ild, double tand, double sub) {
+            rf::Stack s = twoMetals();
+            for (rf::Layer& layer : s.layers) {
+                if (layer.kind == rf::Layer::Dielectric || layer.kind == rf::Layer::Substrate) layer.thickness = a;
+                layer.epsr = layer.kind == rf::Layer::Dielectric ? ild : sub;
+                layer.tand = layer.kind == rf::Layer::Dielectric || layer.kind == rf::Layer::Substrate ? tand : 0;
+            }
+            return withVia(s, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("M2"));
+        };
+        const auto post = [](double x, double w = 100) {
+            return QList<rf::Conductor>{strip(x, 0, w, w), on(QStringLiteral("M2"), x, 0, w, w), on(QStringLiteral("V1"), x, 0, w, w)};
+        };
+        const auto cOf = [&](const rf::FullWave& fw, int i, int j, int kept) { return keptAdmittance(fw, 0, kept)(i, j).imag() / omega; };
+        const auto gOf = [&](const rf::FullWave& fw, int i, int j) { return keptAdmittance(fw, 0, 2)(i, j).real() / omega; };
+        const auto near = [](double x, double y, double tol) { return std::abs(x / y - 1) < tol; };
+        const auto fF = [](double c) { return QString::number(c * 1e15, 'g', 6); };
+
+        // The cube, in air: with its walls the quasi-static solve's C; without,
+        // the wire's - and at 10 GHz the same, giving back nothing.
+        const QList<rf::Conductor> cube = post(0);
+        const rf::Mesh mesh = evenly(cube, 8, 12.5e-6, 1);
+        const QList<rf::FullWavePort> port = {internalPort(QPointF(50, 50), QStringLiteral("M1"))};
+        rf::FullWaveControl none;
+        none.viaWalls = false;
+        const rf::FullWave with = rf::fullWaveOf(mesh, cube, stackOf(1, 0, 1), port, {f, 10e9});
+        const rf::FullWave without = rf::fullWaveOf(mesh, cube, stackOf(1, 0, 1), port, {f}, 1e-6, &none);
+        const rf::Extraction e = rf::extract(mesh, cube, stackOf(1, 0, 1));
+        QVERIFY2(with.ok() && without.ok() && e.ok(), qPrintable(why(with) + why(without) + e.problems.join(" | ")));
+        QVERIFY2(says(with.lines, "1 via(s) of V1 are as tall as they are wide or taller: their walls carry charge, 256 panels in all"),
+                 qPrintable(with.lines.join(" | ")));
+        const double cw = cOf(with, 0, 0, 1), co = cOf(without, 0, 0, 1), cq = e.maxwell.at(0).at(0);
+        const double c10 = (1.0 / with.z.at(1).at(0).at(0)).imag() / (2 * M_PI * 10e9);
+        QVERIFY2(near(cw, cq, 2e-3) && co < 0.85 * cq && near(c10, cw, 1e-2) && with.gain <= 1e-12,
+                 qPrintable(QStringLiteral("C %1 fF with its walls, %2 without, %3 quasi-static; %4 at 10 GHz, gain %5")
+                                .arg(fF(cw), fF(co), fF(cq), fF(c10)).arg(with.gain)));
+
+        // Its via drawn as two, 40 and 60 µm tall, stacked through a pad of
+        // their own size - a pillar under its cap -: each squat, the column
+        // the cube, its C the cube's.
+        {
+            rf::Stack split = twoMetals();
+            for (rf::Layer& layer : split.layers) {
+                layer.epsr = 1;
+                if (layer.kind == rf::Layer::Substrate) layer.thickness = a;
+                if (layer.kind == rf::Layer::Dielectric) layer.thickness = 0.6 * a;
+            }
+            rf::Layer gap = split.layers.at(3), pad = split.layers.at(2);
+            gap.name = QStringLiteral("ILD1");
+            gap.tag = QStringLiteral("ild1");
+            gap.thickness = 0.4 * a;
+            pad.name = QStringLiteral("MP");
+            pad.tag = QStringLiteral("mp");
+            split.layers.insert(3, pad);
+            split.layers.insert(3, gap);
+            split = withVia(withVia(split, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("MP")), QStringLiteral("V2"),
+                            QStringLiteral("MP"), QStringLiteral("M2"));
+            const QList<rf::Conductor> pillar = {strip(0, 0, 100, 100), on(QStringLiteral("MP"), 0, 0, 100, 100), on(QStringLiteral("M2"), 0, 0, 100, 100),
+                                                 on(QStringLiteral("V1"), 0, 0, 100, 100), on(QStringLiteral("V2"), 0, 0, 100, 100)};
+            const rf::FullWave twice = rf::fullWaveOf(evenly(pillar, 8, 12.5e-6, 1), pillar, split, port, {f});
+            QVERIFY2(twice.ok(), qPrintable(why(twice)));
+            QVERIFY2(says(twice.lines, "2 of them are stacked on each other through pads no larger than themselves"),
+                     qPrintable(twice.lines.join(" | ")));
+            QVERIFY2(near(cOf(twice, 0, 0, 1), cw, 5e-3), qPrintable(QStringLiteral("C %1 fF stacked, %2 whole").arg(fF(cOf(twice, 0, 0, 1)), fF(cw))));
+        }
+
+        // Two posts through eps_r 4: the quasi-static solve's C11 and C12,
+        // dense and compressed; and the layer ended over everything, as it
+        // drawn everywhere.
+        const QList<rf::Conductor> two = post(0) + post(200);
+        const rf::Mesh mesh2 = evenly(two, 8, 12.5e-6, 1);
+        const QList<rf::FullWavePort> ports = {internalPort(QPointF(50, 50), QStringLiteral("M1")),
+                                               internalPort(QPointF(250, 50), QStringLiteral("M1"))};
+        rf::FullWaveControl squeezed;
+        squeezed.matrix = rf::FullWaveControl::Matrix::Compressed;
+        rf::FullWaveControl ends;
+        rf::Extent over;
+        over.layer = QStringLiteral("ILD");
+        over.shapes = {QPolygonF(QRectF(-2000, -2000, 4300, 4100))};
+        over.beyond = 1;
+        ends.extents << over;
+        const rf::FullWave dense = rf::fullWaveOf(mesh2, two, stackOf(4, 0, 1), ports, {f});
+        const rf::FullWave compressed = rf::fullWaveOf(mesh2, two, stackOf(4, 0, 1), ports, {f}, 1e-6, &squeezed);
+        const rf::FullWave ended = rf::fullWaveOf(mesh2, two, stackOf(4, 0, 1), ports, {f}, 1e-6, &ends);
+        const rf::Extraction e2 = rf::extract(mesh2, two, stackOf(4, 0, 1));
+        QVERIFY2(dense.ok() && compressed.ok() && ended.ok() && e2.ok(), qPrintable(why(dense) + why(compressed) + why(ended)));
+        QVERIFY2(says(compressed.lines, "held compressed"), qPrintable(compressed.lines.join(" | ")));
+        for (const auto& [i, j] : {std::pair(0, 0), std::pair(0, 1)}) {
+            const double d = cOf(dense, i, j, 2), q = e2.maxwell.at(i).at(j), z = cOf(compressed, i, j, 2), x = cOf(ended, i, j, 2);
+            QVERIFY2(near(d, q, 2e-3) && near(z, d, 1e-4) && near(x, d, 1e-2),
+                     qPrintable(QStringLiteral("C%1%2 %3 fF dense, %4 quasi-static, %5 compressed, %6 ended over everything")
+                                    .arg(i + 1).arg(j + 1).arg(fF(d), fF(q), fF(z), fF(x))));
+        }
+
+        // Lossy alike throughout: G = tan delta eps dC/deps, the walls' tie of
+        // the frequency's permittivity. And the layer lossy, ended over
+        // everything: its walls' panels buried in it, their share of their
+        // charge complex - of the static share it read next to no loss.
+        const auto alike = [&](double scale, double tand) { return rf::fullWaveOf(mesh2, two, stackOf(4 * scale, tand, 4 * scale), ports, {f}); };
+        const rf::FullWave l0 = alike(1, 0.01), c0 = alike(1, 0), c1 = alike(1.001, 0);
+        const rf::FullWave endedLossy = rf::fullWaveOf(mesh2, two, stackOf(4, 0.01, 1), ports, {f}, 1e-6, &ends);
+        const rf::FullWave drawnLossy = rf::fullWaveOf(mesh2, two, stackOf(4, 0.01, 1), ports, {f});
+        QVERIFY2(l0.ok() && c0.ok() && c1.ok() && endedLossy.ok() && drawnLossy.ok(), qPrintable(why(l0) + why(endedLossy)));
+        for (const auto& [i, j] : {std::pair(0, 0), std::pair(0, 1)}) {
+            const double expect = 0.01 * (cOf(c1, i, j, 2) - cOf(c0, i, j, 2)) / 0.001;
+            QVERIFY2(near(gOf(l0, i, j), expect, 1e-3), qPrintable(QStringLiteral("G%1%2 %3 fF/rad, tan delta eps dC/deps %4")
+                                                                         .arg(i + 1).arg(j + 1).arg(fF(gOf(l0, i, j)), fF(expect))));
+        }
+        QVERIFY2(near(gOf(endedLossy, 0, 0), gOf(drawnLossy, 0, 0), 2e-2),
+                 qPrintable(QStringLiteral("G11 %1 fF/rad ended over everything, %2 drawn everywhere")
+                                .arg(fF(gOf(endedLossy, 0, 0)), fF(gOf(drawnLossy, 0, 0)))));
+
+        // A magnetic plane of symmetry through the cube's via: its walls cut
+        // at the plane, the half the whole's even mode.
+        const QList<rf::FullWavePort> pair = {internalPort(QPointF(25, 50), QStringLiteral("M1")), internalPort(QPointF(75, 50), QStringLiteral("M1"))};
+        const rf::FullWave both = rf::fullWaveOf(mesh, cube, stackOf(4, 0, 1), pair, {f});
+        QList<rf::Conductor> half;
+        for (rf::Conductor c : cube) {
+            c.outline = QPolygonF(QRectF(50, 0, 50, 100));
+            half << c;
+        }
+        rf::FullWaveControl mirror;
+        mirror.symmetry.axis = 1;
+        mirror.symmetry.at = 50e-6;
+        const rf::FullWave halved = rf::fullWaveOf(evenly(half, 4, 12.5e-6, 1), half, stackOf(4, 0, 1), {pair.at(1)}, {f}, 1e-6, &mirror);
+        QVERIFY2(both.ok() && halved.ok(), qPrintable(why(both) + why(halved)));
+        QVERIFY2(says(halved.lines, "their walls carry charge, 128 panels in all"), qPrintable(halved.lines.join(" | ")));
+        const Complex even = both.z.at(0).at(1).at(1) + both.z.at(0).at(1).at(0), own = halved.z.at(0).at(0).at(0);
+        QVERIFY2(std::abs(own / even - 1.0) < 1e-5, qPrintable(QStringLiteral("Z %1 Ohm the half, %2 the whole's even mode").arg(own.imag()).arg(even.imag())));
+
+        // A post four times as tall as wide: 16 slices up it in the
+        // quasi-static solve, eight here.
+        rf::Stack tall = stackOf(1, 0, 1);
+        for (rf::Layer& layer : tall.layers)
+            if (layer.kind == rf::Layer::Dielectric) layer.thickness = 2 * a;
+        const QList<rf::Conductor> pole = post(0, 50);
+        const rf::Mesh pm = evenly(pole, 4, 12.5e-6, 1);
+        const rf::FullWave poled = rf::fullWaveOf(pm, pole, tall, {internalPort(QPointF(25, 25), QStringLiteral("M1"))}, {f});
+        const rf::Extraction ep = rf::extract(pm, pole, tall);
+        QVERIFY2(poled.ok() && ep.ok(), qPrintable(why(poled)));
+        QVERIFY2(near(cOf(poled, 0, 0, 1), ep.maxwell.at(0).at(0), 5e-3),
+                 qPrintable(QStringLiteral("C %1 fF, quasi-static %2").arg(fF(cOf(poled, 0, 0, 1)), fF(ep.maxwell.at(0).at(0)))));
+
+        // Two vias of one layer, unlike - four slices up the one, eight up the
+        // other, as the mesh beside each has them -: eight up each, their
+        // panels at the same heights, ten in all with the metals' - of the
+        // walls' tie alone, made once; at the frequency the metals' three.
+        const QList<rf::Conductor> unlike = post(0, 50) + post(200);
+        const rf::Mesh um = evenly(unlike, 4, 25e-6, 1);
+        const QList<rf::FullWavePort> up = {internalPort(QPointF(25, 25), QStringLiteral("M1")), internalPort(QPointF(250, 50), QStringLiteral("M1"))};
+        const rf::FullWave twin = rf::fullWaveOf(um, unlike, stackOf(1, 0, 1), up, {f});
+        const rf::Extraction eu = rf::extract(um, unlike, stackOf(1, 0, 1));
+        QVERIFY2(twin.ok() && eu.ok(), qPrintable(why(twin)));
+        QVERIFY2(says(twin.lines, "The Green's functions of 3 pair(s) of heights")
+                     && says(twin.lines, "The vias' walls' tie: the near field's Green's functions of 55 pair(s) of heights, the panels' "
+                                         "with the metals', made once"),
+                 qPrintable(twin.lines.join(" | ")));
+        for (const auto& [i, j] : {std::pair(0, 0), std::pair(1, 1), std::pair(0, 1)})
+            QVERIFY2(near(cOf(twin, i, j, 2), eu.maxwell.at(i).at(j), 1e-2),
+                     qPrintable(QStringLiteral("C%1%2 %3 fF, quasi-static %4").arg(i + 1).arg(j + 1).arg(fF(cOf(twin, i, j, 2)), fF(eu.maxwell.at(i).at(j)))));
+
+        // Beside a pillar to the ground: the pillar's walls tied to the ground
+        // below, its pad above.
+        const rf::Stack grounded = withVia(stackOf(4, 0, 1), QStringLiteral("V0"), QStringLiteral("GND"), QStringLiteral("M1"));
+        const QList<rf::Conductor> beside = post(0) + QList<rf::Conductor>{strip(200, 0, 100, 100), on(QStringLiteral("V0"), 200, 0, 100, 100)};
+        const rf::Mesh bm = evenly(beside, 8, 12.5e-6, 1);
+        const rf::FullWave pillar = rf::fullWaveOf(bm, beside, grounded, {ports.at(0)}, {f});
+        const rf::Extraction eb = rf::extract(bm, beside, grounded);
+        QVERIFY2(pillar.ok() && eb.ok(), qPrintable(why(pillar) + eb.problems.join(" | ")));
+        QVERIFY2(says(pillar.lines, "2 via(s) of V1, V0 are as tall as they are wide or taller") || says(pillar.lines, "2 via(s) of V0, V1"),
+                 qPrintable(pillar.lines.join(" | ")));
+        QVERIFY2(near(cOf(pillar, 0, 0, 1), eb.maxwell.at(0).at(0), 5e-3),
+                 qPrintable(QStringLiteral("C %1 fF, quasi-static %2").arg(fF(cOf(pillar, 0, 0, 1)), fF(eb.maxwell.at(0).at(0)))));
+    }
+
     void aViaBetweenTwoMetalsJoinsThem()
     {
         // (Sanitized, five solves where there are eleven: the line at its low
@@ -4938,9 +5123,11 @@ private slots:
             const QLatin1String name(c.name);
             // (The farm at 80 to 82: at its residual's edge, the last digits of
             //  its kernels - the Green's tables' arithmetic of 14 November -
-            //  sway it by two.)
+            //  sway it by two. 87 with its vias' walls, ten times as tall as
+            //  wide - the walls' correction in the near field between the
+            //  cells they are tied to; 97 between near cells alone.)
             const int few = name == QLatin1String("line") ? 20 : name == QLatin1String("via") ? 14 : name == QLatin1String("slant") ? 24
-                          : name == QLatin1String("farm") ? 86 : 80;
+                          : name == QLatin1String("farm") ? 89 : 80;
             QVERIFY2(h.iterations <= few, qPrintable(QStringLiteral("%1: %2 iterations").arg(name).arg(h.iterations)));
             if (QLatin1String(c.name) == QLatin1String("slant")) {
                 // Its runs oblique, most of them, and both kernels' own.

@@ -739,6 +739,36 @@ private slots:
                                                                      .arg(i + 1).arg(j + 1).arg(shape * 1e15).arg(drawn * 1e15)));
         }
 
+        // The cube's via drawn as two, 40 and 60 µm tall, stacked through a
+        // pad of their own size - a pillar under its cap -: each squat, the
+        // column the cube's, its walls the cube's C. Through a plate (nine
+        // times their area), each its own: none.
+        const auto stackedOf = [&](double pad) {
+            rf::Stack s;
+            rf::Layer open = layer(rf::Layer::Ground, QStringLiteral("GND"), 0, 1);
+            open.variant = QStringLiteral("open");
+            rf::Layer lower = layer(rf::Layer::Via, QStringLiteral("V1"), 0, 1), upper = layer(rf::Layer::Via, QStringLiteral("V2"), 0, 1);
+            lower.from = QStringLiteral("M1");
+            lower.to = QStringLiteral("MP");
+            upper.from = QStringLiteral("MP");
+            upper.to = QStringLiteral("M2");
+            s.layers << open << layer(rf::Layer::Substrate, QStringLiteral("SUB"), a, 1) << layer(rf::Layer::Metal, QStringLiteral("M1"), 0, 1)
+                     << layer(rf::Layer::Dielectric, QStringLiteral("ILD1"), 0.4 * a, 1) << lower << layer(rf::Layer::Metal, QStringLiteral("MP"), 0, 1)
+                     << layer(rf::Layer::Dielectric, QStringLiteral("ILD2"), 0.6 * a, 1) << upper << layer(rf::Layer::Metal, QStringLiteral("M2"), 0, 1);
+            const QList<rf::Conductor> shapes = {strip(0, 0, 100, 100), strip(50 - pad / 2, 50 - pad / 2, pad, pad, QStringLiteral("MP")),
+                                                 strip(0, 0, 100, 100, QStringLiteral("M2")), strip(0, 0, 100, 100, QStringLiteral("V1")),
+                                                 strip(0, 0, 100, 100, QStringLiteral("V2"))};
+            return rf::extract(meshed(shapes, 12.5), shapes, s);
+        };
+        const rf::Extraction stacked = stackedOf(100), plate = stackedOf(300);
+        QVERIFY2(stacked.ok() && plate.ok(), qPrintable((stacked.problems + plate.problems).join(" | ")));
+        QVERIFY2(says(stacked.lines, "2 via(s) of V1, V2 are as tall as they are wide or taller: their walls carry charge")
+                     && says(stacked.lines, "2 of them are stacked on each other through pads no larger than themselves"),
+                 qPrintable(stacked.lines.join(" | ")));
+        QVERIFY2(std::abs(stacked.maxwell.at(0).at(0) / e.maxwell.at(0).at(0) - 1) < 5e-3,
+                 qPrintable(QStringLiteral("C %1 fF stacked, %2 whole").arg(stacked.maxwell.at(0).at(0) * 1e15).arg(e.maxwell.at(0).at(0) * 1e15)));
+        QVERIFY2(!says(plate.lines, "their walls carry charge"), qPrintable(plate.lines.join(" | ")));
+
         // A via wider than it is tall: none.
         const rf::Extraction squat = rf::extract(meshed(cube, 12.5), cube, stackOf(0.8 * a, 1));
         QVERIFY2(squat.ok() && !says(squat.lines, "their walls carry charge"), qPrintable(squat.lines.join(" | ")));

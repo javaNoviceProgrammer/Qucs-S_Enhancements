@@ -51,6 +51,7 @@
 #define QUCS_RF25_STATIC_H
 
 #include "rf25_dielectric.h"
+#include "rf25_edge.h"
 #include "rf25_green.h"
 #include "rf25_mesh.h"
 
@@ -368,6 +369,66 @@ struct ExtractControl {
         if (all != nullptr) all->store(a);
     }
 };
+
+/*!
+ * The charge on the walls of a via as tall as it is wide or taller, which neither
+ * metal it joins holds: a via was a wire between two sheets, joining them
+ * and carrying no charge of its own - true of a chip's via, a fraction of a
+ * micrometre between metals as close, and not of a bump or a pillar, 50 µm
+ * across and as tall, whose walls face the next one's: two square posts
+ * 100 µm across and tall, 100 µm apart, read their mutual capacitance a
+ * third under what their walls hold. Each such via's wall a grid of
+ * panels about as tall as they are wide, each a charge of its own spread
+ * evenly over it, of its via's net: cells of the solve on a layer of their
+ * own at each slice's middle height (the stack's Green's functions are of
+ * any height), their near pairs over the panel itself (ChargePart's plane
+ * 3) and their far ones over a square as wide as the panel at that
+ * height. Of the charge solve alone: what carries the current, R and a
+ * line's cross-section are of the metals' cells as before.
+ *
+ * Vias stacked on each other through pads no larger than themselves (at
+ * most twice the larger's area, each pair overlapping by half the smaller
+ * or more) are one column, as tall as all of them, and every via of a
+ * column as tall as its widest via is wide has walls: a pillar under its
+ * solder cap, two vias each squat. Through a larger pad - a plane - each
+ * via is its own.
+ *
+ * A panel's side is the mesh's beside it (the cells of the metals the via
+ * joins over its box), and no more than a quarter of the via's height or
+ * of its round: four to 32 round it, one to kMostViaSlices up it. Past
+ * \a most cells in all, each via's panels are made larger alike - fewer
+ * round it and up it, to some four round (a long side two) and one up -,
+ * and past that no via carries any (said).
+ *
+ * The full wave's walls (rf25_fullwave.h) are these panels too, up to
+ * \a mostSlices up a via, and with \a slicesByLayer each via layer's vias
+ * as many up - the most any of them takes -, so that their panels share
+ * their heights: its Green's functions are of each pair of heights.
+ */
+constexpr int kMostViaSlices = 32;
+/// The most cells the vias' walls may add (a solve with a layer that ends
+/// gives them less: what its dense limit leaves).
+constexpr int kMostWallCells = 2000;
+
+struct ViaWalls {
+    QList<MeshCell> cells;               ///< µm, after the mesh's own
+    QHash<int, QList<ChargePart>> parts; ///< by their index in the mesh with them
+    QHash<int, int> via;                 ///< each one's via, of the conductors
+    QHash<QString, double> height;       ///< each layer made for them, m
+    QStringList said;
+};
+
+
+/// The walls of \a conductors' tall vias, cells numbered from \a first
+/// (\a mesh's own before them); \a why says what bounds \a most where they
+/// are cut coarser or left out: the build's own bound, or a dense limit.
+/// With \a halfAxis, the walls of the half beyond a plane of symmetry
+/// alone - x >= \a halfAt (the layout's units) across x (1), y >= across y
+/// (2) -, \a conductors whole (withMirrors()): a via cut by the plane has
+/// no wall along it.
+ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, int first, double micrometre,
+                  qsizetype most, const QString& why, int mostSlices = kMostViaSlices, bool slicesByLayer = false,
+                  int halfAxis = 0, double halfAt = 0);
 
 /// What \a step of an extraction is, in words, with how far into it
 /// \a done of \a all are and the images of the Green's function built last:
