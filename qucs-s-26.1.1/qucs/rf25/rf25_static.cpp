@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <new>
 #include <numeric>
 
@@ -723,19 +724,25 @@ qint64 nearFillOf(int n, const QList<QPair<int, int>>& pairs, qint64 most)
  * micrometre between metals as close, and not of a bump or a pillar, 50 µm
  * across and as tall, whose walls face the next one's: two square posts
  * 100 µm across and tall, 100 µm apart, read their mutual capacitance a
- * third under what their walls hold. Each such via's wall a column of
- * panels, kViaSlices up it and round it some as wide as they are tall
- * (four to 32), each a charge of its own spread evenly over it, of its
- * via's net: cells of the solve on a layer of their own at each slice's
- * middle height (the stack's Green's functions are of any height), their
- * near pairs over the panel itself (ChargePart's plane 3) and their far
- * ones over a square as wide as the panel at that height. Of the charge
- * solve alone: what carries the current, R and a line's cross-section are
- * of the metals' cells as before.
+ * third under what their walls hold. Each such via's wall a grid of
+ * panels about as tall as they are wide, each a charge of its own spread
+ * evenly over it, of its via's net: cells of the solve on a layer of their
+ * own at each slice's middle height (the stack's Green's functions are of
+ * any height), their near pairs over the panel itself (ChargePart's plane
+ * 3) and their far ones over a square as wide as the panel at that
+ * height. Of the charge solve alone: what carries the current, R and a
+ * line's cross-section are of the metals' cells as before.
+ *
+ * A panel's side is the mesh's beside it (the cells of the metals the via
+ * joins over its box), and no more than a quarter of the via's height or
+ * of its round: four to 32 round it, one to kMostViaSlices up it. Past
+ * \a most cells in all, each via's panels are made larger alike - fewer
+ * round it, then fewer up it, to four round and one up -, and past that
+ * no via carries any (said).
  */
-constexpr int kViaSlices = 4;
-/// The most cells the vias' walls may add, past which each via is four
-/// panels round, and past that none (said).
+constexpr int kMostViaSlices = 32;
+/// The most cells the vias' walls may add (a solve with a layer that ends
+/// gives them less: what its dense limit leaves).
 constexpr int kMostWallCells = 2000;
 
 struct ViaWalls {
@@ -746,7 +753,44 @@ struct ViaWalls {
     QStringList said;
 };
 
-ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, int first, double micrometre)
+/// The least width of \a outline across, at any angle: of its convex hull,
+/// the least over its edges of how far its farthest corner is from each.
+double leastWidthOf(const QPolygonF& outline)
+{
+    QList<QPointF> p(outline.begin(), outline.end());
+    std::sort(p.begin(), p.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x() || (a.x() == b.x() && a.y() < b.y()); });
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    if (p.size() < 3) return 0;
+    const auto cross = [](const QPointF& o, const QPointF& a, const QPointF& b) {
+        return (a.x() - o.x()) * (b.y() - o.y()) - (a.y() - o.y()) * (b.x() - o.x());
+    };
+    QList<QPointF> hull;
+    for (int pass = 0; pass < 2; ++pass) {
+        const qsizetype start = hull.size();
+        for (qsizetype i = 0; i < p.size(); ++i) {
+            const QPointF& q = p.at(pass == 0 ? i : p.size() - 1 - i);
+            while (hull.size() >= start + 2 && cross(hull.at(hull.size() - 2), hull.last(), q) <= 0) hull.removeLast();
+            hull << q;
+        }
+        hull.removeLast();
+    }
+    if (hull.size() < 3) return 0;
+    double least = std::numeric_limits<double>::infinity();
+    for (qsizetype i = 0; i < hull.size(); ++i) {
+        const QPointF a = hull.at(i), b = hull.at((i + 1) % hull.size());
+        const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+        if (!(len > 0)) continue;
+        double far = 0;
+        for (const QPointF& q : std::as_const(hull)) far = std::max(far, std::abs(cross(a, b, q)) / len);
+        least = std::min(least, far);
+    }
+    return std::isfinite(least) ? least : 0;
+}
+
+/// \a why says what bounds \a most where the walls are cut coarser or left
+/// out: the build's own bound, or a dense limit a layer that ends sets.
+ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, int first, double micrometre,
+                  qsizetype most, const QString& why)
 {
     ViaWalls out;
     // (A via to the ground stands on it, at the stack's foot.)
@@ -757,6 +801,7 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, int fi
         double lo, tall;   // m
         QPolygonF outline; // µm, open
         double perimeter;  // µm
+        double side;       // µm: its panels' at most
     };
     QList<Tall> tall;
     for (int v = 0; v < conductors.size(); ++v) {
@@ -768,44 +813,38 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, int fi
         QPolygonF outline = conductors.at(v).outline;
         if (outline.size() > 1 && outline.first() == outline.last()) outline.removeLast();
         if (outline.size() < 3) continue;
-        const QRectF box = outline.boundingRect();
-        const double wide = std::min(box.width(), box.height()) * micrometre;
+        // (Its least width at any angle: of its box, a square via turned
+        //  read as wider than it is, and its walls none - turned 30 degrees
+        //  a cube read 15 % under the cube unturned.)
+        const double wide = leastWidthOf(outline) * micrometre;
         if (!(wide > 0) || std::abs(z1 - z0) < wide * (1 - 1e-9)) continue;
         double perimeter = 0;
         for (int i = 0; i < outline.size(); ++i) {
             const QPointF d = outline.at((i + 1) % outline.size()) - outline.at(i);
             perimeter += std::hypot(d.x(), d.y());
         }
-        tall << Tall{v, via, std::min(z0, z1), std::abs(z1 - z0), outline, perimeter};
+        // The mesh's side beside it: the median of the metals' cells it
+        // joins over its box (so the walls refine with the mesh - always
+        // four up, posts ten times as tall as wide read 2 % low).
+        const QRectF box = outline.boundingRect();
+        QList<double> sides;
+        for (const MeshCell& c : mesh.cells)
+            if ((c.layer == via->from || c.layer == via->to) && c.area > 0 && c.outline.boundingRect().intersects(box))
+                sides << std::sqrt(c.area);
+        double side = std::min(std::abs(z1 - z0) / micrometre, perimeter) / 4;
+        if (!sides.isEmpty()) {
+            std::nth_element(sides.begin(), sides.begin() + sides.size() / 2, sides.end());
+            side = std::min(side, sides.at(sides.size() / 2));
+        }
+        tall << Tall{v, via, std::min(z0, z1), std::abs(z1 - z0), outline, perimeter, side};
     }
     if (tall.isEmpty()) return out;
-    // Round each: as many panels as the wall is round in slices' heights.
-    const auto roundOf = [](const Tall& t, double micrometre, bool fewest) {
-        if (fewest) return 4;
-        const double h = t.tall / kViaSlices / micrometre;
-        return std::clamp(int(std::lround(t.perimeter / h)), 4, 32);
-    };
-    bool fewest = false;
-    qsizetype count = 0;
-    for (const Tall& t : std::as_const(tall)) count += kViaSlices * roundOf(t, micrometre, false);
-    if (count > kMostWallCells) {
-        fewest = true;
-        count = kViaSlices * 4 * tall.size();
-    }
-    if (count > kMostWallCells) {
-        out.said << tr(
-                                                "%1 via(s) are as tall as they are wide or taller, and their walls would take %2 cells, more "
-                                                "than the %3 this solve gives them: their walls carry no charge, their capacitance "
-                                                "to each other left out.")
-                        .arg(tall.size()).arg(count).arg(kMostWallCells);
-        return out;
-    }
-    QStringList layersSaid;
-    for (const Tall& t : std::as_const(tall)) {
-        // The panels round it: each side cut into its share where it has
-        // no more sides than panels, else as many even lengths of its whole
-        // round, each the chord across its length (a circle's many sides).
-        const int m = roundOf(t, micrometre, fewest), sides = int(t.outline.size());
+    // The panels round a via, its side made \a scale times larger: each
+    // side cut into its share where it has no more sides than panels, else
+    // as many even lengths of its whole round, each the chord across its
+    // length (a circle's many sides).
+    const auto chordsOf = [](const Tall& t, double scale) {
+        const int m = std::clamp(int(std::lround(t.perimeter / (t.side * scale))), 4, 32), sides = int(t.outline.size());
         QList<std::pair<QPointF, QPointF>> chords;
         if (sides <= m) {
             for (int i = 0; i < sides; ++i) {
@@ -827,10 +866,45 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, int fi
             };
             for (int j = 0; j < m; ++j) chords << std::pair(pointAt(t.perimeter * j / m), pointAt(t.perimeter * (j + 1) / m));
         }
-        const double h = t.tall / kViaSlices;   // m
-        for (int slice = 0; slice < kViaSlices; ++slice) {
-            const QString layer = tr("%1 (walls, %2 of %3)")
-                                      .arg(t.layer->name).arg(slice + 1).arg(kViaSlices);
+        return chords;
+    };
+    // And up it, its side made \a scale times larger.
+    const auto upOf = [micrometre](const Tall& t, double scale) {
+        return std::clamp(int(std::lround(t.tall / micrometre / (t.side * scale))), 1, kMostViaSlices);
+    };
+    // (Of the chords as cut: a square's sides each a whole share of m,
+    //  m = 7 cut it in eight.)
+    const auto countOf = [&](double round, double up) {
+        qsizetype count = 0;
+        for (const Tall& t : std::as_const(tall)) count += chordsOf(t, round).size() * upOf(t, up);
+        return count;
+    };
+    QStringList layersSaid;
+    for (const Tall& t : std::as_const(tall))
+        if (!layersSaid.contains(t.layer->name)) layersSaid << t.layer->name;
+    if (qsizetype(tall.size()) * 4 > most) {
+        out.said << tr("%1 via(s) of %2 are as tall as they are wide or taller, and their walls would take %3 cells at the "
+                       "fewest, more than the %4 this solve gives them (%5): their walls carry no charge, their capacitance "
+                       "to each other left out.")
+                        .arg(tall.size()).arg(layersSaid.join(QStringLiteral(", "))).arg(tall.size() * 4).arg(std::max<qsizetype>(most, 0)).arg(why);
+        return out;
+    }
+    // (Made coarser alike, not some vias' walls left out: past the bound
+    //  every via lost its walls at once, 132 posts' C 16 % lower than 125's.)
+    // Both larger alike till they fit, then as many up and round again as
+    // still do: a post as tall as its side is wide has four, eight or 16
+    // round, and 132 of them, past 2000 at 16 a post, fell to four, where
+    // three up four round fit.
+    double round = 1, up = 1;
+    while (countOf(round, up) > most && round < 1e6) round = up = round * 1.25;
+    while (up > 1 && countOf(round, std::max(1.0, up / 1.25)) <= most) up = std::max(1.0, up / 1.25);
+    while (round > 1 && countOf(std::max(1.0, round / 1.25), up) <= most) round = std::max(1.0, round / 1.25);
+    for (const Tall& t : std::as_const(tall)) {
+        const QList<std::pair<QPointF, QPointF>> chords = chordsOf(t, round);
+        const int slices = upOf(t, up);
+        const double h = t.tall / slices;   // m
+        for (int slice = 0; slice < slices; ++slice) {
+            const QString layer = tr("%1 (walls, %2 of %3)").arg(t.layer->name).arg(slice + 1).arg(slices);
             const double lo = t.lo + slice * h, z = lo + h / 2;
             out.height.insert(layer, z);
             for (const auto& [a, b] : std::as_const(chords)) {
@@ -856,12 +930,14 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, int fi
                 out.cells << cell;
             }
         }
-        if (!layersSaid.contains(t.layer->name)) layersSaid << t.layer->name;
     }
-    out.said << tr(
-                                            "%1 via(s) of %2 are as tall as they are wide or taller: their walls carry charge, %3 panels "
-                                            "in all, %4 up each wall.")
-                    .arg(tall.size()).arg(layersSaid.join(QStringLiteral(", "))).arg(out.cells.size()).arg(kViaSlices);
+    QString line = tr("%1 via(s) of %2 are as tall as they are wide or taller: their walls carry charge, %3 panels in all.")
+                       .arg(tall.size()).arg(layersSaid.join(QStringLiteral(", "))).arg(out.cells.size());
+    if (round > 1 || up > 1)
+        line += QLatin1Char(' ') + tr("Their panels are coarser than the mesh beside them, to come within the %1 cells this "
+                                      "solve gives them (%2).")
+                                       .arg(most).arg(why);
+    out.said << line;
     return out;
 }
 
@@ -1138,8 +1214,24 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     QHash<int, QList<ChargePart>> parts =
         chargeParts(thick, micrometre, [&](int m) { return heightOf(sheets, thick.mesh.cells.at(m).layer); });
     // A tall via's walls: cells of the charge solve after the mesh's own.
-    const ViaWalls walls = viaWalls(sheets, shapes, int(thick.mesh.cells.size()), micrometre);
+    // (With a layer that ends the solve is dense, and they get what its
+    //  dense limit leaves the metals' cells: counted against it as they
+    //  were, two posts that solved with squat vias were refused, and the
+    //  refusal asked for fewer cells across a conductor, which left the
+    //  walls as many.)
     Mesh withWalls = thick.any ? thick.mesh : mesh;
+    qsizetype most = kMostWallCells;
+    QString why = tr("the build's bound on them");
+    if (control != nullptr && !control->extents.isEmpty()) {
+        qsizetype metals = 0;
+        for (const Net& n : netsOf(withWalls, shapes, sheets)) metals += n.cells.size();
+        const int denseMost = control->mostDense > 0 ? control->mostDense : kMostCharges;
+        if (denseMost - metals < most) {
+            most = denseMost - metals;
+            why = tr("what the dense limit of %1 leaves beside the metals' %2, a layer ending").arg(denseMost).arg(metals);
+        }
+    }
+    const ViaWalls walls = viaWalls(sheets, shapes, withWalls, int(withWalls.cells.size()), micrometre, most, why);
     withWalls.cells += walls.cells;
     for (auto it = walls.parts.constBegin(); it != walls.parts.constEnd(); ++it) parts.insert(it.key(), it.value());
     Extraction out = extractSheets(withWalls, shapes, sheets, micrometre, thick.any ? thick.bottomOf : QHash<int, int>{}, returns,
@@ -1479,8 +1571,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // The ended layers' correction to the potential coefficients, between
     // the unknowns in their order.
     DielectricCorrection dielectric;
+    QList<ChargedCell> charged;   // (kept for a lossy region's nudge, below)
     if (!plan.isEmpty()) {
-        QList<ChargedCell> charged;
         for (const int k : std::as_const(solved)) {
             ChargedCell c;
             c.rect = scaled(mesh.cells.at(k).charged(), micrometre);
@@ -1513,6 +1605,33 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // shapes' edge takes the mean of its cells' two.
     QHash<int, int> insideOf;   // a cell's: which regions it is within, a bit each
     QMap<QString, Green> localGreens;
+    QSet<int> masks;
+    // (Of \a regions as given: a lossy region's nudge builds its own.)
+    const auto localGreensOf = [&](const QList<DielectricPlan::Region>& regions, QMap<QString, Green>& into) {
+        for (const int mask : std::as_const(masks)) {
+            Layers local = layers0;
+            for (int r = 0; r < regions.size() && r < 30; ++r)
+                if (mask & (1 << r)) local.slabs[regions.at(r).slab].epsr += regions.at(r).delta;
+            for (const QString& a : std::as_const(greenLayers))
+                for (const QString& b : std::as_const(greenLayers)) {
+                    const QString key = keyOf(a, b) + QLatin1Char('#') + QString::number(mask);
+                    if (into.contains(key)) continue;
+                    into.insert(key, Green(local, height.value(a), height.value(b)));
+                    Green& g = into[key];
+                    if (control != nullptr) {
+                        g.stopWith(control->stop);
+                        if (control->mostPairs > 0) g.limitPairs(control->mostPairs);
+                    }
+                    g.images();
+                    if (stopped()) return false;
+                    if (!g.ok()) {
+                        out.problems += g.problems();
+                        return false;
+                    }
+                }
+        }
+        return true;
+    };
     if (corrected && !charges.isEmpty()) {
         for (int i = 0; i < nAll; ++i) {
             // (A cell buried in a region - a via's wall's - is of the
@@ -1527,30 +1646,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                     if (o.containsPoint(c, Qt::OddEvenFill)) mask |= 1 << r;
             if (mask != 0) insideOf.insert(k, mask);
         }
-        QSet<int> masks;
         for (const int mask : std::as_const(insideOf)) masks.insert(mask);
-        for (const int mask : std::as_const(masks)) {
-            Layers local = layers0;
-            for (int r = 0; r < plan.regions.size() && r < 30; ++r)
-                if (mask & (1 << r)) local.slabs[plan.regions.at(r).slab].epsr += plan.regions.at(r).delta;
-            for (const QString& a : std::as_const(greenLayers))
-                for (const QString& b : std::as_const(greenLayers)) {
-                    const QString key = keyOf(a, b) + QLatin1Char('#') + QString::number(mask);
-                    if (localGreens.contains(key)) continue;
-                    localGreens.insert(key, Green(local, height.value(a), height.value(b)));
-                    Green& g = localGreens[key];
-                    if (control != nullptr) {
-                        g.stopWith(control->stop);
-                        if (control->mostPairs > 0) g.limitPairs(control->mostPairs);
-                    }
-                    g.images();
-                    if (stopped()) return out;
-                    if (!g.ok()) {
-                        out.problems += g.problems();
-                        return out;
-                    }
-                }
-        }
+        if (!localGreensOf(plan.regions, localGreens)) return out;
     }
     const auto localCorrection = [&](const Green& g, int a, int b, const std::function<double(const Green&)>& correction) {
         const auto of = [&](int k) -> const Green& {
@@ -2298,6 +2395,44 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             const double tand = tandOf(k);
             if (!(tand > 0)) continue;
             if (control != nullptr) control->at(ExtractControl::Losses, lossyDone++, lossyAll);
+            // A layer that ends, of a structure solved whole: its loss is
+            // inside its shapes, its regions' - the background's slab is
+            // what is beyond them, lossless -, so its regions' permittivity
+            // is what moves, their correction and local images solved again
+            // with it. (The background's slab moved counted what is beyond
+            // the shapes as lossy and the shapes' own share not at all: two
+            // posts through a layer ended round each read G 0.89 of eps
+            // dC/deps, ended over everything 0.54.)
+            QList<int> ownRegions;
+            if (corrected && !uniform)
+                for (int r = 0; r < plan.regions.size(); ++r)
+                    if (plan.regions.at(r).slab == k) ownRegions << r;
+            if (!ownRegions.isEmpty()) {
+                const double was = layers0.slabs.at(k).epsr + plan.regions.at(ownRegions.first()).delta;
+                const double step = was * 1e-3;
+                DielectricPlan moved = plan;
+                for (const int r : std::as_const(ownRegions)) moved.regions[r].delta += step;
+                DielectricCorrection movedCorrection =
+                    dielectricCorrection(moved, charged, false, control != nullptr ? control->stop : nullptr, 0, {});
+                if (stopped()) return out;
+                if (!movedCorrection.ok()) {
+                    out.problems += movedCorrection.problems;
+                    return out;
+                }
+                QMap<QString, Green> movedLocal;
+                if (!masks.isEmpty() && !localGreensOf(moved.regions, movedLocal)) return out;
+                std::swap(dielectric, movedCorrection);
+                std::swap(localGreens, movedLocal);
+                QList<QList<double>> movedMaxwell;
+                solve(fromStack, &movedMaxwell, nullptr, true);
+                std::swap(dielectric, movedCorrection);
+                std::swap(localGreens, movedLocal);
+                if (stopped()) return out;
+                for (int i = 0; i < nets.size() && i < movedMaxwell.size(); ++i)
+                    for (int j = 0; j < nets.size() && j < movedMaxwell.at(i).size(); ++j)
+                        out.dielectricLoss[i][j] += tand * was * (movedMaxwell.at(i).at(j) - out.maxwell.at(i).at(j)) / step;
+                continue;
+            }
             // (A uniform line's per metre with a layer that ends: of the
             //  stack as it is, as its cross-section above.)
             Layers nudged = corrected && uniform ? stackLayers : layers0;

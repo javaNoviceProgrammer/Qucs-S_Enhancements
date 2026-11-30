@@ -13,6 +13,7 @@
 
 #include "rf25/rf25_edge.h"
 
+#include <array>
 #include <cmath>
 
 namespace rf = qucs_s::rf25;
@@ -107,6 +108,41 @@ private slots:
         QVERIFY(!rf::solveEdge(0, 1e-6, 1e9).ok());
         QVERIFY(!rf::solveEdge(1e7, 0, 1e9).ok());
         QVERIFY(!rf::solveEdge(1e7, 1e-6, 0).ok());
+    }
+
+    // A wall at any angle (a via's, plane 3) is a wall along x turned
+    // about its centre: run along x, a wall at y = its centre's (plane 1);
+    // along y, one at x = its centre's (plane 2); at 30 degrees, the wall
+    // along x seen from the point turned back - on both sides of it, near
+    // and far.
+    void aWallAtAnyAngleIsAWallAlongXTurned()
+    {
+        const double x0 = 3e-6, y0 = -2e-6, len = 4e-6, z0 = 1e-6, h = 6e-6;
+        rf::ChargePart turned;
+        turned.plane = 3;
+        turned.x = x0;
+        turned.y = y0;
+        turned.rect = QRectF(-len / 2, z0, len, h);
+        rf::ChargePart alongX;
+        alongX.plane = 1;
+        alongX.at = y0;
+        alongX.rect = QRectF(x0 - len / 2, z0, len, h);
+        rf::ChargePart alongY;
+        alongY.plane = 2;
+        alongY.at = x0;
+        alongY.rect = QRectF(y0 - len / 2, z0, len, h);
+        const QList<std::array<double, 3>> points{{x0 + 1e-6, y0 + 0.5e-6, 3e-6}, {x0 - 1e-6, y0 - 0.5e-6, 2e-6},
+                                                 {x0 + 7e-6, y0 - 3e-6, 9e-6},   {x0 - 0.2e-6, y0 + 20e-6, 4e-6}};
+        for (const auto& [x, y, z] : points) {
+            turned.at = 0;
+            QVERIFY(std::abs(rf::partPotential(turned, x, y, z) / rf::partPotential(alongX, x, y, z) - 1) < 1e-12);
+            turned.at = M_PI / 2;
+            QVERIFY(std::abs(rf::partPotential(turned, x, y, z) / rf::partPotential(alongY, x, y, z) - 1) < 1e-12);
+            turned.at = M_PI / 6;
+            const double c = std::cos(-M_PI / 6), sn = std::sin(-M_PI / 6), dx = x - x0, dy = y - y0;
+            const double back = rf::partPotential(alongX, x0 + c * dx - sn * dy, y0 + sn * dx + c * dy, z);
+            QVERIFY(std::abs(rf::partPotential(turned, x, y, z) / back - 1) < 1e-12);
+        }
     }
 };
 
