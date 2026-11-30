@@ -15,6 +15,7 @@
 
 #include "apptheme.h"
 #include "elidedlabel.h"
+#include "layoutdoc.h"
 #include "links.h"
 #include "misc.h"
 #include "popupmenu.h"
@@ -1354,6 +1355,11 @@ void ImageDoc::buildUi()
     // The pen, as the other viewers have it: first of the right-hand group.
     a_penButton = new qucs_s::markup::PenButton(tr("Picture"), a_toolbar);
     a_penButton->setProperty("imageTool", true);
+    // Fit Width beside the pen, in the layout tab's Fit icon (as the
+    // presentation and PDF viewers have it).
+    a_fitWidthButton = toolButton(a_toolbar, LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Fit), tr("Fit Width: the picture as wide as the view"));
+    a_fitWidthButton->setObjectName(QStringLiteral("imageFitWidth"));
+    a_fitWidthButton->setAccessibleName(tr("Fit Width"));
     a_backgroundButton = toolButton(a_toolbar, glyph(Glyph::Checkers), tr("What is under its transparent parts; the pixels' grid"));
     a_backgroundButton->setPopupMode(QToolButton::InstantPopup);
     auto* backgrounds = new QMenu(a_backgroundButton);
@@ -1401,6 +1407,7 @@ void ImageDoc::buildUi()
     bar->addWidget(a_frameBar);
     bar->addStretch(1);
     bar->addWidget(a_penButton);
+    bar->addWidget(a_fitWidthButton);
     bar->addWidget(a_backgroundButton);
     bar->addWidget(a_menuButton);
     layout->addWidget(a_toolbar);
@@ -1487,6 +1494,7 @@ void ImageDoc::buildUi()
     connect(a_view, &ImageView::stepRequested, this, &ImageDoc::stepFrame);
     connect(a_view, &ImageView::playRequested, this, &ImageDoc::togglePlaying);
     // The pen taken up and put down; its menu's undo and clearing.
+    connect(a_fitWidthButton, &QToolButton::clicked, this, [this] { a_view->setFit(ImageView::Fit::Width); });
     connect(a_penButton, &QToolButton::toggled, a_view, &ImageView::setPenActive);
     connect(a_view, &ImageView::penActiveChanged, this, [this](bool on) {
         const QSignalBlocker block(a_penButton);

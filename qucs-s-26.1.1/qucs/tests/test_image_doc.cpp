@@ -512,6 +512,23 @@ private slots:
         QCOMPARE(view->fit(), ImageView::Fit::None);
         mouse(view->viewport(), QEvent::MouseButtonDblClick, at, Qt::LeftButton, Qt::LeftButton);
         QCOMPARE(view->fit(), ImageView::Fit::Auto);
+        // The toolbar's Fit Width, right after the pen: from a zoom to the
+        // picture as wide as the view.
+        auto* fitWidth = d->findChild<QToolButton*>(QStringLiteral("imageFitWidth"));
+        QVERIFY(fitWidth != nullptr);
+        auto* pen = d->findChild<qucs_s::markup::PenButton*>();
+        QVERIFY(pen != nullptr);
+        auto* bar = qobject_cast<QBoxLayout*>(pen->parentWidget()->layout());
+        QVERIFY(bar != nullptr);
+        QCOMPARE(bar->indexOf(fitWidth), bar->indexOf(pen) + 1);
+        view->setZoom(2.0);
+        QTest::mouseClick(fitWidth, Qt::LeftButton);
+        QCOMPARE(view->fit(), ImageView::Fit::Width);
+        QVERIFY2(d->zoomBox()->currentText().startsWith(QStringLiteral("Fit Width")), qPrintable(d->zoomBox()->currentText()));
+        // (Less the view's margin each side, as its other fits have it.)
+        const int spare = view->viewport()->width() - view->pictureRect().width();
+        QVERIFY2(spare >= 0 && spare <= 40,
+                 qPrintable(QStringLiteral("%1 in %2").arg(view->pictureRect().width()).arg(view->viewport()->width())));
     }
 
     // Larger: sharp pixels, their grid from 800%; smaller: smooth.
@@ -1096,7 +1113,8 @@ private slots:
         QVERIFY(probe().save(file));
         ImageDoc* d = open(file);
         QVERIFY(d != nullptr && d->penButton() != nullptr);
-        // Where it is: first after the stretch, before the background's.
+        // Where it is: first after the stretch, then Fit Width, then the
+        // background's.
         auto* bar = d->findChild<QWidget*>(QStringLiteral("imageToolbar"));
         QVERIFY(bar != nullptr);
         auto* row = qobject_cast<QBoxLayout*>(bar->layout());
@@ -1107,7 +1125,8 @@ private slots:
         QVERIFY(background != nullptr);
         const int at = row->indexOf(d->penButton());
         QVERIFY(at > 0);
-        QCOMPARE(row->indexOf(background), at + 1);
+        QCOMPARE(row->indexOf(d->findChild<QToolButton*>(QStringLiteral("imageFitWidth"))), at + 1);
+        QCOMPARE(row->indexOf(background), at + 2);
         QVERIFY(row->itemAt(at - 1)->spacerItem() != nullptr);
         QVERIFY(d->penButton()->isVisible());
 
