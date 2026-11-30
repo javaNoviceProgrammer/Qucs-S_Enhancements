@@ -632,7 +632,8 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
             QStringList label;
             if (swept) label << s.label;
             if (snapshot >= 0 && s.timeDependent) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
-            if (snapshot >= 0 && s.spectral)
+            if (snapshot >= 0 && s.spectral && s.inHertz) label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
+            else if (snapshot >= 0 && s.spectral)
                 label << QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / s.snapshotFrequency(snapshot), Dim::length()));
             if (snapshot >= 0 && s.eigen)
                 label << QCoreApplication::translate("Results3", "mode %1 (%2)").arg(snapshot + 1).arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
@@ -652,13 +653,16 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
     const Solution3& s = *set[std::size_t(p)];
     int snapshot = s.snapshotCount() > 0 ? s.snapshotCount() - 1 : -1;
     if (!time.trimmed().isEmpty() && s.snapshotCount() > 0 && s.spectral) {
-        // (Over wavelengths: the one nearest a wavelength, or a frequency.)
+        // (Over wavelengths: the one nearest a wavelength, or a frequency - an
+        // RF solve's a frequency.)
         QString why, whyHz;
-        const std::optional<double> lambda = evaluateConstant(time, s.parameters().scope, Dim::length(), &why);
+        const std::optional<double> lambda = s.inHertz ? std::nullopt : evaluateConstant(time, s.parameters().scope, Dim::length(), &why);
         const std::optional<double> f = lambda ? std::optional<double>(299792458.0 / *lambda)
                                                : evaluateConstant(time, s.parameters().scope, Dim::of(0, 0, -1), &whyHz);
         if (!f || !(*f > 0)) {
-            if (error) *error = QCoreApplication::translate("Results3", "the wavelength %1: %2").arg(time, why);
+            if (error)
+                *error = s.inHertz ? QCoreApplication::translate("Results3", "the frequency %1: %2").arg(time, whyHz)
+                                   : QCoreApplication::translate("Results3", "the wavelength %1: %2").arg(time, why);
             return out;
         }
         snapshot = 0;

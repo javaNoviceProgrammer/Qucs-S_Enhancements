@@ -71,6 +71,7 @@ struct Setup {
     std::vector<char> fixed;   ///< by degree of freedom: metal (tangential E nought)
     int layers = 0;
     std::unordered_map<long long, int> prismAt;
+    std::unordered_map<long long, std::vector<int>> trianglesOf;   ///< the plan's triangles by edge (its nodes' key)
     int prism(int t, int j) const;
     QStringList log, warnings;
 };
@@ -80,6 +81,21 @@ struct Setup {
 /// their modes.
 bool setUp(const Model& model, const ParameterScope& parameters, const Topology3& topology, std::shared_ptr<const Mesh3> mesh,
            const Wave3Settings& settings, double lambda, Setup* out, QString* error);
+
+/// \a su's prisms by plan triangle and layer (prismAt, layers), its plan's
+/// triangles by edge (trianglesOf) - of su.mesh.
+void indexPrisms(Setup& su);
+
+/// Port \a wp on \a su's mesh (its space, PMLs and index made): its
+/// faces' quadrilaterals, the prism on the device's side of each, its plane
+/// and cut - its faces on a PML left out unless \a throughPmls (inside the
+/// geometry, a PML behind it: backed). Its faces added to su.portFaces.
+/// False and why where it is not one plane of walls.
+bool portOnMesh(const Topology3& topology, Setup& su, const Wave3Port& wp, bool throughPmls, Port* out, QString* error);
+
+/// Port \a ps's plane's degrees of freedom (those su.fixed leaves) and the
+/// prisms on the device's side holding any.
+void portPlane(const Setup& su, Port& ps);
 
 /// Port \a index's modes at \a frequency (Hz), \a count of them (its
 /// absorbed by default), signed as one frame sees every port.

@@ -1288,6 +1288,26 @@ EmeModes solveSectionModes(const Model& model, std::shared_ptr<ParameterScope> p
     // The rectangles of the 3D model's PML domains: PMLs.
     for (std::size_t i = 0; i < section.rects.size(); ++i)
         if (std::find(settings.pmlDomains.begin(), settings.pmlDomains.end(), section.rects[i].domain) != settings.pmlDomains.end()) isLayer[i] = 1;
+    // A perfect conductor's rectangles holes: metal round them, as on the
+    // window's walls.
+    if (!settings.metalDomains.empty()) {
+        std::vector<CrossSection::Rect> kept;
+        std::vector<char> keptLayer;
+        std::vector<double> keptKappa;
+        for (std::size_t i = 0; i < rects.size(); ++i) {
+            if (std::find(settings.metalDomains.begin(), settings.metalDomains.end(), rects[i].domain) != settings.metalDomains.end()) continue;
+            kept.push_back(rects[i]);
+            keptLayer.push_back(isLayer[i]);
+            keptKappa.push_back(absorbKappa[i]);
+        }
+        if (kept.empty()) {
+            *error = tr("the cut is all metal");
+            return out;
+        }
+        rects = std::move(kept);
+        isLayer = std::move(keptLayer);
+        absorbKappa = std::move(keptKappa);
+    }
     // The rectangles, each its element size: λ0/(resolution n), and so many
     // across it at least.
     QJsonArray geometry, sizes;
@@ -1313,7 +1333,10 @@ EmeModes solveSectionModes(const Model& model, std::shared_ptr<ParameterScope> p
         double nSized = n;
         if (settings.meshWavelength > 0 && settings.meshWavelength != lambda) nSized = indexOf(*mat, settings.meshWavelength, parameters->scope);
         double h = (settings.meshWavelength > 0 ? settings.meshWavelength : lambda) / topology.unitScale / (settings.resolution * std::max(nSized, 1.0));
-        h = std::min(h, std::min(r.u1 - r.u0, r.z1 - r.z0) / std::max(1, settings.across));
+        // (An RF cut's by a rectangle's longer side: a 35 µm copper layer's
+        // slabs beside a trace not meshed at a twelfth of their thickness
+        // across the whole window - the mesh grows from them as it must.)
+        h = std::min(h, (settings.permittivity ? std::max(r.u1 - r.u0, r.z1 - r.z0) : std::min(r.u1 - r.u0, r.z1 - r.z0)) / std::max(1, settings.across));
         hAll = std::max(hAll, h);
         if (!isLayer[i])
             out.propagating += (r.u1 - r.u0) * (r.z1 - r.z0) * topology.unitScale * topology.unitScale * out.k0 * out.k0 * n * n / (2 * M_PI);
@@ -1343,6 +1366,12 @@ EmeModes solveSectionModes(const Model& model, std::shared_ptr<ParameterScope> p
         wall(QStringLiteral("bottom"));
         wall(QStringLiteral("top"));
     }
+    // (An RF solve's materials by their permittivity, its loss tangent and
+    // conductivity.)
+    if (settings.permittivity)
+        features.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("wave")},
+                                    {QStringLiteral("constitutive"), QStringLiteral("epsilonr")},
+                                    {QStringLiteral("selection"), QJsonObject{{QStringLiteral("all"), true}}}});
     if (!layerNames.isEmpty())
         features.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("pml")},
                                     {QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), layerNames}}},
@@ -2259,7 +2288,8 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
 
 // ------------------------------------------------------------- Touchstone
 
-QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error)
+QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error,
+                      bool rf)
 {
     if (results.empty()) {
         if (error) *error = tr("nothing is solved");
@@ -2281,9 +2311,37 @@ QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& res
     QString out;
     for (const QString& c : comments)
         for (const QString& line : c.split(QLatin1Char('\n'))) out += QStringLiteral("! ") + line + QLatin1Char('\n');
-    out += QStringLiteral("! Optical S-parameters by eigenmode expansion: each port an optical port's mode, normalized to 1 W - the reference "
-                          "impedance below a placeholder, the same at every port\n");
-    for (int i = 0; i < N; ++i) {
+    double reference = 50;
+    if (rf) {
+        // An RF solve's: its lumped ports' reference impedance - the first's.
+        bool firstLumped = true, differ = false, modal = false;
+        for (const EmeResult::PortMode& pm : results.front().portModes) {
+            const EmePort& p = device.ports[std::size_t(pm.port)];
+            if (!p.lumped) {
+                modal = true;
+                continue;
+            }
+            if (firstLumped) reference = p.impedance;
+            else if (std::abs(p.impedance - reference) > 1e-9 * reference) differ = true;
+            firstLumped = false;
+        }
+        out += QStringLiteral("! RF S-parameters by the finite element method in full\n");
+        if (differ)
+            out += QStringLiteral("! The lumped ports' reference impedances differ: each port's S is of its own (below), not of the R this file says\n");
+        if (modal) out += QStringLiteral("! A waveguide port's modes are normalized to 1 W: their S of no impedance, the file's R a placeholder for them\n");
+        for (int i = 0; i < N; ++i) {
+            const EmeResult::PortMode& pm = first.portModes[std::size_t(i)];
+            const EmePort& p = device.ports[std::size_t(pm.port)];
+            if (p.lumped) out += QStringLiteral("! Port %1: lumped port %2, %3 ohms\n").arg(i + 1).arg(p.name, num(p.impedance));
+            else
+                out += QStringLiteral("! Port %1: port %2's mode %3 (neff %4 at %5)\n")
+                           .arg(i + 1)
+                           .arg(p.name, pm.label, formatNumber(pm.neff.real(), 6), formatQuantity(first.frequency, Dim::of(0, 0, -1)));
+        }
+    } else
+        out += QStringLiteral("! Optical S-parameters by eigenmode expansion: each port an optical port's mode, normalized to 1 W - the reference "
+                              "impedance below a placeholder, the same at every port\n");
+    for (int i = 0; i < N && !rf; ++i) {
         const EmeResult::PortMode& pm = first.portModes[std::size_t(i)];
         if (device.fullWave)
             out += QStringLiteral("! Port %1: optical port %2's %3 (neff %4 at %5)\n")
@@ -2295,7 +2353,7 @@ QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& res
                        .arg(device.ports[std::size_t(pm.port)].name, pm.label, device.ports[std::size_t(pm.port)].atEnd ? QStringLiteral("end") : QStringLiteral("start"),
                             formatNumber(pm.neff.real(), 6), formatQuantity(C0 / first.frequency, Dim::length()));
     }
-    out += QStringLiteral("# Hz S RI R 50\n");
+    out += QStringLiteral("# Hz S RI R %1\n").arg(num(reference));
     std::vector<int> order(results.size());
     for (std::size_t k = 0; k < order.size(); ++k) order[k] = int(k);
     std::sort(order.begin(), order.end(), [&](int a, int b) { return results[std::size_t(a)].frequency < results[std::size_t(b)].frequency; });

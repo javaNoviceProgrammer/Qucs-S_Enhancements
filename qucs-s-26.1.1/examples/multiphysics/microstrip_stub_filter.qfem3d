@@ -1,0 +1,224 @@
+{
+    "components": [
+        {
+            "geometry": [
+                {
+                    "height": "6",
+                    "label": "air",
+                    "position": [
+                        "0",
+                        "-6"
+                    ],
+                    "size": [
+                        "30",
+                        "28"
+                    ],
+                    "tag": "blk1",
+                    "type": "box",
+                    "z": "0"
+                },
+                {
+                    "height": "0.8",
+                    "label": "substrate",
+                    "position": [
+                        "0",
+                        "-6"
+                    ],
+                    "size": [
+                        "30",
+                        "28"
+                    ],
+                    "tag": "blk2",
+                    "type": "box",
+                    "z": "0"
+                },
+                {
+                    "height": "0.8",
+                    "label": "feed1",
+                    "position": [
+                        "0.5",
+                        "-0.75"
+                    ],
+                    "size": [
+                        "0.5",
+                        "1.5"
+                    ],
+                    "tag": "blk3",
+                    "type": "box",
+                    "z": "0"
+                },
+                {
+                    "height": "0.8",
+                    "label": "feed2",
+                    "position": [
+                        "29",
+                        "-0.75"
+                    ],
+                    "size": [
+                        "0.5",
+                        "1.5"
+                    ],
+                    "tag": "blk4",
+                    "type": "box",
+                    "z": "0"
+                },
+                {
+                    "height": "0.035",
+                    "label": "line",
+                    "position": [
+                        "1",
+                        "-0.75"
+                    ],
+                    "size": [
+                        "28",
+                        "1.5"
+                    ],
+                    "tag": "blk5",
+                    "type": "box",
+                    "z": "0.8"
+                },
+                {
+                    "height": "0.035",
+                    "label": "stub",
+                    "position": [
+                        "14.25",
+                        "0.75"
+                    ],
+                    "size": [
+                        "1.5",
+                        "16"
+                    ],
+                    "tag": "blk6",
+                    "type": "box",
+                    "z": "0.8"
+                },
+                {
+                    "tag": "fin",
+                    "type": "form union"
+                }
+            ],
+            "materials": [
+                {
+                    "epsilonr": "1",
+                    "label": "Air",
+                    "selection": {
+                        "objects": [
+                            "air"
+                        ]
+                    },
+                    "tag": "mat1",
+                    "type": "material"
+                },
+                {
+                    "epsilonr": "4.4",
+                    "label": "FR-4",
+                    "selection": {
+                        "objects": [
+                            "substrate",
+                            "feed1",
+                            "feed2"
+                        ]
+                    },
+                    "tag": "mat2",
+                    "tand": "0.02",
+                    "type": "material"
+                }
+            ],
+            "mesh": {
+                "custom": true,
+                "features": [
+                    {
+                        "hmax": "0.6",
+                        "level": "domain",
+                        "selection": {
+                            "objects": [
+                                "line",
+                                "stub",
+                                "feed1",
+                                "feed2"
+                            ]
+                        },
+                        "tag": "size1",
+                        "type": "size"
+                    }
+                ],
+                "hmax": "2.5",
+                "tag": "mesh"
+            },
+            "physics": [
+                {
+                    "features": [
+                        {
+                            "label": "Copper",
+                            "selection": {
+                                "objects": [
+                                    "line",
+                                    "stub"
+                                ]
+                            },
+                            "tag": "metal1",
+                            "type": "metal"
+                        },
+                        {
+                            "name": "1",
+                            "selection": {
+                                "of": [
+                                    "feed1"
+                                ],
+                                "side": "right"
+                            },
+                            "tag": "lport1",
+                            "type": "lumpedport"
+                        },
+                        {
+                            "name": "2",
+                            "selection": {
+                                "of": [
+                                    "feed2"
+                                ],
+                                "side": "left"
+                            },
+                            "tag": "lport2",
+                            "type": "lumpedport"
+                        }
+                    ],
+                    "order": "1",
+                    "tag": "rf",
+                    "type": "rf3"
+                }
+            ],
+            "space": "3D",
+            "tag": "comp1",
+            "unit": "mm"
+        }
+    ],
+    "format": "qucs-s multiphysics 3d 1",
+    "parameters": [
+    ],
+    "results": {
+        "derived": [
+        ],
+        "exports": [
+            {
+                "tag": "ts1",
+                "type": "touchstone"
+            }
+        ],
+        "plots": [
+        ]
+    },
+    "studies": [
+        {
+            "label": "Study 1",
+            "steps": [
+                {
+                    "frequencies": "linspace(1[GHz], 4[GHz], 31)",
+                    "tag": "freq1",
+                    "type": "frequency"
+                }
+            ],
+            "tag": "std1",
+            "type": "study"
+        }
+    ]
+}

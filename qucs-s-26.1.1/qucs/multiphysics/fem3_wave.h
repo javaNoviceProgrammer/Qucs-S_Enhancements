@@ -135,6 +135,13 @@ struct Wave3Settings {
     std::vector<Wave3Port> ports;
     std::vector<int> pmlDomains;
     double pmlReflection = 1e-6;
+    /// Domains of perfect conductors (an RF solve's): holes in the ports'
+    /// cuts.
+    std::vector<int> metalDomains;
+    /// The ports' cuts' materials by their permittivity (an RF solve's).
+    bool permittivity = false;
+    /// The ports' cuts' elements across each of their rectangles at least.
+    int portAcross = 4;
     /// Ports through the PMLs: their faces on PML domains kept, their cuts'
     /// modes with the PMLs stretched as the 3D field's are - the layers' own
     /// modes then crowd the cut's (80 asked for 10 kept). Off: those faces

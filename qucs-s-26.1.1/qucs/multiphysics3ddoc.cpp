@@ -1472,18 +1472,23 @@ QString Multiphysics3DDoc::showSpectrum(bool open, QString* error)
     };
     if (!a_solution || !a_solution->spectral || a_solution->optics.empty()) return fail(tr("no light is solved over wavelengths (an eigenmode expansion or a full-wave solve)"));
     const Solution3::Optics& o = a_solution->optics.front();
-    if (o.results.size() < 2) return fail(tr("%1 is solved at one wavelength: a spectrum wants two or more").arg(o.physics));
-    // By wavelength, rising.
+    if (o.results.size() < 2) return fail(o.rf ? tr("%1 is solved at one frequency: a spectrum wants two or more").arg(o.physics)
+                                               : tr("%1 is solved at one wavelength: a spectrum wants two or more").arg(o.physics));
+    // By wavelength, rising - an RF solve's by frequency.
     std::vector<int> order(o.results.size());
     for (std::size_t k = 0; k < order.size(); ++k) order[k] = int(k);
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return o.results[std::size_t(a)].frequency > o.results[std::size_t(b)].frequency; });
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        return o.rf ? o.results[std::size_t(a)].frequency < o.results[std::size_t(b)].frequency
+                    : o.results[std::size_t(a)].frequency > o.results[std::size_t(b)].frequency;
+    });
     const int N = int(o.results.front().portModes.size());
+    const QString axis = o.rf ? QStringLiteral("frequency") : QStringLiteral("lambda");
     qucs_s::dataset::Variable lambda;
-    lambda.name = QStringLiteral("lambda");
+    lambda.name = axis;
     lambda.independent = true;
-    for (int k : order) lambda.re << 299792458.0 / o.results[std::size_t(k)].frequency;
+    for (int k : order) lambda.re << (o.rf ? o.results[std::size_t(k)].frequency : 299792458.0 / o.results[std::size_t(k)].frequency);
     QList<qucs_s::dataset::Variable> vars{lambda};
-    QJsonObject units{{QStringLiteral("lambda"), QStringLiteral("m")}};
+    QJsonObject units{{axis, o.rf ? QStringLiteral("Hz") : QStringLiteral("m")}};
     QStringList traces;
     int first = -1;
     for (int j = 0; j < N; ++j) {
@@ -1494,7 +1499,7 @@ QString Multiphysics3DDoc::showSpectrum(bool open, QString* error)
             qucs_s::dataset::Variable dB, arg;
             dB.name = base + QStringLiteral("dB");
             arg.name = base + QStringLiteral("_arg");
-            dB.dependencies = arg.dependencies = QStringList{QStringLiteral("lambda")};
+            dB.dependencies = arg.dependencies = QStringList{axis};
             for (int k : order) {
                 const std::complex<double> v = o.results[std::size_t(k)].S(i, j);
                 dB.re << 10 * std::log10(std::max(std::norm(v), 1e-300));
@@ -1509,8 +1514,9 @@ QString Multiphysics3DDoc::showSpectrum(bool open, QString* error)
     for (int i = 0; i < N; ++i) {
         qucs_s::dataset::Variable n;
         const EmeResult::PortMode& pm = o.results.front().portModes[std::size_t(i)];
+        if (o.device.ports[std::size_t(pm.port)].lumped) continue;
         n.name = QStringLiteral("neff_%1_%2").arg(o.device.ports[std::size_t(pm.port)].name, pm.label);
-        n.dependencies = QStringList{QStringLiteral("lambda")};
+        n.dependencies = QStringList{axis};
         for (int k : order) n.re << o.results[std::size_t(k)].portModes[std::size_t(i)].neff.real();
         vars << n;
     }
@@ -1534,16 +1540,18 @@ QString Multiphysics3DDoc::showSpectrum(bool open, QString* error)
     origin.units = units;
     QString why;
     if (!qucs_s::dataimport::writeDataset(dat, data, origin, &why)) return fail(why);
-    say(tr("Spectrum: %1 written (each S-parameter's |S|² in dB and phase, each port mode's index, against the wavelength)").arg(QFileInfo(dat).fileName()));
+    say(o.rf ? tr("Spectrum: %1 written (each S-parameter's |S| in dB and phase, against the frequency)").arg(QFileInfo(dat).fileName())
+             : tr("Spectrum: %1 written (each S-parameter's |S|² in dB and phase, each port mode's index, against the wavelength)").arg(QFileInfo(dat).fileName()));
     if (open && a_App != nullptr) {
         const QString shown = a_App->showPythonDisplay(QJsonObject{{QStringLiteral("display"), dpl},
                                                                    {QStringLiteral("dataset"), dat},
                                                                    {QStringLiteral("traces"), QJsonArray::fromStringList(traces)},
                                                                    {QStringLiteral("type"), QStringLiteral("rect")},
-                                                                   {QStringLiteral("title"), tr("%1: |S|² of port mode %2 fed").arg(o.physics).arg(first + 1)},
+                                                                   {QStringLiteral("title"), o.rf ? tr("%1: S of port %2 fed").arg(o.physics).arg(first + 1)
+                                                                                                  : tr("%1: |S|² of port mode %2 fed").arg(o.physics).arg(first + 1)},
                                                                    {QStringLiteral("replace"), true},
-                                                                   {QStringLiteral("ylabel"), tr("|S|² (dB)")},
-                                                                   {QStringLiteral("xlabel"), tr("lambda (m)")}});
+                                                                   {QStringLiteral("ylabel"), o.rf ? tr("|S| (dB)") : tr("|S|² (dB)")},
+                                                                   {QStringLiteral("xlabel"), o.rf ? tr("frequency (Hz)") : tr("lambda (m)")}});
         if (!shown.isEmpty()) return fail(shown);
         for (QucsDoc* d : a_App->allDocuments())
             if (QFileInfo(d->getDocName()) == QFileInfo(dpl) && d->getDocChanged()) d->save();
@@ -1564,9 +1572,12 @@ void Multiphysics3DDoc::fillTimeChoices()
     a_timeLabel->setVisible(inTime);
     a_timeBox->setVisible(inTime);
     if (!inTime) return;
-    a_timeLabel->setText(spectral ? tr("Wavelength:") : modes ? tr("Eigenfrequency:") : small ? tr("Frequency:") : tr("Time:"));
+    // (An RF solve's spectral snapshots in Hz.)
+    const bool hertz = spectral && a_solution->inHertz;
+    a_timeLabel->setText(hertz ? tr("Frequency:") : spectral ? tr("Wavelength:") : modes ? tr("Eigenfrequency:") : small ? tr("Frequency:") : tr("Time:"));
     for (int i = 0; i < a_solution->snapshotCount(); ++i)
-        a_timeBox->addItem(spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
+        a_timeBox->addItem(hertz ? formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1))
+                           : spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
                            : modes  ? tr("%1: %2").arg(i + 1).arg(formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1)))
                            : small  ? formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1))
                                     : formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1)));
@@ -1765,30 +1776,45 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
         // An eigenmode expansion's or a full-wave solve's: its ports' modes
         // and |S|² in dB at the last wavelength, a row a fed port mode - not every global (five of
         // each S-parameter).
-        say(tr("At λ = %1, the last of %2 wavelengths:")
-                .arg(formatQuantity(299792458.0 / a_solution->frequency(), Dim::length()))
-                .arg(a_solution->snapshotCount()));
+        if (a_solution->inHertz)
+            say(tr("At %1, the last of %2 frequencies:")
+                    .arg(formatQuantity(a_solution->frequency(), Dim::of(0, 0, -1)))
+                    .arg(a_solution->snapshotCount()));
+        else
+            say(tr("At λ = %1, the last of %2 wavelengths:")
+                    .arg(formatQuantity(299792458.0 / a_solution->frequency(), Dim::length()))
+                    .arg(a_solution->snapshotCount()));
         for (const Solution3::Optics& o : a_solution->optics) {
             if (o.results.empty()) continue;
             const EmeResult& r = o.results.back();
             QStringList modes;
-            for (int i = 0; i < int(r.portModes.size()); ++i)
-                modes << tr("%1: port %2 %3 (neff %4)")
-                             .arg(i + 1)
-                             .arg(o.device.ports[std::size_t(r.portModes[std::size_t(i)].port)].name, r.portModes[std::size_t(i)].label,
-                                  formatNumber(r.portModes[std::size_t(i)].neff.real(), 6));
+            for (int i = 0; i < int(r.portModes.size()); ++i) {
+                const EmePort& port = o.device.ports[std::size_t(r.portModes[std::size_t(i)].port)];
+                if (port.lumped) modes << tr("%1: lumped port %2 (%3)").arg(i + 1).arg(port.name, formatQuantity(port.impedance, Dim::resistance()));
+                else
+                    modes << tr("%1: port %2 %3 (neff %4)")
+                                 .arg(i + 1)
+                                 .arg(port.name, r.portModes[std::size_t(i)].label, formatNumber(r.portModes[std::size_t(i)].neff.real(), 6));
+            }
             say(tr("%1, its S-parameter ports - %2").arg(o.physics, modes.join(QLatin1String("; "))));
             for (int j = 0; j < int(r.portModes.size()); ++j) {
                 if (!o.device.ports[std::size_t(r.portModes[std::size_t(j)].port)].excite) continue;
                 QStringList row;
                 for (int i = 0; i < int(r.portModes.size()); ++i)
-                    row << QStringLiteral("S%1%2 %3 dB").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4));
+                    row << (o.rf ? QStringLiteral("S%1%2 %3 dB %4°").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4),
+                                                                                 formatNumber(std::arg(r.S(i, j)) * 180 / M_PI, 4))
+                                 : QStringLiteral("S%1%2 %3 dB").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4)));
                 say(tr("  fed %1: %2; out %3 %%").arg(j + 1).arg(row.join(QLatin1String(", ")), formatNumber(100 * r.balance[std::size_t(j)], 5)));
             }
         }
-        say(tr("Each is a global at each wavelength (%1.S21, %1.S21dB, %1.S21_arg, %1.neff_1_TE0, %1.T): a Derived Values node's Global "
-               "Evaluation lists them over the wavelengths, a Touchstone export writes the whole S-matrix")
-                .arg(a_solution->optics.front().physics));
+        if (a_solution->optics.front().rf)
+            say(tr("Each is a global at each frequency (%1.S21, %1.S21dB, %1.S21_arg, %1.Zin_1, %1.VSWR_1, %1.L): a Derived Values node's "
+                   "Global Evaluation lists them over the frequencies, a Touchstone export writes the whole S-matrix")
+                    .arg(a_solution->optics.front().physics));
+        else
+            say(tr("Each is a global at each wavelength (%1.S21, %1.S21dB, %1.S21_arg, %1.neff_1_TE0, %1.T): a Derived Values node's Global "
+                   "Evaluation lists them over the wavelengths, a Touchstone export writes the whole S-matrix")
+                    .arg(a_solution->optics.front().physics));
         // Two wavelengths or more: the spectra's dataset written (shown by
         // Plot Spectrum).
         if (a_solution->snapshotCount() > 1) showSpectrum(false);
