@@ -386,6 +386,13 @@ struct ExtractControl {
  * height. Of the charge solve alone: what carries the current, R and a
  * line's cross-section are of the metals' cells as before.
  *
+ * Vias stacked on each other through pads no larger than themselves (at
+ * most twice the larger's area, each pair overlapping by half the smaller
+ * or more) are one column, as tall as all of them, and every via of a
+ * column as tall as its widest via is wide has walls: a pillar under its
+ * solder cap, two vias each squat. Through a larger pad - a plane - each
+ * via is its own.
+ *
  * A panel's side is the mesh's beside it (the cells of the metals the via
  * joins over its box), and no more than a quarter of the via's height or
  * of its round: four to 32 round it, one to kMostViaSlices up it. Past

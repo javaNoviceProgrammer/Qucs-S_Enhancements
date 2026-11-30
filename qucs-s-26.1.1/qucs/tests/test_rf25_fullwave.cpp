@@ -4368,6 +4368,35 @@ private slots:
                  qPrintable(QStringLiteral("C %1 fF with its walls, %2 without, %3 quasi-static; %4 at 10 GHz, gain %5")
                                 .arg(fF(cw), fF(co), fF(cq), fF(c10)).arg(with.gain)));
 
+        // Its via drawn as two, 40 and 60 µm tall, stacked through a pad of
+        // their own size - a pillar under its cap -: each squat, the column
+        // the cube, its C the cube's.
+        {
+            rf::Stack split = twoMetals();
+            for (rf::Layer& layer : split.layers) {
+                layer.epsr = 1;
+                if (layer.kind == rf::Layer::Substrate) layer.thickness = a;
+                if (layer.kind == rf::Layer::Dielectric) layer.thickness = 0.6 * a;
+            }
+            rf::Layer gap = split.layers.at(3), pad = split.layers.at(2);
+            gap.name = QStringLiteral("ILD1");
+            gap.tag = QStringLiteral("ild1");
+            gap.thickness = 0.4 * a;
+            pad.name = QStringLiteral("MP");
+            pad.tag = QStringLiteral("mp");
+            split.layers.insert(3, pad);
+            split.layers.insert(3, gap);
+            split = withVia(withVia(split, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("MP")), QStringLiteral("V2"),
+                            QStringLiteral("MP"), QStringLiteral("M2"));
+            const QList<rf::Conductor> pillar = {strip(0, 0, 100, 100), on(QStringLiteral("MP"), 0, 0, 100, 100), on(QStringLiteral("M2"), 0, 0, 100, 100),
+                                                 on(QStringLiteral("V1"), 0, 0, 100, 100), on(QStringLiteral("V2"), 0, 0, 100, 100)};
+            const rf::FullWave twice = rf::fullWaveOf(evenly(pillar, 8, 12.5e-6, 1), pillar, split, port, {f});
+            QVERIFY2(twice.ok(), qPrintable(why(twice)));
+            QVERIFY2(says(twice.lines, "2 of them are stacked on each other through pads no larger than themselves"),
+                     qPrintable(twice.lines.join(" | ")));
+            QVERIFY2(near(cOf(twice, 0, 0, 1), cw, 5e-3), qPrintable(QStringLiteral("C %1 fF stacked, %2 whole").arg(fF(cOf(twice, 0, 0, 1)), fF(cw))));
+        }
+
         // Two posts through eps_r 4: the quasi-static solve's C11 and C12,
         // dense and compressed; and the layer ended over everything, as it
         // drawn everywhere.
