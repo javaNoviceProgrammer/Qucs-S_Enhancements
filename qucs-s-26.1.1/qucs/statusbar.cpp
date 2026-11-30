@@ -23,6 +23,7 @@
 #include "claudecodetabs.h"
 #include "erc.h"
 #include "ink.h"
+#include "misc.h"
 #include "main.h"
 #include "messagedock.h"
 #include "mouseactions.h"
@@ -1533,6 +1534,7 @@ void StatusPanel::askVersion(int simulator)
     auto* process = new QProcess(this);
     process->setProcessChannelMode(QProcess::MergedChannels);
     process->setStandardInputFile(QProcess::nullDevice());   // one that would read waits for nothing
+    misc::ownProcessGroup(process);   // (a script's simulator killed with it)
     const auto done = [this, process, key, simulator] {
         versions().insert(key, versionIn(simulator, QString::fromLocal8Bit(process->readAll())));
         a_asking.remove(key);
@@ -1543,7 +1545,7 @@ void StatusPanel::askVersion(int simulator)
     connect(process, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) done();   // no finished() follows
     });
-    QTimer::singleShot(3000, process, [process] { process->kill(); });   // finished() follows
+    QTimer::singleShot(3000, process, [process] { misc::killProcessGroup(process); });   // finished() follows
     process->start(program, arguments);
 }
 

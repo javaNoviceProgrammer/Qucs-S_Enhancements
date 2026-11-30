@@ -222,13 +222,17 @@ std::optional<Job> Registry::job(const QString& id) const
     return std::nullopt;
 }
 
-QString Registry::add(Job job, Stop stop)
+QString Registry::add(Job job, Stop stop, Stop kill)
 {
     job.id = QStringLiteral("job-%1").arg(++a_serial);
     if (job.conversation.isEmpty()) job.conversation = a_conversations.value(job.caller);
     if (!job.began.isValid() && job.status != Status::Queued) job.began = QDateTime::currentDateTime();
     const QString id = job.id;
-    a_entries.append({std::move(job), std::move(stop)});
+    Entry e;
+    e.job = std::move(job);
+    e.stop = std::move(stop);
+    e.kill = std::move(kill);
+    a_entries.append(std::move(e));
     emit added(id);
     trim();
     changedSoon();
@@ -304,6 +308,16 @@ void Registry::setStop(const QString& id, Stop stop)
 
 bool Registry::stop(const QString& id, QString* why)
 {
+    return ask(id, why, false);
+}
+
+bool Registry::kill(const QString& id, QString* why)
+{
+    return ask(id, why, true);
+}
+
+bool Registry::ask(const QString& id, QString* why, bool kill)
+{
     Entry* e = entry(id);
     const auto refuse = [why](const QString& text) {
         if (why != nullptr) *why = text;
@@ -312,11 +326,19 @@ bool Registry::stop(const QString& id, QString* why)
     if (e == nullptr) return refuse(tr("There is no such job."));
     if (isOver(e->job.status)) return refuse(tr("It has ended already."));
     if (!e->job.canStop || !e->stop) return refuse(e->job.whyNoStop.isEmpty() ? tr("It cannot be stopped.") : e->job.whyNoStop);
-    if (e->job.status == Status::Stopping) return true;   // (asked already)
+    // (A copy: stopping may end the job at once, and take its stop away.)
+    const Stop asked = kill && e->kill ? e->kill : e->stop;
+    if (e->job.status == Status::Stopping) {
+        if (!kill) return true;   // (asked already)
+        // Killed while it stops: asked again, still Stopping, its patience
+        // from now - kept to whether or not it could be asked.
+        const int serial = ++e->stopSerial;
+        const bool killed = asked();
+        waitForEnd(id, serial);
+        return killed || refuse(tr("It could not be killed."));
+    }
     e->beforeStop = e->job.status;
     const int serial = ++e->stopSerial;
-    // (A copy: stopping may end the job at once, and take its stop away.)
-    const Stop asked = e->stop;
     update(id, [](Job& job) {
         job.status = Status::Stopping;
         job.stopAsked = true;
@@ -325,6 +347,12 @@ bool Registry::stop(const QString& id, QString* why)
         stopRefused(id, tr("It could not be asked to stop."));
         return refuse(tr("It could not be asked to stop."));
     }
+    waitForEnd(id, serial);
+    return true;
+}
+
+void Registry::waitForEnd(const QString& id, int serial)
+{
     // Its end not seen in time: said, and Stop on again. Still not called
     // stopped.
     QTimer::singleShot(a_patience, this, [this, id, serial] {
@@ -337,7 +365,6 @@ bool Registry::stop(const QString& id, QString* why)
             job.said = tr("Asked to stop; it has not stopped yet.");
         });
     });
-    return true;
 }
 
 void Registry::stopRefused(const QString& id, const QString& why)

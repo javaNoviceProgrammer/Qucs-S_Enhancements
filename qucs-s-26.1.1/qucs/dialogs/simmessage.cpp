@@ -66,6 +66,8 @@ SimMessage::SimMessage(QWidget *w, QWidget *parent)
       : QDialog(parent)
 {
   setWindowTitle(tr("Qucs Simulation Messages"));
+  // (Killed with what it starts: ASCO's simulations, a script's simulator.)
+  misc::ownProcessGroup(&SimProcess);
   QucsDoc *Doc;
   DocWidget = w;
   if(QucsApp::isTextDocument(DocWidget))
@@ -145,7 +147,7 @@ SimMessage::SimMessage(QWidget *w, QWidget *parent)
  */
 SimMessage::~SimMessage()
 {
-  if(SimProcess.state()==QProcess::Running)  SimProcess.kill();
+  misc::killProcessGroup(&SimProcess);
   delete all;
 }
 
@@ -905,7 +907,7 @@ void SimMessage::AbortSim()
 {
   ErrText->appendPlainText(tr("Simulation aborted by the user!"));
   simKilled = true;
-  SimProcess.kill();
+  misc::killProcessGroup(&SimProcess);
 }
 
 /* \brief Allows the doc Widget to be set after the constructor

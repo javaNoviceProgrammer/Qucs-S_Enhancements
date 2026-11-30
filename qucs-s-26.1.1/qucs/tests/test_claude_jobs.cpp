@@ -447,6 +447,59 @@ private slots:
         QVERIFY(stopOf(w, w->rowOf(id))->isEnabled());
     }
 
+    // A job's kill, when it has one, is Kill's; its Stop its stop. A kill
+    // that cannot be asked while it stops leaves it Stopping, and its
+    // patience still runs out.
+    void aKillOfItsOwn()
+    {
+        Registry::instance().setPatience(300);
+        QStringList asked;
+        Job job;
+        job.source = "user";
+        job.kind = "simulation";
+        job.name = "Optimizing";
+        job.status = Status::Running;
+        job.canStop = true;
+        bool killable = true;
+        const QString id = Registry::instance().add(
+            job,
+            [&asked] {
+                asked << "stop";
+                return true;
+            },
+            [&asked, &killable] {
+                asked << "kill";
+                return killable;
+            });
+        QVERIFY(Registry::instance().stop(id));
+        QCOMPARE(asked, QStringList({"stop"}));
+        QVERIFY(Registry::instance().kill(id));
+        QCOMPARE(asked, QStringList({"stop", "kill"}));
+        killable = false;
+        QString why;
+        QVERIFY(!Registry::instance().kill(id, &why));
+        QCOMPARE(why, QStringLiteral("It could not be killed."));
+        QCOMPARE(Registry::instance().job(id)->status, Status::Stopping);
+        QTRY_COMPARE_WITH_TIMEOUT(Registry::instance().job(id)->status, Status::Running, 5000);
+        QVERIFY2(Registry::instance().job(id)->said.contains("has not stopped"), qPrintable(Registry::instance().job(id)->said));
+        // Killed first: its kill, not its stop.
+        killable = true;
+        asked.clear();
+        QVERIFY(Registry::instance().kill(id));
+        QCOMPARE(asked, QStringList({"kill"}));
+        QCOMPARE(Registry::instance().job(id)->status, Status::Stopping);
+        QVERIFY(Registry::instance().job(id)->stopAsked);
+        // With none of its own, Kill asks its stop.
+        int stops = 0;
+        const QString plain = aJob("Plain", -1, [&stops] {
+            ++stops;
+            return true;
+        });
+        QVERIFY(Registry::instance().kill(plain));
+        QVERIFY(Registry::instance().kill(plain));
+        QCOMPARE(stops, 2);
+    }
+
     void aStopRefusedIsSaid()
     {
 #ifdef Q_OS_WIN
@@ -675,9 +728,10 @@ private slots:
         QCOMPARE(topLine(), line);
     }
 
-    // Kill, below the table: the chosen row's job stopped as its Stop stops
-    // it, there however narrow the window (the row's Stop, the last column,
-    // was out of sight where the table scrolled).
+    // Kill, below the table: the chosen row's job killed, there however
+    // narrow the window (the row's Stop, the last column, was out of sight
+    // where the table scrolled); on while a stop has not ended it, and asked
+    // again.
     void killStopsTheChosenJob()
     {
         int first = 0, second = 0;
@@ -714,10 +768,18 @@ private slots:
         QCOMPARE(second, 1);
         QCOMPARE(Registry::instance().job(a)->status, Status::Running);
         QCOMPARE(Registry::instance().job(b)->status, Status::Stopping);
-        // Asked: off until its end is seen (or the patience runs out), as
-        // the row's Stop.
-        QVERIFY(!kill->isEnabled());
+        // Asked: the row's Stop off until its end is seen (or the patience
+        // runs out); Kill on, and asks again.
         QCOMPARE(stopOf(w, w->rowOf(b))->text(), QStringLiteral("Stopping"));
+        QVERIFY(!stopOf(w, w->rowOf(b))->isEnabled());
+        QVERIFY(kill->isEnabled());
+        QVERIFY2(kill->toolTip().contains("has not ended yet"), qPrintable(kill->toolTip()));
+        QTest::mouseClick(kill, Qt::LeftButton);
+        QCOMPARE(second, 2);
+        QCOMPARE(Registry::instance().job(b)->status, Status::Stopping);
+        // (The row's Stop does not ask again.)
+        QVERIFY(Registry::instance().stop(b));
+        QCOMPARE(second, 2);
         Registry::instance().update(b, [](Job& job) { job.status = Status::Stopped; });
         QVERIFY(!kill->isEnabled());
         QCOMPARE(kill->toolTip(), QStringLiteral("It has ended already."));
