@@ -717,42 +717,6 @@ qint64 nearFillOf(int n, const QList<QPair<int, int>>& pairs, qint64 most)
     return 2 * factor - n;
 }
 
-/*!
- * The charge on the walls of a via as tall as it is wide or taller, which neither
- * metal it joins holds: a via was a wire between two sheets, joining them
- * and carrying no charge of its own - true of a chip's via, a fraction of a
- * micrometre between metals as close, and not of a bump or a pillar, 50 µm
- * across and as tall, whose walls face the next one's: two square posts
- * 100 µm across and tall, 100 µm apart, read their mutual capacitance a
- * third under what their walls hold. Each such via's wall a grid of
- * panels about as tall as they are wide, each a charge of its own spread
- * evenly over it, of its via's net: cells of the solve on a layer of their
- * own at each slice's middle height (the stack's Green's functions are of
- * any height), their near pairs over the panel itself (ChargePart's plane
- * 3) and their far ones over a square as wide as the panel at that
- * height. Of the charge solve alone: what carries the current, R and a
- * line's cross-section are of the metals' cells as before.
- *
- * A panel's side is the mesh's beside it (the cells of the metals the via
- * joins over its box), and no more than a quarter of the via's height or
- * of its round: four to 32 round it, one to kMostViaSlices up it. Past
- * \a most cells in all, each via's panels are made larger alike - fewer
- * round it and up it, to some four round (a long side two) and one up -,
- * and past that no via carries any (said).
- */
-constexpr int kMostViaSlices = 32;
-/// The most cells the vias' walls may add (a solve with a layer that ends
-/// gives them less: what its dense limit leaves).
-constexpr int kMostWallCells = 2000;
-
-struct ViaWalls {
-    QList<MeshCell> cells;               ///< µm, after the mesh's own
-    QHash<int, QList<ChargePart>> parts; ///< by their index in the mesh with them
-    QHash<int, int> via;                 ///< each one's via, of the conductors
-    QHash<QString, double> height;       ///< each layer made for them, m
-    QStringList said;
-};
-
 /// The least width of \a outline across, at any angle: of its convex hull,
 /// the least over its edges of how far its farthest corner is from each.
 double leastWidthOf(const QPolygonF& outline)
@@ -787,10 +751,12 @@ double leastWidthOf(const QPolygonF& outline)
     return std::isfinite(least) ? least : 0;
 }
 
+} // namespace
+
 /// \a why says what bounds \a most where the walls are cut coarser or left
 /// out: the build's own bound, or a dense limit a layer that ends sets.
 ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, int first, double micrometre,
-                  qsizetype most, const QString& why)
+                  qsizetype most, const QString& why, int mostSlices, bool slicesByLayer, int halfAxis, double halfAt)
 {
     ViaWalls out;
     // (A via to the ground stands on it, at the stack's foot.)
@@ -843,7 +809,7 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
     // side cut into its share where it has no more sides than panels, else
     // as many even lengths of its whole round, each the chord across its
     // length (a circle's many sides).
-    const auto chordsOf = [](const Tall& t, double scale) {
+    const auto chordsOf = [halfAxis, halfAt](const Tall& t, double scale) {
         const int m = std::clamp(int(std::lround(t.perimeter / (t.side * scale))), 4, 32), sides = int(t.outline.size());
         QList<std::pair<QPointF, QPointF>> chords;
         if (sides <= m) {
@@ -866,17 +832,41 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
             };
             for (int j = 0; j < m; ++j) chords << std::pair(pointAt(t.perimeter * j / m), pointAt(t.perimeter * (j + 1) / m));
         }
+        // (The half beyond a plane of symmetry: each chord cut at it.)
+        if (halfAxis != 0) {
+            const auto along = [halfAxis](const QPointF& p) { return halfAxis == 1 ? p.x() : p.y(); };
+            const double hair = 1e-9 * std::max(1.0, t.perimeter);
+            QList<std::pair<QPointF, QPointF>> kept;
+            for (auto [a, b] : std::as_const(chords)) {
+                const double sa = along(a) - halfAt, sb = along(b) - halfAt;
+                if (sa < hair && sb < hair) continue;
+                if (sa < 0) a = a + (b - a) * (-sa / (sb - sa));
+                else if (sb < 0) b = b + (a - b) * (-sb / (sa - sb));
+                if (std::hypot(b.x() - a.x(), b.y() - a.y()) > hair) kept << std::pair(a, b);
+            }
+            chords = kept;
+        }
         return chords;
     };
-    // And up it, its side made \a scale times larger.
-    const auto upOf = [micrometre](const Tall& t, double scale) {
-        return std::clamp(int(std::lround(t.tall / micrometre / (t.side * scale))), 1, kMostViaSlices);
+    // And up it, its side made \a scale times larger - or, by layer, the
+    // most of its layer's vias.
+    const auto ownUp = [micrometre, mostSlices](const Tall& t, double scale) {
+        return std::clamp(int(std::lround(t.tall / micrometre / (t.side * scale))), 1, std::max(1, mostSlices));
+    };
+    const auto upsOf = [&](double scale) {
+        QHash<const Layer*, int> ups;
+        for (const Tall& t : std::as_const(tall)) ups[t.layer] = std::max(ups.value(t.layer, 1), ownUp(t, scale));
+        return ups;
+    };
+    const auto upOf = [&](const Tall& t, double scale, const QHash<const Layer*, int>& ups) {
+        return slicesByLayer ? ups.value(t.layer, 1) : ownUp(t, scale);
     };
     // (Of the chords as cut: a square's sides each a whole share of m,
     //  m = 7 cut it in eight.)
     const auto countOf = [&](double round, double up) {
         qsizetype count = 0;
-        for (const Tall& t : std::as_const(tall)) count += chordsOf(t, round).size() * upOf(t, up);
+        const QHash<const Layer*, int> ups = slicesByLayer ? upsOf(up) : QHash<const Layer*, int>();
+        for (const Tall& t : std::as_const(tall)) count += chordsOf(t, round).size() * upOf(t, up, ups);
         return count;
     };
     QStringList layersSaid;
@@ -903,9 +893,10 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
     while (countOf(round, up) > most && round < 1e6) round = up = std::min(1e6, round * 1.25);
     while (up > 1 && countOf(round, std::max(1.0, up / 1.25)) <= most) up = std::max(1.0, up / 1.25);
     while (round > 1 && countOf(std::max(1.0, round / 1.25), up) <= most) round = std::max(1.0, round / 1.25);
+    const QHash<const Layer*, int> ups = slicesByLayer ? upsOf(up) : QHash<const Layer*, int>();
     for (const Tall& t : std::as_const(tall)) {
         const QList<std::pair<QPointF, QPointF>> chords = chordsOf(t, round);
-        const int slices = upOf(t, up);
+        const int slices = upOf(t, up, ups);
         const double h = t.tall / slices;   // m
         for (int slice = 0; slice < slices; ++slice) {
             const QString layer = tr("%1 (walls, %2 of %3)").arg(t.layer->name).arg(slice + 1).arg(slices);
@@ -944,6 +935,8 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
     out.said << line;
     return out;
 }
+
+namespace {
 
 /*!
  * The extraction of \a mesh, whose metals are sheets: extract() less the

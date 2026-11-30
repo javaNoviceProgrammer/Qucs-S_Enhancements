@@ -73,6 +73,25 @@
  * says it must. A via to the ground stands at the centre of the cell it
  * lands on, where its current enters the metal.
  *
+ * A via as tall as it is wide or taller - a bump, a pillar, a via through
+ * a board - carries charge on its walls as well, the quasi-static solve's
+ * panels up and round it (rf25_static.h's viaWalls()), each a charge at its
+ * own height. They are no unknowns of the solve: each is tied to the cells
+ * of the two metals its via joins, its potential theirs as far up between
+ * them as it is and its charge drawn from them alike, and P is less the
+ * Schur complement of the panels so tied - W S^-1 W^T, of low rank, held as
+ * its factors as a layer that ends is. The tie is of the near field: the
+ * layers' permittivity as it is at the frequency, its loss with it, and
+ * their Green's functions unretarded - the walls' own radiation left out,
+ * the retarded ones' radiating part of a pair of heights the small
+ * difference of two terms and no longer positive with the panels' heights
+ * among them. The current up a via is its run's, the same all along it:
+ * what charges its walls comes through those cells, and the panels take no
+ * part in the vias' own field. A cube - two squares 100 µm across and apart
+ * over a ground, joined by a via as wide - read 7.64 fF at 10 MHz with its
+ * via a wire between two sheets, and 9.385 with its walls, where the
+ * quasi-static solve reads 9.387.
+ *
  * The frequencies are independent, and solved side by side on as many
  * threads as the machine has and the memory allows.
  *
@@ -413,6 +432,9 @@ struct FullWaveControl {
     /// names its returns is - a port from a metal then the same columns as
     /// one returning through a terminal of that metal under it.
     bool portPaths = true;
+    /// Tests: false leaves the vias' walls out (rf25_fullwave.cpp's
+    /// Context::nw), each via a wire between two sheets as it was.
+    bool viaWalls = true;
     /// A plane of symmetry (the layout's Processing): the conductors are the
     /// half on its far side - x >= at for a plane across x (axis 1), y >= at
     /// across y (axis 2), m - and every charge, run, via and port path has
