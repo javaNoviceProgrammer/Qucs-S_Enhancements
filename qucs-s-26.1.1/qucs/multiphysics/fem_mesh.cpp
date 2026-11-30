@@ -371,7 +371,7 @@ private:
     double size(QPointF p, int d) const
     {
         const double cap = domainCap(d);
-        return std::max(a_sizes.hmin, a_tree.query(p, a_k, cap));
+        return std::max(a_sizes.least(), a_tree.query(p, a_k, cap));
     }
     /// A layered region's domain; a boundary of one.
     bool layered(int d) const { return d >= 0 && d < int(a_sizes.layerLateral.size()) && a_sizes.layerLateral[std::size_t(d)] > 0; }
@@ -547,7 +547,7 @@ private:
             // (A layered region's: its elements' spacing along it.)
             if (layeredBoundary(b) && b < int(a_sizes.boundaryCount.size()) && a_sizes.boundaryCount[std::size_t(b)] > 0)
                 h = BoundaryPath(a_t, bd).length() / a_sizes.boundaryCount[std::size_t(b)];
-            own[std::size_t(b)] = layeredBoundary(b) ? h : std::max(h, a_sizes.hmin);
+            own[std::size_t(b)] = layeredBoundary(b) ? h : std::max(h, a_sizes.least());
         }
         // Boundaries that meet another at a point: not across a narrow
         // region from it.
@@ -580,7 +580,9 @@ private:
                     const double gap = std::min(grid.ray(p + inset, nrm, reach, skip), grid.ray(p + inset, -nrm, reach, skip));
                     if (gap < reach) h = std::min(h, gap / a_sizes.narrow);
                 }
-                if (!layeredBoundary(b)) h = std::max(h, a_sizes.hmin);
+                // (A curve's and a narrow region's no finer than hmin; a
+                // Size feature's own under it met.)
+                if (!layeredBoundary(b)) h = std::max(h, std::min(a_sizes.hmin, own[std::size_t(b)]));
                 *least = std::min(*least, h);
                 out.push_back({p.x(), p.y(), h});
             }
@@ -599,11 +601,11 @@ private:
             }
             sources.insert(sources.end(), first.begin(), first.end());
         }
-        for (const auto& q : a_sizes.points) sources.push_back({q[0], q[1], std::max(q[2], a_sizes.hmin)});
+        for (const auto& q : a_sizes.points) sources.push_back({q[0], q[1], std::max(q[2], a_sizes.least())});
         for (int p = 0; p < int(a_t.points.size()) && p < int(a_sizes.pointMax.size()); ++p)
             if (a_sizes.pointMax[std::size_t(p)] < Infinity) {
                 const QPointF q = a_t.vertices[std::size_t(a_t.points[std::size_t(p)].vertex)];
-                sources.push_back({q.x(), q.y(), std::max(a_sizes.pointMax[std::size_t(p)], a_sizes.hmin)});
+                sources.push_back({q.x(), q.y(), std::max(a_sizes.pointMax[std::size_t(p)], a_sizes.least())});
             }
         a_tree.build(std::move(sources));
     }
@@ -1056,7 +1058,7 @@ private:
                 if (dom[t] < 0 || layered(dom[t])) outside.insert(CDT::TriInd(t));
             const CDT::VertInd room = CDT::VertInd(std::max<std::size_t>(budget > cdt.vertices.size() ? budget - cdt.vertices.size() : 0, 0));
             const CDT::Unrefined unrefined = cdt.refineTriangles(room, CDT::RefinementCriterion::SmallestAngle,
-                                                                 CDT::degToRad(25.0), &outside, std::max(a_sizes.hmin * 0.25, diag * 1e-9));
+                                                                 CDT::degToRad(25.0), &outside, std::max(a_sizes.least() * 0.25, diag * 1e-9));
             a_sharp = int(unrefined.sharpFixedCorner);
             const std::vector<int> dom2 = classify(cdt, offset);
             CDT::TriIndUSet erase;
@@ -1238,7 +1240,7 @@ private:
             return d >= 0 && d < int(flag.size()) && flag[std::size_t(d)];
         };
         const QRectF box = mesh.bounds();
-        const double shortest = std::max(a_sizes.hmin * 0.02, std::hypot(box.width(), box.height()) * 1e-9);
+        const double shortest = std::max(a_sizes.least() * 0.02, std::hypot(box.width(), box.height()) * 1e-9);
         auto key = [](int a, int b) { return std::pair<int, int>(std::min(a, b), std::max(a, b)); };
         auto area2 = [&](int a, int b, int c) { return cross(mesh.nodes[std::size_t(b)] - mesh.nodes[std::size_t(a)], mesh.nodes[std::size_t(c)] - mesh.nodes[std::size_t(a)]); };
         // The angle at o across a-b: its cotangent.
@@ -1584,6 +1586,34 @@ MeshSizes globalMeshSizes(const Model& model, const ParameterScope& parameters, 
     return s;
 }
 
+void meetAskedSizes(MeshSizes& s, const Model& model, const ParameterScope& parameters, const std::vector<std::pair<double, QString>>& asked,
+                    const QString& unitName, QStringList& problems)
+{
+    // A Size feature's size under the smallest element: met (sizedMin) -
+    // the smallest lowered for it alone, a curve's and a narrow region's
+    // sizes still no finer than hmin (lowered for all, a slit of 0.2 nm
+    // 1 µm from a film sized 0.1 nm was meshed finer too). The preset's
+    // smallest is a part of the geometry's extent (normal, 3e-4): a domain
+    // of 0.1 nm in a strip of 2 µm was meshed at 0.6 nm without a word, a
+    // gate oxide's accumulation layer of 1 nm under-resolved - its
+    // Fowler-Nordheim current, as the field's 25th power, 5-16 % high. The
+    // smallest given (Customize's hmin) is kept, and said.
+    if (asked.empty()) return;
+    const Node& m = model.mesh();
+    QString hminWhy;
+    const bool hminGiven = flagIn(m, QStringLiteral("custom"), parameters.scope, &hminWhy) && !m.text(QStringLiteral("hmin")).trimmed().isEmpty();
+    for (const auto& [h, name] : asked) {
+        if (!(h < s.least())) continue;
+        if (!hminGiven) {
+            s.sizedMin = h;
+            continue;
+        }
+        const QString unit = unitName.isEmpty() ? QString() : QStringLiteral(" ") + unitName;
+        problems << tr("%1's size %2%3 is under the mesh's minimum element size (hmin) %4%3: elements no smaller than that")
+                        .arg(name, QString::number(h, 'g', 4), unit, QString::number(s.hmin, 'g', 4));
+    }
+}
+
 MeshSizes meshSizes(const Model& model, const ParameterScope& parameters, const Topology& topology, QString* error)
 {
     QStringList problems;
@@ -1648,27 +1678,7 @@ MeshSizes meshSizes(const Model& model, const ParameterScope& parameters, const 
             for (int i : picked) s.boundaryCount[std::size_t(i)] = n;
         }
     }
-    // A Size feature's size under the smallest element: met, the smallest
-    // lowered to it - as the largest element's own is. The preset's
-    // smallest is a part of the geometry's extent (normal, 3e-4): a domain
-    // of 0.1 nm in a strip of 2 µm was meshed at 0.6 nm without a word, a
-    // gate oxide's accumulation layer of 1 nm under-resolved - its
-    // Fowler-Nordheim current, as the field's 25th power, 5-16 % high.
-    // The smallest given (Customize's hmin) is kept, and said.
-    if (!asked.empty()) {
-        QString hminWhy;
-        const bool hminGiven = flagIn(m, QStringLiteral("custom"), parameters.scope, &hminWhy) && !m.text(QStringLiteral("hmin")).trimmed().isEmpty();
-        for (const auto& [h, name] : asked) {
-            if (!(h < s.hmin)) continue;
-            if (!hminGiven) {
-                s.hmin = h;
-                continue;
-            }
-            const QString unit = topology.unitName.isEmpty() ? QString() : QStringLiteral(" ") + topology.unitName;
-            problems << tr("%1's size %2%3 is under the mesh's minimum element size (hmin) %4%3: elements no smaller than that")
-                            .arg(name, QString::number(h, 'g', 4), unit, QString::number(s.hmin, 'g', 4));
-        }
-    }
+    meetAskedSizes(s, model, parameters, asked, topology.unitName, problems);
     // Layered regions: each a rectangle (its area its box's), a grid of its
     // lateral size along its layers and so many elements across each.
     s.layerLateral.assign(topology.domains.size(), 0);

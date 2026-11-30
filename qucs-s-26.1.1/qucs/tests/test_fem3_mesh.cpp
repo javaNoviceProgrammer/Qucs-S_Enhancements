@@ -219,6 +219,57 @@ private slots:
         QVERIFY(d[0].size() >= 6);
     }
 
+    /// A Size feature's size under the preset's smallest element (3e-4 of
+    /// the extent): met in the plan, as a plane's mesh's - a film of 20 by
+    /// 2 by 2 on a strip 2 long, sized 0.1 thousandth, was meshed at 0.6
+    /// without a word. Customize's own smallest kept, and the size said.
+    void aSizeUnderThePresetsSmallestIsMet()
+    {
+        auto build = [](bool custom) {
+            Model m = model3d();
+            m.mesh().props.insert(QStringLiteral("size"), QStringLiteral("normal"));
+            if (custom) {
+                m.mesh().props.insert(QStringLiteral("custom"), true);
+                m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("0.14"));
+                m.mesh().props.insert(QStringLiteral("hmin"), QStringLiteral("0.0003"));
+            }
+            addBox(m, QStringLiteral("bulk"), 0, 0, 0, 2, 0.2, 0.2);
+            addBox(m, QStringLiteral("film"), 0.5, 0.09, 0.2, 0.02, 0.002, 0.002);
+            Node size = m.make(QStringLiteral("mesh/size"));
+            size.label = QStringLiteral("Fine Film");
+            size.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("film")}}});
+            size.props.insert(QStringLiteral("hmax"), QStringLiteral("0.0001"));
+            m.add(m.mesh().tag, size);
+            return meshOf(m);
+        };
+        // (The longest edge of the plan's triangles centred in the film's
+        // footprint.)
+        auto longest = [](const Mesh3& mesh) {
+            double most = 0;
+            const Mesh& plan = *mesh.plan;
+            for (const auto& tri : plan.triangles) {
+                const QPointF c = (plan.nodes[std::size_t(tri[0])] + plan.nodes[std::size_t(tri[1])] + plan.nodes[std::size_t(tri[2])]) / 3;
+                if (!QRectF(0.5, 0.09, 0.02, 0.002).contains(c)) continue;
+                for (int k = 0; k < 3; ++k)
+                    most = std::max(most, QLineF(plan.nodes[std::size_t(tri[k])], plan.nodes[std::size_t(tri[(k + 1) % 3])]).length());
+            }
+            return most;
+        };
+        const Built met = build(false);
+        QVERIFY2(met.mesh.mesh, qPrintable(met.mesh.error));
+        checkMesh(*met.mesh.mesh);
+        const double metLongest = longest(*met.mesh.mesh);
+        QVERIFY2(metLongest > 0 && metLongest < 0.00015, qPrintable(QString::number(metLongest)));
+        QVERIFY2(met.mesh.warnings.join(QLatin1Char(' ')).indexOf(QLatin1String("hmin")) < 0, qPrintable(met.mesh.warnings.join(QLatin1String("; "))));
+        const Built kept = build(true);
+        QVERIFY2(kept.mesh.mesh, qPrintable(kept.mesh.error));
+        const double keptLongest = longest(*kept.mesh.mesh);
+        QVERIFY2(keptLongest > 0.00025, qPrintable(QString::number(keptLongest)));
+        const QString said = kept.mesh.warnings.join(QLatin1String("; "));
+        QVERIFY2(said.contains(QLatin1String("Fine Film's size 0.0001")) && said.contains(QLatin1String("is under the mesh's minimum element size (hmin) 0.0003")),
+                 qPrintable(said));
+    }
+
     /// A box: its plan's triangles swept through its divisions.
     void aBox()
     {

@@ -672,6 +672,54 @@ QJsonValue materialValue(const Node& m, const QString& key);
 /// Electrostatics' terminals as a coupled line's (terminalMatrices).
 bool scalarTerminalMatrices(Solution& solution, int field, const QStringList& terminals, bool vacuum, TerminalMatrices* out, QString* error);
 
+/// A step in time's error on what it is measured on besides its field
+/// (Problem::stepMonitors(), Problem3's): each monitor in \a now against
+/// its predictor through \a past (its values at \a times, newest first:
+/// linear through two at order 1 or with two alone, else quadratic, as the
+/// field's), at \a at; held to \a rtol of its own size - its value's or
+/// its last's, at least 1e-9 of its largest yet, \a most - plus its
+/// rounding; \a ratio the step's own part of the gap. 1 or under: taken.
+/// (The field's error alone, its largest change its scale: a diode's
+/// majority carriers moving at its depletion's edges hid its stored charge
+/// - a reverse recovery's current 71 % short at 3 ns at rtol 1e-3 and 12 %
+/// at 1e-5, measured against fixed steps of 10 ps; so measured, 1.7 % and
+/// 0.0 %. Its floor: at 1e-5 of the largest, the recovery's tail, 1e-9 of
+/// its peak, 88 % short at 70 ns. Its rounding: none, rtol 1e-4 of the
+/// tail at 27 ns under its noise, the step made smaller till it was too
+/// small. Below about 1e-9 of the peak the tail's accuracy is the
+/// rounding's, not rtol's: 2.9 % short at 70 ns even at rtol 1e-5.)
+template <class Monitor>
+double monitorError(const std::vector<Monitor>& now, const std::vector<std::vector<double>>& past, const std::vector<double>& times, double at,
+                    int order, double ratio, double rtol, const std::vector<double>& most)
+{
+    double err = 0;
+    for (std::size_t k = 0; k < now.size() && k < most.size(); ++k) {
+        const double mk = now[k].value;
+        if (past.size() < 2 || times.size() < 2 || past[0].size() <= k || past[1].size() <= k || !std::isfinite(mk)) continue;
+        double p = 0;
+        if (order == 1 || past.size() < 3 || times.size() < 3 || past[2].size() <= k) {
+            p = past[0][k] + (at - times[0]) / (times[0] - times[1]) * (past[0][k] - past[1][k]);
+        } else {
+            const double ta = times[0], tb = times[1], tc = times[2], x = at;
+            p = (x - tb) * (x - tc) / ((ta - tb) * (ta - tc)) * past[0][k] + (x - ta) * (x - tc) / ((tb - ta) * (tb - tc)) * past[1][k]
+                + (x - ta) * (x - tb) / ((tc - ta) * (tc - tb)) * past[2][k];
+        }
+        const double largest = std::max(most[k], std::abs(mk));
+        const double own = std::max({std::abs(mk), std::abs(past[0][k]), 1e-9 * largest, 1e-300});
+        err = std::max(err, ratio * std::abs(mk - p) / (rtol * own + now[k].rounding));
+    }
+    return err;
+}
+
+/// \a most, by monitor its largest |value| yet, with \a values (grown to
+/// them).
+inline void keepLargest(std::vector<double>& most, const std::vector<double>& values)
+{
+    if (most.size() < values.size()) most.resize(values.size(), 0.0);
+    for (std::size_t k = 0; k < values.size(); ++k)
+        if (std::isfinite(values[k])) most[k] = std::max(most[k], std::abs(values[k]));
+}
+
 } // namespace qucs_s::fem::detail
 
 #endif // QUCS_FEM_PROBLEM_H
