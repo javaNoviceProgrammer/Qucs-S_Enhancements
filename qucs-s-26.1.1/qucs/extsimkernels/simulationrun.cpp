@@ -71,7 +71,7 @@ SimulationRun::~SimulationRun()
 {
     if (a_compiler != nullptr) {
         a_compiler->disconnect(this);
-        a_compiler->kill();
+        misc::killProcessGroup(a_compiler);
         a_compiler->waitForFinished(2000);
     }
     a_ngspice->killThemAll();
@@ -320,6 +320,8 @@ void SimulationRun::start()
     a_wasSimulated = true;
     a_hasError = false;
     a_stopped = false;
+    a_killed = false;
+    a_optimizationStopped = false;
     a_warningCount = 0;
     a_exitCode = -1;
     if (a_progress != nullptr) a_progress->setValue(0);
@@ -362,13 +364,14 @@ void SimulationRun::stop()
         a_compileStopped = true;
         a_stopped = true;
         addLogEntry(tr("Simulation stopped."), QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning));
-        a_compiler->kill();
+        misc::killProcessGroup(a_compiler);
         return;
     }
     if (a_optimizer != nullptr && a_optimizer->isRunning()) {
         // The best point so far is still simulated (slotOptimized()); a
         // second stop stops that.
         addLogEntry(tr("Optimization stopped."), QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning));
+        a_optimizationStopped = true;
         a_optimizer->stop();
         return;
     }
@@ -378,6 +381,15 @@ void SimulationRun::stop()
     a_wasSimulated = false;
     a_ngspice->killThemAll();   // the kernel's finished() follows and ends the run
     a_xyce->killThemAll();
+}
+
+void SimulationRun::kill()
+{
+    if (!a_running) return;
+    a_killed = true;
+    // (An optimization's stop: slotOptimized() ends the run; while it stops,
+    // stop() asks nothing more of it.)
+    stop();
 }
 
 bool SimulationRun::startBuilds()
@@ -464,6 +476,7 @@ void SimulationRun::compileNext()
     }
     a_compiler = new QProcess(this);
     a_compiler->setProcessChannelMode(QProcess::MergedChannels);
+    misc::ownProcessGroup(a_compiler);
     a_compiler->setWorkingDirectory(QFileInfo(build.source).absolutePath());
     connect(a_compiler, &QProcess::readyRead, this, &SimulationRun::slotCompilerOutput);
     connect(a_compiler, &QProcess::finished, this, &SimulationRun::slotCompiled);
@@ -592,9 +605,25 @@ void SimulationRun::slotOptimized(bool ok)
 {
     const QStyle *style = QApplication::style();
     if (!ok || a_schematic.isNull()) {
+        // Stopped before a point was simulated: stopped, not failed.
+        const bool stopped = a_optimizationStopped && !a_schematic.isNull();
         addLogEntry(a_schematic.isNull() ? tr("The schematic was closed during the optimization.")
+                    : stopped            ? tr("Optimization stopped before a point was simulated.")
                                          : tr("Optimization failed. Please check log."),
-                    style->standardIcon(QStyle::SP_MessageBoxCritical));
+                    style->standardIcon(stopped ? QStyle::SP_MessageBoxWarning : QStyle::SP_MessageBoxCritical));
+        if (stopped) a_stopped = true;
+        a_hasError = true;
+        a_wasSimulated = false;
+        a_running = false;
+        saveLog();
+        emit simulated(this);
+        return;
+    }
+    if (a_killed) {
+        // Killed: the best point not simulated, nor written back.
+        addLogEntry(tr("Optimization killed after %1 simulations: the best point is not simulated.").arg(a_optimizer->simulations()),
+                    style->standardIcon(QStyle::SP_MessageBoxWarning));
+        a_stopped = true;
         a_hasError = true;
         a_wasSimulated = false;
         a_running = false;

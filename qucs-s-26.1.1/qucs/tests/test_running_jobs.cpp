@@ -30,6 +30,11 @@
 #include <QToolBar>
 #include <QToolButton>
 
+#ifndef Q_OS_WIN
+#include <csignal>
+#include <sys/types.h>
+#endif
+
 #include "claudejobs.h"
 #include "claudejobswindow.h"
 #include "config.h"
@@ -641,6 +646,63 @@ private slots:
         // (Its window, the Qucsator's own, closed.)
         for (QDialog* d : app->findChildren<QDialog*>())
             if (d->inherits("SimMessage")) d->close();
+    }
+
+    // Kill, in the window, ends a simulation outright: the simulator and what
+    // it started (a script that runs the simulator, mpirun's ranks, ASCO's
+    // simulations), not the first process alone. So does the status bar's
+    // question of its version, given up after 3 s.
+    void killEndsTheSimulatorAndWhatItStarted()
+    {
+        const QString simulatorWas = QucsSettings.NgspiceExecutable;
+        const auto back = qScopeGuard([simulatorWas] { QucsSettings.NgspiceExecutable = simulatorWas; });
+        const QString runPid = path("run.pid"), versionPid = path("version.pid");
+        QFile::remove(runPid);
+        QFile::remove(versionPid);
+        // (Not exec: the shell waits for its child, as a wrapper or mpirun would.)
+        const QString slow = write("wrapping-ngspice.sh",
+                                   QStringLiteral("#!/bin/sh\n"
+                                                  "if [ \"$1\" = --version ]; then out='%1'; else out='%2'; printf '%%17.00%%\\n'; fi\n"
+                                                  "sleep 300 &\necho $! > \"$out\"\nwait\n")
+                                       .arg(versionPid, runPid)
+                                       .toUtf8());
+        QFile::setPermissions(slow, QFile::permissions(slow) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QucsSettings.NgspiceExecutable = slow;
+        const auto pidIn = [](const QString& name) {
+            QFile f(name);
+            return f.open(QIODevice::ReadOnly) ? pid_t(f.readAll().trimmed().toInt()) : pid_t(0);
+        };
+        const auto alive = [](pid_t pid) { return pid > 0 && ::kill(pid, 0) == 0; };
+        pid_t run = 0, version = 0;
+        const auto reap = qScopeGuard([&] {
+            for (pid_t pid : {run, version})
+                if (alive(pid)) ::kill(pid, SIGKILL);
+        });
+        const QString file = path("RCL_resonance.sch");
+        QFile::remove(file);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/RF/Miscellaneous/RCL_resonance.sch"), file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QVERIFY(app->gotoPage(file));
+        QVERIFY(app->currentSchematic() != nullptr);
+        app->slotSimulate();
+        QTRY_VERIFY_WITH_TIMEOUT(userJobOf(file).has_value(), 10000);
+        const QString id = userJobOf(file)->id;
+        QTRY_VERIFY_WITH_TIMEOUT((run = pidIn(runPid)) > 0, 20000);
+        QVERIFY(alive(run));
+
+        app->showRunningJobs();
+        ClaudeJobsWindow* w = ClaudeJobsWindow::existing();
+        w->table()->setCurrentCell(w->rowOf(id), ClaudeJobsWindow::Name);
+        QVERIFY(w->killButton()->isEnabled());
+        QTest::mouseClick(w->killButton(), Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(registry().job(id)->status, Status::Stopped, 30000);
+        QVERIFY(!app->simulationConsole()->isRunning());
+        // What the simulator started is gone too (reaped: no longer there).
+        QTRY_VERIFY_WITH_TIMEOUT(!alive(run), 10000);
+
+        // The version asked of the same program: given up, and its child gone.
+        QTRY_VERIFY_WITH_TIMEOUT((version = pidIn(versionPid)) > 0, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!alive(version), 20000);
     }
 #endif
 

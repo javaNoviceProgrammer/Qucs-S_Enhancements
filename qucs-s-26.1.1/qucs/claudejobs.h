@@ -120,8 +120,9 @@ public:
     std::optional<Job> job(const QString& id) const;
     int count() const { return int(a_entries.size()); }
 
-    /// Lists \a job (its id given here), and says how it stops. Its id.
-    QString add(Job job, Stop stop = {});
+    /// Lists \a job (its id given here), and says how it stops - and how it
+    /// is killed, when that is more than its stop (kill()). Its id.
+    QString add(Job job, Stop stop = {}, Stop kill = {});
     /// Changes the job \a id; told only when something changed. An
     /// ended job's end stays as it is (its status and time), unless \a change
     /// is begin()'s.
@@ -132,6 +133,10 @@ public:
     /// end is seen - or, after setPatience(), back to what it was, the button
     /// on again. False, and why in \a why, when it cannot be asked.
     bool stop(const QString& id, QString* why = nullptr);
+    /// Kill pressed: as stop(), with the job's kill when it has one (an
+    /// optimization's best point not simulated after), and asked again when
+    /// a stop was asked already - a stop that has not ended it yet.
+    bool kill(const QString& id, QString* why = nullptr);
     /// The job said it would not stop (\a why): it goes on as it was.
     void stopRefused(const QString& id, const QString& why);
     /// How long a stop asked for may take before it is said to have no
@@ -184,7 +189,10 @@ private:
         Stop stop;
         int stopSerial = 0;
         Status beforeStop = Status::Running;
+        Stop kill;   // none: its stop
     };
+    bool ask(const QString& id, QString* why, bool kill);
+    void waitForEnd(const QString& id, int serial);
     Entry* entry(const QString& id);
     const Entry* entry(const QString& id) const;
     void trim();

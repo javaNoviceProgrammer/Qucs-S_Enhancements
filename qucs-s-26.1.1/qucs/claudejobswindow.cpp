@@ -187,8 +187,8 @@ ClaudeJobsWindow::ClaudeJobsWindow(QWidget* parent)
     auto* note = new QLabel(tr("Every simulation, solve, sweep and optimization - yours, also those whose tab you closed, and "
                                "Claude's - and what Claude has run in every conversation: Claude Code's commands and agents, "
                                "and Qucs-S's long tools. A percentage is shown where the job itself reports one; where it "
-                               "cannot, the bar runs on and says unknown. Show brings a job's document to the front; Kill stops the "
-                               "chosen job."),
+                               "cannot, the bar runs on and says unknown. Show brings a job's document to the front; Kill ends the "
+                               "chosen job at once."),
                             this);
     note->setObjectName(QStringLiteral("claudeJobsNote"));
     note->setWordWrap(true);
@@ -543,15 +543,21 @@ void ClaudeJobsWindow::updateButtons()
     const auto job = chosenJob(a_table);
     const bool can = job && g_shower && g_shower(*job, false);
     if (a_show->isEnabled() != can) a_show->setEnabled(can);
-    // Kill: what the row's Stop does, for the chosen row.
-    const bool kill = job && job->canStop && job->status != Status::Stopping && !isOver(job->status);
+    // Kill: more than the row's Stop, for the chosen row - on while a stop
+    // asked for has not ended it.
+    const bool kill = job && job->canStop && !isOver(job->status);
     if (a_kill->isEnabled() != kill) a_kill->setEnabled(kill);
     const QString why = !job                ? tr("Choose a job that is going to kill it.")
                         : isOver(job->status) ? tr("It has ended already.")
-                        : kill ? tr("Kills the chosen job, %1, as its Stop does: a simulator's or a command's process is killed at "
-                                    "once, a solve, build or tool in Qucs-S is cancelled at its next step. What it had done so far "
-                                    "is lost.").arg(job->name)
-                               : stopTip(*job);
+                        : !kill ? stopTip(*job)
+                        : job->status == Status::Stopping
+                            ? tr("%1 was asked to stop and has not ended yet. Kill asks again, at once: a simulator's process "
+                                 "and what it started are killed, and an optimization's best point is not simulated.")
+                                  .arg(job->name)
+                            : tr("Kills the chosen job, %1: a simulator's process and what it started are killed at once, and "
+                                 "an optimization's best point is not simulated; a command is stopped; a solve, build or tool in "
+                                 "Qucs-S is cancelled at its next step. What it had done so far is lost.")
+                                  .arg(job->name);
     if (a_kill->toolTip() != why) a_kill->setToolTip(why);
 }
 
@@ -560,7 +566,7 @@ bool ClaudeJobsWindow::killChosen()
     const auto job = chosenJob(a_table);
     if (!job) return false;
     QString why;
-    const bool asked = Registry::instance().stop(job->id, &why);
+    const bool asked = Registry::instance().kill(job->id, &why);
     if (!asked && !why.isEmpty()) a_summary->setText(why);
     updateButtons();
     return asked;

@@ -448,12 +448,15 @@ void Tracker::list(Run& run)
     QPointer<SimulationRun> spice(run.spice);
     QPointer<SimMessage> qucsator(run.qucsator);
     const bool spiceRun = run.spiceRun, qucsatorRun = run.qucsatorRun;
-    run.job = jobs::Registry::instance().add(job, [self, document, spice, qucsator, spiceRun, qucsatorRun] {
+    // Stop and Kill: the same but for a ngspice run, which Kill ends without
+    // an optimization's best point.
+    const auto ask = [self, document, spice, qucsator, spiceRun, qucsatorRun](bool kill) {
         if (!self) return false;
         if (spiceRun) {
             if (!spice || !spice->isRunning()) return false;
             if (Run* r = document ? self->runOf(document) : nullptr) r->stopAsked = true;
-            spice->stop();
+            if (kill) spice->kill();
+            else spice->stop();
             return true;
         }
         if (qucsatorRun) {
@@ -461,7 +464,8 @@ void Tracker::list(Run& run)
             return QMetaObject::invokeMethod(qucsator, "AbortSim");
         }
         return document && self->stopRun(document);
-    });
+    };
+    run.job = jobs::Registry::instance().add(job, [ask] { return ask(false); }, [ask] { return ask(true); });
     rememberJob(run);
 }
 

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "claudejobs.h"
 #include "config.h"
 #include "erc.h"
 #include "main.h"
@@ -630,6 +631,83 @@ private slots:
         QVERIFY(Variable::parse(values(find(doc, "Opt1"), "Var").value(0), &v));
         // Better than the start (vo = 0.5): nearer to 1k/3.
         QVERIFY2(std::abs(v.initial - 333.3) < 1000 - 333.3, qPrintable(QString::number(v.initial)));
+    }
+
+    // The run's job (the Background Jobs window's), the newest of \a file.
+    static QString jobOf(const QString& file)
+    {
+        for (const qucs_s::claude::jobs::Job& job : qucs_s::claude::jobs::Registry::instance().jobs())
+            if (QFileInfo(job.document).fileName() == QFileInfo(file).fileName()) return job.id;
+        return {};
+    }
+
+    // Killed (the window's Kill): the search ends and the best point is not
+    // simulated after, nor written back; the job says stopped.
+    void aKilledRunEndsWithoutTheBest()
+    {
+        if (!ngspice()) QSKIP("ngspice is not installed");
+        using namespace qucs_s::claude::jobs;
+        Registry::instance().reset();
+        const QString file = dir.filePath("kill.sch");
+        QVERIFY(write(file, divider(file, "Rx", "\"Rx=1k\" 1 \"vo=mag(out.v)\" 1",
+                                    "\"Sim=AC1\" 0 \"DE=7|100000|1|40|0.8|0.9|1|0|10|100\" 0 "
+                                    "\"Var=Rx|yes|1000|10|100000|LOG_DOUBLE\" 0 \"Goal=vo|EQ|0.25\" 0")));
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(app.gotoPage(file));
+        Schematic* doc = app.currentSchematic();
+        QVERIFY(QMetaObject::invokeMethod(&app, "slotSimulate"));
+        SimulationConsole* console = app.simulationConsole();
+        QTRY_VERIFY_WITH_TIMEOUT(console->console()->toPlainText().contains("Generation 2 "), 60000);
+        QVERIFY(console->isRunning());
+        QTRY_VERIFY_WITH_TIMEOUT(!jobOf(file).isEmpty(), 10000);
+        const QString id = jobOf(file);
+        QVERIFY(Registry::instance().kill(id));
+        QTRY_VERIFY_WITH_TIMEOUT(!console->isRunning(), 60000);
+        const QString text = console->console()->toPlainText();
+        QVERIFY2(!text.contains("Simulating the best point"), qPrintable(text));
+        QCOMPARE(values(find(doc, "Opt1"), "Var").value(0), QStringLiteral("Rx|yes|1000|10|100000|LOG_DOUBLE"));
+        const QListWidget* log = console->statusLog();
+        QVERIFY2(log->item(log->count() - 1)->text().startsWith("Optimization killed"), qPrintable(log->item(log->count() - 1)->text()));
+        QTRY_COMPARE_WITH_TIMEOUT(Registry::instance().job(id)->status, Status::Stopped, 10000);
+        Registry::instance().reset();
+    }
+
+    // Stopped before a point was simulated (a simulator that takes its
+    // time): stopped, not failed.
+    void aStopBeforeAPointIsAStop()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("a shell script stands in for ngspice");
+#endif
+        using namespace qucs_s::claude::jobs;
+        Registry::instance().reset();
+        const QString simulatorWas = QucsSettings.NgspiceExecutable;
+        const auto back = qScopeGuard([simulatorWas] { QucsSettings.NgspiceExecutable = simulatorWas; });
+        const QString slow = dir.filePath("slow-ngspice.sh");
+        QVERIFY(write(slow, "#!/bin/sh\nexec sleep 120\n"));
+        QFile::setPermissions(slow, QFile::permissions(slow) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QucsSettings.NgspiceExecutable = slow;
+        const QString file = dir.filePath("early.sch");
+        QVERIFY(write(file, divider(file, "Rx", "\"Rx=1k\" 1 \"vo=mag(out.v)\" 1",
+                                    "\"Sim=AC1\" 0 \"DE=7|100000|1|40|0.8|0.9|1|0|10|100\" 0 "
+                                    "\"Var=Rx|yes|1000|10|100000|LOG_DOUBLE\" 0 \"Goal=vo|EQ|0.25\" 0")));
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(app.gotoPage(file));
+        QVERIFY(QMetaObject::invokeMethod(&app, "slotSimulate"));
+        SimulationConsole* console = app.simulationConsole();
+        QTRY_VERIFY_WITH_TIMEOUT(console->console()->toPlainText().contains("Optimization Opt1"), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(!jobOf(file).isEmpty(), 10000);
+        const QString id = jobOf(file);
+        QVERIFY(console->isRunning());
+        QVERIFY(Registry::instance().stop(id));
+        QTRY_VERIFY_WITH_TIMEOUT(!console->isRunning(), 30000);
+        const QListWidget* log = console->statusLog();
+        QVERIFY2(log->item(log->count() - 1)->text() == QStringLiteral("Optimization stopped before a point was simulated."),
+                 qPrintable(log->item(log->count() - 1)->text()));
+        QTRY_COMPARE_WITH_TIMEOUT(Registry::instance().job(id)->status, Status::Stopped, 10000);
+        Registry::instance().reset();
     }
 
     // Limits the start meets already: nothing to search.

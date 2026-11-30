@@ -37,6 +37,8 @@ class QWheelEvent;
 class QWidget;
 class Schematic;
 
+class QProcess;
+
 namespace misc {
   QString complexRect(double, double, int Precision=3);
   QString complexDeg (double, double, int Precision=3);
@@ -272,6 +274,13 @@ namespace misc {
     }
 
   QStringList parseCmdArgs(const QString &program);
+  /// \a process, started after this, leads a process group of its own
+  /// (Unix; Windows: nothing), so that killProcessGroup() ends what it
+  /// starts too: the simulator a script runs, mpirun's ranks.
+  void ownProcessGroup(QProcess* process);
+  /// Kills \a process at once, and the rest of its group with it when it
+  /// leads one of its own (ownProcessGroup()); never Qucs-S's group.
+  void killProcessGroup(QProcess* process);
   QString getIconPath(const QString &file);
   bool isDarkTheme();
   /// The paper of the schematic canvas: the background colour from the

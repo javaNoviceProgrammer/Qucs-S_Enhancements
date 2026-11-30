@@ -62,6 +62,8 @@ private:
     bool a_netlist2Console;
     bool a_running;
     bool a_stopped = false;           // stop() ended it
+    bool a_killed = false;            // kill(): no best point after an optimization
+    bool a_optimizationStopped = false;   // stop() stopped the optimizer
     int a_warningCount = 0;           // the simulator's lines that warn
     int a_exitCode = -1;              // the simulator's, when it finished
     bool a_optimizationAllowed = false;
@@ -170,6 +172,9 @@ public slots:
     void saveNetlist();
     void start();
     void stop();
+    /// As stop(), and an optimization's best point not simulated after: the
+    /// run ends with what it had.
+    void kill();
 
 private slots:
     void slotProcessOutput();

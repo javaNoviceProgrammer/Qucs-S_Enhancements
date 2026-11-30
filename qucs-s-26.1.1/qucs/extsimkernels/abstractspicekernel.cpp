@@ -89,6 +89,8 @@ AbstractSpiceKernel::AbstractSpiceKernel(Schematic *schematic, QObject *parent) 
     }
 
     a_simProcess->setProcessChannelMode(QProcess::MergedChannels);
+    // (Killed with what it starts: mpirun's ranks, a script's simulator.)
+    misc::ownProcessGroup(a_simProcess);
     connect(a_simProcess,SIGNAL(finished(int)),this,SLOT(slotFinished()));
     connect(a_simProcess,SIGNAL(readyRead()),this,SLOT(slotProcessOutput()));
     connect(a_simProcess,SIGNAL(errorOccurred(QProcess::ProcessError)),this,SLOT(slotErrors(QProcess::ProcessError)));
@@ -104,9 +106,7 @@ AbstractSpiceKernel::~AbstractSpiceKernel()
 
 void AbstractSpiceKernel::killThemAll()
 {
-    if (a_simProcess->state()!=QProcess::NotRunning) {
-        a_simProcess->kill();
-    }
+    misc::killProcessGroup(a_simProcess);
 }
 
 /*!

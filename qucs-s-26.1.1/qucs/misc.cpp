@@ -62,9 +62,12 @@
 #endif
 #include <windows.h>
 #else
+#include <csignal>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
+#include <QProcess>
 #include <QtWidgets>
 
 
@@ -1131,6 +1134,29 @@ VersionTriplet::VersionTriplet(const QString& version) {
   major = vl.value(0).toUInt();
   minor = vl.value(1).toUInt();
   patch = vl.value(2).toUInt();
+}
+
+void misc::ownProcessGroup(QProcess* process)
+{
+#ifndef Q_OS_WIN
+    if (process == nullptr) return;
+    // (In the child, before it runs the program: setpgid is safe there.)
+    process->setChildProcessModifier([] { ::setpgid(0, 0); });
+#else
+    Q_UNUSED(process);
+#endif
+}
+
+void misc::killProcessGroup(QProcess* process)
+{
+    if (process == nullptr || process->state() == QProcess::NotRunning) return;
+#ifndef Q_OS_WIN
+    // Its group only when it leads one: a process that did not get one of its
+    // own is in Qucs-S's.
+    const pid_t pid = pid_t(process->processId());
+    if (pid > 0 && ::getpgid(pid) == pid) ::kill(-pid, SIGKILL);
+#endif
+    process->kill();
 }
 
 QStringList misc::parseCmdArgs(const QString &program)
