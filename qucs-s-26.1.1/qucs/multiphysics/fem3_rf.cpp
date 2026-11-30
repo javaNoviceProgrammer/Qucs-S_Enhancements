@@ -45,6 +45,7 @@
 
 #include "fem3_fe.h"
 #include "fem3_geometry.h"
+#include "fem_fe.h"
 #include "fem_problem.h"
 #include "fem_results.h"
 #include "fem_solver.h"
@@ -973,6 +974,31 @@ Wave3Settings modeSettings(const Rf3Settings& st)
     return w;
 }
 
+/// Of mode \a m of \a modes, the power it carries across its cut beside
+/// its norm: Re ∫ (E × H*)·ŝ / |∫ (E × H)·ŝ| - a propagating mode's 1 (a
+/// lossy guide's too, nearly), an evanescent one's nought (E and H* in
+/// quadrature), a spurious one's from the eigensolver's null cluster (n_eff
+/// 0.01 - 0.003j, its β complex in a lossless cut) under a half.
+double powerShare(const EmeModes& modes, int m)
+{
+    const Mesh& mesh = modes.solution->mesh();
+    const TriangleRule& rule = triangleRule(4);
+    cd bilinear = 0, flux = 0;
+    Eigen::MatrixXcd f;
+    for (int t = 0; t < int(mesh.triangles.size()); ++t) {
+        const auto& tv = mesh.triangles[std::size_t(t)];
+        const QPointF p0 = mesh.nodes[std::size_t(tv[0])], p1 = mesh.nodes[std::size_t(tv[1])], p2 = mesh.nodes[std::size_t(tv[2])];
+        const double jac = std::abs((p1.x() - p0.x()) * (p2.y() - p0.y()) - (p1.y() - p0.y()) * (p2.x() - p0.x()));
+        for (const auto& q : rule.points) {
+            modes.fieldsAt(t, q[0], q[1], f);
+            const double w = q[2] * jac;
+            bilinear += w * (f(0, m) * f(4, m) - f(1, m) * f(3, m));
+            flux += w * (f(0, m) * std::conj(f(4, m)) - f(1, m) * std::conj(f(3, m)));
+        }
+    }
+    return std::abs(bilinear) > 0 ? flux.real() / std::abs(bilinear) : 0;
+}
+
 /// \a out filled at \a frequency: false and why.
 bool columnsAt(const System& s, const Model& model, std::shared_ptr<ParameterScope> parameters, const Topology3& topology, const Rf3Settings& st,
                double frequency, Columns* out, QString* error)
@@ -1016,8 +1042,13 @@ bool columnsAt(const System& s, const Model& model, std::shared_ptr<ParameterSco
             c.w.push_back(u[std::size_t(m)]);
             c.z.push_back(1);
             c.modal.push_back(1);
-            const cd b = modes.beta[std::size_t(m)];
-            c.carries.push_back(b.real() > 0 && std::abs(b.imag()) <= 1e-3 * b.real() ? 1 : 0);
+            // (Carrying power: by its flux, not its β - a lossy guide's
+            // propagating mode Im β some 1 % of Re β in a filling of tan δ
+            // 0.01, where a bound of 1e-3 had it carry nothing; a spurious
+            // mode's β 0.57 - 0.11j in a lossless coax's cut, propagating
+            // by Re β against Im β.)
+            const double share = powerShare(modes, m);
+            c.carries.push_back(share > 0.5 ? 1 : 0);
         }
         for (const QString& l : wp.modes) {
             const int k = modes.find(l);
@@ -1375,7 +1406,7 @@ std::vector<Rf3Result> sweepRf3(const Model& model, std::shared_ptr<ParameterSco
     Rf3Settings noFields = settings;
     noFields.fieldsKept = 0;
     double worstResidual = 0;
-    for (int round = 0;; ++round) {
+    for (;;) {
         if (cancelled()) {
             *error = tr("cancelled");
             return out;

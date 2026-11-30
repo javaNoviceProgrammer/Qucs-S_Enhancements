@@ -228,26 +228,31 @@ private slots:
     }
 
     /// The same line loaded at its far end by a lumped element - 100 Ω, then
-    /// 30 Ω in series with 5 nH and 2 pF: S11 of Zin = Zc (ZL + jZc tan θ) /
-    /// (Zc + jZL tan θ).
+    /// 30 Ω in series with 5 nH and 2 pF, then 100 Ω in parallel with 10 nH
+    /// and 1 pF: S11 of Zin = Zc (ZL + jZc tan θ) / (Zc + jZL tan θ), ZL the
+    /// circuit's (not the element's own admittance()).
     void lineLoadedByALumpedElement()
     {
         const double L = 50, w = 2, h = 1, er = 2.2, f = 1.3e9;
         const Model m = plates(L, w, h, 2.5, QStringLiteral("2.2"));
         const Built b = build(m);
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < 3; ++k) {
             Rf3Settings st = platesSettings(m, b, L, w);
             Rf3Lumped& load = st.lumped[1];
             load.port = false;
             load.name = QStringLiteral("load");
-            load.R = k == 0 ? 100 : 30;
-            load.L = k == 0 ? 0 : 5e-9;
-            load.C = k == 0 ? 0 : 2e-12;
+            load.parallel = k == 2;
+            load.R = k == 1 ? 30 : 100;
+            load.L = k == 0 ? 0 : k == 1 ? 5e-9 : 10e-9;
+            load.C = k == 0 ? 0 : k == 1 ? 2e-12 : 1e-12;
             const Rf3Result r = solveRf3(m, b.parameters, *b.topology, b.mesh, st, f);
             QVERIFY2(r.ok(), qPrintable(r.error));
             QCOMPARE(int(r.S.rows()), 1);
             const double omega = 2 * M_PI * f, zc = Eta0 * h / (w * std::sqrt(er)), theta = omega * std::sqrt(er) / C0 * L * 1e-3;
-            const cd zl = 1.0 / load.admittance(omega);
+            const cd zl = k == 0   ? cd(100)
+                          : k == 1 ? 30.0 + J * omega * 5e-9 + 1.0 / (J * omega * 2e-12)
+                                   : 1.0 / (1.0 / 100 + 1.0 / (J * omega * 10e-9) + J * omega * 1e-12);
+            QVERIFY(std::abs(load.admittance(omega) * zl - 1.0) < 1e-12);
             const cd zin = zc * (zl + J * zc * std::tan(theta)) / (zc + J * zl * std::tan(theta));
             const cd s11 = (zin - 50.0) / (zin + 50.0);
             qInfo("load %d: S11 %g%+gj against %g%+gj", k, r.S(0, 0).real(), r.S(0, 0).imag(), s11.real(), s11.imag());
@@ -331,17 +336,23 @@ private slots:
     /// A hollow guide (WR-90, 22.86 x 10.16 mm) between waveguide ports at
     /// 10 GHz: TE10 through, S21 e^-jβL, β = √(k0² - (π/a)²); then a
     /// dielectric step in it (εr 2.2, 15 mm): TE10's impedance ωµ0/β each
-    /// side, a line's S between them.
+    /// side, a line's S between them; then a slab across half its width, 3
+    /// mm from port 1, in a lossy guide (its air of tan δ 0.01, TE10's Im β
+    /// 0.9 % of Re β): the power balance |S11|² + |S21|², TE10 carrying its
+    /// power though it dies along the guide.
     void hollowGuideBetweenWaveguidePorts()
     {
         const double a = 22.86, bb = 10.16, f = 10e9, k0 = 2 * M_PI * f / C0;
         const double beta = std::sqrt(k0 * k0 - std::pow(M_PI / (a * 1e-3), 2));
-        for (int step = 0; step < 2; ++step) {
+        for (int step = 0; step < 3; ++step) {
             const double L = 40;
             Model m = model3d(3);
             addBox(m, QStringLiteral("guide"), 0, L, 0, a, 0, bb);
-            addMaterial(m, QStringLiteral("air"), {QStringLiteral("guide")}, QStringLiteral("1"));
-            if (step) {
+            addMaterial(m, QStringLiteral("air"), {QStringLiteral("guide")}, QStringLiteral("1"), step == 2 ? QStringLiteral("0.01") : QString());
+            if (step == 2) {
+                addBox(m, QStringLiteral("slab"), 3, 12, 0, a / 2, 0, bb);
+                addMaterial(m, QStringLiteral("ptfe"), {QStringLiteral("slab")}, QStringLiteral("2.2"));
+            } else if (step) {
                 addBox(m, QStringLiteral("slab"), 12.5, 27.5, 0, a, 0, bb);
                 addMaterial(m, QStringLiteral("ptfe"), {QStringLiteral("slab")}, QStringLiteral("2.2"));
             }
@@ -361,6 +372,14 @@ private slots:
             QCOMPARE(int(r.S.rows()), 2);
             qInfo("neff %g (%g)", r.ports[0].neff.real(), beta / k0);
             QVERIFY(std::abs(r.ports[0].neff.real() - beta / k0) < 1e-3);
+            if (step == 2) {
+                qInfo("half-width slab: |S11| %g, |S21| %g, balance %g, %g", std::abs(r.S(0, 0)), std::abs(r.S(1, 0)), r.balance[0], r.balance[1]);
+                QVERIFY(std::abs(r.S(0, 0)) > 0.05);
+                QVERIFY(std::abs(r.balance[0] - std::norm(r.S(0, 0)) - std::norm(r.S(1, 0))) < 1e-9);
+                QVERIFY(std::abs(r.balance[1] - std::norm(r.S(0, 1)) - std::norm(r.S(1, 1))) < 1e-9);
+                QVERIFY(r.balance[0] > 0.8 && r.balance[0] < 0.99);
+                continue;
+            }
             cd s11 = 0, s21 = std::exp(-J * beta * L * 1e-3);
             if (step) {
                 const double bd = std::sqrt(2.2 * k0 * k0 - std::pow(M_PI / (a * 1e-3), 2));
@@ -439,6 +458,12 @@ private slots:
         QVERIFY(std::abs(r.ports[0].neff.real() - std::sqrt(er)) < 2e-3);
         QVERIFY(std::abs(r.S(0, 0)) < 5e-3);
         QVERIFY(std::abs(r.S(1, 0) - s21) < 5e-3);
+        // Each port's second mode the eigensolver's spurious one (n_eff some
+        // 0.01 - 0.003j - the cut's TE11 far under its cutoff not found),
+        // carrying no power: the balance the TEM mode's alone, 1 - but the
+        // 4e-5 its column takes.
+        QVERIFY(std::abs(r.balance[0] - std::norm(r.S(0, 0)) - std::norm(r.S(1, 0))) < 1e-9);
+        QVERIFY(std::abs(r.balance[0] - 1) < 1e-4);
     }
 
     /// The fast sweep against each frequency solved exactly: the stub filter
@@ -498,6 +523,9 @@ private slots:
             int reduced = 0;
             for (std::size_t k = 0; k < fs.size(); ++k) {
                 reduced += fast[k].reduced ? 1 : 0;
+                // (Each reduced one's residual under the tolerance: else solved
+                // exactly.)
+                QVERIFY(!fast[k].reduced || fast[k].residual <= st.sweepTolerance);
                 worst = std::max(worst, (fast[k].S - exact[k].S).cwiseAbs().maxCoeff());
                 // (Their fields handed over and let go.)
                 QVERIFY(fast[k].fields.empty());
@@ -576,14 +604,20 @@ private slots:
             QVERIFY(std::abs(*s->global(QStringLiteral("rf.Z21_im")) - z21) < 0.02 * std::abs(z21) + 0.005 * zc);
             QVERIFY(std::abs(*s->global(QStringLiteral("rf.Z11"))) < 1e-6 * zc / std::abs(std::sin(theta)));
             QVERIFY(std::abs(*s->global(QStringLiteral("rf.L"))) < 1e-6);
-            // Its field: |E| between the plates of 1 W fed - some √(2 P Zc)/h
-            // V/m, as the line's standing wave makes it.
+            // Its field: |E| between the plates of 1 W fed (rms), the line's
+            // voltage over h - at port 1 √z0 (1 + S11) of the 1 W wave in,
+            // I1 = (1 - S11)/√z0, V(x) = V1 cos βx - j Zc I1 sin βx.
             const Expression e = Expression::compile(QStringLiteral("rf.normE"), s->pointScope());
             QVERIFY(e.isValid());
             PointEvaluator3 ev(*s);
-            QVERIFY(ev.at(Vec3{1e-3, 1e-3, 0.5e-3}));
-            const double E = ev.eval(e);
-            QVERIFY2(E > 1e3 && E < 1e5, qPrintable(QString::number(E)));
+            const double beta = 2 * M_PI * f * std::sqrt(er) / C0;
+            for (double x : {0.1, 1.0, 20.0, L - 0.1}) {
+                QVERIFY(ev.at(Vec3{x * 1e-3, 1e-3, 0.5e-3}));
+                const double E = ev.eval(e);
+                const cd v1 = std::sqrt(50.0) * (1.0 + S11), i1 = (1.0 - S11) / std::sqrt(50.0);
+                const double want = std::abs(v1 * std::cos(beta * x * 1e-3) - J * zc * i1 * std::sin(beta * x * 1e-3)) / (h * 1e-3);
+                QVERIFY2(std::abs(E - want) < 0.03 * want, qPrintable(QStringLiteral("|E| %1 at x %2 mm against %3").arg(E).arg(x).arg(want)));
+            }
         }
         Node ts = m.make(QStringLiteral("touchstone"));
         const Export3 out = export3(run.solutions, ts, QStringLiteral("line"));
