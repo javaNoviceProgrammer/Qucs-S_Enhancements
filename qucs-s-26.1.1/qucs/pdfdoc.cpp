@@ -19,6 +19,7 @@
 #ifdef QUCS_GPU_VIEW
 #include "rhicanvas.h"
 #endif
+#include "layoutdoc.h"
 #include "links.h"
 #include "misc.h"
 #include "popupmenu.h"
@@ -1764,6 +1765,12 @@ void PdfDoc::buildUi()
     a_penButton = new qucs_s::markup::PenButton(tr("Page"), a_toolbar);
     a_penButton->setProperty("pdfTool", true);
     a_penButton->setFocusPolicy(Qt::NoFocus);
+    // Fit Width beside the pen, in the layout tab's Fit icon (as the
+    // presentation viewer has it).
+    a_fitWidthButton = toolButton(a_toolbar, LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Fit), tr("Fit Width: the pages as wide as the view"));
+    a_fitWidthButton->setObjectName(QStringLiteral("pdfFitWidth"));
+    a_fitWidthButton->setAccessibleName(tr("Fit Width"));
+    connect(a_fitWidthButton, &QToolButton::clicked, this, [this] { a_view->setFit(PageView::Fit::Width); });
     a_menuButton = toolButton(a_toolbar, glyph(GlyphIcon::More), tr("More"));
     a_menuButton->setPopupMode(QToolButton::InstantPopup);
     auto* menu = new QMenu(a_menuButton);
@@ -1787,6 +1794,7 @@ void PdfDoc::buildUi()
     bar->addStretch(1);
     bar->addWidget(a_digitizeButton);
     bar->addWidget(a_penButton);
+    bar->addWidget(a_fitWidthButton);
     bar->addWidget(a_findButton);
     bar->addWidget(a_menuButton);
     layout->addWidget(a_toolbar);
