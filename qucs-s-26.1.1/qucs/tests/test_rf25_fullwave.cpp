@@ -1559,9 +1559,15 @@ private slots:
     // every entry was a sum over the panels, which a compressed fill asked for
     // millions of times a frequency - all but the whole of the strips' time;
     // P's products now take it as U (V^T x).
+    // (And lossy and conducting, its correction solved again at each
+    //  frequency: the same.)
     void aCorrectionHeldAsItsFactorsIsTheCorrection()
     {
-        const rf::Stack st = grounded(9.8, 100e-6);
+        QFETCH(bool, lossy);
+        rf::Stack st = grounded(9.8, 100e-6, lossy ? 0.02 : 0.0);
+        if (lossy)
+            for (rf::Layer& l : st.layers)
+                if (l.kind == rf::Layer::Substrate) l.sigma = 0.2;
         const rf::Conductor line = strip(0, 0, 1000, 50);
         const rf::Mesh mesh = meshed({line}, 4, 100e-6);
         QList<rf::FullWave> solved;
@@ -1587,6 +1593,12 @@ private slots:
                      qPrintable(QStringLiteral("%1 GHz: factored against whole %2 compressed, %3 dense; compressed against dense %4")
                                     .arg(k == 0 ? 5 : 20).arg(compressed).arg(dense).arg(across)));
         }
+    }
+    void aCorrectionHeldAsItsFactorsIsTheCorrection_data()
+    {
+        QTest::addColumn<bool>("lossy");
+        QTest::newRow("lossless") << false;
+        QTest::newRow("lossy and conducting") << true;
     }
 
     // A port's face is its conductor's whole side, though corners on it split
@@ -1814,6 +1826,57 @@ private slots:
                 }
             const rf::FullWave g = rf::fullWaveOf(mesh, conductors, magnetic, {edgePort(QPointF(0, 50)), edgePort(QPointF(600, 50))}, {5e9}, 1e-6, &control);
             QVERIFY2(!g.ok() && g.problems.join(' ').contains(QStringLiteral("SUB is magnetic and ends at its shapes")), qPrintable(why(g)));
+        }
+    }
+
+    // A lossy or conducting layer that ends is lossy inside its shapes and
+    // what is beyond them - air - outside. Its slab, beyond's permittivity,
+    // kept the layer's tan delta and conductivity everywhere, and its
+    // shapes' correction was of the permittivity alone: the layer as one
+    // shape over everything read a microstrip's |S21| 0.993744 where the
+    // layer everywhere reads 0.995596 (tan delta 0.05), and 0.969617 where
+    // it reads 0.981958 (0.5 S/m), its S11's imaginary part twice.
+    void aLossyLayerThatEndsIsLossyInsideItsShapes()
+    {
+        const QList<rf::Conductor> conductors{strip(0, 0, 600, 100)};
+        const rf::Mesh mesh = meshed(conductors, 2, 100e-6, 4);
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 50)), edgePort(QPointF(600, 50))};
+        rf::FullWaveControl over, band;
+        over.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(-2000, -2000, 4600, 4100))}, 1.0};
+        band.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(-100, -60, 800, 220))}, 1.0};
+        const rf::FullWave air = rf::fullWaveOf(mesh, conductors, grounded(1, 100e-6, 0, 1e-6, 5.8e7), ports, {5e9});
+        QVERIFY2(air.ok(), qPrintable(why(air)));
+        const double inAir = std::abs(air.s.at(0).at(1).at(0));
+        for (const auto& [tand, sigma] : {std::pair{0.0, 0.0}, std::pair{0.05, 0.0}, std::pair{0.0, 0.5}}) {
+            rf::Stack stack = grounded(4, 100e-6, tand, 1e-6, 5.8e7);
+            for (rf::Layer& l : stack.layers)
+                if (l.kind == rf::Layer::Substrate) l.sigma = sigma;
+            const rf::FullWave everywhere = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9});
+            const rf::FullWave shaped = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9}, 1e-6, &over);
+            const rf::FullWave banded = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9}, 1e-6, &band);
+            QVERIFY2(everywhere.ok() && shaped.ok() && banded.ok(), qPrintable(why(everywhere) + why(shaped) + why(banded)));
+            QVERIFY2(shaped.lines.join(' ').contains(QStringLiteral("SUB ends at its shapes and is lossy or conducts")) == (tand > 0 || sigma > 0),
+                     qPrintable(shaped.lines.join(" | ")));
+            const Complex e11 = everywhere.s.at(0).at(0).at(0), s11 = shaped.s.at(0).at(0).at(0), b11 = banded.s.at(0).at(0).at(0);
+            const double e21 = std::abs(everywhere.s.at(0).at(1).at(0)), s21 = std::abs(shaped.s.at(0).at(1).at(0)),
+                         b21 = std::abs(banded.s.at(0).at(1).at(0));
+            const QString said = QStringLiteral("tan delta %1, %2 S/m: |S21| everywhere %3, as one shape %4, a band %5 (air %6); "
+                                                "S11 (%7, %8), (%9, %10), (%11, %12)")
+                                     .arg(tand).arg(sigma).arg(e21, 0, 'f', 6).arg(s21, 0, 'f', 6).arg(b21, 0, 'f', 6).arg(inAir, 0, 'f', 6)
+                                     .arg(e11.real(), 0, 'f', 5).arg(e11.imag(), 0, 'f', 5).arg(s11.real(), 0, 'f', 5)
+                                     .arg(s11.imag(), 0, 'f', 5).arg(b11.real(), 0, 'f', 5).arg(b11.imag(), 0, 'f', 5);
+            // As one shape over everything, the layer everywhere: S to 1e-4
+            // (it read S11 0.0018 and 0.05 apart, the lossless 2e-5).
+            double apart = 0;
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j) apart = std::max(apart, std::abs(shaped.s.at(0).at(i).at(j) - everywhere.s.at(0).at(i).at(j)));
+            QVERIFY2(apart < 1e-4, qPrintable(said));
+            // As a band under the strip, what it loses between air's and the
+            // layer everywhere's.
+            const auto lost = [](const rf::FullWave& w) { return 1 - std::norm(w.s.at(0).at(0).at(0)) - std::norm(w.s.at(0).at(1).at(0)); };
+            if (tand > 0 || sigma > 0)
+                QVERIFY2(lost(banded) > lost(air) && lost(banded) < lost(everywhere),
+                         qPrintable(said + QStringLiteral(": lost %1, air %2, everywhere %3").arg(lost(banded)).arg(lost(air)).arg(lost(everywhere))));
         }
     }
 

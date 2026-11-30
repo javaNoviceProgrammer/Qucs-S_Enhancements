@@ -1194,6 +1194,14 @@ struct Context {
     /// ended layer as inside its shapes where its centre is within them -
     /// over the background's. Empty: one everywhere.
     QList<double> profileScale;
+    /// Where a layer that ends is lossy or conducts (DielectricCorrection::
+    /// lossy()) and profileScale is kept: each cell's stack there in
+    /// profileLayers (-1: none), each ended layer inside its shapes where its
+    /// centre is within them - lossless, and as it is, lossy - at its height
+    /// profileHeight. Kernels::profileLoss is made of them.
+    QList<int> profileKey;
+    QList<Layers> profileLossless, profileLossy;
+    QList<double> profileHeight;
     /// Each run in the plane's own on its metal's other face, where the
     /// metal is solved as its two (thickened()); -1 on a sheet.
     QList<int> twin;
@@ -1401,6 +1409,8 @@ void staticPair(const Context& c, int a, int b, double* direct, double* image)
 }
 
 double staticPotential(const Context& c, int i, int j);
+double staticPotentialOf(const Context& c, int i, int j, bool plain = false);
+bool dearPotential(const Context& c, int i, int j);
 
 /// staticPairWithLid() of run a and run b's mirror in a plane of symmetry
 /// (Context::symAxis): b's parts - its sub-strips graded to its edges -
@@ -1599,6 +1609,15 @@ struct Kernels {
     /// A box's guide's slow modes, each pair of heights' (as greens): the
     /// scalar kernel's and the vector's.
     QList<QList<GuideMode>> boxScalar, boxVector;
+    /// The layers that end at this frequency, where one of theirs is lossy
+    /// or conducts (DielectricCorrection::atFrequency()): what P takes in
+    /// place of the context's static correction. Null where none is.
+    std::shared_ptr<const ComplexCorrection> lossy;
+    /// With it, each cell's profileScale's change where the layers inside
+    /// their shapes there are lossy (Context::profileKey): the singular
+    /// term's strength with them lossy over the background's less with them
+    /// lossless, at this frequency. Empty: none.
+    QList<Complex> profileLoss;
     QStringList problems;
 
     /// Made on as many as \a threads threads, a distance of a Green's
@@ -1660,6 +1679,29 @@ private:
 Kernels::Kernels(const Context& context, double frequency, int threads)
     : c(context), f(frequency), jw(0, 2 * M_PI * frequency)
 {
+    // (A lossy or conducting layer that ends: its shapes' correction with
+    //  their contrast complex at this frequency, its panels solved again.)
+    if (c.corrected && c.dielectric.lossy()) lossy = std::make_shared<const ComplexCorrection>(c.dielectric.atFrequency(f));
+    // (And the edge profile's change there, Context::profileScale, of the
+    //  singular term's strength with the layers lossy: the real one, made
+    //  of their permittivity alone, read 6 % more loss on a microstrip over
+    //  a lossy or conducting layer as one shape over everything than over
+    //  the layer everywhere.)
+    if (!c.profileKey.isEmpty()) {
+        QList<Complex> ofKey;
+        for (int k = 0; k < c.profileLossy.size(); ++k) {
+            const double z = c.profileHeight.at(k);
+            const WaveGreen lossyThere(c.profileLossy.at(k), z, z, f, 1e-3), losslessThere(c.profileLossless.at(k), z, z, f, 1e-3),
+                background(c.layers, z, z, f, 1e-3);
+            const Complex b = background.scalarTerm().coefficient;
+            ofKey << (lossyThere.ok() && losslessThere.ok() && background.ok() && std::abs(b) > 0
+                          ? (lossyThere.scalarTerm().coefficient - losslessThere.scalarTerm().coefficient) / b
+                          : Complex(0, 0));
+        }
+        profileLoss = QList<Complex>(c.nc, Complex(0, 0));
+        for (int i = 0; i < c.nc && i < c.profileKey.size(); ++i)
+            if (c.profileKey.at(i) >= 0) profileLoss[i] = ofKey.at(c.profileKey.at(i));
+    }
     // The retarded Green's functions of each pair of heights; and a via's
     // kernels, one for each of the stack's vias the mesh has - its coupling
     // to every via, and its potential at every metal height. One after
@@ -1751,7 +1793,17 @@ Complex Kernels::potential(int i, int j, double pij, double pji) const
     Complex atCentres(0, 0);
     bool made = false;
     const auto oneWay = [this, &g, &t, &retarded, &atCentres, &made, rho, scale](int to, int from, double stat) {
-        const Complex v = t.coefficient / (2 * M_PI) * (stat + retarded);
+        // (A lossy layer that ends: what its edge profile's scale changes
+        //  with the layer lossy, Kernels::profileLoss - the static part
+        //  plain + s (parts - plain), s the two cells' mean scale.)
+        Complex part = stat;
+        if (!profileLoss.isEmpty()) {
+            const Complex change = 0.5 * (profileLoss.at(to) + profileLoss.at(from));
+            const double s = 0.5 * (c.profileScale.at(to) + c.profileScale.at(from));
+            if (change != Complex(0, 0) && s != 0 && dearPotential(c, to, from))
+                part += change * (stat - staticPotentialOf(c, to, from, true)) / s;
+        }
+        const Complex v = t.coefficient / (2 * M_PI) * (part + retarded);
         const double longest = std::max(c.rect.at(from).width(), c.rect.at(from).height());
         const bool centred = to != from && longest * longest < kCentreBound * scale * scale;
         if (!centred) return v + remainderOver(g, c.rect.at(from), c.seenFrom(from, c.centre.at(to)), scale);
@@ -1769,6 +1821,7 @@ Complex Kernels::potential(int i, int j, double pij, double pji) const
     //  millions of them - all but the whole of a calibration strip's time
     //  over a layer that ends. P's products add it as U (V^T x) instead -
     //  addFactored() -, the near field's LU and a dense column take it apart.)
+    if (lossy != nullptr) return lossy->factored ? boxed : boxed + lossy->at(i, j);
     return c.corrected && !c.dielectric.factored ? boxed + c.dielectric.at(i, j) : boxed;
 }
 
@@ -2472,7 +2525,12 @@ void potentialColumn(const Context& c, const Kernels& k, MatrixC& p, int j)
 {
     for (int i = 0; i <= j; ++i) p(i, j) = k.potential(i, j, c.pStatic(i, j), c.pStatic(j, i));
     // (A correction held as its factors, its column in one product.)
-    if (c.corrected && c.dielectric.factored) {
+    if (k.lossy != nullptr) {
+        if (k.lossy->factored) {
+            const Eigen::VectorXcd column = k.lossy->u.topRows(j + 1) * k.lossy->v.row(j).transpose();
+            for (int i = 0; i <= j; ++i) p(i, j) += column[i];
+        }
+    } else if (c.corrected && c.dielectric.factored) {
         const Eigen::VectorXd column = c.dielectric.u.topRows(j + 1) * c.dielectric.v.row(j).transpose();
         for (int i = 0; i <= j; ++i) p(i, j) += column[i];
     }
@@ -2480,9 +2538,14 @@ void potentialColumn(const Context& c, const Kernels& k, MatrixC& p, int j)
 
 /// \a y += the correction of the layers that end, held as its factors, times
 /// \a x: U (V^T x), which Kernels::potential() leaves out. Nothing where it
-/// is held whole (its entries in P's) or there is none.
-void addFactored(const Context& c, const VectorC& x, VectorC& y)
+/// is held whole (its entries in P's) or there is none. A frequency's
+/// complex one, \a lossy (Kernels::lossy), where given, in its place.
+void addFactored(const Context& c, const ComplexCorrection* lossy, const VectorC& x, VectorC& y)
 {
+    if (lossy != nullptr) {
+        if (lossy->factored) y += lossy->u * (lossy->v.transpose() * x);
+        return;
+    }
     if (!c.corrected || !c.dielectric.factored) return;
     const Eigen::VectorXd re = c.dielectric.v.transpose() * x.real(), im = c.dielectric.v.transpose() * x.imag();
     y.real() += c.dielectric.u * re;
@@ -2556,10 +2619,11 @@ bool dearPotential(const Context& c, int i, int j)
 /// Cell \a i's potential of a unit charge spread over cell \a j, at i's
 /// centre - or \a shift (m) from it along i's longest side, in i's own
 /// frame, its parts moved with it.
-double staticPotentialAt(const Context& c, int i, int j, double shift)
+double staticPotentialAt(const Context& c, int i, int j, double shift, bool plain = false)
 {
-    const bool partsI = i < c.charges.size() && !c.charges.at(i).isEmpty();
-    const bool partsJ = j < c.charges.size() && !c.charges.at(j).isEmpty();
+    // (\a plain: the cells' own rectangles alone, their parts not taken.)
+    const bool partsI = !plain && i < c.charges.size() && !c.charges.at(i).isEmpty();
+    const bool partsJ = !plain && j < c.charges.size() && !c.charges.at(j).isEmpty();
     const bool alongX = c.rect.at(i).width() >= c.rect.at(i).height();
     const double turn = i < c.angle.size() ? c.angle.at(i) : 0.0;
     const QPointF own = alongX ? QPointF(shift, 0) : QPointF(0, shift);
@@ -2600,7 +2664,7 @@ double staticPotentialAt(const Context& c, int i, int j, double shift)
     return scaledParts(rectanglePotential(c.rect.at(j), seen, std::abs(c.cellZ.at(i) - c.cellZ.at(j))), parts);
 }
 
-double staticPotentialOf(const Context& c, int i, int j)
+double staticPotentialOf(const Context& c, int i, int j, bool plain)
 {
     // A near pair of cells of unlike lengths - a long cell beside a gap and
     // the shorter ones beside it -: the larger's mean potential of the
@@ -2618,7 +2682,7 @@ double staticPotentialOf(const Context& c, int i, int j)
     //  with the cells smoothly: a shape drawn whole and as pieces, its
     //  outline a nanometre apart, read Z 2e-6 apart at a sharp cut, where
     //  it is the same to 1e-7.)
-    const double here = staticPotentialAt(c, i, j, 0);
+    const double here = staticPotentialAt(c, i, j, 0, plain);
     if (i == j) return here;
     const double si = std::max(c.rect.at(i).width(), c.rect.at(i).height());
     const double sj = std::max(c.rect.at(j).width(), c.rect.at(j).height());
@@ -2629,7 +2693,7 @@ double staticPotentialOf(const Context& c, int i, int j)
     const int big = si > sj ? i : j, small = big == i ? j : i;
     const auto midpoints = [&](int n) {
         double sum = 0;
-        for (int k = 0; k < n; ++k) sum += staticPotentialAt(c, big, small, (-0.5 + (k + 0.5) / n) * length);
+        for (int k = 0; k < n; ++k) sum += staticPotentialAt(c, big, small, (-0.5 + (k + 0.5) / n) * length, plain);
         return sum / n;
     };
     const double count = std::clamp(2 * length / shorter, 2.0, 32.0);
@@ -3531,6 +3595,8 @@ struct System {
     /// A^T P A / jw with the rest; false where the charges are unknowns of
     /// their own (kAugmentedFrom), the runs' part of that system alone.
     bool charges = true;
+    /// The frequency's complex correction (Kernels::lossy), or null.
+    const ComplexCorrection* lossy = nullptr;
     void operator()(const VectorC& x, VectorC& y) const;
 };
 
@@ -3556,7 +3622,7 @@ void System::operator()(const VectorC& x, VectorC& y) const
             q[c.head.at(a)] -= x[a];
         }
         p.multiply(q, v);
-        addFactored(c, q, v);
+        addFactored(c, lossy, q, v);
         // (Divided, not overJw(): one a run, against the dense system's one
         //  a term, its cost is nothing.)
         for (int a = 0; a < c.nr; ++a) y[a] += ((c.tail.at(a) >= 0 ? v[c.tail.at(a)] : Complex(0, 0)) - v[c.head.at(a)]) / jw;
@@ -3614,7 +3680,10 @@ Eigen::SparseMatrix<Complex> nearField(const Context& c, const Compression& z, c
         const QPair<int, int>& q = z.nearCells.at(n);
         // (A correction held as its factors, its near pairs' entries here -
         //  made once, plan().)
-        const Complex v = k.potential(q.first, q.second) + (z.nearCorrection.isEmpty() ? 0.0 : z.nearCorrection.at(n));
+        const Complex v = k.potential(q.first, q.second)
+                          + (k.lossy != nullptr ? (k.lossy->factored ? k.lossy->at(q.first, q.second) : Complex(0, 0))
+                             : z.nearCorrection.isEmpty() ? Complex(0, 0)
+                                                          : Complex(z.nearCorrection.at(n), 0));
         terms.emplace_back(q.first, q.second, v);
         if (q.first != q.second) terms.emplace_back(q.second, q.first, v);
     }
@@ -3777,9 +3846,13 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
             if (t < 0 || h < 0) continue;
             // (With a correction held as its factors, its four entries too:
             //  potential() leaves it to P's products - addFactored().)
-            const double factored = c.corrected && c.dielectric.factored ? c.dielectric.at(t, t) - c.dielectric.at(t, h)
-                                                                               - c.dielectric.at(h, t) + c.dielectric.at(h, h)
-                                                                         : 0.0;
+            const Complex factored = k.lossy != nullptr
+                                         ? (k.lossy->factored ? k.lossy->at(t, t) - k.lossy->at(t, h) - k.lossy->at(h, t) + k.lossy->at(h, h)
+                                                              : Complex(0, 0))
+                                         : Complex(c.corrected && c.dielectric.factored ? c.dielectric.at(t, t) - c.dielectric.at(t, h)
+                                                                                              - c.dielectric.at(h, t) + c.dielectric.at(h, h)
+                                                                                        : 0.0,
+                                                   0);
             const Complex charge = overJw(k.potential(t, t) - k.potential(t, h) - k.potential(h, t) + k.potential(h, h) + factored, jw);
             const Filament& run = c.runs.at(a);
             const Complex own = run.width > 0 ? sheetImpedance(run.sigma, run.thickness, f) * (run.length() / run.width) : Complex(0, 0);
@@ -3809,7 +3882,7 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         augmented = false;
         out.augmentedShortAt = *shortAt;
     }
-    System system{c, z, kx, ky, p, phi, g, d, jw, !augmented};
+    System system{c, z, kx, ky, p, phi, g, d, jw, !augmented, k.lossy.get()};
     fem::SparseLu<Complex> lu;
     const Operator precondition = [&lu](const VectorC& x, VectorC& y) { y = lu.solve(x); };
 
@@ -3820,7 +3893,7 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         const VectorC dq = c.drive.col(q);
         VectorC t = VectorC::Zero(nc);
         p.multiply(dq, t);
-        addFactored(c, dq, t);
+        addFactored(c, k.lossy.get(), dq, t);
         pd.col(q) = t;
         if (nv == 0) continue;
         VectorC u = VectorC::Zero(nv);
@@ -3848,10 +3921,10 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
     // along the runs it was all of theirs; preconditioned by the near field
     // in that basis, its blocks factorized apart (below).
     const int na = nr + nc;
-    const auto pOf = [&p, &c, nc](const VectorC& q) {
+    const auto pOf = [&p, &c, &k, nc](const VectorC& q) {
         VectorC v = VectorC::Zero(nc);
         p.multiply(q, v);
-        addFactored(c, q, v);
+        addFactored(c, k.lossy.get(), q, v);
         return v;
     };
     const LoopTree loops(c);
@@ -5902,7 +5975,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             charged << cell;
         }
         c.dielectric = dielectricCorrection(dielectricPlanned, charged, nc > mostDenseCorrection(),
-                                            control != nullptr ? control->stop : nullptr);
+                                            control != nullptr ? control->stop : nullptr, 0, {}, true);
         if (control != nullptr && control->stop != nullptr && control->stop->load()) return FullWave();
         if (!c.dielectric.ok()) {
             out.problems << c.dielectric.problems;
@@ -5920,6 +5993,17 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                 given << l->name;
                 values << QStringLiteral("%1 eps_r %2 at %3 GHz").arg(l->name).arg(l->epsr, 0, 'g', 4).arg(l->dispersionAt / 1e9, 0, 'g', 4);
             }
+        // (A lossy or conducting one: its correction solved again at each
+        //  frequency, its contrast complex - said, for the time it takes.)
+        if (c.dielectric.lossy()) {
+            QStringList lossy;
+            for (const DielectricPlan::Region& r : std::as_const(dielectricPlanned.regions))
+                if ((r.tand > 0 || r.sigma > 0) && !lossy.contains(r.layer)) lossy << r.layer;
+            c.dielectricLines << tr("%1 ends at its shapes and is lossy or conducts: its loss and conduction are inside its shapes "
+                                    "alone, the correction for them solved again at each frequency (%2 panels).")
+                                     .arg(lossy.join(QStringLiteral(", ")))
+                                     .arg(c.dielectric.panels);
+        }
         if (!given.isEmpty())
             c.dielectricLines << tr("%1 ends at its shapes, and is dispersive: inside them it is taken at its permittivity as "
                                     "given (%2), at every frequency - the correction for a layer that ends is made once, of "
@@ -5935,6 +6019,8 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         bool any = false;
         QList<double> scale(nc, 1.0);
         QHash<QString, double> known;
+        QHash<QString, int> lossyKey;
+        QList<int> keyOf(nc, -1);
         for (int i = 0; i < nc; ++i) {
             // (Every cell's, a profiled cell's pair with one that is not
             //  scaled by both: Context::profileScale.)
@@ -5951,11 +6037,33 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                 const WaveGreen there(local, zOf.at(i), zOf.at(i), 1e6, 1e-3), background(c.layers, zOf.at(i), zOf.at(i), 1e6, 1e-3);
                 const Complex b = background.scalarTerm().coefficient;
                 known.insert(key, there.ok() && background.ok() && std::abs(b) > 0 ? (there.scalarTerm().coefficient / b).real() : 1.0);
+                // (Lossy: the same stack with the layers' loss, its strength
+                //  taken at each frequency - Kernels::profileLoss.)
+                if (c.dielectric.lossy()) {
+                    Layers lossyThere = local;
+                    for (int r = 0; r < dielectricPlanned.regions.size() && r < 30; ++r)
+                        if (mask & (1 << r)) {
+                            Layers::Slab& slab = lossyThere.slabs[dielectricPlanned.regions.at(r).slab];
+                            slab.tand = dielectricPlanned.regions.at(r).tand;
+                            slab.sigma = dielectricPlanned.regions.at(r).sigma;
+                        }
+                    lossyKey.insert(key, int(c.profileLossy.size()));
+                    c.profileLossless << local;
+                    c.profileLossy << lossyThere;
+                    c.profileHeight << zOf.at(i);
+                }
             }
             scale[i] = known.value(key);
+            if (lossyKey.contains(key)) keyOf[i] = lossyKey.value(key);
             any = any || scale.at(i) != 1.0;
         }
         if (any) c.profileScale = scale;
+        if (any && !c.profileLossy.isEmpty()) c.profileKey = keyOf;
+        else {
+            c.profileLossless.clear();
+            c.profileLossy.clear();
+            c.profileHeight.clear();
+        }
     }
     for (int a = 0; a < nr; ++a) c.hRun[a] = a < c.planar ? heightIndex(c.runs.at(a).z0) : -1;
     // Each port's own path to the cells it drives (PortPath): up from the
@@ -6156,7 +6264,9 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         // frequency (measured in the app: 258 MB at 3588 runs over 1800
         // cells, 266 each of three at once) -, the threads they leave shared
         // out between them to fill their systems.
-        const double perFrequency = 16.0 * (double(nr) * nr + double(nc) * nc) + 1e6;
+        // (And a lossy layer that ends, its correction solved again at each
+        //  frequency: DielectricCorrection::bytesAtFrequency().)
+        const double perFrequency = 16.0 * (double(nr) * nr + double(nc) * nc) + 1e6 + c.dielectric.bytesAtFrequency();
         side = std::min({threads, nf, std::max(1, int(sweepMemory() / perFrequency))});
         // The systems factorized as L D L^T where the machine would solve
         // kSymmetricFrom frequencies or more at once: what the machine has,
@@ -6184,7 +6294,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                                 .arg(nr).arg(nc).arg(z.estimate / 1e9, 0, 'g', 3).arg(budget / 1e9, 0, 'g', 3);
             return out;
         }
-        side = std::min({threads, nf, std::max(1, int(budget / z.estimate))});
+        side = std::min({threads, nf, std::max(1, int(budget / (z.estimate + c.dielectric.bytesAtFrequency())))});
         // (Every frequency's static parts of the pairs that make them dear,
         //  made once: in what a tenth of the budget holds, 2 GB at most.)
         if (control == nullptr || control->staticCache) cacheStatics(c, z, threads, std::min(2e9, 0.1 * budget));

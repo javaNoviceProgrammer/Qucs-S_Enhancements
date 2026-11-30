@@ -74,7 +74,9 @@
 #include <QStringList>
 
 #include <atomic>
+#include <complex>
 #include <functional>
+#include <memory>
 
 namespace qucs_s::rf25 {
 
@@ -122,6 +124,9 @@ struct DielectricPlan {
         QString layer;
         int slab = -1;           ///< its slab of the background
         double delta = 0;        ///< eps_r as it is less the background's, there
+        /// The layer's loss tangent and conductivity (S/m), inside its shapes
+        /// alone: the background's slab is what is beyond them, lossless.
+        double tand = 0, sigma = 0;
         bool inside = true;      ///< the region is the layer's shapes
         QList<QPolygonF> outline;   ///< m, within the box
     };
@@ -137,6 +142,18 @@ struct DielectricPlan {
 /// \a layers (layersOf() of the stack) with \a extents, round conductors
 /// whose box is \a around (m): the background and the regions.
 DielectricPlan dielectricPlan(const Layers& layers, const QList<Extent>& extents, const QRectF& around);
+
+/// The correction at one frequency where a region's layer is lossy or
+/// conducts (DielectricCorrection::atFrequency()): complex, symmetric.
+struct ComplexCorrection {
+    Eigen::MatrixXcd delta;
+    Eigen::MatrixXcd u, v;
+    bool factored = false;
+    /// y += delta x (dense or factored).
+    void apply(const Eigen::VectorXcd& x, Eigen::VectorXcd& y) const;
+    /// Its entry (i, j).
+    std::complex<double> at(int i, int j) const;
+};
 
 /// What the conductors see of the plan's regions.
 struct DielectricCorrection {
@@ -154,6 +171,28 @@ struct DielectricCorrection {
     void apply(const Eigen::VectorXd& x, Eigen::VectorXd& y) const;
     /// Its entry (i, j).
     double at(int i, int j) const;
+    /// Where a region's layer is lossy or conducts, and it was asked for
+    /// (dielectricCorrection()'s \a frequencies): its panels' system with
+    /// each panel's contrast taken out, to be solved again at a frequency
+    /// with the contrast complex.
+    struct Panels {
+        Eigen::MatrixXd field;     ///< nb x nb: M = diag(overArea) - diag(contrast) field
+        Eigen::MatrixXd charge;    ///< nb x nc: T = diag(contrast) charge
+        Eigen::MatrixXd onCells;   ///< nc x nb: the panels' potential at the cells
+        Eigen::VectorXd overArea;  ///< 1/m^2
+        QList<int> region;         ///< each panel's
+        /// Each region's eps_r inside its shapes and beyond, its loss
+        /// tangent and conductivity (S/m).
+        QList<double> inside, beyond, tand, sigma;
+    };
+    std::shared_ptr<const Panels> kept;
+    bool lossy() const { return kept != nullptr; }
+    /// At \a frequency (Hz), each region's contrast eps0 eps_r (1 - j tan
+    /// delta) - j sigma/omega less beyond's: what lossy() keeps solved again.
+    ComplexCorrection atFrequency(double frequency) const;
+    /// What atFrequency() takes while it solves (bytes): nothing where it
+    /// is not lossy().
+    double bytesAtFrequency() const;
 };
 
 /*!
@@ -165,9 +204,10 @@ struct DielectricCorrection {
  */
 DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QList<ChargedCell>& cells, bool factored = false,
                                           const std::atomic_bool* stop = nullptr, int mostPanels = 0,
-                                          const std::function<void(int, int)>& progress = {});
+                                          const std::function<void(int, int)>& progress = {}, bool frequencies = false);
 // (\a progress: how many of its Green's functions are built, of all; then
-//  -1 of all while its panels' system is solved.)
+//  -1 of all while its panels' system is solved. \a frequencies: a lossy
+//  or conducting region's panels kept for atFrequency().)
 
 /// The most panels a correction sets up: 8000 (a dense system of half a
 /// gigabyte), or what setDielectricMostPanels() set - 0 the build's again.
