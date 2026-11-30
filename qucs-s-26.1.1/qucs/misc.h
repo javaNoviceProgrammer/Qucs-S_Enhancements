@@ -281,6 +281,13 @@ namespace misc {
   /// Kills \a process at once, and the rest of its group with it when it
   /// leads one of its own (ownProcessGroup()); never Qucs-S's group.
   void killProcessGroup(QProcess* process);
+  /// The groups of processes ownProcessGroup() gave one, while they run. A
+  /// terminal's Ctrl+C, quit key or hangup, and a SIGTERM, reach Qucs-S's group
+  /// alone: these are killed before Qucs-S ends of it (where nothing else
+  /// handles the signal - nohup's ignored hangup stays ignored).
+  QList<qint64> ownProcessGroups();
+  /// Kills them all now (what the signals do).
+  void killOwnProcessGroups();
   QString getIconPath(const QString &file);
   bool isDarkTheme();
   /// The paper of the schematic canvas: the background colour from the

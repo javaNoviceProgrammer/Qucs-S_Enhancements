@@ -284,6 +284,7 @@ void Registry::update(const QString& id, const std::function<void(Job&)>& change
         if (!job.began.isValid()) job.began = job.ended;
         job.canStop = false;
         e->stop = {};
+        e->kill = {};
     } else if (job.status != Status::Queued && !job.began.isValid()) {
         job.began = QDateTime::currentDateTime();
     }
@@ -344,8 +345,9 @@ bool Registry::ask(const QString& id, QString* why, bool kill)
         job.stopAsked = true;
     });
     if (!asked()) {
-        stopRefused(id, tr("It could not be asked to stop."));
-        return refuse(tr("It could not be asked to stop."));
+        const QString no = kill ? tr("It could not be killed.") : tr("It could not be asked to stop.");
+        stopRefused(id, no);
+        return refuse(no);
     }
     waitForEnd(id, serial);
     return true;

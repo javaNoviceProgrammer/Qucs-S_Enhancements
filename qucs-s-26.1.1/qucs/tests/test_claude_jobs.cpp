@@ -489,6 +489,22 @@ private slots:
         QCOMPARE(asked, QStringList({"kill"}));
         QCOMPARE(Registry::instance().job(id)->status, Status::Stopping);
         QVERIFY(Registry::instance().job(id)->stopAsked);
+        // Killed while it stops: its patience from the kill, not the stop.
+        QTRY_COMPARE_WITH_TIMEOUT(Registry::instance().job(id)->status, Status::Running, 5000);
+        Registry::instance().setPatience(2000);
+        QVERIFY(Registry::instance().stop(id));
+        QTest::qWait(1500);
+        QVERIFY(Registry::instance().kill(id));
+        QTest::qWait(1000);   // (2.5 s from the stop, 1 s from the kill)
+        QCOMPARE(Registry::instance().job(id)->status, Status::Stopping);
+        QTRY_COMPARE_WITH_TIMEOUT(Registry::instance().job(id)->status, Status::Running, 5000);
+        Registry::instance().setPatience(300);
+        // Refused at once: said as a kill.
+        killable = false;
+        QVERIFY(!Registry::instance().kill(id, &why));
+        QCOMPARE(why, QStringLiteral("It could not be killed."));
+        QCOMPARE(Registry::instance().job(id)->status, Status::Running);
+        killable = true;
         // With none of its own, Kill asks its stop.
         int stops = 0;
         const QString plain = aJob("Plain", -1, [&stops] {
@@ -791,7 +807,7 @@ private slots:
         w->table()->selectRow(w->rowOf(refusing));
         QVERIFY(kill->isEnabled());
         QVERIFY(!w->killChosen());
-        QCOMPARE(w->summary()->text(), QStringLiteral("It could not be asked to stop."));
+        QCOMPARE(w->summary()->text(), QStringLiteral("It could not be killed."));
         QCOMPARE(Registry::instance().job(refusing)->status, Status::Running);
         // The first, chosen and then hidden by the filter: off.
         w->table()->selectRow(w->rowOf(a));

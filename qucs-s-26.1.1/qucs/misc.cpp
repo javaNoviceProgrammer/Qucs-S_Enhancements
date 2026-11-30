@@ -28,6 +28,7 @@
 #include "misc.h"
 
 #include <atomic>
+#include <memory>
 #include "ink.h"
 #include "apptheme.h"
 #include "main.h"
@@ -1136,14 +1137,102 @@ VersionTriplet::VersionTriplet(const QString& version) {
   patch = vl.value(2).toUInt();
 }
 
+#ifndef Q_OS_WIN
+namespace {
+// The groups running, read in a signal handler: a fixed array, no locks.
+// (Beyond what it holds a group is still killed by Kill, not by a signal.)
+std::atomic<pid_t> g_groups[256];
+
+void killGroups()
+{
+    for (std::atomic<pid_t>& g : g_groups)
+        if (const pid_t pid = g.load(); pid > 0) ::kill(-pid, SIGKILL);
+}
+
+void onEndingSignal(int sig)
+{
+    killGroups();
+    // (SA_RESETHAND: the default now, Qucs-S ended by the signal as before.)
+    ::raise(sig);
+}
+
+void handleEndingSignals()
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    for (const int sig : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
+        struct sigaction old {};
+        // (Default: none set. SA_SIGINFO may be left from a handler the
+        // program that started Qucs-S had - exec resets the handler alone.)
+        if (::sigaction(sig, nullptr, &old) != 0 || old.sa_handler != SIG_DFL) continue;
+        struct sigaction sa {};
+        sa.sa_handler = onEndingSignal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESETHAND;
+        ::sigaction(sig, &sa, nullptr);
+    }
+}
+
+void remember(pid_t pid, pid_t was)
+{
+    if (was > 0)
+        for (std::atomic<pid_t>& g : g_groups) {
+            pid_t expected = was;
+            if (g.compare_exchange_strong(expected, 0)) break;
+        }
+    if (pid > 0)
+        for (std::atomic<pid_t>& g : g_groups) {
+            pid_t expected = 0;
+            if (g.compare_exchange_strong(expected, pid)) break;
+        }
+}
+} // namespace
+#endif
+
 void misc::ownProcessGroup(QProcess* process)
 {
 #ifndef Q_OS_WIN
     if (process == nullptr) return;
+    handleEndingSignals();
     // (In the child, before it runs the program: setpgid is safe there.)
     process->setChildProcessModifier([] { ::setpgid(0, 0); });
+    // Its group from its start (exec has happened: it leads it) to its end.
+    auto group = std::make_shared<pid_t>(0);
+    QObject::connect(process, &QProcess::started, process, [process, group] {
+        const pid_t pid = pid_t(process->processId());
+        const pid_t leads = pid > 0 && ::getpgid(pid) == pid ? pid : 0;
+        remember(leads, *group);
+        *group = leads;
+    });
+    const auto ended = [group] {
+        remember(0, *group);
+        *group = 0;
+    };
+    QObject::connect(process, &QProcess::finished, process, ended);
+    QObject::connect(process, &QProcess::errorOccurred, process, [process, ended] {
+        if (process->state() == QProcess::NotRunning) ended();
+    });
+    QObject::connect(process, &QObject::destroyed, ended);
 #else
     Q_UNUSED(process);
+#endif
+}
+
+QList<qint64> misc::ownProcessGroups()
+{
+    QList<qint64> list;
+#ifndef Q_OS_WIN
+    for (const std::atomic<pid_t>& g : g_groups)
+        if (const pid_t pid = g.load(); pid > 0) list << qint64(pid);
+#endif
+    return list;
+}
+
+void misc::killOwnProcessGroups()
+{
+#ifndef Q_OS_WIN
+    killGroups();
 #endif
 }
 
