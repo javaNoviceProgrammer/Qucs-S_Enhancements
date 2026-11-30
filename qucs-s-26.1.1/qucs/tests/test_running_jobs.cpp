@@ -748,8 +748,9 @@ private slots:
             return f.open(QIODevice::ReadOnly) && (run = pid_t(f.readAll().trimmed().toInt())) > 0;
         }(), 20000);
         QVERIFY(alive(run));
-        // Its group is one of those a terminal's signal kills.
-        QVERIFY(misc::ownProcessGroups().contains(qint64(::getpgid(run))));
+        // Its group is one of those a terminal's signal kills (once its start
+        // is handled: the stand-in may write its pid before that).
+        QTRY_VERIFY_WITH_TIMEOUT(misc::ownProcessGroups().contains(qint64(::getpgid(run))), 10000);
         app->showRunningJobs();
         ClaudeJobsWindow* w = ClaudeJobsWindow::existing();
         w->table()->setCurrentCell(w->rowOf(id), ClaudeJobsWindow::Name);
@@ -783,6 +784,18 @@ private slots:
         QVERIFY(p.waitForFinished(10000));
         QTRY_VERIFY_WITH_TIMEOUT(::kill(child, 0) != 0, 10000);
         QVERIFY(!misc::ownProcessGroups().contains(leader));
+
+        // One that ends of itself, as most do: forgotten too.
+        QProcess quick;
+        misc::ownProcessGroup(&quick);
+        quick.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QStringLiteral("sleep 1")});
+        QVERIFY(quick.waitForStarted(10000));
+        const qint64 quickLeader = quick.processId();
+        QVERIFY(misc::ownProcessGroups().contains(quickLeader));
+        QVERIFY(quick.waitForFinished(10000));
+        QCOMPARE(quick.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(quick.exitCode(), 0);
+        QVERIFY(!misc::ownProcessGroups().contains(quickLeader));
     }
 
     // Run alone, in a copy of this program with no crash handler of QtTest's
@@ -796,8 +809,13 @@ private slots:
         misc::ownProcessGroup(&p);
         p.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QStringLiteral("sleep 300 & echo $! > '%1'; wait").arg(out)});
         QVERIFY(p.waitForStarted(10000));
-        // Ready: its group known (the child's pid is written before that).
+        // Ready: its group known, and its child's pid written (the shell may
+        // not have run that yet).
         QVERIFY(misc::ownProcessGroups().contains(p.processId()));
+        QTRY_VERIFY_WITH_TIMEOUT([&out] {
+            QFile f(out);
+            return f.open(QIODevice::ReadOnly) && f.readAll().trimmed().toInt() > 0;
+        }(), 20000);
         QFile ready(out + ".ready");
         QVERIFY(ready.open(QIODevice::WriteOnly));
         ready.close();
