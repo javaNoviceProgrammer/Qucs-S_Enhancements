@@ -164,6 +164,13 @@ struct DielectricCorrection {
     Eigen::MatrixXd u, v;
     bool factored = false;
     int panels = 0;
+    /// Each cell's charge as the field sees it where the cell is buried in a
+    /// region - between its faces, within its shapes, as a via's wall's is:
+    /// eps_r beyond over inside, the bound charge on the metal's face with
+    /// it; 1 elsewhere. Its column of \a delta is of that, and the caller's
+    /// own coefficients of its charge are to take it too, the sum then made
+    /// symmetric. Empty where no cell is buried.
+    QList<double> buried;
     QStringList lines;
     QStringList problems;
     bool ok() const { return problems.isEmpty(); }

@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <numeric>
 
 namespace qucs_s::rf25 {
 
@@ -144,7 +145,8 @@ QList<Net> netsOf(const Mesh& mesh, const QList<Conductor>& conductors, const St
         Net& n = nets[indexOf.value(r)];
         const Layer* layer = stack.named(conductors.at(i).layer);
         // A via is a wire between two sheets: it joins them and carries no
-        // charge of its own.
+        // charge of its own - its walls' where it is as tall as it is wide
+        // are viaWalls()' cells, of the charge solve alone.
         if (layer != nullptr && layer->kind == Layer::Via) continue;
         if (!n.layers.contains(conductors.at(i).layer)) n.layers << conductors.at(i).layer;
         n.area += conductors.at(i).area();
@@ -483,6 +485,13 @@ struct CoefficientOf {
             //  its, into j's where j is one, as the point is.)
             if (ci.turned() || cj.turned())
                 for (ChargePart& part : pi) {
+                    // (A via's wall's panel, of the layout's axes: into j's.)
+                    if (part.plane == 3 && cj.turned()) {
+                        const QPointF to = MeshCell::turnedAbout(QPointF(part.x, part.y), rect.center(), -cj.angle);
+                        part.x = to.x();
+                        part.y = to.y();
+                        part.at -= cj.angle;
+                    }
                     if (part.plane != 0) continue;
                     QPointF to(part.x, part.y);
                     if (ci.turned()) to = MeshCell::turnedAbout(to, at, ci.angle);
@@ -708,15 +717,166 @@ qint64 nearFillOf(int n, const QList<QPair<int, int>>& pairs, qint64 most)
 }
 
 /*!
+ * The charge on the walls of a via as tall as it is wide or taller, which neither
+ * metal it joins holds: a via was a wire between two sheets, joining them
+ * and carrying no charge of its own - true of a chip's via, a fraction of a
+ * micrometre between metals as close, and not of a bump or a pillar, 50 µm
+ * across and as tall, whose walls face the next one's: two square posts
+ * 100 µm across and tall, 100 µm apart, read their mutual capacitance a
+ * third under what their walls hold. Each such via's wall a column of
+ * panels, kViaSlices up it and round it some as wide as they are tall
+ * (four to 32), each a charge of its own spread evenly over it, of its
+ * via's net: cells of the solve on a layer of their own at each slice's
+ * middle height (the stack's Green's functions are of any height), their
+ * near pairs over the panel itself (ChargePart's plane 3) and their far
+ * ones over a square as wide as the panel at that height. Of the charge
+ * solve alone: what carries the current, R and a line's cross-section are
+ * of the metals' cells as before.
+ */
+constexpr int kViaSlices = 4;
+/// The most cells the vias' walls may add, past which each via is four
+/// panels round, and past that none (said).
+constexpr int kMostWallCells = 2000;
+
+struct ViaWalls {
+    QList<MeshCell> cells;               ///< µm, after the mesh's own
+    QHash<int, QList<ChargePart>> parts; ///< by their index in the mesh with them
+    QHash<int, int> via;                 ///< each one's via, of the conductors
+    QHash<QString, double> height;       ///< each layer made for them, m
+    QStringList said;
+};
+
+ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, int first, double micrometre)
+{
+    ViaWalls out;
+    // (A via to the ground stands on it, at the stack's foot.)
+    const auto zOf = [&stack](const QString& name) { return stack.isGround(name) ? 0.0 : heightOf(stack, name); };
+    struct Tall {
+        int via;
+        const Layer* layer;
+        double lo, tall;   // m
+        QPolygonF outline; // µm, open
+        double perimeter;  // µm
+    };
+    QList<Tall> tall;
+    for (int v = 0; v < conductors.size(); ++v) {
+        const Layer* via = stack.named(conductors.at(v).layer);
+        // (A metal's walls, solved as its two faces, are wallCharges()'.)
+        if (via == nullptr || via->kind != Layer::Via || via->face == Layer::Walls) continue;
+        const double z0 = zOf(via->from), z1 = zOf(via->to);
+        if (z0 < 0 || z1 < 0) continue;
+        QPolygonF outline = conductors.at(v).outline;
+        if (outline.size() > 1 && outline.first() == outline.last()) outline.removeLast();
+        if (outline.size() < 3) continue;
+        const QRectF box = outline.boundingRect();
+        const double wide = std::min(box.width(), box.height()) * micrometre;
+        if (!(wide > 0) || std::abs(z1 - z0) < wide * (1 - 1e-9)) continue;
+        double perimeter = 0;
+        for (int i = 0; i < outline.size(); ++i) {
+            const QPointF d = outline.at((i + 1) % outline.size()) - outline.at(i);
+            perimeter += std::hypot(d.x(), d.y());
+        }
+        tall << Tall{v, via, std::min(z0, z1), std::abs(z1 - z0), outline, perimeter};
+    }
+    if (tall.isEmpty()) return out;
+    // Round each: as many panels as the wall is round in slices' heights.
+    const auto roundOf = [](const Tall& t, double micrometre, bool fewest) {
+        if (fewest) return 4;
+        const double h = t.tall / kViaSlices / micrometre;
+        return std::clamp(int(std::lround(t.perimeter / h)), 4, 32);
+    };
+    bool fewest = false;
+    qsizetype count = 0;
+    for (const Tall& t : std::as_const(tall)) count += kViaSlices * roundOf(t, micrometre, false);
+    if (count > kMostWallCells) {
+        fewest = true;
+        count = kViaSlices * 4 * tall.size();
+    }
+    if (count > kMostWallCells) {
+        out.said << tr(
+                                                "%1 via(s) are as tall as they are wide or taller, and their walls would take %2 cells, more "
+                                                "than the %3 this solve gives them: their walls carry no charge, their capacitance "
+                                                "to each other left out.")
+                        .arg(tall.size()).arg(count).arg(kMostWallCells);
+        return out;
+    }
+    QStringList layersSaid;
+    for (const Tall& t : std::as_const(tall)) {
+        // The panels round it: each side cut into its share where it has
+        // no more sides than panels, else as many even lengths of its whole
+        // round, each the chord across its length (a circle's many sides).
+        const int m = roundOf(t, micrometre, fewest), sides = int(t.outline.size());
+        QList<std::pair<QPointF, QPointF>> chords;
+        if (sides <= m) {
+            for (int i = 0; i < sides; ++i) {
+                const QPointF a = t.outline.at(i), b = t.outline.at((i + 1) % sides);
+                const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+                if (!(len > 0)) continue;
+                const int k = std::max(1, int(std::lround(len / t.perimeter * m)));
+                for (int j = 0; j < k; ++j) chords << std::pair(a + (b - a) * (double(j) / k), a + (b - a) * (double(j + 1) / k));
+            }
+        } else {
+            const auto pointAt = [&t, sides](double s) {
+                for (int i = 0; i < sides; ++i) {
+                    const QPointF a = t.outline.at(i), b = t.outline.at((i + 1) % sides);
+                    const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+                    if (s <= len || i == sides - 1) return len > 0 ? a + (b - a) * std::min(1.0, s / len) : a;
+                    s -= len;
+                }
+                return t.outline.first();
+            };
+            for (int j = 0; j < m; ++j) chords << std::pair(pointAt(t.perimeter * j / m), pointAt(t.perimeter * (j + 1) / m));
+        }
+        const double h = t.tall / kViaSlices;   // m
+        for (int slice = 0; slice < kViaSlices; ++slice) {
+            const QString layer = tr("%1 (walls, %2 of %3)")
+                                      .arg(t.layer->name).arg(slice + 1).arg(kViaSlices);
+            const double lo = t.lo + slice * h, z = lo + h / 2;
+            out.height.insert(layer, z);
+            for (const auto& [a, b] : std::as_const(chords)) {
+                const QPointF d = b - a, middle = (a + b) / 2;
+                const double len = std::hypot(d.x(), d.y());   // µm
+                if (!(len > 0)) continue;
+                const double side = std::max(len, h / micrometre);
+                MeshCell cell;
+                cell.layer = layer;
+                cell.centre = middle;
+                cell.outline = QPolygonF(QRectF(middle.x() - side / 2, middle.y() - side / 2, side, side));
+                cell.area = side * side;
+                ChargePart panel;
+                panel.plane = 3;
+                panel.at = std::atan2(d.y(), d.x());
+                panel.x = middle.x() * micrometre;
+                panel.y = middle.y() * micrometre;
+                panel.z = z;
+                panel.rect = QRectF(-len * micrometre / 2, lo, len * micrometre, h);
+                const int index = first + int(out.cells.size());
+                out.parts.insert(index, {panel});
+                out.via.insert(index, t.via);
+                out.cells << cell;
+            }
+        }
+        if (!layersSaid.contains(t.layer->name)) layersSaid << t.layer->name;
+    }
+    out.said << tr(
+                                            "%1 via(s) of %2 are as tall as they are wide or taller: their walls carry charge, %3 panels "
+                                            "in all, %4 up each wall.")
+                    .arg(tall.size()).arg(layersSaid.join(QStringLiteral(", "))).arg(out.cells.size()).arg(kViaSlices);
+    return out;
+}
+
+/*!
  * The extraction of \a mesh, whose metals are sheets: extract() less the
  * making of a metal solved as its two faces into two sheets and its walls,
  * which it has done. \a bottomOf is each top face's cell's bottom one, so
  * that how the charge crowds is of the metal's cell, both faces together:
  * R from it at direct current is through the whole metal, as a sheet's is.
+ * \a walls, given, are the vias' walls' cells (viaWalls()), the last of
+ * \a mesh's: unknowns of the charge solve alone.
  */
 Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, const Stack& stack, double micrometre,
                          const QHash<int, int>& bottomOf, const QList<ReturnMark>& marks, const ExtractControl* control,
-                         const QHash<int, QList<ChargePart>>& charges = {});
+                         const QHash<int, QList<ChargePart>>& charges = {}, const ViaWalls* walls = nullptr);
 
 } // namespace
 
@@ -970,15 +1130,21 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     // them, which is what the rest solves (thickened()).
     const Thickened thick = thickened(stack, conductors, mesh);
     // (Each cell's charge spread as its edges and its walls have it:
-    //  chargeParts(), a sheet's too.)
-    if (!thick.any)
-        return extractSheets(mesh, conductors, stack, micrometre, {}, returns, control,
-                             chargeParts(thick, micrometre, [&](int m) { return heightOf(stack, mesh.cells.at(m).layer); }));
-    // (And the walls' charge, which neither face holds, on the walls
-    //  themselves as the full wave has it: wallCharges().)
-    Extraction out = extractSheets(thick.mesh, thick.conductors, thick.stack, micrometre, thick.bottomOf, returns, control,
-                                   chargeParts(thick, micrometre, [&thick](int m) { return heightOf(thick.stack, thick.mesh.cells.at(m).layer); }));
-    out.lines = thick.said + out.lines;
+    //  chargeParts(), a sheet's too - and the walls' charge, which neither
+    //  face holds, on the walls themselves as the full wave has it:
+    //  wallCharges().)
+    const Stack& sheets = thick.any ? thick.stack : stack;
+    const QList<Conductor>& shapes = thick.any ? thick.conductors : conductors;
+    QHash<int, QList<ChargePart>> parts =
+        chargeParts(thick, micrometre, [&](int m) { return heightOf(sheets, thick.mesh.cells.at(m).layer); });
+    // A tall via's walls: cells of the charge solve after the mesh's own.
+    const ViaWalls walls = viaWalls(sheets, shapes, int(thick.mesh.cells.size()), micrometre);
+    Mesh withWalls = thick.any ? thick.mesh : mesh;
+    withWalls.cells += walls.cells;
+    for (auto it = walls.parts.constBegin(); it != walls.parts.constEnd(); ++it) parts.insert(it.key(), it.value());
+    Extraction out = extractSheets(withWalls, shapes, sheets, micrometre, thick.any ? thick.bottomOf : QHash<int, int>{}, returns,
+                                   control, parts, walls.cells.isEmpty() ? nullptr : &walls);
+    out.lines = (thick.any ? thick.said : QStringList()) + walls.said + out.lines;
     return out;
 }
 
@@ -986,9 +1152,13 @@ namespace {
 
 Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, const Stack& stack, double micrometre,
                          const QHash<int, int>& bottomOf, const QList<ReturnMark>& marks, const ExtractControl* control,
-                         const QHash<int, QList<ChargePart>>& charges)
+                         const QHash<int, QList<ChargePart>>& charges, const ViaWalls* walls)
 {
-    const auto zOf = [&mesh, &stack](int m) { return heightOf(stack, mesh.cells.at(m).layer); };
+    const auto zOf = [&mesh, &stack, walls](int m) {
+        if (walls != nullptr)
+            if (const auto it = walls->height.constFind(mesh.cells.at(m).layer); it != walls->height.constEnd()) return it.value();
+        return heightOf(stack, mesh.cells.at(m).layer);
+    };
     Extraction out;
     // Stopped: said, and nothing more done.
     const auto stopped = [&out, control] {
@@ -1051,6 +1221,58 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         }
         height.insert(name, heightOf(stack, name));
     }
+    // The vias' walls' cells, each of the net of the metal its via lands
+    // on - where a cell of it holds the via's centre, else where one's box
+    // meets the via's -, and their layers' heights: unknowns of the charge
+    // solve after the nets' own cells, which the rest is of.
+    QList<int> wallCells, wallNet;
+    QStringList wallLayers;
+    if (walls != nullptr) {
+        QHash<int, int> netOfVia;
+        for (auto it = walls->via.constBegin(); it != walls->via.constEnd(); ++it) {
+            const int v = it.value();
+            if (!netOfVia.contains(v)) {
+                const Layer* via = stack.named(conductors.at(v).layer);
+                const QRectF foot = conductors.at(v).outline.boundingRect();
+                const QPointF centre = foot.center();
+                int found = -1, touched = -1;
+                for (int i = 0; i < nets.size() && found < 0; ++i)
+                    for (const int c : nets.at(i).cells) {
+                        const MeshCell& cell = mesh.cells.at(c);
+                        if (via == nullptr || (cell.layer != via->from && cell.layer != via->to)) continue;
+                        if (!cell.outline.boundingRect().intersects(foot)) continue;
+                        if (touched < 0) touched = i;
+                        if (cell.outline.containsPoint(centre, Qt::OddEvenFill)) {
+                            found = i;
+                            break;
+                        }
+                    }
+                netOfVia.insert(v, found >= 0 ? found : touched);
+            }
+            const int net = netOfVia.value(v);
+            if (net < 0) continue;
+            wallCells << it.key();
+            wallNet << net;
+        }
+        // (In the mesh's order, as the rest.)
+        QList<int> order(wallCells.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&wallCells](int a, int b) { return wallCells.at(a) < wallCells.at(b); });
+        QList<int> cells, netOf;
+        for (const int k : std::as_const(order)) {
+            cells << wallCells.at(k);
+            netOf << wallNet.at(k);
+            const QString& layer = mesh.cells.at(wallCells.at(k)).layer;
+            if (!wallLayers.contains(layer)) {
+                wallLayers << layer;
+                height.insert(layer, walls->height.value(layer));
+            }
+        }
+        wallCells = cells;
+        wallNet = netOf;
+    }
+    // (The Green's functions are of the metals' heights and the walls'.)
+    const QStringList greenLayers = layers + wallLayers;
 
     const Layers stackLayers = layersOf(stack);
     if (!stackLayers.ok()) {
@@ -1176,8 +1398,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         return a <= b ? a + QLatin1Char('|') + b : b + QLatin1Char('|') + a;
     };
     QMap<QString, Green> greens, bareGreens;
-    for (const QString& a : std::as_const(layers))
-        for (const QString& b : std::as_const(layers)) {
+    for (const QString& a : std::as_const(greenLayers))
+        for (const QString& b : std::as_const(greenLayers)) {
             const QString key = keyOf(a, b);
             if (greens.contains(key)) continue;
             greens.insert(key, Green(layers0, height.value(a), height.value(b)));
@@ -1227,18 +1449,21 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     QList<int> which;
     for (const Net& n : nets) which += n.cells;
     const int n = int(which.size());
-    out.unknowns = n;
-    if (const int compressedMost = std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0); n > compressedMost) {
+    // The charge solve's unknowns: the cells, then the vias' walls'.
+    const QList<int> solved = which + wallCells;
+    const int nAll = int(solved.size());
+    out.unknowns = nAll;
+    if (const int compressedMost = std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0); nAll > compressedMost) {
         out.problems << tr("%1 cells is more than this build will solve the charge on, compressed (%2 at most): ask for fewer "
                            "cells across a conductor, or a larger largest cell.")
-                            .arg(n).arg(compressedMost);
+                            .arg(nAll).arg(compressedMost);
         return out;
     }
     // Past the dense limit: held compressed, solved by iteration. A layer
     // that ends adds a correction between every two cells, dense, which it
     // cannot hold.
     const int denseMost = control != nullptr && control->mostDense > 0 ? control->mostDense : kMostCharges;
-    const bool compressedSolve = n > denseMost;
+    const bool compressedSolve = nAll > denseMost;
     if (compressedSolve && !plan.isEmpty()) {
         QStringList ended;
         if (control != nullptr)
@@ -1247,7 +1472,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         out.problems << tr("%1 cells is past the dense limit (%2), and %3 ends: the correction of a layer that ends is between "
                            "every two cells, which a compressed solve does not hold yet. Ask for fewer cells across a "
                            "conductor, or a larger largest cell, to come under the dense limit.")
-                            .arg(n).arg(denseMost).arg(ended.isEmpty() ? tr("a layer of the stack") : ended.join(QStringLiteral(", ")));
+                            .arg(nAll).arg(denseMost).arg(ended.isEmpty() ? tr("a layer of the stack") : ended.join(QStringLiteral(", ")));
         return out;
     }
 
@@ -1256,7 +1481,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     DielectricCorrection dielectric;
     if (!plan.isEmpty()) {
         QList<ChargedCell> charged;
-        for (const int k : std::as_const(which)) {
+        for (const int k : std::as_const(solved)) {
             ChargedCell c;
             c.rect = scaled(mesh.cells.at(k).charged(), micrometre);
             c.z = height.value(mesh.cells.at(k).layer);
@@ -1289,7 +1514,12 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     QHash<int, int> insideOf;   // a cell's: which regions it is within, a bit each
     QMap<QString, Green> localGreens;
     if (corrected && !charges.isEmpty()) {
-        for (const int k : std::as_const(which)) {
+        for (int i = 0; i < nAll; ++i) {
+            // (A cell buried in a region - a via's wall's - is of the
+            //  background, its charge as the region has it seen whole:
+            //  DielectricCorrection::buried.)
+            if (i < dielectric.buried.size() && dielectric.buried.at(i) != 1) continue;
+            const int k = solved.at(i);
             const QPointF c = mesh.cells.at(k).centre * micrometre;
             int mask = 0;
             for (int r = 0; r < plan.regions.size() && r < 30; ++r)
@@ -1303,8 +1533,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             Layers local = layers0;
             for (int r = 0; r < plan.regions.size() && r < 30; ++r)
                 if (mask & (1 << r)) local.slabs[plan.regions.at(r).slab].epsr += plan.regions.at(r).delta;
-            for (const QString& a : std::as_const(layers))
-                for (const QString& b : std::as_const(layers)) {
+            for (const QString& a : std::as_const(greenLayers))
+                for (const QString& b : std::as_const(greenLayers)) {
                     const QString key = keyOf(a, b) + QLatin1Char('#') + QString::number(mask);
                     if (localGreens.contains(key)) continue;
                     localGreens.insert(key, Green(local, height.value(a), height.value(b)));
@@ -1499,7 +1729,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         for (const MeshCell& c : mesh.cells) around = around.united(scaled(c.outline.boundingRect(), micrometre));
         const DielectricPlan all = dielectricPlan(stackLayers, everywhere, around);
         QList<ChargedCell> charged;
-        for (const int k : std::as_const(which)) {
+        for (const int k : std::as_const(solved)) {
             ChargedCell c;
             c.rect = scaled(mesh.cells.at(k).charged(), micrometre);
             c.z = height.value(mesh.cells.at(k).layer);
@@ -1523,8 +1753,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     }
     if (corrected && uniform) {
         endOnly = dielectric.delta - whole.delta;
-        for (const QString& a : std::as_const(layers))
-            for (const QString& b : std::as_const(layers)) {
+        for (const QString& a : std::as_const(greenLayers))
+            for (const QString& b : std::as_const(greenLayers)) {
                 const QString key = keyOf(a, b);
                 if (fullGreens.contains(key)) continue;
                 fullGreens.insert(key, Green(stackLayers, height.value(a), height.value(b)));
@@ -1651,7 +1881,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         QElapsedTimer clock;
         clock.start();
         QList<Box> boxes;
-        for (const int k : std::as_const(which)) {
+        for (const int k : std::as_const(entry.which)) {
             const QRectF r = scaled(mesh.cells.at(k).outline.boundingRect(), micrometre);
             const double z = height.value(mesh.cells.at(k).layer);
             boxes << Box::of(r.left(), r.top(), z, r.right(), r.bottom(), z);
@@ -1808,21 +2038,30 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                                : std::function<double(const Green&, int, int, const std::function<double(const Green&)>&)>{};
         // Each net held at a volt and the others at nought, every net at
         // once.
-        Eigen::MatrixXd held = Eigen::MatrixXd::Zero(n, nets.size());
-        for (int i = 0; i < n; ++i) held(i, netOf.at(i)) = 1.0;
+        // (The vias' walls each at their nets'.)
+        Eigen::MatrixXd held = Eigen::MatrixXd::Zero(nAll, nets.size());
+        for (int i = 0; i < nAll; ++i) held(i, i < n ? netOf.at(i) : wallNet.at(i - n)) = 1.0;
         Eigen::MatrixXd charges;
         double hint = 1;
         if (compressedSolve) {
-            if (!compressedCharges(CoefficientOf{mesh.cells, which, greenOf, micrometre, charges_, zOf, local,
+            if (!compressedCharges(CoefficientOf{mesh.cells, solved, greenOf, micrometre, charges_, zOf, local,
                                                  stackLayers.walls ? stackLayers.box : QRectF(), boxReach},
                                    held, &charges, &hint))
                 return 1.0;
             ++out.solves;
         } else {
-            Eigen::MatrixXd p = coefficients(mesh.cells, which, greenOf, micrometre, control, charges_, zOf, local,
+            Eigen::MatrixXd p = coefficients(mesh.cells, solved, greenOf, micrometre, control, charges_, zOf, local,
                                              stackLayers.walls ? stackLayers.box : QRectF(), boxReach);
             if (control != nullptr && control->stopped()) return 1.0;
-            if (withDielectric && corrected) p += dielectric.delta;
+            if (withDielectric && corrected) {
+                // (A cell buried in a region: its charge as the region has it,
+                //  its own field and its images too, the whole made symmetric.)
+                if (!dielectric.buried.isEmpty()) {
+                    for (int k = 0; k < nAll; ++k) p.col(k) *= dielectric.buried.at(k);
+                    p = (0.5 * (p + p.transpose())).eval();
+                }
+                p += dielectric.delta;
+            }
             ++out.solves;
             hint = p.diagonal().maxCoeff() / std::max(1e-300, p.diagonal().minCoeff());
             // p factorized where it is.
@@ -1836,8 +2075,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             QList<double> column;
             for (int other = 0; other < nets.size(); ++other) {
                 double sum = 0;
-                for (int i = 0; i < n; ++i)
-                    if (netOf.at(i) == other) sum += q(i);
+                for (int i = 0; i < nAll; ++i)
+                    if ((i < n ? netOf.at(i) : wallNet.at(i - n)) == other) sum += q(i);
                 column << sum;
             }
             matrix->append(column);
@@ -2073,8 +2312,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             // was taken as uniaxial once nudged (the review's P60).
             if (nudged.slabs[k].epsz > 0) nudged.slabs[k].epsz *= (was + step) / was;
             QMap<QString, Green> some;
-            for (const QString& a : std::as_const(layers))
-                for (const QString& b : std::as_const(layers)) {
+            for (const QString& a : std::as_const(greenLayers))
+                for (const QString& b : std::as_const(greenLayers)) {
                     const QString key = keyOf(a, b);
                     if (some.contains(key)) continue;
                     some.insert(key, Green(nudged, height.value(a), height.value(b)));
@@ -2159,8 +2398,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             nudged.slabs[conductingSlab].epsr = samples.at(s);
             if (nudged.slabs[conductingSlab].epsz > 0) nudged.slabs[conductingSlab].epsz *= samples.at(s) / own;
             QMap<QString, Green> some;
-            for (const QString& a : std::as_const(layers))
-                for (const QString& b : std::as_const(layers)) {
+            for (const QString& a : std::as_const(greenLayers))
+                for (const QString& b : std::as_const(greenLayers)) {
                     const QString key = keyOf(a, b);
                     if (some.contains(key)) continue;
                     some.insert(key, Green(nudged, height.value(a), height.value(b)));
@@ -2436,13 +2675,13 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // (Held compressed, it said so in its own line, and this one still gave
     //  the dense matrix it would have taken as the one solved - 692 MB
     //  beside "held in 129.0 MB".)
-    const double megabytes = 8.0 * double(n) * double(n) / (1024 * 1024);
+    const double megabytes = 8.0 * double(nAll) * double(nAll) / (1024 * 1024);
     if (compressedSolve)
         out.lines << tr("%1 cell(s) on %2 net(s) over %3: a charge on each, held compressed.")
-                         .arg(mesh.cells.size()).arg(nets.size()).arg(layers.join(QStringLiteral(", ")));
+                         .arg(nAll).arg(nets.size()).arg(layers.join(QStringLiteral(", ")));
     else
         out.lines << tr("%1 cell(s) on %2 net(s) over %3: a charge on each, a dense matrix of %4 to solve.")
-                         .arg(mesh.cells.size()).arg(nets.size()).arg(layers.join(QStringLiteral(", ")))
+                         .arg(nAll).arg(nets.size()).arg(layers.join(QStringLiteral(", ")))
                          .arg(megabytes >= 1024 ? tr("%1 GB").arg(megabytes / 1024, 0, 'f', 1) : tr("%1 MB").arg(megabytes, 0, 'f', 1));
     out.lines << (lossy && out.perMetre.fromMiddle
                       ? tr("Solved %1 time(s): with the stack and in vacuum; each lossy layer's share on the line's middle "

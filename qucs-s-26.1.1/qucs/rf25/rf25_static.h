@@ -31,10 +31,13 @@
  *
  * Several metal layers are solved together: the Green's function answers
  * the potential at a point on one layer of a charge on another, and a via
- * joins what it lands on into one net. A via carries no charge of its own
- * here - in the thin-metal approximation it is a wire between two sheets,
- * and its sidewall's charge is small beside theirs - so its cells are not
- * unknowns, only the joins they make. A metal solved as its two faces is
+ * joins what it lands on into one net. A via wider than it is tall carries
+ * no charge of its own here - it is a wire between two sheets, and its
+ * sidewall's charge is small beside theirs - so its cells are not unknowns,
+ * only the joins they make. One as tall as it is wide or taller - a bump, a
+ * pillar, a through-board via - carries charge on its walls as well: panels
+ * up them, unknowns of their own on its net (rf25_static.cpp's
+ * viaWalls()). A metal solved as its two faces is
  * two sheets, its bottom and its top, and its walls a via between them
  * (thickened()): the charge on both, its top's in what is over the metal -
  * its walls' field across a narrow gap, which the one sheet had in the

@@ -1023,6 +1023,31 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         return out;
     }
     const Layers& layers = plan.background;
+    // A cell buried in a region - a via's wall's, between its faces and
+    // within its shapes - is a metal's face in its dielectric, whose bound
+    // charge, all but beyond/inside of the cell's, lies on the cell itself
+    // where no panel is: the field sees that share of its charge. (Its
+    // charge whole, the panels on the faces alone took the region's
+    // polarization from it with nothing beside it to take it back: two
+    // posts through a slab of eps_r 4 ended over everything read a negative
+    // capacitance.)
+    {
+        bool any = false;
+        QList<double> buried(nc, 1.0);
+        for (int c = 0; c < nc; ++c)
+            for (const DielectricPlan::Region& r : plan.regions) {
+                const Layers::Slab& s = layers.slabs.at(r.slab);
+                const double tol = 1e-9 * (s.z1 - s.z0);
+                if (!(cells.at(c).z > s.z0 + tol && cells.at(c).z < s.z1 - tol)) continue;
+                bool within = false;
+                for (const QPolygonF& o : r.outline) within = within || o.containsPoint(cells.at(c).rect.center(), Qt::OddEvenFill);
+                if (!within) continue;
+                buried[c] = s.epsr / (s.epsr + r.delta);
+                any = true;
+                break;
+            }
+        if (any) out.buried = buried;
+    }
     const int most = mostPanels > 0 ? mostPanels : dielectricMostPanels();
     QList<QRectF> rects;
     for (const ChargedCell& c : cells) rects << c.rect;
@@ -1573,6 +1598,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         out.problems << tr("Stopped.");
         return out;
     }
+    for (int c = 0; c < out.buried.size(); ++c) tq.col(c) *= out.buried.at(c);
     // (A lossy or conducting region's: the system kept with each panel's
     //  contrast taken out, to be solved at a frequency with it complex.)
     bool lossy = false;
