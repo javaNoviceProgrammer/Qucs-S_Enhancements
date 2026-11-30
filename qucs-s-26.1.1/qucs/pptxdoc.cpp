@@ -13,6 +13,7 @@
 
 #include "apptheme.h"
 #include "elidedlabel.h"
+#include "layoutdoc.h"
 #include "links.h"
 #include "main.h"
 #include "misc.h"
@@ -90,7 +91,7 @@ const char* const kSidebarKey = "Viewers/pptxSidebar";
 class Glyph : public QIconEngine
 {
 public:
-    enum Kind { Sidebar, Previous, Next, Minus, Plus, FitWidth, Notes, Play, Find, More, Close };
+    enum Kind { Sidebar, Previous, Next, Minus, Plus, Notes, Play, Find, More, Close };
     explicit Glyph(Kind kind) : a_kind(kind) {}
     QIconEngine* clone() const override { return new Glyph(a_kind); }
     void paint(QPainter* p, const QRect& rect, QIcon::Mode mode, QIcon::State) override
@@ -115,14 +116,6 @@ public:
         case Plus:
             p->drawLine(QPointF(4, 8), QPointF(12, 8));
             p->drawLine(QPointF(8, 4), QPointF(8, 12));
-            break;
-        case FitWidth:
-            // A double arrow between two walls: as wide as the view.
-            p->drawLine(QPointF(1.5, 3), QPointF(1.5, 13));
-            p->drawLine(QPointF(14.5, 3), QPointF(14.5, 13));
-            p->drawLine(QPointF(4, 8), QPointF(12, 8));
-            p->drawPolyline(QPolygonF{QPointF(6.5, 5.5), QPointF(4, 8), QPointF(6.5, 10.5)});
-            p->drawPolyline(QPolygonF{QPointF(9.5, 5.5), QPointF(12, 8), QPointF(9.5, 10.5)});
             break;
         case Notes:
             p->drawRoundedRect(QRectF(2.5, 2.5, 11, 11), 1.2, 1.2);
@@ -1007,7 +1000,7 @@ void PptxDoc::buildUi()
     zoomName->hide();
     a_penButton = new markup::PenButton(tr("Slide"), a_toolbar);
     a_penButton->setProperty("pptxTool", true);
-    a_fitWidthButton = toolButton(a_toolbar, glyph(Glyph::FitWidth), tr("Fit Width: the slides as wide as the view"));
+    a_fitWidthButton = toolButton(a_toolbar, LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Fit), tr("Fit Width: the slides as wide as the view"));
     a_fitWidthButton->setObjectName(QStringLiteral("pptxFitWidth"));
     a_fitWidthButton->setAccessibleName(tr("Fit Width"));
     a_notesButton = toolButton(a_toolbar, glyph(Glyph::Notes), tr("The speaker notes of the slide in sight"));
