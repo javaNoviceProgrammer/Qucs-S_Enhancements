@@ -103,7 +103,9 @@ double edgeWallShare(double sigma, double thickness, double frequency);
  * charge on its walls as well. Each part a rectangle in its own plane (m): the
  * plane of the cells (0), a wall along x at y = \a at (1: its x and z), a
  * wall along y at x = \a at (2: its y and z); \a at across it, its centre,
- * and its share.
+ * and its share. A wall at any angle (3: a via's, the quasi-static solve's
+ * viaWalls()) is its rectangle along the wall from its centre and in z,
+ * \a at the way it runs (radians from x).
  */
 struct ChargePart {
     int plane = 0;

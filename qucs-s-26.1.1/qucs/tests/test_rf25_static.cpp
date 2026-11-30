@@ -651,6 +651,87 @@ private slots:
     // stack as drawn, the layer everywhere: a laminate line far from a
     // die read the die's underfill, oxide and silicon over it, 39.3 Ohm
     // odd mode where they are air gives 50.8.
+    // A via as tall as it is wide or taller carries charge on its walls, of
+    // its net: a cube - two squares 100 µm across, 100 µm apart, joined by
+    // a via as wide - reads the capacitance of the unit cube (Hwang and
+    // Mascagni, J. Appl. Phys. 95(7), 2004: 0.6606785 of 4 pi eps0 a) to a
+    // per cent, where with its two squares alone it read 15.5 % under. Two
+    // such posts through a dielectric that ends, its one shape over
+    // everything, read what it drawn everywhere does: a wall's cells are
+    // buried in it, their bound charge with them. A via wider than it is
+    // tall is still a wire, no charge on it.
+    void aViaAsTallAsItIsWideCarriesChargeOnItsWalls()
+    {
+        const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er) {
+            rf::Layer l;
+            l.kind = kind;
+            l.name = name;
+            l.tag = name.toLower();
+            l.thickness = thickness;
+            l.epsr = er;
+            return l;
+        };
+        const double a = 100e-6;
+        const auto stackOf = [&](double gap, double epsr) {
+            rf::Stack s;
+            rf::Layer open = layer(rf::Layer::Ground, QStringLiteral("GND"), 0, 1);
+            open.variant = QStringLiteral("open");
+            rf::Layer via = layer(rf::Layer::Via, QStringLiteral("V1"), 0, 1);
+            via.from = QStringLiteral("M1");
+            via.to = QStringLiteral("M2");
+            s.layers << open << layer(rf::Layer::Substrate, QStringLiteral("SUB"), a, 1) << layer(rf::Layer::Metal, QStringLiteral("M1"), 0, 1)
+                     << layer(rf::Layer::Dielectric, QStringLiteral("ILD"), gap, epsr) << via << layer(rf::Layer::Metal, QStringLiteral("M2"), 0, 1);
+            return s;
+        };
+        const auto post = [](double x) {
+            return QList<rf::Conductor>{strip(x, 0, 100, 100), strip(x, 0, 100, 100, QStringLiteral("M2")), strip(x, 0, 100, 100, QStringLiteral("V1"))};
+        };
+        const QList<rf::Conductor> cube = post(0);
+        const rf::Extraction e = rf::extract(meshed(cube, 12.5), cube, stackOf(a, 1));
+        QVERIFY2(e.ok() && e.maxwell.size() == 1, qPrintable(e.problems.join(" | ")));
+        QVERIFY2(says(e.lines, "1 via(s) of V1 are as tall as they are wide or taller: their walls carry charge"), qPrintable(e.lines.join(" | ")));
+        const double exact = 0.6606785 * 4 * M_PI * rf::kEps0 * a;
+        QVERIFY2(std::abs(e.maxwell.at(0).at(0) / exact - 1) < 0.01,
+                 qPrintable(QStringLiteral("C %1 fF, the cube's %2").arg(e.maxwell.at(0).at(0) * 1e15).arg(exact * 1e15)));
+
+        // The same via drawn with ten points a side - a round via's many
+        // sides, its panels even lengths round it -: the same cube.
+        QList<rf::Conductor> pointed = cube;
+        QPolygonF many;
+        for (int side = 0; side < 4; ++side)
+            for (int k = 0; k < 10; ++k) {
+                const double t = 10.0 * k;
+                many << (side == 0 ? QPointF(t, 0) : side == 1 ? QPointF(100, t) : side == 2 ? QPointF(100 - t, 100) : QPointF(0, 100 - t));
+            }
+        pointed[2].outline = many;
+        const rf::Extraction round = rf::extract(meshed(pointed, 12.5), pointed, stackOf(a, 1));
+        QVERIFY2(round.ok() && std::abs(round.maxwell.at(0).at(0) / e.maxwell.at(0).at(0) - 1) < 2e-3,
+                 qPrintable(QStringLiteral("C %1 fF, as a square %2").arg(round.maxwell.value(0).value(0) * 1e15).arg(e.maxwell.at(0).at(0) * 1e15)));
+
+        // Two posts 100 µm apart through eps_r 4: ended over everything, as
+        // it drawn everywhere.
+        const QList<rf::Conductor> two = post(0) + post(200);
+        const rf::Mesh mesh = meshed(two, 12.5);
+        const rf::Extraction everywhere = rf::extract(mesh, two, stackOf(a, 4));
+        rf::ExtractControl ends;
+        rf::Extent over;
+        over.layer = QStringLiteral("ILD");
+        over.shapes = {QPolygonF(QRectF(-2000, -2000, 4300, 4100))};
+        over.beyond = 1;
+        ends.extents << over;
+        const rf::Extraction ended = rf::extract(mesh, two, stackOf(a, 4), 1e-6, {}, &ends);
+        QVERIFY2(everywhere.ok() && ended.ok(), qPrintable((everywhere.problems + ended.problems).join(" | ")));
+        for (const auto& [i, j] : {std::pair(0, 0), std::pair(0, 1)}) {
+            const double drawn = everywhere.maxwell.at(i).at(j), shape = ended.maxwell.at(i).at(j);
+            QVERIFY2(std::abs(shape / drawn - 1) < 0.01, qPrintable(QStringLiteral("C%1%2 %3 fF ended over everything, %4 drawn everywhere")
+                                                                     .arg(i + 1).arg(j + 1).arg(shape * 1e15).arg(drawn * 1e15)));
+        }
+
+        // A via wider than it is tall: none.
+        const rf::Extraction squat = rf::extract(meshed(cube, 12.5), cube, stackOf(0.8 * a, 1));
+        QVERIFY2(squat.ok() && !says(squat.lines, "their walls carry charge"), qPrintable(squat.lines.join(" | ")));
+    }
+
     void aLayerThatEndsFarFromTheConductorsIsWhatItIsBeyondItsShapes()
     {
         const QList<rf::Conductor> line{strip(0, 0, 400, 50)};

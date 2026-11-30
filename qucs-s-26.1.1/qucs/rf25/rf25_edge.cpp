@@ -304,6 +304,10 @@ double partPotential(const ChargePart& q, double x, double y, double z)
     switch (q.plane) {
     case 1: return rectanglePotential(q.rect, QPointF(x, z), std::abs(y - q.at));
     case 2: return rectanglePotential(q.rect, QPointF(y, z), std::abs(x - q.at));
+    case 3: {
+        const double c = std::cos(q.at), sn = std::sin(q.at), dx = x - q.x, dy = y - q.y;
+        return rectanglePotential(q.rect, QPointF(c * dx + sn * dy, z), std::abs(c * dy - sn * dx));
+    }
     default: return rectanglePotential(q.rect, QPointF(x, y), std::abs(z - q.at));
     }
 }
@@ -323,6 +327,7 @@ QList<ChargePart> movedBy(const QList<ChargePart>& parts, double dx, double dy)
         p.x += dx;
         p.y += dy;
         if (p.plane == 0) p.rect.translate(dx, dy);
+        else if (p.plane == 3) continue;   // (its rectangle is of its centre)
         else if (p.plane == 1) {
             p.rect.translate(dx, 0);
             p.at += dy;
