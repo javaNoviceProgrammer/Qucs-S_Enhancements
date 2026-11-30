@@ -848,34 +848,88 @@ void TestFemEngine::extentsPastMeshingRefused()
 // hmin) is kept, and said.
 void TestFemEngine::aSizeUnderThePresetsSmallestIsMet()
 {
-    auto film = [](const QString& mesh) {
+    // A film of 20 by 2 nm on a strip of 2 µm (the normal preset's smallest
+    // element 0.6 nm), and 1 µm from it a slit of 0.2 nm between two pads
+    // with no size of their own.
+    auto build = [](const QString& features, const QString& mesh = QString()) {
         const Model m = modelOf(QStringLiteral(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "um", "geometry": [
             {"type": "rectangle", "label": "bulk", "position": ["0", "0"], "size": ["2", "0.2"]},
-            {"type": "rectangle", "label": "film", "position": ["0.5", "0.2"], "size": ["0.02", "0.002"]}],
-            "mesh": {"size": "normal" %1, "features": [{"type": "size", "label": "Fine Film", "level": "domain", "hmax": "0.0001", "selection": {"only": ["film"]}}]}}]})")
-                                    .arg(mesh)
+            {"type": "rectangle", "label": "film", "position": ["0.5", "0.2"], "size": ["0.02", "0.002"]},
+            {"type": "rectangle", "label": "padA", "position": ["1.5", "0.2"], "size": ["0.1", "0.05"]},
+            {"type": "rectangle", "label": "padB", "position": ["1.6002", "0.2"], "size": ["0.1", "0.05"]}],
+            "mesh": {"size": "normal" %1, "features": [%2]}}]})")
+                                    .arg(mesh, features)
                                     .toUtf8());
         const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
         const GeometryBuild g = buildGeometry(m, *ps);
-        MeshBuild b = buildMesh(m, *ps, g.topology);
-        // (The film's longest edge.)
-        double longest = 0;
-        if (b.mesh)
-            for (const auto& tri : b.mesh->triangles) {
-                const QPointF c = (b.mesh->nodes[std::size_t(tri[0])] + b.mesh->nodes[std::size_t(tri[1])] + b.mesh->nodes[std::size_t(tri[2])]) / 3;
-                if (c.y() < 0.2 || c.x() < 0.5 || c.x() > 0.52) continue;
-                for (int k = 0; k < 3; ++k)
-                    longest = std::max(longest, QLineF(b.mesh->nodes[std::size_t(tri[k])], b.mesh->nodes[std::size_t(tri[(k + 1) % 3])]).length());
-            }
-        return std::pair{b, longest};
+        return buildMesh(m, *ps, g.topology);
     };
-    const auto [met, metLongest] = film(QString());
+    // (The longest edge of the triangles centred in a box; their count.)
+    auto longestIn = [](const MeshBuild& b, const QRectF& box) {
+        double longest = 0;
+        for (const auto& tri : b.mesh->triangles) {
+            const QPointF c = (b.mesh->nodes[std::size_t(tri[0])] + b.mesh->nodes[std::size_t(tri[1])] + b.mesh->nodes[std::size_t(tri[2])]) / 3;
+            if (!box.contains(c)) continue;
+            for (int k = 0; k < 3; ++k)
+                longest = std::max(longest, QLineF(b.mesh->nodes[std::size_t(tri[k])], b.mesh->nodes[std::size_t(tri[(k + 1) % 3])]).length());
+        }
+        return longest;
+    };
+    auto countIn = [](const MeshBuild& b, const QRectF& box) {
+        int n = 0;
+        for (const auto& tri : b.mesh->triangles)
+            n += box.contains((b.mesh->nodes[std::size_t(tri[0])] + b.mesh->nodes[std::size_t(tri[1])] + b.mesh->nodes[std::size_t(tri[2])]) / 3);
+        return n;
+    };
+    // (The longest edge along the film's top, y = 0.202, x 0.5 to 0.52;
+    // the longest at its corner (0.5, 0.202).)
+    auto alongTop = [](const MeshBuild& b) {
+        double longest = 0;
+        for (const auto& tri : b.mesh->triangles)
+            for (int k = 0; k < 3; ++k) {
+                const QPointF p = b.mesh->nodes[std::size_t(tri[k])], q = b.mesh->nodes[std::size_t(tri[(k + 1) % 3])];
+                if (std::abs(p.y() - 0.202) < 1e-9 && std::abs(q.y() - 0.202) < 1e-9 && std::min(p.x(), q.x()) >= 0.5 - 1e-9 && std::max(p.x(), q.x()) <= 0.52 + 1e-9)
+                    longest = std::max(longest, std::abs(p.x() - q.x()));
+            }
+        return longest;
+    };
+    auto atCorner = [](const MeshBuild& b) {
+        double longest = 0;
+        for (const auto& tri : b.mesh->triangles)
+            for (int k = 0; k < 3; ++k) {
+                const QPointF p = b.mesh->nodes[std::size_t(tri[k])], q = b.mesh->nodes[std::size_t(tri[(k + 1) % 3])];
+                if (QLineF(p, QPointF(0.5, 0.202)).length() < 1e-9 || QLineF(q, QPointF(0.5, 0.202)).length() < 1e-9) longest = std::max(longest, QLineF(p, q).length());
+            }
+        return longest;
+    };
+    const QRectF film(0.5, 0.2, 0.02, 0.002), pads(1.5, 0.2, 0.2002, 0.05);
+    const QString domain = QStringLiteral(R"({"type": "size", "label": "Fine Film", "level": "domain", "hmax": "0.0001", "selection": {"only": ["film"]}})");
+    const MeshBuild unsized = build(QString());
+    QVERIFY2(unsized.mesh, qPrintable(unsized.error));
+    // A domain's size, 0.1 nm: met (0.71 nm before).
+    const MeshBuild met = build(domain);
     QVERIFY2(met.mesh, qPrintable(met.error));
+    const double metLongest = longestIn(met, film);
     QVERIFY2(metLongest > 0 && metLongest < 0.00015, qPrintable(QString::number(metLongest)));
     QVERIFY2(met.warnings.join(QLatin1Char(' ')).indexOf(QLatin1String("hmin")) < 0, qPrintable(met.warnings.join(QLatin1String("; "))));
+    // The slit far from it as without it: its narrow region still no finer
+    // than the preset's smallest (lowered for all, 3,905 triangles over the
+    // mesh became 7,332).
+    const int slitUnsized = countIn(unsized, pads), slitMet = countIn(met, pads);
+    QVERIFY2(slitUnsized > 0 && slitMet < 1.15 * slitUnsized, qPrintable(QStringLiteral("%1 against %2").arg(slitMet).arg(slitUnsized)));
+    // A boundary's and a point's sizes under it: met too.
+    const MeshBuild top = build(QStringLiteral(R"({"type": "size", "level": "boundary", "hmax": "0.0001", "selection": {"box": [0.499, 0.2019, 0.521, 0.2021]}})"));
+    QVERIFY2(top.mesh, qPrintable(top.error));
+    const double topLongest = alongTop(top);
+    QVERIFY2(topLongest > 0 && topLongest < 0.00015, qPrintable(QStringLiteral("%1 (%2 unsized)").arg(topLongest).arg(alongTop(unsized))));
+    const MeshBuild corner = build(QStringLiteral(R"({"type": "size", "level": "point", "hmax": "0.0001", "selection": {"box": [0.4999, 0.2019, 0.5001, 0.2021]}})"));
+    QVERIFY2(corner.mesh, qPrintable(corner.error));
+    const double cornerLongest = atCorner(corner);
+    QVERIFY2(cornerLongest > 0 && cornerLongest < 0.00015, qPrintable(QStringLiteral("%1 (%2 unsized)").arg(cornerLongest).arg(atCorner(unsized))));
     // Customize's own smallest, 0.3 nm: kept, and the size under it said.
-    const auto [kept, keptLongest] = film(QStringLiteral(R"(, "custom": true, "hmax": "0.14", "hmin": "0.0003")"));
+    const MeshBuild kept = build(domain, QStringLiteral(R"(, "custom": true, "hmax": "0.14", "hmin": "0.0003")"));
     QVERIFY2(kept.mesh, qPrintable(kept.error));
+    const double keptLongest = longestIn(kept, film);
     QVERIFY2(keptLongest > 0.00025, qPrintable(QString::number(keptLongest)));
     const QString said = kept.warnings.join(QLatin1String("; "));
     QVERIFY2(said.contains(QLatin1String("Fine Film's size 0.0001 um is under the mesh's minimum element size (hmin) 0.0003 um: elements no smaller than that")),

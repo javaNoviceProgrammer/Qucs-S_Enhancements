@@ -963,6 +963,72 @@ private slots:
         }
     }
 
+    // A p 1e16 | n⁺ 1e18 silicon bar along z switched from 0.7 V to -2 V in
+    // 1 ns: its reverse current at 3 and 5 ns to the steps' tolerance, as
+    // the plane's controller has it (test_fem_devices'
+    // aRecoverysCurrentToItsTolerance). Measured by the field alone, rtol
+    // 1e-3 was 31 % short of rtol 1e-5 at 3 ns and rtol 1e-4 7 %; with the
+    // contacts' currents measured too, 2.1 % at 3 ns and 1.5 % at 5 ns.
+    void aRecoverysCurrentToItsTolerance()
+    {
+        auto recovery = [](const char* rtol, const char* times = "0, 1[ns], 3[ns], 5[ns]") {
+            // (Its plan two triangles; along z 0.1 µm, 0.02 near the junction
+            // on its p side and 0.01 on its n⁺ side - divisions, as a Size
+            // feature would mesh the whole plan as fine.)
+            Model m = model3d(0.2);
+            addBox(m, QStringLiteral("pfar"), 0, 0, 0, 0.2, 0.2, 4);
+            addBox(m, QStringLiteral("pnear"), 0, 0, 4, 0.2, 0.2, 1);
+            addBox(m, QStringLiteral("nnear"), 0, 0, 5, 0.2, 0.2, 0.2);
+            addBox(m, QStringLiteral("nfar"), 0, 0, 5.2, 0.2, 0.2, 4.8);
+            zDivisions(m, QStringLiteral("pfar"), 40);
+            zDivisions(m, QStringLiteral("pnear"), 50);
+            zDivisions(m, QStringLiteral("nnear"), 20);
+            zDivisions(m, QStringLiteral("nfar"), 48);
+            const QString semi = addSemiconductor(m);
+            for (const char* p : {"pfar", "pnear"}) dope(m, semi, QString::fromLatin1(p), false, QStringLiteral("1e16[1/cm^3]"));
+            for (const char* n : {"nnear", "nfar"}) dope(m, semi, QString::fromLatin1(n), true, QStringLiteral("1e18[1/cm^3]"));
+            addFeature(m, semi, QStringLiteral("semiconductor/srh"), rule(R"({"all": true})"), {{QStringLiteral("taun"), QStringLiteral("1[us]")}, {QStringLiteral("taup"), QStringLiteral("1[us]")}});
+            addFeature(m, semi, QStringLiteral("semiconductor/ohmic"), ofSide(QStringLiteral("pfar"), QStringLiteral("bottom")),
+                       {{QStringLiteral("name"), QStringLiteral("a")}, {QStringLiteral("V0"), QStringLiteral("0.7[V] - 2.7[V]*min(t/1[ns], 1)")}});
+            addFeature(m, semi, QStringLiteral("semiconductor/ohmic"), ofSide(QStringLiteral("nfar"), QStringLiteral("top")), {{QStringLiteral("name"), QStringLiteral("c")}});
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) {
+                    c.children.clear();
+                    Node t = m.make(QStringLiteral("transient"));
+                    t.props.insert(QStringLiteral("times"), QString::fromLatin1(times));
+                    t.props.insert(QStringLiteral("rtol"), QString::fromLatin1(rtol));
+                    c.children.push_back(t);
+                }
+            const Solved sv = solve(m);
+            std::map<double, double> I;
+            if (!sv.error.isEmpty()) {
+                qWarning("recovery at rtol %s: %s", rtol, qPrintable(why(sv)));
+                return I;
+            }
+            Solution3& s = sv.s();
+            for (int k = 0; k < s.snapshotCount(); ++k) {
+                s.select(k);
+                I[std::round(s.snapshotTime(k) * 1e12) / 1e12] = global(s, semi + QStringLiteral(".I_a"));
+            }
+            return I;
+        };
+        const std::map<double, double> byDefault = recovery("1e-3"), fine = recovery("1e-5");
+        QVERIFY(byDefault.size() == 4 && fine.size() == 4);
+        QStringList said;
+        for (double t : {3e-9, 5e-9}) {
+            const double off = byDefault.at(t) / fine.at(t) - 1;
+            said << QStringLiteral("%1 ns: %2 A, %3 %").arg(t * 1e9).arg(byDefault.at(t), 0, 'g', 5).arg(100 * off, 0, 'f', 2);
+            QVERIFY2(fine.at(t) < 0 && std::abs(off) < 0.04, qPrintable(said.join(QLatin1String("; "))));
+        }
+        info(QStringLiteral("recovery in 3D at rtol 1e-3 against 1e-5: %1").arg(said.join(QLatin1String("; "))));
+        // Never measured past its rounding: at rtol 1e-4 into its tail.
+        QElapsedTimer clock;
+        clock.start();
+        const std::map<double, double> tail = recovery("1e-4", "0, 1[ns], 30[ns], 70[ns]");
+        info(QStringLiteral("its tail at rtol 1e-4: %1 A at 70 ns, %2 ms").arg(tail.empty() ? NAN : tail.rbegin()->second).arg(clock.elapsed()));
+        QVERIFY2(tail.size() == 4, "a recovery measured past its rounding: its step became too small");
+    }
+
     // A MOS capacitor at 1 MHz - SRH's 1 µs, its inversion layer's electrons
     // too slow to follow -: in depletion its quasi-static capacitance within
     // 1 %; in strong inversion its minimum, Cox in series with the

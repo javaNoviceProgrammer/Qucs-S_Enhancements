@@ -2318,16 +2318,26 @@ bool transientStep3(Problems3& problems, Solution3& s, const Node& node, const d
     setSolvedGlobals(problems, subset);
     s.addSnapshot();
     s.timeDependent = true;
-    // History of the stepped fields: (time, values) newest first.
+    // History of the stepped fields: (time, values, what else the step is
+    // measured on - a semiconductor's contacts' currents) newest first.
     struct History {
         std::vector<double> t;
-        std::vector<std::vector<double>> u;
+        std::vector<std::vector<double>> u, m;
+    };
+    auto monitorValues = [&problems](int i) {
+        std::vector<double> v;
+        for (const detail3::Problem3::StepMonitor& m : problems[std::size_t(i)]->stepMonitors()) v.push_back(m.value);
+        return v;
     };
     std::vector<History> hist(problems.size());
     std::vector<std::vector<double>> u0(problems.size());
+    // (Each monitor's largest yet, monitorError()'s.)
+    std::vector<std::vector<double>> monitorMost(problems.size());
     for (int i : stepped) {
         hist[std::size_t(i)].t.push_back(t0);
         hist[std::size_t(i)].u.push_back(s.fields()[std::size_t(i)].values);
+        hist[std::size_t(i)].m.push_back(monitorValues(i));
+        detail::keepLargest(monitorMost[std::size_t(i)], hist[std::size_t(i)].m.back());
         u0[std::size_t(i)] = s.fields()[std::size_t(i)].values;
     }
     double t = t0, hPrev = 0;
@@ -2441,6 +2451,11 @@ bool transientStep3(Problems3& problems, Solution3& s, const Node& node, const d
                 }
                 const double scale = std::max(change, 1e-9 * size + 1e-300);
                 err = std::max(err, ratio * gap / (rtol * scale));
+                // Its monitors against the same predictor, each to rtol of
+                // itself (monitorError(); a diode's recovery current 31 %
+                // short at 3 ns at rtol 1e-3 without them, 7 % at 1e-4).
+                err = std::max(err, detail::monitorError(problems[std::size_t(i)]->stepMonitors(), hi.m, hi.t, t + h, order, ratio, rtol,
+                                                         monitorMost[std::size_t(i)]));
             }
         }
         if (!fixed && err > 1 && h > 4 * hmin) {
@@ -2454,9 +2469,12 @@ bool transientStep3(Problems3& problems, Solution3& s, const Node& node, const d
             History& hi = hist[std::size_t(i)];
             hi.t.insert(hi.t.begin(), t + h);
             hi.u.insert(hi.u.begin(), s.fields()[std::size_t(i)].values);
+            hi.m.insert(hi.m.begin(), monitorValues(i));
+            detail::keepLargest(monitorMost[std::size_t(i)], hi.m.front());
             if (hi.t.size() > 3) {
                 hi.t.pop_back();
                 hi.u.pop_back();
+                hi.m.pop_back();
             }
         }
         t += h;

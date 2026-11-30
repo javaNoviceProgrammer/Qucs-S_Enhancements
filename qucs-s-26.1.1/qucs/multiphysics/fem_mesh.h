@@ -67,6 +67,12 @@ struct Mesh {
 /// The sizes a mesh is built to, in the geometry's unit.
 struct MeshSizes {
     double hmax = 0, hmin = 0;
+    /// The least a Size feature's own size is met to, when under hmin (0:
+    /// hmin): its sizes met, while curvature and narrow regions still stop
+    /// at hmin.
+    double sizedMin = 0;
+    /// The least any size is: a Size feature's, or hmin.
+    double least() const { return sizedMin > 0 ? std::min(sizedMin, hmin) : hmin; }
     double growth = 1.3;
     double curvature = 0.3;
     double narrow = 1;
@@ -113,6 +119,12 @@ struct MeshSizes {
 /// The sizes \a model's mesh node asks for on \a topology: its preset,
 /// customized, and its Size and Distribution features. Errors in \a error.
 MeshSizes meshSizes(const Model& model, const ParameterScope& parameters, const Topology& topology, QString* error);
+/// The sizes Size features ask for (each with its feature's name), in the
+/// geometry's unit \a unitName, met in \a s: one under hmin lowers the
+/// least for Size features alone (MeshSizes::sizedMin) - or, Customize's
+/// hmin given in \a model, hmin is kept and each said into \a problems.
+void meetAskedSizes(MeshSizes& s, const Model& model, const ParameterScope& parameters, const std::vector<std::pair<double, QString>>& asked,
+                    const QString& unitName, QStringList& problems);
 /// The sizes for the whole of a geometry \a extent long (its largest side, in
 /// its unit, \a unitScale metres) that \a model's mesh node asks for: its
 /// preset's, customized - none of its features' (a 3D model's swept mesh, its

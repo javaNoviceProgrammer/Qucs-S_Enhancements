@@ -366,7 +366,7 @@ std::vector<BandPlan> bandPlans(const Topology3& t, const MeshSizes& s, const st
                 const Topology::Boundary& bd = plan.boundaries[std::size_t(b)];
                 if (bd.up < 0 || bd.down < 0 || bp.merged[std::size_t(bd.up)] != bp.merged[std::size_t(bd.down)]) continue;
                 const double base = bp.sizes.domainMax[std::size_t(bp.merged[std::size_t(bd.up)])];
-                const double h = std::max({std::min({least[std::size_t(bd.up)], least[std::size_t(bd.down)], least[std::size_t(D + b)]}), s.hmin, 1e-12});
+                const double h = std::max({std::min({least[std::size_t(bd.up)], least[std::size_t(bd.down)], least[std::size_t(D + b)]}), s.least(), 1e-12});
                 if (!(h < base) || !std::isfinite(h)) continue;
                 const std::vector<QPointF> line = bd.polyline(plan);
                 for (std::size_t i = 0; i + 1 < line.size(); ++i) {
@@ -613,6 +613,8 @@ Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters
         return e.constant();
     };
     auto lower = [](double& at, double h) { at = std::min(at, h); };
+    // (The sizes the Size features ask for: each to be met.)
+    std::vector<std::pair<double, QString>> asked;
     // Its features: a size taken to the plan and to the slabs (a swept
     // mesh's price - a domain's size runs through every slab its plan
     // domains fill); so many prisms across a domain's height.
@@ -624,6 +626,7 @@ Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters
             if (!why.isEmpty()) problems << tr("%1: %2").arg(f.name(), why);
             const double h = length(f.text(QStringLiteral("hmax")), f.name());
             if (!std::isfinite(h)) continue;
+            if (!picked.isEmpty()) asked.push_back({h, f.name()});
             for (int i : picked) {
                 if (level == Level::Domain) {
                     for (const auto& [pd, k] : t.domains[std::size_t(i)].cells) {
@@ -683,6 +686,10 @@ Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters
             problems << tr("%1: a %2 is not a 3D mesh's (yet)").arg(f.name(), k ? k->title : f.type);
         }
     }
+    // A Size feature's size under the smallest element met in the plan (as
+    // a plane's mesh's: a film sized 0.1 nm, its top meshed at 0.6 nm
+    // without a word), or said.
+    meetAskedSizes(s, model, parameters, asked, t.unitName, problems);
     // Each slab's heights: its levels and its divisions (the plans' sizes
     // do not move them).
     auto mesh = std::make_shared<Mesh3>();

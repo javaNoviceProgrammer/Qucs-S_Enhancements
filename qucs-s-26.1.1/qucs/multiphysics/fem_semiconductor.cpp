@@ -5742,10 +5742,12 @@ void SemiconductorProblem::terminalValues(const Eigen::VectorXd& x, double mass,
             }
         a_contacts[k].current = I;
         // (Its rounding - what a step in time can measure it to: 10⁻¹² of
-        // the drift and diffusion terms it is the sum of. None: rtol 1e-4 of
-        // a recovery's tail at 27 ns under its noise, the step made smaller
-        // till it was too small. 10⁻¹¹: the tail at 70 ns, 10⁻⁹ of its peak,
-        // 9 % short of fixed steps; 10⁻¹² 5 %.)
+        // the terms it is the sum of, its carriers' change in time the
+        // largest in a recovery. None: rtol 1e-4 of a recovery's tail at
+        // 27 ns under its noise, the step made smaller till it was too
+        // small. At rtol 1e-4 a recovery's tail at 70 ns, 10⁻⁹ of its peak,
+        // 3.7 % short of fixed steps; a hundred times as large, 25 %; a
+        // thousand, 63 %.)
         a_contacts[k].rounding = 1e-12 * terms;
     }
 }

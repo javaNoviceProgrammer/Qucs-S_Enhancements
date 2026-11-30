@@ -3823,16 +3823,13 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
         return v;
     };
     std::vector<History> hist(st.problems.size());
-    // (Each monitor's largest yet: a billionth of it the least it is
-    // measured against - a recovery's tail, seven decades under its peak,
-    // measured as itself, not as a rounding of the peak: 1e-5 of it left
-    // the tail 88 % short at 70 ns.)
+    // (Each monitor's largest yet, monitorError()'s.)
     std::vector<std::vector<double>> monitorMost(st.problems.size());
     for (int i : stepped) {
         hist[std::size_t(i)].t.push_back(t0);
         hist[std::size_t(i)].u.push_back(st.problems[std::size_t(i)]->field().values);
         hist[std::size_t(i)].m.push_back(monitorValues(i));
-        for (double v : hist[std::size_t(i)].m.back()) monitorMost[std::size_t(i)].push_back(std::abs(v));
+        detail::keepLargest(monitorMost[std::size_t(i)], hist[std::size_t(i)].m.back());
     }
     std::vector<std::vector<double>> u0(st.problems.size());
     for (int i : stepped) u0[std::size_t(i)] = st.problems[std::size_t(i)]->field().values;
@@ -3953,32 +3950,9 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
                 const double scale = std::max(change, 1e-9 * size + 1e-300);
                 err = std::max(err, ratio * gap / (rtol * scale));
                 // Its monitors against the same predictor, each to rtol of
-                // itself. (The field's error alone, its largest change its
-                // scale: a diode's majority carriers moving at its
-                // depletion's edges hid its stored charge - a reverse
-                // recovery's current 11 % short at 3 ns of fixed steps of
-                // 20 ps, rtol 1e-5 no better. Measured so, 1 % at rtol 1e-3,
-                // 0.05 % at 1e-4.)
-                // (Never to less than its rounding: a contact's current is
-                // drift and diffusion of its majority carriers - rtol 1e-4
-                // of a recovery's tail at 27 ns under it, the step made
-                // smaller till it was too small.)
-                const std::vector<Problem::StepMonitor> monitors = st.problems[std::size_t(i)]->stepMonitors();
-                for (std::size_t k = 0; k < monitors.size() && k < monitorMost[std::size_t(i)].size(); ++k) {
-                    const double mk = monitors[k].value;
-                    if (hi.m.size() < 2 || hi.m[0].size() <= k || hi.m[1].size() <= k || !std::isfinite(mk)) continue;
-                    double p = 0;
-                    if (order == 1 || hi.m.size() < 3 || hi.m[2].size() <= k) {
-                        p = hi.m[0][k] + h / h1 * (hi.m[0][k] - hi.m[1][k]);
-                    } else {
-                        const double ta = hi.t[0], tb = hi.t[1], tc = hi.t[2], x = t + h;
-                        p = (x - tb) * (x - tc) / ((ta - tb) * (ta - tc)) * hi.m[0][k] + (x - ta) * (x - tc) / ((tb - ta) * (tb - tc)) * hi.m[1][k]
-                            + (x - ta) * (x - tb) / ((tc - ta) * (tc - tb)) * hi.m[2][k];
-                    }
-                    const double most = std::max(monitorMost[std::size_t(i)][k], std::abs(mk));
-                    const double own = std::max({std::abs(mk), std::abs(hi.m[0][k]), 1e-9 * most, 1e-300});
-                    err = std::max(err, ratio * std::abs(mk - p) / (rtol * own + monitors[k].rounding));
-                }
+                // itself (monitorError()).
+                err = std::max(err, detail::monitorError(st.problems[std::size_t(i)]->stepMonitors(), hi.m, hi.t, t + h, order, ratio, rtol,
+                                                 monitorMost[std::size_t(i)]));
             }
         }
         if (!fixed && err > 1 && h > 4 * hmin) {
@@ -3993,9 +3967,7 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
             hi.t.insert(hi.t.begin(), t + h);
             hi.u.insert(hi.u.begin(), st.problems[std::size_t(i)]->field().values);
             hi.m.insert(hi.m.begin(), monitorValues(i));
-            std::vector<double>& most = monitorMost[std::size_t(i)];
-            for (std::size_t k = 0; k < hi.m.front().size() && k < most.size(); ++k)
-                if (std::isfinite(hi.m.front()[k])) most[k] = std::max(most[k], std::abs(hi.m.front()[k]));
+            detail::keepLargest(monitorMost[std::size_t(i)], hi.m.front());
             if (hi.t.size() > 3) {
                 hi.t.pop_back();
                 hi.u.pop_back();

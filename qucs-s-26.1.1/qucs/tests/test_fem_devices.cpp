@@ -2700,23 +2700,17 @@ private slots:
         qInfo("%s", qPrintable(said.join(QLatin1String("; "))));
     }
 
-    // The diode's reverse recovery at two lifetimes: its reverse current
-    // some 120 to 180 times the forward one; between the lifetimes the charge
-    // out (beyond the steady reverse current) differs as the charge
-    // stored at rest does - the depletion layer's change the same for
-    // both -, 0.85 to 1.02 of it (a sanitized build's, coarser, 0.8 to
-    // 1.05).
     void aRecoverysCurrentToItsTolerance()
     {
         // A p 1e16 | n⁺ 1e18 silicon bar switched from 0.7 V to -2 V in 1 ns:
         // its reverse current, through its stored charge's seven decades of
         // tail, to the steps' tolerance. The steps' error was the field's
         // alone, against its largest change - the majority carriers moving
-        // at the depletion's edges, which hid the stored charge: at the
-        // default rtol 1e-3 the current 11 % short at 3 ns, rtol 1e-5 no
-        // better. The contacts' currents measured too: the default 1.4 % from
-        // rtol 1e-4's at 3 and 5 ns, 2.1 % at 30 ns, 4.2 % at 50 ns and 5.4 %
-        // at 70 ns, its tail 1e-9 of its peak.
+        // at the depletion's edges, which hid the stored charge: against
+        // fixed steps of 10 ps, 71, 35 and 12 % short at 3 ns at rtol 1e-3,
+        // 1e-4 and 1e-5, 97 % at 70 ns. The contacts' currents measured too:
+        // 1.7, 0.3 and 0.0 % at 3 ns; 8.9, 3.7 and 2.9 % at 70 ns, its tail
+        // 1e-9 of its peak - there the currents' rounding, not rtol, says.
         // (A sanitized build: to 5 ns, a coarser mesh.)
         const bool slow = slowBuild();
         auto recovery = [slow](const char* rtol, bool itsOwn = true, const char* until = nullptr) {
@@ -2769,14 +2763,30 @@ private slots:
         const auto [byDefault, defaultSteps] = recovery("1e-3");
         const auto [fine, fineSteps] = recovery("1e-4");
         QVERIFY(!byDefault.empty() && byDefault.size() == fine.size());
+        // Each against fixed steps of 10 ps on this mesh (20 ps within 0.3 %
+        // at 3 ns, 0.1 % at 70 ns) - not the two runs against each other
+        // alone, which share a bias: a rounding a thousand times as large
+        // left the tail at 70 ns 63 % short at both, the two within 2 %.
+        // (A sanitized build's coarser mesh: the two against each other.)
+        const std::map<double, double> fixed{{3e-9, -7.855051445e-4}, {5e-9, -9.530375461e-5}, {10e-9, -2.620518603e-5},
+                                             {30e-9, -9.571219891e-7}, {50e-9, -3.527761525e-8}, {70e-9, -1.334898614e-9}};
         QStringList said;
         for (const auto& [t, I] : byDefault) {
             if (t < 2e-9) continue;
             const double off = I / fine.at(t) - 1;
-            said << QStringLiteral("%1 ns: %2 A, %3 %").arg(t * 1e9).arg(I, 0, 'g', 5).arg(100 * off, 0, 'f', 2);
-            QVERIFY2(std::abs(off) < (t < 20e-9 ? 0.03 : t < 40e-9 ? 0.04 : t < 60e-9 ? 0.07 : 0.12), qPrintable(said.join(QLatin1String("; "))));
+            const double wrong = slow ? 0 : I / fixed.at(t) - 1, fineWrong = slow ? 0 : fine.at(t) / fixed.at(t) - 1;
+            said << QStringLiteral("%1 ns: %2 A, %3 % from rtol 1e-4's; %4 % and %5 % from fixed steps'")
+                        .arg(t * 1e9)
+                        .arg(I, 0, 'g', 5)
+                        .arg(100 * off, 0, 'f', 2)
+                        .arg(100 * wrong, 0, 'f', 2)
+                        .arg(100 * fineWrong, 0, 'f', 2);
+            const QByteArray what = said.join(QLatin1String("; ")).toUtf8();
+            QVERIFY2(std::abs(off) < (t < 20e-9 ? 0.03 : t < 40e-9 ? 0.04 : t < 60e-9 ? 0.07 : 0.12), what.constData());
+            QVERIFY2(std::abs(wrong) < (t < 20e-9 ? 0.03 : t < 40e-9 ? 0.05 : t < 60e-9 ? 0.08 : 0.15), what.constData());
+            QVERIFY2(std::abs(fineWrong) < (t < 20e-9 ? 0.01 : t < 40e-9 ? 0.02 : t < 60e-9 ? 0.04 : 0.07), what.constData());
         }
-        qInfo("recovery at rtol 1e-3 against 1e-4 (%d and %d steps, %lld ms): %s", defaultSteps, fineSteps, clock.elapsed(),
+        qInfo("recovery at rtol 1e-3 and 1e-4 (%d and %d steps, %lld ms): %s", defaultSteps, fineSteps, clock.elapsed(),
               qPrintable(said.join(QLatin1String("; "))));
         QVERIFY(fineSteps > defaultSteps && defaultSteps > 0);
         // Never measured past its rounding: the library's silicon (its tail
@@ -2788,6 +2798,12 @@ private slots:
         }
     }
 
+    // The diode's reverse recovery at two lifetimes: its reverse current
+    // some 120 to 180 times the forward one; between the lifetimes the charge
+    // out (beyond the steady reverse current) differs as the charge
+    // stored at rest does - the depletion layer's change the same for
+    // both -, 0.85 to 1.02 of it (a sanitized build's, coarser, 0.8 to
+    // 1.05).
     void exampleReverseRecovery()
     {
         const bool slow = slowBuild();

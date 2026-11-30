@@ -189,6 +189,7 @@ struct Contact {
     std::map<int, double> nodes;       // node: its share of the contact's area (m²)
     double applied = 0;                // V, as solved: a circuit's source's
     double current = 0;                // A, into the device (in time the metal's charge's change with it)
+    double rounding = 0;               // its current's: 1e-12 of the terms it is the sum of (A, in time)
     double charge = 0;                 // C, on the contact
     // Its circuit: held at V0, or V0 through Rs and a load RL in series (at
     // rest and in time alike), or through a bias tee (Rs at rest, in time
@@ -320,6 +321,12 @@ public:
     void setGlobals() override;
     bool hasMass() const override { return true; }
     bool solvedAtRestFirst() const override { return true; }
+    std::vector<StepMonitor> stepMonitors() const override
+    {
+        std::vector<StepMonitor> currents;
+        for (const Contact& c : a_contacts) currents.push_back({c.current, c.rounding});
+        return currents;
+    }
     /// The contacts' admittance at \a frequency (Hz) about the solution as it
     /// is: Y_kl = dI_k/dV_l + jω dQ_k/dV_l.
     bool smallSignal(double frequency, std::vector<std::vector<std::complex<double>>>* Y, QString* error);
@@ -3956,6 +3963,8 @@ void SemiconductorProblem3::contactResults(const Eigen::VectorXd& x)
             if (a_heldKind[std::size_t(i)] == c) ct.charge += F(iV(i));
         }
         ct.current = contactCurrent(c, x, F, nullptr, nullptr);
+        // (Its rounding, a gate's: its charge's change's terms'.)
+        ct.rounding = inTime() ? 1e-12 * (std::abs(a_mass * ct.charge) + std::abs(historyOf(c, 1))) : 0.0;
         ct.own = ct.iC >= 0 && x.size() > ct.iC ? x(ct.iC) : ct.applied;
         ct.capCurrent = inTime() && ct.iC >= 0 && ct.Cp > 0 ? ct.Cp * (a_mass * ct.own - historyOf(c, 0)) : 0.0;
     }
@@ -3976,7 +3985,7 @@ void SemiconductorProblem3::contactResults(const Eigen::VectorXd& x)
         Contact& ct = a_contacts[std::size_t(c)];
         const std::vector<double>& w = weight[std::size_t(c)];
         if (!w.empty()) {
-            double I = 0;
+            double I = 0, terms = 0;
             for (std::size_t m = 0; m < a_edges.size(); ++m) {
                 const Edge& e = a_edges[m];
                 const double dw = w[std::size_t(e.i)] - w[std::size_t(e.j)];
@@ -3986,6 +3995,9 @@ void SemiconductorProblem3::contactResults(const Eigen::VectorXd& x)
                     const EdgeState st = edgeState(e, x, lgN, lgP);
                     gn = e.wn * a_Vt * (st.ni * bern(-st.Dn) - st.nj * bern(st.Dn));
                     gp = e.wp * a_Vt * (st.pi * bern(st.Dp) - st.pj * bern(-st.Dp));
+                    terms += Q * a_C0 * std::abs(dw) * a_Vt
+                             * (std::abs(e.wn) * (std::abs(st.ni * bern(-st.Dn)) + std::abs(st.nj * bern(st.Dn)))
+                                + std::abs(e.wp) * (std::abs(st.pi * bern(st.Dp)) + std::abs(st.pj * bern(-st.Dp))));
                 }
                 // (An edge of no coupling of its own - an obtuse triangle's
                 // cotangents summing to nought - still carries its prisms'
@@ -4002,9 +4014,15 @@ void SemiconductorProblem3::contactResults(const Eigen::VectorXd& x)
                     const double dn = a_mass * x(iN(i)) * a_C0 - (*a_history)[std::size_t(Cn * a_n + i)];
                     const double dp = a_mass * x(iP(i)) * a_C0 - (*a_history)[std::size_t(Cp * a_n + i)];
                     I += w[std::size_t(i)] * Q * (a_boxP[std::size_t(i)] * dp - a_boxN[std::size_t(i)] * dn);
+                    terms += std::abs(w[std::size_t(i)]) * Q
+                             * (a_boxP[std::size_t(i)] * (std::abs(a_mass * x(iP(i)) * a_C0) + std::abs((*a_history)[std::size_t(Cp * a_n + i)]))
+                                + a_boxN[std::size_t(i)] * (std::abs(a_mass * x(iN(i)) * a_C0) + std::abs((*a_history)[std::size_t(Cn * a_n + i)])));
                 }
             if (inTime()) I += a_mass * ct.charge - historyOf(c, 1);
             ct.current = I;
+            // (Its rounding: 1e-12 of the terms it sums, as the plane's -
+            // what a step in time can measure it to.)
+            ct.rounding = inTime() ? 1e-12 * terms + 1e-12 * (std::abs(a_mass * ct.charge) + std::abs(historyOf(c, 1))) : 0.0;
         }
         if (!inTime()) ct.teeCurrent = ct.current;
     }

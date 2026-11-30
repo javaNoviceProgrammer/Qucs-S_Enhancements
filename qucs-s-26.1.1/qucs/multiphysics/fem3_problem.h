@@ -148,6 +148,13 @@ public:
     /// Whether its field changes in time (heat: ρ Cp ∂T/∂t), or is at rest
     /// at each step (electrostatics, currents).
     virtual bool hasMass() const { return false; }
+    /// What a step in time is measured on besides the field (as solved
+    /// last), each with its rounding: a semiconductor's contacts' currents,
+    /// as the plane's Problem::stepMonitors().
+    struct StepMonitor {
+        double value = 0, rounding = 0;
+    };
+    virtual std::vector<StepMonitor> stepMonitors() const { return {}; }
     /// Whether a step in time starts from its solution at rest at its first
     /// time (a semiconductor's), not from its field as it is.
     virtual bool solvedAtRestFirst() const { return false; }
