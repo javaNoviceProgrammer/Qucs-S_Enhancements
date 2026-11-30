@@ -33,6 +33,8 @@
 #include <random>
 #include <QPushButton>
 #include <QTimer>
+#include <QToolButton>
+#include <QHBoxLayout>
 #include <QPrinter>
 #include <QScrollBar>
 #include <QStatusBar>
@@ -435,7 +437,19 @@ private slots:
         QVERIFY(view->tilesRendered() - before < 40);
         view->setZoom(0.001);
         QCOMPARE(view->zoom(), PageView::MinZoom);
-        view->setFit(PageView::Fit::Width);
+        // The toolbar's Fit Width, right after the pen: from that zoom back
+        // to the pages as wide as the view.
+        auto* fitWidth = doc->findChild<QToolButton*>(QStringLiteral("pdfFitWidth"));
+        QVERIFY(fitWidth != nullptr);
+        auto* pen = doc->findChild<qucs_s::markup::PenButton*>();
+        QVERIFY(pen != nullptr);
+        auto* bar = qobject_cast<QHBoxLayout*>(pen->parentWidget()->layout());
+        QVERIFY(bar != nullptr);
+        QCOMPARE(bar->indexOf(fitWidth), bar->indexOf(pen) + 1);
+        QTest::mouseClick(fitWidth, Qt::LeftButton);
+        QCOMPARE(view->fit(), PageView::Fit::Width);
+        const int gap = view->viewport()->width() - view->pageRect(0).width();
+        QVERIFY2(gap >= 0 && gap < 80, qPrintable(QString::number(gap)));
     }
 
     // A zoom is smooth (the user's "focus on making zoom in and zoom out

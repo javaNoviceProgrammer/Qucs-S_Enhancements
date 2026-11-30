@@ -461,6 +461,7 @@ private:
     QToolButton* a_nextButton = nullptr;
     QLabel* a_frameLabel = nullptr;
     qucs_s::markup::PenButton* a_penButton = nullptr;
+    QToolButton* a_fitWidthButton = nullptr;   // beside the pen
     QToolButton* a_backgroundButton = nullptr;
     QToolButton* a_menuButton = nullptr;
     QMenu* a_moreMenu = nullptr;

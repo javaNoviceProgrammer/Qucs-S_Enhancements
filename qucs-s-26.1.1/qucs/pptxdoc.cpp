@@ -13,6 +13,7 @@
 
 #include "apptheme.h"
 #include "elidedlabel.h"
+#include "layoutdoc.h"
 #include "links.h"
 #include "main.h"
 #include "misc.h"
@@ -999,6 +1000,9 @@ void PptxDoc::buildUi()
     zoomName->hide();
     a_penButton = new markup::PenButton(tr("Slide"), a_toolbar);
     a_penButton->setProperty("pptxTool", true);
+    a_fitWidthButton = toolButton(a_toolbar, LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Fit), tr("Fit Width: the slides as wide as the view"));
+    a_fitWidthButton->setObjectName(QStringLiteral("pptxFitWidth"));
+    a_fitWidthButton->setAccessibleName(tr("Fit Width"));
     a_notesButton = toolButton(a_toolbar, glyph(Glyph::Notes), tr("The speaker notes of the slide in sight"));
     a_notesButton->setCheckable(true);
     a_playButton = toolButton(a_toolbar, glyph(Glyph::Play), tr("Play the slides full screen from the one in sight (F5 from the first)"));
@@ -1021,6 +1025,7 @@ void PptxDoc::buildUi()
     bar->addWidget(a_zoomInButton);
     bar->addStretch(1);
     bar->addWidget(a_penButton);
+    bar->addWidget(a_fitWidthButton);
     bar->addWidget(a_notesButton);
     bar->addWidget(a_playButton);
     bar->addWidget(a_findButton);
@@ -1131,6 +1136,7 @@ void PptxDoc::buildUi()
     });
     connect(a_zoomOutButton, &QToolButton::clicked, this, [this] { a_view->zoomStep(false); });
     connect(a_zoomInButton, &QToolButton::clicked, this, [this] { a_view->zoomStep(true); });
+    connect(a_fitWidthButton, &QToolButton::clicked, this, [this] { a_view->setFit(SlideView::Fit::Width); });
     connect(a_zoomBox, &QComboBox::activated, this, [this](int i) {
         const double v = a_zoomBox->itemData(i).toDouble();
         if (v == -1.0) a_view->setFit(SlideView::Fit::Width);

@@ -526,6 +526,7 @@ private:
     QToolButton* a_zoomOutButton = nullptr;
     QToolButton* a_zoomInButton = nullptr;
     QComboBox* a_zoomBox = nullptr;
+    QToolButton* a_fitWidthButton = nullptr;   // beside the pen
     QToolButton* a_findButton = nullptr;
     QToolButton* a_menuButton = nullptr;
     QToolButton* a_digitizeButton = nullptr;

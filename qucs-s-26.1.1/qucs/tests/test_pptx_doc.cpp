@@ -33,6 +33,8 @@
 #include <QTextBrowser>
 #include <QThreadPool>
 #include <QTimer>
+#include <QToolButton>
+#include <QHBoxLayout>
 
 #include "config.h"
 #include "main.h"
@@ -3704,6 +3706,24 @@ private slots:
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
         app.resize(1000, 700);
         wrong = check(QStringLiteral("the window made smaller"));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
+        // The toolbar's Fit Width button, right after the pen: from another
+        // zoom back to the slides as wide as the view.
+        auto* fitWidth = doc->findChild<QToolButton*>(QStringLiteral("pptxFitWidth"));
+        QVERIFY(fitWidth != nullptr && fitWidth->isVisible());
+        auto* pen = doc->findChild<markup::PenButton*>();
+        QVERIFY(pen != nullptr);
+        QHBoxLayout* bar = qobject_cast<QHBoxLayout*>(pen->parentWidget()->layout());
+        QVERIFY(bar != nullptr);
+        QCOMPARE(bar->indexOf(fitWidth), bar->indexOf(pen) + 1);
+        auto* zoomBox = doc->findChild<QComboBox*>();
+        QVERIFY(zoomBox != nullptr);
+        view->setZoom(3.0);
+        QCOMPARE(view->fit(), pptx::SlideView::Fit::None);
+        QTest::mouseClick(fitWidth, Qt::LeftButton);
+        QCOMPARE(view->fit(), pptx::SlideView::Fit::Width);
+        QCOMPARE(zoomBox->currentText(), QStringLiteral("Fit Width"));
+        wrong = check(QStringLiteral("Fit Width clicked at 300 %"));
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
         app.closeAllFiles();
     }
