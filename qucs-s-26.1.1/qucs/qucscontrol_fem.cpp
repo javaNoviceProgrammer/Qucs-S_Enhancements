@@ -629,7 +629,17 @@ QString formatText3D()
         "impedance matrix mf.R_<i>_<j>, mf.L_<i>_<j> (its \"sweep\"), mf.P, mf.Pm, at a point mf.Jz, mf.Jz_im, mf.Ez, mf.Qrh (a heat "
         "source), mf.Bx_im...; its \"solver\" iterative: GMRES with an auxiliary space preconditioner (less memory than the direct "
         "solve's factors, more time); a touchstone export of it (\"optics\": [\"mf\"]); more than three frequencies swept fast by default (the "
-        "step's \"fastsweep\": fast or exact, \"sweeptolerance\" 1e-4: a few solved, the rest on their solutions). Semiconductors (\"semiconductor\") "
+        "step's \"fastsweep\": fast or exact, \"sweeptolerance\" 1e-4: a few solved, the rest on their solutions). RF structures "
+        "(\"rf3\", Electromagnetic Waves, RF; tag rf) at each frequency of a \"frequency\" step - their physics alone in it: E on edge elements "
+        "(\"order\" 2 or 1), the geometry's outside metal by default; \"rf3/lumpedport\" (\"name\", \"direction\" auto - up, its faces "
+        "walls - or +z, -z, +x..., \"z0\" 50[Ohm], \"excite\") across a gap between conductors, \"rf3/port\" (a waveguide port on the "
+        "outside: \"name\", \"modes\" 1, 2... by index, \"absorbed\" 5; its cut's metal domains holes, \"portacross\" 12 elements "
+        "across each of its rectangles), \"rf3/metal\" (perfect conductors' domains), \"rf3/pec\" (a sheet), \"rf3/pmc\", "
+        "\"rf3/impedance\" (\"sigma\", \"mur\": a good conductor's surface, both sides of a face inside), \"rf3/scattering\", "
+        "\"rf3/lumpedelement\" (\"direction\", \"kind\" series or parallel, \"R\", \"L\", \"C\"), \"rf3/pml\" (\"reflection\"); "
+        "materials' epsilonr, tand, sigma, mur; its \"sweep\" fast (\"sweeptolerance\" 1e-4) or exact; rf.S21, rf.S21dB, rf.S21_arg, "
+        "rf.S21_im, rf.Zin1, rf.VSWR1, rf.Z11 (every port lumped), rf.L (the first fed port's power lost), rf.neff_<port>_<mode>; at a "
+        "point rf.normE, rf.Ex...; a touchstone export (# Hz S RI R z0). Semiconductors (\"semiconductor\") "
         "by the box method on order-1 prisms, Newton's method from equilibrium - all of the 2D solver's but its 1D line, the process "
         "flow's doping, Schrödinger-Poisson and lasing: its material model (mobilities constant, Caughey and Thomas, Masetti, Arora, "
         "Dorkel and Leturcq, Klaassen, Yamaguchi or an expression; Lombardi's or Shirahata's surface scattering; saturation by the "
@@ -4103,16 +4113,18 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
                 const EmeResult::PortMode& pm = first.portModes[std::size_t(i)];
                 const EmePort& port = oc.device.ports[std::size_t(pm.port)];
                 QJsonObject po{{QStringLiteral("S-parameter port"), i + 1},
-                               {QStringLiteral("optical port"), port.name},
-                               {QStringLiteral("mode"), pm.label},
+                               {oc.rf ? QStringLiteral("port") : QStringLiteral("optical port"), port.name},
                                {QStringLiteral("fed"), port.excite}};
+                if (port.lumped) po.insert(QStringLiteral("reference impedance"), formatQuantity(port.impedance, Dim::resistance()));
+                else po.insert(QStringLiteral("mode"), pm.label);
                 // (An expansion's port at its axis' start or end; a full
                 // wave's has no axis - its faces, as its selection picks them.)
                 if (!oc.fullWave)
                     po.insert(QStringLiteral("at"), port.atEnd ? QStringLiteral("end") : QStringLiteral("start"));
                 else if (const Node* physics = doc->model().find(oc.physics))
                     for (const Node& c : physics->children)
-                        if (c.type == physics->type + QStringLiteral("/port") && c.text(QStringLiteral("name")) == port.name) {
+                        if ((c.type == physics->type + QStringLiteral("/port") || c.type == physics->type + QStringLiteral("/lumpedport"))
+                            && c.text(QStringLiteral("name")) == port.name) {
                             po.insert(QStringLiteral("selection"), c.props.value(QStringLiteral("selection")));
                             break;
                         }
@@ -4122,10 +4134,16 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
             const int n = int(oc.results.size()), step = std::max(1, (n + 19) / 20);
             for (int k = 0; k < n; k += (k + step < n || k == n - 1) ? step : n - 1 - k) {
                 const EmeResult& r = oc.results[std::size_t(k)];
-                QJsonObject row{{QStringLiteral("wavelength"), formatQuantity(299792458.0 / r.frequency, Dim::length())}};
+                QJsonObject row = oc.rf ? QJsonObject{{QStringLiteral("frequency"), formatQuantity(r.frequency, Dim::of(0, 0, -1))}}
+                                        : QJsonObject{{QStringLiteral("wavelength"), formatQuantity(299792458.0 / r.frequency, Dim::length())}};
                 QJsonArray neff;
-                for (const EmeResult::PortMode& pm : r.portModes) neff.append(formatNumber(pm.neff.real(), 6));
-                row.insert(QStringLiteral("neff"), neff);
+                bool anyMode = false;
+                for (const EmeResult::PortMode& pm : r.portModes) {
+                    const bool lumped = oc.device.ports[std::size_t(pm.port)].lumped;
+                    anyMode = anyMode || !lumped;
+                    neff.append(lumped ? QJsonValue() : QJsonValue(formatNumber(pm.neff.real(), 6)));
+                }
+                if (anyMode) row.insert(QStringLiteral("neff"), neff);
                 QJsonObject fed;
                 for (int j = 0; j < int(r.portModes.size()); ++j) {
                     if (!oc.device.ports[std::size_t(r.portModes[std::size_t(j)].port)].excite) continue;
@@ -4134,7 +4152,7 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
                         col.append(QStringLiteral("S%1%2 %3 dB %4°")
                                        .arg(i + 1)
                                        .arg(j + 1)
-                                       .arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 5), formatNumber(std::arg(r.S(i, j)) * 180 / M_PI, 4)));
+                                       .arg(formatNumber(10 * std::log10(std::max(std::norm(r.S(i, j)), 1e-300)), 5), formatNumber(std::arg(r.S(i, j)) * 180 / M_PI, 4)));
                     col.append(tr("out %1 %").arg(formatNumber(100 * r.balance[std::size_t(j)], 6)));
                     fed.insert(QString::number(j + 1), col);
                 }
@@ -4144,15 +4162,19 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
             }
             QJsonObject one{{QStringLiteral("physics"), oc.physics},
                             {QStringLiteral("S-parameter ports"), ports},
-                            {QStringLiteral("cells"), int(first.cells.size())},
-                            {QStringLiteral("distinct cuts"), first.sections},
-                            {QStringLiteral("wavelengths"), rows}};
+                            {oc.rf ? QStringLiteral("frequencies") : QStringLiteral("wavelengths"), rows}};
+            if (!oc.fullWave) {
+                one.insert(QStringLiteral("cells"), int(first.cells.size()));
+                one.insert(QStringLiteral("distinct cuts"), first.sections);
+            }
             QJsonArray warnings;
             for (const QString& w : first.warnings) warnings.append(w);
             if (!warnings.isEmpty()) one.insert(QStringLiteral("warnings"), warnings);
             if (n > 21)
-                one.insert(QStringLiteral("all"), tr("%1 wavelengths solved: fem_evaluate all=true expression=%2.S21dB gives any at each, a Touchstone "
-                                                     "export node (fem_export) all of the S-matrix")
+                one.insert(QStringLiteral("all"), (oc.rf ? tr("%1 frequencies solved: fem_evaluate all=true expression=%2.S21dB gives any at each, a "
+                                                              "Touchstone export node (fem_export) all of the S-matrix")
+                                                         : tr("%1 wavelengths solved: fem_evaluate all=true expression=%2.S21dB gives any at each, a "
+                                                              "Touchstone export node (fem_export) all of the S-matrix"))
                                                       .arg(n)
                                                       .arg(oc.physics));
             optics.append(one);
@@ -4672,6 +4694,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         if (s->eigen)
             o.insert(QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), k + 1},
                                                          {QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1))}});
+        else if (s->spectral && s->inHertz) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else if (s->spectral) o.insert(QStringLiteral("wavelength"), formatQuantity(299792458.0 / s->snapshotFrequency(k), Dim::length()));
         else if (s->smallSignal || s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else o.insert(QStringLiteral("time"), formatQuantity(s->time(), Dim::of(0, 0, 1)));

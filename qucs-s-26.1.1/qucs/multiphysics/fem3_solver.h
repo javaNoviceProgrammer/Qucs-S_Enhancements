@@ -131,6 +131,9 @@ public:
     /// Its snapshots are of wavelengths (a Wavelength Domain step's), each of
     /// its frequency (Hz).
     bool spectral = false;
+    /// Its spectral snapshots of frequencies, not wavelengths (an RF solve's,
+    /// by a Frequency Domain step): shown in Hz.
+    bool inHertz = false;
     /// Its snapshots are modes (an Eigenfrequency step's), each of its
     /// eigenfrequency (Hz).
     bool eigen = false;
@@ -166,6 +169,9 @@ public:
         EmeDevice device;
         std::vector<EmeResult> results;
         bool fullWave = false;
+        /// An RF solve's (Electromagnetic Waves, RF): its ports lumped (their
+        /// reference impedance) or waveguide ports, over frequencies.
+        bool rf = false;
     };
     std::vector<Optics> optics;
 

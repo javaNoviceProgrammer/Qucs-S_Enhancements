@@ -180,6 +180,7 @@ QIcon glyph(const QString& icon)
     else if (icon == QLatin1String("mode")) letters(QStringLiteral("β"), gray, true);
     else if (icon == QLatin1String("emw")) letters(QStringLiteral("emw"), dark ? QColor(240, 150, 210) : QColor(173, 20, 87), true);
     else if (icon == QLatin1String("eme")) letters(QStringLiteral("eme"), dark ? QColor(240, 150, 210) : QColor(173, 20, 87), true);
+    else if (icon == QLatin1String("rf")) letters(QStringLiteral("RF"), dark ? QColor(240, 150, 210) : QColor(173, 20, 87), true);
     else if (icon == QLatin1String("wavelength")) letters(QStringLiteral("λ"), gray, true);
     else if (icon == QLatin1String("periodic")) {
         // A grating's teeth.

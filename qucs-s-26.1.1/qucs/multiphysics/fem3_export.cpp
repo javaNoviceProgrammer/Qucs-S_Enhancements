@@ -551,8 +551,9 @@ Export3 touchstone3(const Solutions3& set, const Node& node)
                 return out;
             }
     if (!o) {
-        out.main.error = chosen.isEmpty() ? tr("no light is solved: its Touchstone file is of an Electromagnetic Waves, Eigenmode Expansion's, "
-                                               "Frequency Domain's or Time Domain's S-matrix, solved by a Wavelength Domain step")
+        out.main.error = chosen.isEmpty() ? tr("no light or RF is solved: its Touchstone file is of an Electromagnetic Waves, Eigenmode Expansion's, "
+                                               "Frequency Domain's or Time Domain's S-matrix, solved by a Wavelength Domain step, or an "
+                                               "Electromagnetic Waves, RF's by a Frequency Domain step")
                                           : tr("there is no eigenmode expansion or full-wave solve %1 solved").arg(chosen.join(QLatin1String(", ")));
         return out;
     }
@@ -560,12 +561,24 @@ Export3 touchstone3(const Solutions3& set, const Node& node)
     if (!s.label.isEmpty()) comments << s.label;
     int ports = 0;
     QString why;
-    out.main.text = emeTouchstone(o->device, o->results, comments, &ports, &why);
+    out.main.text = emeTouchstone(o->device, o->results, comments, &ports, &why, o->rf);
     if (out.main.text.isEmpty()) {
         out.main.error = why;
         return out;
     }
     out.main.suffix = QStringLiteral("s%1p").arg(ports);
+    if (o->rf) {
+        double lo = 1e300, hi = 0;
+        for (const EmeResult& r : o->results) {
+            lo = std::min(lo, r.frequency);
+            hi = std::max(hi, r.frequency);
+        }
+        out.main.summary = tr("%1 ports' S-matrix at %2 frequencies (%3 to %4), Touchstone 1.1")
+                               .arg(ports)
+                               .arg(o->results.size())
+                               .arg(formatQuantity(lo, Dim::of(0, 0, -1)), formatQuantity(hi, Dim::of(0, 0, -1)));
+        return out;
+    }
     out.main.summary = tr("%1 ports' S-matrix at %2 wavelengths (%3 to %4), Touchstone 1.1")
                            .arg(ports)
                            .arg(o->results.size())

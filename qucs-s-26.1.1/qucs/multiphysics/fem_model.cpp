@@ -334,7 +334,7 @@ QList<NodeKind> makeKinds()
          {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
           QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
           QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
-          QStringLiteral("waves3t")},
+          QStringLiteral("waves3t"), QStringLiteral("rf3")},
          {}, true, true, QString(), tr("The model's 2D space: its geometry, materials, physics and mesh.")});
     add({QStringLiteral("selections"), tr("Definitions"), QString(), QStringLiteral("definitions"), Level::None, {},
          {QStringLiteral("selection")}, {}, true, true, QString(), tr("Named selections, which the physics may use.")});
@@ -2310,6 +2310,127 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("pml"),
          tr("Domains that absorb what reaches them, as the frequency domain's (s = 1 + σ/(jk0), σ the same at every frequency): boxes "
             "round the device and behind each port.")});
+
+    // A 3D model's RF structure by the finite element method in full
+    // (fem3_rf.h): E on edge elements of its prism mesh at each frequency of
+    // a Frequency Domain step - lumped and waveguide ports, perfect and lossy
+    // metal, lumped elements, absorbing boundaries, PMLs; the S-parameters.
+    {
+        const QStringList dirs{QStringLiteral("auto"), QStringLiteral("+z"), QStringLiteral("-z"), QStringLiteral("+x"),
+                               QStringLiteral("-x"), QStringLiteral("+y"), QStringLiteral("-y")};
+        const QStringList dirLabels{tr("Up (+z) - its faces walls"), tr("+z"), tr("-z"), tr("+x"), tr("-x"), tr("+y"), tr("-y")};
+        auto direction = [&](const QString& tip) { return choice(QStringLiteral("direction"), tr("Direction"), dirs, dirLabels, QStringLiteral("auto"), tip); };
+        add({QStringLiteral("rf3"), tr("Electromagnetic Waves, RF"), QStringLiteral("physics"), QStringLiteral("rf"), Level::None,
+             {choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")},
+                     {tr("Linear (Whitney's edges)"), tr("Quadratic")}, QStringLiteral("1"),
+                     tr("Linear: some ten elements a wavelength in each material, few unknowns (a 3D model's physics' default). "
+                        "Quadratic: a line's S to some 1e-5 at a twelfth of a wavelength an element - some eight times the unknowns of "
+                        "the same mesh, for a coarser one")),
+              choice(QStringLiteral("sweep"), tr("Sweep"), {QStringLiteral("fast"), QStringLiteral("exact")},
+                     {tr("Fast: a few frequencies solved, the rest on their solutions (a reduced basis), each checked"),
+                      tr("Exact: every frequency solved")},
+                     QStringLiteral("fast"),
+                     tr("A Frequency Domain step of more than three frequencies. Fast: the band's ends and middle solved exactly - "
+                        "each a factorization, and its solution's moments (two more solves of the same factors) -, every other "
+                        "frequency on the space they span, its residual checked, and another solved exactly where the largest is, "
+                        "until every residual is under the tolerance: a few factorizations however many the frequencies. Exact: "
+                        "each its own")),
+              shownIf(expr(QStringLiteral("sweeptolerance"), tr("Its tolerance"), QString(), QStringLiteral("1e-4"),
+                           tr("Each frequency's residual |K x - b| on the reduced basis, of |b|: the S-parameters within some as much "
+                              "of an exact solve's")),
+                      QStringLiteral("sweep=fast")),
+              expr(QStringLiteral("portresolution"), tr("Waveguide ports' elements per wavelength"), QString(), QStringLiteral("20"),
+                   tr("Of each waveguide port's cut, whose modes the 2D mode solver finds: λ/n over this in each material")),
+              integer(QStringLiteral("portacross"), tr("Waveguide ports' elements across"), 12,
+                      tr("And at least so many across each rectangle of the cut - a coax's inner conductor's corners want them "
+                         "(a TEM mode's |S11| 0.0105 at four, 0.0018 at eight, 0.0014 at sixteen)"))},
+             {QStringLiteral("rf3/lumpedport"), QStringLiteral("rf3/port"), QStringLiteral("rf3/pec"), QStringLiteral("rf3/metal"),
+              QStringLiteral("rf3/pmc"), QStringLiteral("rf3/impedance"), QStringLiteral("rf3/scattering"), QStringLiteral("rf3/lumpedelement"),
+              QStringLiteral("rf3/pml")},
+             {}, false, false, QStringLiteral("rf"),
+             tr("An RF structure in 3D - a microstrip line, a filter, a transition, a connector, an antenna's feed - by the finite "
+                "element method at each frequency of a Frequency Domain step: E on edge elements (Nédélec's) of the prism mesh, "
+                "∇ × µr⁻¹ ∇ × E - k0² εc E = 0, εc = εr (1 - j tan δ) - jσ/(ωε0) of each material. The geometry's outside is a "
+                "perfect conductor but where a feature says otherwise; a Metal Domain is one inside (a trace, a ground, a coax's "
+                "inner conductor), a Perfect Electric Conductor a sheet. Lumped Ports bridge a gap between conductors (E taken as "
+                "uniform across it, a reference impedance of 50 Ω); waveguide Ports absorb their cross-section's modes. The "
+                "S-parameters between the ports (rf.S11, rf.S21dB, rf.S21_arg; rf.Zin_1, rf.VSWR_1 at each fed lumped port; "
+                "rf.Z11 where every port is lumped; rf.L, the share of the first fed port's power lost - radiated or absorbed), "
+                "and the first fed port's field (rf.normE, rf.Ex, rf.Ey, rf.Ez: |E| and E's real parts, rms, of 1 W fed). The "
+                "mesh must resolve the wavelength in each material - its longest edges a quarter of λ/n at quadratic order -, "
+                "checked; its memory is said before it starts and the solve refused past the limit (Multiphysics 3D > Settings). "
+                "A Touchstone export writes the S-matrix (# Hz S RI R z0).")});
+        add({QStringLiteral("rf3/lumpedport"), tr("Lumped Port"), QStringLiteral("rf"), QStringLiteral("terminal"), Level::Boundary,
+             {selectionProp(none), text(QStringLiteral("name"), tr("Port name"), QStringLiteral("1")),
+              direction(tr("Along which E is taken across the gap - from the conductor it starts on to the one it ends on (the "
+                           "port's voltage the field's integral that way): up from a ground for a microstrip's. Its faces must lie "
+                           "along it")),
+              expr(QStringLiteral("z0"), tr("Reference impedance"), QStringLiteral("Ohm"), QStringLiteral("50[Ohm]"),
+                   tr("The S-parameters' at this port, and the load it is while another is fed")),
+              flag(QStringLiteral("excite"), tr("Fed"), true, tr("Its field kept when it is the first fed (each port's S column is made in any case)"))},
+             {}, {}, false, false, QStringLiteral("lport"),
+             tr("A port across a gap between two conductors - a rectangle from a trace's end down to its ground, or across a slot: "
+                "E taken as uniform along its direction there, its voltage V = (L/A) ∫ E·ê dS, its current spread evenly across "
+                "its width. Loaded by its reference impedance while another is fed. Small against the wavelength (a tenth or "
+                "less), as a lumped port is.")});
+        add({QStringLiteral("rf3/port"), tr("Port"), QStringLiteral("rf"), QStringLiteral("terminal"), Level::Boundary,
+             {selectionProp(none), text(QStringLiteral("name"), tr("Port name"), QStringLiteral("1")),
+              text(QStringLiteral("modes"), tr("Its modes"), QStringLiteral("1"),
+                   tr("The modes it takes, each an S-parameter's port: by index from 1 (the fastest first: a rectangular guide's "
+                      "TE10, a coax's TEM), split by commas")),
+              integer(QStringLiteral("absorbed"), tr("Modes it absorbs"), 5,
+                      tr("Its cross-section's modes it lets out - those it takes and the next, evanescent ones a discontinuity near it "
+                         "stirs")),
+              flag(QStringLiteral("excite"), tr("Fed"), true, tr("Its field kept when it is the first fed"))},
+             {}, {}, false, false, QStringLiteral("wport"),
+             tr("A waveguide port: faces in one vertical plane on the geometry's outside - a guide's end, a coax's or a "
+                "microstrip's cross-section with the box round it. Its cross-section's modes are the 2D mode solver's (its metal "
+                "domains holes in the cut, its outline metal), each normalized to 1 W; it absorbs as many as asked, so what "
+                "reaches it leaves as down its guide going on.")});
+        add({QStringLiteral("rf3/pec"), tr("Perfect Electric Conductor"), QStringLiteral("rf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none)}, {}, {}, false, false, QStringLiteral("pec"),
+             tr("Tangential E nought: a perfect conductor's surface - the geometry's outside's by default, a sheet inside it (a trace "
+                "on a substrate's top as a face of no thickness).")});
+        add({QStringLiteral("rf3/metal"), tr("Metal Domain"), QStringLiteral("rf"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(none)}, {}, {}, false, false, QStringLiteral("metal"),
+             tr("Domains of a perfect conductor: E nought inside - a trace, a ground, a via, a coax's conductors drawn with their "
+                "thickness. No material needed. Its loss, where it matters, by an Impedance Boundary on its faces (their tangential E then "
+                "Zs n × H, the rest of it nought).")});
+        add({QStringLiteral("rf3/pmc"), tr("Perfect Magnetic Conductor"), QStringLiteral("rf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none)}, {}, {}, false, false, QStringLiteral("pmc"),
+             tr("Tangential H nought on the geometry's outside: a plane of symmetry the field's E is normal to (half a "
+                "microstrip, cut along its trace's middle, where its E has no component across).")});
+        add({QStringLiteral("rf3/impedance"), tr("Impedance Boundary Condition"), QStringLiteral("rf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none),
+              expr(QStringLiteral("sigma"), tr("Electrical conductivity"), QStringLiteral("S/m"), QStringLiteral("5.8e7[S/m]"),
+                   tr("The metal's: copper's 5.8e7 S/m")),
+              expr(QStringLiteral("mur"), tr("Relative permeability"), QString(), QStringLiteral("1"))},
+             {}, {}, false, false, QStringLiteral("imp"),
+             tr("A good conductor's surface: E_t = Zs n × H, Zs = √(jωµ0µr/(σ + jωε0)) - its skin's loss and inner inductance, "
+                "the metal thicker than its skin depth. On the outside one side; on a face inside both (a thin lossy sheet).")});
+        add({QStringLiteral("rf3/scattering"), tr("Scattering Boundary Condition"), QStringLiteral("rf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none)}, {}, {}, false, false, QStringLiteral("sbc"),
+             tr("An open boundary on the geometry's outside: a plane wave reaching it at normal incidence leaves (n × ∇ × E = "
+                "-jk n × (n × E)); obliquely a little comes back. Some λ/4 from what radiates; a PML takes more.")});
+        add({QStringLiteral("rf3/lumpedelement"), tr("Lumped Element"), QStringLiteral("rf"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none),
+              direction(tr("Along which its current flows across the gap; its faces must lie along it")),
+              choice(QStringLiteral("kind"), tr("Its R, L and C"), {QStringLiteral("series"), QStringLiteral("parallel")},
+                     {tr("In series"), tr("In parallel")}, QStringLiteral("series")),
+              expr(QStringLiteral("R"), tr("Resistance"), QStringLiteral("Ohm"), QStringLiteral("50[Ohm]"), tr("0: none (in parallel: no resistor)")),
+              expr(QStringLiteral("L"), tr("Inductance"), QStringLiteral("H"), QStringLiteral("0[H]"), tr("0: none")),
+              expr(QStringLiteral("C"), tr("Capacitance"), QStringLiteral("F"), QStringLiteral("0[F]"), tr("0: none (in series: no capacitor - a short)"))},
+             {}, {}, false, false, QStringLiteral("le"),
+             tr("A resistor, inductor or capacitor - or a series or parallel RLC - across a gap between conductors, as a Lumped "
+                "Port's: a chip component on a board, a termination.")});
+        add({QStringLiteral("rf3/pml"), tr("Perfectly Matched Layer"), QStringLiteral("rf"), QStringLiteral("pml"), Level::Domain,
+             {selectionProp(none),
+              expr(QStringLiteral("reflection"), tr("Its reflection"), QString(), QStringLiteral("1e-6"),
+                   tr("Of a wave at normal incidence, from its outside and back: its stretching's strength"))},
+             {}, {}, false, false, QStringLiteral("pml"),
+             tr("Domains that absorb what reaches them: stretched outward from the box of the rest (s = 1 - jσ/k0, σ = 1.5 ln(1/R) "
+                "ξ²/(n d)) - boxes round a radiating structure, a quarter of a wavelength or more thick.")});
+    }
 
     // Semiconductors.
     add({QStringLiteral("semiconductor"), tr("Semiconductor"), QStringLiteral("physics"), QStringLiteral("semi"), Level::Domain,
@@ -4731,7 +4852,10 @@ QList<NodeKind> makeKinds()
     const QSet<QString> threeD = {QStringLiteral("box"), QStringLiteral("cylinder"), QStringLiteral("extrude"), QStringLiteral("stack"), QStringLiteral("solidimport"),
                                   QStringLiteral("mesh/zdistribution"), QStringLiteral("eme"), QStringLiteral("eme/port"), QStringLiteral("eme/periodic"),
                                   QStringLiteral("waves3"), QStringLiteral("waves3/port"), QStringLiteral("waves3/pml"), QStringLiteral("waves3t"),
-                                  QStringLiteral("waves3t/port"), QStringLiteral("waves3t/pml"), QStringLiteral("wavelength")};
+                                  QStringLiteral("waves3t/port"), QStringLiteral("waves3t/pml"), QStringLiteral("wavelength"),
+                                  QStringLiteral("rf3"), QStringLiteral("rf3/lumpedport"), QStringLiteral("rf3/port"), QStringLiteral("rf3/pec"),
+                                  QStringLiteral("rf3/metal"), QStringLiteral("rf3/pmc"), QStringLiteral("rf3/impedance"),
+                                  QStringLiteral("rf3/scattering"), QStringLiteral("rf3/lumpedelement"), QStringLiteral("rf3/pml")};
     // Solved in 3D too: heat, electrostatics, currents and solid mechanics
     // with their features, and a study's Stationary and Time Dependent steps and its
     // Parametric Sweep - the first's adaptive refinement and light loop the
@@ -4908,7 +5032,7 @@ QStringList physicsTypes()
     return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
             QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
             QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
-            QStringLiteral("waves3t")};
+            QStringLiteral("waves3t"), QStringLiteral("rf3")};
 }
 
 // ------------------------------------------------------------------ Node

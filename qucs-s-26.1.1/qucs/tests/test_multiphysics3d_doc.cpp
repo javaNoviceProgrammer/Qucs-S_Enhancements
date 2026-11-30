@@ -261,6 +261,51 @@ QJsonObject straightWire()
     return QJsonDocument::fromJson(m.toJson()).object();
 }
 
+/// A parallel-plate line 50 mm long (εr 2.2, 1 mm between its plates, 2 mm
+/// wide, magnetic walls at its sides) between lumped ports at its ends - an
+/// Electromagnetic Waves, RF physics solved at five frequencies.
+QJsonObject rfLine()
+{
+    Model m = Model::blank3d();
+    m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
+    FNode b = m.make(QStringLiteral("box"));
+    b.label = QStringLiteral("line");
+    b.props.insert(QStringLiteral("position"), QJsonArray{QStringLiteral("0"), QStringLiteral("0")});
+    b.props.insert(QStringLiteral("size"), QJsonArray{QStringLiteral("50"), QStringLiteral("2")});
+    b.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+    b.props.insert(QStringLiteral("height"), QStringLiteral("1"));
+    m.add(m.geometry().tag, b);
+    FNode mat = m.make(QStringLiteral("material"));
+    mat.label = QStringLiteral("ptfe");
+    mat.props.insert(QStringLiteral("epsilonr"), QStringLiteral("2.2"));
+    mat.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), QJsonArray{QStringLiteral("line")}}});
+    m.add(m.materials().tag, mat);
+    FNode rf = m.make(QStringLiteral("rf3"));
+    const QString tag = rf.tag;
+    m.add(m.component().tag, rf);
+    for (int k = 0; k < 2; ++k) {
+        FNode port = m.make(QStringLiteral("rf3/lumpedport"));
+        port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+        port.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("plane"), QJsonObject{{QStringLiteral("x"), k == 0 ? 0.0 : 50.0}}}});
+        m.add(tag, port);
+        FNode pmc = m.make(QStringLiteral("rf3/pmc"));
+        pmc.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("plane"), QJsonObject{{QStringLiteral("y"), k == 0 ? 0.0 : 2.0}}}});
+        m.add(tag, pmc);
+    }
+    for (FNode& c : m.root.children)
+        if (c.type == QLatin1String("study")) {
+            c.children.clear();
+            FNode step = m.make(QStringLiteral("frequency"));
+            step.props.insert(QStringLiteral("frequencies"), QStringLiteral("linspace(1[GHz], 3[GHz], 5)"));
+            c.children.push_back(step);
+        }
+    FNode ts = m.make(QStringLiteral("touchstone"));
+    if (FNode* exports = m.results().child(QStringLiteral("exports"))) m.add(exports->tag, ts);
+    m.mesh().props.insert(QStringLiteral("custom"), true);
+    m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("2.5"));
+    return QJsonDocument::fromJson(m.toJson()).object();
+}
+
 /// How many pixels of \a image are not its corner's colour.
 int drawn(const QImage& image)
 {
@@ -1513,6 +1558,73 @@ private slots:
         const QByteArray content = spectrum.readAll();
         QVERIFY(content.contains("<indep lambda 3>") && content.contains("<dep S21dB lambda>") && content.contains("<dep neff_1_TE0 lambda>"));
         QVERIFY(QFileInfo::exists(path(QStringLiteral("wire_eme_spectrum.dpl"))));
+    }
+
+
+    /// An RF structure by the tools: a parallel-plate line between lumped
+    /// ports at five frequencies - fem_solve's optics (its ports and their
+    /// reference impedance, a row a frequency), fem_evaluate at a frequency
+    /// (rf.S21dB, the line's), each labelled f =, its default plots (|E|),
+    /// its Touchstone file (# Hz S RI R 50, five rising) and its spectrum
+    /// against the frequency.
+    void theToolsSolveAnRfStructure()
+    {
+        const QString file = path(QStringLiteral("rf_line.qfem3d"));
+        QFile::remove(file);
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", rfLine()}, {"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Multiphysics3DDoc* doc = front();
+        QVERIFY(doc);
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(doc->solution() && doc->solution()->spectral && doc->solution()->inHertz && doc->solution()->snapshotCount() == 5);
+        const QJsonArray optics = json(r).value(QStringLiteral("optics")).toArray();
+        QCOMPARE(optics.size(), 1);
+        const QJsonObject o = optics.at(0).toObject();
+        const QJsonArray ports = o.value(QStringLiteral("S-parameter ports")).toArray();
+        QCOMPARE(ports.size(), 2);
+        QCOMPARE(ports.at(0).toObject().value(QStringLiteral("reference impedance")).toString(), QStringLiteral("50 Ω"));
+        QVERIFY2(ports.at(1).toObject().value(QStringLiteral("selection")).isObject(), qPrintable(text(r)));
+        QCOMPARE(o.value(QStringLiteral("frequencies")).toArray().size(), 5);
+        QVERIFY(!json(r).value(QStringLiteral("globals")).toObject().contains(QStringLiteral("rf.S21")));
+        // At 1.5 GHz: the line's |S21| (Zc 127 Ω between 50).
+        const double zc = 376.730313668 / (2 * std::sqrt(2.2)), theta = 2 * M_PI * 1.5e9 * std::sqrt(2.2) / 299792458.0 * 0.05;
+        const std::complex<double> d = 2.0 * zc * 50.0 * std::cos(theta) + std::complex<double>(0, 1) * (zc * zc + 2500) * std::sin(theta);
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "rf.S21dB; rf.freq"}, {"frequency", "1.5[GHz]"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QList<double> v = si(r);
+        QVERIFY2(v.size() == 2 && std::abs(v[0] - 20 * std::log10(std::abs(2 * zc * 50 / d))) < 0.02 && std::abs(v[1] - 1.5e9) < 1, qPrintable(text(r)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "rf.VSWR1"}, {"all", true}});
+        QVERIFY2(!failed(r) && si(r).size() == 5 && text(r).contains(QStringLiteral("f = ")), qPrintable(text(r)));
+        // Its default plots: |E| (rf).
+        bool normE = false;
+        for (const FNode& g : doc->model().results().children)
+            for (const FNode& p : g.children) normE = normE || p.text(QStringLiteral("expression")) == QLatin1String("rf.normE");
+        QVERIFY(normE);
+        // Its Touchstone file.
+        QString exportTag;
+        if (const FNode* ex = doc->model().results().child(QStringLiteral("exports")))
+            for (const FNode& c : ex->children)
+                if (c.type == QLatin1String("touchstone")) exportTag = c.tag;
+        QVERIFY(!exportTag.isEmpty());
+        r = call(QStringLiteral("fem_export"), {{"path", file}, {"export", exportTag}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QFile ts(path(QStringLiteral("rf_line_%1.s2p").arg(exportTag)));
+        QVERIFY(ts.open(QIODevice::ReadOnly));
+        const QString content = QString::fromUtf8(ts.readAll());
+        QVERIFY2(content.contains(QStringLiteral("\n# Hz S RI R 50\n")) && content.contains(QStringLiteral("! Port 1: lumped port 1, 50 ohms")), qPrintable(content));
+        QStringList data;
+        for (const QString& l : content.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+            if (!l.startsWith(QLatin1Char('!')) && !l.startsWith(QLatin1Char('#'))) data << l;
+        QCOMPARE(data.size(), 5);
+        QVERIFY(data[0].split(QLatin1Char(' ')).first().toDouble() < data[4].split(QLatin1Char(' ')).first().toDouble());
+        // Its spectrum: against the frequency.
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"spectrum", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QFile spectrum(path(QStringLiteral("rf_line_spectrum.dat")));
+        QVERIFY(spectrum.open(QIODevice::ReadOnly));
+        const QByteArray sp = spectrum.readAll();
+        QVERIFY2(sp.contains("<indep frequency 5>") && sp.contains("<dep S21dB frequency>"), sp.constData());
     }
 
     /// Claude's plots and exports of a 3D model: a 3D Plot Group made of an

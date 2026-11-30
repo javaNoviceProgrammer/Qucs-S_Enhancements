@@ -321,6 +321,147 @@ int Setup::prism(int t, int j) const
     return it == prismAt.end() ? -1 : it->second;
 }
 
+void portPlane(const Setup& su, Port& ps)
+{
+    const Mesh3& m3 = *su.mesh;
+    const Mesh& plan = *m3.plan;
+    std::vector<char> on(std::size_t(su.N), 0);
+    std::set<int> wall;
+    for (const Port::Quad& q : ps.quads)
+        for (int d : su.space->wallDofs(q.a, q.b, q.layer))
+            if (!su.fixed[std::size_t(d)]) wall.insert(d);
+    ps.wall.assign(wall.begin(), wall.end());
+    ps.side.clear();
+    for (int d : ps.wall) on[std::size_t(d)] = 1;
+    const int per = su.space->perElement();
+    for (int e = 0; e < su.space->elements(); ++e) {
+        const int* dofs = su.space->dofs(e);
+        bool holds = false;
+        for (int k = 0; k < per && !holds; ++k) holds = on[std::size_t(dofs[k])] != 0;
+        if (!holds) continue;
+        const auto& tv = plan.triangles[std::size_t(m3.prismTriangle[std::size_t(e)])];
+        const QPointF c = (plan.nodes[std::size_t(tv[0])] + plan.nodes[std::size_t(tv[1])] + plan.nodes[std::size_t(tv[2])]) / 3.0 - ps.origin;
+        if (c.x() * ps.s.x() + c.y() * ps.s.y() > 0) ps.side.push_back(e);
+    }
+}
+
+void indexPrisms(Setup& su)
+{
+    const Mesh3& m3 = *su.mesh;
+    const Mesh& plan = *m3.plan;
+    su.layers = int(m3.heights.size()) - 1;
+    su.prismAt.clear();
+    su.trianglesOf.clear();
+    for (std::size_t e = 0; e < m3.prisms.size(); ++e) su.prismAt[(long long)m3.prismTriangle[e] * su.layers + m3.prismLayer[e]] = int(e);
+    for (int t = 0; t < int(plan.triangles.size()); ++t)
+        for (int l = 0; l < 3; ++l)
+            su.trianglesOf[edgeKey(plan.triangles[std::size_t(t)][std::size_t(l)], plan.triangles[std::size_t(t)][std::size_t((l + 1) % 3)])].push_back(t);
+}
+
+bool portOnMesh(const Topology3& topology, Setup& su, const Wave3Port& wp, bool throughPmls, Port* out, QString* error)
+{
+    const Mesh3& m3 = *su.mesh;
+    const Mesh& plan = *m3.plan;
+    Port& ps = *out;
+    ps = Port();
+    std::set<int> mine;
+    int dropped = 0, inside = 0, outside = 0;
+    for (int f : wp.faces) {
+        if (f < 0 || f >= int(topology.faces.size())) continue;
+        const Topology3::Face& tf = topology.faces[std::size_t(f)];
+        const bool backPml = su.pml.count(tf.back) != 0, frontPml = su.pml.count(tf.front) != 0;
+        if (!tf.exterior()) {
+            if (backPml && frontPml) {
+                ++dropped;
+                continue;
+            }
+            if (!backPml && !frontPml) {
+                *error = tr("port %1: a face inside the device - a port is on the geometry's outside, or inside it with a PML behind it")
+                             .arg(wp.name);
+                return false;
+            }
+            ++inside;
+        } else {
+            if (!throughPmls && (backPml || frontPml)) {
+                ++dropped;
+                continue;
+            }
+            ++outside;
+        }
+        mine.insert(f);
+    }
+    if (inside && outside) {
+        *error = tr("port %1: some of its faces on the outside, some inside with a PML behind them - one or the other").arg(wp.name);
+        return false;
+    }
+    ps.backed = inside > 0;
+    if (dropped)
+        su.log << (ps.backed ? tr("Port %1: %2 of its faces between PMLs left out").arg(wp.name).arg(dropped)
+                             : tr("Port %1: %2 of its faces on a PML left out (metal behind the PML there)").arg(wp.name).arg(dropped));
+    su.portFaces.insert(mine.begin(), mine.end());
+    double nx = 0, ny = 0;
+    for (const Mesh3::Face& f : m3.faces) {
+        if (!mine.count(f.face)) continue;
+        if (!f.quad) {
+            *error = tr("port %1: a port is a wall - a vertical face -, not a floor").arg(wp.name);
+            return false;
+        }
+        const Mesh::Edge& pe = plan.edges[std::size_t(f.plan)];
+        Port::Quad q;
+        q.a = pe.a;
+        q.b = pe.b;
+        q.layer = f.height;
+        // (The prism on the device's side: the one not in a PML.)
+        for (int t : su.trianglesOf[edgeKey(pe.a, pe.b)]) {
+            const int p = su.prism(t, f.height);
+            if (p >= 0 && !su.pml.count(m3.domain[std::size_t(p)])) q.prism = p;
+            else if (p >= 0 && q.prism < 0 && !ps.backed) q.prism = p;
+        }
+        if (q.prism < 0) continue;
+        // (Outward: from the prism inside toward the face.)
+        const QPointF A = plan.nodes[std::size_t(pe.a)], B = plan.nodes[std::size_t(pe.b)];
+        QPointF n(B.y() - A.y(), -(B.x() - A.x()));
+        const auto& tv = plan.triangles[std::size_t(m3.prismTriangle[std::size_t(q.prism)])];
+        const QPointF c = (plan.nodes[std::size_t(tv[0])] + plan.nodes[std::size_t(tv[1])] + plan.nodes[std::size_t(tv[2])]) / 3.0;
+        if ((A.x() - c.x()) * n.x() + (A.y() - c.y()) * n.y() < 0) n = -n;
+        const double len = std::hypot(n.x(), n.y());
+        nx += n.x() / len;
+        ny += n.y() / len;
+        if (ps.quads.empty()) ps.origin = A;
+        ps.quads.push_back(q);
+    }
+    if (ps.quads.empty()) {
+        *error = tr("port %1 is on no face of the mesh").arg(wp.name);
+        return false;
+    }
+    const double nl = std::hypot(nx, ny);
+    ps.s = QPointF(-nx / nl, -ny / nl);
+    ps.across = QPointF(-ps.s.y(), ps.s.x());
+    double u0 = 1e300, u1 = -1e300, z0 = 1e300, z1 = -1e300, off = 0;
+    for (const Port::Quad& q : ps.quads)
+        for (int node : {q.a, q.b}) {
+            const QPointF d = plan.nodes[std::size_t(node)] - ps.origin;
+            const double u = d.x() * ps.across.x() + d.y() * ps.across.y();
+            off = std::max(off, std::abs(d.x() * ps.s.x() + d.y() * ps.s.y()));
+            u0 = std::min(u0, u);
+            u1 = std::max(u1, u);
+            z0 = std::min(z0, m3.heights[std::size_t(q.layer)]);
+            z1 = std::max(z1, m3.heights[std::size_t(q.layer) + 1]);
+        }
+    if (off > 1e-6 * std::max(1.0, u1 - u0)) {
+        *error = tr("port %1: its faces are not in one plane").arg(wp.name);
+        return false;
+    }
+    QString why;
+    const double inward = 1e-6 * std::max(u1 - u0, z1 - z0);
+    ps.cut = cutAcross(topology, ps.origin + ps.s * inward, ps.across, u0, u1, z0, z1, &why);
+    if (!why.isEmpty()) {
+        *error = tr("port %1: %2").arg(wp.name, why);
+        return false;
+    }
+    return true;
+}
+
 bool setUp(const Model& model, const ParameterScope& parameters, const Topology3& topology, std::shared_ptr<const Mesh3> mesh,
            const Wave3Settings& settings, double lambda, Setup* out, QString* error)
 {
@@ -427,11 +568,8 @@ bool setUp(const Model& model, const ParameterScope& parameters, const Topology3
         }
     if (!(su.pmlIndex > 0)) su.pmlIndex = 1;
     // Prisms by plan triangle and layer; triangles by plan edge.
-    for (std::size_t e = 0; e < m3.prisms.size(); ++e) su.prismAt[(long long)m3.prismTriangle[e] * su.layers + m3.prismLayer[e]] = int(e);
-    std::unordered_map<long long, std::vector<int>> trianglesOf;
-    for (int t = 0; t < int(plan.triangles.size()); ++t)
-        for (int l = 0; l < 3; ++l)
-            trianglesOf[edgeKey(plan.triangles[std::size_t(t)][std::size_t(l)], plan.triangles[std::size_t(t)][std::size_t((l + 1) % 3)])].push_back(t);
+    indexPrisms(su);
+    auto& trianglesOf = su.trianglesOf;
     // The ports: their faces, their planes, their cuts.
     // (A port on the outside: its faces on a PML left out - metal behind the
     // PML there, its modes those of the window inside -, unless the ports go
@@ -440,105 +578,8 @@ bool setUp(const Model& model, const ParameterScope& parameters, const Topology3
     // a PML behind it: its faces between the device and that PML, those
     // between PMLs left out.)
     su.ports.resize(settings.ports.size());
-    for (std::size_t pi = 0; pi < settings.ports.size(); ++pi) {
-        const Wave3Port& wp = settings.ports[pi];
-        Port& ps = su.ports[pi];
-        std::set<int> mine;
-        int dropped = 0, inside = 0, outside = 0;
-        for (int f : wp.faces) {
-            if (f < 0 || f >= int(topology.faces.size())) continue;
-            const Topology3::Face& tf = topology.faces[std::size_t(f)];
-            const bool backPml = su.pml.count(tf.back) != 0, frontPml = su.pml.count(tf.front) != 0;
-            if (!tf.exterior()) {
-                if (backPml && frontPml) {
-                    ++dropped;
-                    continue;
-                }
-                if (!backPml && !frontPml) {
-                    *error = tr("port %1: a face inside the device - a port is on the geometry's outside, or inside it with a PML behind it")
-                                 .arg(wp.name);
-                    return false;
-                }
-                ++inside;
-            } else {
-                if (!settings.portsThroughPmls && (backPml || frontPml)) {
-                    ++dropped;
-                    continue;
-                }
-                ++outside;
-            }
-            mine.insert(f);
-        }
-        if (inside && outside) {
-            *error = tr("port %1: some of its faces on the outside, some inside with a PML behind them - one or the other").arg(wp.name);
-            return false;
-        }
-        ps.backed = inside > 0;
-        if (dropped)
-            su.log << (ps.backed ? tr("Port %1: %2 of its faces between PMLs left out").arg(wp.name).arg(dropped)
-                                 : tr("Port %1: %2 of its faces on a PML left out (metal behind the PML there)").arg(wp.name).arg(dropped));
-        su.portFaces.insert(mine.begin(), mine.end());
-        double nx = 0, ny = 0;
-        for (const Mesh3::Face& f : m3.faces) {
-            if (!mine.count(f.face)) continue;
-            if (!f.quad) {
-                *error = tr("port %1: a port is a wall - a vertical face -, not a floor").arg(wp.name);
-                return false;
-            }
-            const Mesh::Edge& pe = plan.edges[std::size_t(f.plan)];
-            Port::Quad q;
-            q.a = pe.a;
-            q.b = pe.b;
-            q.layer = f.height;
-            // (The prism on the device's side: the one not in a PML.)
-            for (int t : trianglesOf[edgeKey(pe.a, pe.b)]) {
-                const int p = su.prism(t, f.height);
-                if (p >= 0 && !su.pml.count(m3.domain[std::size_t(p)])) q.prism = p;
-                else if (p >= 0 && q.prism < 0 && !ps.backed) q.prism = p;
-            }
-            if (q.prism < 0) continue;
-            // (Outward: from the prism inside toward the face.)
-            const QPointF A = plan.nodes[std::size_t(pe.a)], B = plan.nodes[std::size_t(pe.b)];
-            QPointF n(B.y() - A.y(), -(B.x() - A.x()));
-            const auto& tv = plan.triangles[std::size_t(m3.prismTriangle[std::size_t(q.prism)])];
-            const QPointF c = (plan.nodes[std::size_t(tv[0])] + plan.nodes[std::size_t(tv[1])] + plan.nodes[std::size_t(tv[2])]) / 3.0;
-            if ((A.x() - c.x()) * n.x() + (A.y() - c.y()) * n.y() < 0) n = -n;
-            const double len = std::hypot(n.x(), n.y());
-            nx += n.x() / len;
-            ny += n.y() / len;
-            if (ps.quads.empty()) ps.origin = A;
-            ps.quads.push_back(q);
-        }
-        if (ps.quads.empty()) {
-            *error = tr("port %1 is on no face of the mesh").arg(wp.name);
-            return false;
-        }
-        const double nl = std::hypot(nx, ny);
-        ps.s = QPointF(-nx / nl, -ny / nl);
-        ps.across = QPointF(-ps.s.y(), ps.s.x());
-        double u0 = 1e300, u1 = -1e300, z0 = 1e300, z1 = -1e300, off = 0;
-        for (const Port::Quad& q : ps.quads)
-            for (int node : {q.a, q.b}) {
-                const QPointF d = plan.nodes[std::size_t(node)] - ps.origin;
-                const double u = d.x() * ps.across.x() + d.y() * ps.across.y();
-                off = std::max(off, std::abs(d.x() * ps.s.x() + d.y() * ps.s.y()));
-                u0 = std::min(u0, u);
-                u1 = std::max(u1, u);
-                z0 = std::min(z0, m3.heights[std::size_t(q.layer)]);
-                z1 = std::max(z1, m3.heights[std::size_t(q.layer) + 1]);
-            }
-        if (off > 1e-6 * std::max(1.0, u1 - u0)) {
-            *error = tr("port %1: its faces are not in one plane").arg(wp.name);
-            return false;
-        }
-        QString why;
-        const double inward = 1e-6 * std::max(u1 - u0, z1 - z0);
-        ps.cut = cutAcross(topology, ps.origin + ps.s * inward, ps.across, u0, u1, z0, z1, &why);
-        if (!why.isEmpty()) {
-            *error = tr("port %1: %2").arg(wp.name, why);
-            return false;
-        }
-    }
+    for (std::size_t pi = 0; pi < settings.ports.size(); ++pi)
+        if (!portOnMesh(topology, su, settings.ports[pi], settings.portsThroughPmls, &su.ports[pi], error)) return false;
     if (su.ports.empty()) {
         *error = tr("there is no port");
         return false;
@@ -561,26 +602,7 @@ bool setUp(const Model& model, const ParameterScope& parameters, const Topology3
     }
     // Each port's plane: its degrees of freedom there, the prisms on the
     // device's side holding any.
-    std::vector<char> on(std::size_t(su.N), 0);
-    for (Port& ps : su.ports) {
-        std::set<int> wall;
-        for (const Port::Quad& q : ps.quads)
-            for (int d : su.space->wallDofs(q.a, q.b, q.layer))
-                if (!su.fixed[std::size_t(d)]) wall.insert(d);
-        ps.wall.assign(wall.begin(), wall.end());
-        for (int d : ps.wall) on[std::size_t(d)] = 1;
-        const int per = su.space->perElement();
-        for (int e = 0; e < su.space->elements(); ++e) {
-            const int* dofs = su.space->dofs(e);
-            bool holds = false;
-            for (int k = 0; k < per && !holds; ++k) holds = on[std::size_t(dofs[k])] != 0;
-            if (!holds) continue;
-            const auto& tv = plan.triangles[std::size_t(m3.prismTriangle[std::size_t(e)])];
-            const QPointF c = (plan.nodes[std::size_t(tv[0])] + plan.nodes[std::size_t(tv[1])] + plan.nodes[std::size_t(tv[2])]) / 3.0 - ps.origin;
-            if (c.x() * ps.s.x() + c.y() * ps.s.y() > 0) ps.side.push_back(e);
-        }
-        for (int d : ps.wall) on[std::size_t(d)] = 0;
-    }
+    for (Port& ps : su.ports) portPlane(su, ps);
     return true;
 }
 
@@ -595,6 +617,9 @@ EmeModes portModes(const Model& model, std::shared_ptr<ParameterScope> parameter
     st.order = settings.order;
     st.sides = st.floors = QStringLiteral("pec");
     if (settings.portsThroughPmls && !ps.backed) st.pmlDomains = settings.pmlDomains;
+    st.metalDomains = settings.metalDomains;
+    st.permittivity = settings.permittivity;
+    st.across = std::max(1, settings.portAcross);
     st.pmlReflection = settings.pmlReflection;
     st.cancelled = settings.cancelled;
     EmeModes modes = solveSectionModes(model, parameters, topology, ps.cut, frequency, st, why);

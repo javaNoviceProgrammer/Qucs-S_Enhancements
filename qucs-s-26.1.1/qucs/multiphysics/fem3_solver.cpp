@@ -11,10 +11,13 @@
  * (at your option) any later version.
  */
 #include "fem3_problem.h"
+#include "fem3_rf.h"
 
 #include "fem3_mesh.h"
 #include "fem_problem.h"
 #include "fem_results.h"
+
+#include <Eigen/Dense>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -1152,7 +1155,7 @@ QStringList unsolvedPhysics3(const Model& model)
     QStringList out;
     for (const Node* p : model.physics())
         if (p->enabled && !fieldKind(p->type) && p->type != QLatin1String("eme") && p->type != QLatin1String("waves3")
-            && p->type != QLatin1String("waves3t"))
+            && p->type != QLatin1String("waves3t") && p->type != QLatin1String("rf3"))
             out << p->name();
     return out;
 }
@@ -1726,6 +1729,232 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
  * output time, its first included. \a tell is told how far (0 to 1) and
  * cancels with false.
  */
+/// An RF solve's device as the results keep it: a port a lumped port (its
+/// reference impedance) or a waveguide port's modes taken.
+EmeDevice deviceOfRf(const Rf3Result& r)
+{
+    EmeDevice d;
+    d.fullWave = true;
+    for (const Rf3Result::Port& p : r.ports) {
+        if (!d.ports.empty() && !p.lumped && !d.ports.back().lumped && d.ports.back().name == p.name) {
+            d.ports.back().modes << p.mode;
+            continue;
+        }
+        EmePort e;
+        e.name = p.name;
+        e.lumped = p.lumped;
+        e.impedance = p.lumped ? p.z0 : 0;
+        e.modes = QStringList{p.lumped ? QString() : p.mode};
+        e.excite = p.excite;
+        d.ports.push_back(e);
+    }
+    return d;
+}
+
+/// An RF solve's result as the results keep it.
+EmeResult asEmeResult(const Rf3Result& r, const EmeDevice& d)
+{
+    EmeResult e;
+    e.frequency = r.frequency;
+    int port = -1;
+    QString last;
+    for (std::size_t i = 0; i < r.ports.size(); ++i) {
+        const Rf3Result::Port& p = r.ports[i];
+        if (port < 0 || p.lumped || d.ports[std::size_t(port)].lumped || p.name != last) ++port;
+        last = p.name;
+        e.portModes.push_back({port, p.lumped ? QString() : p.mode, p.neff, 0});
+    }
+    e.S = r.S;
+    e.balance = r.balance;
+    e.log = r.log;
+    e.warnings = r.warnings;
+    e.error = r.error;
+    return e;
+}
+
+/// An RF solve's globals at one frequency: the S-parameters (rf.S21,
+/// rf.S21dB, rf.S21_abs, rf.S21_arg, rf.S21_im - rf.S_12_3 past nine ports),
+/// at each lumped port fed its input impedance and VSWR, the Z-matrix where
+/// every port is lumped, what the first fed port's power loses (rf.L).
+void setRfGlobals(Solution3& s, const QString& tag, const EmeDevice& d, const EmeResult& r)
+{
+    const QString p = tag + QLatin1Char('.');
+    s.setGlobal(p + QStringLiteral("freq"), r.frequency, Dim::of(0, 0, -1), tr("frequency"));
+    const int N = int(r.portModes.size());
+    auto port = [&](int i) -> const EmePort& { return d.ports[std::size_t(r.portModes[std::size_t(i)].port)]; };
+    auto label = [&](int i) {
+        const EmePort& e = port(i);
+        return e.lumped ? e.name : QStringLiteral("%1 (%2)").arg(e.name, r.portModes[std::size_t(i)].label);
+    };
+    auto id = [&](int i) { return N <= 9 ? QString::number(i + 1) : QStringLiteral("_%1").arg(i + 1); };
+    int first = -1;
+    bool allLumped = true;
+    for (int i = 0; i < N; ++i) allLumped = allLumped && port(i).lumped;
+    for (int i = 0; i < N; ++i)
+        if (!port(i).lumped)
+            s.setGlobal(p + QStringLiteral("neff_") + globalPart(port(i).name) + QLatin1Char('_') + globalPart(r.portModes[std::size_t(i)].label),
+                        r.portModes[std::size_t(i)].neff.real(), Dim(), tr("port %1's mode %2: its effective index").arg(port(i).name, r.portModes[std::size_t(i)].label));
+    for (int j = 0; j < N; ++j) {
+        if (!port(j).excite) continue;
+        if (first < 0) first = j;
+        for (int i = 0; i < N; ++i) {
+            const std::complex<double> v = r.S(i, j);
+            const QString base = N <= 9 ? p + QStringLiteral("S%1%2").arg(i + 1).arg(j + 1) : p + QStringLiteral("S_%1_%2").arg(i + 1).arg(j + 1);
+            const QString what = tr("S-parameter %1 %2: into port %3 of port %4").arg(i + 1).arg(j + 1).arg(label(i), label(j));
+            s.setGlobal(base, v.real(), Dim(), what + tr(", its real part"));
+            s.setGlobal(base + QStringLiteral("_im"), v.imag(), Dim(), what + tr(", its imaginary part"));
+            s.setGlobal(base + QStringLiteral("dB"), 20 * std::log10(std::max(std::abs(v), 1e-300)), Dim(), what + tr(" in dB (20 log |S|)"));
+            s.setGlobal(base + QStringLiteral("_abs"), std::abs(v), Dim(), what + tr(", its magnitude"));
+            s.setGlobal(base + QStringLiteral("_arg"), std::arg(v) * 180 / M_PI, Dim(), what + tr(", its phase in degrees"));
+        }
+        if (port(j).lumped) {
+            // (Its input impedance, the others loaded by their own.)
+            const std::complex<double> g = r.S(j, j), z = port(j).impedance * (1.0 + g) / (1.0 - g);
+            s.setGlobal(p + QStringLiteral("Zin") + id(j), z.real(), Dim::resistance(), tr("port %1's input impedance, the others loaded, its real part").arg(label(j)));
+            s.setGlobal(p + QStringLiteral("Zin") + id(j) + QStringLiteral("_im"), z.imag(), Dim::resistance(),
+                        tr("port %1's input impedance, the others loaded, its imaginary part").arg(label(j)));
+            const double a = std::abs(g);
+            s.setGlobal(p + QStringLiteral("VSWR") + id(j), a < 1 ? (1 + a) / (1 - a) : std::numeric_limits<double>::infinity(), Dim(),
+                        tr("port %1's voltage standing wave ratio").arg(label(j)));
+        }
+    }
+    // The Z-matrix: Z = √z0 (I + S) (I - S)⁻¹ √z0 - every port lumped.
+    if (allLumped && N > 0) {
+        Eigen::MatrixXcd I = Eigen::MatrixXcd::Identity(N, N);
+        const Eigen::FullPivLU<Eigen::MatrixXcd> lu(I - r.S);
+        if (lu.isInvertible()) {
+            Eigen::MatrixXcd Z = (I + r.S) * lu.inverse();
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < N; ++j) Z(i, j) *= std::sqrt(port(i).impedance * port(j).impedance);
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < N; ++j) {
+                    const QString base = N <= 9 ? p + QStringLiteral("Z%1%2").arg(i + 1).arg(j + 1) : p + QStringLiteral("Z_%1_%2").arg(i + 1).arg(j + 1);
+                    s.setGlobal(base, Z(i, j).real(), Dim::resistance(), tr("impedance matrix %1 %2, its real part").arg(i + 1).arg(j + 1));
+                    s.setGlobal(base + QStringLiteral("_im"), Z(i, j).imag(), Dim::resistance(), tr("impedance matrix %1 %2, its imaginary part").arg(i + 1).arg(j + 1));
+                }
+        }
+    }
+    if (first >= 0 && first < int(r.balance.size()))
+        s.setGlobal(p + QStringLiteral("L"), 1 - r.balance[std::size_t(first)], Dim(),
+                    tr("of port %1's power fed, what is lost: radiated, or absorbed in lossy materials, metal and elements").arg(label(first)));
+}
+
+/*!
+ * A Frequency Domain step's RF physics (Electromagnetic Waves, RF): each at
+ * every frequency, swept fast or exactly as it says - each frequency a
+ * snapshot of its globals and of its first fed port's field (|E| and E's
+ * real parts at the mesh's nodes).
+ */
+bool rfStep3(Solution3& s, const Node& step, const std::vector<const Node*>& physics, const std::function<bool(double, const QString&)>& tell,
+             double memoryLimit, QStringList* warnings, QString* error)
+{
+    Dim dim;
+    QString why;
+    const std::optional<std::vector<double>> listed = valueList(step.text(QStringLiteral("frequencies")), s.parameters().scope, &dim, &why);
+    if (!listed || listed->empty()) {
+        *error = tr("%1: its frequencies: %2").arg(step.name(), why.isEmpty() ? tr("none") : why);
+        return false;
+    }
+    if (!dim.isNone() && !(dim == Dim::of(0, 0, -1))) {
+        *error = tr("%1: the frequencies are in %2, not in Hz").arg(step.name(), dimName(dim));
+        return false;
+    }
+    const std::vector<double> frequencies = *listed;
+    for (double f : frequencies)
+        if (!(f > 0) || !std::isfinite(f)) {
+            *error = tr("%1: a frequency of %2: an RF solve's are more than nought").arg(step.name(), formatNumber(f));
+            return false;
+        }
+    const Topology3& topology = s.topology();
+    const int P = int(physics.size()), F = int(frequencies.size());
+    std::vector<std::vector<Rf3Result>> results(static_cast<std::size_t>(P));
+    std::vector<std::vector<std::vector<std::array<std::complex<double>, 3>>>> fields(static_cast<std::size_t>(P));
+    auto nodes = std::make_shared<Space3>(s.meshPtr(), 1);
+    bool stopped = false;
+    for (int k = 0; k < P; ++k) {
+        Rf3Settings st;
+        if (!readRf3Settings(s.model(), *physics[std::size_t(k)], topology, s.parameters(), &st, &why)) {
+            *error = tr("%1: %2").arg(physics[std::size_t(k)]->name(), why);
+            return false;
+        }
+        st.memoryLimit = memoryLimit;
+        st.fieldsKept = 1;
+        st.portMeshFrequency = *std::max_element(frequencies.begin(), frequencies.end());
+        const QString name = physics[std::size_t(k)]->name();
+        st.progress = [&, k, name](double f, const QString& what) {
+            if (tell && !tell((k + std::clamp(f, 0.0, 1.0)) / P, tr("%1: %2").arg(name, what))) stopped = true;
+        };
+        st.cancelled = [&] { return stopped; };
+        QStringList log;
+        std::vector<std::vector<std::array<std::complex<double>, 3>>> nodal(static_cast<std::size_t>(F));
+        std::vector<Rf3Result> rs = sweepRf3(s.model(), s.parametersPtr(), topology, s.meshPtr(), st, frequencies, &log, &why, [&](int w, Rf3Result& r) {
+            if (!r.fields.empty()) nodal[std::size_t(w)] = nodalField(*r.space, r.fields.front(), *nodes);
+        });
+        if (!why.isEmpty()) {
+            *error = stopped ? tr("cancelled") : tr("%1: %2").arg(name, why);
+            return false;
+        }
+        if (!rs.empty()) rs.front().log = log + rs.front().log;
+        results[std::size_t(k)] = std::move(rs);
+        fields[std::size_t(k)] = std::move(nodal);
+    }
+    if (stopped) {
+        *error = tr("cancelled");
+        return false;
+    }
+    // Its fields: |E| and E's real parts (V/m, of 1 W fed), each a field of
+    // its own, kept at each frequency.
+    const std::size_t firstField = s.fields().size();
+    for (int k = 0; k < P; ++k)
+        for (const char* v : {"normE", "Ex", "Ey", "Ez"}) {
+            Field3 f;
+            f.tag = physics[std::size_t(k)]->tag;
+            f.type = physics[std::size_t(k)]->type;
+            f.variable = QString::fromLatin1(v);
+            f.dim = Dim::voltage() / Dim::length();
+            f.space = nodes;
+            f.values.assign(std::size_t(nodes->size()), 0.0);
+            f.domains.assign(topology.domains.size(), 1);
+            f.solved = true;
+            s.fields().push_back(std::move(f));
+        }
+    s.coefficients().resize(s.fields().size());
+    s.defineVariables();
+    const std::size_t opticsFrom = s.optics.size();
+    for (int k = 0; k < P; ++k) {
+        Solution3::Optics o;
+        o.physics = physics[std::size_t(k)]->tag;
+        o.device = deviceOfRf(results[std::size_t(k)].front());
+        o.fullWave = true;
+        o.rf = true;
+        s.optics.push_back(o);
+    }
+    for (int w = 0; w < F; ++w) {
+        for (int k = 0; k < P; ++k) {
+            Solution3::Optics& o = s.optics[opticsFrom + std::size_t(k)];
+            const EmeResult r = asEmeResult(results[std::size_t(k)][std::size_t(w)], o.device);
+            setRfGlobals(s, o.physics, o.device, r);
+            for (const QString& line : r.log) s.log << QStringLiteral("%1: %2").arg(physics[std::size_t(k)]->name(), line);
+            for (const QString& wn : r.warnings) {
+                const QString said = QStringLiteral("%1: %2").arg(physics[std::size_t(k)]->name(), wn);
+                if (!warnings->contains(said)) *warnings << said;
+            }
+            o.results.push_back(r);
+            const auto& E = fields[std::size_t(k)][std::size_t(w)];
+            for (int c = 0; c < 4; ++c) {
+                Field3& f = s.fields()[firstField + std::size_t(4 * k + c)];
+                for (std::size_t i = 0; i < f.values.size(); ++i)
+                    f.values[i] = i >= E.size() ? 0.0 : c == 0 ? std::sqrt(std::norm(E[i][0]) + std::norm(E[i][1]) + std::norm(E[i][2])) : E[i][std::size_t(c - 1)].real();
+            }
+        }
+        s.setFrequency(frequencies[std::size_t(w)]);
+        s.addSnapshot();
+    }
+    s.spectral = true;
+    s.inHertz = true;
+    return true;
+}
+
 /// A Frequency Domain step: at each frequency, a snapshot of its magnetic
 /// fields solved harmonically - their eddy currents, their coils' impedance
 /// (Options3::frequency) - with what reads them solved after, the rest of its
@@ -2298,7 +2527,8 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         // (An eigenmode expansion has no field on the mesh: its cuts' own,
         // solved by a Wavelength Domain step.)
         if (!k) {
-            optics = optics || p->type == QLatin1String("eme") || p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t");
+            optics = optics || p->type == QLatin1String("eme") || p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t")
+                     || p->type == QLatin1String("rf3");
             continue;
         }
         Field3 f;
@@ -2369,9 +2599,11 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         // A full-wave solve's: its edge elements' unknowns, its factorization's
         // memory.
         for (const Node* p : s->model().physics()) {
-            if (!p->enabled || (p->type != QLatin1String("waves3") && p->type != QLatin1String("waves3t"))) continue;
+            if (!p->enabled || (p->type != QLatin1String("waves3") && p->type != QLatin1String("waves3t") && p->type != QLatin1String("rf3"))) continue;
             const int order = p->text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
-            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order) : estimateWave3(mesh, order);
+            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order)
+                          : p->type == QLatin1String("rf3")   ? estimateRf3(mesh, order)
+                                                               : estimateWave3(mesh, order);
             e.physics = p->tag;
             e.name = p->name();
             s->log << tr("Estimated: %1").arg(estimateText(e));
@@ -2397,7 +2629,8 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             }
         // (Light's - a full-wave solve's, an eigenmode expansion's - neither.)
         for (const Node* p : model.physics())
-            if (p->enabled && (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("eme")))
+            if (p->enabled && (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("eme")
+                               || p->type == QLatin1String("rf3")))
                 not3 << p->name();
         if (!not3.isEmpty()) {
             out.error = tr("%1: not solved on a mesh by band of layers yet (electrostatics, electric currents and heat are) - set the mesh's "
@@ -2455,6 +2688,44 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             afterTime = false;
             ++steps;
             continue;
+        }
+        // A Frequency Domain step's RF physics: solved on their own, its
+        // other physics (chosen, or none chosen) a step of their own.
+        if (step.type == QLatin1String("frequency")) {
+            const QStringList chosen = step.list(QStringLiteral("physics"));
+            std::vector<const Node*> rf;
+            bool others = false;
+            for (const Node* p : s->model().physics()) {
+                if (!p->enabled || !(chosen.isEmpty() || chosen.contains(p->tag))) continue;
+                if (p->type == QLatin1String("rf3")) rf.push_back(p);
+                else if (fieldKind(p->type)) others = true;
+            }
+            if (!rf.empty()) {
+                if (others) {
+                    out.error = tr("%1: an RF physics (Electromagnetic Waves, RF) and others in one Frequency Domain step - choose its physics, "
+                                   "and give the others a step of their own")
+                                    .arg(step.name());
+                    out.log = s->log;
+                    return out;
+                }
+                const double from = double(steps) / stepCount, span = 1.0 / stepCount;
+                if (progress && !progress(from, step.name())) {
+                    out.error = tr("cancelled");
+                    return out;
+                }
+                auto tell = [progress, from, span](double f, const QString& what) {
+                    return !progress || progress(from + span * std::clamp(f, 0.0, 1.0), what);
+                };
+                QString why;
+                if (!rfStep3(*s, step, rf, tell, asked.force ? 0.0 : asked.limit, &out.warnings, &why)) {
+                    out.error = why;
+                    out.log = s->log;
+                    return out;
+                }
+                afterTime = false;
+                ++steps;
+                continue;
+            }
         }
         const bool modal = step.type == QLatin1String("eigenfrequency");
         const bool small = step.type == QLatin1String("frequency");

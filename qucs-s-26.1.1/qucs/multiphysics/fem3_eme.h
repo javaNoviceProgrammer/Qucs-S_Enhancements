@@ -106,6 +106,13 @@ struct EmeSettings {
     /// the 3D solve stretches them, \a pmlReflection - so a port's modes are
     /// those of the cross-section the 3D field sees there.
     std::vector<int> pmlDomains;
+    /// The 3D domains that are perfect conductors (an RF solve's metal): their
+    /// rectangles holes in the cut, metal round them - a coax's inner
+    /// conductor, a microstrip's trace.
+    std::vector<int> metalDomains;
+    /// The materials by their permittivity (εr, tan δ, σ - an RF solve's),
+    /// not their index.
+    bool permittivity = false;
     std::function<bool()> cancelled;
     /// How far a solve is, of 1, and in what (its cuts, then its junctions'
     /// overlaps) - called from its threads, one at a time.
@@ -257,6 +264,10 @@ struct EmePort {
     double u0 = 0, u1 = 0, z0 = 0, z1 = 0;   ///< its box (the geometry's unit; u along the cut)
     QStringList modes{QStringLiteral("TE0")};
     bool excite = true;
+    /// An RF solve's: a lumped port, its reference impedance (Ω); else a
+    /// waveguide port, its modes of 1 W.
+    bool lumped = false;
+    double impedance = 0;
 };
 
 /// A piece of a path through the plan: straight, from a point along a
@@ -354,7 +365,11 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
 /// impedance a placeholder, the same at every port -, the frequencies
 /// rising, comments naming each port. Their count in \a ports; empty and
 /// why in \a error.
-QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error);
+/// \a rf: an RF solve's - its lumped ports' reference impedance the file's
+/// (one for every port: the first's where they differ, said), a waveguide
+/// port's modes of 1 W.
+QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error,
+                      bool rf = false);
 
 /// The device a physics of type "eme" of 3D \a model asks for, its
 /// expressions read in \a parameters at \a frequency (the cells' longest
