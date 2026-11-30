@@ -369,7 +369,9 @@ void SimulationRun::stop()
     }
     if (a_optimizer != nullptr && a_optimizer->isRunning()) {
         // The best point so far is still simulated (slotOptimized()); a
-        // second stop stops that.
+        // second stop stops that. Stopping already: nothing more to ask, nor
+        // to say.
+        if (a_optimizationStopped) return;
         addLogEntry(tr("Optimization stopped."), QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning));
         a_optimizationStopped = true;
         a_optimizer->stop();

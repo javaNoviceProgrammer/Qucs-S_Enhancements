@@ -21,6 +21,7 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -33,6 +34,7 @@
 #ifndef Q_OS_WIN
 #include <csignal>
 #include <sys/types.h>
+#include <unistd.h>
 #endif
 
 #include "claudejobs.h"
@@ -703,6 +705,156 @@ private slots:
         // The version asked of the same program: given up, and its child gone.
         QTRY_VERIFY_WITH_TIMEOUT((version = pidIn(versionPid)) > 0, 20000);
         QTRY_VERIFY_WITH_TIMEOUT(!alive(version), 20000);
+    }
+
+    // Qucsator's run (its own window, SimMessage) likewise: Kill ends the
+    // simulator and what it started (ASCO's simulations).
+    void killEndsQucsatorAndWhatItStarted()
+    {
+        const int simulatorWas = QucsSettings.DefaultSimulator;
+        const QString qucsatorWas = QucsSettings.Qucsator;
+        const auto back = qScopeGuard([simulatorWas, qucsatorWas] {
+            QucsSettings.DefaultSimulator = simulatorWas;
+            QucsSettings.Qucsator = qucsatorWas;
+        });
+        const QString runPid = path("qucsator-run.pid");
+        QFile::remove(runPid);
+        // (The status bar asks the same program its version, with -v: that
+        // one's child is the other test's.)
+        const QString slow = write("wrapping-qucsator.sh",
+                                   QStringLiteral("#!/bin/sh\n[ \"$1\" = -v ] && exit 0\nsleep 300 &\necho $! > '%1'\nwait\n")
+                                       .arg(runPid)
+                                       .toUtf8());
+        QFile::setPermissions(slow, QFile::permissions(slow) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QucsSettings.DefaultSimulator = spicecompat::simQucsator;
+        QucsSettings.Qucsator = slow;
+        pid_t run = 0;
+        const auto alive = [](pid_t pid) { return pid > 0 && ::kill(pid, 0) == 0; };
+        const auto reap = qScopeGuard([&] {
+            if (alive(run)) ::kill(run, SIGKILL);
+            for (QDialog* d : app->findChildren<QDialog*>())
+                if (d->inherits("SimMessage")) d->close();
+        });
+        const QString file = path("bridge.sch");
+        QFile::remove(file);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/qucsator/General Electronics/bridge.sch"), file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QVERIFY(app->gotoPage(file));
+        app->slotSimulate();
+        QTRY_VERIFY_WITH_TIMEOUT(userJobOf(file).has_value(), 10000);
+        const QString id = userJobOf(file)->id;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            QFile f(runPid);
+            return f.open(QIODevice::ReadOnly) && (run = pid_t(f.readAll().trimmed().toInt())) > 0;
+        }(), 20000);
+        QVERIFY(alive(run));
+        // Its group is one of those a terminal's signal kills.
+        QVERIFY(misc::ownProcessGroups().contains(qint64(::getpgid(run))));
+        app->showRunningJobs();
+        ClaudeJobsWindow* w = ClaudeJobsWindow::existing();
+        w->table()->setCurrentCell(w->rowOf(id), ClaudeJobsWindow::Name);
+        QTest::mouseClick(w->killButton(), Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(registry().job(id)->status, Status::Stopped, 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(!alive(run), 10000);
+    }
+
+    // What a terminal's Ctrl+C, hangup or SIGTERM does before Qucs-S ends
+    // (its handler is not installed where QtTest's own is): every group
+    // running killed, and a group forgotten once its process ends.
+    void theGroupsAreKilledAtTheEnd()
+    {
+        const QString childPid = path("group-child.pid");
+        QFile::remove(childPid);
+        QProcess p;
+        misc::ownProcessGroup(&p);
+        p.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QStringLiteral("sleep 300 & echo $! > '%1'; wait").arg(childPid)});
+        QVERIFY(p.waitForStarted(10000));
+        const qint64 leader = p.processId();
+        QVERIFY(misc::ownProcessGroups().contains(leader));
+        pid_t child = 0;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            QFile f(childPid);
+            return f.open(QIODevice::ReadOnly) && (child = pid_t(f.readAll().trimmed().toInt())) > 0;
+        }(), 10000);
+        const auto reap = qScopeGuard([child] {
+            if (::kill(child, 0) == 0) ::kill(child, SIGKILL);
+        });
+        misc::killOwnProcessGroups();
+        QVERIFY(p.waitForFinished(10000));
+        QTRY_VERIFY_WITH_TIMEOUT(::kill(child, 0) != 0, 10000);
+        QVERIFY(!misc::ownProcessGroups().contains(leader));
+    }
+
+    // Run alone, in a copy of this program with no crash handler of QtTest's
+    // (aSignalKillsTheGroups): a group with a child, its pid written and the
+    // group known; then waits for the signal.
+    void aGroupForTheSignal()
+    {
+        const QString out = qEnvironmentVariable("QUCS_GROUP_SIGNAL");
+        if (out.isEmpty()) QSKIP("run by aSignalKillsTheGroups");
+        QProcess p;
+        misc::ownProcessGroup(&p);
+        p.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QStringLiteral("sleep 300 & echo $! > '%1'; wait").arg(out)});
+        QVERIFY(p.waitForStarted(10000));
+        // Ready: its group known (the child's pid is written before that).
+        QVERIFY(misc::ownProcessGroups().contains(p.processId()));
+        QFile ready(out + ".ready");
+        QVERIFY(ready.open(QIODevice::WriteOnly));
+        ready.close();
+        QTest::qWait(60000);
+        QFAIL("no signal came");
+    }
+
+    // A terminal's Ctrl+C (SIGINT), its hangup, a SIGTERM: Qucs-S ends of it
+    // as before, and the groups it started go with it.
+    void aSignalKillsTheGroups_data()
+    {
+        QTest::addColumn<int>("sig");
+        QTest::newRow("SIGINT") << int(SIGINT);
+        QTest::newRow("SIGTERM") << int(SIGTERM);
+        QTest::newRow("SIGHUP") << int(SIGHUP);
+    }
+    void aSignalKillsTheGroups()
+    {
+        QFETCH(int, sig);
+        const QString childPid = path(QStringLiteral("signal-child-%1.pid").arg(sig));
+        QFile::remove(childPid);
+        QFile::remove(childPid + ".ready");
+        QProcess self;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QUCS_GROUP_SIGNAL"), childPid);
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        // (Its temporary folder, which it does not live to remove, in ours.)
+        QDir().mkpath(path("helper-tmp"));
+        env.insert(QStringLiteral("TMPDIR"), path("helper-tmp"));
+        self.setProcessEnvironment(env);
+        self.setStandardInputFile(QProcess::nullDevice());
+        self.setStandardOutputFile(QProcess::nullDevice());
+        self.start(QCoreApplication::applicationFilePath(), {QStringLiteral("-nocrashhandler"), QStringLiteral("aGroupForTheSignal")});
+        QVERIFY(self.waitForStarted(10000));
+        const auto end = qScopeGuard([&self] {
+            if (self.state() != QProcess::NotRunning) {
+                self.kill();
+                self.waitForFinished(10000);
+            }
+        });
+        pid_t child = 0;
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(childPid + ".ready"), 60000);
+        QFile f(childPid);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        child = pid_t(f.readAll().trimmed().toInt());
+        QVERIFY(child > 0);
+        // (Its whole group, should it be left: never ours.)
+        const auto reap = qScopeGuard([child] {
+            if (const pid_t group = ::getpgid(child); group > 1 && group != ::getpgrp()) ::kill(-group, SIGKILL);
+        });
+        QCOMPARE(::kill(child, 0), 0);
+        QCOMPARE(::kill(pid_t(self.processId()), sig), 0);
+        QVERIFY(self.waitForFinished(20000));
+        // Ended by the signal, as it would have been.
+        QCOMPARE(self.exitStatus(), QProcess::CrashExit);
+        QCOMPARE(self.exitCode(), sig);
+        QTRY_VERIFY_WITH_TIMEOUT(::kill(child, 0) != 0, 10000);
     }
 #endif
 

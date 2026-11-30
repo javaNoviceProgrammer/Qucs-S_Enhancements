@@ -217,7 +217,7 @@ bool SimMessage::startProcess()
   Collect.append("*");   // mark the end
 
 
-  disconnect(&SimProcess, 0, 0, 0);
+  disconnect(&SimProcess, nullptr, this, nullptr);   // (its own: the process group's stay)
   connect(&SimProcess, SIGNAL(readyReadStandardError()), SLOT(slotDisplayErr()));
   connect(&SimProcess, SIGNAL(readyReadStandardOutput()),
                        SLOT(slotReadSpiceNetlist()));
@@ -606,7 +606,7 @@ void SimMessage::startSimulator()
     }
   }
 
-  disconnect(&SimProcess, 0, 0, 0);
+  disconnect(&SimProcess, nullptr, this, nullptr);   // (its own: the process group's stay)
   connect(&SimProcess, SIGNAL(readyReadStandardError()), SLOT(slotDisplayErr()));
   connect(&SimProcess, SIGNAL(readyReadStandardOutput()), SLOT(slotDisplayMsg()));
   connect(&SimProcess, SIGNAL(finished(int, QProcess::ExitStatus)),

@@ -670,6 +670,31 @@ private slots:
         const QListWidget* log = console->statusLog();
         QVERIFY2(log->item(log->count() - 1)->text().startsWith("Optimization killed"), qPrintable(log->item(log->count() - 1)->text()));
         QTRY_COMPARE_WITH_TIMEOUT(Registry::instance().job(id)->status, Status::Stopped, 10000);
+
+        // Stopped, then killed at once: said stopped once, then killed.
+        QVERIFY(QMetaObject::invokeMethod(&app, "slotSimulate"));
+        QTRY_VERIFY_WITH_TIMEOUT(jobOf(file) != id, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(console->console()->toPlainText().contains("Generation 2 "), 60000);
+        const QString again = jobOf(file);
+        QVERIFY(Registry::instance().stop(again));
+        QVERIFY(Registry::instance().kill(again));
+        QTRY_VERIFY_WITH_TIMEOUT(!console->isRunning(), 60000);
+        QStringList said;   // (this run's: from its start)
+        for (int i = 0; i < log->count(); ++i) {
+            if (log->item(i)->text().startsWith("Optimization started")) said.clear();
+            said << log->item(i)->text();
+        }
+        QVERIFY2(said.value(0).startsWith("Optimization started"), qPrintable(said.join(" | ")));
+        QCOMPARE(said.filter(QStringLiteral("Optimization stopped.")).size(), 1);
+        QVERIFY2(said.last().startsWith("Optimization killed"), qPrintable(said.join(" | ")));
+        QVERIFY2(!console->console()->toPlainText().contains("Simulating the best point"), qPrintable(said.join(" | ")));
+
+        // Optimized again, to its end: the best point simulated, as ever.
+        for (Property* p : find(doc, "Opt1")->Props)
+            if (p->Name == "DE") p->Value = "7|40|5|12|0.8|0.9|1|1e-12|10|100";
+        QVERIFY(QMetaObject::invokeMethod(&app, "slotSimulate"));
+        QTRY_VERIFY_WITH_TIMEOUT(!console->isRunning(), 120000);
+        QVERIFY2(console->console()->toPlainText().contains("Simulating the best point"), qPrintable(console->console()->toPlainText()));
         Registry::instance().reset();
     }
 
