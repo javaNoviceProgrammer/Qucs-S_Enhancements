@@ -652,10 +652,12 @@ private slots:
     // a via as wide - reads the capacitance of the unit cube (Hwang and
     // Mascagni, J. Appl. Phys. 95(7), 2004: 0.6606785 of 4 pi eps0 a) to
     // half a per cent, where with its two squares alone it read 15.5 %
-    // under, and turned 30 degrees reads the same. Two such posts through a dielectric that ends, its one shape over
-    // everything, read what it drawn everywhere does: a wall's cells are
-    // buried in it, their bound charge with them. A via wider than it is
-    // tall is still a wire, no charge on it.
+    // under, and turned 30 degrees reads the same. Two such posts through
+    // a dielectric that ends, its one shape over everything, read what it
+    // drawn everywhere does: a wall's cells are buried in it, their bound
+    // charge with them. A via wider than it is tall is still a wire, no
+    // charge on it - wide as its least width at any angle, of its hull: an
+    // L 30 µm thick, its arms 100 long, is 92 across.
     void aViaAsTallAsItIsWideCarriesChargeOnItsWalls()
     {
         const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er) {
@@ -740,6 +742,15 @@ private slots:
         // A via wider than it is tall: none.
         const rf::Extraction squat = rf::extract(meshed(cube, 12.5), cube, stackOf(0.8 * a, 1));
         QVERIFY2(squat.ok() && !says(squat.lines, "their walls carry charge"), qPrintable(squat.lines.join(" | ")));
+
+        // An L: its hull's least width 130/sqrt(2), 92 µm - its inner
+        // corner, kept, made it 70. 80 µm tall, none; 95, walls.
+        QList<rf::Conductor> ell = cube;
+        ell[2].outline = QPolygonF({QPointF(0, 0), QPointF(100, 0), QPointF(100, 30), QPointF(30, 30), QPointF(30, 100), QPointF(0, 100)});
+        const rf::Extraction lower = rf::extract(meshed(ell, 12.5), ell, stackOf(0.8 * a, 1));
+        const rf::Extraction taller = rf::extract(meshed(ell, 12.5), ell, stackOf(0.95 * a, 1));
+        QVERIFY2(lower.ok() && !says(lower.lines, "their walls carry charge"), qPrintable(lower.lines.join(" | ")));
+        QVERIFY2(taller.ok() && says(taller.lines, "their walls carry charge"), qPrintable(taller.lines.join(" | ")));
     }
 
     // The vias' walls come within the cells the solve gives them: with a
@@ -747,7 +758,10 @@ private slots:
     // coarser, then none, said -, not counted against it and refused; and
     // past the build's own bound, every via's panels coarser alike, the
     // count within it (cut from the chords as made: a square's sides each
-    // a whole share, seven round was eight).
+    // a whole share, seven round was eight), and as many as still fit once
+    // coarser (132 posts 16 a post were 2112, four a post 528 - three up
+    // fit). None is decided of the fewest as cut: a slot 20 by 100 µm is
+    // six round at the fewest, not four.
     void aViaWallsComeWithinTheCellsTheSolveGivesThem()
     {
         const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er) {
@@ -786,7 +800,8 @@ private slots:
             ends.extents << over;
             return rf::extract(mesh, two, stackOf(a, a, 4), 1e-6, {}, &ends);
         };
-        const rf::Extraction whole = endedWith(0);
+        // (The layer drawn everywhere: the build's bound, the mesh's panels.)
+        const rf::Extraction whole = rf::extract(mesh, two, stackOf(a, a, 4));
         QVERIFY2(whole.ok() && says(whole.lines, "their walls carry charge") && !says(whole.lines, "coarser"), qPrintable(whole.lines.join(" | ")));
         // 400 metals' cells: 20 left for the walls.
         const rf::Extraction coarse = endedWith(420);
@@ -800,6 +815,30 @@ private slots:
         QVERIFY2(none.ok() && none.unknowns == 400 && says(none.lines, "their walls carry no charge"),
                  qPrintable((none.problems + none.lines).join(" | ")));
 
+        // Two slots 20 by 100 µm, six round each at the fewest: ten left,
+        // none and solved (four a via counted, they took twelve and were
+        // refused); thirteen, twelve.
+        const QList<rf::Conductor> slotted{strip(0, 0, 20, 100), strip(0, 0, 20, 100, QStringLiteral("M2")), strip(0, 0, 20, 100, QStringLiteral("V1")),
+                                         strip(200, 0, 20, 100), strip(200, 0, 20, 100, QStringLiteral("M2")), strip(200, 0, 20, 100, QStringLiteral("V1"))};
+        const rf::Mesh slotMesh = meshed(slotted, 12.5);
+        const auto slotsWith = [&](int mostDense) {
+            rf::ExtractControl ends;
+            ends.mostDense = mostDense;
+            rf::Extent over;
+            over.layer = QStringLiteral("ILD");
+            over.shapes = {QPolygonF(QRectF(-2000, -2000, 4300, 4100))};
+            over.beyond = 1;
+            ends.extents << over;
+            return rf::extract(slotMesh, slotted, stackOf(a, a, 4), 1e-6, {}, &ends);
+        };
+        const int metals = slotsWith(1).unknowns;   // (refused, its walls none)
+        QVERIFY(metals > 0);
+        const rf::Extraction ten = slotsWith(metals + 10), thirteen = slotsWith(metals + 13);
+        QVERIFY2(ten.ok() && ten.unknowns == metals && says(ten.lines, "would take 12 cells at the fewest"),
+                 qPrintable((ten.problems + ten.lines).join(" | ")));
+        QVERIFY2(thirteen.ok() && thirteen.unknowns == metals + 12 && says(thirteen.lines, "12 panels in all"),
+                 qPrintable((thirteen.problems + thirteen.lines).join(" | ")));
+
         // 132 posts 20 µm across and tall, past the build's 2000: each
         // coarser alike, within it.
         QList<rf::Conductor> many;
@@ -808,7 +847,7 @@ private slots:
         QVERIFY2(e.ok(), qPrintable(e.problems.join(" | ")));
         const QStringList said = e.lines.filter(QStringLiteral("132 via(s) of V1"));
         const QRegularExpressionMatch panels = QRegularExpression(QStringLiteral("(\\d+) panels in all")).match(said.value(0));
-        QVERIFY2(panels.hasMatch() && panels.captured(1).toInt() <= 2000 && panels.captured(1).toInt() >= 4 * 132
+        QVERIFY2(panels.hasMatch() && panels.captured(1).toInt() <= 2000 && panels.captured(1).toInt() >= 1500
                      && said.first().contains(QStringLiteral("coarser")),
                  qPrintable(e.lines.join(" | ")));
     }
@@ -818,7 +857,9 @@ private slots:
     // there. The background's slab - beyond's - was nudged and counted
     // lossy, the shapes' own share not at all: two posts placed apart
     // across a diagonal (no uniform line) read G 0.54 of it with the layer
-    // ended over everything, 0.89 ended round each post.
+    // ended over everything, 0.89 ended round each post. Squat, their
+    // metals inside the shapes: the local images moved with the layer too
+    // (with them as they were, 2.7 % over).
     void aLossyLayerThatEndsLosesInsideItsShapes()
     {
         const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er) {
@@ -831,14 +872,14 @@ private slots:
             return l;
         };
         const double a = 100e-6, tand = 0.01;
-        const auto stackOf = [&](double epsr) {
+        const auto stackOf = [&](double epsr, double gap) {
             rf::Stack s;
             rf::Layer open = layer(rf::Layer::Ground, QStringLiteral("GND"), 0, 1);
             open.variant = QStringLiteral("open");
             rf::Layer via = layer(rf::Layer::Via, QStringLiteral("V1"), 0, 1);
             via.from = QStringLiteral("M1");
             via.to = QStringLiteral("M2");
-            rf::Layer ild = layer(rf::Layer::Dielectric, QStringLiteral("ILD"), a, epsr);
+            rf::Layer ild = layer(rf::Layer::Dielectric, QStringLiteral("ILD"), gap, epsr);
             ild.tand = tand;
             s.layers << open << layer(rf::Layer::Substrate, QStringLiteral("SUB"), a, 1) << layer(rf::Layer::Metal, QStringLiteral("M1"), 0, 1)
                      << ild << via << layer(rf::Layer::Metal, QStringLiteral("M2"), 0, 1);
@@ -849,19 +890,20 @@ private slots:
         };
         const QList<rf::Conductor> two = post(0, 0) + post(200, 150);
         const rf::Mesh mesh = meshed(two, 12.5);
-        const auto solved = [&](double epsr, const QList<QPolygonF>& shapes) {
+        const auto solved = [&](double epsr, const QList<QPolygonF>& shapes, double gap) {
             rf::ExtractControl ends;
             rf::Extent ex;
             ex.layer = QStringLiteral("ILD");
             ex.shapes = shapes;
             ex.beyond = 1;
             ends.extents << ex;
-            return rf::extract(mesh, two, stackOf(epsr), 1e-6, {}, shapes.isEmpty() ? nullptr : &ends);
+            return rf::extract(mesh, two, stackOf(epsr, gap), 1e-6, {}, shapes.isEmpty() ? nullptr : &ends);
         };
-        const rf::Extraction drawn = solved(4, {});
-        const rf::Extraction over = solved(4, {QPolygonF(QRectF(-2000, -2000, 4300, 4100))});
+        const rf::Extraction drawn = solved(4, {}, a);
+        const rf::Extraction over = solved(4, {QPolygonF(QRectF(-2000, -2000, 4300, 4100))}, a);
+        // (Squat: no walls, the metals' cells inside the shapes.)
         const QList<QPolygonF> round{QPolygonF(QRectF(-20, -20, 140, 140)), QPolygonF(QRectF(180, 130, 140, 140))};
-        const rf::Extraction each = solved(4, round), more = solved(4.04, round);
+        const rf::Extraction each = solved(4, round, 0.8 * a), more = solved(4.04, round, 0.8 * a);
         QVERIFY2(drawn.ok() && over.ok() && each.ok() && more.ok(),
                  qPrintable((drawn.problems + over.problems + each.problems + more.problems).join(" | ")));
         for (const auto& [i, j] : {std::pair(0, 0), std::pair(0, 1)}) {
@@ -872,7 +914,7 @@ private slots:
                                     .arg(i + 1).arg(j + 1).arg(over.dielectricLoss.at(i).at(j)).arg(drawn.dielectricLoss.at(i).at(j))));
             // Ended round each: tan delta eps dC/deps, its own a per cent up.
             const double own = tand * 4 * (more.maxwell.at(i).at(j) - each.maxwell.at(i).at(j)) / 0.04;
-            QVERIFY2(std::abs(each.dielectricLoss.at(i).at(j) / own - 1) < 0.02,
+            QVERIFY2(std::abs(each.dielectricLoss.at(i).at(j) / own - 1) < 0.01,
                      qPrintable(QStringLiteral("G%1%2 %3 ended round each, tan delta eps dC/deps %4")
                                     .arg(i + 1).arg(j + 1).arg(each.dielectricLoss.at(i).at(j)).arg(own)));
         }

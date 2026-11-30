@@ -737,8 +737,8 @@ qint64 nearFillOf(int n, const QList<QPair<int, int>>& pairs, qint64 most)
  * joins over its box), and no more than a quarter of the via's height or
  * of its round: four to 32 round it, one to kMostViaSlices up it. Past
  * \a most cells in all, each via's panels are made larger alike - fewer
- * round it, then fewer up it, to four round and one up -, and past that
- * no via carries any (said).
+ * round it and up it, to some four round (a long side two) and one up -,
+ * and past that no via carries any (said).
  */
 constexpr int kMostViaSlices = 32;
 /// The most cells the vias' walls may add (a solve with a layer that ends
@@ -882,11 +882,15 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
     QStringList layersSaid;
     for (const Tall& t : std::as_const(tall))
         if (!layersSaid.contains(t.layer->name)) layersSaid << t.layer->name;
-    if (qsizetype(tall.size()) * 4 > most) {
+    // (The fewest of the chords as cut, not four a via: a slot 20 by 100
+    //  um is cut into its sides' shares, six round at the fewest, and two
+    //  with ten cells left took twelve and were refused.)
+    const qsizetype fewest = countOf(1e6, 1e6);
+    if (fewest > most) {
         out.said << tr("%1 via(s) of %2 are as tall as they are wide or taller, and their walls would take %3 cells at the "
                        "fewest, more than the %4 this solve gives them (%5): their walls carry no charge, their capacitance "
                        "to each other left out.")
-                        .arg(tall.size()).arg(layersSaid.join(QStringLiteral(", "))).arg(tall.size() * 4).arg(std::max<qsizetype>(most, 0)).arg(why);
+                        .arg(tall.size()).arg(layersSaid.join(QStringLiteral(", "))).arg(fewest).arg(std::max<qsizetype>(most, 0)).arg(why);
         return out;
     }
     // (Made coarser alike, not some vias' walls left out: past the bound
@@ -896,7 +900,7 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
     // round, and 132 of them, past 2000 at 16 a post, fell to four, where
     // three up four round fit.
     double round = 1, up = 1;
-    while (countOf(round, up) > most && round < 1e6) round = up = round * 1.25;
+    while (countOf(round, up) > most && round < 1e6) round = up = std::min(1e6, round * 1.25);
     while (up > 1 && countOf(round, std::max(1.0, up / 1.25)) <= most) up = std::max(1.0, up / 1.25);
     while (round > 1 && countOf(std::max(1.0, round / 1.25), up) <= most) round = std::max(1.0, round / 1.25);
     for (const Tall& t : std::as_const(tall)) {
