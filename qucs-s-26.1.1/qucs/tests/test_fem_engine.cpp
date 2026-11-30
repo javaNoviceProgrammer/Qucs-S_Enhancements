@@ -178,6 +178,7 @@ private slots:
     void booleansOfHugeAndEndlessCoordinates();
     void extentsPastMeshingRefused();
     void meshQuality();
+    void aSizeUnderThePresetsSmallestIsMet();
     void parallelPlates();
     void floatingPotential();
     void coaxConvergence();
@@ -838,6 +839,47 @@ void TestFemEngine::extentsPastMeshingRefused()
         {"type": "rectangle", "name": "a", "base": "center", "size": ["1e20", "1e20"]}]}]})");
     QVERIFY(buildGeometry(big, *evaluateParameters(big)).ok());
     QVERIFY2(t.elapsed() < 30000, qPrintable(QString::number(t.elapsed())));
+}
+
+// A Size feature's size under the preset's smallest element (normal: 3e-4
+// of the geometry's extent) is met - it was raised to that smallest without
+// a word: a domain of 0.1 nm in a strip of 2 µm meshed at 0.6 nm, a gate
+// oxide's accumulation layer under-resolved. A smallest given (Customize's
+// hmin) is kept, and said.
+void TestFemEngine::aSizeUnderThePresetsSmallestIsMet()
+{
+    auto film = [](const QString& mesh) {
+        const Model m = modelOf(QStringLiteral(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "um", "geometry": [
+            {"type": "rectangle", "label": "bulk", "position": ["0", "0"], "size": ["2", "0.2"]},
+            {"type": "rectangle", "label": "film", "position": ["0.5", "0.2"], "size": ["0.02", "0.002"]}],
+            "mesh": {"size": "normal" %1, "features": [{"type": "size", "label": "Fine Film", "level": "domain", "hmax": "0.0001", "selection": {"only": ["film"]}}]}}]})")
+                                    .arg(mesh)
+                                    .toUtf8());
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild g = buildGeometry(m, *ps);
+        MeshBuild b = buildMesh(m, *ps, g.topology);
+        // (The film's longest edge.)
+        double longest = 0;
+        if (b.mesh)
+            for (const auto& tri : b.mesh->triangles) {
+                const QPointF c = (b.mesh->nodes[std::size_t(tri[0])] + b.mesh->nodes[std::size_t(tri[1])] + b.mesh->nodes[std::size_t(tri[2])]) / 3;
+                if (c.y() < 0.2 || c.x() < 0.5 || c.x() > 0.52) continue;
+                for (int k = 0; k < 3; ++k)
+                    longest = std::max(longest, QLineF(b.mesh->nodes[std::size_t(tri[k])], b.mesh->nodes[std::size_t(tri[(k + 1) % 3])]).length());
+            }
+        return std::pair{b, longest};
+    };
+    const auto [met, metLongest] = film(QString());
+    QVERIFY2(met.mesh, qPrintable(met.error));
+    QVERIFY2(metLongest > 0 && metLongest < 0.00015, qPrintable(QString::number(metLongest)));
+    QVERIFY2(met.warnings.join(QLatin1Char(' ')).indexOf(QLatin1String("hmin")) < 0, qPrintable(met.warnings.join(QLatin1String("; "))));
+    // Customize's own smallest, 0.3 nm: kept, and the size under it said.
+    const auto [kept, keptLongest] = film(QStringLiteral(R"(, "custom": true, "hmax": "0.14", "hmin": "0.0003")"));
+    QVERIFY2(kept.mesh, qPrintable(kept.error));
+    QVERIFY2(keptLongest > 0.00025, qPrintable(QString::number(keptLongest)));
+    const QString said = kept.warnings.join(QLatin1String("; "));
+    QVERIFY2(said.contains(QLatin1String("Fine Film's size 0.0001 um is under the mesh's minimum element size (hmin) 0.0003 um: elements no smaller than that")),
+             qPrintable(said));
 }
 
 void TestFemEngine::meshQuality()

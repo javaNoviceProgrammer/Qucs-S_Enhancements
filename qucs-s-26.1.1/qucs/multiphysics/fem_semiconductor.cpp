@@ -247,6 +247,7 @@ struct Contact {
     std::vector<double> length;      // by node: the contact's area there (m²: a length times the thickness)
     double applied = 0;              // the voltage the solution is at (V): a circuit's source's
     double current = 0, charge = 0;  // A into the device, C on the metal
+    double rounding = 0;   // the current's: 1e-12 of the terms it is the sum of (A)
     // Its circuit: held at V0, or V0 through Rs and a load RL in series (at
     // rest and for a signal alike), or through a bias tee (Rs at rest, the
     // signal into RL); a capacitance Cp across the device at the contact.
@@ -290,6 +291,12 @@ public:
     double a_gapOverKT = 0;
     void setGlobals() override;
     bool hasMass() const override { return true; }
+    std::vector<StepMonitor> stepMonitors() const override
+    {
+        std::vector<StepMonitor> currents;
+        for (const Contact& c : a_contacts) currents.push_back({c.current, c.rounding});
+        return currents;
+    }
     bool harmonic() const override { return true; }
     bool holdContact(const QString& name, double volts) override
     {
@@ -5615,7 +5622,10 @@ void SemiconductorProblem::displacementCurrents(const Eigen::VectorXd& x, double
         return q;
     };
     const std::vector<double> now = charges(x), before = charges(xh);
-    for (std::size_t k = 0; k < a_contacts.size(); ++k) a_contacts[k].current += mass * now[k] - before[k];
+    for (std::size_t k = 0; k < a_contacts.size(); ++k) {
+        a_contacts[k].current += mass * now[k] - before[k];
+        a_contacts[k].rounding += 1e-12 * (std::abs(mass * now[k]) + std::abs(before[k]));
+    }
     // Their ions' change, by their own history (incomplete ionization's).
     if (a_ionAt > 0 && hv.size() >= a_ionAt + 2 * N) {
         Eigen::VectorXd F;
@@ -5644,7 +5654,7 @@ void SemiconductorProblem::terminalAll(const Eigen::VectorXd& X, double mass, co
     // Each slice's at its own vector (its edges' weights, its history), its
     // currents and charges weighed by its share of the length - and the
     // pairs' currents (impact ionization's, the others') with them.
-    std::vector<double> I(nc, 0.0), charge(nc, 0.0);
+    std::vector<double> I(nc, 0.0), charge(nc, 0.0), rounding(nc, 0.0);
     a_sliceCurrent.assign(std::size_t(a_slices), std::vector<double>(nc, 0.0));
     double generated = 0, ionized = 0;
     for (int s = 0; s < a_slices; ++s) {
@@ -5658,6 +5668,7 @@ void SemiconductorProblem::terminalAll(const Eigen::VectorXd& X, double mass, co
         for (std::size_t k = 0; k < nc; ++k) {
             I[k] += w * a_contacts[k].current;
             charge[k] += w * a_contacts[k].charge;
+            rounding[k] += std::abs(w) * a_contacts[k].rounding;
             a_sliceCurrent[std::size_t(s)][k] = w * a_contacts[k].current;
         }
         generated += w * a_genCurrent;
@@ -5666,6 +5677,7 @@ void SemiconductorProblem::terminalAll(const Eigen::VectorXd& X, double mass, co
     for (std::size_t k = 0; k < nc; ++k) {
         a_contacts[k].current = I[k];
         a_contacts[k].charge = charge[k];
+        a_contacts[k].rounding = rounding[k];
     }
     a_genCurrent = generated;
     a_ionCurrent = ionized;
@@ -5681,6 +5693,7 @@ void SemiconductorProblem::terminalValues(const Eigen::VectorXd& x, double mass,
         for (int i : c.nodes) Qc -= F(a_iV[std::size_t(i)]);
         c.charge = Qc;
         c.current = 0;
+        c.rounding = 0;
     }
     // At equilibrium no current flows: nought, not the rounding of the
     // contacts' fluxes (-291 pA on a 10^19 cm^-3 one).
@@ -5695,7 +5708,7 @@ void SemiconductorProblem::terminalValues(const Eigen::VectorXd& x, double mass,
     for (std::size_t k = 0; k < a_contacts.size(); ++k) {
         const std::vector<double>& w = weight[k];
         if (w.empty()) continue;
-        double I = 0;
+        double I = 0, terms = 0;
         if (!hall.empty())
             for (std::size_t m = 0; m < a_edges.size(); ++m) I += (hall[2 * m] + hall[2 * m + 1]) * (w[std::size_t(a_edges[m].i)] - w[std::size_t(a_edges[m].j)]);
         for (const Edge& e : a_edges) {
@@ -5708,6 +5721,8 @@ void SemiconductorProblem::terminalValues(const Eigen::VectorXd& x, double mass,
             const double fn = e.wn * (e.fNj * x(a_iN[std::size_t(j)]) * bern(dN) - e.fNi * x(a_iN[std::size_t(i)]) * bern(-dN));
             const double fp = e.wp * (e.fPi * x(a_iP[std::size_t(i)]) * bern(dP) - e.fPj * x(a_iP[std::size_t(j)]) * bern(-dP));
             I += (fn + fp) * dw;
+            terms += std::abs(dw) * (std::abs(e.wn) * (std::abs(e.fNj * x(a_iN[std::size_t(j)]) * bern(dN)) + std::abs(e.fNi * x(a_iN[std::size_t(i)]) * bern(-dN)))
+                                     + std::abs(e.wp) * (std::abs(e.fPi * x(a_iP[std::size_t(i)]) * bern(dP)) + std::abs(e.fPj * x(a_iP[std::size_t(j)]) * bern(-dP))));
         }
         if (mass > 0 && history)
             for (int i = 0; i < a_n; ++i) {
@@ -5715,6 +5730,9 @@ void SemiconductorProblem::terminalValues(const Eigen::VectorXd& x, double mass,
                 const double dn = mass * x(a_iN[std::size_t(i)]) - (*history)[N + std::size_t(i)];
                 const double dp = mass * x(a_iP[std::size_t(i)]) - (*history)[2 * N + std::size_t(i)];
                 I += w[std::size_t(i)] * Q * (a_boxP[std::size_t(i)] * dp - a_boxN[std::size_t(i)] * dn);
+                terms += std::abs(w[std::size_t(i)]) * Q
+                         * (a_boxP[std::size_t(i)] * (std::abs(mass * x(a_iP[std::size_t(i)])) + std::abs((*history)[2 * N + std::size_t(i)]))
+                            + a_boxN[std::size_t(i)] * (std::abs(mass * x(a_iN[std::size_t(i)])) + std::abs((*history)[N + std::size_t(i)])));
                 if (a_ionAt > 0 && history->size() >= a_ionAt + 2 * N && a_media[std::size_t(a_nodeDomain[std::size_t(i)])].incomplete) {
                     double nd = 0, na = 0, dnd = 0, dna = 0;
                     ionizedAt(i, x, &nd, &dnd, &na, &dna);
@@ -5723,6 +5741,12 @@ void SemiconductorProblem::terminalValues(const Eigen::VectorXd& x, double mass,
                 }
             }
         a_contacts[k].current = I;
+        // (Its rounding - what a step in time can measure it to: 10⁻¹² of
+        // the drift and diffusion terms it is the sum of. None: rtol 1e-4 of
+        // a recovery's tail at 27 ns under its noise, the step made smaller
+        // till it was too small. 10⁻¹¹: the tail at 70 ns, 10⁻⁹ of its peak,
+        // 9 % short of fixed steps; 10⁻¹² 5 %.)
+        a_contacts[k].rounding = 1e-12 * terms;
     }
 }
 
