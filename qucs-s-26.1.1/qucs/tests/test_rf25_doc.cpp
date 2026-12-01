@@ -2030,17 +2030,25 @@ private slots:
         QVERIFY(doc->waitForLayout(60000));
         QVERIFY(doc->waitForPrepared(60000));
         QVERIFY2(doc->mesh() != nullptr && doc->mesh()->ok(), qPrintable(doc->problemsText()->toPlainText()));
-        const int cells = int(doc->mesh()->cells.size());
-        QCOMPARE(doc->mesh()->charges, 2 * cells);
+        // (And the cells up its walls facing across its narrow gaps, said:
+        //  the solve's own, rf25_static.h's facingWalls().)
+        int walls = 0;
+        for (const QString& l : doc->mesh()->lines) {
+            const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("^(\\d+) of the quasi-static solve's cells stand up the walls")).match(l);
+            if (m.hasMatch()) walls = m.captured(1).toInt();
+        }
+        QVERIFY2(walls > 0, qPrintable(doc->mesh()->lines.join(" | ")));
+        const int cells = int(doc->mesh()->cells.size()), charges = 2 * cells + walls;
+        QCOMPARE(doc->mesh()->charges, charges);
         // A quasi-static study's mesh graded at the line's narrow gaps, where
         // its capacitance is (test_rf25_mesh, test_rf25_static).
         QVERIFY2(doc->mesh()->lines.join(' ').contains(QStringLiteral("face another conductor across a gap")),
                  qPrintable(doc->mesh()->lines.join(" | ")));
         // (Its count the charges' too, as the Mesh's notes give it: it gave
         //  the mesh's own cells beside them.)
-        QVERIFY2(doc->statusLabel()->text().contains(QStringLiteral("%1 cell(s), %2").arg(2 * cells).arg(rf::chargeCostOf(2 * cells))),
+        QVERIFY2(doc->statusLabel()->text().contains(QStringLiteral("%1 cell(s), %2").arg(charges).arg(rf::chargeCostOf(charges))),
                  qPrintable(doc->statusLabel()->text()));
-        QVERIFY2(doc->mesh()->lines.join(' ').contains(QStringLiteral("%1 cell(s) on").arg(2 * cells)), qPrintable(doc->mesh()->lines.join(" | ")));
+        QVERIFY2(doc->mesh()->lines.join(' ').contains(QStringLiteral("%1 cell(s) on").arg(charges)), qPrintable(doc->mesh()->lines.join(" | ")));
         const int begun = doc->solvesBegun();
         doc->solve();
         QVERIFY(doc->isSolving());

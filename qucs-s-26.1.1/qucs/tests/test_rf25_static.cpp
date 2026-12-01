@@ -22,7 +22,6 @@
 
 #include <atomic>
 #include <cmath>
-#include <tuple>
 
 namespace rf = qucs_s::rf25;
 
@@ -491,19 +490,107 @@ private slots:
             const auto& c = e.perMetre.maxwell;
             const QString said = QStringLiteral("%1 across: C11 %2, C12 %3 pF/m").arg(across).arg(c.at(0).at(0) * 1e12).arg(c.at(0).at(1) * 1e12);
             QVERIFY2(std::abs(c.at(0).at(1) / c12 - 1) < 2e-3 && std::abs(c.at(0).at(0) / c11 - 1) < 2e-3, qPrintable(said));
+            // How the charge crowds - R where Wheeler's rule is not taken -,
+            // over the same strips as sheets', of the cross-section and of
+            // the whole: a wall's charge over its own area, half the sheet's
+            // at every mesh (0.52, 0.51, 0.50; 0.59, 0.58, 0.58). Lumped with
+            // its edge cell's column, which narrows as the wall does not, it
+            // rose 1.8, 2.9 and 3.8 times the sheet's.
+            rf::Stack sheet = st;
+            sheet.layers.last().thickness = 0;
+            sheet.layers.last().twoSheets = false;
+            const rf::Extraction es = rf::extract(mesh, pair, sheet);
+            QVERIFY2(es.ok() && es.perMetre.fromMiddle, qPrintable(es.problems.join(" | ")));
+            const double crowd = e.perMetre.crowding.at(0) / es.perMetre.crowding.at(0), whole = e.crowding.at(0) / es.crowding.at(0);
+            QVERIFY2(crowd > 0.47 && crowd < 0.55 && whole > 0.54 && whole < 0.62,
+                     qPrintable(QStringLiteral("%1 across: the crowding %2 of the sheet's, of the whole %3").arg(across).arg(crowd).arg(whole)));
         }
+    }
+
+    // A metal's walls facing across a narrow gap take what the solve leaves
+    // once the vias' walls have theirs - a via's walls without room carry no
+    // charge at all, where the facing walls' is still spread with their
+    // edge cells' -, fewer slices up first, then none, each said. Two posts
+    // 100 µm tall through a layer that ends, their pads 10 µm thick solved as
+    // their faces 100 µm apart: given the room before the vias' walls, at a
+    // dense limit 44 cells over the metals' 600 the facing walls kept their
+    // 40 and the vias' walls had none, C11 23 % low.
+    void aMetalsFacingWallsTakeWhatTheViasWallsLeave()
+    {
+        const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er) {
+            rf::Layer l;
+            l.kind = kind;
+            l.name = name;
+            l.tag = name.toLower();
+            l.thickness = thickness;
+            l.epsr = er;
+            return l;
+        };
+        rf::Stack stack;
+        rf::Layer open = layer(rf::Layer::Ground, QStringLiteral("GND"), 0, 1);
+        open.variant = QStringLiteral("open");
+        rf::Layer pads = layer(rf::Layer::Metal, QStringLiteral("M1"), 10e-6, 1);
+        pads.sigma = 5.8e7;
+        pads.twoSheets = true;
+        rf::Layer via = layer(rf::Layer::Via, QStringLiteral("V1"), 0, 1);
+        via.from = QStringLiteral("M1");
+        via.to = QStringLiteral("M2");
+        stack.layers << open << layer(rf::Layer::Substrate, QStringLiteral("SUB"), 100e-6, 1) << pads
+                     << layer(rf::Layer::Dielectric, QStringLiteral("ILD"), 100e-6, 4.1) << via << layer(rf::Layer::Metal, QStringLiteral("M2"), 0, 1);
+        const auto post = [](double x, double w) {
+            return QList<rf::Conductor>{strip(x, 0, w, w), strip(x, 0, w, w, QStringLiteral("M2")), strip(x, 0, w, w, QStringLiteral("V1"))};
+        };
+        const QList<rf::Conductor> two = post(0, 100) + post(200, 100);
+        const rf::Mesh mesh = meshed(two, 12.5);
+        const auto endedWith = [&](int mostDense) {
+            rf::ExtractControl ends;
+            ends.mostDense = mostDense;
+            rf::Extent over;
+            over.layer = QStringLiteral("ILD");
+            over.shapes = {QPolygonF(QRectF(-2000, -2000, 4300, 4100))};
+            over.beyond = 1;
+            ends.extents << over;
+            return rf::extract(mesh, two, stack, 1e-6, {}, &ends);
+        };
+        const auto countIn = [](const QStringList& lines, const char* pattern) {
+            for (const QString& l : lines)
+                if (const QRegularExpressionMatch m = QRegularExpression(QLatin1String(pattern)).match(l); m.hasMatch()) return m.captured(1).toInt();
+            return 0;
+        };
+        // Room for all.
+        const rf::Extraction all = endedWith(100000);
+        const int vias = countIn(all.lines, "(\\d+) panels in all"), facing = countIn(all.lines, "cells of their own, (\\d+) in all");
+        QVERIFY2(all.ok() && vias > 0 && facing > 0, qPrintable((all.problems + all.lines).join(" | ")));
+        const int metals = all.unknowns - vias - facing;
+        // Half the facing walls' room: the vias' walls whole, the facing
+        // walls fewer slices up.
+        const rf::Extraction half = endedWith(metals + vias + facing / 2);
+        QVERIFY2(half.ok() && countIn(half.lines, "(\\d+) panels in all") == vias && says(half.lines, "Fewer slices up than the mesh beside them asks")
+                     && half.unknowns <= metals + vias + facing / 2,
+                 qPrintable((half.problems + half.lines).join(" | ")));
+        // Room for a cell: the vias' walls whole, the facing walls none -
+        // their charge spread with their edge cells', said -, C11 near.
+        const rf::Extraction one = endedWith(metals + vias + 1);
+        QVERIFY2(one.ok() && one.unknowns == metals + vias && countIn(one.lines, "(\\d+) panels in all") == vias
+                     && says(one.lines, "their charge is spread with their edge cells'"),
+                 qPrintable((one.problems + one.lines).join(" | ")));
+        for (const rf::Extraction* e : {&half, &one})
+            QVERIFY2(std::abs(e->maxwell.at(0).at(0) / all.maxwell.at(0).at(0) - 1) < 0.02,
+                     qPrintable(QStringLiteral("C11 %1 fF, with room for all %2").arg(e->maxwell.at(0).at(0) * 1e15).arg(all.maxwell.at(0).at(0) * 1e15)));
     }
 
     // Two conductors 250 nm thick, solved as their faces, 66 nm apart, the
     // room beside their walls filled from a 10 nm film over them of eps_r
     // 11.7 under 1 µm of oxide, on 1 µm of oxide with no ground: their C
     // across the gap is the film's. A 2D finite-element solve of the same
-    // cross-section reads -C12 513.0 pF/m, and 238.4 with the film oxide.
-    // With the walls' charge spread with their edge cells' it took the
-    // face's view of the stack, the film lying on it: 198.6 pF/m, 61 % low,
-    // and not even rising with the film's eps_r - at 8.5 C12 came out
-    // positive, +0.64 pF/m. Their walls' cells of their own (facingWalls())
-    // are where they stand, in the room.
+    // cross-section reads their odd mode's, (C11 - C12)/2, 513.0 pF/m, and
+    // 238.4 with the film oxide - with no ground the odd mode, which holds
+    // for any far boundary, where -C12 rises as it recedes. With the walls'
+    // charge spread with their edge cells' it took the face's view of the
+    // stack, the film lying on it: -C12 198.6 pF/m, 61 % low, and not even
+    // rising with the film's eps_r - at 8.5 C12 came out positive, +0.64
+    // pF/m. Their walls' cells of their own (facingWalls()) are where they
+    // stand, in the room.
     void aFilmOverAMetalsFacingWallsIsTheirGapsPermittivity()
     {
         const auto stackOf = [](double film) {
@@ -534,19 +621,21 @@ private slots:
         const rf::Mesh mesh = rf::meshOf(sides, how, stackOf(11.7), 0);
         QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
         double last = 0;
-        // (Each film's eps_r, its exact -C12 where known, and how near.)
-        const QList<std::tuple<double, double, double>> films{{3.9, 238.4e-12, 0.03}, {6, 0, 0}, {8.5, 0, 0}, {11.7, 513.0e-12, 0.01}};
-        for (const auto& [film, exact, near] : films) {
+        // (Each film's eps_r and its odd mode's exact C where known.)
+        const QList<std::pair<double, double>> films{{3.9, 238.4e-12}, {6, 0}, {8.5, 0}, {11.7, 513.0e-12}};
+        for (const auto& [film, exact] : films) {
             // (Under the sanitizers, some 20 s a solve: the two where it went
             //  wrong alone.)
             if (slowBuild() && film < 8) continue;
             const rf::Extraction e = rf::extract(mesh, sides, stackOf(film));
             QVERIFY2(e.ok() && e.perMetre.fromMiddle, qPrintable(e.problems.join(" | ")));
-            const double across = -e.perMetre.maxwell.at(0).at(1);
-            const QString said = QStringLiteral("the film's eps_r %1: -C12 %2 pF/m").arg(film).arg(across * 1e12);
-            QVERIFY2(across > last, qPrintable(said));
-            if (exact > 0) QVERIFY2(std::abs(across / exact - 1) < near, qPrintable(said));
-            last = across;
+            const auto& c = e.perMetre.maxwell;
+            const double odd = (c.at(0).at(0) - c.at(0).at(1)) / 2;
+            const QString said = QStringLiteral("the film's eps_r %1: C11 %2, C12 %3 pF/m, the odd mode's %4")
+                                     .arg(film).arg(c.at(0).at(0) * 1e12).arg(c.at(0).at(1) * 1e12).arg(odd * 1e12);
+            QVERIFY2(c.at(0).at(1) < 0 && odd > last, qPrintable(said));
+            if (exact > 0) QVERIFY2(std::abs(odd / exact - 1) < 0.005, qPrintable(said));
+            last = odd;
         }
     }
 

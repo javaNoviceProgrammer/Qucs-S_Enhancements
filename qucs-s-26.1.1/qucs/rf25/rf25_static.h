@@ -443,11 +443,16 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
  * kMostFacingSlices), graded toward the faces, where the field crowds into
  * the corners; each slice its own layer, at its middle's height. Each is of
  * the net of the edge cell it stands on (ViaWalls::beside). Fewer slices up
- * past \a most cells, and none at all where one up is past it. \a zOf is
- * each of \a thick's cells' height, m.
+ * past \a most cells, and none at all where one up is past it - each said,
+ * with \a why, what bounds \a most. \a zOf is each of \a thick's cells'
+ * height, m.
  */
 ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf, int first, qsizetype most,
-                     int up = 0);
+                     int up = 0, const QString& why = QString());
+/// How many cells facingWalls() would stand up \a mesh's walls facing
+/// across a narrow gap, with room for all: what a quasi-static solve has
+/// beyond its metals' cells (Mesh::charges counts them).
+int facingWallCount(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, double micrometre);
 /// The most slices up a metal's facing wall (facingWalls()).
 constexpr int kMostFacingSlices = 4;
 

@@ -241,10 +241,10 @@ struct MeshCost {
 
 struct Mesh {
     QList<MeshCell> cells;
-    /// The charges a quasi-static solve of it has on its metals: its cells,
-    /// a metal solved as its two faces counting each twice. (The walls'
-    /// cells - a tall via's, and a metal's facing another's across a narrow
-    /// gap, rf25_static.h's viaWalls() and facingWalls() - are the solve's
+    /// The charges a quasi-static solve of it has: its cells, a metal solved
+    /// as its two faces counting each twice, and the cells of its walls
+    /// facing across a narrow gap (rf25_static.h's facingWalls(), with room
+    /// for all). (A tall via's walls' cells, viaWalls(), are the solve's
     /// own, beyond these.)
     int charges = 0;
     MeshCost cost;

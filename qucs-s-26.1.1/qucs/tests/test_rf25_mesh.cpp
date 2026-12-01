@@ -581,7 +581,16 @@ private slots:
         faced.stackNode().children.back().props.insert(QStringLiteral("thickness"), QStringLiteral("3[um]"));
         const rf::Mesh two = rf::meshOf(line, how, faced.stack(), 0);
         QVERIFY2(faced.stack().layers.last().twoSheets, "the metal is not solved as its faces");
-        QCOMPARE(two.charges, 2 * int(two.cells.size()));
+        // (And the cells up its walls facing across the gap, said: the
+        //  quasi-static solve's own - facingWalls(). Left out, a finger
+        //  array's 8,272 were counted 5,632.)
+        int walls = 0;
+        for (const QString& l : two.lines) {
+            const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("^(\\d+) of the quasi-static solve's cells stand up the walls")).match(l);
+            if (m.hasMatch()) walls = m.captured(1).toInt();
+        }
+        QVERIFY2(walls > 0, qPrintable(two.lines.join(" | ")));
+        QCOMPARE(two.charges, 2 * int(two.cells.size()) + walls);
         // Each as many as the charge solve has: and a film asked to be its
         // faces - 0.6 µm on strips some 48 µm wide, under a fiftieth - is
         // one sheet to the solvers, its cells once. It was counted twice:
@@ -590,17 +599,8 @@ private slots:
         const rf::Mesh film = rf::meshOf(line, how, faced.stack(), 0);
         QCOMPARE(film.charges, int(film.cells.size()));
         QCOMPARE(rf::extract(film, line, faced.stack()).unknowns, film.charges);
-        // (Its walls facing across the gap their own cells beyond them,
-        //  said: facingWalls().)
         faced.stackNode().children.back().props.insert(QStringLiteral("thickness"), QStringLiteral("3[um]"));
-        const rf::Extraction e = rf::extract(two, line, faced.stack());
-        int walls = 0;
-        for (const QString& l : e.lines) {
-            const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("cells of their own, (\\d+) in all")).match(l);
-            if (m.hasMatch()) walls = m.captured(1).toInt();
-        }
-        QVERIFY2(walls > 0, qPrintable(e.lines.join(" | ")));
-        QCOMPARE(e.unknowns, two.charges + walls);
+        QCOMPARE(rf::extract(two, line, faced.stack()).unknowns, two.charges);
     }
 
     // Many shapes past the cell limit are refused before they are cut, not
