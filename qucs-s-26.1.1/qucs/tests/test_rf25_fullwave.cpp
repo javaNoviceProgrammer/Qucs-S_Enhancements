@@ -5867,8 +5867,13 @@ private slots:
                  qPrintable(w.lines.join(" | ")));
     }
 
-    // The same comb's quasi-static solve, the same walls, the full wave's at
-    // 1 GHz within 1 % (at three cells across, within its dense limit).
+    // The same comb's quasi-static solve, the full wave's at 1 GHz within
+    // 2 % (at three cells across). Its walls facing across the gaps are cells
+    // of their own (rf25_static.h's facingWalls()), which hold the C across
+    // them as the mesh is refined - 32.53, 32.49 and 32.56 fF at three, four
+    // and six across -, where the full wave's are still spread over their
+    // edge cells, as the quasi-static solve's were, and read lower: 32.12
+    // here. (Spread alike, the two were within 1 %.)
     void aThickCombsQuasiStaticSolveIsItsFullWave()
     {
         if (slowBuild()) QSKIP("compressed solves of 45 000 unknowns: Release only");
@@ -5883,7 +5888,7 @@ private slots:
         const rf::Extraction e = rf::extract(mesh3, c, thick);
         QVERIFY2(w3.ok() && e.ok() && e.c.size() == 2, qPrintable((w3.problems + e.problems).join(" | ")));
         qWarning("three across: quasi-static %.3f fF, full wave %.3f", e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15);
-        QVERIFY2(std::abs(e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9)) < 0.01 * e.c.at(0).at(1),
+        QVERIFY2(e.c.at(0).at(1) > combCapacitance(w3, 0, 1e9) && e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9) < 0.02 * e.c.at(0).at(1),
                  qPrintable(QStringLiteral("%1 against %2").arg(e.c.at(0).at(1)).arg(combCapacitance(w3, 0, 1e9))));
     }
 

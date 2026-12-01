@@ -5,6 +5,7 @@
  * which this build refuses when it is beyond it, rather than filling swap.
  * No fields are computed here and none are asked for.
  */
+#include <QRegularExpression>
 #include <QtTest>
 #include <QElapsedTimer>
 
@@ -589,8 +590,17 @@ private slots:
         const rf::Mesh film = rf::meshOf(line, how, faced.stack(), 0);
         QCOMPARE(film.charges, int(film.cells.size()));
         QCOMPARE(rf::extract(film, line, faced.stack()).unknowns, film.charges);
+        // (Its walls facing across the gap their own cells beyond them,
+        //  said: facingWalls().)
         faced.stackNode().children.back().props.insert(QStringLiteral("thickness"), QStringLiteral("3[um]"));
-        QCOMPARE(rf::extract(two, line, faced.stack()).unknowns, two.charges);
+        const rf::Extraction e = rf::extract(two, line, faced.stack());
+        int walls = 0;
+        for (const QString& l : e.lines) {
+            const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("cells of their own, (\\d+) in all")).match(l);
+            if (m.hasMatch()) walls = m.captured(1).toInt();
+        }
+        QVERIFY2(walls > 0, qPrintable(e.lines.join(" | ")));
+        QCOMPARE(e.unknowns, two.charges + walls);
     }
 
     // Many shapes past the cell limit are refused before they are cut, not

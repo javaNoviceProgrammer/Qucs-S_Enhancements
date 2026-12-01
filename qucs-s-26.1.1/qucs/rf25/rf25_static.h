@@ -417,6 +417,7 @@ struct ViaWalls {
     QList<MeshCell> cells;               ///< µm, after the mesh's own
     QHash<int, QList<ChargePart>> parts; ///< by their index in the mesh with them
     QHash<int, int> via;                 ///< each one's via, of the conductors
+    QHash<int, int> beside;              ///< or the mesh's cell whose net it is of (facingWalls())
     QHash<QString, double> height;       ///< each layer made for them, m
     QStringList said;
 };
@@ -432,6 +433,23 @@ struct ViaWalls {
 ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, int first, double micrometre,
                   qsizetype most, const QString& why, int mostSlices = kMostViaSlices, bool slicesByLayer = false,
                   int halfAxis = 0, double halfAt = 0);
+
+/*!
+ * The walls of the metals solved as their two faces where they face
+ * another's across a narrow gap (facingWallSides()), as cells of the charge
+ * solve of their own, numbered from \a first: up each edge cell's side from
+ * its bottom face to its top, \a up slices (none given: as many as the
+ * metal is thick against its narrowest edge cell is wide, two to
+ * kMostFacingSlices), graded toward the faces, where the field crowds into
+ * the corners; each slice its own layer, at its middle's height. Each is of
+ * the net of the edge cell it stands on (ViaWalls::beside). Fewer slices up
+ * past \a most cells, and none at all where one up is past it. \a zOf is
+ * each of \a thick's cells' height, m.
+ */
+ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf, int first, qsizetype most,
+                     int up = 0);
+/// The most slices up a metal's facing wall (facingWalls()).
+constexpr int kMostFacingSlices = 4;
 
 /// What \a step of an extraction is, in words, with how far into it
 /// \a done of \a all are and the images of the Green's function built last:
