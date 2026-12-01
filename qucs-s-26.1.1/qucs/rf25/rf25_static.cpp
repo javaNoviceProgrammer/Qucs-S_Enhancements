@@ -1010,7 +1010,8 @@ ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const 
     return out;
 }
 
-ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf, int first, qsizetype most, int up)
+ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf, int first, qsizetype most, int up,
+                     const QString& why)
 {
     ViaWalls out;
     // Each bottom face's edge cell that faces a wall, its sides.
@@ -1053,6 +1054,8 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
         for (const Edge& e : std::as_const(edges)) count += qsizetype(sidesOf(e.sides)) * u.value(thick.mesh.cells.at(e.cell).layer);
         return count;
     };
+    const QString bound = why.isEmpty() ? tr("the most this solve gives them") : why;
+    const qsizetype wanted = countOf(ups);
     while (countOf(ups) > most) {
         bool fewer = false;
         for (int& u : ups)
@@ -1060,7 +1063,14 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
                 --u;
                 fewer = true;
             }
-        if (!fewer) return out;
+        if (!fewer) {
+            out.said << tr("The walls facing across the narrow gaps would take %1 cells at one slice up, more than the %2 this "
+                           "solve has room for (%3): their charge is spread with their edge cells' over the face and its half of "
+                           "the wall, which reads the C across a gap low where the cells are much narrower than the metal is "
+                           "thick.")
+                            .arg(countOf(ups)).arg(std::max<qsizetype>(most, 0)).arg(bound);
+            return out;
+        }
     }
     for (const Edge& e : std::as_const(edges)) {
         const MeshCell& cell = thick.mesh.cells.at(e.cell);
@@ -1104,9 +1114,22 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
     std::sort(metals.begin(), metals.end());
     QStringList each;
     for (const QString& m : std::as_const(metals)) each << tr("%1 %2 up").arg(m).arg(ups.value(m));
-    out.said << tr("The walls facing across the narrow gaps hold their charge on cells of their own, %1 in all (%2).")
-                    .arg(out.cells.size()).arg(each.join(QStringLiteral(", ")));
+    QString line = tr("The walls facing across the narrow gaps hold their charge on cells of their own, %1 in all (%2).")
+                       .arg(out.cells.size()).arg(each.join(QStringLiteral(", ")));
+    if (out.cells.size() < wanted)
+        line += QLatin1Char(' ') + tr("Fewer slices up than the mesh beside them asks (%1 cells), to come within the %2 this solve "
+                                      "has room for (%3).")
+                                       .arg(wanted).arg(most).arg(bound);
+    out.said << line;
     return out;
+}
+
+int facingWallCount(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, double micrometre)
+{
+    const Thickened thick = thickened(stack, conductors, mesh);
+    if (!thick.any) return 0;
+    const auto z = [&thick](int m) { return heightOf(thick.stack, thick.mesh.cells.at(m).layer); };
+    return int(facingWalls(thick, micrometre, z, 0, std::numeric_limits<qsizetype>::max()).cells.size());
 }
 
 namespace {
@@ -1395,51 +1418,52 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     const Stack& sheets = thick.any ? thick.stack : stack;
     const QList<Conductor>& shapes = thick.any ? thick.conductors : conductors;
     const auto faceHeight = [&](int m) { return heightOf(sheets, thick.mesh.cells.at(m).layer); };
-    // The walls facing across a narrow gap: cells of their own, up each
-    // edge cell's side (facingWalls()). Spread with the edge cell's charge
-    // over its face and its half of the wall by area, a wall's charge was
-    // as dense as its face's edge: the C across a gap fell as the mesh was
-    // refined, and did not settle - two strips 0.49 µm thick 0.5 µm apart,
-    // their C12 2.3 % under a 2D solve's at four cells across, 4.1 % at
-    // sixteen. Where the solve has no room for them, spread so still.
     qsizetype metals = 0;
-    if (thick.any)
-        for (const Net& n : netsOf(thick.mesh, shapes, sheets)) metals += n.cells.size();
+    for (const Net& n : netsOf(thick.any ? thick.mesh : mesh, shapes, sheets)) metals += n.cells.size();
     const bool ending = control != nullptr && !control->extents.isEmpty();
     const int denseMost = control != nullptr && control->mostDense > 0 ? control->mostDense : kMostCharges;
     const int compressedMost = std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0);
-    const ViaWalls facing = thick.any ? facingWalls(thick, micrometre, faceHeight, int(thick.mesh.cells.size()),
-                                                    (ending ? denseMost : compressedMost) - metals)
-                                      : ViaWalls();
-    QHash<int, QList<ChargePart>> parts = chargeParts(thick, micrometre, faceHeight, facing.cells.isEmpty());
-    // A tall via's walls: cells of the charge solve after the mesh's own.
-    // (With a layer that ends the solve is dense, and they get what its
-    //  dense limit leaves the metals' cells: counted against it as they
-    //  were, two posts that solved with squat vias were refused, and the
-    //  refusal asked for fewer cells across a conductor, which left the
-    //  walls as many.)
+    // A tall via's walls: cells of the charge solve after the mesh's own,
+    // given their room first - without it they carry no charge at all,
+    // where a metal's facing walls still have theirs spread with their edge
+    // cells'. (With a layer that ends the solve is dense, and they get what
+    // its dense limit leaves the metals' cells: counted against it as they
+    // were, two posts that solved with squat vias were refused, and the
+    // refusal asked for fewer cells across a conductor, which left the
+    // walls as many.)
     Mesh withWalls = thick.any ? thick.mesh : mesh;
-    withWalls.cells += facing.cells;
     qsizetype most = kMostWallCells;
     QString why = tr("the build's bound on them");
-    if (ending) {
-        if (!thick.any)
-            for (const Net& n : netsOf(withWalls, shapes, sheets)) metals += n.cells.size();
-        const qsizetype taken = metals + facing.cells.size();
-        if (denseMost - taken < most) {
-            most = denseMost - taken;
-            why = facing.cells.isEmpty()
-                      ? tr("what the dense limit of %1 leaves beside the metals' %2, a layer ending").arg(denseMost).arg(metals)
-                      : tr("what the dense limit of %1 leaves beside the metals' %2 and their facing walls' %3, a layer ending")
-                            .arg(denseMost).arg(metals).arg(facing.cells.size());
-        }
+    if (ending && denseMost - metals < most) {
+        most = denseMost - metals;
+        why = tr("what the dense limit of %1 leaves beside the metals' %2, a layer ending").arg(denseMost).arg(metals);
     }
     ViaWalls walls = viaWalls(sheets, shapes, withWalls, int(withWalls.cells.size()), micrometre, most, why);
     withWalls.cells += walls.cells;
+    // The walls facing across a narrow gap: cells of their own, up each
+    // edge cell's side (facingWalls()), in what the metals and the vias'
+    // walls leave of the dense limit where a layer ends, else of the
+    // compressed bound. Spread with the edge cell's charge over its face and
+    // its half of the wall by area, a wall's charge was as dense as its
+    // face's edge: the C across a gap fell as the mesh was refined, and did
+    // not settle - two strips 0.49 µm thick 0.5 µm apart, their C12 1.2 %
+    // under a 2D solve's of their faces and facing walls at four cells
+    // across, 3.1 % at sixteen. Where the solve has no room for them, spread
+    // so still, said.
+    const qsizetype taken = metals + walls.cells.size();
+    const QString room = ending ? tr("what the dense limit of %1 leaves beside the metals' %2 and the vias' walls' %3, a layer ending")
+                                      .arg(denseMost).arg(metals).arg(walls.cells.size())
+                                : tr("what the compressed bound of %1 leaves beside the metals' %2 and the vias' walls' %3")
+                                      .arg(compressedMost).arg(metals).arg(walls.cells.size());
+    const ViaWalls facing = thick.any ? facingWalls(thick, micrometre, faceHeight, int(withWalls.cells.size()),
+                                                    (ending ? denseMost : compressedMost) - taken, 0, room)
+                                      : ViaWalls();
+    QHash<int, QList<ChargePart>> parts = chargeParts(thick, micrometre, faceHeight, facing.cells.isEmpty());
+    withWalls.cells += facing.cells;
     for (auto it = walls.parts.constBegin(); it != walls.parts.constEnd(); ++it) parts.insert(it.key(), it.value());
-    // (The facing walls' cells first, then the vias': one set of walls.)
+    // (The vias' walls' cells first, then the facing walls': one set of walls.)
     const QStringList viaSaid = walls.said;
-    walls.cells = facing.cells + walls.cells;
+    walls.cells += facing.cells;
     for (auto it = facing.parts.constBegin(); it != facing.parts.constEnd(); ++it) {
         parts.insert(it.key(), it.value());
         walls.parts.insert(it.key(), it.value());
@@ -1448,7 +1472,7 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     for (auto it = facing.height.constBegin(); it != facing.height.constEnd(); ++it) walls.height.insert(it.key(), it.value());
     Extraction out = extractSheets(withWalls, shapes, sheets, micrometre, thick.any ? thick.bottomOf : QHash<int, int>{}, returns,
                                    control, parts, walls.cells.isEmpty() ? nullptr : &walls);
-    out.lines = (thick.any ? thick.said : QStringList()) + facing.said + viaSaid + out.lines;
+    out.lines = (thick.any ? thick.said : QStringList()) + viaSaid + facing.said + out.lines;
     return out;
 }
 
@@ -2022,11 +2046,16 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             if (s0 <= middle && middle < s1) section << i;
         }
     const auto netAt = [&](int i) { return i < n ? netOf.at(i) : wallNet.at(i - n); };
-    // (Its metal's cell: a top face's its bottom's, a facing wall's the edge
-    //  cell it stands on - the charge the metal's own, where it crowds.)
+    // (Where its charge crowds: a top face's cell with its bottom's, the
+    //  metal's column; a facing wall's cell over its own area, its length by
+    //  its slice's height - its charge on the wall, not on the column it
+    //  stands by, which narrows as the mesh is refined while the wall's
+    //  charge does not: lumped with the edge cell, two strips' crowding over
+    //  a sheet's rose 1.8, 2.9 and 3.8 times at 4, 10 and 16 across. A via's
+    //  wall's none.)
     const auto metalCellAt = [&](int i) {
-        const int cell = i < n ? which.at(i) : wallBeside.at(i - n);
-        return cell < 0 ? -1 : bottomOf.value(cell, cell);
+        if (i < n) return bottomOf.value(which.at(i), which.at(i));
+        return wallBeside.at(i - n) < 0 ? -1 : solved.at(i);
     };
     // How far along the copies are summed: a hundred times the larger of
     // the stack's height and the cross-section's span. Over a ground what a

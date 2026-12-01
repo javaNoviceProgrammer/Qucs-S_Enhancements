@@ -11,6 +11,7 @@
 
 #include "rf25_mesh.h"
 #include "rf25_inductance.h"
+#include "rf25_static.h"
 
 #include "multiphysics/fem_expr.h"
 
@@ -3803,9 +3804,9 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             const QString w = metal->twoSheets || metal->automatic
                                   ? tr("%1 is %2 µm thick beside gaps as narrow as %3 µm: the field between its side walls "
                                        "is in this answer, the walls facing across them holding charge - in the quasi-static "
-                                       "solve on cells of their own up each wall, in the full wave each edge cell's spread "
-                                       "over its face and its half of the wall -, its corners and finger tips taken as "
-                                       "straight walls.")
+                                       "solve on cells of their own up each wall where it has room for them, else and in the "
+                                       "full wave each edge cell's spread over its face and its half of the wall -, its "
+                                       "corners and finger tips taken as straight walls.")
                                         .arg(it.key()).arg(t, 0, 'g', 3).arg(gap, 0, 'g', 3)
                                   : tr("%1 is %2 µm thick beside gaps as narrow as %3 µm: the field between its side walls "
                                        "is not in this answer - a sheet has no walls - so the capacitance across its gaps "
@@ -4098,7 +4099,12 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             if (cell.onEdge) ++unknowns;
             if (!faced.contains(cell.layer)) faced << cell.layer;
         }
-    mesh.charges = charges;
+    // (And the quasi-static solve's cells up a metal's walls facing across
+    //  a narrow gap - facingWalls(): left out, a finger array's 8,272 were
+    //  counted 5,632, under the dense limit where the solve was past it.)
+    int facingCells = 0;
+    if (!faced.isEmpty() && meshingOnly < 0 && !how.compressed) facingCells = facingWallCount(stack, given, mesh, perUnit);
+    mesh.charges = charges + facingCells;
     for (const MeshCell& cell : std::as_const(mesh.cells)) {
         const QRectF box = cell.outline.boundingRect();
         const double shorter = std::min(box.width(), box.height()), longer = std::max(box.width(), box.height());
@@ -4114,8 +4120,12 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                           .arg(costOf(unknowns + charges, true).said.section(QLatin1String("; "), 1));
     else
         mesh.lines << tr("%1 cell(s) on %2 layer(s): %3. The %4 edge(s) between them are a full-wave solve's unknowns: %5.")
-                          .arg(charges).arg(mesh.byLayer().size()).arg(chargeCostOf(charges, how.chargeCompressed, how.mostCompressedCharges()))
+                          .arg(charges + facingCells).arg(mesh.byLayer().size())
+                          .arg(chargeCostOf(charges + facingCells, how.chargeCompressed, how.mostCompressedCharges()))
                           .arg(unknowns).arg(mesh.cost.said);
+    if (facingCells > 0)
+        mesh.lines << tr("%1 of the quasi-static solve's cells stand up the walls facing across the narrow gaps, in that count.")
+                          .arg(facingCells);
     if (!faced.isEmpty())
         mesh.lines << tr("%1 solved as its two faces: its cells and their edges twice, and a wall up from each cell along "
                          "its edges, in those counts.")
