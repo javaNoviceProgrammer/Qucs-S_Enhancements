@@ -2048,6 +2048,12 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     const auto compressedCharges = [&](const CoefficientOf& entry, const Eigen::MatrixXd& heldAt, Eigen::MatrixXd* q, double* hint) {
         QElapsedTimer clock;
         clock.start();
+        // Its unknowns: the cells and the vias' walls' panels, every one
+        // (entry.which). Sized by the cells alone (n), the walls' pairs were
+        // written past the near field's matrix, and GMRES's vectors were the
+        // cells' against a right side of all of them - a crash every time
+        // (the review of e5e55fee).
+        const int size = int(entry.which.size());
         QList<Box> boxes;
         for (const int k : std::as_const(entry.which)) {
             const QRectF r = scaled(mesh.cells.at(k).outline.boundingRect(), micrometre);
@@ -2075,7 +2081,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         //  cap of 20 million, and their LU crashed the app on a disc of 50 µm
         //  alone.)
         const qint64 mostPairs = control != nullptr && control->mostNearPairs > 0 ? control->mostNearPairs
-                                                                                  : std::min<qint64>(20000000, 100 * qint64(n));
+                                                                                  : std::min<qint64>(20000000, 100 * qint64(size));
         // And past the entries its LU would hold, estimated before it is
         // made (nearFillOf()), the same: the pairs bound what the LU is
         // given, not what it fills to - Eigen's indices are int, and a fill
@@ -2087,7 +2093,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         QList<QPair<int, int>> pairs;
         const auto gather = [&] {
             pairs = nearPairs(boxes, nullptr, reach, mostPairs, &over);
-            fill = over ? 0 : nearFillOf(n, pairs, mostFill);
+            fill = over ? 0 : nearFillOf(size, pairs, mostFill);
             full = fill > mostFill;
         };
         gather();
@@ -2101,16 +2107,16 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             pairs.clear();
         }
         std::vector<Eigen::Triplet<double>> near;
-        near.reserve(std::size_t(2 * pairs.size() + n));
+        near.reserve(std::size_t(2 * pairs.size() + size));
         QSet<qint64> seen;
         for (const auto& [a, b] : pairs) {
             near.emplace_back(a, b, entry(a, b));
             if (a != b) near.emplace_back(b, a, entry(b, a));
             if (a == b) seen.insert(a);
         }
-        for (int i = 0; i < n; ++i)
+        for (int i = 0; i < size; ++i)
             if (!seen.contains(i)) near.emplace_back(i, i, entry(i, i));
-        Eigen::SparseMatrix<double> m(n, n);
+        Eigen::SparseMatrix<double> m(size, size);
         m.setFromTriplets(near.begin(), near.end());
         // (fem::SparseLu: Accelerate's or MUMPS's LU, their column starts
         //  long, where the build has them and from their sizes up; Eigen's
@@ -2148,12 +2154,12 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 y = x.cwiseQuotient(diagonal.cast<Complex>());
             }
         };
-        q->resize(n, heldAt.cols());
+        q->resize(size, heldAt.cols());
         int most = 0;
         double worst = 0;
         for (int c = 0; c < heldAt.cols(); ++c) {
             const VectorC b = heldAt.col(c).cast<Complex>();
-            VectorC x = VectorC::Zero(n);
+            VectorC x = VectorC::Zero(size);
             const Gmres g = gmres(apply, precondition, b, x, 1e-8, 80, 3000, stop);
             if (g.stopped) {
                 out.problems << tr("Stopped.");
@@ -2162,7 +2168,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             if (!g.converged) {
                 out.problems << tr("The charge on %1 cells, solved compressed, did not converge: GMRES left a residual of %2 "
                                    "after %3 iterations. Ask for fewer cells across a conductor, or a larger largest cell.")
-                                    .arg(n).arg(g.residual, 0, 'g', 2).arg(g.iterations);
+                                    .arg(size).arg(g.residual, 0, 'g', 2).arg(g.iterations);
                 return false;
             }
             most = std::max(most, g.iterations);
@@ -2173,7 +2179,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                         "%4 MB, the near field's LU of %5 pairs%6; GMRES at most %7 iteration(s) to a residual of %8, for each of "
                         "%9 net(s), in %10 s.")
                          .arg(denseMost)
-                         .arg(n)
+                         .arg(size)
                          .arg(h.bytes() / (1024 * 1024), 0, 'f', 1)
                          .arg(h.denseBytes() / (1024 * 1024), 0, 'f', 1)
                          .arg(pairs.size())
