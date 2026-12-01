@@ -141,11 +141,20 @@ add_test(NAME test_fem3_eddy_sweep COMMAND test_fem3_eddy)
 set_tests_properties(test_fem3_eddy_sweep PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1;QUCS_TEST_PART=2"
   TIMEOUT 900)
+# test_fem3_semiconductor as two ctest entries, each its own 2400 s:
+# QUCS_TEST_PART 1 its functions before impactDrivingsAgainst2D, 2 it and
+# those after (the impact drivings, the recovery, the MOS, the traps, the Hall
+# bar, the light) - by their place in the test, its init(). (177 s alone on an
+# M2 Ultra on 11 November, where the 2D suite takes 81 s alone and 462 s on
+# CI's macOS runner: some 1010 s there by that rate. Together under ASan
+# beside other builds 2,154 s of one 2,400 s limit on 30 November.)
 qucs_add_fem_test(test_fem3_semiconductor)
-# (177 s alone on an M2 Ultra on 11 November, where the 2D suite takes 81 s
-# alone and 462 s on CI's macOS runner: some 1010 s there by that rate, past
-# the 900 s its tests have. The 2D suite's limit; its functions' below.)
+set_property(TEST test_fem3_semiconductor APPEND PROPERTY ENVIRONMENT "QUCS_TEST_PART=1")
 set_tests_properties(test_fem3_semiconductor PROPERTIES TIMEOUT 2400)
+add_test(NAME test_fem3_semiconductor_2 COMMAND test_fem3_semiconductor)
+set_tests_properties(test_fem3_semiconductor_2 PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1;QUCS_TEST_PART=2"
+  TIMEOUT 2400)
 qucs_add_fem_test(test_fem3_devices)
 qucs_add_fem_test(test_fem3_eme)
 # (770 to 834 s of its 900 on CI's macOS runner on 10 November, Eigen's LU

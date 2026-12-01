@@ -258,7 +258,7 @@ jobs:
       - name: Unit tests (QtTest, headless)
         run: |
           echo "$(nproc) processors: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
-          slow=(test_fem3_semiconductor test_fem_devices test_fem_semiconductor test_fem_waves
+          slow=(test_fem3_semiconductor test_fem3_semiconductor_2 test_fem_devices test_fem_semiconductor test_fem_waves
                 test_multiphysics_doc test_fem_quantum_2 test_fem_optoelectronics test_fem_photodiode_power)
           failing=(test_gui_monkey test_theme_switch test_multiphysics3d_doc test_fem_crystal
                    test_rf25_returns test_fem_modulator test_fem_engine test_fem_sparse

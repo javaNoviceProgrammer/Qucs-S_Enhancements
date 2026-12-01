@@ -290,6 +290,27 @@ class TestFem3Semiconductor : public QObject
     Q_OBJECT
 
 private slots:
+    // Its functions in two ctest entries, each its own time limit:
+    // QUCS_TEST_PART 1 those before impactDrivingsAgainst2D, 2 it and those
+    // after (the impact drivings, the recovery, the MOS, the traps, the Hall
+    // bar, the light) - by their place here, so that one added lands in a
+    // part -, unset all. In Release some 124 and 110 s; together under ASan
+    // beside other builds 2,154 s of the 2,400 they had.
+    void init()
+    {
+        const QByteArray part = qgetenv("QUCS_TEST_PART");
+        if (part.isEmpty()) return;
+        const QMetaObject* mo = metaObject();
+        int second = -1, here = -1;
+        for (int k = mo->methodOffset(); k < mo->methodCount(); ++k) {
+            const QByteArray name = mo->method(k).name();
+            if (name == "impactDrivingsAgainst2D") second = k;
+            if (name == QTest::currentTestFunction()) here = k;
+        }
+        if (second < 0 || here < 0) return;
+        if (part != QByteArray::number(here >= second ? 2 : 1)) QSKIP("in the test's other part (QUCS_TEST_PART)");
+    }
+
     // A pn junction at rest: its quasi-Fermi levels flat at nought (n p =
     // ni²), its neutral regions' potentials Vt ln(Nd/ni) and -Vt ln(Na/ni),
     // its peak field the depletion approximation's √(2q (Vbi - 2Vt) / ε
@@ -970,10 +991,11 @@ private slots:
     // within 0.4 %). Measured by the field alone, rtol 1e-3 was 31 % short at
     // 3 ns; with the contacts' currents measured too, 2.1 % at 3 ns and rtol
     // 1e-4 0.4 %. At 30 ns, 4e-9 of the current at 1 ns, its rounding's: rtol
-    // 1e-3 12.9 % short, 1e-4 8.1 % and 1e-5 7.7 % (the rounding a thousand
-    // times as large, 88-90 %). Past it, the junction's generation current
-    // alone, the same at any rtol: rtol 1e-4 must reach 70 ns, its step not
-    // made too small under its rounding.
+    // 1e-3 12.9 % short, 1e-4 8.1 % and 1e-5 7.7 %; the rounding ten times as
+    // large, 24.7 and 24.1 % (a thousand times, 88-90 %). Past it, the
+    // junction's generation current alone, the same at any rtol: rtol 1e-4
+    // must reach 70 ns, its step not made too small under its rounding
+    // (without it, too small at 27.3 ns).
     void aRecoverysCurrentToItsTolerance()
     {
         auto recovery = [](const char* rtol, const char* times) {
@@ -1033,7 +1055,7 @@ private slots:
             return std::make_pair(within, said.join(QLatin1String("; ")));
         };
         const std::map<double, double> byDefault = recovery("1e-3", "0, 1[ns], 3[ns], 5[ns], 10[ns], 30[ns]");
-        const auto [defaultWithin, defaultSaid] = against("1e-3", byDefault, 0.04, 0.2);
+        const auto [defaultWithin, defaultSaid] = against("1e-3", byDefault, 0.04, 0.18);
         QVERIFY2(byDefault.size() == 6 && defaultWithin, qPrintable(defaultSaid));
         QElapsedTimer clock;
         clock.start();
