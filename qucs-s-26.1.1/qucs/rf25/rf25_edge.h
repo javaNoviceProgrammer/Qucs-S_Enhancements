@@ -95,7 +95,10 @@ double edgeWallShare(double sigma, double thickness, double frequency);
  * faces a cell at the metal's edge, where its wall faces another
  * conductor's across a narrow gap (wallGapsOf()'s, sixteen thicknesses at
  * most), is its face's rectangle and its half of that wall - from the face
- * to the metal's middle -, the charge shared by area. There the walls hold
+ * to the metal's middle -, the charge shared by area: the full wave's. (The
+ * quasi-static solve's walls are cells of their own, rf25_static.cpp's
+ * facingWalls(): spread so, the C across a gap fell as the mesh was refined,
+ * a wall's charge as dense as its face's edge.) There the walls hold
  * the field between them, which no face can; at an edge with nothing near
  * the faces' edge cells hold its corner's charge near enough - a microstrip
  * of 3 µm copper read Z0 1.53 % under the sheet's with them alone, where
@@ -116,7 +119,12 @@ struct ChargePart {
 };
 
 /// The cells of \a thick's mesh at the edge of a metal solved as its two
-/// faces whose wall faces another's across a narrow gap, each with its
+/// faces whose wall faces another's across a narrow gap - both faces' -,
+/// each with those sides (bit 0 its least y, 1 its most y, 2 its least x,
+/// 3 its most x): wallGapsOf()'s pairs, a side with its own conductor
+/// beyond it left out, and a turned cell (a strip's) too.
+QHash<int, int> facingWallSides(const Thickened& thick, double micrometre);
+/// Those cells (facingWallSides()), each with its
 /// parts (its face first); \a zOf each cell's height
 /// (m), \a micrometre how many metres the mesh's unit is.
 QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf);
@@ -165,8 +173,11 @@ bool edgeProfiles();
 /// the edge has it where a side is its conductor's edge (profiled(), a
 /// half: a face of two is a sheet too, its edge a sheet's), unless another
 /// conductor is over or under it nearer than the cell is wide. Of \a thick's mesh and
-/// conductors; \a zOf each cell's height (m).
-QHash<int, QList<ChargePart>> chargeParts(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf);
+/// conductors; \a zOf each cell's height (m). Without \a walls, the faces
+/// alone: the walls' charge is on cells of their own (the quasi-static
+/// solve's, rf25_static.cpp's facingWalls()).
+QHash<int, QList<ChargePart>> chargeParts(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf,
+                                          bool walls = true);
 
 } // namespace qucs_s::rf25
 

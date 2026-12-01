@@ -221,9 +221,9 @@ EdgeBand edgeRunOf(const EdgeSolution& edge, double width)
     return band;
 }
 
-QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf)
+QHash<int, int> facingWallSides(const Thickened& thick, double micrometre)
 {
-    QHash<int, QList<ChargePart>> out;
+    QHash<int, int> out;
     if (!thick.any) return out;
     // The sides that face another conductor's wall across a narrow gap -
     // wallGapsOf()'s pairs, no wider than sixteen thicknesses: bit 0 the
@@ -246,14 +246,9 @@ QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double microme
     for (auto it = facing.constBegin(); it != facing.constEnd(); ++it) {
         const int m = it.key(), sides = it.value();
         if (thick.mesh.cells.at(m).turned()) continue;
-        const int partner = thick.topOf.value(m, thick.bottomOf.value(m, -1));
-        if (partner < 0) continue;
-        const double z = zOf(m), other = zOf(partner), t = std::abs(z - other);
-        if (!(t > 0)) continue;
-        const double lo = z > other ? z - t / 2 : z, hi = z > other ? z : z + t / 2;
+        if (thick.topOf.value(m, thick.bottomOf.value(m, -1)) < 0) continue;
         const MeshCell& cell = thick.mesh.cells.at(m);
         const QRectF box = cell.outline.boundingRect();
-        const QRectF r(box.left() * micrometre, box.top() * micrometre, box.width() * micrometre, box.height() * micrometre);
         const auto outside = [&](const QPointF& probe) {   // (the mesh's units)
             for (const int s : shapesOn.value(cell.layer)) {
                 const Conductor& shape = thick.conductors.at(s);
@@ -262,6 +257,28 @@ QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double microme
             return true;
         };
         const double ex = 5e-4 * box.width(), ey = 5e-4 * box.height();
+        int open = 0;
+        if ((sides & 1) && outside(QPointF(box.center().x(), box.top() - ey))) open |= 1;
+        if ((sides & 2) && outside(QPointF(box.center().x(), box.bottom() + ey))) open |= 2;
+        if ((sides & 4) && outside(QPointF(box.left() - ex, box.center().y()))) open |= 4;
+        if ((sides & 8) && outside(QPointF(box.right() + ex, box.center().y()))) open |= 8;
+        if (open != 0) out.insert(m, open);
+    }
+    return out;
+}
+
+QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf)
+{
+    QHash<int, QList<ChargePart>> out;
+    const QHash<int, int> facing = facingWallSides(thick, micrometre);
+    for (auto it = facing.constBegin(); it != facing.constEnd(); ++it) {
+        const int m = it.key(), sides = it.value();
+        const int partner = thick.topOf.value(m, thick.bottomOf.value(m, -1));
+        const double z = zOf(m), other = zOf(partner), t = std::abs(z - other);
+        if (!(t > 0)) continue;
+        const double lo = z > other ? z - t / 2 : z, hi = z > other ? z : z + t / 2;
+        const QRectF box = thick.mesh.cells.at(m).outline.boundingRect();
+        const QRectF r(box.left() * micrometre, box.top() * micrometre, box.width() * micrometre, box.height() * micrometre);
         QList<ChargePart> parts{wholeCell(r, z)};
         parts.first().weight = r.width() * r.height();
         const auto wall = [&](int plane, double from, double to, double at, bool alongX) {
@@ -275,11 +292,10 @@ QHash<int, QList<ChargePart>> wallCharges(const Thickened& thick, double microme
             w.weight = (to - from) * (hi - lo);
             parts << w;
         };
-        if ((sides & 1) && outside(QPointF(box.center().x(), box.top() - ey))) wall(1, r.left(), r.right(), r.top(), true);
-        if ((sides & 2) && outside(QPointF(box.center().x(), box.bottom() + ey))) wall(1, r.left(), r.right(), r.bottom(), true);
-        if ((sides & 4) && outside(QPointF(box.left() - ex, box.center().y()))) wall(2, r.top(), r.bottom(), r.left(), false);
-        if ((sides & 8) && outside(QPointF(box.right() + ex, box.center().y()))) wall(2, r.top(), r.bottom(), r.right(), false);
-        if (parts.size() == 1) continue;
+        if (sides & 1) wall(1, r.left(), r.right(), r.top(), true);
+        if (sides & 2) wall(1, r.left(), r.right(), r.bottom(), true);
+        if (sides & 4) wall(2, r.top(), r.bottom(), r.left(), false);
+        if (sides & 8) wall(2, r.top(), r.bottom(), r.right(), false);
         double total = 0;
         for (const ChargePart& p : std::as_const(parts)) total += p.weight;
         for (ChargePart& p : parts) p.weight /= total;
@@ -483,9 +499,9 @@ bool edgeProfiles()
     return profilesOn().load();
 }
 
-QHash<int, QList<ChargePart>> chargeParts(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf)
+QHash<int, QList<ChargePart>> chargeParts(const Thickened& thick, double micrometre, const std::function<double(int)>& zOf, bool walls)
 {
-    QHash<int, QList<ChargePart>> out = wallCharges(thick, micrometre, zOf);
+    QHash<int, QList<ChargePart>> out = walls ? wallCharges(thick, micrometre, zOf) : QHash<int, QList<ChargePart>>();
     if (!edgeProfiles()) return out;
     const QHash<int, int> sides = edgeSidesOf(thick.mesh, thick.conductors);
     // (An edge with another conductor over or under it nearer than its

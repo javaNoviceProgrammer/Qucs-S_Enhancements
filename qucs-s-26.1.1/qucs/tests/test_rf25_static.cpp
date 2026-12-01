@@ -456,6 +456,43 @@ private slots:
                  qPrintable(QStringLiteral("%1 and %2 of the sheet's").arg(crowd).arg(whole)));
     }
 
+    // The walls of a metal solved as its two faces, facing each other
+    // across a gap as narrow as it is thick, hold the C across it as the
+    // mesh is refined - cells of their own up each wall (facingWalls()).
+    // Spread with their edge cells' charge over the face and its half of
+    // the wall, a wall's charge was as dense as its face's edge, and the C
+    // across the gap fell with every refinement: two strips 0.5 µm wide,
+    // 0.49 thick and 0.5 apart read C12 per metre -17.735, -17.577 and
+    // -17.409 pF/m at four, ten and sixteen cells across, 1.2, 2.1 and
+    // 3.1 % under the value below.
+    void aMetalsFacingWallsHoldTheCAcrossTheGapAsTheMeshIsRefined()
+    {
+        rf::Stack st = grounded(1, 2e-6);
+        st.layers.last().thickness = 0.49e-6;
+        st.layers.last().sigma = 5.8e7;
+        st.layers.last().twoSheets = true;
+        const QList<rf::Conductor> pair{strip(0, 0, 3, 0.5), strip(0, 1, 3, 0.5)};
+        // A 2D solve of the cross-section by moments (each face and wall
+        // in some 80 panels graded to the corners, over the ground's image),
+        // charge on the faces and the facing walls - the outer walls, which
+        // face nothing, none, as this solve has them: C11 30.984, C12
+        // -17.959 pF/m (with them too, 31.485 and -18.147).
+        const double c11 = 30.984e-12, c12 = -17.959e-12;
+        for (const int across : {4, 10, 16}) {
+            rf::MeshSettings how;
+            how.cellsAcross = across;
+            how.maximum = 100e-6;
+            const rf::Mesh mesh = rf::meshOf(pair, how, rf::Stack(), 0);
+            QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
+            const rf::Extraction e = rf::extract(mesh, pair, st);
+            QVERIFY2(e.ok() && e.perMetre.fromMiddle, qPrintable(e.problems.join(" | ")));
+            QVERIFY2(says(e.lines, "facing across the narrow gaps hold their charge on cells of their own"), qPrintable(e.lines.join(" | ")));
+            const auto& c = e.perMetre.maxwell;
+            const QString said = QStringLiteral("%1 across: C11 %2, C12 %3 pF/m").arg(across).arg(c.at(0).at(0) * 1e12).arg(c.at(0).at(1) * 1e12);
+            QVERIFY2(std::abs(c.at(0).at(1) / c12 - 1) < 2e-3 && std::abs(c.at(0).at(0) / c11 - 1) < 2e-3, qPrintable(said));
+        }
+    }
+
     // A straight line drawn at an angle says so, where it was "not the same
     // along all of it": its values per metre
     // are of a line along x or y. Along x, they are there.
