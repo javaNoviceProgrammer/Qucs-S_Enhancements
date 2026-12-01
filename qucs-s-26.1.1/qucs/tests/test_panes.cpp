@@ -368,6 +368,12 @@ private slots:
         QVERIFY(QFileInfo(schB).lastModified() > written.value(schB));
         for (const QString& file : {schA, schC})
             QVERIFY2(QFileInfo(file).lastModified() == written.value(file), qPrintable(file + " written though unchanged"));
+        // Unchanged, but its file gone: written again, as before.
+        QVERIFY(QFile::remove(schC));
+        QVERIFY(!app.findDoc(schC)->getDocChanged());
+        app.slotFileSaveAll();
+        QVERIFY2(QFileInfo::exists(schC), "an unchanged tab's file, gone, not written again");
+        QVERIFY(!app.findDoc(schC)->getDocChanged());
         // Close all: every document, and the panes left empty.
         QVERIFY(app.closeAllFiles());
         QCOMPARE(app.allDocuments().size(), 0);
