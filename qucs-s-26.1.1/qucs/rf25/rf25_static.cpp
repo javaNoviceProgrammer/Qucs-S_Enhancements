@@ -1276,6 +1276,17 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     // A metal solved as its two faces is two sheets and the walls that join
     // them, which is what the rest solves (thickened()).
     const Thickened thick = thickened(stack, conductors, mesh);
+    // (Its rooms beside its walls ended as the layers they are filled with:
+    //  roomsEnded().)
+    ExtractControl roomed;
+    if (control != nullptr && thick.any && !control->extents.isEmpty()) {
+        const QList<Extent> extents = roomsEnded(control->extents, thick.filledBy);
+        if (extents.size() != control->extents.size()) {
+            roomed = *control;
+            roomed.extents = extents;
+            control = &roomed;
+        }
+    }
     // (Each cell's charge spread as its edges and its walls have it:
     //  chargeParts(), a sheet's too - and the walls' charge, which neither
     //  face holds, on the walls themselves as the full wave has it:

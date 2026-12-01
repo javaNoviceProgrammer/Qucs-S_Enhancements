@@ -380,6 +380,10 @@ struct Thickened {
     QHash<int, int> bottomOf;      ///< and back
     QHash<int, int> wallOn;        ///< each wall's cell, and the cell (its bottom face's) it stands on
     QStringList said;              ///< what was done, in words
+    /// Each metal's room beside its walls (its "<metal> (beside)"), and
+    /// the dielectric above that it is filled with: where that layer ends at
+    /// its shapes, the room ends with it (roomsEnded(), rf25_dielectric.h).
+    QHash<QString, QString> filledBy;
     /// Whether \a layer of the stack is a metal's top face or its walls:
     /// what the solvers made and the caller did not.
     bool made(const QString& layer) const;

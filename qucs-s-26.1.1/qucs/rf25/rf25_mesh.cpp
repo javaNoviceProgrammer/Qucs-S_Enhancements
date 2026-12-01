@@ -4194,6 +4194,7 @@ Thickened thickened(const Stack& given, const QList<Conductor>& conductors, cons
             room.epsr = above.epsr;
             room.tand = above.tand;
             filled = above.name;
+            out.filledBy.insert(room.name, above.name);
             break;
         }
         room.faceOf = metal.name;

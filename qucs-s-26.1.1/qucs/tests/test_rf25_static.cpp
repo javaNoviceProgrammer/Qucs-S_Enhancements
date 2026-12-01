@@ -1031,6 +1031,45 @@ private slots:
         QVERIFY2(!speck.dielectricLoss.isEmpty() && speck.dielectricLoss.at(0).at(0) == 0, qPrintable(QString::number(speck.dielectricLoss.value(0).value(0))));
     }
 
+    // A metal solved as its two faces fills its thickness beside its walls
+    // with a room of what is over it, "M1 (beside)" - a layer of its own
+    // name, which the end of the layer it copies never reached: that layer
+    // drawn over the whole plane in the metal's thickness, where beyond its
+    // shapes it is air (the review of 2e549fec: a line far from a layer
+    // drawn round something else read 47.2 Ohm, 50.8 with that layer air). A pair of 3 µm strips
+    // 10 µm apart, solved as their faces, under 10 µm of eps_r 9.8 drawn only
+    // as a speck 20 mm off: what they read with that layer as air.
+    void aMetalsRoomBesideItsWallsEndsWithTheLayerItIsFilledWith()
+    {
+        const auto stackOf = [](double over) {
+            rf::Stack s = grounded(4, 100e-6);
+            s.layers.last().thickness = 3e-6;
+            s.layers.last().sigma = 5.8e7;
+            s.layers.last().twoSheets = true;
+            rf::Layer cover;
+            cover.kind = rf::Layer::Dielectric;
+            cover.name = QStringLiteral("OVER");
+            cover.tag = QStringLiteral("over");
+            cover.thickness = 10e-6;
+            cover.epsr = over;
+            s.layers << cover;
+            return s;
+        };
+        const QList<rf::Conductor> pair{strip(0, -50, 600, 100), strip(0, 60, 600, 100)};
+        const rf::Mesh mesh = meshed(pair, 10);
+        rf::ExtractControl ends;
+        ends.extents << rf::Extent{QStringLiteral("OVER"), {QPolygonF(QRectF(20000, 20000, 2, 2))}, 1.0};   // a speck 20 mm off
+        const rf::Extraction speck = rf::extract(mesh, pair, stackOf(9.8), 1e-6, {}, &ends);
+        const rf::Extraction air = rf::extract(mesh, pair, stackOf(1));
+        QVERIFY2(speck.ok() && air.ok(), qPrintable((speck.problems + air.problems).join(" | ")));
+        QVERIFY2(says(speck.lines, "M1 is solved as its two faces"), qPrintable(speck.lines.join(" | ")));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                QVERIFY2(std::abs(speck.c.at(i).at(j) - air.c.at(i).at(j)) < 1e-6 * air.c.at(i).at(i),
+                         qPrintable(QStringLiteral("C%1%2 %3 fF, with the layer as air %4").arg(i + 1).arg(j + 1)
+                                        .arg(speck.c.at(i).at(j) * 1e15).arg(air.c.at(i).at(j) * 1e15)));
+    }
+
     void aPlateOverAGroundPlaneIsItsParallelPlateValuePlusFringing()
     {
         const double h = 10e-6;

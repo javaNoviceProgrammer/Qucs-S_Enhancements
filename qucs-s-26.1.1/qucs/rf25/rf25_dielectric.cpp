@@ -184,6 +184,23 @@ double solidAngle(const QList<Point3>& corners, const Point3& at)
 
 // ---------------------------------------------------------------- the plan
 
+QList<Extent> roomsEnded(const QList<Extent>& extents, const QHash<QString, QString>& filledBy)
+{
+    QList<Extent> out = extents;
+    for (auto it = filledBy.cbegin(); it != filledBy.cend(); ++it) {
+        const QString& room = it.key();
+        if (std::any_of(extents.cbegin(), extents.cend(), [&room](const Extent& e) { return e.layer == room; })) continue;
+        for (const Extent& e : extents)
+            if (e.layer == it.value()) {
+                Extent ended = e;
+                ended.layer = room;
+                out << ended;
+                break;
+            }
+    }
+    return out;
+}
+
 DielectricPlan dielectricPlan(const Layers& layers, const QList<Extent>& extents, const QRectF& around)
 {
     DielectricPlan plan;

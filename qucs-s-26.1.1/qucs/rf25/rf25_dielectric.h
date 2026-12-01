@@ -70,6 +70,7 @@
 
 #include <Eigen/Dense>
 
+#include <QHash>
 #include <QList>
 #include <QPolygonF>
 #include <QRectF>
@@ -141,6 +142,15 @@ struct DielectricPlan {
     bool ok() const { return problems.isEmpty(); }
     bool isEmpty() const { return regions.isEmpty(); }
 };
+
+/// \a extents with each metal's room beside its walls ended as the layer
+/// it is filled with (Thickened::filledBy, of thickened()): the room is a
+/// layer of its own name, which that layer's end never reached - the layer
+/// as drawn across the whole plane in the metal's thickness, where beyond
+/// its shapes it is air (a line far from a layer drawn round something
+/// else read 47.2 Ohm, 50.8 with that layer air). A room that has its own
+/// end is left so.
+QList<Extent> roomsEnded(const QList<Extent>& extents, const QHash<QString, QString>& filledBy);
 
 /// \a layers (layersOf() of the stack) with \a extents, round conductors
 /// whose box is \a around (m): the background and the regions.
