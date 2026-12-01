@@ -321,12 +321,22 @@ private slots:
                 QVERIFY(f.open(QIODevice::WriteOnly));
                 f.write(modelOf(length, 20000, "full_wave"));
             }
-            const QJsonObject trl{{"thru", "thru.qrf25"}, {"lines", QJsonArray{QJsonArray{"line.qrf25", "500[um]"}}}, {"reflect", "open.qrf25"},
-                                  {"reflect_kind", "open"}};
+            // (Its lines a list of rows, built by append: QJsonArray{QJsonArray{...}}
+            //  is one row to some compilers, and "lines" then no row at all -
+            //  the calibration named no line, its standards never solved,
+            //  and nothing refused.)
+            QJsonArray lines;
+            lines.append(QJsonArray{"line.qrf25", "500[um]"});
+            const QJsonObject trl{{"thru", "thru.qrf25"}, {"lines", lines}, {"reflect", "open.qrf25"}, {"reflect_kind", "open"}};
             rf::SolveJob job;
             const rf::ModelSolution sol = rf::solveModel(job, load(modelOf(600, 20000, "full_wave", trl)), nothingRead(), "none", dir.path());
             const QString all = sol.problem + (sol.wave ? sol.wave->problems.join(' ') + sol.wave->warnings.join(' ') : QString());
             QVERIFY2(!all.contains(refused), qPrintable(all));
+            // Calibrated: every standard solved, and what the calibration
+            // found said - not a refusal of anything else passing for it.
+            QVERIFY2(sol.ok() && sol.wave && sol.wave->problems.isEmpty() &&
+                         sol.wave->lines.join(' ').contains(QStringLiteral("A TRL calibration of a thru, 1 line")),
+                     qPrintable(all));
         }
     }
 
