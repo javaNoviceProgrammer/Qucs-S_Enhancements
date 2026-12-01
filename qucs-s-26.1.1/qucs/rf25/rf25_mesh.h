@@ -114,6 +114,10 @@ struct MeshSettings {
     /// quasi-static extraction's dense charge solve, kMostCompressedCells
     /// for a full-wave solve held compressed.
     int most = 0;
+    /// The most panels a layer that ends sets up on its faces
+    /// (rf25_dielectric.h); 0: the build's, dielectricMostPanels(). Each is a
+    /// row of a dense system: 8000 half a gigabyte, 20,000 3.2.
+    int mostPanels = 0;
     /// Whether it is for a full-wave solve held compressed (the study's
     /// Solver and Matrix): its cost said so, and its cells not held to the
     /// charge solve's bound. Not read from the node: the tab sets it.

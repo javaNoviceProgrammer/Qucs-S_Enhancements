@@ -611,6 +611,155 @@ private slots:
         }
     }
 
+    // Two layers that end, one on the other: where both are, the lower's top
+    // and the upper's bottom one face, each panel both bound charges there
+    // (each its own, the face was panelled twice over, and alike the two
+    // all but cancelled). A plate of 100 µm over a ground under 100 µm of
+    // dielectric in two layers of 50 µm, ending to a mesa 20 µm round it,
+    // the plate on top or between them:
+    //  - alike, 9.8 both, and unlike, 9.8 under 4 - the upper to the same
+    //    mesa or flush with the plate, the lower air or 2 beyond its shapes:
+    //    what each face of its own reads, to 0.2 % (0.05 % here), in no more
+    //    panels - fewer with the plate on the face, its cells there once -,
+    //    and said;
+    //  - ending nowhere near, the stack's own to 1 % - alike, the plate
+    //    between them, the shared face's charge under it nought but the
+    //    plate's own bound charge;
+    //  - alike, the plate on top: one layer of 100 µm ended so, to 1 %.
+    void twoLayersOneOnTheOtherShareTheirFace()
+    {
+        const auto stackOf = [](double lower, double upper) {
+            rf::Layers l;
+            l.groundBelow = true;
+            rf::Layers::Slab a, b;
+            a.z1 = b.z0 = 50e-6;
+            b.z1 = 100e-6;
+            a.epsr = lower;
+            b.epsr = upper;
+            a.name = QStringLiteral("LOW");
+            b.name = QStringLiteral("UP");
+            l.slabs << a << b;
+            return l;
+        };
+        // The plate's capacitance with \a ends' layers ended to their shapes,
+        // air beyond - the lower \a lowBeyond; its panels, and what was said.
+        const auto solve = [](const rf::Layers& layers, const QList<rf::ChargedCell>& cells, const QList<QPair<QString, QPolygonF>>& ends,
+                              int* panels, QStringList* said, double lowBeyond = 1) {
+            QList<rf::Extent> extents;
+            for (const auto& [layer, shape] : ends) {
+                rf::Extent e;
+                e.layer = layer;
+                e.shapes = {shape};
+                e.beyond = layer == QStringLiteral("LOW") ? lowBeyond : 1;
+                extents << e;
+            }
+            QRectF around;
+            for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+            const rf::DielectricPlan plan = rf::dielectricPlan(layers, extents, around);
+            const rf::DielectricCorrection d = rf::dielectricCorrection(plan, cells);
+            *said = plan.lines + d.lines + d.problems;
+            *panels = d.panels;
+            if (!plan.ok() || !d.ok()) return 0.0;
+            Eigen::MatrixXd p = coefficients(plan.background, cells);
+            if (d.delta.size() > 0) {
+                // (A buried cell's own coefficients take its share too, the
+                //  sum made symmetric - as the solve's.)
+                for (int c = 0; c < d.buried.size(); ++c) p.col(c) *= d.buried.at(c);
+                p = 0.5 * (p + p.transpose()).eval();
+                p += d.delta;
+            }
+            return capacitance(p);
+        };
+        const QPolygonF mesa = square(-20, 120), narrower = square(0, 100), all = square(-1e6, 1e6);
+        const QString low = QStringLiteral("LOW"), up = QStringLiteral("UP");
+        const auto said = [](const QStringList& a, const QStringList& b) { return a.join(" | ") + " || " + b.join(" | "); };
+        for (const double z : {100e-6, 50e-6}) {
+            const QList<rf::ChargedCell> cells = plate(100, z, slowBuild() ? 25 : 12.5);
+            // Shared and each its own, alike and unlike, the upper as wide
+            // and narrower; and the lower 2 beyond its shapes, the
+            // background unlike either side of the face.
+            for (const double lowBeyond : {1.0, 2.0})
+            for (const double upper : {9.8, 4.0})
+                for (const QPolygonF& upShape : {mesa, narrower}) {
+                    if (upper == 9.8 && upShape == narrower) continue;
+                    if (lowBeyond != 1 && (upper == 9.8 || upShape == narrower)) continue;
+                    int a = 0, b = 0;
+                    QStringList sa, sb;
+                    const double shared = solve(stackOf(9.8, upper), cells, {{low, mesa}, {up, upShape}}, &a, &sa, lowBeyond);
+                    rf::setDielectricFacesShared(false);
+                    const double apart = solve(stackOf(9.8, upper), cells, {{low, mesa}, {up, upShape}}, &b, &sb, lowBeyond);
+                    rf::setDielectricFacesShared(true);
+                    QVERIFY2(shared > 0 && apart > 0 && std::abs(shared / apart - 1) < 2e-3 && a <= b
+                                 && sa.join(' ').contains(QStringLiteral("on a face two ended layers share"))
+                                 && !sb.join(' ').contains(QStringLiteral("on a face two ended layers share")),
+                             qPrintable(QStringLiteral("the plate at %1 µm, eps_r 9.8 (%9 beyond) under %2, the upper %3 µm across: %4 fF "
+                                                       "in %5 panels shared, %6 in %7 each its own | %8")
+                                            .arg(z * 1e6).arg(upper).arg(upShape.boundingRect().width()).arg(shared * 1e15).arg(a)
+                                            .arg(apart * 1e15).arg(b).arg(said(sa, sb)).arg(lowBeyond)));
+                    if (lowBeyond != 1) continue;
+                    // (The plate on the shared face, its cells there once.)
+                    if (z == 50e-6 && upShape == mesa)
+                        QVERIFY2(a < b, qPrintable(QStringLiteral("%1 panels shared, %2 each its own").arg(a).arg(b)));
+                    // Ending nowhere near: the stack's own.
+                    if (upShape != mesa) continue;
+                    const double everywhere = solve(stackOf(9.8, upper), cells, {{low, all}, {up, all}}, &a, &sa);
+                    const double whole = capacitance(coefficients(stackOf(9.8, upper), cells));
+                    QVERIFY2(std::abs(everywhere / whole - 1) < 0.01,
+                             qPrintable(QStringLiteral("the plate at %1 µm, eps_r 9.8 under %2, ending nowhere near: %3 fF, the stack's "
+                                                       "own %4 | %5")
+                                            .arg(z * 1e6).arg(upper).arg(everywhere * 1e15).arg(whole * 1e15).arg(sa.join(" | "))));
+                }
+            // Lossy, at a frequency (atFrequency()): 9.8 with tan delta 0.02
+            // and 0.1 S/m under 4 with 0.01, the plate between them - its
+            // complex C shared what each face of its own reads, to 0.2 %.
+            if (z < 100e-6) {
+                rf::Layers lossy = stackOf(9.8, 4.0);
+                lossy.slabs[0].tand = 0.02;
+                lossy.slabs[0].sigma = 0.1;
+                lossy.slabs[1].tand = 0.01;
+                QList<rf::Extent> extents;
+                for (const QString& layer : {low, up}) {
+                    rf::Extent e;
+                    e.layer = layer;
+                    e.shapes = {mesa};
+                    extents << e;
+                }
+                QRectF around;
+                for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+                const rf::DielectricPlan plan = rf::dielectricPlan(lossy, extents, around);
+                const Eigen::MatrixXcd p = coefficients(plan.background, cells).cast<std::complex<double>>();
+                const Eigen::VectorXcd one = Eigen::VectorXcd::Ones(p.rows());
+                std::complex<double> c[2];
+                for (const bool shared : {true, false}) {
+                    rf::setDielectricFacesShared(shared);
+                    const rf::DielectricCorrection d = rf::dielectricCorrection(plan, cells, false, nullptr, 0, {}, true);
+                    rf::setDielectricFacesShared(true);
+                    QVERIFY2(d.ok() && d.lossy(), qPrintable(d.problems.join(" | ")));
+                    const rf::ComplexCorrection at = d.atFrequency(1e9);
+                    c[shared ? 0 : 1] = one.dot((p + at.delta).partialPivLu().solve(one));
+                }
+                QVERIFY2(std::abs(c[0] / c[1] - 1.0) < 2e-3 && c[0].imag() / c[0].real() < -1e-3,
+                         qPrintable(QStringLiteral("lossy at 1 GHz: %1 %2j fF shared, %3 %4j each its own")
+                                        .arg(c[0].real() * 1e15).arg(c[0].imag() * 1e15).arg(c[1].real() * 1e15).arg(c[1].imag() * 1e15)));
+                continue;
+            }
+            // Alike, the plate on top: one layer of 100 µm.
+            rf::Layers one;
+            one.groundBelow = true;
+            rf::Layers::Slab s;
+            s.z1 = 100e-6;
+            s.epsr = 9.8;
+            s.name = low;
+            one.slabs << s;
+            int a = 0, b = 0;
+            QStringList sa, sb;
+            const double single = solve(one, cells, {{low, mesa}}, &a, &sa);
+            const double two = solve(stackOf(9.8, 9.8), cells, {{low, mesa}, {up, mesa}}, &b, &sb);
+            QVERIFY2(single > 0 && std::abs(two / single - 1) < 0.01,
+                     qPrintable(QStringLiteral("two layers alike %1 fF, one %2 | %3").arg(two * 1e15).arg(single * 1e15).arg(said(sb, sa))));
+        }
+    }
+
     // What the plan says where there is nothing to do: no shape within the
     // box (as beyond its shapes there), the same permittivity beyond, a layer
     // that is no dielectric of the stack.

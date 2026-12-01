@@ -6321,7 +6321,8 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             charged << cell;
         }
         c.dielectric = dielectricCorrection(dielectricPlanned, charged, nc + c.nw > mostDenseCorrection(),
-                                            control != nullptr ? control->stop : nullptr, 0, {}, true);
+                                            control != nullptr ? control->stop : nullptr, control != nullptr ? control->mostPanels : 0, {},
+                                            true);
         if (control != nullptr && control->stop != nullptr && control->stop->load()) return FullWave();
         if (!c.dielectric.ok()) {
             out.problems << c.dielectric.problems;

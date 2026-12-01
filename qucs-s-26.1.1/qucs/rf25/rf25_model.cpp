@@ -714,7 +714,11 @@ QList<NodeKind> makeKinds()
                   "with the rest, and says each of its meshes' value")),
           integer(QStringLiteral("most_cells"), tr("Most cells"), 0,
                   tr("How many cells the mesh may have before fewer are put across a conductor (0: the solver's own - "
-                     "8000 for the quasi-static, 40 000 for the full wave held compressed)"))},
+                     "8000 for the quasi-static, 40 000 for the full wave held compressed)")),
+          integer(QStringLiteral("most_panels"), tr("Most panels"), 0,
+                  tr("How many panels a dielectric that ends at its shapes may put on its faces before it is refused "
+                     "(0: the solver's own, 8000). They are a dense system: 8000 take half a gigabyte, 16 000 two, "
+                     "and as much again where the layer is lossy"))},
          {}, {}, true, true, QString(), tr("How finely the metals are divided. It is drawn in the view.")});
     add({QStringLiteral("rf_study"), tr("Study"), QString(), QStringLiteral("study"), none,
          {choice(QStringLiteral("kind"), tr("Solver"),

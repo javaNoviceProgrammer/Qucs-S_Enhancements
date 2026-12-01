@@ -391,6 +391,9 @@ struct FullWaveControl {
     /// The most runs and cells it sets up a dense solve for; 0: the build's
     /// own. (Lower, a test meets the limit without a solve of thousands.)
     int mostUnknowns = 0;
+    /// The most panels a layer that ends sets up (the Mesh node's Most
+    /// panels); 0: dielectricMostPanels().
+    int mostPanels = 0;
     /// The most a sweep's currents hold before they are kept at some of its
     /// frequencies alone, bytes; 0: kKeptCurrentsBytes. (Lower, a test thins
     /// them without a sweep of gigabytes.)

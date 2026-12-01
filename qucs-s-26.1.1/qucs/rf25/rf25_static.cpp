@@ -1651,8 +1651,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             charged << c;
         }
         // (Its Green's functions counted as they are built: ExtractControl::Ended.)
-        dielectric = dielectricCorrection(plan, charged, false, control != nullptr ? control->stop : nullptr, 0,
-                                          [control](int done, int all) {
+        dielectric = dielectricCorrection(plan, charged, false, control != nullptr ? control->stop : nullptr,
+                                          control != nullptr ? control->mostPanels : 0, [control](int done, int all) {
                                               if (control != nullptr) control->at(ExtractControl::Ended, done, all);
                                           });
         if (stopped()) return out;
@@ -1903,7 +1903,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             c.z = height.value(mesh.cells.at(k).layer);
             charged << c;
         }
-        whole = dielectricCorrection(all, charged, false, control->stop, 0, [control](int done, int count) {
+        whole = dielectricCorrection(all, charged, false, control->stop, control->mostPanels, [control](int done, int count) {
             control->at(ExtractControl::Ended, done, count);
         });
         if (stopped()) return out;
@@ -2484,7 +2484,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 DielectricPlan moved = plan;
                 for (const int r : std::as_const(ownRegions)) moved.regions[r].delta += step;
                 DielectricCorrection movedCorrection =
-                    dielectricCorrection(moved, charged, false, control != nullptr ? control->stop : nullptr, 0, {});
+                    dielectricCorrection(moved, charged, false, control != nullptr ? control->stop : nullptr,
+                                         control != nullptr ? control->mostPanels : 0, {});
                 if (stopped()) return out;
                 if (!movedCorrection.ok()) {
                     out.problems += movedCorrection.problems;

@@ -1246,6 +1246,13 @@ private slots:
         QCOMPARE(rf::meshSettingsOf(node, m.parameters(), &problems).most, 0);
         QVERIFY2(says(problems, "the most cells cannot be fewer than none"), qPrintable(problems.join(" | ")));
         QCOMPARE(rf::integerOf(rf::Model::blank().mesh(), QStringLiteral("most_cells")), 0);
+        // Most panels alike: a layer that ends, its faces' panels.
+        set(node, "most_panels", 16000);
+        QCOMPARE(rf::meshSettingsOf(node, m.parameters(), &problems).mostPanels, 16000);
+        set(node, "most_panels", -1);
+        QCOMPARE(rf::meshSettingsOf(node, m.parameters(), &problems).mostPanels, 0);
+        QVERIFY2(says(problems, "the most panels cannot be fewer than none"), qPrintable(problems.join(" | ")));
+        QCOMPARE(rf::integerOf(rf::Model::blank().mesh(), QStringLiteral("most_panels")), 0);
         // The quasi-static's, as it was.
         QCOMPARE(rf::MeshSettings().mostCells(), rf::kMostCharges);
         // The quasi-static's held compressed: Most cells above the build's

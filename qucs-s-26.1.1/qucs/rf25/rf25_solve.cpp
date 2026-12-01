@@ -765,6 +765,7 @@ void runSolve(SolveJob& job)
     control.all = &job.stepAll;
     control.images = &job.images;
     control.mostCompressed = job.how.mostCompressedCharges();
+    control.mostPanels = job.how.mostPanels;
     // (The loop alone - rf25_inductance's -: no charge solve before it,
     //  which was most of a spiral's time and nothing of its answer.)
     if (!job.loopOnly)
@@ -881,6 +882,7 @@ std::shared_ptr<FullWave> solveWaveOn(SolveJob& job, const Mesh& mesh, const Mes
     FullWaveControl control;
     control.extents = job.extents;
     control.symmetry = job.symmetry;
+    control.mostPanels = how.mostPanels;
     control.stop = &job.stop;
     control.done = &job.done;
     control.gmresIterations = &job.gmresIterations;
@@ -1112,6 +1114,7 @@ void convergeOn(SolveJob& job)
             control.all = &job.stepAll;
             control.images = &job.images;
             control.mostCompressed = job.how.mostCompressedCharges();
+            control.mostPanels = how.mostPanels;
             const Extraction e = extract(mesh, job.conductors, job.stack, 1e-6, job.returns, &control);
             if (job.stop.load()) break;
             if (!e.ok()) {
