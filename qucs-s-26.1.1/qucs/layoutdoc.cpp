@@ -917,7 +917,7 @@ double LayoutView::tolerance() const
 QPointF LayoutView::snapped(QPointF point) const
 {
     if (!a_layout || a_cell < 0) return point;
-    return snap(*a_layout, queryHere(), point, tolerance() * 1.5);
+    return snap(*a_layout, queryHere(), point, tolerance() * 1.5, a_snapShapes);
 }
 
 Query LayoutView::queryHere() const

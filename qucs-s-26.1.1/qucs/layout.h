@@ -522,8 +522,10 @@ bool hits(const Layout& layout, const Found& found, QPointF point, double tolera
 
 /// The nearest vertex, else the nearest point of an edge, of a shape of
 /// \a query within \a tolerance (µm) of \a point; \a point itself, on
-/// the database grid, when there is none. For a ruler.
-QPointF snap(const Layout& layout, const Query& query, QPointF point, double tolerance);
+/// the database grid, when there is none. For a ruler. \a shapes (µm, the
+/// searched cell's, each a closed loop) are looked at alike: what a tab
+/// draws over the layout and is no shape of it - an RF 2.5D model's own.
+QPointF snap(const Layout& layout, const Query& query, QPointF point, double tolerance, const QList<QPolygonF>& shapes = {});
 
 /// "polygon", "path" or "text".
 QString kindName(const Found& found);
