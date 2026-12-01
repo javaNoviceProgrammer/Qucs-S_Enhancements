@@ -83,12 +83,24 @@ constexpr double kMostPermittivity = 1e12;
 /// z, or beyond its shapes -, past kMostPermittivity or no number at all:
 /// no dielectric's. (An axis's nought is one not given.) One test for the
 /// model's checks and the solvers' alike, which had each a different few.
-template <class L> bool permittivityOfNone(const L& layer)
+/// Which it was in \a which - nought as given, 1 to 3 along x, y and z, 4
+/// beyond its shapes -, and its value in \a value: for
+/// permittivityOfNoneSaid().
+template <class L> bool permittivityOfNone(const L& layer, int* which = nullptr, double* value = nullptr)
 {
-    for (const double e : {layer.epsr, layer.epsx, layer.epsy, layer.epsz, layer.beyond})
-        if (!(e <= kMostPermittivity)) return true;
+    const double all[] = {layer.epsr, layer.epsx, layer.epsy, layer.epsz, layer.beyond};
+    for (int i = 0; i < 5; ++i)
+        if (!(all[i] <= kMostPermittivity)) {
+            if (which != nullptr) *which = i;
+            if (value != nullptr) *value = all[i];
+            return true;
+        }
     return false;
 }
+/// The layer \a name's permittivity past 1e12, as permittivityOfNone()
+/// found it, said: the one it was and its value - not eps_r's, of one
+/// along z (the review of cd6e59b9's "(1)" of eps_z 2e12).
+QString permittivityOfNoneSaid(const QString& name, int which, double value);
 constexpr double kLightSpeed = 299792458.0;
 
 /*!

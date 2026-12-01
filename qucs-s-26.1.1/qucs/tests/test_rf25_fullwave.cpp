@@ -3371,13 +3371,13 @@ private slots:
              "M1's surface ratio is below nought"},
             // (Past 1e12 no material's: the wavelength in it a hair, and
             //  the mesh's cells cut to it past any count.)
-            {[](rf::Stack& s) { s.layers[1].epsr = 1e300; }, "SUB has a relative permittivity above 1e12"},
-            {[](rf::Stack& s) { s.layers[1].epsz = 2e12; }, "SUB has a relative permittivity above 1e12"},
+            {[](rf::Stack& s) { s.layers[1].epsr = 1e300; }, "SUB has a relative permittivity above 1e12 (1e+300)"},
+            {[](rf::Stack& s) { s.layers[1].epsz = 2e12; }, "SUB has a relative permittivity above 1e12 (2e+12 along z)"},
             // (Every one of them, as the model's own check has them: along x
             //  and beyond its shapes too, and one along an axis of no number.)
-            {[](rf::Stack& s) { s.layers[1].epsx = 2e12; }, "SUB has a relative permittivity above 1e12"},
-            {[](rf::Stack& s) { s.layers[1].beyond = 2e12; }, "SUB has a relative permittivity above 1e12"},
-            {[](rf::Stack& s) { s.layers[1].epsy = std::numeric_limits<double>::quiet_NaN(); }, "SUB has a relative permittivity above 1e12"}};
+            {[](rf::Stack& s) { s.layers[1].epsx = 2e12; }, "SUB has a relative permittivity above 1e12 (2e+12 along x)"},
+            {[](rf::Stack& s) { s.layers[1].beyond = 2e12; }, "SUB has a relative permittivity above 1e12 (2e+12 beyond its shapes)"},
+            {[](rf::Stack& s) { s.layers[1].epsy = std::numeric_limits<double>::quiet_NaN(); }, "SUB has a relative permittivity above 1e12 (nan along y)"}};
         for (const auto& [make, words] : wrong) {
             rf::Stack s = grounded(4, 100e-6, 0, 2e-6, 5.8e7);
             make(s);
@@ -3412,6 +3412,24 @@ private slots:
                 const rf::Stack st = m.stack();
                 QVERIFY2(says(st.problems, "no finite number"), qPrintable(key + " " + QString::fromLatin1(text) + ": " + st.problems.join(" | ")));
             }
+        // And not solved: a thickness that would not read was taken as
+        // nought, and solved to "its matrix is singular" - the reason, which
+        // the stack said, never said by the solve (the review of cd6e59b9).
+        for (const char* text : {"1e400[um]", "-sqrt(-11e-6)"}) {
+            rf::Model m = rf::Model::blank();
+            for (rf::Node& n : m.stackNode().children)
+                if (n.type == QStringLiteral("rf_substrate")) n.props.insert(QStringLiteral("thickness"), QString::fromLatin1(text));
+            rf::Processed processed;
+            processed.conductors << strip(0, 0, 100, 10);
+            for (const char* solver : {"quasi_static", "full_wave"}) {
+                rf::SolveRequest request;
+                request.solver = QLatin1String(solver);
+                rf::SolveJob job;
+                const QString why = rf::setUpSolve(job, m, processed, rf::Mesh(), request, QString());
+                QVERIFY2(why.contains(QStringLiteral("thickness is not a number")),
+                         qPrintable(QStringLiteral("%1 %2: %3").arg(QLatin1String(text), QLatin1String(solver), why)));
+            }
+        }
         rf::Model m = rf::Model::blank();
         for (rf::Node& n : m.root.children)
             if (n.type == QStringLiteral("rf_study")) n.props.insert(QStringLiteral("to"), QStringLiteral("1/0"));

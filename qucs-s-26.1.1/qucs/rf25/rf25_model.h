@@ -166,6 +166,11 @@ struct Layer {
 struct Stack {
     QList<Layer> layers;
     QStringList problems;
+    /// Of its problems, the values that would not read - "1e400[um]", a NaN,
+    /// a typo -, each left at nought or its default: what no solve may take
+    /// (setUpSolve() refuses them). Others - a metal of no thickness, which
+    /// the solvers take as a sheet - the panel shows and a solve may meet.
+    QStringList unread;
     bool ok() const { return problems.isEmpty(); }
     /// Whether any of its dielectrics is dispersive (Layer::dispersion).
     bool dispersive() const;
