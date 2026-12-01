@@ -669,6 +669,32 @@ private slots:
         QVERIFY(!opened->getDocChanged());
     }
 
+    // Saved, its layout is not read again - each Save remade the shapes and
+    // the mesh, and Save All every model's open -; saved where its layout,
+    // named beside it, is another file (Save As elsewhere), it is.
+    void aSaveReadsTheLayoutAgainOnlyWhereItMoved()
+    {
+        layoutCopy();
+        RF25Doc* doc = open(written(QStringLiteral("resaved.qrf25")));
+        QVERIFY(doc != nullptr);
+        QVERIFY2(doc->waitForLayout(60000), "the layout was read");
+        const auto read = doc->layout();
+        QVERIFY2(read != nullptr, qPrintable(doc->layoutProblem()));
+        QCOMPARE(doc->save(), 0);
+        QVERIFY2(doc->waitForLayout(60000), "the layout was read");
+        QVERIFY2(doc->layout() == read, "read again by its own save");
+        QVERIFY(doc->layoutProblem().isEmpty());
+
+        // Saved in a folder of its own: "heater.gds" beside it is not there.
+        QVERIFY(QDir(path(QString())).mkpath(QStringLiteral("elsewhere")));
+        doc->setName(path(QStringLiteral("elsewhere/resaved.qrf25")));
+        QCOMPARE(doc->save(), 0);
+        QVERIFY2(doc->waitForLayout(60000), "the layout was read");
+        QVERIFY2(doc->layout() == nullptr && doc->layoutProblem().contains(QStringLiteral("is not there")), qPrintable(doc->layoutProblem()));
+        doc->setDocChanged(false);
+        app->closeAllFiles();
+    }
+
     // A file not written by this build: what it does not read is said, and
     // nothing is opened. A model of the right format with parts missing
     // gets them back (a file of an older build).
