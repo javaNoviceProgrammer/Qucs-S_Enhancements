@@ -487,6 +487,20 @@ std::complex<double> Layers::Slab::permittivityZAt(double frequency) const
     return plane * (real / plane.real());
 }
 
+QString permittivityOfNoneSaid(const QString& name, int which, double value)
+{
+    // (Along x is eps_r as given where eps_y is given too: the model keeps
+    //  the two and takes their mean as eps_r.)
+    const QString v = QString::number(value);
+    const QString what = which == 1   ? tr("%1 along x").arg(v)
+                         : which == 2 ? tr("%1 along y").arg(v)
+                         : which == 3 ? tr("%1 along z").arg(v)
+                         : which == 4 ? tr("%1 beyond its shapes").arg(v)
+                                      : v;
+    return tr("%1 has a relative permittivity above 1e12 (%2): no dielectric's - a layer that conducts is given its conductivity.")
+        .arg(name, what);
+}
+
 QStringList valueProblemsOf(const Stack& stack)
 {
     QStringList out;
@@ -496,8 +510,9 @@ QStringList valueProblemsOf(const Stack& stack)
             // (Past 1e12, no material's: the wavelength in it a hair, the
             //  mesh's cells cut to it past any count - eps_r 1e300 held the
             //  mesher to 20 GB before anything said it.)
-            if (permittivityOfNone(l))
-                out << tr("%1 has a relative permittivity above 1e12 (%2): no dielectric's - a layer that conducts is given its conductivity.").arg(l.name).arg(l.epsr);
+            int which = 0;
+            double value = 0;
+            if (permittivityOfNone(l, &which, &value)) out << permittivityOfNoneSaid(l.name, which, value);
             if (l.tand < 0) out << tr("%1 has a loss tangent below zero.").arg(l.name);
             if (l.sigma < 0) out << tr("%1 has a conductivity below zero.").arg(l.name);
             if (!(l.mur > 0)) out << tr("%1 has a relative permeability of no more than nought (%2).").arg(l.name).arg(l.mur);

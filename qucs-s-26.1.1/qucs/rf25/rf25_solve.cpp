@@ -146,6 +146,9 @@ std::optional<FullWave> solvedStandard(const QString& path, const QList<double>&
         return n.enabled && n.type == QLatin1String("rf_shape");
     });
     if (named.isEmpty() && !shapesAlone) return fail(tr("%1 names no layout, and has no shapes of its own.").arg(name));
+    // (A value of its stack that would not read, as setUpSolve() refuses the
+    //  structure's.)
+    if (const Stack own = model->stack(); !own.unread.isEmpty()) return fail(tr("%1: %2").arg(name, own.unread.join(QLatin1Char(' '))));
     const QString layoutPath = shapesAlone ? QString() : QFileInfo(named).isAbsolute() ? named : QFileInfo(path).absoluteDir().absoluteFilePath(named);
     std::shared_ptr<const qucs_s::layout::Layout> read;
     if (shapesAlone) {
@@ -411,6 +414,11 @@ QString setUpSolve(SolveJob& job, const Model& model, const Processed& processed
     job.mesh = mesh;
     job.conductors = processed.conductors;
     job.stack = model.solveStack();
+    // A value of its stack that would not read, refused (Stack::unread): a
+    // thickness of "1e400[um]", or of a NaN, was said by the stack, taken as
+    // nought, and solved to "its matrix is singular" - the reason never said
+    // by the solve (the review of cd6e59b9).
+    if (!job.stack.unread.isEmpty()) return said(job.stack.unread.join(QLatin1Char(' ')));
     // Its values checked as given, for every solver, before a quasi-static
     // solve takes its dielectrics at one frequency: taken, a layer has no
     // dispersion left to check, and Djordjevic-Sarkar past its loss tangent -

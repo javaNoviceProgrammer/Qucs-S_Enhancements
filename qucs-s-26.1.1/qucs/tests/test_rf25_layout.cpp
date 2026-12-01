@@ -221,6 +221,51 @@ bool says(const QStringList& lines, const char* words)
     return false;
 }
 
+/// A strip over a lossy substrate ended round it (and now and then a pad
+/// beyond its far end), its Mesh node's Most panels \a mostPanels, solved
+/// \a kind; with a TRL calibration where \a trl says one, and its substrate
+/// \a thickness thick.
+QByteArray endedStrip(double length, int mostPanels, const QString& kind, const QJsonObject& trl = {}, bool pad = false,
+                      const QString& thickness = QStringLiteral("100[um]"))
+{
+    const auto node = [](const char* type, const char* tag, const QJsonObject& props, const QJsonArray& children = {}) {
+        // (Its label its name, as the shapes and ports name it.)
+        QJsonObject n{{"type", type}, {"tag", tag}, {"label", QString::fromLatin1(tag).toUpper()}, {"properties", props}};
+        if (!children.isEmpty()) n.insert("children", children);
+        return n;
+    };
+    const auto um = [](double v) { return QStringLiteral("%1[um]").arg(v); };
+    QJsonArray ports;
+    for (const auto& [tag, x] : {std::pair{"P1", 0.0}, std::pair{"P2", length}})
+        ports << node("rf_edge_port", tag, {{"conductor", "M1"}, {"x", um(x)}, {"y", um(25)}, {"calibrate", true}});
+    if (!trl.isEmpty()) ports << node("rf_trl", "trl", trl);
+    QJsonArray shapes{node("rf_shape", "s1", {{"layer", "M1"}, {"x", "0"}, {"y", "0"}, {"width", um(length)}, {"height", um(50)}}),
+                      node("rf_shape", "s2", {{"layer", "SUB"}, {"x", um(-150)}, {"y", um(-150)}, {"width", um(length + 300)}, {"height", um(350)}})};
+    // (A pad beyond its far end, now and then: no uniform line, a
+    //  structure solved whole.)
+    if (pad) shapes << node("rf_shape", "s3", {{"layer", "M1"}, {"x", um(length)}, {"y", um(-50)}, {"width", um(100)}, {"height", um(150)}});
+    const QJsonObject root = node(
+        "rf_model", "model", {},
+        QJsonArray{node("rf_stack", "stack", {},
+                        QJsonArray{node("rf_ground", "gnd", {{"kind", "perfect"}}),
+                                   node("rf_substrate", "sub", {{"thickness", thickness}, {"epsr", "9.8"}, {"tand", "0.01"}}),
+                                   node("rf_metal", "m1", {{"thickness", "0"}, {"sigma", "5.8e7"}})}),
+                   node("rf_layout", "layout", {{"unit", "1[um]"}},
+                        QJsonArray{node("rf_shapes", "shapes", {}, shapes)}),
+                   node("rf_ports", "ports", {}, ports),
+                   node("rf_mesh", "mesh", {{"cells_across", 2}, {"maximum", um(50)}, {"most_panels", mostPanels}}),
+                   node("rf_study", "study", {{"kind", kind}, {"from", "1[GHz]"}, {"to", "1[GHz]"}, {"points", 1}})});
+    return QJsonDocument(QJsonObject{{"format", "qucs-s rf 2.5d 1"}, {"tree", root}}).toJson();
+}
+
+/// \a json read as a model; an empty one where it would not read.
+rf::Model loaded(const QByteArray& json)
+{
+    QString error;
+    const std::optional<rf::Model> m = rf::Model::fromJson(json, &error);
+    return m.value_or(rf::Model());
+}
+
 } // namespace
 
 class TestRf25Layout : public QObject
@@ -240,62 +285,27 @@ private slots:
     {
         rf::setDielectricMostPanels(40);
         const auto reset = qScopeGuard([] { rf::setDielectricMostPanels(0); });
-        const auto modelOf = [](double length, int mostPanels, const QString& kind, const QJsonObject& trl = {}, bool pad = false) {
-            const auto node = [](const char* type, const char* tag, const QJsonObject& props, const QJsonArray& children = {}) {
-                // (Its label its name, as the shapes and ports name it.)
-                QJsonObject n{{"type", type}, {"tag", tag}, {"label", QString::fromLatin1(tag).toUpper()}, {"properties", props}};
-                if (!children.isEmpty()) n.insert("children", children);
-                return n;
-            };
-            const auto um = [](double v) { return QStringLiteral("%1[um]").arg(v); };
-            QJsonArray ports;
-            for (const auto& [tag, x] : {std::pair{"P1", 0.0}, std::pair{"P2", length}})
-                ports << node("rf_edge_port", tag, {{"conductor", "M1"}, {"x", um(x)}, {"y", um(25)}, {"calibrate", true}});
-            if (!trl.isEmpty()) ports << node("rf_trl", "trl", trl);
-            QJsonArray shapes{node("rf_shape", "s1", {{"layer", "M1"}, {"x", "0"}, {"y", "0"}, {"width", um(length)}, {"height", um(50)}}),
-                              node("rf_shape", "s2", {{"layer", "SUB"}, {"x", um(-150)}, {"y", um(-150)}, {"width", um(length + 300)}, {"height", um(350)}})};
-            // (A pad beyond its far end, now and then: no uniform line, a
-            //  structure solved whole.)
-            if (pad) shapes << node("rf_shape", "s3", {{"layer", "M1"}, {"x", um(length)}, {"y", um(-50)}, {"width", um(100)}, {"height", um(150)}});
-            const QJsonObject root = node(
-                "rf_model", "model", {},
-                QJsonArray{node("rf_stack", "stack", {},
-                                QJsonArray{node("rf_ground", "gnd", {{"kind", "perfect"}}),
-                                           node("rf_substrate", "sub", {{"thickness", um(100)}, {"epsr", "9.8"}, {"tand", "0.01"}}),
-                                           node("rf_metal", "m1", {{"thickness", "0"}, {"sigma", "5.8e7"}})}),
-                           node("rf_layout", "layout", {{"unit", "1[um]"}},
-                                QJsonArray{node("rf_shapes", "shapes", {}, shapes)}),
-                           node("rf_ports", "ports", {}, ports),
-                           node("rf_mesh", "mesh", {{"cells_across", 2}, {"maximum", um(50)}, {"most_panels", mostPanels}}),
-                           node("rf_study", "study", {{"kind", kind}, {"from", "1[GHz]"}, {"to", "1[GHz]"}, {"points", 1}})});
-            return QJsonDocument(QJsonObject{{"format", "qucs-s rf 2.5d 1"}, {"tree", root}}).toJson();
-        };
-        const auto load = [](const QByteArray& json) {
-            QString error;
-            const std::optional<rf::Model> m = rf::Model::fromJson(json, &error);
-            return m.value_or(rf::Model());
-        };
         const QString refused = QStringLiteral("set up (Most panels on the Mesh node)");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         // Quasi-static: solved; at the build's 40, refused.
         {
             rf::SolveJob job;
-            const rf::ModelSolution sol = rf::solveModel(job, load(modelOf(600, 20000, "quasi_static")), nothingRead(), "none", dir.path());
+            const rf::ModelSolution sol = rf::solveModel(job, loaded(endedStrip(600, 20000, "quasi_static")), nothingRead(), "none", dir.path());
             QVERIFY2(sol.ok() && sol.extraction->perMetre.maxwell.size() == 1, qPrintable(sol.problem));
             rf::SolveJob low;
-            const rf::ModelSolution at40 = rf::solveModel(low, load(modelOf(600, 0, "quasi_static")), nothingRead(), "none", dir.path());
+            const rf::ModelSolution at40 = rf::solveModel(low, loaded(endedStrip(600, 0, "quasi_static")), nothingRead(), "none", dir.path());
             QVERIFY2(!at40.ok() && at40.problem.contains(QStringLiteral("more than the 40 set up")), qPrintable(at40.problem));
             // A pad on its end: solved whole, the lossy layer's correction
             // moved to read its loss.
             rf::SolveJob whole;
-            const rf::ModelSolution padded = rf::solveModel(whole, load(modelOf(600, 20000, "quasi_static", {}, true)), nothingRead(), "none", dir.path());
+            const rf::ModelSolution padded = rf::solveModel(whole, loaded(endedStrip(600, 20000, "quasi_static", {}, true)), nothingRead(), "none", dir.path());
             QVERIFY2(padded.ok() && padded.extraction->perMetre.maxwell.isEmpty() && padded.extraction->dielectricLoss.value(0).value(0) > 0,
                      qPrintable(padded.problem));
         }
         // Its convergence, at two meshes.
         {
-            const rf::Model m = load(modelOf(600, 20000, "quasi_static"));
+            const rf::Model m = loaded(endedStrip(600, 20000, "quasi_static"));
             const rf::Processed processed = rf::processRead(m, nothingRead(), QStringLiteral("none"));
             QStringList said;
             const rf::Mesh mesh = rf::meshOf(processed.conductors, rf::tabMeshSettings(m, &said), m.solveStack(), 1e9);
@@ -311,7 +321,7 @@ private slots:
         // Full wave, its ports' strips calibrated.
         {
             rf::SolveJob job;
-            const rf::ModelSolution sol = rf::solveModel(job, load(modelOf(600, 20000, "full_wave")), nothingRead(), "none", dir.path());
+            const rf::ModelSolution sol = rf::solveModel(job, loaded(endedStrip(600, 20000, "full_wave")), nothingRead(), "none", dir.path());
             QVERIFY2(sol.ok(), qPrintable(sol.problem));
         }
         // TRL standards of its own, each with its layer that ends.
@@ -319,7 +329,7 @@ private slots:
             for (const auto& [name, length] : {std::pair{"thru.qrf25", 200.0}, std::pair{"line.qrf25", 700.0}, std::pair{"open.qrf25", 100.0}}) {
                 QFile f(dir.filePath(QLatin1String(name)));
                 QVERIFY(f.open(QIODevice::WriteOnly));
-                f.write(modelOf(length, 20000, "full_wave"));
+                f.write(endedStrip(length, 20000, "full_wave"));
             }
             // (Its lines a list of rows, built by append: QJsonArray{QJsonArray{...}}
             //  is one row to some compilers, and "lines" then no row at all -
@@ -329,14 +339,50 @@ private slots:
             lines.append(QJsonArray{"line.qrf25", "500[um]"});
             const QJsonObject trl{{"thru", "thru.qrf25"}, {"lines", lines}, {"reflect", "open.qrf25"}, {"reflect_kind", "open"}};
             rf::SolveJob job;
-            const rf::ModelSolution sol = rf::solveModel(job, load(modelOf(600, 20000, "full_wave", trl)), nothingRead(), "none", dir.path());
+            const rf::ModelSolution sol = rf::solveModel(job, loaded(endedStrip(600, 20000, "full_wave", trl)), nothingRead(), "none", dir.path());
             const QString all = sol.problem + (sol.wave ? sol.wave->problems.join(' ') + sol.wave->warnings.join(' ') : QString());
             QVERIFY2(!all.contains(refused), qPrintable(all));
             // Calibrated: every standard solved, and what the calibration
             // found said - not a refusal of anything else passing for it.
+            // (What the solve said of itself too: where the calibration's line
+            //  is missing, its problems may hold only something else.)
             QVERIFY2(sol.ok() && sol.wave && sol.wave->problems.isEmpty() &&
                          sol.wave->lines.join(' ').contains(QStringLiteral("A TRL calibration of a thru, 1 line")),
-                     qPrintable(all));
+                     qPrintable(all + (sol.wave ? QStringLiteral(" | said: ") + sol.wave->lines.join(' ') : QString())));
+        }
+    }
+
+    // A stack that would not read is not solved: a thickness of "1e400[um]",
+    // or of no number, was said by the stack and then taken as nought, and
+    // the solve came to "its matrix is singular" - the reason never said
+    // (the review of cd6e59b9). The structure's stack refused, and a TRL
+    // standard's, each saying what would not read.
+    void aStackThatWouldNotReadIsNotSolved()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const char* thickness : {"1e400[um]", "-sqrt(-11e-6)"}) {
+            const QString wrong = QString::fromLatin1(thickness);
+            rf::SolveJob job;
+            const rf::ModelSolution sol =
+                rf::solveModel(job, loaded(endedStrip(600, 20000, "quasi_static", {}, false, wrong)), nothingRead(), "none", dir.path());
+            QVERIFY2(!sol.ok() && sol.problem.contains(QStringLiteral("SUB: thickness is not a number")), qPrintable(wrong + ": " + sol.problem));
+            // A standard's: the structure as it should be, its thru not.
+            for (const auto& [name, length, given] : {std::tuple{"thru.qrf25", 200.0, wrong}, std::tuple{"line.qrf25", 700.0, QStringLiteral("100[um]")},
+                                                      std::tuple{"open.qrf25", 100.0, QStringLiteral("100[um]")}}) {
+                QFile f(dir.filePath(QLatin1String(name)));
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write(endedStrip(length, 20000, "full_wave", {}, false, given));
+            }
+            QJsonArray lines;
+            lines.append(QJsonArray{"line.qrf25", "500[um]"});
+            const QJsonObject trl{{"thru", "thru.qrf25"}, {"lines", lines}, {"reflect", "open.qrf25"}, {"reflect_kind", "open"}};
+            rf::SolveJob calibrated;
+            const rf::ModelSolution by =
+                rf::solveModel(calibrated, loaded(endedStrip(600, 20000, "full_wave", trl)), nothingRead(), "none", dir.path());
+            const QString all = by.problem + (by.wave ? by.wave->problems.join(' ') : QString());
+            QVERIFY2(all.contains(QStringLiteral("The TRL calibration's thru: thru.qrf25: SUB: thickness is not a number")),
+                     qPrintable(wrong + ": " + all));
         }
     }
 

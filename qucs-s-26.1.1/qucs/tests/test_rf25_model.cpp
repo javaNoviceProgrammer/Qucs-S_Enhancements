@@ -410,13 +410,16 @@ private slots:
             // And one past 1e12, no material's (its wavelength a hair, the
             // mesh's cells cut to it past any count).
             m.stackNode().children.at(1).props.insert(QStringLiteral("epsr"), QStringLiteral("1e300"));
-            QVERIFY2(says(m.stack().problems, "permittivity above 1e12"), qPrintable(m.stack().problems.join(" | ")));
+            QVERIFY2(says(m.stack().problems, "permittivity above 1e12 (1e+300)"), qPrintable(m.stack().problems.join(" | ")));
             // Every one of them, as the solvers' check has them: along z or y
-            // and beyond its shapes, each alone.
-            for (const char* key : {"epsz", "epsy", "beyond"}) {
+            // and beyond its shapes, each alone - and said as the one it is,
+            // its own value (eps_z 2e12 was said with eps_r's "(1)").
+            for (const auto& [key, words] : {std::pair{"epsz", "permittivity above 1e12 (2e+12 along z)"},
+                                             std::pair{"epsy", "permittivity above 1e12 (2e+12 along y)"},
+                                             std::pair{"beyond", "permittivity above 1e12 (2e+12 beyond its shapes)"}}) {
                 rf::Model one = twoMetals();
                 one.stackNode().children.at(1).props.insert(QLatin1String(key), QStringLiteral("2e12"));
-                QVERIFY2(says(one.stack().problems, "permittivity above 1e12"), qPrintable(QLatin1String(key) + QStringLiteral(": ") + one.stack().problems.join(" | ")));
+                QVERIFY2(says(one.stack().problems, words), qPrintable(QLatin1String(key) + QStringLiteral(": ") + one.stack().problems.join(" | ")));
             }
         }
         {   // A metal and a via without conductivity.
