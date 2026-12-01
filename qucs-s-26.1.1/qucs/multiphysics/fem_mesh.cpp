@@ -1051,6 +1051,9 @@ private:
         }
         if (!step(0.75, tr("Angles"))) return nullptr;
         // The angles made good: Ruppert's refinement, outside the domains not.
+        // (Its floor the mesh's smallest element, not a Size feature's under
+        // it: that is met through the sizes, and as the floor it let a sharp
+        // tip anywhere be refined as fine.)
         {
             const std::vector<int> dom = classify(cdt, offset);
             CDT::TriIndUSet outside;
@@ -1058,7 +1061,7 @@ private:
                 if (dom[t] < 0 || layered(dom[t])) outside.insert(CDT::TriInd(t));
             const CDT::VertInd room = CDT::VertInd(std::max<std::size_t>(budget > cdt.vertices.size() ? budget - cdt.vertices.size() : 0, 0));
             const CDT::Unrefined unrefined = cdt.refineTriangles(room, CDT::RefinementCriterion::SmallestAngle,
-                                                                 CDT::degToRad(25.0), &outside, std::max(a_sizes.least() * 0.25, diag * 1e-9));
+                                                                 CDT::degToRad(25.0), &outside, std::max(a_sizes.hmin * 0.25, diag * 1e-9));
             a_sharp = int(unrefined.sharpFixedCorner);
             const std::vector<int> dom2 = classify(cdt, offset);
             CDT::TriIndUSet erase;

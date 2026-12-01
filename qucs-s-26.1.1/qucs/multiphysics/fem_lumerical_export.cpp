@@ -1351,7 +1351,7 @@ LumericalScript exportCharge(const Model& model, const Node& node, const QString
         double largest = ms.hmax;
         for (int d : semi)
             if (d < int(ms.domainMax.size()) && std::isfinite(ms.domainMax[std::size_t(d)])) largest = std::min(largest, ms.domainMax[std::size_t(d)]);
-        const double least = ms.hmin > 0 ? std::min(ms.hmin, largest) : largest / 20;
+        const double least = ms.least() > 0 ? std::min(ms.least(), largest) : largest / 20;
         if (largest > 0 && std::isfinite(largest))
             w.line(QStringLiteral("try { set(\"min edge length\", %1); set(\"max edge length\", %2); } catch(err);").arg(num(least * sc), num(largest * sc)));
     }

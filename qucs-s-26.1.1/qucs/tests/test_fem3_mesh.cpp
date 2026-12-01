@@ -222,12 +222,19 @@ private slots:
     /// A Size feature's size under the preset's smallest element (3e-4 of
     /// the extent): met in the plan, as a plane's mesh's - a film of 20 by
     /// 2 by 2 on a strip 2 long, sized 0.1 thousandth, was meshed at 0.6
-    /// without a word. Customize's own smallest kept, and the size said.
+    /// without a word. Customize's own smallest kept, and the size said. By
+    /// band, the band beside the film's meets it too about the footprint it
+    /// merged (the band plans' floor the preset's smallest, its shortest edge
+    /// there 4.0e-4).
     void aSizeUnderThePresetsSmallestIsMet()
     {
-        auto build = [](bool custom) {
+        auto build = [](bool custom, bool byBand = false) {
             Model m = model3d();
             m.mesh().props.insert(QStringLiteral("size"), QStringLiteral("normal"));
+            if (byBand) {
+                m.mesh().props.insert(QStringLiteral("plan"), QStringLiteral("band"));
+                addBox(m, QStringLiteral("cover"), 0, 0, 0.202, 2, 0.2, 0.2);
+            }
             if (custom) {
                 m.mesh().props.insert(QStringLiteral("custom"), true);
                 m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("0.14"));
@@ -268,6 +275,28 @@ private slots:
         const QString said = kept.mesh.warnings.join(QLatin1String("; "));
         QVERIFY2(said.contains(QLatin1String("Fine Film's size 0.0001")) && said.contains(QLatin1String("is under the mesh's minimum element size (hmin) 0.0003")),
                  qPrintable(said));
+        // By band: the film's band the one with the most triangles; in each
+        // beside it, the shortest edge about the film's footprint.
+        const Built banded = build(false, true);
+        QVERIFY2(banded.mesh.mesh, qPrintable(banded.mesh.error));
+        const Mesh3& bands = *banded.mesh.mesh;
+        checkMesh(bands);
+        QVERIFY(bands.byBand());
+        std::size_t film = 0;
+        for (std::size_t k = 0; k < bands.bands.size(); ++k)
+            if (bands.bands[k].plan->triangles.size() > bands.bands[film].plan->triangles.size()) film = k;
+        QVERIFY(film > 0 && film + 1 < bands.bands.size());
+        for (std::size_t k : {film - 1, film + 1}) {
+            const Mesh& plan = *bands.bands[k].plan;
+            double shortest = Inf;
+            for (const auto& tri : plan.triangles) {
+                const QPointF c = (plan.nodes[std::size_t(tri[0])] + plan.nodes[std::size_t(tri[1])] + plan.nodes[std::size_t(tri[2])]) / 3;
+                if (!QRectF(0.49, 0.08, 0.04, 0.022).contains(c)) continue;
+                for (int j = 0; j < 3; ++j)
+                    shortest = std::min(shortest, QLineF(plan.nodes[std::size_t(tri[j])], plan.nodes[std::size_t(tri[(j + 1) % 3])]).length());
+            }
+            QVERIFY2(shortest < 0.00015, qPrintable(QStringLiteral("band %1: %2").arg(k).arg(shortest)));
+        }
     }
 
     /// A box: its plan's triangles swept through its divisions.

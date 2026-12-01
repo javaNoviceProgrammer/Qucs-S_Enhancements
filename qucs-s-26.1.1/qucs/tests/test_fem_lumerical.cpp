@@ -547,6 +547,26 @@ private slots:
         QVERIFY(gen && gen->prop(QStringLiteral("@dataset")) && gen->prop(QStringLiteral("@dataset"))->field(QStringLiteral("G")));
         const lum::Object* solver = object(sc, QStringLiteral("charge"));
         QVERIFY(solver && near(solver->number(QStringLiteral("max edge length")), slow ? 0.08e-6 : 0.04e-6, 1e-12));
+        // (Its least edge the mesh's least: a boundary's Size feature under
+        // the preset's smallest, the oxide's surface at 0.1 nm, its least,
+        // not that smallest.)
+        {
+            QJsonObject sized = o, component = o.value(QStringLiteral("components")).toArray().at(0).toObject(),
+                        mesh = component.value(QStringLiteral("mesh")).toObject();
+            QJsonArray features = mesh.value(QStringLiteral("features")).toArray();
+            features.append(QJsonDocument::fromJson(R"({"type": "size", "level": "boundary", "hmax": "0.0001",
+                "selection": {"between": [["si"], ["ox"]]}})").object());
+            mesh.insert(QStringLiteral("features"), features);
+            component.insert(QStringLiteral("mesh"), mesh);
+            sized.insert(QStringLiteral("components"), QJsonArray{component});
+            const LumericalScript fine = exported(modelOf(sized, QStringLiteral("graded.qfem")), QStringLiteral("lumericalcharge"));
+            QVERIFY2(fine.error.isEmpty(), qPrintable(fine.error));
+            const lum::Scene fs = lum::readScript(fine.text, QStringLiteral("x.lsf"));
+            const lum::Object* fineSolver = object(fs, QStringLiteral("charge"));
+            QVERIFY(fineSolver && near(fineSolver->number(QStringLiteral("max edge length")), slow ? 0.08e-6 : 0.04e-6, 1e-12));
+            QVERIFY2(near(fineSolver->number(QStringLiteral("min edge length")), 1e-10, 1e-9),
+                     qPrintable(QStringLiteral("%1 (%2 unsized)").arg(fineSolver->number(QStringLiteral("min edge length"))).arg(solver->number(QStringLiteral("min edge length")))));
+        }
         QVERIFY(!sc.carried.isEmpty());
         QVERIFY2(s.notes.join(QLatin1Char('\n')).contains(QLatin1String("light: its G sampled with the model's parameters as they are (Pin 1e-3[W])")),
                  qPrintable(s.notes.join(QLatin1Char('\n'))));

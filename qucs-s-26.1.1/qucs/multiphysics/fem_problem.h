@@ -684,7 +684,8 @@ bool scalarTerminalMatrices(Solution& solution, int field, const QStringList& te
 /// - a reverse recovery's current 71 % short at 3 ns at rtol 1e-3 and 12 %
 /// at 1e-5, measured against fixed steps of 10 ps; so measured, 1.7 % and
 /// 0.0 %. Its floor: at 1e-5 of the largest, the recovery's tail, 1e-9 of
-/// its peak, 88 % short at 70 ns. Its rounding: none, rtol 1e-4 of the
+/// its peak, 94 % short at 70 ns at rtol 1e-3, 56 % at 1e-4, against the
+/// same fixed steps. Its rounding: none, rtol 1e-4 of the
 /// tail at 27 ns under its noise, the step made smaller till it was too
 /// small. Below about 1e-9 of the peak the tail's accuracy is the
 /// rounding's, not rtol's: 2.9 % short at 70 ns even at rtol 1e-5.)

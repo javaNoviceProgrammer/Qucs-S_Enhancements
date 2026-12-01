@@ -850,13 +850,15 @@ void TestFemEngine::aSizeUnderThePresetsSmallestIsMet()
 {
     // A film of 20 by 2 nm on a strip of 2 µm (the normal preset's smallest
     // element 0.6 nm), and 1 µm from it a slit of 0.2 nm between two pads
-    // with no size of their own.
+    // with no size of their own; 0.8 µm from it, in the bulk, a sliver whose
+    // tip is 1.4°.
     auto build = [](const QString& features, const QString& mesh = QString()) {
         const Model m = modelOf(QStringLiteral(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "um", "geometry": [
             {"type": "rectangle", "label": "bulk", "position": ["0", "0"], "size": ["2", "0.2"]},
             {"type": "rectangle", "label": "film", "position": ["0.5", "0.2"], "size": ["0.02", "0.002"]},
             {"type": "rectangle", "label": "padA", "position": ["1.5", "0.2"], "size": ["0.1", "0.05"]},
-            {"type": "rectangle", "label": "padB", "position": ["1.6002", "0.2"], "size": ["0.1", "0.05"]}],
+            {"type": "rectangle", "label": "padB", "position": ["1.6002", "0.2"], "size": ["0.1", "0.05"]},
+            {"type": "polygon", "label": "tip", "points": [["1.3", "0.05"], ["1.5", "0.05"], ["1.5", "0.055"]]}],
             "mesh": {"size": "normal" %1, "features": [%2]}}]})")
                                     .arg(mesh, features)
                                     .toUtf8());
@@ -902,7 +904,7 @@ void TestFemEngine::aSizeUnderThePresetsSmallestIsMet()
             }
         return longest;
     };
-    const QRectF film(0.5, 0.2, 0.02, 0.002), pads(1.5, 0.2, 0.2002, 0.05);
+    const QRectF film(0.5, 0.2, 0.02, 0.002), pads(1.5, 0.2, 0.2002, 0.05), tip(1.29, 0.045, 0.02, 0.01);
     const QString domain = QStringLiteral(R"({"type": "size", "label": "Fine Film", "level": "domain", "hmax": "0.0001", "selection": {"only": ["film"]}})");
     const MeshBuild unsized = build(QString());
     QVERIFY2(unsized.mesh, qPrintable(unsized.error));
@@ -912,11 +914,25 @@ void TestFemEngine::aSizeUnderThePresetsSmallestIsMet()
     const double metLongest = longestIn(met, film);
     QVERIFY2(metLongest > 0 && metLongest < 0.00015, qPrintable(QString::number(metLongest)));
     QVERIFY2(met.warnings.join(QLatin1Char(' ')).indexOf(QLatin1String("hmin")) < 0, qPrintable(met.warnings.join(QLatin1String("; "))));
-    // The slit far from it as without it: its narrow region still no finer
-    // than the preset's smallest (lowered for all, 3,905 triangles over the
-    // mesh became 7,332).
+    // Its own angles good though the angles' floor is the preset's smallest.
+    double filmAngle = 180;
+    for (const auto& tri : met.mesh->triangles) {
+        const QPointF p[3] = {met.mesh->nodes[std::size_t(tri[0])], met.mesh->nodes[std::size_t(tri[1])], met.mesh->nodes[std::size_t(tri[2])]};
+        if (!film.contains((p[0] + p[1] + p[2]) / 3)) continue;
+        for (int k = 0; k < 3; ++k) {
+            const QLineF u(p[k], p[(k + 1) % 3]), v(p[k], p[(k + 2) % 3]);
+            filmAngle = std::min(filmAngle, std::min(u.angleTo(v), v.angleTo(u)));
+        }
+    }
+    QVERIFY2(filmAngle > 25, qPrintable(QString::number(filmAngle)));
+    // The slit and the tip far from it as without it: the slit's narrow
+    // region and the tip's angles refined no finer than the preset's smallest
+    // (lowered for all, 1,948 triangles about the slit became 5,847; the
+    // angles' floor the Size feature's, 182 about the tip became 685).
     const int slitUnsized = countIn(unsized, pads), slitMet = countIn(met, pads);
     QVERIFY2(slitUnsized > 0 && slitMet < 1.15 * slitUnsized, qPrintable(QStringLiteral("%1 against %2").arg(slitMet).arg(slitUnsized)));
+    const int tipUnsized = countIn(unsized, tip), tipMet = countIn(met, tip);
+    QVERIFY2(tipUnsized > 0 && tipMet < 1.15 * tipUnsized, qPrintable(QStringLiteral("%1 against %2").arg(tipMet).arg(tipUnsized)));
     // A boundary's and a point's sizes under it: met too.
     const MeshBuild top = build(QStringLiteral(R"({"type": "size", "level": "boundary", "hmax": "0.0001", "selection": {"box": [0.499, 0.2019, 0.521, 0.2021]}})"));
     QVERIFY2(top.mesh, qPrintable(top.error));
