@@ -2002,6 +2002,10 @@ private slots:
         asked.limit = e.bytes() / 2;
         r = solveStudy3(m, ps, mb.mesh, {}, {}, asked);
         QVERIFY(!r.solution);
+        // (Refused from the mesh alone, before its solution and their spaces
+        // were made - nothing of it logged; after them, an 8-million-node
+        // mesh's took 2.4 GB more to be refused.)
+        QVERIFY2(r.log.isEmpty() && int(r.estimates.size()) == 1, qPrintable(r.log.join(QLatin1Char('\n'))));
         QVERIFY2(r.error.contains(QStringLiteral("past the limit of %1").arg(bytesText(asked.limit))) && r.error.contains(QStringLiteral("a coarser mesh"))
                      && r.error.contains(QStringLiteral("force")),
                  qPrintable(r.error));

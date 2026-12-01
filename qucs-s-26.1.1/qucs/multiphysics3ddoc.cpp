@@ -1014,10 +1014,12 @@ void Multiphysics3DDoc::startJob(bool mesh, bool solve)
             // (A solve's mesh made first, where it has none: its first part.)
             const double meshShare = job->solve ? 0.3 : 1.0;
             if ((job->mesh || job->solve) && !job->givenMesh) {
+                // (Held to the limit a solve is, unless a solve is forced past
+                // it - a mesh alone not, whatever the last solve asked.)
                 job->meshBuild = buildMesh3(job->model, *job->parameters, job->topology, [job, meshShare](double fraction, const QString&) {
                     job->permille = int(1000 * meshShare * fraction);
                     return !job->cancel.load();
-                });
+                }, job->solve && job->asked.force ? 0.0 : job->asked.limit);
                 if (!job->meshBuild.mesh || job->cancel) return;
                 job->givenMesh = job->meshBuild.mesh;
                 // (A mesh made alone: what a solve on it would hold and take.)

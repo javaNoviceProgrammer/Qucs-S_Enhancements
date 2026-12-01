@@ -76,7 +76,8 @@ int componentsOf(const QString& type);
 
 /// Each enabled physics of \a model on \a mesh, each on its order's space
 /// (made once an order), solved by \a solver.
-std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver = {});
+std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver = {},
+                                 const Node* study = nullptr);
 
 /// A study's peak: its largest physics' (each solves alone and lets go of
 /// its system).

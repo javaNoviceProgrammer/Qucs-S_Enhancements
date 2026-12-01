@@ -2534,6 +2534,26 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         out.error = studyTag.isEmpty() ? tr("the model has no study") : tr("there is no study %1").arg(studyTag);
         return out;
     }
+    // Estimated from the mesh alone first (as fem_build says of it): past the
+    // limit, refused before the solution, its fields and their spaces are
+    // made - a mesh of 8 million nodes took 2.4 GB more to be refused after
+    // them. (What it says past this - a full wave's, a physics' own solver -
+    // is estimated again below, as it is solved.)
+    if (asked.limit > 0 && !asked.force) {
+        QString solver = asked.solver;
+        if (solver.isEmpty())
+            for (const Node& step : study->children)
+                if (step.enabled && step.type != QLatin1String("sweep")) {
+                    solver = step.text(QStringLiteral("solver"));
+                    break;
+                }
+        std::vector<Estimate3> first = estimate3(model, mesh, solver, study);
+        if (const QString past = pastTheLimit(first, asked.limit); !past.isEmpty()) {
+            out.estimates = std::move(first);
+            out.error = past;
+            return out;
+        }
+    }
     auto s = std::make_shared<Solution3>(model, parameters, mesh);
     s->studyTag = study->tag;
     // Each physics a field, on a space of its order (one space an order).
@@ -2878,7 +2898,7 @@ StudyRun3 runStudy3(const Model& model, std::shared_ptr<ParameterScope> paramete
     const Node* sweep = nullptr;
     for (const Node& c : study->children)
         if (c.type == QLatin1String("sweep") && c.enabled) sweep = &c;
-    auto meshOf = [&model, &run](const ParameterScope& ps, std::shared_ptr<const Topology3> topo, const Progress& p,
+    auto meshOf = [&model, &run, &asked](const ParameterScope& ps, std::shared_ptr<const Topology3> topo, const Progress& p,
                                  std::shared_ptr<const Mesh3>* out) {
         if (!topo) {
             const GeometryBuild3 g = buildGeometry3(model, ps);
@@ -2889,7 +2909,7 @@ StudyRun3 runStudy3(const Model& model, std::shared_ptr<ParameterScope> paramete
             }
             topo = g.topology;
         }
-        const Mesh3Build m = buildMesh3(model, ps, topo, p);
+        const Mesh3Build m = buildMesh3(model, ps, topo, p, asked.force ? 0.0 : asked.limit);
         if (!m.mesh) {
             run.error = tr("the mesh: %1").arg(m.error);
             return false;

@@ -11,6 +11,7 @@
  * (at your option) any later version.
  */
 #include "fem3_mesh.h"
+#include "fem3_estimate.h"
 
 #include <QCoreApplication>
 
@@ -558,7 +559,7 @@ void adoptDomain(Mesh& target, const Mesh& master, int pd)
     target.computeStatistics();
 }
 
-Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters, std::shared_ptr<const Topology3> topology,
+Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters, std::shared_ptr<const Topology3> topology, double memoryLimit,
                             const Progress& progress)
 {
     Mesh3Build out;
@@ -855,6 +856,20 @@ Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters
                             .arg(double(MaxPrisms), 0, 'g', 3);
             return out;
         }
+        // And within the memory a solve is held to: a size feature's
+        // selection widened to every domain made 15.8 million prisms, under
+        // MaxPrisms, that held 3.6 GB where the limit was 4 - the solve then
+        // refused past it, the mesh kept.
+        if (const double bytes = prisms * MeshBytesPerPrism; memoryLimit > 0 && bytes > memoryLimit) {
+            out.error = tr("the mesh would take some %1 - about %2 prisms (%3 plan triangles, %4 heights) -, past the limit of %5 "
+                           "(Multiphysics 3D > Settings): a larger size, or fewer divisions across the heights")
+                            .arg(bytesText(bytes))
+                            .arg(prisms, 0, 'g', 3)
+                            .arg(triangles)
+                            .arg(H)
+                            .arg(bytesText(memoryLimit));
+            return out;
+        }
     }
     mesh->plan = planMeshes.front();
     // Each band's nodes, numbered by band, by height, then by plan node; its
@@ -990,12 +1005,12 @@ Mesh3Build buildMesh3Within(const Model& model, const ParameterScope& parameters
 } // namespace
 
 Mesh3Build buildMesh3(const Model& model, const ParameterScope& parameters, std::shared_ptr<const Topology3> topology,
-                      const Progress& progress)
+                      const Progress& progress, double memoryLimit)
 {
     // (Out of memory, a failed mesh: thrown in the mesh's thread, it was
     // uncaught and aborted Qucs-S.)
     try {
-        return buildMesh3Within(model, parameters, std::move(topology), progress);
+        return buildMesh3Within(model, parameters, std::move(topology), memoryLimit, progress);
     } catch (const std::bad_alloc&) {
         Mesh3Build out;
         out.error = tr("there was not memory enough for the mesh: a larger size makes a smaller one");
