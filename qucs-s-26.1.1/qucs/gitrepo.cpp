@@ -662,6 +662,23 @@ bool holdsRepository(const QString& root, const QString& rel)
     return it.hasNext();
 }
 
+// Whether \a a and \a b (from \a root), one name in two cases, are one file
+// on the disk: there under \a b's spelling, and its folder's listing not
+// holding both - a disk that tells cases apart lists two files.
+bool oneFile(const QString& root, const QString& a, const QString& b)
+{
+    if (!QFileInfo::exists(fileIn(root, b))) return false;
+    const QStringList names = QDir(QFileInfo(fileIn(root, a)).absolutePath())
+                                  .entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    const QString nameA = QFileInfo(a).fileName(), nameB = QFileInfo(b).fileName();
+    const auto listed = [&names](const QString& name) {
+        for (const QString& n : names)
+            if (lookupForm(n) == lookupForm(name)) return true;
+        return false;
+    };
+    return !(listed(nameA) && listed(nameB));
+}
+
 } // namespace
 
 Result discard(const QString& root, const QStringList& paths, QStringList* trashed, QStringList* leftAlone)
@@ -729,8 +746,9 @@ Result discard(const QString& root, const QStringList& paths, QStringList* trash
                 targets << e.path;
             }
             // (A repository of its own in it - a library cloned in, a project
-            // made one -, its history and work: left, as git clean -d leaves
-            // it.)
+            // made one -, its history and work: the folder left whole, what is
+            // beside the repository in it too. git clean -d would take that,
+            // and skip the repository alone.)
             for (const QString& t : std::as_const(targets)) {
                 if (!holdsRepository(root, t)) toTrash << t;
                 else if (leftAlone != nullptr) *leftAlone << (QFileInfo(fileIn(root, t)).isDir() ? t + QLatin1Char('/') : t);
@@ -758,7 +776,7 @@ Result discard(const QString& root, const QStringList& paths, QStringList* trash
     for (const QString& t : std::as_const(toTrash)) {
         for (const Entry& d : repo.entries) {
             if (d.staged != QLatin1Char('D') || d.path == t || lookupForm(d.path).compare(lookupForm(t), Qt::CaseInsensitive) != 0) continue;
-            if (!QFileInfo::exists(fileIn(root, d.path))) continue;   // (two files: a disk that tells cases apart)
+            if (!oneFile(root, t, d.path)) continue;
             restore.removeAll(d.path);
             if (!restoreAfter.contains(d.path)) restoreAfter << d.path;
         }

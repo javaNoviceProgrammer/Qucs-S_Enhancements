@@ -521,8 +521,8 @@ QJsonObject QucsControl::gitDiscard(const QJsonObject& args)
         QJsonArray left;
         for (const QString& l : std::as_const(leftAlone))
             left.append(QJsonObject{{QStringLiteral("path"), l},
-                                    {QStringLiteral("why"), tr("a repository of its own, or one is in it: its history and work are not "
-                                                              "thrown away (as git clean -d leaves one)")}});
+                                    {QStringLiteral("why"), tr("a repository of its own, or one is in it: left whole, its history and work "
+                                                              "not thrown away, nor what is beside it in the folder")}});
         o.insert(QStringLiteral("not discarded"), left);
     }
     return jsonResult(o);
