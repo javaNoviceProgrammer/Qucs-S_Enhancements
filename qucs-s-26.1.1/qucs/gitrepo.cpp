@@ -16,6 +16,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -647,7 +648,23 @@ Result unstage(const QString& root, const QStringList& paths)
     return run(root, withPaths({QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("HEAD")}, rel));
 }
 
-Result discard(const QString& root, const QStringList& paths, QStringList* trashed)
+namespace {
+
+// Whether the untracked folder \a rel (from \a root) holds a repository of
+// its own: a .git - a folder, or a linked worktree's or a submodule's file -
+// in it, at any depth. (A link is not followed: the link alone would go.)
+bool holdsRepository(const QString& root, const QString& rel)
+{
+    const QFileInfo what(fileIn(root, rel));
+    if (what.isSymLink() || !what.isDir()) return false;
+    QDirIterator it(what.filePath(), {QStringLiteral(".git")}, QDir::Dirs | QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    return it.hasNext();
+}
+
+} // namespace
+
+Result discard(const QString& root, const QStringList& paths, QStringList* trashed, QStringList* leftAlone)
 {
     Result r;
     r.exitCode = 0;
@@ -711,9 +728,17 @@ Result discard(const QString& root, const QStringList& paths, QStringList* trash
             } else {
                 targets << e.path;
             }
-            toTrash << targets;
+            // (A repository of its own in it - a library cloned in, a project
+            // made one -, its history and work: left, as git clean -d leaves
+            // it.)
+            for (const QString& t : std::as_const(targets)) {
+                if (!holdsRepository(root, t)) toTrash << t;
+                else if (leftAlone != nullptr) *leftAlone << (QFileInfo(fileIn(root, t)).isDir() ? t + QLatin1Char('/') : t);
+            }
         } else if (e.conflicted ? !inHead(root, e.path)   // (HEAD's alone decides: AA is in it, DU not)
-                                : (!head || e.staged == QLatin1Char('A') || e.staged == QLatin1Char('C') || e.staged == QLatin1Char('R'))) {
+                                : (!head || e.staged == QLatin1Char('A') || e.staged == QLatin1Char('C') || e.staged == QLatin1Char('R')
+                                   // (git add -N: in the index, not in HEAD)
+                                   || (e.staged == QLatin1Char('.') && e.unstaged == QLatin1Char('A')))) {
             forget << e.path;   // not in HEAD: out of the index, then to the trash
             toTrash << e.path;
             if (e.staged == QLatin1Char('R') && !e.from.isEmpty()) restore << e.from;
@@ -725,6 +750,19 @@ Result discard(const QString& root, const QStringList& paths, QStringList* trash
     // Keep the File - it is two entries, deleted and untracked: it goes back
     // as HEAD has it, and that is not then taken to the trash.)
     for (const QString& p : std::as_const(restore)) toTrash.removeAll(p);
+    // A case-only rename unstaged, on a disk that takes either spelling: the
+    // old name deleted, the new untracked - one file. The new one to the
+    // trash first, then the old one back as HEAD has it (the other way round,
+    // the file brought back would go to the trash).
+    QStringList restoreAfter;
+    for (const QString& t : std::as_const(toTrash)) {
+        for (const Entry& d : repo.entries) {
+            if (d.staged != QLatin1Char('D') || d.path == t || lookupForm(d.path).compare(lookupForm(t), Qt::CaseInsensitive) != 0) continue;
+            if (!QFileInfo::exists(fileIn(root, d.path))) continue;   // (two files: a disk that tells cases apart)
+            restore.removeAll(d.path);
+            if (!restoreAfter.contains(d.path)) restoreAfter << d.path;
+        }
+    }
     if (!forget.isEmpty()) {
         const Result f = run(root, withPaths({QStringLiteral("rm"), QStringLiteral("--cached"), QStringLiteral("-q"), QStringLiteral("-f"),
                                               QStringLiteral("-r")}, forget));
@@ -748,6 +786,11 @@ Result discard(const QString& root, const QStringList& paths, QStringList* trash
     if (!failed.isEmpty()) {
         r.exitCode = 1;
         r.err = tr("error: could not be moved to the trash: %1").arg(failed.join(QStringLiteral(", ")));
+        return r;
+    }
+    if (!restoreAfter.isEmpty()) {
+        const Result c = run(root, withPaths({QStringLiteral("checkout"), QStringLiteral("HEAD")}, restoreAfter));
+        if (!c.ok()) return c;
     }
     return r;
 }
@@ -924,6 +967,16 @@ bool isBranchName(const QString& name)
 {
     if (name.isEmpty() || optionLike(name)) return false;
     return outsideAny({QStringLiteral("check-ref-format"), QStringLiteral("refs/heads/") + name}).ok();
+}
+
+QString pushedTo(const QString& root)
+{
+    const Result up = run(root, {QStringLiteral("rev-parse"), QStringLiteral("--abbrev-ref"), QStringLiteral("--symbolic-full-name"),
+                                 QStringLiteral("@{upstream}")}, true, 15000);
+    if (!up.ok() || up.out.trimmed().isEmpty()) return {};
+    const Result in = run(root, {QStringLiteral("merge-base"), QStringLiteral("--is-ancestor"), QStringLiteral("HEAD"), QStringLiteral("@{upstream}")},
+                          true, 15000);
+    return in.ok() ? up.out.trimmed() : QString();
 }
 
 bool knowsWho(const QString& root)

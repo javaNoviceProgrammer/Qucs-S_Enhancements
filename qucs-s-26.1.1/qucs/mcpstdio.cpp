@@ -12,6 +12,7 @@
 #include "mcpstdio.h"
 
 #include "claudejobs.h"
+#include "gitrepo.h"
 
 #include "main.h"
 #include "mcpserver.h"
@@ -39,6 +40,7 @@
 #define QUCS_DUP2 _dup2
 #define QUCS_FILENO _fileno
 #else
+#include <poll.h>
 #include <unistd.h>
 #define QUCS_DUP dup
 #define QUCS_DUP2 dup2
@@ -188,15 +190,39 @@ int runStdio(QApplication& app, QucsApp* window, QTimer* startupCloser)
     // Lines in on a thread of their own (stdin signals on no platform's
     // event loop alike), each handled on the main thread; at its end, the
     // server ends.
-    std::thread reader([server, take, pending, finish] {
+    // Its input over with answers still owed: the client may be waiting for
+    // them (it sent its last request), or gone - its end of the answers'
+    // pipe closed too. Gone, what it waited for is stopped (a clone could
+    // take ten minutes, and its git outlive the server) and the server ends.
+    const auto watchTheClient = [server, window, pending, finish, fd] {
+#ifndef Q_OS_WIN
+        auto* watch = new QTimer(server);
+        watch->setInterval(250);
+        QObject::connect(watch, &QTimer::timeout, server, [watch, window, pending, finish, fd] {
+            pollfd answers{fd, POLLOUT, 0};
+            if (::poll(&answers, 1, 0) <= 0 || (answers.revents & (POLLHUP | POLLERR)) == 0) return;
+            watch->stop();
+            const QList<qucs_s::git::Job*> jobs = window->findChildren<qucs_s::git::Job*>();
+            fprintf(stderr, "qucs-s --mcp-server: the client is gone; %d git job(s) stopped\n", int(jobs.size()));
+            for (qucs_s::git::Job* job : jobs) delete job;   // (its git stopped, as Cancel stops it)
+            pending->open = 0;
+            finish();
+        });
+        watch->start();
+#else
+        Q_UNUSED(server) Q_UNUSED(window) Q_UNUSED(pending) Q_UNUSED(finish) Q_UNUSED(fd)
+#endif
+    };
+    std::thread reader([server, take, pending, finish, watchTheClient] {
         std::string line;
         while (std::getline(std::cin, line)) {
             const QByteArray bytes = QByteArray::fromStdString(line);
             QMetaObject::invokeMethod(server, [take, bytes] { take(bytes); }, Qt::QueuedConnection);
         }
-        QMetaObject::invokeMethod(server, [pending, finish] {
+        QMetaObject::invokeMethod(server, [pending, finish, watchTheClient] {
             pending->ended = true;
             finish();
+            if (pending->open > 0) watchTheClient();
         }, Qt::QueuedConnection);
     });
     reader.detach();

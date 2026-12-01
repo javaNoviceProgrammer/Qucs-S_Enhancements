@@ -431,6 +431,18 @@ void CommitDialog::commitNow(bool push)
         return;
     }
     if (!Commands::instance()->knowsWho(a_root)) return;
+    if (const QString upstream = amend ? pushedTo(a_root) : QString(); !upstream.isEmpty()) {
+        QMessageBox box(QMessageBox::Warning, tr("Amend"),
+                        tr("The last commit is on %1 already. Amending rewrites it: the next push is refused, and a pull "
+                           "would merge it with its amended copy.").arg(upstream),
+                        QMessageBox::NoButton, this);
+        box.setObjectName(QStringLiteral("gitAmendPushedQuestion"));
+        QPushButton* anyway = box.addButton(tr("Amend Anyway"), QMessageBox::DestructiveRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() != anyway) return;
+    }
     // (A merge's commit records it with nothing staged: each file resolved
     // as the branch had it.)
     if (a_staged->count() == 0 && !amend && !a_merging) {
@@ -877,9 +889,12 @@ void Commands::discard(const QString& root, const QStringList& paths)
     box.setDefaultButton(QMessageBox::Cancel);
     box.exec();
     if (box.clickedButton() != yes) return;
-    QStringList trashed;
-    if (report(git::discard(root, paths, &trashed), tr("Discard Changes")))
-        done(root, paths.isEmpty() ? tr("Discarded every change") : tr("Discarded the changes of %1").arg(namesOf(paths)));
+    QStringList trashed, leftAlone;
+    if (!report(git::discard(root, paths, &trashed, &leftAlone), tr("Discard Changes"))) return;
+    QString said = paths.isEmpty() ? tr("Discarded every change") : tr("Discarded the changes of %1").arg(namesOf(paths));
+    if (!leftAlone.isEmpty())
+        said += QStringLiteral("; ") + tr("left %1: a repository of its own").arg(leftAlone.join(QStringLiteral(", ")));
+    done(root, said);
 }
 
 void Commands::showDiff(const QString& root, const QString& path, DiffOf of)
