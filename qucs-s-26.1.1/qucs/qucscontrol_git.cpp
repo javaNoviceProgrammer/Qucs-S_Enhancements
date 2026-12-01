@@ -38,6 +38,23 @@ namespace git = qucs_s::git;
 
 namespace {
 
+// A list for Claude, its first few hundred: 30,000 untracked files were a
+// 390 KB answer, their discard 4.4 MB. The rest counted, as "<key> not
+// listed".
+constexpr qsizetype kListed = 300;
+
+void putListed(QJsonObject& o, const QString& key, const QJsonArray& list)
+{
+    if (list.size() <= kListed) {
+        o.insert(key, list);
+        return;
+    }
+    QJsonArray first;
+    for (qsizetype i = 0; i < kListed; ++i) first.append(list.at(i));
+    o.insert(key, first);
+    o.insert(key + QStringLiteral(" not listed"), int(list.size() - kListed));
+}
+
 // Why git cannot make a commit, a stash or an annotated tag in \a root:
 // it has no name and email of its own (none made up from the computer's
 // name, nor a dialog Claude cannot answer) - else empty.
@@ -230,11 +247,11 @@ QJsonObject QucsControl::gitState(const QString& root)
         }
         if (e.unstaged != QLatin1Char('.')) unstaged.append(QJsonObject{{QStringLiteral("path"), e.path}, {QStringLiteral("state"), what(e.unstaged)}});
     }
-    o.insert(QStringLiteral("staged"), staged);
-    o.insert(QStringLiteral("not staged"), unstaged);
-    o.insert(QStringLiteral("untracked"), untracked);
+    putListed(o, QStringLiteral("staged"), staged);
+    putListed(o, QStringLiteral("not staged"), unstaged);
+    putListed(o, QStringLiteral("untracked"), untracked);
     if (!conflicts.isEmpty()) {
-        o.insert(QStringLiteral("conflicts"), conflicts);
+        putListed(o, QStringLiteral("conflicts"), conflicts);
         QJsonArray kept;
         for (const QJsonValue& c : std::as_const(conflicts))
             if (const QString file = git::fileIn(r.root, c.toString()); a_app->keptInConflict(file)) kept.append(native(file));
@@ -490,15 +507,23 @@ QJsonObject QucsControl::gitDiscard(const QJsonObject& args)
     if (paths.isEmpty() && !all) return errorResult(tr("Which files? ('paths', or 'all': every change)"));
     if (root.isEmpty()) return errorResult(error);
     if (const QString why = all ? QString() : outsideOf(root, paths); !why.isEmpty()) return errorResult(why);
-    QStringList trashed;
-    const git::Result r = git::discard(root, all ? QStringList() : paths, &trashed);
+    QStringList trashed, leftAlone;
+    const git::Result r = git::discard(root, all ? QStringList() : paths, &trashed, &leftAlone);
     if (!r.ok()) return errorResult(tr("git could not discard them: %1").arg(r.error()));
     QJsonObject o = gitState(root);
     reloadGitChanged(root, &o);
     if (!trashed.isEmpty()) {
         QJsonArray where;
         for (const QString& t : std::as_const(trashed)) where.append(native(t));
-        o.insert(QStringLiteral("to the trash"), where);
+        putListed(o, QStringLiteral("to the trash"), where);
+    }
+    if (!leftAlone.isEmpty()) {
+        QJsonArray left;
+        for (const QString& l : std::as_const(leftAlone))
+            left.append(QJsonObject{{QStringLiteral("path"), l},
+                                    {QStringLiteral("why"), tr("a repository of its own, or one is in it: its history and work are not "
+                                                              "thrown away (as git clean -d leaves one)")}});
+        o.insert(QStringLiteral("not discarded"), left);
     }
     return jsonResult(o);
 }
@@ -546,6 +571,13 @@ void QucsControl::gitCommit(const QJsonObject& args, const Done& done)
     }
     if (const QString why = noOneToMakeIt(root); !why.isEmpty()) {
         done(errorResult(why));
+        return;
+    }
+    // (Rewritten, the next push would be refused, and a pull would merge the
+    // commit and its amended copy.)
+    if (const QString upstream = amend ? git::pushedTo(root) : QString(); !upstream.isEmpty()) {
+        done(errorResult(tr("The last commit is on %1 already: amending would rewrite it, and the next push be refused. "
+                            "Make a new commit (git_commit without 'amend').").arg(upstream)));
         return;
     }
     QStringList commitArgs{QStringLiteral("commit"), QStringLiteral("-F"), QStringLiteral("-")};
@@ -623,7 +655,10 @@ QJsonObject QucsControl::gitBranch(const QJsonObject& args)
             }
             (b.remote ? remote : local).append(o);
         }
-        return jsonResult(QJsonObject{{QStringLiteral("repository"), native(root)}, {QStringLiteral("local"), local}, {QStringLiteral("remote"), remote}});
+        QJsonObject o{{QStringLiteral("repository"), native(root)}};
+        putListed(o, QStringLiteral("local"), local);
+        putListed(o, QStringLiteral("remote"), remote);
+        return jsonResult(o);
     }
     if (name.isEmpty() && action != QLatin1String("rename")) return errorResult(tr("Which branch? ('name')"));
     git::Result r;
@@ -742,7 +777,10 @@ void QucsControl::gitRemote(const QJsonObject& args, const Done& done)
 QJsonObject QucsControl::gitStash(const QJsonObject& args)
 {
     const QString action = args.value(QLatin1String("action")).toString(QStringLiteral("list"));
-    const int index = std::max(0, args.value(QLatin1String("index")).toInt(0));
+    const int index = args.value(QLatin1String("index")).toInt(0);
+    // (Not taken as 0: pop and drop would act on a stash not named.)
+    if (index < 0 && action != QLatin1String("list") && action != QLatin1String("push"))
+        return errorResult(tr("A stash's 'index' is 0 or more (git_stash list gives them)."));
     QString error;
     const QString root = gitRootOf(args.value(QLatin1String("path")).toString(), &error);
     if (root.isEmpty()) return errorResult(error);

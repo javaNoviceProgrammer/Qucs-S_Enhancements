@@ -144,8 +144,10 @@ Result stage(const QString& root, const QStringList& paths);
 Result unstage(const QString& root, const QStringList& paths);
 /// Throws their changes away: a file git knows is put back as HEAD has
 /// it; one it does not (untracked, or only added) goes to the trash - \a
-/// trashed says where. Everything when \a paths is empty.
-Result discard(const QString& root, const QStringList& paths, QStringList* trashed = nullptr);
+/// trashed says where. Everything when \a paths is empty. An untracked
+/// folder that is, or holds, a repository of its own is left as it is,
+/// and named in \a leftAlone.
+Result discard(const QString& root, const QStringList& paths, QStringList* trashed = nullptr, QStringList* leftAlone = nullptr);
 /// Commits what is staged with \a message - \a only those paths, staged
 /// first, when given; \a amend: in place of the last commit.
 Result commit(const QString& root, const QString& message, bool amend = false, const QStringList& only = {});
@@ -170,6 +172,9 @@ Result setGlobalSetting(const QString& key, const QString& value);
 /// The branch a new repository starts on: git's init.defaultBranch, else
 /// "main" (git's own would be "master").
 QString firstBranch();
+/// The upstream of the branch checked out in \a root when it has the last
+/// commit already (pushed: amending it would rewrite it), else empty.
+QString pushedTo(const QString& root);
 /// Whether \a name may be a branch's.
 bool isBranchName(const QString& name);
 /// Whether git has a name and an email to make a commit with in \a root,

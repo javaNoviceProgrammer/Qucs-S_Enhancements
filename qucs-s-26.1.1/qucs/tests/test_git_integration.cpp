@@ -40,6 +40,7 @@
 #include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QElapsedTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 
@@ -1813,6 +1814,215 @@ private slots:
         QCOMPARE(qucs_s::git::setting("user.email"), QStringLiteral("new@example.com"));
         QVERIFY(qucs_s::git::knowsWho(repo));
         d->close();
+    }
+
+
+    // Discard All - Claude's and the window's - and an untracked folder
+    // discarded by its name leave a repository of its own inside alone (a
+    // library cloned in, a project made one): said, not trashed, its
+    // history and work with it. git clean -d skips one alike.
+    void discardLeavesANestedRepositoryAlone()
+    {
+        const QString outer = makeRepo("nested-outer");
+        QVERIFY(!outer.isEmpty());
+        const QString inner = outer + "/inner";
+        QVERIFY(QDir().mkpath(inner));
+        QVERIFY(!gitIn(inner, {"init", "-q"}).isNull());
+        QVERIFY(write(inner + "/work.txt", "work\n"));
+        QVERIFY(QDir().mkpath(outer + "/vendor/lib"));
+        QVERIFY(!gitIn(outer + "/vendor/lib", {"init", "-q"}).isNull());
+        QVERIFY(write(outer + "/vendor/lib/l.txt", "l\n"));
+        QVERIFY(write(outer + "/vendor/readme.txt", "r\n"));
+        // (A linked worktree's .git is a file: one of its own all the same.)
+        QVERIFY(!gitIn(inner, {"commit", "-q", "--allow-empty", "-m", "inner"}).isNull());
+        QVERIFY(!gitIn(inner, {"worktree", "add", "-q", "-b", "w", outer + "/linked"}).isNull());
+        QVERIFY(write(outer + "/loose.txt", "loose\n"));
+        QVERIFY(write(outer + "/a.txt", "changed\n"));
+        QJsonObject r = call("git_discard", {{"path", outer}, {"all", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(QFileInfo::exists(inner + "/work.txt"));
+        QVERIFY(QFileInfo::exists(outer + "/vendor/lib/l.txt"));
+        QVERIFY(QFileInfo::exists(outer + "/linked/.git"));
+        QVERIFY(!QFileInfo::exists(outer + "/loose.txt"));
+        QCOMPARE(readAll(outer + "/a.txt"), QByteArray("one\ntwo\nthree\n"));
+        QStringList left;
+        for (const QJsonValue& v : json(r).value("not discarded").toArray()) left << v.toObject().value("path").toString();
+        left.sort();
+        QCOMPARE(left, QStringList({"inner/", "linked/", "vendor/"}));
+        QVERIFY2(text(r).contains("repository of its own"), qPrintable(text(r)));
+        // By its name: the same.
+        r = call("git_discard", {{"paths", QJsonArray{outer + "/vendor"}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(QFileInfo::exists(outer + "/vendor/lib/l.txt"));
+        // The window's Discard All: asked, then the same, and said.
+        QVERIFY(write(outer + "/loose.txt", "loose\n"));
+        QSignalSpy said(Commands::instance(), &Commands::message);
+        answerBox("gitDiscardQuestion", "Discard");
+        Commands::instance()->discard(outer, {});
+        QVERIFY(!QFileInfo::exists(outer + "/loose.txt"));
+        QVERIFY(QFileInfo::exists(inner + "/work.txt"));
+        QStringList messages;
+        for (const QList<QVariant>& m : said) messages << m.value(0).toString();
+        QVERIFY2(messages.join(' ').contains("inner/"), qPrintable(messages.join(" | ")));
+    }
+
+    // A file added with git add -N (intent to add: in the index, empty) is a
+    // new file to Discard: out of the index, to the trash - not restored
+    // from a HEAD that has none ("did not match any file").
+    void discardTakesAnIntentToAddFile()
+    {
+        const QString repo = makeRepo("intent");
+        QVERIFY(!repo.isEmpty());
+        for (const char* name : {"new.txt", "other.txt"}) {
+            QVERIFY(write(repo + "/" + name, "new\n"));
+            QVERIFY(!gitIn(repo, {"add", "-N", name}).isNull());
+        }
+        const QJsonObject r = call("git_discard", {{"paths", QJsonArray{repo + "/new.txt"}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(!QFileInfo::exists(repo + "/new.txt"));
+        QVERIFY(QFileInfo::exists(trash + "/new.txt"));
+        // The window's.
+        answerBox("gitDiscardQuestion", "Discard");
+        Commands::instance()->discard(repo, {repo + "/other.txt"});
+        QVERIFY(!QFileInfo::exists(repo + "/other.txt"));
+        QVERIFY(gitIn(repo, {"status", "--porcelain"}).isEmpty());
+    }
+
+    // A case-only rename on a disk that takes either spelling, unstaged
+    // (the old name deleted, the new one untracked: one file), its new
+    // spelling discarded: the file back as committed, not trashed with its
+    // deletion left staged.
+    void discardOfACaseOnlyRenameBringsTheFileBack()
+    {
+        const QString repo = makeRepo("case-rename");
+        QVERIFY(!repo.isEmpty());
+        if (!QFileInfo::exists(repo + "/A.TXT")) QSKIP("this disk tells a name's cases apart");
+        QVERIFY(!gitIn(repo, {"mv", "a.txt", "A.txt"}).isNull());
+        QVERIFY(!failed(call("git_unstage", {{"paths", QJsonArray{repo + "/A.txt"}}})));
+        QVERIFY(gitIn(repo, {"status", "--porcelain"}).contains("D  a.txt"));
+        const QJsonObject r = call("git_discard", {{"paths", QJsonArray{repo + "/A.txt"}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(gitIn(repo, {"status", "--porcelain"}), QString());
+        QVERIFY(QDir(repo).entryList(QDir::Files).contains("a.txt"));
+        QCOMPARE(readAll(repo + "/a.txt"), QByteArray("one\ntwo\nthree\n"));
+        // Every change discarded, the renamed file edited: the same, the
+        // edit in the trash (the new spelling trashed before the old one is
+        // brought back over it).
+        QVERIFY(!gitIn(repo, {"mv", "a.txt", "A.txt"}).isNull());
+        QVERIFY(!failed(call("git_unstage", {{"paths", QJsonArray{repo + "/A.txt"}}})));
+        QVERIFY(write(repo + "/A.txt", "edited\n"));
+        const QJsonObject all = call("git_discard", {{"path", repo}, {"all", true}});
+        QVERIFY2(!failed(all), qPrintable(text(all)));
+        QCOMPARE(gitIn(repo, {"status", "--porcelain"}), QString());
+        QCOMPARE(readAll(repo + "/a.txt"), QByteArray("one\ntwo\nthree\n"));
+        const QJsonArray where = json(all).value("to the trash").toArray();
+        QCOMPARE(where.size(), 1);
+        QCOMPARE(readAll(where.first().toString()), QByteArray("edited\n"));
+    }
+
+    // Amending a commit the upstream has: Claude's refused, the window's
+    // asked - it would be rewritten, and the next push refused. One not
+    // pushed yet: as before.
+    void amendingAPushedCommitIsAskedFirst()
+    {
+        const QString repo = makeRepo("amend-pushed");
+        QVERIFY(!repo.isEmpty());
+        const QString bare = canonical(dir.path()) + "/amend-pushed.git";
+        QVERIFY(QDir().mkpath(bare));
+        QVERIFY(!gitIn(bare, {"init", "-q", "--bare"}).isNull());
+        QVERIFY(!gitIn(repo, {"remote", "add", "origin", bare}).isNull());
+        QVERIFY(!gitIn(repo, {"push", "-q", "-u", "origin", "main"}).isNull());
+        const QString head = gitIn(repo, {"rev-parse", "HEAD"});
+        QJsonObject r = call("git_commit", {{"path", repo}, {"message", "first, amended"}, {"amend", true}});
+        QVERIFY(failed(r));
+        QVERIFY2(text(r).contains("origin/main"), qPrintable(text(r)));
+        QCOMPARE(gitIn(repo, {"rev-parse", "HEAD"}), head);
+        // The window's: asked; cancelled, then amended all the same.
+        Commands::instance()->commit(repo);
+        CommitDialog* d = nullptr;
+        for (const QPointer<QDialog>& w : Commands::instance()->openWindows())
+            if (auto* c = qobject_cast<CommitDialog*>(w.data()); c != nullptr && c->root() == repo) d = c;
+        QVERIFY(d != nullptr);
+        QSignalSpy committed(d, &CommitDialog::committed);
+        d->amendBox()->setChecked(true);
+        d->messageEdit()->setPlainText("first, amended");
+        answerBox("gitAmendPushedQuestion", "Cancel");
+        d->commitNow(false);
+        QVERIFY(Commands::instance()->runningJob() == nullptr);
+        QCOMPARE(gitIn(repo, {"rev-parse", "HEAD"}), head);
+        answerBox("gitAmendPushedQuestion", "Amend Anyway");
+        d->commitNow(false);
+        QVERIFY(committed.wait(30000));
+        QCOMPARE(log(repo).value(0).subject, QStringLiteral("first, amended"));
+        // Not pushed: not asked.
+        QVERIFY(write(repo + "/b.txt", "bee, again\n"));
+        QVERIFY(commit(repo, "local", false, {repo + "/b.txt"}).ok());
+        r = call("git_commit", {{"path", repo}, {"message", "local, amended"}, {"amend", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(log(repo).value(0).subject, QStringLiteral("local, amended"));
+        d->close();
+    }
+
+    // A clone or a fetch from git's fd transport ("fd::0") read a
+    // descriptor and waited out the whole limit: refused at once.
+    void theFdTransportIsRefused()
+    {
+        QElapsedTimer clock;
+        clock.start();
+        QJsonObject r = call("git_clone", {{"url", "fd::0"}, {"path", canonical(dir.path()) + "/fd-clone"}, {"timeout", 60}}, 70000);
+        QVERIFY(failed(r));
+        QVERIFY2(text(r).contains("not allowed"), qPrintable(text(r)));
+        const QString repo = makeRepo("fd-fetch");
+        QVERIFY(!repo.isEmpty());
+        QVERIFY(!gitIn(repo, {"remote", "add", "evil", "fd::0"}).isNull());
+        r = call("git_remote", {{"path", repo}, {"action", "fetch"}, {"name", "evil"}}, 70000);
+        QVERIFY(failed(r));
+        QVERIFY2(text(r).contains("not allowed"), qPrintable(text(r)));
+        QVERIFY2(clock.elapsed() < 20000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // A stash's index below 0 is refused, as one past the end is - not
+    // taken as stash 0, which pop and drop would act on.
+    void aNegativeStashIndexIsRefused()
+    {
+        const QString repo = makeRepo("stash-index");
+        QVERIFY(!repo.isEmpty());
+        QVERIFY(write(repo + "/a.txt", "changed\n"));
+        QVERIFY(!failed(call("git_stash", {{"path", repo}, {"action", "push"}})));
+        for (const char* action : {"drop", "pop", "apply", "show"}) {
+            const QJsonObject r = call("git_stash", {{"path", repo}, {"action", action}, {"index", -1}});
+            QVERIFY2(failed(r), action);
+        }
+        QCOMPARE(gitIn(repo, {"stash", "list"}).count('\n'), 0);
+        QVERIFY(!gitIn(repo, {"stash", "list"}).isEmpty());
+    }
+
+    // Claude's long lists are cut, the rest counted: git_status's,
+    // git_discard's trash and git_branch's - 30,000 untracked files gave
+    // 390 KB, their discard 4.4 MB.
+    void claudesLongListsAreCut()
+    {
+        const QString repo = makeRepo("long-lists");
+        QVERIFY(!repo.isEmpty());
+        for (int i = 0; i < 700; ++i) QVERIFY(write(repo + QStringLiteral("/u%1.txt").arg(i, 4, 10, QLatin1Char('0')), "u\n"));
+        QByteArray refs;
+        for (int i = 0; i < 700; ++i) refs += "create refs/heads/b" + QByteArray::number(i) + " HEAD\n";
+        QProcess p;
+        p.setWorkingDirectory(repo);
+        p.start(program(), {"update-ref", "--stdin"});
+        p.write(refs);
+        p.closeWriteChannel();
+        QVERIFY(p.waitForFinished(30000) && p.exitCode() == 0);
+        QJsonObject r = json(call("git_status", {{"path", repo}}));
+        QCOMPARE(r.value("untracked").toArray().size(), 300);
+        QCOMPARE(r.value("untracked not listed").toInt(), 400);
+        r = json(call("git_branch", {{"path", repo}, {"action", "list"}}));
+        QCOMPARE(r.value("local").toArray().size(), 300);
+        QCOMPARE(r.value("local not listed").toInt(), 401);
+        r = json(call("git_discard", {{"path", repo}, {"all", true}}));
+        QCOMPARE(r.value("to the trash").toArray().size(), 300);
+        QCOMPARE(r.value("to the trash not listed").toInt(), 400);
+        QCOMPARE(QDir(repo).entryList({"u*.txt"}, QDir::Files).size(), 0);
     }
 
     // The History closed while a commit's menu is up: the menu goes with

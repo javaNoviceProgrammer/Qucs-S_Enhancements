@@ -24,6 +24,7 @@
 #include <QTableWidget>
 #include <QToolButton>
 #include <QProcess>
+#include <QElapsedTimer>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -50,7 +51,13 @@
 #include "extsimkernels/spicecompat.h"
 
 #ifndef Q_OS_WIN
+#include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
 #endif
 
 using qucs_s::mcp::Server;
@@ -1841,6 +1848,139 @@ private slots:
         const QJsonObject map = answers.value(6).value("result").toObject().value("structuredContent").toObject();
         QVERIFY2(QJsonDocument(map.value("lines").toArray()).toJson().contains("R1"), qPrintable(QJsonDocument(answers.value(6)).toJson()));
         QCOMPARE(answers.value(7).value("error").toObject().value("code").toInt(), -32601);
+    }
+
+
+    // The client gone - its end of both pipes closed - while a git job
+    // runs (a clone, ten minutes at most): the server stops the job's git
+    // and ends, not waiting it out, nor leaving the git running. Its input
+    // alone ended (a client that sent its last request and waits): the
+    // answer still comes.
+    void aClientGoneStopsTheGitItWaitedFor()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("a shell script stands in for git");
+#else
+        const QString program = QStringLiteral(QUCS_BINARY);
+        if (!QFileInfo(program).isExecutable()) QSKIP("qucs-s is not built next to the tests");
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString git = QStandardPaths::findExecutable("git");
+        if (git.isEmpty()) QSKIP("git is not installed");
+        // A git whose clone takes as long as it is told, and says who it is.
+        const QString shim = home.filePath("slow-git.sh");
+        {
+            QFile f(shim);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\nif [ \"$1\" = clone ]; then echo $$ > \"" + QFile::encodeName(home.filePath("pid")) + "\"; exec sleep \"$SLOW_CLONE\"; fi\n"
+                    "exec \"" + QFile::encodeName(git) + "\" \"$@\"\n");
+        }
+        QFile::setPermissions(shim, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        // Started as a client starts it - its input and answers on pipes of
+        // the client's, whose ends the client closes when it goes (a
+        // QProcess's closeReadChannel() only stops reading).
+        struct Server {
+            pid_t pid = -1;
+            int in = -1, out = -1;
+            QByteArray said;
+            void drain()
+            {
+                char buf[65536];
+                ssize_t n;
+                while (out >= 0 && (n = ::read(out, buf, sizeof buf)) > 0) said.append(buf, int(n));
+            }
+            bool ended(int ms)
+            {
+                QElapsedTimer t;
+                t.start();
+                do {
+                    drain();
+                    int status = 0;
+                    if (::waitpid(pid, &status, WNOHANG) == pid) return true;
+                    QTest::qWait(50);
+                } while (t.elapsed() < ms);
+                return false;
+            }
+        };
+        const auto start = [&](Server& server, const char* seconds) {
+            QFile::remove(home.filePath("pid"));
+            int toServer[2], fromServer[2];
+            if (::pipe(toServer) != 0 || ::pipe(fromServer) != 0) return false;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            env.insert("QUCS_CLAUDE", "/nonexistent/claude");
+            env.insert("QUCS_NO_SHELL_ENV", "1");
+            env.insert("QUCS_SETTINGS_DIR", home.filePath("settings"));
+            env.insert("HOME", home.path());
+            env.insert("QUCS_GIT", shim);
+            env.insert("SLOW_CLONE", seconds);
+            QList<QByteArray> envBytes;
+            for (const QString& kv : env.toStringList()) envBytes << kv.toLocal8Bit();
+            std::vector<char*> envp;
+            for (QByteArray& kv : envBytes) envp.push_back(kv.data());
+            envp.push_back(nullptr);
+            QByteArray exe = QFile::encodeName(program), a1("--mcp-server"), a2("--workspace"), a3 = QFile::encodeName(home.path());
+            char* argv[] = {exe.data(), a1.data(), a2.data(), a3.data(), nullptr};
+            posix_spawn_file_actions_t actions;
+            posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_adddup2(&actions, toServer[0], 0);
+            posix_spawn_file_actions_adddup2(&actions, fromServer[1], 1);
+            posix_spawn_file_actions_addclose(&actions, toServer[1]);
+            posix_spawn_file_actions_addclose(&actions, fromServer[0]);
+            const int spawned = posix_spawn(&server.pid, exe.constData(), &actions, nullptr, argv, envp.data());
+            posix_spawn_file_actions_destroy(&actions);
+            ::close(toServer[0]);
+            ::close(fromServer[1]);
+            server.in = toServer[1];
+            server.out = fromServer[0];
+            ::fcntl(server.out, F_SETFL, O_NONBLOCK);
+            if (spawned != 0) return false;
+            QByteArray requests;
+            for (const QJsonObject& m : {QJsonObject{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+                                                     {"params", QJsonObject{{"protocolVersion", "2025-06-18"}, {"capabilities", QJsonObject()}}}},
+                                         QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}},
+                                         QJsonObject{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                                                     {"params", QJsonObject{{"name", "git_clone"},
+                                                                            {"arguments", QJsonObject{{"url", home.filePath("src")},
+                                                                                                      {"path", home.filePath(QString("dst-") + seconds)}}}}}}})
+                requests += QJsonDocument(m).toJson(QJsonDocument::Compact) + '\n';
+            if (::write(server.in, requests.constData(), size_t(requests.size())) != requests.size()) return false;
+            QElapsedTimer t;
+            t.start();
+            while (!QFileInfo::exists(home.filePath("pid")) && t.elapsed() < 60000) {
+                server.drain();
+                QTest::qWait(50);
+            }
+            return QFileInfo::exists(home.filePath("pid"));
+        };
+        Server gone;
+        QVERIFY(start(gone, "300"));
+        QFile pidFile(home.filePath("pid"));
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const pid_t clone = pid_t(pidFile.readAll().trimmed().toInt());
+        pidFile.close();
+        QVERIFY(clone > 0 && ::kill(clone, 0) == 0);
+        ::close(gone.in);
+        ::close(gone.out);
+        gone.out = -1;
+        const bool ended = gone.ended(20000);
+        if (!ended) ::kill(gone.pid, SIGKILL), ::waitpid(gone.pid, nullptr, 0);
+        QElapsedTimer t;
+        t.start();
+        while (::kill(clone, 0) == 0 && t.elapsed() < 10000) QTest::qWait(50);
+        const bool alive = ::kill(clone, 0) == 0;
+        if (alive) ::kill(clone, SIGKILL);
+        QVERIFY2(ended, "the server waited for the clone with its client gone");
+        QVERIFY2(!alive, "the clone's git outlived the server");
+        // Its input alone ended (the client waits): answered.
+        Server waiting;
+        QVERIFY(start(waiting, "2"));
+        ::close(waiting.in);
+        QVERIFY(waiting.ended(60000));
+        waiting.drain();
+        ::close(waiting.out);
+        QVERIFY2(waiting.said.contains("\"id\":2"), waiting.said.right(400).constData());
+#endif
     }
 
     // Its own name qucs-s - its caches', autosaves', crash reports' and

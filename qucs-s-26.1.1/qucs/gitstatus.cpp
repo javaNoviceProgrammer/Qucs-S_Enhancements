@@ -358,6 +358,10 @@ void plainEnvironment(QProcessEnvironment& env)
     for (const char* name : {"GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS"})
         env.remove(QLatin1String(name));
     addConfig(env, QStringLiteral("color.ui"), QStringLiteral("false"));
+    // (git's fd transport - a URL "fd::0" - reads and writes the descriptors
+    // git was given: a clone or fetch from one waited out its whole limit.
+    // ext:: is refused by git itself.)
+    addConfig(env, QStringLiteral("protocol.fd.allow"), QStringLiteral("never"));
     // (Its messages in English: conflicts, "not fully merged", "fatal:" are
     // looked for in them. LANGUAGE, not LC_ALL: file names keep their encoding.)
     env.insert(QStringLiteral("LANGUAGE"), QStringLiteral("C"));
