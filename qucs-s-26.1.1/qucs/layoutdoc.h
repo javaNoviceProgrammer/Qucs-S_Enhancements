@@ -160,6 +160,10 @@ public:
     /// corner, else edge, of a shape shown within a few pixels at the zoom
     /// shown; on the database grid where there is none.
     QPointF snapped(QPointF point) const;
+    /// Shapes (µm, each a closed loop) drawn over the layout and no shape
+    /// of it - an RF 2.5D model's own -, which snapped() snaps to as to the
+    /// layout's own.
+    void setSnapShapes(const QList<QPolygonF>& shapes) { a_snapShapes = shapes; }
 
     /// What is drawn on the layout with the pen: strokes in µm, each on the
     /// cell it was drawn on, by name - shown with that cell, and kept when
@@ -441,6 +445,8 @@ private:
     int a_overlayLeftOut = 0;
 
     QList<QLineF> a_rulers;
+    QList<QPolygonF> a_snapShapes;   ///< setSnapShapes()
+
     bool a_measuring = false;
     qucs_s::markup::Drawing a_drawing;
     QString a_drawingFile;

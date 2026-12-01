@@ -1940,8 +1940,16 @@ void RF25Doc::showOverlays()
     a_ownShapes = ownShapesOf(a_model);
     {
         QMap<QString, QList<QPolygonF>> byLayer;
+        // (And the ruler and the drawing snap to them, each loop of its own -
+        //  their outlines and holes, not a keyhole's slit: they are no shape
+        //  of the layout, whose cell for a model of them alone is empty.)
+        QList<QPolygonF> snapTo;
         for (const OwnShape& s : std::as_const(a_ownShapes))
-            if (!hiddenLayer(s.layer)) byLayer[s.layer] << s.outline;
+            if (!hiddenLayer(s.layer)) {
+                byLayer[s.layer] << s.outline;
+                snapTo += loopsOf(s.outline);
+            }
+        a_view->setSnapShapes(snapTo);
         for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) {
             LayoutView::Overlay overlay;
             overlay.shapes = it.value();

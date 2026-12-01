@@ -1734,7 +1734,7 @@ bool hits(const Layout& layout, const Found& found, QPointF point, double tolera
     return false;
 }
 
-QPointF snap(const Layout& layout, const Query& query, QPointF point, double tolerance)
+QPointF snap(const Layout& layout, const Query& query, QPointF point, double tolerance, const QList<QPolygonF>& shapes)
 {
     Query q = query;
     q.region = QRectF(point - QPointF(tolerance, tolerance), QSizeF(2 * tolerance, 2 * tolerance));
@@ -1742,9 +1742,7 @@ QPointF snap(const Layout& layout, const Query& query, QPointF point, double tol
     double bestVertex = tolerance, bestEdge = tolerance;
     QPointF vertex, edge;
     bool haveVertex = false, haveEdge = false;
-    int looked = 0;
-    search(layout, q, [&](const Found& f) {
-        const QPolygonF poly = outlineOf(layout, f);
+    const auto consider = [&](const QPolygonF& poly) {
         for (int i = 0; i < poly.size(); ++i) {
             const QPointF v = poly.at(i);
             const double d = std::hypot(point.x() - v.x(), point.y() - v.y());
@@ -1761,8 +1759,17 @@ QPointF snap(const Layout& layout, const Query& query, QPointF point, double tol
                 haveEdge = true;
             }
         }
+    };
+    int looked = 0;
+    search(layout, q, [&](const Found& f) {
+        consider(outlineOf(layout, f));
         return ++looked < 2000;
     });
+    // (A tab's own shapes over the layout, those whose box comes within
+    //  reach: an RF 2.5D model of its own shapes has an empty cell, and its
+    //  ruler and its drawing snapped to nothing but the database grid.)
+    for (const QPolygonF& poly : shapes)
+        if (poly.boundingRect().adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(point)) consider(poly);
     if (haveVertex) return vertex;
     if (haveEdge) return edge;
     const double g = layout.dbu > 0 ? layout.dbu : 0.001;

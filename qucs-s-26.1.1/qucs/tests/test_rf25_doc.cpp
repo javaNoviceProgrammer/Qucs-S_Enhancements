@@ -3315,6 +3315,18 @@ private slots:
         const QRectF seen = own->view()->visibleRegion();
         QVERIFY2(seen.contains(QRectF(0, 0, 1000, 50)) && seen.width() < 2000,
                  qPrintable(QStringLiteral("%1, %2 to %3, %4").arg(seen.left()).arg(seen.top()).arg(seen.right()).arg(seen.bottom())));
+        // The ruler snaps to them - a corner, else an edge, within a few
+        // pixels -, as to a layout's shapes: the layout of a model of them
+        // alone is an empty cell, and it snapped to nothing but the grid.
+        {
+            const double near = 0.5 * 4.0 / own->view()->scale();   // (half the view's pick reach, µm)
+            const QPointF corner = own->view()->snapped(QPointF(1000 + near, 50 + near));
+            const QPointF edge = own->view()->snapped(QPointF(500, 50 + near));
+            QVERIFY2(QLineF(corner, QPointF(1000, 50)).length() < 1e-9,
+                     qPrintable(QStringLiteral("snapped to %1, %2 by the corner").arg(corner.x()).arg(corner.y())));
+            QVERIFY2(QLineF(edge, QPointF(500, 50)).length() < 1e-9,
+                     qPrintable(QStringLiteral("snapped to %1, %2 by the edge").arg(edge.x()).arg(edge.y())));
+        }
 
         // Solved as the same strip read from a GDS.
         RF25Doc::SolveRequest wave;
