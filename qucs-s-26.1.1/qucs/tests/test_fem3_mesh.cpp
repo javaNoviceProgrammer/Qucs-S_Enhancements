@@ -13,6 +13,7 @@
  * (at your option) any later version.
  */
 #include "fem3_mesh.h"
+#include "fem3_estimate.h"
 
 #include <QJsonDocument>
 #include <QElapsedTimer>
@@ -578,6 +579,34 @@ private slots:
         QVERIFY(!b.mesh.mesh);
         QVERIFY2(b.mesh.error.contains(QStringLiteral("prisms")) && b.mesh.error.contains(QStringLiteral("a larger size")), qPrintable(b.mesh.error));
         QVERIFY2(t.elapsed() < 60000, "refused before it is made");
+    }
+
+    /// A mesh that would hold more than the memory a solve is held to,
+    /// refused before it is made, said with its size and the limit; within
+    /// it, or with no limit, made. A size feature's selection widened to
+    /// every domain made 15.8 million prisms, under MaxPrisms, that held 3.6
+    /// GB where the limit was 4.
+    void aMeshPastTheMemoryLimitIsRefused()
+    {
+        Model m = model3d(0.05);
+        addBox(m, QStringLiteral("blk"), 0, 0, 0, 1, 1, 1);
+        Node dist = m.make(QStringLiteral("mesh/zdistribution"));
+        dist.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("all"), true}});
+        dist.props.insert(QStringLiteral("count"), 40);
+        m.add(m.mesh().tag, dist);
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build free = buildMesh3(m, *ps, g.topology);
+        QVERIFY2(free.mesh, qPrintable(free.error));
+        const double bytes = double(free.mesh->prisms.size()) * MeshBytesPerPrism;
+        QVERIFY(bytes > 1048576);
+        const Mesh3Build within = buildMesh3(m, *ps, g.topology, {}, 2 * bytes);
+        QVERIFY2(within.mesh && within.mesh->prisms.size() == free.mesh->prisms.size(), qPrintable(within.error));
+        const Mesh3Build past = buildMesh3(m, *ps, g.topology, {}, bytes / 2);
+        QVERIFY(!past.mesh);
+        QVERIFY2(past.error.contains(QStringLiteral("past the limit of %1").arg(bytesText(bytes / 2))) && past.error.contains(QStringLiteral("a larger size")),
+                 qPrintable(past.error));
     }
 
     /// What it refuses and says.

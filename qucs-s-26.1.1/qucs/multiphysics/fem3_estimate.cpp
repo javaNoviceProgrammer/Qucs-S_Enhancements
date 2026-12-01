@@ -317,7 +317,7 @@ Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver
     return e;
 }
 
-std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver)
+std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver, const Node* study)
 {
     std::vector<Estimate3> out;
     if (!mesh || mesh->prisms.empty()) return out;
@@ -325,8 +325,10 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
     // a magnetic field's most solves, magneticSolves().)
     int frequencies = 0;
     std::shared_ptr<ParameterScope> ps;
+    // (\a study's alone, where one is given: the one solved.)
+    const auto counted = [study](const Node& c) { return c.type == QLatin1String("study") && (!study || &c == study); };
     for (const Node& c : model.root.children)
-        if (c.type == QLatin1String("study")) {
+        if (counted(c)) {
             if (!ps) ps = evaluateParameters(model);
             if (ps) frequencies = std::max(frequencies, harmonicFrequencies(c, ps->scope));
         }
@@ -334,7 +336,7 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
         int most = 0;
         if (ps)
             for (const Node& c : model.root.children)
-                if (c.type == QLatin1String("study")) most = std::max(most, magneticSolves(c, physics, ps->scope));
+                if (counted(c)) most = std::max(most, magneticSolves(c, physics, ps->scope));
         return most;
     };
     std::shared_ptr<const Space3> spaces[3];
@@ -342,7 +344,9 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
     for (const Node* p : model.physics()) {
         if (!p->enabled) continue;
         const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor") ? 2 : 1;
-        if (!spaces[order]) {
+        // (A magnetic field's from the mesh's counts: no space made for it -
+        // on 8 million nodes, a gigabyte and more.)
+        if (!spaces[order] && p->type != QLatin1String("magnetic")) {
             spaces[order] = std::make_shared<Space3>(mesh, order);
             nonzeros[order] = patternNonzeros(*spaces[order]);
         }

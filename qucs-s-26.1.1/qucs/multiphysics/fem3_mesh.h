@@ -126,6 +126,9 @@ constexpr int MaxSweptDivisions = 100000;
 /// them it is refused before it is made, said, not run out of memory.
 constexpr long long MaxPrisms = 20000000;
 constexpr long long MaxNodeSlots = 200000000;
+/// What a mesh holds, a prism with its nodes: some 250 bytes (15.8 million
+/// prisms kept 3.6 GB, 4.3 GB at their making's peak).
+constexpr double MeshBytesPerPrism = 250;
 
 /// The divisions of slabs \a levels (rising) in z: each slab's heights
 /// between its levels, its own excluded. \a hmax by slab (its largest
@@ -138,9 +141,12 @@ std::vector<std::vector<double>> sweptDivisions(const std::vector<double>& level
 /// Meshes 3D \a model's geometry \a topology as its mesh node says: its plan
 /// meshed to its sizes (the Size features' domains, faces and points taken to
 /// the plan), each slab divided in z, the triangles swept through the slabs
-/// their domains fill. One past MaxPrisms, or out of memory, is an error.
+/// their domains fill. One past MaxPrisms, or out of memory, is an error;
+/// so is one that would hold more than \a memoryLimit bytes (0: no limit) -
+/// the limit a solve is held to (Multiphysics 3D > Settings), counted before
+/// the prisms are made.
 Mesh3Build buildMesh3(const Model& model, const ParameterScope& parameters, std::shared_ptr<const Topology3> topology,
-                      const Progress& progress = {});
+                      const Progress& progress = {}, double memoryLimit = 0);
 
 } // namespace qucs_s::fem
 
