@@ -44,6 +44,8 @@ constexpr double C0 = 299792458.0;
 constexpr double Mu0 = 1.25663706127e-6;
 const cd J(0, 1);
 const double NaN = std::numeric_limits<double>::quiet_NaN();
+// The most cells a device is cut into (each a cut of the device solved).
+constexpr int kMostEmeCells = 50000;
 
 QString tr(const char* text)
 {
@@ -1906,8 +1908,28 @@ std::vector<EmeCell> emeCells(const Topology3& topology, const EmeDevice& device
         const double ctol = 1e-7 * std::max({1.0, std::abs(device.u1 - device.u0), std::abs(device.z1 - device.z0)});
         const bool uniform = left.sameAs(mid, ctol, materialOf) && right.sameAs(mid, ctol, materialOf);
         int n = 1;
-        if (!uniform) n = device.maxCell > 0 ? std::max(2, int(std::ceil((b - a) / device.maxCell - 1e-9))) : 8;
+        if (!uniform) {
+            // Counted as a double first, and at most kMostEmeCells in all: a
+            // longest cell of 1e-300 µm made the count past an int, and 1e-9
+            // µm five billion cuts, the solve deaf to its Cancel.
+            const double want = device.maxCell > 0 ? std::max(2.0, std::ceil((b - a) / device.maxCell - 1e-9)) : 8;
+            if (!(want <= double(kMostEmeCells) - double(cells.size()))) {
+                *error = tr("its longest cell, %1, cuts the device into more than %2 cells (from s = %3 to %4 alone, %5): a longer "
+                            "cell (the physics' Longest cell)")
+                             .arg(formatNumber(device.maxCell, 4))
+                             .arg(kMostEmeCells)
+                             .arg(formatNumber(a, 6), formatNumber(b, 6), formatNumber(want, 3));
+                cells.clear();
+                return cells;
+            }
+            n = int(want);
+        }
         for (int k = 0; k < n; ++k) {
+            if (device.settings.cancelled && device.settings.cancelled()) {
+                *error = tr("cancelled");
+                cells.clear();
+                return cells;
+            }
             const double c0 = a + (b - a) * k / n, c1 = a + (b - a) * (k + 1) / n;
             const CrossSection cs = n == 1 ? mid : cutAt(topology, device, (c0 + c1) / 2, &why);
             if (!why.isEmpty()) {

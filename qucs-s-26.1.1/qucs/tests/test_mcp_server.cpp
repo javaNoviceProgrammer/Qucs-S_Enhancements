@@ -2153,6 +2153,72 @@ private slots:
             QVERIFY2(!f.readAll().contains("its workspace"), qPrintable(f.fileName()));
         }
     }
+
+    // A server whose client goes away while a run goes on in the background
+    // (an ngspice that takes two minutes) ends, and the run with it. Qt's
+    // quit closed the window, whose question - "simulations are still
+    // running: Stop Them and Quit?" - was asked of no one, and the server
+    // waited for its answer for ever.
+    void theServerEndsWithItsClientThoughARunGoesOn()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("the slow simulator is a shell script");
+#else
+        const QString program = QStringLiteral(QUCS_BINARY);
+        if (!QFileInfo(program).isExecutable()) QSKIP("qucs-s is not built next to the tests");
+        QTemporaryDir home;
+        const QString workspace = home.filePath("ws");
+        QDir().mkpath(workspace);
+        QDir().mkpath(home.filePath("bin"));
+        QFile ngspice(home.filePath("bin/ngspice"));
+        QVERIFY(ngspice.open(QIODevice::WriteOnly));
+        ngspice.write("#!/bin/sh\nsleep 120\n");
+        ngspice.close();
+        ngspice.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/templates_ngspice/S-parameter_active_analysis.sch"), workspace + "/slow.sch"));
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QUCS_CLAUDE", "/nonexistent/claude");
+        env.insert("QUCS_NO_SHELL_ENV", "1");
+        env.insert("QUCS_SETTINGS_DIR", home.filePath("settings"));
+        env.insert("HOME", home.path());
+        env.insert("PATH", home.filePath("bin") + ':' + env.value("PATH"));
+        QProcess p;
+        p.setProcessEnvironment(env);
+        p.start(program, {"--mcp-server", "--workspace", workspace});
+        QVERIFY(p.waitForStarted(10000));
+        const QList<QJsonObject> messages{
+            {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", QJsonObject{{"protocolVersion", "2025-06-18"}, {"capabilities", QJsonObject()}}}},
+            {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}},
+            {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"}, {"params", QJsonObject{{"name", "open_document"}, {"arguments", QJsonObject{{"path", "slow.sch"}}}}}},
+            {{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
+             {"params", QJsonObject{{"name", "simulate"}, {"arguments", QJsonObject{{"simulator", "ngspice"}, {"operating_point", true}, {"timeout", 2}}}}}}};
+        QHash<int, QJsonObject> answers;
+        for (const QJsonObject& m : messages) {
+            p.write(QJsonDocument(m).toJson(QJsonDocument::Compact) + '\n');
+            if (!m.contains("id")) continue;
+            const int id = m.value("id").toInt();
+            QElapsedTimer t;
+            t.start();
+            while (!answers.contains(id) && t.elapsed() < 60000) {
+                p.waitForReadyRead(200);
+                while (p.canReadLine()) {
+                    const QJsonObject a = QJsonDocument::fromJson(p.readLine()).object();
+                    if (a.contains("id")) answers.insert(a.value("id").toInt(), a);
+                }
+            }
+            QVERIFY2(answers.contains(id), qPrintable(QStringLiteral("no answer to %1").arg(id)));
+        }
+        const QString said = answers.value(3).value("result").toObject().value("content").toArray().at(0).toObject().value("text").toString();
+        QVERIFY2(said.contains("Still running"), qPrintable(said));
+        QElapsedTimer t;
+        t.start();
+        p.closeWriteChannel();
+        const bool ended = p.waitForFinished(30000);
+        if (!ended) p.kill();
+        QVERIFY2(ended, "still running 30 s after its client went away");
+        QVERIFY2(t.elapsed() < 20000, qPrintable(QString::number(t.elapsed())));
+#endif
+    }
 };
 
 QTEST_MAIN(TestMcpServer)

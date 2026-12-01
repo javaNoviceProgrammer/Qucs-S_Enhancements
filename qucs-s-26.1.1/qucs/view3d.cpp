@@ -463,10 +463,14 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
         const bool flat = !t.shaded && same(n[0], n[1]) && same(n[1], n[2]);
         const QRgb flatRgb = flat ? lit(k0.red(), k0.green(), k0.blue(), n[0], c, shade) : 0;
         const double alpha = std::clamp(double(t.opacity), 0.0, 1.0);
-        const int x0 = std::max(0, int(std::floor(std::min({s0.x, s1.x, s2.x}))));
-        const int x1 = std::min(W - 1, int(std::ceil(std::max({s0.x, s1.x, s2.x}))));
-        const int y0 = std::max(0, int(std::floor(std::min({s0.y, s1.y, s2.y}))));
-        const int y1 = std::min(H - 1, int(std::ceil(std::max({s0.y, s1.y, s2.y}))));
+        // Its pixels' bounds kept to the picture as doubles first: a model of
+        // 1e30 µm drew at -4.8e30, past an int. Off the picture, or not a
+        // number: nothing drawn.
+        const double fx0 = std::floor(std::min({s0.x, s1.x, s2.x})), fx1 = std::ceil(std::max({s0.x, s1.x, s2.x}));
+        const double fy0 = std::floor(std::min({s0.y, s1.y, s2.y})), fy1 = std::ceil(std::max({s0.y, s1.y, s2.y}));
+        if (!(fx0 <= W - 1) || !(fx1 >= 0) || !(fy0 <= H - 1) || !(fy1 >= 0)) return;
+        const int x0 = int(std::max(0.0, fx0)), x1 = int(std::min(double(W - 1), fx1));
+        const int y0 = int(std::max(0.0, fy0)), y1 = int(std::min(double(H - 1), fy1));
         for (int y = y0; y <= y1; ++y) {
             QRgb* row = line(y);
             const double py = y + 0.5;
@@ -540,8 +544,13 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
         }
         const Projected a = project(pa, c, W, H, dpr, bias), e = project(pb, c, W, H, dpr, bias);
         const QRgb rgb = l.color.rgb();
-        const int steps = std::max(1, int(std::ceil(std::max(std::abs(e.x - a.x), std::abs(e.y - a.y)))));
-        if (steps > 100000) continue;
+        // (Its ends a billion pixels off at most, its steps counted as a
+        // double first.)
+        const auto within = [](double v) { return std::abs(v) < 1e9; };
+        if (!within(a.x) || !within(a.y) || !within(e.x) || !within(e.y)) continue;
+        const double span = std::ceil(std::max(std::abs(e.x - a.x), std::abs(e.y - a.y)));
+        if (span > 100000) continue;
+        const int steps = std::max(1, int(span));
         const int thick = std::max(1, int(std::lround(l.width * dpr)));
         for (int i = 0; i <= steps; ++i) {
             const double u = double(i) / steps;
@@ -556,6 +565,7 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
         const int r = std::max(1, int(std::lround(dot.radius * dpr)));
         const Projected s = project(dot.p, c, W, H, dpr, bias + 2 * r * pixel);
         if (c.eye > 0 && s.e < near) continue;
+        if (!(std::abs(s.x) < 1e9) || !(std::abs(s.y) < 1e9)) continue;   // (as a triangle's)
         const QRgb rgb = dot.color.rgb();
         for (int dy = -r; dy <= r; ++dy)
             for (int dx = -r; dx <= r; ++dx)

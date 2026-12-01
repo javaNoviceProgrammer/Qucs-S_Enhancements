@@ -298,6 +298,48 @@ private slots:
         QVERIFY(std::abs(r.balance[0] - 1) < 1e-9);
     }
 
+    // A wire turned 3°, its cut changing all along: cut into cells no longer
+    // than its longest cell, 0.5 µm. A longest cell of 1e-300 µm or 1e-9 µm
+    // is refused at once - more than 50,000 cells -, where its count
+    // was cast to an int past its range and five billion cuts were made, the
+    // solve deaf to its Cancel; one within it,
+    // cancelled, stops at its next cell.
+    void aCellTooShortIsRefusedNotCutForEver()
+    {
+        Model m = wire(6, 4, {{{0, 6, -0.25, 0.25}}}, 1.0);
+        for (Node& g : m.geometry().children)
+            if (g.label == QLatin1String("core1")) g.props.insert(QStringLiteral("rotation"), QStringLiteral("3[deg]"));
+        const Built b = build(m);
+        std::vector<CrossSection> sections;
+        QString why;
+        EmeDevice d = deviceOf(*b.topology, 4, 6);
+        // (A window inside the cladding: the turned core's box leaves it at
+        // its corners.)
+        d.s0 = 0.5;
+        d.s1 = 5.5;
+        d.u0 = -1.0;
+        d.u1 = 1.0;
+        d.z0 = -0.8;
+        d.z1 = 1.0;
+        std::vector<EmeCell> cells = emeCells(*b.topology, d, &sections, &why);
+        QVERIFY2(why.isEmpty() && cells.size() >= 4, qPrintable(why));
+        for (double cell : {1e-300, 1e-9, 5e-5}) {
+            d.maxCell = cell;
+            why.clear();
+            QElapsedTimer t;
+            t.start();
+            cells = emeCells(*b.topology, d, &sections, &why);
+            QVERIFY2(cells.empty() && why.contains(QLatin1String("into more than 50000 cells")), qPrintable(why));
+            QVERIFY2(t.elapsed() < 10000, qPrintable(QString::number(t.elapsed())));
+        }
+        d.maxCell = 2e-4;   // (25,000 cells: within it)
+        int asked = 0;
+        d.settings.cancelled = [&asked] { return ++asked > 3; };
+        why.clear();
+        cells = emeCells(*b.topology, d, &sections, &why);
+        QVERIFY2(cells.empty() && why == QLatin1String("cancelled") && asked == 4, qPrintable(why));
+    }
+
     // A junction of a 0.5 µm wire into a 1 µm one, in a window 2.5 µm wide
     // with 0.8 µm of oxide below and above (some 30 propagating modes):
     // reciprocal (S21 = S12, to the overlaps' rounding), no more power out

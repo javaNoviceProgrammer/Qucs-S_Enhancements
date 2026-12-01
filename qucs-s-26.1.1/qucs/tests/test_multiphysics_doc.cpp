@@ -723,6 +723,41 @@ private slots:
     }
 
     // The colours' rules where the first test's model cannot show them: of
+    // A node moved by a step past the list's ends goes to its end: the
+    // middle of three materials moved by 2147483647 is the last, by
+    // -2147483648 the first. Its index plus the step overflowed an int (UBSan;
+    // wrapped, the clamp put it first).
+    void aMoveFarPastTheEndGoesToTheEnd()
+    {
+        const QJsonObject model = QJsonDocument::fromJson(R"({"format": "qucs-s multiphysics 1",
+            "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "label": "base", "position": ["0", "0"], "size": ["1", "1"]}],
+              "materials": [{"label": "one", "epsilonr": "2", "selection": {"all": true}},
+                            {"label": "two", "epsilonr": "3", "selection": {"all": true}},
+                            {"label": "three", "epsilonr": "4", "selection": {"all": true}}]}],
+            "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})").object();
+        QJsonObject r = call("fem_model", {{"action", "new"}, {"path", "far_move"}, {"model", model}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        const auto labels = [doc] {
+            QStringList l;
+            for (const qucs_s::fem::Node& n : doc->model().materials().children) l << n.label;
+            return l.join(QLatin1Char(' '));
+        };
+        const auto tagOf = [doc](const QString& label) {
+            for (const qucs_s::fem::Node& n : doc->model().materials().children)
+                if (n.label == label) return n.tag;
+            return QString();
+        };
+        r = call("fem_edit", {{"action", "move"}, {"tag", tagOf("two")}, {"by", 2147483647}});
+        QVERIFY2(!failed(r) && json(r).value("moved").toObject().value("index").toInt() == 2, qPrintable(text(r)));
+        QCOMPARE(labels(), QString("one three two"));
+        r = call("fem_edit", {{"action", "move"}, {"tag", tagOf("two")}, {"by", -2147483647.0 - 1}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(labels(), QString("two one three"));
+        QVERIFY(!failed(call("close_document", {{"unsaved", "discard"}})));
+    }
+
     // two materials over a domain, the last's; of two objects over it, the
     // latest's; an array's numbered objects (arr_1, arr_2) its colour; a
     // colour no part of what an optimization's or a convergence check's
