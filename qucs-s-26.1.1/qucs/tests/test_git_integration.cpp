@@ -1921,6 +1921,19 @@ private slots:
         const QJsonArray where = json(all).value("to the trash").toArray();
         QCOMPARE(where.size(), 1);
         QCOMPARE(readAll(where.first().toString()), QByteArray("edited\n"));
+        // A folder's case-only rename: the same (its files' last names alike,
+        // the folder's spelling what differs).
+        QVERIFY(QDir().mkpath(repo + "/Dir"));
+        QVERIFY(write(repo + "/Dir/c.txt", "see\n"));
+        QVERIFY(commit(repo, "a folder", false, {repo + "/Dir/c.txt"}).ok());
+        QVERIFY(!gitIn(repo, {"mv", "Dir", "tmp-name"}).isNull());
+        QVERIFY(!gitIn(repo, {"mv", "tmp-name", "dir"}).isNull());
+        QVERIFY(!gitIn(repo, {"reset", "-q", "HEAD", "--", "dir/c.txt"}).isNull());
+        QVERIFY(gitIn(repo, {"status", "--porcelain"}).contains("D  Dir/c.txt"));
+        const QJsonObject folder = call("git_discard", {{"paths", QJsonArray{repo + "/dir/c.txt"}}});
+        QVERIFY2(!failed(folder), qPrintable(text(folder)));
+        QCOMPARE(gitIn(repo, {"status", "--porcelain"}), QString());
+        QCOMPARE(readAll(repo + "/Dir/c.txt"), QByteArray("see\n"));
     }
 
 
@@ -1941,6 +1954,19 @@ private slots:
         QCOMPARE(readAll(repo + "/a.txt"), QByteArray("kept and edited\n"));
         QVERIFY2(gitIn(repo, {"status", "--porcelain"}).contains("D  a.txt"), qPrintable(gitIn(repo, {"status", "--porcelain"})));
         QVERIFY(!QDir(repo).entryList(QDir::Files).contains("A.txt"));
+        // Two folders whose names differ in case alone, a file of each: the
+        // same.
+        QVERIFY(QDir().mkpath(repo + "/Dir"));
+        QVERIFY(write(repo + "/Dir/c.txt", "see\n"));
+        QVERIFY(commit(repo, "a folder", false, {repo + "/Dir/c.txt"}).ok());
+        QVERIFY(!gitIn(repo, {"rm", "-q", "--cached", "Dir/c.txt"}).isNull());
+        QVERIFY(write(repo + "/Dir/c.txt", "kept and edited\n"));
+        QVERIFY(QDir().mkpath(repo + "/dir"));
+        QVERIFY(write(repo + "/dir/c.txt", "another file\n"));
+        const QJsonObject folder = call("git_discard", {{"paths", QJsonArray{repo + "/dir/c.txt"}}});
+        QVERIFY2(!failed(folder), qPrintable(text(folder)));
+        QCOMPARE(readAll(repo + "/Dir/c.txt"), QByteArray("kept and edited\n"));
+        QVERIFY(!QFileInfo::exists(repo + "/dir/c.txt"));
     }
 
     // Amending a commit the upstream has: Claude's refused, the window's
