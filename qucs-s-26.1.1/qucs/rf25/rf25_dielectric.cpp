@@ -14,6 +14,7 @@
  */
 #include "rf25_dielectric.h"
 
+#include "rf25_dense.h"
 #include "rf25_fast.h"
 #include "rf25_layout.h"
 
@@ -296,6 +297,12 @@ struct Panel {
     double size = 0;             ///< its longest side
     bool isRect = false;         ///< a face's: an axis-aligned rectangle, box
     QRectF box;                  ///< m
+    /// A top's: the region over it whose bottom it is too, where both are -
+    /// their charges one (dielectricCorrection()); -1 none.
+    int above = -1;
+    /// A face's: the cell it was cut from where that cell lies on the face
+    /// itself, its charge on the panel too; -1 none.
+    int ofCell = -1;
 };
 
 /// Heights, to a picometre, as keys.
@@ -917,6 +924,38 @@ double wallPotentialForTests(const Layers& layers, int slab, QPointF from, QPoin
 
 namespace {
 std::atomic_int g_mostPanels{0};
+std::atomic_bool g_shareFaces{true};
+
+/// A panel's row of the panels' system, of the field alone (F and F_c):
+/// M_i = self / A_i e_i - kappa F_i, T_i = kappa F_c,i - onCell s_i, s_i
+/// the charge of the cell the panel lies on over that cell's area. \a a its
+/// region's contrast (eps0 eps_r less the background's, F/m), \a b the
+/// region's over it where its face is shared with that one's bottom (0:
+/// none), \a below and \a above the background's eps_r under the face and
+/// over it.
+///
+/// A face of its own: kappa a, self 1, Q_i / A_i = a E_i. Shared, its charge
+/// both regions' bound charges, sigma = a E_below - b E_above; and across
+/// the face Gauss's law, eps_above E_above - eps_below E_below = sigma + s,
+/// all the charge there - the panel's, and a cell's lying on the face. So
+/// sigma (1 + b / eps_above) = (a - b eps_below / eps_above) E_below - (b /
+/// eps_above) s: the field below alone, as the lower's top reads it. (Two
+/// layers alike, a and b equal over one background: kappa nought, and what
+/// is left the bound charge on a metal between them, -(1 - 1/eps_r) of its
+/// own, as in one layer.)
+template <class T> struct Row {
+    T kappa, self, onCell;
+};
+template <class T> Row<T> rowOf(T a, T b, double below, double above)
+{
+    const double eps = kEps0 * above;
+    return {a - b * (below / above), T(1) + b / eps, b / eps};
+}
+}
+
+void setDielectricFacesShared(bool shared)
+{
+    g_shareFaces.store(shared);
 }
 
 int dielectricMostPanels()
@@ -928,6 +967,14 @@ int dielectricMostPanels()
 void setDielectricMostPanels(int most)
 {
     g_mostPanels.store(std::max(0, most));
+}
+
+double dielectricPanelBytes(int panels, int cells, bool lossy, bool factored)
+{
+    // (The system, factorized where it is, and the field kept beside it; T,
+    //  P_cb and the panels' charges; the correction, nc x nc or U and V.)
+    const double nb = double(std::max(panels, 0)), nc = double(std::max(cells, 0));
+    return 8 * nb * nb * (lossy ? 2 : 1) + 24 * nb * nc + (factored ? 32 * nb * nc : 8 * nc * nc);
 }
 
 void DielectricCorrection::apply(const Eigen::VectorXd& x, Eigen::VectorXd& y) const
@@ -958,10 +1005,10 @@ std::complex<double> ComplexCorrection::at(int i, int j) const
 double DielectricCorrection::bytesAtFrequency() const
 {
     if (kept == nullptr) return 0;
-    // (The complex system and its LU, the panels' charges and what they put
-    //  on the cells - whole, or its two complex factors.)
+    // (The complex system, factorized where it is; the panels' charges and
+    //  what they put on the cells - whole, or its two complex factors.)
     const double nb = double(kept->field.rows()), nc = double(kept->charge.cols());
-    return 32 * nb * nb + 16 * nb * nc * (factored ? 5 : 2) + (factored ? 0 : 32 * nc * nc);
+    return 16 * nb * nb + 16 * nb * nc * (factored ? 5 : 2) + (factored ? 0 : 32 * nc * nc);
 }
 
 std::complex<double> DielectricCorrection::buriedAt(int c, double frequency) const
@@ -989,17 +1036,21 @@ ComplexCorrection DielectricCorrection::atFrequency(double frequency) const
                         - kEps0 * k.beyond.at(r);
     Eigen::MatrixXcd m(nb, nb), t(nb, k.charge.cols());
     for (Eigen::Index i = 0; i < nb; ++i) {
-        const std::complex<double> d = contrast.at(k.region.at(int(i)));
-        m.row(i) = -d * k.field.row(i).cast<std::complex<double>>();
-        m(i, i) += k.overArea[i];
-        t.row(i) = d * k.charge.row(i).cast<std::complex<double>>();
+        const int r = k.region.at(int(i)), up = i < k.above.size() ? k.above.at(int(i)) : -1;
+        const Row<std::complex<double>> row = rowOf(contrast.at(r), up < 0 ? std::complex<double>(0) : contrast.at(up), k.beyond.at(r),
+                                                    up < 0 ? 1.0 : k.beyond.at(up));
+        m.row(i) = -row.kappa * k.field.row(i).cast<std::complex<double>>();
+        m(i, i) += row.self * k.overArea[i];
+        t.row(i) = row.kappa * k.charge.row(i).cast<std::complex<double>>();
+        const int c = i < k.onCell.size() ? k.onCell.at(int(i)) : -1;
+        if (c >= 0) t(i, c) -= row.onCell * k.onCellOver[i];
     }
     // (A buried cell's charge as the field sees it at this frequency: its
     //  column made of its share there, not of its static one - a via's wall
     //  through a lossy layer ended over everything read next to no loss.)
     for (int c = 0; c < buried.size() && c < t.cols(); ++c)
         if (c < buriedIn.size() && buriedIn.at(c) >= 0 && buried.at(c) != 0) t.col(c) *= buriedAt(c, frequency) / buried.at(c);
-    const Eigen::MatrixXcd x = Eigen::PartialPivLU<Eigen::MatrixXcd>(m).solve(t);
+    const Eigen::MatrixXcd x = DenseFactors<std::complex<double>>(std::move(m)).solve(t);
     const Eigen::MatrixXcd onCells = k.onCells.cast<std::complex<double>>();
     if (factored) {
         out.u.resize(onCells.rows(), 2 * nb);
@@ -1101,6 +1152,43 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         metal << m;
     }
     const QList<QLineF> metalEdges = edgesOf(metal);
+    // The smallest a face's panel is in a layer \a t thick: the finest cell's
+    // longer side, or half the layer's thickness. (A face's panels beside a
+    // metal as fine as its finest cell is wide changed nothing beside a 1.5
+    // mm mesa but took it from 5000 panels to 7600, and its solve from 17 s
+    // to 44.)
+    const auto smallestIn = [coarsestFinest](double t) { return std::max(std::min(t, 2 * coarsestFinest) / 2, 1e-9); };
+    // Two regions one on the other, their slabs meeting: where both are,
+    // the lower's top and the upper's bottom are one face, and its panels
+    // the lower's, each charge both bound charges there - a die's oxide on
+    // its silicon, one dielectric in two layers. (Each its own, the face was
+    // panelled twice over: a metal on it, its cells twice, and the two
+    // charges where both layers are alike all but cancelling.)
+    QList<int> above(plan.regions.size(), -1), below(plan.regions.size(), -1);
+    QList<QList<QPolygonF>> sharedUm(plan.regions.size());   // a region's top shared with the one above
+    if (g_shareFaces.load())
+        for (int a = 0; a < plan.regions.size(); ++a)
+            for (int b = 0; b < plan.regions.size(); ++b) {
+                const Layers::Slab& sa = layers.slabs.at(plan.regions.at(a).slab);
+                const Layers::Slab& sb = layers.slabs.at(plan.regions.at(b).slab);
+                if (plan.regions.at(b).slab != plan.regions.at(a).slab + 1 || keyOf(sa.z1) != keyOf(sb.z0)) continue;
+                QList<QPolygonF> ua, ub;
+                for (const QPolygonF& p : plan.regions.at(a).outline) {
+                    QPolygonF q;
+                    for (const QPointF& v : p) q << v * 1e6;
+                    ua << q;
+                }
+                for (const QPolygonF& p : plan.regions.at(b).outline) {
+                    QPolygonF q;
+                    for (const QPointF& v : p) q << v * 1e6;
+                    ub << q;
+                }
+                const QList<QPolygonF> both = differenceOf(ua, differenceOf(ua, ub));
+                if (both.isEmpty()) continue;
+                above[a] = b;
+                below[b] = a;
+                sharedUm[a] = both;
+            }
     double growth = kGrading, stretch = kStretch;
     for (int attempt = 0; attempt < 4; ++attempt, growth = std::min(0.9, growth * 1.5), stretch *= 1.5) {
         panels.clear();
@@ -1108,14 +1196,11 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
             const DielectricPlan::Region& r = plan.regions.at(ri);
             const Layers::Slab& slab = layers.slabs.at(r.slab);
             const double t = slab.z1 - slab.z0;
-            // The smallest a face's panel is: the finest cell's longer side,
-            // or half the layer's thickness. And a wall's strip: its shorter.
-            // (A line's cells are four times as long as wide: strips along a
-            // strip flush with its mesa a cell's length long read its line
-            // 9 % high; a face's panels beside a metal as fine as its finest
-            // cell is wide changed nothing beside a 1.5 mm mesa but took it
-            // from 5000 panels to 7600, and its solve from 17 s to 44.)
-            const double smallest = std::max(std::min(t, 2 * coarsestFinest) / 2, 1e-9);
+            // The smallest a face's panel is (smallestIn()). And a wall's
+            // strip: the finest cell's shorter side. (A line's cells are four
+            // times as long as wide: strips along a strip flush with its mesa
+            // a cell's length long read its line 9 % high.)
+            const double smallest = smallestIn(t);
             const double smallestWall = std::max(std::min(t, 2 * finest) / 2, 1e-9);
             const double largest = std::max(smallest, std::max(plan.box.width(), plan.box.height()) / 6);
             step[ri] = smallestWall / 20;
@@ -1200,16 +1285,16 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
             //  bottom on the ground is the ground's: no face of its own.)
             const bool top = !(r.slab + 1 == layers.slabs.size() && layers.groundAbove);
             const bool bottom = !(r.slab == 0 && layers.groundBelow);
-            const auto leavesAt = [&](double z) {
+            const auto leavesAt = [&](double z, double floor) {
                 double dz = std::numeric_limits<double>::infinity();
                 for (const ChargedCell& c : cells) dz = std::min(dz, std::abs(c.z - z));
                 QList<QRectF> work{QRectF(all.topLeft(), QSizeF(std::max(all.width(), all.height()), std::max(all.width(), all.height())))};
                 QList<QRectF> out;
                 while (!work.isEmpty()) {
                     const QRectF q = work.takeLast();
-                    const QSizeF want = sizesAt(q.center(), dz, smallest);
-                    const bool sx = q.width() > want.width() * 1.0001 && q.width() > smallest * 1.0001;
-                    const bool sy = q.height() > want.height() * 1.0001 && q.height() > smallest * 1.0001;
+                    const QSizeF want = sizesAt(q.center(), dz, floor);
+                    const bool sx = q.width() > want.width() * 1.0001 && q.width() > floor * 1.0001;
+                    const bool sy = q.height() > want.height() * 1.0001 && q.height() > floor * 1.0001;
                     if (sx || sy) {
                         const int nx = sx ? 2 : 1, ny = sy ? 2 : 1;
                         for (int i = 0; i < nx; ++i)
@@ -1233,7 +1318,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
             // metal's charge after the bound charge under it - a part in eps_r
             // of it - is what the capacitance is made of, and it follows the
             // metal's charge cell by cell.
-            const auto addFace = [&](const QPolygonF& piece, int side, double minimum) {
+            const auto addFace = [&](const QPolygonF& piece, int side, double minimum, int with, int ofCell) {
                 QPolygonF q = piece;
                 if (q.size() > 1 && q.first() == q.last()) q.removeLast();
                 const double area = areaOf(q) * 1e-12;
@@ -1241,6 +1326,8 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 Panel p;
                 p.kind = side == 0 ? Panel::Top : Panel::Bottom;
                 p.region = ri;
+                p.above = with;
+                p.ofCell = ofCell;
                 // (The bottom a hair inside its slab, as a charge on an
                 // interface belongs to the slab below it.)
                 p.z0 = side == 0 ? slab.z1 : slab.z0 + 1e-6 * t;
@@ -1266,44 +1353,75 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 // micrometre over an oxide on the face, its cells not the
                 // panels under them, was the same misreading. The nearest
                 // metal's first; a farther one's only where that leaves room.)
-                QMap<qint64, QList<QPolygonF>> byHeight;
-                for (const ChargedCell& c : cells) {
-                    const double side2 = std::max(c.rect.width(), c.rect.height());
-                    if (std::abs(c.z - z) <= 2 * side2 + 1e-9 * std::max(t, 1e-9))
-                        byHeight[keyOf(std::abs(c.z - z))]
-                            << QPolygonF(QRectF(c.rect.left() * 1e6, c.rect.top() * 1e6, c.rect.width() * 1e6, c.rect.height() * 1e6));
+                QMap<qint64, QList<int>> byHeight;
+                for (int c = 0; c < nc; ++c) {
+                    const ChargedCell& cell = cells.at(c);
+                    const double side2 = std::max(cell.rect.width(), cell.rect.height());
+                    if (std::abs(cell.z - z) <= 2 * side2 + 1e-9 * std::max(t, 1e-9)) byHeight[keyOf(std::abs(cell.z - z))] << c;
                 }
-                QList<QPolygonF> onIt, covered;
-                // (Each piece convex, its middle on it: a square cut round a
-                // conductor's corner was an L, its middle in the notch - under
-                // the conductor -, and its field read there carried the
-                // conductor's own jump: a mesa's capacitance five times what it
-                // was, at some gradings. A piece that is not is split again.)
-                const auto tile = [&](const QList<QPolygonF>& within, const QRectF& square, double minimum) {
-                    QList<QRectF> work{square};
-                    while (!work.isEmpty()) {
-                        const QRectF sq = work.takeLast();
-                        const QList<QPolygonF> pieces = clipTo(within, QPolygonF(sq));
-                        bool convex = true;
-                        for (const QPolygonF& piece : pieces) convex = convex && isConvex(piece);
-                        if (!convex && std::max(sq.width(), sq.height()) > 0.1 * smallest * 1e6) {
-                            const double hw = sq.width() / 2, hh = sq.height() / 2;
-                            for (int k = 0; k < 4; ++k) work << QRectF(sq.left() + (k % 2) * hw, sq.top() + (k / 2) * hh, hw, hh);
-                            continue;
-                        }
-                        for (const QPolygonF& piece : pieces)
-                            if (isConvex(piece)) addFace(piece, side, minimum);
-                    }
+                const auto cellUm = [&cells](int c) {
+                    const QRectF& r = cells.at(c).rect;
+                    return QRectF(r.left() * 1e6, r.top() * 1e6, r.width() * 1e6, r.height() * 1e6);
                 };
-                for (auto it = byHeight.cbegin(); it != byHeight.cend(); ++it) {
-                    const QList<QPolygonF> room = covered.isEmpty() ? outlineUm : differenceOf(outlineUm, covered);
-                    for (const QPolygonF& cell : it.value()) tile(room, cell.boundingRect(), std::min(least, 0.04 * areaOf(cell) * 1e-12));
-                    onIt << it.value();
-                    covered = unionOf(onIt);
+                // The face's parts: its own, and where it is shared - a top
+                // with the region over it, the lower's panels; a bottom there
+                // has none. The shared part graded to the finer of the two
+                // layers' smallest.
+                struct Part {
+                    QList<QPolygonF> within;
+                    int with = -1;
+                    double floor = 0;
+                };
+                QList<Part> parts;
+                const int partner = side == 0 ? above.at(ri) : below.at(ri);
+                if (partner < 0) {
+                    parts << Part{outlineUm, -1, smallest};
+                } else {
+                    const QList<QPolygonF>& shared = side == 0 ? sharedUm.at(ri) : sharedUm.at(partner);
+                    const QList<QPolygonF> own = differenceOf(outlineUm, shared);
+                    if (!own.isEmpty()) parts << Part{own, -1, smallest};
+                    if (side == 0) {
+                        const Layers::Slab& other = layers.slabs.at(plan.regions.at(partner).slab);
+                        parts << Part{shared, partner, std::min(smallest, smallestIn(other.z1 - other.z0))};
+                    }
                 }
-                const QList<QPolygonF> rest = onIt.isEmpty() ? outlineUm : differenceOf(outlineUm, covered);
-                for (const QRectF& sq : leavesAt(z))
-                    tile(rest, QRectF(sq.left() * 1e6, sq.top() * 1e6, sq.width() * 1e6, sq.height() * 1e6), least);
+                for (const Part& part : std::as_const(parts)) {
+                    QList<QPolygonF> onIt, covered;
+                    // (Each piece convex, its middle on it: a square cut round
+                    // a conductor's corner was an L, its middle in the notch -
+                    // under the conductor -, and its field read there carried
+                    // the conductor's own jump: a mesa's capacitance five times
+                    // what it was, at some gradings. A piece that is not is
+                    // split again.)
+                    const auto tile = [&](const QList<QPolygonF>& within, const QRectF& square, double minimum, int ofCell) {
+                        QList<QRectF> work{square};
+                        while (!work.isEmpty()) {
+                            const QRectF sq = work.takeLast();
+                            const QList<QPolygonF> pieces = clipTo(within, QPolygonF(sq));
+                            bool convex = true;
+                            for (const QPolygonF& piece : pieces) convex = convex && isConvex(piece);
+                            if (!convex && std::max(sq.width(), sq.height()) > 0.1 * part.floor * 1e6) {
+                                const double hw = sq.width() / 2, hh = sq.height() / 2;
+                                for (int k = 0; k < 4; ++k) work << QRectF(sq.left() + (k % 2) * hw, sq.top() + (k / 2) * hh, hw, hh);
+                                continue;
+                            }
+                            for (const QPolygonF& piece : pieces)
+                                if (isConvex(piece)) addFace(piece, side, minimum, part.with, ofCell);
+                        }
+                    };
+                    for (auto it = byHeight.cbegin(); it != byHeight.cend(); ++it) {
+                        const QList<QPolygonF> room = covered.isEmpty() ? part.within : differenceOf(part.within, covered);
+                        for (const int c : it.value()) {
+                            const QRectF cell = cellUm(c);
+                            tile(room, cell, std::min(least, 0.04 * cell.width() * cell.height() * 1e-12), it.key() == 0 ? c : -1);
+                            onIt << QPolygonF(cell);
+                        }
+                        covered = unionOf(onIt);
+                    }
+                    const QList<QPolygonF> rest = onIt.isEmpty() ? part.within : differenceOf(part.within, covered);
+                    for (const QRectF& sq : leavesAt(z, part.floor))
+                        tile(rest, QRectF(sq.left() * 1e6, sq.top() * 1e6, sq.width() * 1e6, sq.height() * 1e6), least, -1);
+                }
             }
             // Its walls: each edge in strips no longer than the panels along
             // it may be, each in rows up the thickness. Toward a face a metal
@@ -1432,11 +1550,18 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         if (panels.size() <= most) break;
         coarsened = true;
     }
+    bool lossyRegion = false;
+    for (const DielectricPlan::Region& r : plan.regions) lossyRegion = lossyRegion || r.tand > 0 || r.sigma > 0;
+    const bool keepsField = frequencies && lossyRegion;
     if (panels.size() > most) {
-        out.problems << tr("An ended dielectric's faces would take %1 panels, more than the %2 this build sets up, with their "
-                           "grading coarsened as far as it goes: fewer cells across the conductors, or a shorter structure, "
-                           "takes fewer - the panels under a metal on the layer's face are its cells.")
-                            .arg(panels.size()).arg(most);
+        out.problems << tr("An ended dielectric's faces would take %1 panels, more than the %2 set up (Most panels on the Mesh "
+                           "node), with their grading coarsened as far as it goes. %1 would take %3 GB as they solve: raise "
+                           "it where the memory is there. Else let the layer run on beyond its shapes, or solve the part "
+                           "inside them and the part beyond apart; fewer cells across the conductors, or a shorter "
+                           "structure, takes fewer - the panels under a metal on the layer's face are its cells.")
+                            .arg(panels.size())
+                            .arg(most)
+                            .arg(dielectricPanelBytes(int(panels.size()), nc, keepsField, factored) / 1e9, 0, 'f', 1);
         return out;
     }
     // (The panels next to the conductors are never coarsened - a mesa's
@@ -1444,7 +1569,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
     // them -, only how fast they grow away from them.)
     if (coarsened)
         out.lines << tr("The ended dielectric's panels grow by %1 of their distance from the conductors, not %2, to keep within "
-                        "%3: the answer is less sure.")
+                        "%3 (Most panels on the Mesh node): the answer is less sure.")
                          .arg(growth, 0, 'g', 2).arg(kGrading, 0, 'g', 2).arg(most);
     const int nb = int(panels.size());
     out.panels = nb;
@@ -1506,14 +1631,14 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
 
     // The panels' system M Q = T q and what they put on the cells, P_cb:
     // Q_i / A_i - delta_i E_i(Q) = delta_i E_i(q), E_i the field normal to
-    // panel i just inside it, averaged over it.
+    // panel i just inside it, averaged over it. Filled first with the field
+    // alone, F Q and F_c q, M and T made of it after (rowOf()).
     const int threads = std::max(1, QThread::idealThreadCount());
     Eigen::MatrixXd m(nb, nb), tq(nb, nc), pcb(nc, nb);
     onThreads(threads, [&](int which) {
         for (int i = which; i < nb; i += threads) {
             if (stop != nullptr && stop->load()) return;
             const Panel& pi = panels.at(i);
-            const double delta = plan.regions.at(pi.region).delta * kEps0;
             const auto apartFrom = [&pi](const Point3& c) {
                 return std::sqrt((pi.centre[0] - c[0]) * (pi.centre[0] - c[0]) + (pi.centre[1] - c[1]) * (pi.centre[1] - c[1])
                                  + (pi.centre[2] - c[2]) * (pi.centre[2] - c[2]));
@@ -1550,7 +1675,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                     const Panel& pj = panels.at(j);
                     const double apart = apartFrom(pj.centre);
                     if (pi.isRect && pj.isRect && apart <= kFarSides * std::max(pi.size, pj.size)) {
-                        m(i, j) = (i == j ? 1.0 / pi.area : 0.0) - delta * outward * pairField(pj.box, pj.area, pj.centre, greens.field(zf, pj.z0, side));
+                        m(i, j) = outward * pairField(pj.box, pj.area, pj.centre, greens.field(zf, pj.z0, side));
                         continue;
                     }
                     const QList<Sample> at = samplesFor(apart, pj.size);
@@ -1564,7 +1689,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                         const Green& g = greens.field(zf, pj.z0, side);
                         for (const Sample& q : at) e += q.weight * horizontalField(pj.corners, pj.centre, pj.size, pj.area, q.at, g);
                     }
-                    m(i, j) = (i == j ? 1.0 / pi.area : 0.0) - delta * outward * e;
+                    m(i, j) = outward * e;
                 }
                 for (int c = 0; c < nc; ++c) {
                     const ChargedCell& cell = cells.at(c);
@@ -1575,13 +1700,13 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                                                 {r.right(), r.bottom(), cell.z}, {r.left(), r.bottom(), cell.z}};
                     const Green& g = greens.field(zf, cell.z, side);
                     if (pi.isRect && apartFrom(centre) <= kFarSides * std::max(pi.size, size)) {
-                        tq(i, c) = delta * outward * pairField(r, std::max(r.width() * r.height(), 1e-300), centre, g);
+                        tq(i, c) = outward * pairField(r, std::max(r.width() * r.height(), 1e-300), centre, g);
                         continue;
                     }
                     const QList<Sample> at = samplesFor(apartFrom(centre), size);
                     double e = 0;
                     for (const Sample& q : at) e += q.weight * horizontalField(corners, centre, size, std::max(r.width() * r.height(), 1e-300), q.at, g);
-                    tq(i, c) = delta * outward * e;
+                    tq(i, c) = outward * e;
                 }
                 continue;
             }
@@ -1595,7 +1720,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 const std::array<Point3, 3> probes = probesOf(pi, hj);
                 std::array<double, 3> phi{};
                 for (int k = 0; k < 3; ++k) phi[std::size_t(k)] = panelPotential(pj, probes[std::size_t(k)], greens);
-                m(i, j) = (i == j ? 1.0 / pi.area : 0.0) - delta * fieldOf(phi, hj);
+                m(i, j) = fieldOf(phi, hj);
             }
             for (int c = 0; c < nc; ++c) {
                 const ChargedCell& cell = cells.at(c);
@@ -1604,7 +1729,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 const std::array<Point3, 3> probes = probesOf(pi, hc);
                 std::array<double, 3> phi{};
                 for (int k = 0; k < 3; ++k) phi[std::size_t(k)] = cellPotentialAt(cell, probes[std::size_t(k)], greens);
-                tq(i, c) = delta * fieldOf(phi, hc);
+                tq(i, c) = fieldOf(phi, hc);
             }
         }
     });
@@ -1621,34 +1746,59 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         return out;
     }
     for (int c = 0; c < out.buried.size(); ++c) tq.col(c) *= out.buried.at(c);
-    // (A lossy or conducting region's: the system kept with each panel's
-    //  contrast taken out, to be solved at a frequency with it complex.)
-    bool lossy = false;
-    for (const DielectricPlan::Region& r : plan.regions) lossy = lossy || r.tand > 0 || r.sigma > 0;
-    if (frequencies && lossy) {
+    // A shared face's panel: the region over it, and the cell it lies on with
+    // one over that cell's area. Each region's eps_r beyond its shapes.
+    QList<int> aboveOf(nb, -1), onCell(nb, -1);
+    Eigen::VectorXd onCellOver = Eigen::VectorXd::Zero(nb);
+    for (int i = 0; i < nb; ++i) {
+        const Panel& p = panels.at(i);
+        if (p.above < 0) continue;
+        aboveOf[i] = p.above;
+        if (p.ofCell < 0) continue;
+        onCell[i] = p.ofCell;
+        const QRectF& r = cells.at(p.ofCell).rect;
+        onCellOver[i] = 1.0 / std::max(r.width() * r.height(), 1e-300);
+    }
+    QList<double> beyondOf;
+    for (const DielectricPlan::Region& r : plan.regions) beyondOf << plan.background.slabs.at(r.slab).epsr;
+    // (A lossy or conducting region's: the field kept, to be made a system
+    //  again at a frequency with the contrasts complex.)
+    if (keepsField) {
         auto k = std::make_shared<DielectricCorrection::Panels>();
         k->overArea.resize(nb);
-        k->field.resize(nb, nb);
-        k->charge.resize(nb, nc);
+        k->field = m;
+        k->charge = tq;
         for (int i = 0; i < nb; ++i) {
-            const double d = plan.regions.at(panels.at(i).region).delta * kEps0;
             k->overArea[i] = 1.0 / panels.at(i).area;
-            k->field.row(i) = -m.row(i) / d;
-            k->field(i, i) += k->overArea[i] / d;
-            k->charge.row(i) = tq.row(i) / d;
             k->region << panels.at(i).region;
         }
+        k->above = aboveOf;
+        k->onCell = onCell;
+        k->onCellOver = onCellOver;
         k->onCells = pcb;
-        for (const DielectricPlan::Region& r : plan.regions) {
-            const double beyond = plan.background.slabs.at(r.slab).epsr;
-            k->inside << beyond + r.delta;
-            k->beyond << beyond;
+        for (int ri = 0; ri < plan.regions.size(); ++ri) {
+            const DielectricPlan::Region& r = plan.regions.at(ri);
+            k->inside << beyondOf.at(ri) + r.delta;
+            k->beyond << beyondOf.at(ri);
             k->tand << r.tand;
             k->sigma << r.sigma;
         }
         out.kept = std::move(k);
     }
-    const Eigen::PartialPivLU<Eigen::MatrixXd> lu(m);
+    // M and T of the field (rowOf()), in place.
+    for (int i = 0; i < nb; ++i) {
+        const int ri = panels.at(i).region, up = aboveOf.at(i);
+        const Row<double> row = rowOf(plan.regions.at(ri).delta * kEps0, up < 0 ? 0.0 : plan.regions.at(up).delta * kEps0,
+                                      beyondOf.at(ri), up < 0 ? 1.0 : beyondOf.at(up));
+        m.row(i) *= -row.kappa;
+        m(i, i) += row.self / panels.at(i).area;
+        tq.row(i) *= row.kappa;
+        if (onCell.at(i) >= 0) tq(i, onCell.at(i)) -= row.onCell * onCellOver[i];
+    }
+    // (Factorized where it is, by Accelerate's or OpenBLAS's LAPACK where
+    //  they are: Eigen's own took 80 s of a 16,000-panel system's 99, the
+    //  fill the rest.)
+    const DenseFactors<double> lu(std::move(m));
     const Eigen::MatrixXd x = lu.solve(tq);   // nb x nc: the panels' charges of each cell's
     if (!x.allFinite()) {
         out.problems << tr("The ended dielectric's panels did not solve.");
@@ -1664,10 +1814,17 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         const Eigen::MatrixXd d = pcb * x;
         out.delta = 0.5 * (d + d.transpose());
     }
-    int walls = 0;
-    for (const Panel& p : std::as_const(panels)) walls += p.kind == Panel::Wall;
+    int walls = 0, shared = 0;
+    for (const Panel& p : std::as_const(panels)) {
+        walls += p.kind == Panel::Wall;
+        shared += p.above >= 0;
+    }
     out.lines << tr("The ended dielectric's faces in %1 panel(s), %2 of them on its walls; %3 Green's function(s) of the background.")
                      .arg(nb).arg(walls).arg(greens.size());
+    if (shared > 0)
+        out.lines << tr("%1 of the panels are on a face two ended layers share, one lying on the other: one charge each, both "
+                        "layers' bound charges there.")
+                         .arg(shared);
     return out;
 }
 

@@ -347,6 +347,9 @@ struct ExtractControl {
     /// kMostCompressedCells: that): the Mesh node's Most cells, where it asks
     /// for more (MeshSettings::mostCompressedCharges()).
     int mostCompressed = 0;
+    /// The most panels a layer that ends sets up (the Mesh node's Most
+    /// panels); 0: dielectricMostPanels().
+    int mostPanels = 0;
     std::atomic_int* step = nullptr;   ///< a Step
     std::atomic_int* done = nullptr;
     std::atomic_int* all = nullptr;

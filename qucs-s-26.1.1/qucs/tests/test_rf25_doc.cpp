@@ -4098,16 +4098,21 @@ private slots:
             QVERIFY2(perMetre > 0, qPrintable(lines0));
             const QRegularExpressionMatch panels = QRegularExpression(QStringLiteral("faces in (\\d+) panel")).match(lines0);
             QVERIFY2(panels.hasMatch(), qPrintable(lines0));
-            rf::setDielectricMostPanels(panels.captured(1).toInt());
+            // (Its room the Mesh node's Most panels: what the solve is given.)
+            const int room = panels.captured(1).toInt();
+            QVERIFY(doc->editNode(doc->model().mesh().tag, [room](rf::Node& n) { n.props.insert(QStringLiteral("most_panels"), room); },
+                                  QStringLiteral("most panels")));
+            QVERIFY(doc->waitForPrepared(60000));
             RF25Doc::SolveRequest q;
             q.solver = QStringLiteral("quasi_static");
             doc->solveWith(q);
             const bool solved = doc->waitForSolved(300000) && doc->extraction() && doc->extraction()->ok();
-            rf::setDielectricMostPanels(0);
             QVERIFY2(solved, qPrintable(doc->solveProblem()));
             const QString said2 = doc->extraction()->lines.join(QStringLiteral(" | "));
             QVERIFY2(doc->extraction()->perMetre.maxwell.isEmpty() && said2.contains(QStringLiteral("No per metre of the line")), qPrintable(said2));
             QVERIFY(std::abs(doc->extraction()->maxwell.at(0).at(0) / q0 - 1) < 1e-9);
+            doc->undo();   // (Most panels)
+            QVERIFY(doc->waitForPrepared(60000));
             doc->undo();
             QVERIFY(doc->waitForLayout(60000) && doc->waitForPrepared(60000));
         }

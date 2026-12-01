@@ -1735,6 +1735,13 @@ MeshSettings meshSettingsOf(const Node& node, const QList<fem::Model::Parameter>
         if (problems != nullptr) *problems << tr("Mesh: the most cells cannot be fewer than none (0: the solver's own).");
         how.most = 0;
     }
+    const QJsonValue panels = propertyOf(node, QStringLiteral("most_panels"));
+    if (panels.isDouble()) how.mostPanels = panels.toInt();
+    else if (panels.isString() && !panels.toString().trimmed().isEmpty()) how.mostPanels = panels.toString().toInt();
+    if (how.mostPanels < 0) {
+        if (problems != nullptr) *problems << tr("Mesh: the most panels cannot be fewer than none (0: the solver's own).");
+        how.mostPanels = 0;
+    }
     if (how.cellsAcross < 0) {
         if (problems != nullptr) *problems << tr("Mesh: the cells across a conductor cannot be fewer than none.");
         how.cellsAcross = 0;

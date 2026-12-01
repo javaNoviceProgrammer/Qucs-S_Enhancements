@@ -34,7 +34,10 @@
  *    lies on it that metal's cells; its walls in strips along each edge, in
  *    rows up its thickness that begin a quarter of the finest cell from a
  *    face a metal is near and grow by half. A face on a ground plane has
- *    none: its charge and its image are one.
+ *    none: its charge and its image are one. Where a region lies on another
+ *    - a die's oxide on its silicon -, the lower's top and the upper's
+ *    bottom are one face where both are, each panel's charge both bound
+ *    charges there, read of the field below it and Gauss's law across it.
  *  - Each panel's charge from the field just inside it. A face's is its
  *    normal field, of Green's normal-field functions (rf25_green.h) - each
  *    image signed by how its path moves with the point's height -: of a
@@ -192,11 +195,17 @@ struct DielectricCorrection {
     /// each panel's contrast taken out, to be solved again at a frequency
     /// with the contrast complex.
     struct Panels {
-        Eigen::MatrixXd field;     ///< nb x nb: M = diag(overArea) - diag(contrast) field
+        Eigen::MatrixXd field;     ///< nb x nb: M = diag(overArea) - diag(contrast) field, a face of its own's
         Eigen::MatrixXd charge;    ///< nb x nc: T = diag(contrast) charge
         Eigen::MatrixXd onCells;   ///< nc x nb: the panels' potential at the cells
         Eigen::VectorXd overArea;  ///< 1/m^2
         QList<int> region;         ///< each panel's
+        /// Each panel's region over it where its face is shared with that
+        /// one's bottom, -1 none; the cell it lies on where it is shared, -1
+        /// none, and over that cell's area (1/m^2) - dielectricCorrection()'s
+        /// rowOf().
+        QList<int> above, onCell;
+        Eigen::VectorXd onCellOver;
         /// Each region's eps_r inside its shapes and beyond, its loss
         /// tangent and conductivity (S/m).
         QList<double> inside, beyond, tand, sigma;
@@ -225,10 +234,21 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
 //  -1 of all while its panels' system is solved. \a frequencies: a lossy
 //  or conducting region's panels kept for atFrequency().)
 
-/// The most panels a correction sets up: 8000 (a dense system of half a
-/// gigabyte), or what setDielectricMostPanels() set - 0 the build's again.
+/// The most panels a correction sets up where its caller gives none (the
+/// Mesh node's Most panels): 8000 (a dense system of half a gigabyte), or
+/// what setDielectricMostPanels() set - 0 the build's again.
 int dielectricMostPanels();
 void setDielectricMostPanels(int most);
+/// What a correction of \a panels for \a cells takes while it solves
+/// (bytes): the dense system, as much again where a region is lossy and its
+/// field is kept (\a lossy), what the panels and the cells put on each
+/// other, and the correction itself - whole, or as its factors (\a
+/// factored).
+double dielectricPanelBytes(int panels, int cells, bool lossy = false, bool factored = false);
+
+/// Tests: two regions one on the other each with a face of its own where
+/// both are, as before their faces there were one (on unless set).
+void setDielectricFacesShared(bool shared);
 
 /// Tests: the potential at \a at of a unit charge spread over a wall from
 /// \a from to \a to (m), \a z0 to \a z1, in slab \a slab of \a layers - as

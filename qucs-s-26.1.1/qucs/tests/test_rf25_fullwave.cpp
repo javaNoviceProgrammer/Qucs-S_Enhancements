@@ -1792,7 +1792,8 @@ private slots:
     // A dispersive substrate that ends at its shapes: the full wave's
     // correction for its shapes is made once, of statics, so inside them it
     // is its permittivity as given at every frequency - and the answer says
-    // so (the review of 3789cfcb: nothing said it).
+    // so (the review of 3789cfcb: nothing said it). Its panels held to the
+    // Mesh node's Most panels.
     void aDispersiveLayerThatEndsSaysHowItIsTaken()
     {
         rf::Stack stack = grounded(9.8, 100e-6, 0.01, 1e-6, 5.8e7);
@@ -1807,6 +1808,17 @@ private slots:
         QVERIFY2(w.lines.join(' ').contains(QStringLiteral("SUB ends at its shapes, and is dispersive")) &&
                      w.lines.join(' ').contains(QStringLiteral("(SUB eps_r 9.8 at 1 GHz)")),
                  qPrintable(w.lines.join(" | ")));
+        // Its panels held to what the Mesh node's Most panels gives the solve
+        // (FullWaveControl::mostPanels): too few, refused, and said how to
+        // raise it and what it would take.
+        {
+            rf::FullWaveControl few = control;
+            few.mostPanels = 10;
+            const rf::FullWave r = rf::fullWaveOf(mesh, conductors, stack, {edgePort(QPointF(0, 50)), edgePort(QPointF(600, 50))}, {5e9}, 1e-6, &few);
+            const QString said = r.problems.join(' ');
+            QVERIFY2(!r.ok() && said.contains(QStringLiteral("more than the 10 set up (Most panels on the Mesh node)")) && said.contains(QStringLiteral("GB as they solve")),
+                     qPrintable(why(r)));
+        }
 
         // A uniaxial one that ends: its shapes' correction is of an
         // isotropic layer, so it is refused, and said.
