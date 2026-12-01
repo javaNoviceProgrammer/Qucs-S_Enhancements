@@ -700,5 +700,5 @@ math(EXPR _qucs_long_function_ms "600000 * ${QUCS_TEST_TIMEOUT_SCALE}")
 if(APPLE AND _qucs_long_function_ms LESS 900000)
   set(_qucs_long_function_ms 900000)
 endif()
-set_property(TEST test_fem_laser test_fem_devices test_fem3_semiconductor
+set_property(TEST test_fem_laser test_fem_devices test_fem3_semiconductor test_fem3_semiconductor_2
              APPEND PROPERTY ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=${_qucs_long_function_ms}")

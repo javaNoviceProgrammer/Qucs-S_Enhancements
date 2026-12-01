@@ -307,7 +307,10 @@ private slots:
             if (name == "impactDrivingsAgainst2D") second = k;
             if (name == QTest::currentTestFunction()) here = k;
         }
-        if (second < 0 || here < 0) return;
+        // (The function the parts split at gone - renamed, removed -: said,
+        // not every function run in both parts.)
+        if (second < 0) QFAIL("impactDrivingsAgainst2D, where QUCS_TEST_PART splits the test, is gone");
+        if (here < 0) return;
         if (part != QByteArray::number(here >= second ? 2 : 1)) QSKIP("in the test's other part (QUCS_TEST_PART)");
     }
 
