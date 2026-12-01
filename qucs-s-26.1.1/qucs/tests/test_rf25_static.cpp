@@ -783,6 +783,56 @@ private slots:
         QVERIFY2(taller.ok() && says(taller.lines, "their walls carry charge"), qPrintable(taller.lines.join(" | ")));
     }
 
+    // Past the dense limit, a via's walls are solved compressed with the
+    // cells: their panels are unknowns of the charge solve, and the near
+    // field's matrix, its preconditioner and GMRES were sized for the cells
+    // alone - the walls' pairs written past it, a crash (SIGBUS, SIGSEGV)
+    // every time (the review of e5e55fee: the cube at 60 across, and a
+    // larger model of many vias). The cube and two posts, held to a dense limit of
+    // 60 so that they are solved compressed: the dense answer, to 1e-4.
+    void aViaWallsPastTheDenseLimitAreSolvedCompressed()
+    {
+        const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er) {
+            rf::Layer l;
+            l.kind = kind;
+            l.name = name;
+            l.tag = name.toLower();
+            l.thickness = thickness;
+            l.epsr = er;
+            return l;
+        };
+        const double a = 100e-6;
+        rf::Stack s;
+        rf::Layer open = layer(rf::Layer::Ground, QStringLiteral("GND"), 0, 1);
+        open.variant = QStringLiteral("open");
+        rf::Layer via = layer(rf::Layer::Via, QStringLiteral("V1"), 0, 1);
+        via.from = QStringLiteral("M1");
+        via.to = QStringLiteral("M2");
+        s.layers << open << layer(rf::Layer::Substrate, QStringLiteral("SUB"), a, 1) << layer(rf::Layer::Metal, QStringLiteral("M1"), 0, 1)
+                 << layer(rf::Layer::Dielectric, QStringLiteral("ILD"), a, 4) << via << layer(rf::Layer::Metal, QStringLiteral("M2"), 0, 1);
+        const auto post = [](double x) {
+            return QList<rf::Conductor>{strip(x, 0, 100, 100), strip(x, 0, 100, 100, QStringLiteral("M2")), strip(x, 0, 100, 100, QStringLiteral("V1"))};
+        };
+        for (const QList<rf::Conductor>& shapes : {post(0), post(0) + post(200)}) {
+            const rf::Mesh mesh = meshed(shapes, 12.5);
+            const rf::Extraction dense = rf::extract(mesh, shapes, s);
+            rf::ExtractControl held;
+            held.mostDense = 60;
+            const rf::Extraction compressed = rf::extract(mesh, shapes, s, 1e-6, {}, &held);
+            QVERIFY2(dense.ok() && compressed.ok(), qPrintable((dense.problems + compressed.problems).join(" | ")));
+            QVERIFY2(says(compressed.lines, "their walls carry charge") && says(compressed.lines, "solved compressed")
+                         && !says(dense.lines, "solved compressed"),
+                     qPrintable(compressed.lines.join(" | ")));
+            QCOMPARE(compressed.unknowns, dense.unknowns);
+            for (int i = 0; i < dense.maxwell.size(); ++i)
+                for (int j = 0; j < dense.maxwell.size(); ++j) {
+                    const double d = dense.maxwell.at(i).at(j), c = compressed.maxwell.at(i).at(j);
+                    QVERIFY2(std::abs(c - d) < 1e-4 * std::abs(dense.maxwell.at(i).at(i)),
+                             qPrintable(QStringLiteral("C%1%2 %3 fF compressed, %4 dense").arg(i + 1).arg(j + 1).arg(c * 1e15).arg(d * 1e15)));
+                }
+        }
+    }
+
     // The vias' walls come within the cells the solve gives them: with a
     // layer that ends, what its dense limit leaves beside the metals' -
     // coarser, then none, said -, not counted against it and refused; and
