@@ -4909,6 +4909,17 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     const QList<Conductor> wholeGiven =
         halved ? withMirrors(givenConductors, control->symmetry.axis, control->symmetry.at / micrometre) : QList<Conductor>();
     const Thickened thick = thickened(givenStack, givenConductors, given, halved ? &wholeGiven : nullptr);
+    // (Its rooms beside its walls ended as the layers they are filled with:
+    //  roomsEnded().)
+    FullWaveControl roomed;
+    if (control != nullptr && thick.any && !control->extents.isEmpty()) {
+        const QList<Extent> extents = roomsEnded(control->extents, thick.filledBy);
+        if (extents.size() != control->extents.size()) {
+            roomed = *control;
+            roomed.extents = extents;
+            control = &roomed;
+        }
+    }
     const Mesh& mesh = thick.mesh;
     const QList<Conductor>& conductors = thick.conductors;
     const Stack& stack = thick.stack;

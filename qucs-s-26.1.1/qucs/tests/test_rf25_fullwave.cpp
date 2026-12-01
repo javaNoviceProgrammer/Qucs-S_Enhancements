@@ -1919,6 +1919,40 @@ private slots:
                                         .arg(inAir.s.at(0).at(i).at(j).real()).arg(inAir.s.at(0).at(i).at(j).imag())));
     }
 
+    // A metal solved as its two faces: its room beside its walls ends with
+    // the layer it is filled with, in the full wave too (thickened() is the
+    // two solvers' alike). A pair of 3 µm strips 10 µm apart under 10 µm of
+    // eps_r 9.8 drawn only as a speck 20 mm off: the S of that layer as air.
+    void aMetalsRoomBesideItsWallsEndsWithTheLayerItIsFilledWith()
+    {
+        const auto stackOf = [](double over) {
+            rf::Stack s = grounded(4, 100e-6, 0, 3e-6, 5.8e7);
+            s.layers.last().twoSheets = true;
+            rf::Layer cover;
+            cover.kind = rf::Layer::Dielectric;
+            cover.name = QStringLiteral("OVER");
+            cover.tag = QStringLiteral("over");
+            cover.thickness = 10e-6;
+            cover.epsr = over;
+            s.layers << cover;
+            return s;
+        };
+        const QList<rf::Conductor> pair{strip(0, -50, 600, 100), strip(0, 60, 600, 100)};
+        const rf::Mesh mesh = meshed(pair, 2, 100e-6, 4);
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 0)), edgePort(QPointF(600, 0))};
+        rf::FullWaveControl control;
+        control.extents << rf::Extent{QStringLiteral("OVER"), {QPolygonF(QRectF(20000, 20000, 2, 2))}, 1.0};   // a speck 20 mm off
+        const rf::FullWave speck = rf::fullWaveOf(mesh, pair, stackOf(9.8), ports, {5e9}, 1e-6, &control);
+        const rf::FullWave air = rf::fullWaveOf(mesh, pair, stackOf(1), ports, {5e9});
+        QVERIFY2(speck.ok() && air.ok(), qPrintable(why(speck) + why(air)));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                QVERIFY2(std::abs(speck.s.at(0).at(i).at(j) - air.s.at(0).at(i).at(j)) < 1e-6,
+                         qPrintable(QStringLiteral("S%1%2 (%3, %4) against the layer as air's (%5, %6)").arg(i + 1).arg(j + 1)
+                                        .arg(speck.s.at(0).at(i).at(j).real()).arg(speck.s.at(0).at(i).at(j).imag())
+                                        .arg(air.s.at(0).at(i).at(j).real()).arg(air.s.at(0).at(i).at(j).imag())));
+    }
+
     // A metal solved as its two faces (its "Solved as"): a sheet at its
     // bottom and one at its top, joined along its edges by its walls, each
     // face with its slab's surface impedance and the two coupled through
