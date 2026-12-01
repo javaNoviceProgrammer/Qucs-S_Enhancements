@@ -816,20 +816,28 @@ private slots:
         for (const QList<rf::Conductor>& shapes : {post(0), post(0) + post(200)}) {
             const rf::Mesh mesh = meshed(shapes, 12.5);
             const rf::Extraction dense = rf::extract(mesh, shapes, s);
-            rf::ExtractControl held;
-            held.mostDense = 60;
-            const rf::Extraction compressed = rf::extract(mesh, shapes, s, 1e-6, {}, &held);
-            QVERIFY2(dense.ok() && compressed.ok(), qPrintable((dense.problems + compressed.problems).join(" | ")));
-            QVERIFY2(says(compressed.lines, "their walls carry charge") && says(compressed.lines, "solved compressed")
-                         && !says(dense.lines, "solved compressed"),
-                     qPrintable(compressed.lines.join(" | ")));
-            QCOMPARE(compressed.unknowns, dense.unknowns);
-            for (int i = 0; i < dense.maxwell.size(); ++i)
-                for (int j = 0; j < dense.maxwell.size(); ++j) {
-                    const double d = dense.maxwell.at(i).at(j), c = compressed.maxwell.at(i).at(j);
-                    QVERIFY2(std::abs(c - d) < 1e-4 * std::abs(dense.maxwell.at(i).at(i)),
-                             qPrintable(QStringLiteral("C%1%2 %3 fF compressed, %4 dense").arg(i + 1).arg(j + 1).arg(c * 1e15).arg(d * 1e15)));
-                }
+            QVERIFY2(dense.ok(), qPrintable(dense.problems.join(" | ")));
+            // And with the near field past its cap of pairs, P's diagonal alone
+            // its preconditioner: the walls' own entries in it too (the review
+            // of 97c03a17 - left to the cells, the program ended there).
+            for (const qint64 pairs : {qint64(0), qint64(1)}) {
+                rf::ExtractControl held;
+                held.mostDense = 60;
+                held.mostNearPairs = pairs;
+                const rf::Extraction compressed = rf::extract(mesh, shapes, s, 1e-6, {}, &held);
+                QVERIFY2(compressed.ok(), qPrintable(compressed.problems.join(" | ")));
+                QVERIFY2(says(compressed.lines, "their walls carry charge") && says(compressed.lines, "solved compressed")
+                             && !says(dense.lines, "solved compressed") && (pairs == 0 || says(compressed.lines, "diagonal alone")),
+                         qPrintable(compressed.lines.join(" | ")));
+                QCOMPARE(compressed.unknowns, dense.unknowns);
+                for (int i = 0; i < dense.maxwell.size(); ++i)
+                    for (int j = 0; j < dense.maxwell.size(); ++j) {
+                        const double d = dense.maxwell.at(i).at(j), c = compressed.maxwell.at(i).at(j);
+                        QVERIFY2(std::abs(c - d) < 1e-4 * std::abs(dense.maxwell.at(i).at(i)),
+                                 qPrintable(QStringLiteral("C%1%2 %3 fF compressed (pairs %5), %4 dense")
+                                                .arg(i + 1).arg(j + 1).arg(c * 1e15).arg(d * 1e15).arg(pairs)));
+                    }
+            }
         }
     }
 
