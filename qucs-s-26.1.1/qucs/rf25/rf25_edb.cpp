@@ -693,7 +693,9 @@ bool lengthOf(const QString& text, const QHash<QString, double>& variables, doub
     if (const QRegularExpressionMatch m = plain.match(t); m.hasMatch()) {
         double scale = 1;
         if (!scaleOf(m.captured(2), &scale)) return false;
-        *metres = m.captured(1).toDouble() * scale;
+        const double value = m.captured(1).toDouble() * scale;
+        if (!std::isfinite(value)) return false;
+        *metres = value;
         return true;
     }
     // An expression: its numbers with units as metres, its variables as they
@@ -721,7 +723,11 @@ bool lengthOf(const QString& text, const QHash<QString, double>& variables, doub
     rewritten += e.mid(from);
     const fem::Expression compiled = fem::Expression::compile(rewritten, scope);
     if (!compiled.isValid() || !compiled.isConstant()) return false;
-    *metres = compiled.constant();
+    // (Not finite, no length: "-sqrt(-11e-6)" read as NaN and was taken,
+    //  and "1e400" as infinite.)
+    const double value = compiled.constant();
+    if (!std::isfinite(value)) return false;
+    *metres = value;
     return true;
 }
 

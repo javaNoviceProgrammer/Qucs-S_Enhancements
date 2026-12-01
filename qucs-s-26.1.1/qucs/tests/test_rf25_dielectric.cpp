@@ -743,6 +743,26 @@ private slots:
                                         .arg(c[0].real() * 1e15).arg(c[0].imag() * 1e15).arg(c[1].real() * 1e15).arg(c[1].imag() * 1e15)));
                 continue;
             }
+            // An upper layer thinner than the lower's smallest panel - 2 µm of
+            // 4 over 50 of 9.8, the plate's 4 µm cells on it -: what each face
+            // of its own reads, to 0.2 % (0.16 %). (Its shared face graded to
+            // the finer of the two layers' smallest, the upper's, 2,980
+            // panels; to the lower's alone, 2,168 and 0.12 %: this tells the
+            // two apart by no answer.)
+            if (z == 100e-6) {
+                rf::Layers thin = stackOf(9.8, 4.0);
+                thin.slabs[1].z1 = 52e-6;
+                const QList<rf::ChargedCell> small = plate(40, 52e-6, 4);
+                int a = 0, b = 0;
+                QStringList sa, sb;
+                const double shared = solve(thin, small, {{low, square(-10, 50)}, {up, square(-10, 50)}}, &a, &sa);
+                rf::setDielectricFacesShared(false);
+                const double apart = solve(thin, small, {{low, square(-10, 50)}, {up, square(-10, 50)}}, &b, &sb);
+                rf::setDielectricFacesShared(true);
+                QVERIFY2(shared > 0 && apart > 0 && std::abs(shared / apart - 1) < 2e-3,
+                         qPrintable(QStringLiteral("2 µm over 50: %1 fF in %2 panels shared, %3 in %4 each its own | %5")
+                                        .arg(shared * 1e15).arg(a).arg(apart * 1e15).arg(b).arg(said(sa, sb))));
+            }
             // Alike, the plate on top: one layer of 100 µm.
             rf::Layers one;
             one.groundBelow = true;

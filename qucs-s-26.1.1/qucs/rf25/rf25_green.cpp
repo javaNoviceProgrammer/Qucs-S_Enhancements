@@ -493,6 +493,12 @@ QStringList valueProblemsOf(const Stack& stack)
     for (const Layer& l : stack.layers) {
         if (l.kind == Layer::Dielectric || l.kind == Layer::Substrate) {
             if (l.epsr < 1) out << tr("%1 has a relative permittivity below 1 (%2).").arg(l.name).arg(l.epsr);
+            // (Past 1e12, no material's: the wavelength in it a hair, the
+            //  mesh's cells cut to it past any count - eps_r 1e300 held the
+            //  mesher to 20 GB before anything said it.)
+            if (l.epsr > kMostPermittivity || l.epsz > kMostPermittivity || l.epsx > kMostPermittivity || l.epsy > kMostPermittivity
+                || !std::isfinite(l.epsr))
+                out << tr("%1 has a relative permittivity above 1e12 (%2): no dielectric's - a layer that conducts is given its conductivity.").arg(l.name).arg(l.epsr);
             if (l.tand < 0) out << tr("%1 has a loss tangent below zero.").arg(l.name);
             if (l.sigma < 0) out << tr("%1 has a conductivity below zero.").arg(l.name);
             if (!(l.mur > 0)) out << tr("%1 has a relative permeability of no more than nought (%2).").arg(l.name).arg(l.mur);
@@ -1042,7 +1048,7 @@ void Green::build() const
     // nearest image sits, and sixty left a few parts in a hundred
     // thousand there. Filling costs one pass over the images, which is
     // nothing beside what reading the table saves.
-    const int count = std::clamp(int(std::ceil(std::log10(to / from) * 120)), 320, 3200);
+    const int count = boundedCount(std::ceil(std::log10(to / from) * 120), 320, 3200);
     a_rho.reserve(count);
     a_table.reserve(count);
     for (int i = 0; i < count; ++i) {
@@ -1068,7 +1074,7 @@ double Green::reflectedByTable(double rho) const
     // itself curves like 1/sqrt(rho^2 + z^2).
     const double t = std::log(rho / a_rho.first()) / std::log(a_rho.last() / a_rho.first());
     const double x = t * (a_table.size() - 1);
-    const int i = std::clamp(int(x), 0, int(a_table.size()) - 2);
+    const int i = boundedCount(x, 0, int(a_table.size()) - 2);
     const double f = x - i;
     const double p0 = a_table.at(std::max(0, i - 1)), p1 = a_table.at(i), p2 = a_table.at(i + 1),
                  p3 = a_table.at(std::min(int(a_table.size()) - 1, i + 2));
@@ -1332,7 +1338,7 @@ double Green::normalField(double rho) const
     if (a_table.isEmpty() || rho < a_rho.first() || rho > a_rho.last()) return normalFieldExact(rho);
     const double t = std::log(rho / a_rho.first()) / std::log(a_rho.last() / a_rho.first());
     const double x = t * (a_table.size() - 1);
-    const int i = std::clamp(int(x), 0, int(a_table.size()) - 2);
+    const int i = boundedCount(x, 0, int(a_table.size()) - 2);
     const double f = x - i;
     const double p0 = a_table.at(std::max(0, i - 1)), p1 = a_table.at(i), p2 = a_table.at(i + 1),
                  p3 = a_table.at(std::min(int(a_table.size()) - 1, i + 2));

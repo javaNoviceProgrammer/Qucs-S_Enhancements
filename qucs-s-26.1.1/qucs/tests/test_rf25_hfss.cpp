@@ -2580,6 +2580,11 @@ $end 'AnsoftProject'
         QVERIFY(std::abs(length(QStringLiteral("$w/2+gap+0.25mm")) - 0.75e-3) < 1e-12);
         QCOMPARE(length(QStringLiteral("what")), -1.0);
         QCOMPARE(length(QStringLiteral("3furlong")), -1.0);
+        // No finite number, no length (the fuzzing's "-sqrt(-11e-6)" was
+        // NaN taken).
+        QCOMPARE(length(QStringLiteral("-sqrt(-11e-6)")), -1.0);
+        QCOMPARE(length(QStringLiteral("1e400")), -1.0);
+        QCOMPARE(length(QStringLiteral("1e400mm*0")), -1.0);
     }
 
     // ------------------------------------------------------------ Comparing S

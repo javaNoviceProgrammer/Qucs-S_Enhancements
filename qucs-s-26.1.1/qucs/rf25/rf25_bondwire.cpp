@@ -20,6 +20,10 @@ QString tr(const char* text)
     return QCoreApplication::translate("RF25BondWire", text);
 }
 
+/// The most pieces a wire is read with: past four it is refused, and said
+/// why (withBondWires()); past this, not read at all.
+constexpr int kMostWirePieces = 64;
+
 /// A metal's height over the ground, m (the metals take no room), or -1.
 double metalHeight(const Stack& stack, const QString& metal)
 {
@@ -69,7 +73,8 @@ QList<BondWire> bondWiresOf(const Model& model, QStringList* problems)
         w.height = number("height", 150e-6);
         w.diameter = number("diameter", 25e-6);
         w.sigma = number("sigma", 4.1e7);
-        w.pieces = int(std::lround(number("pieces", 3)));
+        const double pieces = number("pieces", 3);
+        w.pieces = boundedCount(std::round(pieces), 1, kMostWirePieces);
         w.ball = textOf(n, QStringLiteral("profile")).trimmed() == QLatin1String("ball");
         if (w.ball) w.knee = number("knee", 0.15);
         {
@@ -79,6 +84,19 @@ QList<BondWire> bondWiresOf(const Model& model, QStringList* problems)
         if (!all || w.fromMetal.isEmpty() || w.toMetal.isEmpty()) {
             if (problems != nullptr)
                 *problems << tr("Shapes: the bond wire %1 is not read: its metals are named, and its numbers numbers.").arg(w.name);
+            continue;
+        }
+        // (Within a metre of the origin, as a shape is, and of a wire's
+        //  size: an end at y -1e308 µm was a path some 1e302 m long, stepped
+        //  through in cells, 10 GB in seconds - a fuzzed model's.)
+        const auto within = [](QPointF p) { return std::abs(p.x()) < 1e6 && std::abs(p.y()) < 1e6; };
+        if (!within(w.from) || !within(w.to) || !(w.height > 0 && w.height < 1) || !(w.diameter > 0 && w.diameter < 1)
+            || !(pieces >= 1 && pieces <= kMostWirePieces)) {
+            if (problems != nullptr)
+                *problems << tr("Shapes: the bond wire %1 is not read: its ends are within a metre of the origin, its height and "
+                                "diameter above nought and under a metre, and its pieces from 1 to %2.")
+                                 .arg(w.name)
+                                 .arg(kMostWirePieces);
             continue;
         }
         out << w;

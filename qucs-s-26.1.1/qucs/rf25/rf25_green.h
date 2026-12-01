@@ -60,9 +60,25 @@
 
 namespace qucs_s::rf25 {
 
+/// \a x as a count between \a lo and \a hi: bounded before it is made an
+/// int, so that a value past an int's range - a point a hair from a panel,
+/// a count of its size over nought - or no number at all is the bound, not
+/// undefined (NaN: \a lo).
+inline int boundedCount(double x, int lo, int hi)
+{
+    if (!(x > lo)) return lo;
+    if (!(x < hi)) return hi;
+    return int(x);
+}
+
 /// The permittivity of free space, F/m, and the speed of light, m/s - the
 /// values the multiphysics engine uses (multiphysics/fem_physics.h).
 constexpr double kEps0 = 8.8541878128e-12;
+/// The most relative permittivity a layer may be given (rf25_green.cpp's
+/// valueProblemsOf(), the model's checks): past any dielectric's, and past
+/// the hundred million a layer standing for a metal is given - a layer that
+/// conducts is given its conductivity.
+constexpr double kMostPermittivity = 1e12;
 constexpr double kLightSpeed = 299792458.0;
 
 /*!
