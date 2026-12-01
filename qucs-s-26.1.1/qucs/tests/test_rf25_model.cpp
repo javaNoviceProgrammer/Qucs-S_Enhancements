@@ -411,6 +411,13 @@ private slots:
             // mesh's cells cut to it past any count).
             m.stackNode().children.at(1).props.insert(QStringLiteral("epsr"), QStringLiteral("1e300"));
             QVERIFY2(says(m.stack().problems, "permittivity above 1e12"), qPrintable(m.stack().problems.join(" | ")));
+            // Every one of them, as the solvers' check has them: along z or y
+            // and beyond its shapes, each alone.
+            for (const char* key : {"epsz", "epsy", "beyond"}) {
+                rf::Model one = twoMetals();
+                one.stackNode().children.at(1).props.insert(QLatin1String(key), QStringLiteral("2e12"));
+                QVERIFY2(says(one.stack().problems, "permittivity above 1e12"), qPrintable(QLatin1String(key) + QStringLiteral(": ") + one.stack().problems.join(" | ")));
+            }
         }
         {   // A metal and a via without conductivity.
             rf::Model m = twoMetals();

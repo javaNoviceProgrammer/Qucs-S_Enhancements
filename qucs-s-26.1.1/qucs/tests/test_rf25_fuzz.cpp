@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include "bounded_run.h"
 #include "layout.h"
 #include "rf25/rf25_edb.h"
 #include "rf25/rf25_model.h"
@@ -389,6 +390,8 @@ QByteArray garbled(QByteArray text, std::mt19937_64& g)
 struct Outcome {
     QString kind;      ///< "solved", "refused", "unreadable", "stopped"
     QString finding;   ///< empty: none
+    QString problem;   ///< a refused one's reason
+    QStringList said;  ///< the model's own problems, as its tab lists them
     double seconds = 0;
 };
 
@@ -402,6 +405,7 @@ Outcome run(const QByteArray& json, double limit)
         out.kind = QStringLiteral("unreadable");
         return out;
     }
+    out.said = model->problems();
     rf::SolveJob job;
     std::mutex lock;
     std::condition_variable wake;
@@ -429,6 +433,7 @@ Outcome run(const QByteArray& json, double limit)
     }
     if (!sol.ok()) {
         out.kind = QStringLiteral("refused");
+        out.problem = sol.problem;
         if (qEnvironmentVariableIsSet("QUCS_FUZZ_VERBOSE")) fprintf(stderr, "rf25 fuzz refused: %s\n", qPrintable(sol.problem.left(160)));
         if (sol.problem.trimmed().isEmpty()) out.finding = QStringLiteral("no answer and no reason");
         return out;
@@ -555,15 +560,27 @@ private slots:
                                                               {"x1", "550[um]"}, {"y1", "-1e308[um]"}, {"height", "20[um]"}, {"diameter", "25[um]"},
                                                               {"profile", "ball"}})},
                   {{"cells_across", 2}, {"maximum", "50[um]"}}, {{"kind", "quasi_static"}, {"from", "1e9"}, {"to", "1e9"}});
-        for (const auto& [what, json] : {std::pair{QStringLiteral("a bond wire's end at y -1e308 um"), wire},
-                                         std::pair{QStringLiteral("a metal 1e-300 m thick"), thin},
-                                         std::pair{QStringLiteral("eps_r 1e300"), far(QStringLiteral("1e300"), QStringLiteral("3.5e8"))},
-                                         std::pair{QStringLiteral("eps_r 1e6 at 100 GHz"), far(QStringLiteral("1e6"), QStringLiteral("1e11"))}}) {
-            QElapsedTimer t;
-            t.start();
-            const Outcome o = run(json, 60);
-            QVERIFY2(o.finding.isEmpty() && o.kind != QStringLiteral("stopped") && t.elapsed() < 30000,
-                     qPrintable(QStringLiteral("%1: %2 in %3 ms %4").arg(what, o.kind).arg(t.elapsed()).arg(o.finding)));
+        // Each as it should come to - refused, its reason said, or solved -,
+        // under a watch: unbounded, each took the machine's memory before any
+        // check here could fail.
+        struct Case {
+            const char* what;
+            QByteArray json;
+            const char* kind;
+            const char* says;   ///< in a refused one's reason, or among the model's problems
+        };
+        // (The wire not read, its pads solved, and said among the model's
+        //  problems - as before, a wire whose numbers are no numbers.)
+        const QList<Case> cases{{"a bond wire's end at y -1e308 um", wire, "solved", "the bond wire w is not read"},
+                                {"a metal 1e-300 m thick", thin, "solved", ""},
+                                {"eps_r 1e300", far(QStringLiteral("1e300"), QStringLiteral("3.5e8")), "refused", "relative permittivity above 1e12"},
+                                {"eps_r 1e6 at 100 GHz", far(QStringLiteral("1e6"), QStringLiteral("1e11")), "refused", "would take"}};
+        for (const Case& c : cases) {
+            Outcome o;
+            qucs_test::boundedRun(c.what, 30, 1500, [&] { o = run(c.json, 60); });
+            const QString all = o.problem + QLatin1Char(' ') + o.said.join(QLatin1Char(' '));
+            QVERIFY2(o.finding.isEmpty() && o.kind == QLatin1String(c.kind) && all.contains(QLatin1String(c.says)),
+                     qPrintable(QStringLiteral("%1: %2 in %3 s %4 | %5").arg(QLatin1String(c.what), o.kind).arg(o.seconds).arg(o.finding, all)));
         }
     }
 

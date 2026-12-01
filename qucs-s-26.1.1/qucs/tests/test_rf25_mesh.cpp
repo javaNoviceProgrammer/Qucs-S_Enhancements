@@ -8,6 +8,8 @@
 #include <QtTest>
 #include <QElapsedTimer>
 
+#include "bounded_run.h"
+
 #include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_mesh.h"
 #include "rf25/rf25_static.h"
@@ -1534,36 +1536,45 @@ private slots:
         QVERIFY2(many.ok(), qPrintable(many.problems.join(" | ")));
         QVERIFY2(says(many.lines, "10000 to solve the charge on"), qPrintable(many.lines.join(" | ")));
     }
-    // Shapes on one layer that overlap are refused, not meshed whole each
-    // with their overlap twice (a strip drawn
-    // as two rectangles overlapping by 200 µm read Z 2 % off, the same
-    // rectangle twice a capacitance of NaN, said to be solved). Touching,
-    // or on two layers, they mesh as before.
     // A cell of a hair - the largest a picometre, as a wavelength in a
-    // permittivity of no material's would set it -: a rectangle and a path
-    // 0.1 m long refused at the bound on cells at once, not cut into
-    // billions of cells first (a fuzzed path held the mesher to 20 GB: each
-    // strip's lines a count past an int's range, its cells made one by one
-    // before they were counted).
+    // permittivity of no material's would set it -: a rectangle, a path 0.1
+    // m long and one 0.9 m long and 0.29 m wide refused at the bound on
+    // cells at once, saying so, not cut into billions of cells first (a
+    // fuzzed path held the mesher to 20 GB: each strip's lines a count past
+    // an int's range, its cells made one by one before they were counted).
+    // The wide path's lines across it are past any bound before its cells
+    // are counted (gridLines()' own bound). Each under a watch: unbounded,
+    // the machine's memory went before any check here could fail.
     void aCellOfAHairIsRefusedNotMade()
     {
         rf::MeshSettings how;
         how.maximum = 1e-12;
         how.cellsAcross = 0;
-        rf::Conductor path;
-        path.layer = QStringLiteral("M1");
-        path.spine = QPolygonF{QPointF(0, 0), QPointF(50000, 0), QPointF(50000, 50000)};
-        path.spineWidth = 20;
-        path.outline = rf::stripOutline(path.spine, path.spineWidth);
-        for (const rf::Conductor& c : {on(QStringLiteral("M1"), 0, 0, 100000, 20), path}) {
-            QElapsedTimer t;
-            t.start();
-            const rf::Mesh m = rf::meshOf({c}, how, rf::Stack(), 0);
-            QVERIFY2(t.elapsed() < 30000 && m.cells.size() <= rf::kMostCompressedCells,
-                     qPrintable(QStringLiteral("%1 cells in %2 ms | %3").arg(m.cells.size()).arg(t.elapsed()).arg(m.problems.join(" | "))));
+        const auto pathOf = [](QPolygonF spine, double width) {
+            rf::Conductor c;
+            c.layer = QStringLiteral("M1");
+            c.spine = spine;
+            c.spineWidth = width;
+            c.outline = rf::stripOutline(c.spine, c.spineWidth);
+            return c;
+        };
+        const QList<std::pair<const char*, rf::Conductor>> cases{
+            {"a rectangle 0.1 m long", on(QStringLiteral("M1"), 0, 0, 100000, 20)},
+            {"a path 0.1 m long", pathOf(QPolygonF{QPointF(0, 0), QPointF(50000, 0), QPointF(50000, 50000)}, 20)},
+            {"a path 0.29 m wide", pathOf(QPolygonF{QPointF(0, 0), QPointF(900000, 0)}, 290000)}};
+        for (const auto& [what, c] : cases) {
+            rf::Mesh m;
+            qucs_test::boundedRun(what, 20, 1000, [&] { m = rf::meshOf({c}, how, rf::Stack(), 0); });
+            QVERIFY2(!m.ok() && m.cells.isEmpty() && says(m.problems, "would take"),
+                     qPrintable(QStringLiteral("%1: %2 cells | %3").arg(QLatin1String(what)).arg(m.cells.size()).arg(m.problems.join(" | "))));
         }
     }
 
+    // Shapes on one layer that overlap are refused, not meshed whole each
+    // with their overlap twice (a strip drawn
+    // as two rectangles overlapping by 200 µm read Z 2 % off, the same
+    // rectangle twice a capacitance of NaN, said to be solved). Touching,
+    // or on two layers, they mesh as before.
     void shapesOverlappingOnALayerAreRefused()
     {
         rf::MeshSettings how;

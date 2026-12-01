@@ -3372,7 +3372,12 @@ private slots:
             // (Past 1e12 no material's: the wavelength in it a hair, and
             //  the mesh's cells cut to it past any count.)
             {[](rf::Stack& s) { s.layers[1].epsr = 1e300; }, "SUB has a relative permittivity above 1e12"},
-            {[](rf::Stack& s) { s.layers[1].epsz = 2e12; }, "SUB has a relative permittivity above 1e12"}};
+            {[](rf::Stack& s) { s.layers[1].epsz = 2e12; }, "SUB has a relative permittivity above 1e12"},
+            // (Every one of them, as the model's own check has them: along x
+            //  and beyond its shapes too, and one along an axis of no number.)
+            {[](rf::Stack& s) { s.layers[1].epsx = 2e12; }, "SUB has a relative permittivity above 1e12"},
+            {[](rf::Stack& s) { s.layers[1].beyond = 2e12; }, "SUB has a relative permittivity above 1e12"},
+            {[](rf::Stack& s) { s.layers[1].epsy = std::numeric_limits<double>::quiet_NaN(); }, "SUB has a relative permittivity above 1e12"}};
         for (const auto& [make, words] : wrong) {
             rf::Stack s = grounded(4, 100e-6, 0, 2e-6, 5.8e7);
             make(s);
