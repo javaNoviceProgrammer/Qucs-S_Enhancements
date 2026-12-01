@@ -1842,6 +1842,9 @@ private slots:
         QVERIFY2(!failed(r), qPrintable(text(r)));
         QVERIFY(QFileInfo::exists(inner + "/work.txt"));
         QVERIFY(QFileInfo::exists(outer + "/vendor/lib/l.txt"));
+        // (Left whole: what is beside the repository in it too - git clean
+        // -d would take that, and skip the repository alone.)
+        QVERIFY(QFileInfo::exists(outer + "/vendor/readme.txt"));
         QVERIFY(QFileInfo::exists(outer + "/linked/.git"));
         QVERIFY(!QFileInfo::exists(outer + "/loose.txt"));
         QCOMPARE(readAll(outer + "/a.txt"), QByteArray("one\ntwo\nthree\n"));
@@ -1920,6 +1923,26 @@ private slots:
         QCOMPARE(readAll(where.first().toString()), QByteArray("edited\n"));
     }
 
+
+    // On a disk that tells a name's cases apart, a file and its case twin
+    // are two files: discarding the untracked one leaves the other as it is
+    // (taken out of the index and kept, edited), not checked out over it.
+    void discardOfACaseTwinLeavesTheOtherFile()
+    {
+        const QString repo = makeRepo("case-twin");
+        QVERIFY(!repo.isEmpty());
+        if (QFileInfo::exists(repo + "/A.TXT")) QSKIP("this disk takes either case for one name");
+        QVERIFY(!gitIn(repo, {"rm", "-q", "--cached", "a.txt"}).isNull());
+        QVERIFY(write(repo + "/a.txt", "kept and edited\n"));
+        QVERIFY(write(repo + "/A.txt", "another file\n"));
+        const QJsonObject r = call("git_discard", {{"paths", QJsonArray{repo + "/A.txt"}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(!QFileInfo::exists(repo + "/A.txt") || QDir(repo).entryList(QDir::Files).contains("a.txt"));
+        QCOMPARE(readAll(repo + "/a.txt"), QByteArray("kept and edited\n"));
+        QVERIFY2(gitIn(repo, {"status", "--porcelain"}).contains("D  a.txt"), qPrintable(gitIn(repo, {"status", "--porcelain"})));
+        QVERIFY(!QDir(repo).entryList(QDir::Files).contains("A.txt"));
+    }
+
     // Amending a commit the upstream has: Claude's refused, the window's
     // asked - it would be rewritten, and the next push refused. One not
     // pushed yet: as before.
@@ -1954,7 +1977,8 @@ private slots:
         d->commitNow(false);
         QVERIFY(committed.wait(30000));
         QCOMPARE(log(repo).value(0).subject, QStringLiteral("first, amended"));
-        // Not pushed: not asked.
+        // Not pushed - a commit on top of what the upstream has: not asked.
+        QVERIFY(!gitIn(repo, {"push", "-q", "--force", "origin", "main"}).isNull());
         QVERIFY(write(repo + "/b.txt", "bee, again\n"));
         QVERIFY(commit(repo, "local", false, {repo + "/b.txt"}).ok());
         r = call("git_commit", {{"path", repo}, {"message", "local, amended"}, {"amend", true}});
