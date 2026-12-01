@@ -1838,7 +1838,8 @@ QJsonObject QucsControl::femEdit(const QJsonObject& args)
         int index = -1;
         FNode* parent = m.parentOf(tag, &index);
         if (!parent) return errorResult(tr("There is no node %1.").arg(tag));
-        const int to = std::clamp(index + args.value(QLatin1String("by")).toInt(), 0, int(parent->children.size()) - 1);
+        // (In 64 bits: a node at 1 moved by 2147483647 overflowed an int.)
+        const int to = int(std::clamp<qint64>(qint64(index) + args.value(QLatin1String("by")).toInt(), 0, qint64(parent->children.size()) - 1));
         FNode moving = parent->children[std::size_t(index)];
         parent->children.erase(parent->children.begin() + index);
         parent->children.insert(parent->children.begin() + to, moving);

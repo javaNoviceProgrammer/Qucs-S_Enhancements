@@ -562,6 +562,16 @@ private slots:
             QCOMPARE(sch->getComponentByName("R1")->cx, 100 + 20 * turn);
             QVERIFY2(inOrder().isEmpty(), qPrintable(inOrder()));
         }
+        // A turn of 2147483647 quarter turns is three: a current source's own
+        // quarter turn added to it in 64 bits - in an int it overflowed
+        // (UBSan).
+        QVERIFY(!failed(call("add_component", {{"type", "Idc"}, {"x", 700}, {"y", 700}})));
+        QVERIFY(!failed(call("edit_component", {{"name", "I1"}, {"rotation", 3}})));
+        const int three = sch->getComponentByName("I1")->rotated;
+        QVERIFY(!failed(call("edit_component", {{"name", "I1"}, {"rotation", 0}})));
+        QVERIFY(!failed(call("edit_component", {{"name", "I1"}, {"rotation", 2147483647}})));
+        QCOMPARE(sch->getComponentByName("I1")->rotated, three);
+        QVERIFY(!failed(call("delete", {{"names", QJsonArray{"I1"}}})));
         QVERIFY(!failed(call("edit_component", {{"name", "R1"}, {"rotation", 0}, {"mirror", false}, {"x", 100}, {"y", 100}})));
         QCOMPARE(sch->a_DocNodes.size(), std::size_t(2));
 

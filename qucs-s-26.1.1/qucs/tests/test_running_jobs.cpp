@@ -23,6 +23,7 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTableWidget>
@@ -1020,6 +1021,46 @@ private slots:
         answered.clear();
         QVERIFY(app->confirmQuitWithRuns());
         QVERIFY(answered.isEmpty());
+        runs()->setQuitting(false);
+    }
+
+    // Headless (--mcp-server, whose client has gone: its quit closes the
+    // window), quitting with runs going asks no one: they are stopped, a held
+    // one with changes left as it was saved - not back in a tab for a save
+    // question -, every held one let go. Asked, the question waited for an
+    // answer from no one for ever.
+    void aHeadlessQuitWithRunsAsksNoOne()
+    {
+        const QString file = longTransient("headless.qfem");
+        MultiphysicsDoc* doc = openModel(file);
+        QPointer<MultiphysicsDoc> kept(doc);
+        doc->compute();
+        const QString other = longTransient("headless_changed.qfem");
+        MultiphysicsDoc* changed = openModel(other);
+        QPointer<MultiphysicsDoc> held(changed);
+        changed->setDocChanged(true);
+        changed->compute();
+        answerWith("keepRunning");
+        QVERIFY(app->closeAllFiles());
+        QVERIFY(runs()->isParked(doc) && runs()->isParked(changed));
+        answered.clear();
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        control->setHeadless(true);
+        const auto unset = qScopeGuard([control] { control->setHeadless(false); });
+        QVERIFY(app->confirmQuitWithRuns());
+        QVERIFY2(answered.isEmpty(), qPrintable(answered));
+        QVERIFY(runs()->quitting());
+        QVERIFY(held && runs()->isParked(changed) && tabIndexOf(changed) < 0);
+        QVERIFY(app->closeAllFiles());
+        app->quitEnded(true);
+        QTRY_VERIFY_WITH_TIMEOUT(kept.isNull() && held.isNull(), 60000);
+        QCOMPARE(runs()->parked().size(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(([this] {
+            for (const Job& job : registry().jobs())
+                if (!isOver(job.status)) return false;
+            return true;
+        }()), 10000);
         runs()->setQuitting(false);
     }
 

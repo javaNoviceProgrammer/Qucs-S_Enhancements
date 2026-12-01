@@ -3735,7 +3735,9 @@ Component* turnAndMove(Schematic* sch, const QString& name, const QJsonObject& a
     if (args.contains(QLatin1String("mirror")) && args.value(QLatin1String("mirror")).toBool() != c->mirroredX) c->mirrorX();
     if (args.contains(QLatin1String("rotation"))) {
         // From the type's own orientation, as add_component turns it.
-        const int want = ((args.value(QLatin1String("rotation")).toInt() + defaultRotation(c->Model)) % 4 + 4) % 4;
+        // (In 64 bits: 2147483647 added to the type's own turn overflowed an
+        // int.)
+        const int want = int(((qint64(args.value(QLatin1String("rotation")).toInt()) + defaultRotation(c->Model)) % 4 + 4) % 4);
         for (int i = 0; i < 4 && c->rotated != want; ++i) c->rotate();
     }
     if (args.contains(QLatin1String("x")) || args.contains(QLatin1String("y"))) {

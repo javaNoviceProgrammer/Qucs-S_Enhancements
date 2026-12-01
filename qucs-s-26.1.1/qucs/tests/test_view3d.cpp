@@ -381,6 +381,38 @@ private slots:
         QCOMPARE(top.pixel(200, 150), top.pixel(200 + 40, 150 + 30));
     }
 
+    // A part a model of 1e30 µm made, in a view framed on a part of a few:
+    // its triangles, lines and dots far off the picture left out, the near
+    // part drawn as before. Their pixels were cast to an int at -4.8e30
+    // (UBSan) - and not a number, NaN.
+    void aPartFarOffThePictureIsLeftOut()
+    {
+        View3D view;
+        view.resize(400, 300);
+        view.setScene(boxScene(2), true);
+        const QImage before = view.picture();
+        View3D::Scene s = boxScene(2);
+        const double far = 1e30, nan = std::numeric_limits<double>::quiet_NaN();
+        for (const Vec3& at : {Vec3{far, far, 0}, Vec3{-far, 0, far}, Vec3{nan, 0, 0}}) {
+            View3D::Triangle t;
+            t.p = {at, at + Vec3{far, 0, 0}, at + Vec3{0, far, far}};
+            t.color = QColor(200, 30, 30);
+            s.triangles.push_back(t);
+            View3D::Triangle small = t;
+            small.p = {at, at + Vec3{1, 0, 0}, at + Vec3{0, 1, 0}};
+            small.opacity = 0.5;
+            s.triangles.push_back(small);
+            s.lines.push_back({at, at + Vec3{1, 1, 1}, QColor(30, 200, 30), 1, -1});
+            s.lines.push_back({Vec3{1, 0.5, 0.3}, at, QColor(30, 200, 30), 1, -1});
+            s.dots.push_back({at, QColor(30, 30, 200), 2, -1});
+        }
+        s.bounds = boxScene(2).bounds;
+        view.setScene(s, false);
+        const QImage after = view.picture();
+        QVERIFY(!after.isNull());
+        QCOMPARE(after.pixel(200, 150), before.pixel(200, 150));
+    }
+
     // Perspective: the eye at 1.75 diagonals, near parts larger - a square
     // in front a third wider than one as wide behind it, seen from the
     // front, where orthographic they are as wide -; Fit keeps all in view;

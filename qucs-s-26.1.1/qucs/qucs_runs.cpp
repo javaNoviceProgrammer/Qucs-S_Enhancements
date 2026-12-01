@@ -407,7 +407,13 @@ bool QucsApp::confirmQuitWithRuns()
   if (a_runs == nullptr) return true;
   a_runs->pollNow();
   const QStringList going = a_runs->runningNow();
-  if (!going.isEmpty() && !misc::ErrorCapture::active()) {
+  // Headless (--mcp-server, its client gone): no one to ask. Qt's quit closes
+  // the window, and the question was asked of no one and waited for ever, a
+  // solve going on beneath it: stopped, as its Stop Them and Quit stops
+  // them.
+  const QucsControl *control = findChild<QucsControl *>();
+  const bool headless = control != nullptr && control->isHeadless();
+  if (!going.isEmpty() && !misc::ErrorCapture::active() && !headless) {
     QMessageBox box(QMessageBox::Warning, tr("Quit"),
                     tr("%n simulation(s) or solve(s) are still running:", nullptr, int(going.size())) + QLatin1Char('\n')
                         + going.join(QLatin1Char('\n')),
@@ -425,8 +431,11 @@ bool QucsApp::confirmQuitWithRuns()
   }
   a_runs->setQuitting(true);
   // Those kept without a tab with changes not saved: back in a tab, where the
-  // save question that every tab gets asks of them too.
-  for (QWidget *w : a_runs->parkedWithChanges()) bringBackDocument(w);
+  // save question that every tab gets asks of them too. (Headless, not: the
+  // client's to save, left as they were saved - as the server leaves its
+  // tabs' -, the question asked of no one.)
+  if (!headless)
+    for (QWidget *w : a_runs->parkedWithChanges()) bringBackDocument(w);
   return true;
 }
 
