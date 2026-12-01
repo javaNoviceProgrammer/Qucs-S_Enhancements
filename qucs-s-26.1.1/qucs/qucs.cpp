@@ -3630,6 +3630,11 @@ void QucsApp::slotFileSaveAll()
       QWidget *w = pane->widget(i);
       QucsDoc *Doc = docIn(w);
       if (Doc == nullptr || isPdfDocument(w) || isLayoutDocument(w) || isImageDocument(w) || isPresentationDocument(w)) continue;   // a PDF, a layout, a picture, a presentation: only read
+      // Unchanged, and its file there: nothing to write. (Written anyway, every
+      // file open was given a new date, and an RF 2.5D model read its layout
+      // and made its mesh again.) One with no file yet, or whose file has
+      // gone, is saved as before.
+      if (!Doc->getDocChanged() && !Doc->getDocName().isEmpty() && QFileInfo::exists(Doc->getDocName())) continue;
       if(Doc->getDocName().isEmpty()) {  // make document the current ?
         setActivePane(pane);
         pane->setCurrentIndex(i);
