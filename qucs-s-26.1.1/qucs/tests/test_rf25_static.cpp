@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <tuple>
 
 namespace rf = qucs_s::rf25;
 
@@ -490,6 +491,62 @@ private slots:
             const auto& c = e.perMetre.maxwell;
             const QString said = QStringLiteral("%1 across: C11 %2, C12 %3 pF/m").arg(across).arg(c.at(0).at(0) * 1e12).arg(c.at(0).at(1) * 1e12);
             QVERIFY2(std::abs(c.at(0).at(1) / c12 - 1) < 2e-3 && std::abs(c.at(0).at(0) / c11 - 1) < 2e-3, qPrintable(said));
+        }
+    }
+
+    // Two conductors 250 nm thick, solved as their faces, 66 nm apart, the
+    // room beside their walls filled from a 10 nm film over them of eps_r
+    // 11.7 under 1 µm of oxide, on 1 µm of oxide with no ground: their C
+    // across the gap is the film's. A 2D finite-element solve of the same
+    // cross-section reads -C12 513.0 pF/m, and 238.4 with the film oxide.
+    // With the walls' charge spread with their edge cells' it took the
+    // face's view of the stack, the film lying on it: 198.6 pF/m, 61 % low,
+    // and not even rising with the film's eps_r - at 8.5 C12 came out
+    // positive, +0.64 pF/m. Their walls' cells of their own (facingWalls())
+    // are where they stand, in the room.
+    void aFilmOverAMetalsFacingWallsIsTheirGapsPermittivity()
+    {
+        const auto stackOf = [](double film) {
+            rf::Stack s = layered({{3.9, 1e-6}});
+            s.layers[0].variant = QStringLiteral("open");
+            s.layers.last().thickness = 0.25e-6;
+            s.layers.last().sigma = 1e4;
+            s.layers.last().twoSheets = true;
+            rf::Layer d;
+            d.kind = rf::Layer::Dielectric;
+            d.name = QStringLiteral("FILM");
+            d.tag = QStringLiteral("film");
+            d.thickness = 10e-9;
+            d.epsr = film;
+            rf::Layer clad = d;
+            clad.name = QStringLiteral("CLAD");
+            clad.tag = QStringLiteral("clad");
+            clad.thickness = 1e-6;
+            clad.epsr = 3.9;
+            s.layers << d << clad;
+            return s;
+        };
+        const QList<rf::Conductor> sides{strip(-1.675, 0, 1.642, 5), strip(0.033, 0, 1.642, 5)};
+        rf::MeshSettings how;
+        how.cellsAcross = 4;
+        how.maximum = 0.5e-6;
+        how.gaps = true;   // (as the tab meshes: its sides graded to the gap they face)
+        const rf::Mesh mesh = rf::meshOf(sides, how, stackOf(11.7), 0);
+        QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
+        double last = 0;
+        // (Each film's eps_r, its exact -C12 where known, and how near.)
+        const QList<std::tuple<double, double, double>> films{{3.9, 238.4e-12, 0.03}, {6, 0, 0}, {8.5, 0, 0}, {11.7, 513.0e-12, 0.01}};
+        for (const auto& [film, exact, near] : films) {
+            // (Under the sanitizers, some 20 s a solve: the two where it went
+            //  wrong alone.)
+            if (slowBuild() && film < 8) continue;
+            const rf::Extraction e = rf::extract(mesh, sides, stackOf(film));
+            QVERIFY2(e.ok() && e.perMetre.fromMiddle, qPrintable(e.problems.join(" | ")));
+            const double across = -e.perMetre.maxwell.at(0).at(1);
+            const QString said = QStringLiteral("the film's eps_r %1: -C12 %2 pF/m").arg(film).arg(across * 1e12);
+            QVERIFY2(across > last, qPrintable(said));
+            if (exact > 0) QVERIFY2(std::abs(across / exact - 1) < near, qPrintable(said));
+            last = across;
         }
     }
 
