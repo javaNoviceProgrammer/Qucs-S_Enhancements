@@ -887,8 +887,11 @@ int RF25Doc::save()
     // then take the file this just wrote for another program's.
     stampedFromFile();
     // A layout named beside the model is another file now that the model
-    // has moved (Save As), so it is read again.
-    refreshLayout();
+    // has moved (Save As), so it is read again - and only then: read again
+    // at every save, each Save remade the shapes and the mesh, and Save All,
+    // which saves every tab, did so in every model open.
+    const QString layout = layoutFile();
+    if (layout != a_layoutRead && !(a_job && a_job->path == layout)) refreshLayout();
     emit stateChanged();
     return 0;
 }
