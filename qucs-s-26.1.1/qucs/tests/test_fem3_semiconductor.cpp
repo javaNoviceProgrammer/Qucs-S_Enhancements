@@ -964,14 +964,19 @@ private slots:
     }
 
     // A p 1e16 | n⁺ 1e18 silicon bar along z switched from 0.7 V to -2 V in
-    // 1 ns: its reverse current at 3 and 5 ns to the steps' tolerance, as
-    // the plane's controller has it (test_fem_devices'
-    // aRecoverysCurrentToItsTolerance). Measured by the field alone, rtol
-    // 1e-3 was 31 % short of rtol 1e-5 at 3 ns and rtol 1e-4 7 %; with the
-    // contacts' currents measured too, 2.1 % at 3 ns and 1.5 % at 5 ns.
+    // 1 ns: its reverse current to the steps' tolerance, as the plane's
+    // controller has it (test_fem_devices' aRecoverysCurrentToItsTolerance),
+    // held to fixed steps of 10 ps on its own mesh, kept as numbers (20 ps
+    // within 0.4 %). Measured by the field alone, rtol 1e-3 was 31 % short at
+    // 3 ns; with the contacts' currents measured too, 2.1 % at 3 ns and rtol
+    // 1e-4 0.4 %. At 30 ns, 4e-9 of the current at 1 ns, its rounding's: rtol
+    // 1e-3 12.9 % short, 1e-4 8.1 % and 1e-5 7.7 % (the rounding a thousand
+    // times as large, 88-90 %). Past it, the junction's generation current
+    // alone, the same at any rtol: rtol 1e-4 must reach 70 ns, its step not
+    // made too small under its rounding.
     void aRecoverysCurrentToItsTolerance()
     {
-        auto recovery = [](const char* rtol, const char* times = "0, 1[ns], 3[ns], 5[ns]") {
+        auto recovery = [](const char* rtol, const char* times) {
             // (Its plan two triangles; along z 0.1 µm, 0.02 near the junction
             // on its p side and 0.01 on its n⁺ side - divisions, as a Size
             // feature would mesh the whole plan as fine.)
@@ -1012,21 +1017,31 @@ private slots:
             }
             return I;
         };
-        const std::map<double, double> byDefault = recovery("1e-3"), fine = recovery("1e-5");
-        QVERIFY(byDefault.size() == 4 && fine.size() == 4);
-        QStringList said;
-        for (double t : {3e-9, 5e-9}) {
-            const double off = byDefault.at(t) / fine.at(t) - 1;
-            said << QStringLiteral("%1 ns: %2 A, %3 %").arg(t * 1e9).arg(byDefault.at(t), 0, 'g', 5).arg(100 * off, 0, 'f', 2);
-            QVERIFY2(fine.at(t) < 0 && std::abs(off) < 0.04, qPrintable(said.join(QLatin1String("; "))));
-        }
-        info(QStringLiteral("recovery in 3D at rtol 1e-3 against 1e-5: %1").arg(said.join(QLatin1String("; "))));
-        // Never measured past its rounding: at rtol 1e-4 into its tail.
+        const std::map<double, double> fixedSteps = {
+            {3e-9, -8.664062582e-11}, {5e-9, -9.473872901e-12}, {10e-9, -7.768525412e-13}, {30e-9, -8.364753932e-17}};
+        // (Each time's limit: 3, 5 and 10 ns, then 30 ns.)
+        auto against = [&fixedSteps](const char* rtol, const std::map<double, double>& I, double early, double late) {
+            QStringList said;
+            bool within = true;
+            for (const auto& [t, ref] : fixedSteps) {
+                const auto it = I.find(t);
+                const double off = it == I.end() ? NAN : it->second / ref - 1;
+                said << QStringLiteral("%1 ns: %2 A, %3 %").arg(t * 1e9).arg(it == I.end() ? NAN : it->second, 0, 'g', 5).arg(100 * off, 0, 'f', 2);
+                within = within && std::abs(off) < (t < 20e-9 ? early : late);
+            }
+            info(QStringLiteral("recovery in 3D at rtol %1 against fixed steps: %2").arg(QLatin1String(rtol), said.join(QLatin1String("; "))));
+            return std::make_pair(within, said.join(QLatin1String("; ")));
+        };
+        const std::map<double, double> byDefault = recovery("1e-3", "0, 1[ns], 3[ns], 5[ns], 10[ns], 30[ns]");
+        const auto [defaultWithin, defaultSaid] = against("1e-3", byDefault, 0.04, 0.2);
+        QVERIFY2(byDefault.size() == 6 && defaultWithin, qPrintable(defaultSaid));
         QElapsedTimer clock;
         clock.start();
-        const std::map<double, double> tail = recovery("1e-4", "0, 1[ns], 30[ns], 70[ns]");
-        info(QStringLiteral("its tail at rtol 1e-4: %1 A at 70 ns, %2 ms").arg(tail.empty() ? NAN : tail.rbegin()->second).arg(clock.elapsed()));
-        QVERIFY2(tail.size() == 4, "a recovery measured past its rounding: its step became too small");
+        const std::map<double, double> fine = recovery("1e-4", "0, 1[ns], 3[ns], 5[ns], 10[ns], 30[ns], 70[ns]");
+        info(QStringLiteral("rtol 1e-4 to 70 ns: %1 ms").arg(clock.elapsed()));
+        QVERIFY2(fine.size() == 7, "a recovery measured past its rounding: its step became too small");
+        const auto [fineWithin, fineSaid] = against("1e-4", fine, 0.01, 0.12);
+        QVERIFY2(fineWithin, qPrintable(fineSaid));
     }
 
     // A MOS capacitor at 1 MHz - SRH's 1 µs, its inversion layer's electrons
