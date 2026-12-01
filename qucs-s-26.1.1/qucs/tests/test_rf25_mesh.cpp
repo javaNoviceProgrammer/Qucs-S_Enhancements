@@ -6,6 +6,7 @@
  * No fields are computed here and none are asked for.
  */
 #include <QtTest>
+#include <QElapsedTimer>
 
 #include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_mesh.h"
@@ -1538,6 +1539,31 @@ private slots:
     // as two rectangles overlapping by 200 µm read Z 2 % off, the same
     // rectangle twice a capacitance of NaN, said to be solved). Touching,
     // or on two layers, they mesh as before.
+    // A cell of a hair - the largest a picometre, as a wavelength in a
+    // permittivity of no material's would set it -: a rectangle and a path
+    // 0.1 m long refused at the bound on cells at once, not cut into
+    // billions of cells first (a fuzzed path held the mesher to 20 GB: each
+    // strip's lines a count past an int's range, its cells made one by one
+    // before they were counted).
+    void aCellOfAHairIsRefusedNotMade()
+    {
+        rf::MeshSettings how;
+        how.maximum = 1e-12;
+        how.cellsAcross = 0;
+        rf::Conductor path;
+        path.layer = QStringLiteral("M1");
+        path.spine = QPolygonF{QPointF(0, 0), QPointF(50000, 0), QPointF(50000, 50000)};
+        path.spineWidth = 20;
+        path.outline = rf::stripOutline(path.spine, path.spineWidth);
+        for (const rf::Conductor& c : {on(QStringLiteral("M1"), 0, 0, 100000, 20), path}) {
+            QElapsedTimer t;
+            t.start();
+            const rf::Mesh m = rf::meshOf({c}, how, rf::Stack(), 0);
+            QVERIFY2(t.elapsed() < 30000 && m.cells.size() <= rf::kMostCompressedCells,
+                     qPrintable(QStringLiteral("%1 cells in %2 ms | %3").arg(m.cells.size()).arg(t.elapsed()).arg(m.problems.join(" | "))));
+        }
+    }
+
     void shapesOverlappingOnALayerAreRefused()
     {
         rf::MeshSettings how;

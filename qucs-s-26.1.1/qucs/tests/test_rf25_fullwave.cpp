@@ -3368,7 +3368,11 @@ private slots:
                  s.layers[2].nodule = 0.5e-6;
                  s.layers[2].surfaceRatio = -1;
              },
-             "M1's surface ratio is below nought"}};
+             "M1's surface ratio is below nought"},
+            // (Past 1e12 no material's: the wavelength in it a hair, and
+            //  the mesh's cells cut to it past any count.)
+            {[](rf::Stack& s) { s.layers[1].epsr = 1e300; }, "SUB has a relative permittivity above 1e12"},
+            {[](rf::Stack& s) { s.layers[1].epsz = 2e12; }, "SUB has a relative permittivity above 1e12"}};
         for (const auto& [make, words] : wrong) {
             rf::Stack s = grounded(4, 100e-6, 0, 2e-6, 5.8e7);
             make(s);

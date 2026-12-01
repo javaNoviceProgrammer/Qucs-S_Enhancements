@@ -407,6 +407,10 @@ private slots:
             m.stackNode().children.at(1).props.insert(QStringLiteral("tand"), QStringLiteral("-1"));
             QVERIFY(says(m.stack().problems, "permittivity below 1"));
             QVERIFY(says(m.stack().problems, "loss tangent below zero"));
+            // And one past 1e12, no material's (its wavelength a hair, the
+            // mesh's cells cut to it past any count).
+            m.stackNode().children.at(1).props.insert(QStringLiteral("epsr"), QStringLiteral("1e300"));
+            QVERIFY2(says(m.stack().problems, "permittivity above 1e12"), qPrintable(m.stack().problems.join(" | ")));
         }
         {   // A metal and a via without conductivity.
             rf::Model m = twoMetals();

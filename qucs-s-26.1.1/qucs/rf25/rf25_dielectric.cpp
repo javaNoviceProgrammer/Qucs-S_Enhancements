@@ -429,7 +429,7 @@ double remainderOver(const Panel& p, const Point3& at, const Green& g, int stron
 {
     const double far = std::max(std::hypot(at[0] - p.centre[0], at[1] - p.centre[1]), 1e-12);
     const double reach = std::max(far, std::abs(at[2] - p.z0));
-    const int n = std::clamp(int(std::ceil(2 * p.size / std::max(reach, 1e-12))), 1, 8);
+    const int n = boundedCount(std::ceil(2 * p.size / std::max(reach, 1e-12)), 1, 8);
     if (n == 1) return g.beyondStrongest(far, strong);
     QPolygonF outline;
     for (const Point3& q : p.corners) outline << QPointF(q[0], q[1]);
@@ -451,7 +451,7 @@ double remainderAlong(const Panel& p, const Point3& at, const Green& g, int stro
 {
     const double length = QLineF(p.from, p.to).length();
     const double far = std::max(std::hypot(at[0] - p.centre[0], at[1] - p.centre[1]), 1e-12);
-    const int n = std::clamp(int(std::ceil(2 * length / std::max(far, 1e-12))), 1, 8);
+    const int n = boundedCount(std::ceil(2 * length / std::max(far, 1e-12)), 1, 8);
     double sum = 0;
     for (int i = 0; i < n; ++i) {
         const QPointF q = p.from + (p.to - p.from) * ((i + 0.5) / n);
@@ -628,7 +628,7 @@ double overPolygon(const QList<Point3>& corners, const Point3& centre, double si
 {
     const double far = std::max(std::hypot(at[0] - centre[0], at[1] - centre[1]), 1e-12);
     const double reach = std::max(far, std::abs(at[2] - height));
-    const int n = std::clamp(int(std::ceil(2 * size / std::max(reach, 1e-12))), 1, 8);
+    const int n = boundedCount(std::ceil(2 * size / std::max(reach, 1e-12)), 1, 8);
     if (n == 1) return valueAt(far);
     QPolygonF outline;
     for (const Point3& q : corners) outline << QPointF(q[0], q[1]);
@@ -729,7 +729,7 @@ double wallField(const Panel& p, const Point3& at, const Green& g1, const Green&
     for (int k = 0; k < t2.size(); ++k)
         if (!used.at(k)) lines += 0.5 * t2.at(k).a * lineNormal(p.from, p.to, here, std::abs(t2.at(k).z));
     const auto along = [&](const Green& g, int strong) {
-        const int n = std::clamp(int(std::ceil(2 * length / far)), 1, 8);
+        const int n = boundedCount(std::ceil(2 * length / far), 1, 8);
         double sum = 0;
         for (int i = 0; i < n; ++i) {
             const QPointF q = p.from + (p.to - p.from) * ((i + 0.5) / n);
@@ -1652,7 +1652,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 const double zf = pi.z0;
                 const auto samplesFor = [&](double apart, double size) {
                     if (apart > kFarSides * std::max(size, pi.size)) return samplesOf(pi, 1);
-                    return samplesOf(pi, std::clamp(int(std::ceil(2 * pi.size / std::max(size, apart))), 1, 6));
+                    return samplesOf(pi, boundedCount(std::ceil(2 * pi.size / std::max(size, apart)), 1, 6));
                 };
                 // Two rectangles near each other: the field averaged over
                 // the one of the other's charge, exactly, for each strong

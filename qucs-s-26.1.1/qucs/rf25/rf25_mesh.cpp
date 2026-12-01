@@ -120,11 +120,18 @@ constexpr double kMergeShare = 0.25;
 /// (stripCells()), radians: a bend of 45 degrees, its two wedges, unfanned.
 constexpr double kFanWedge = 22.5 * M_PI / 180 * (1 + 1e-9);
 
+/// The most spaces gridLines() cuts a length into: past any mesh the solver
+/// holds, which says so and asks for fewer (meshOf()'s bound on cells).
+constexpr int kMostSpaces = 100000;
+
 QList<double> gridLines(double from, double length, double step, bool gradeLow, bool gradeHigh, double finestLow = 0,
                         double finestHigh = 0)
 {
     QList<double> at;
-    const int n = step > 0 ? std::max(1, int(std::ceil(length / step - 1e-9))) : 1;
+    // (Bounded before it is an int: a step of a hair - a wavelength in eps_r
+    //  1e300 - was a count past an int's range, and the lines of it held 20
+    //  GB before the bound on cells could say anything.)
+    const int n = step > 0 ? boundedCount(std::ceil(length / step - 1e-9), 1, kMostSpaces) : 1;
     const double d = length / n;
     at << from;
     // A graded end's outermost space halved, and halved again while it is
@@ -727,7 +734,7 @@ StripQuads stripQuads(const QPolygonF& spine, double width)
  * stretch.
  */
 QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, double size, int perFeature, double stretch,
-                           bool edges, double* across, bool* isStrip)
+                           bool edges, double* across, bool* isStrip, double most = 0, double* wouldBe = nullptr)
 {
     QList<MeshCell> out;
     const double width = conductor.spineWidth;
@@ -744,8 +751,18 @@ QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, 
     QList<double> vs = gridLines(0, width, step, edges, edges);
     for (double& v : vs) v /= width;
     vs.last() = 1;
-    const int count = segments == 1 ? std::max(1, int(std::ceil(total / along - 1e-9))) : std::max(1, int(std::lround(total / along)));
+    const int count = segments == 1 ? boundedCount(std::ceil(total / along - 1e-9), 1, kMostSpaces)
+                                    : boundedCount(std::round(total / along), 1, kMostSpaces);
     QList<double> ss = gridLines(0, total, total / count, edges, edges);
+    // (Its cells counted before any is made: past \a most, none, and how
+    //  many in \a wouldBe - a cell of a hair along a path 0.1 m long was
+    //  ten billion of them, made one by one, and 20 GB before the bound on
+    //  cells was read.)
+    if (wouldBe != nullptr) *wouldBe = 0;
+    if (most > 0 && double(vs.size() - 1) * double(ss.size() - 1) > most) {
+        if (wouldBe != nullptr) *wouldBe = double(vs.size() - 1) * double(ss.size() - 1);
+        return out;
+    }
     ss.first() = 0;
     ss.last() = total;
     const double hair = 1e-9 * std::max(1.0, total);
@@ -3036,7 +3053,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                         QList<double>& lines = axis == 0 ? piece.xs : piece.ys;
                         const double at = axis == 0 ? corner.x() : corner.y();
                         const double lo = axis == 0 ? bounds.left() : bounds.top(), hi = axis == 0 ? bounds.right() : bounds.bottom();
-                        for (double w = (axis == 0 ? stepX : stepY) / 2; w >= across / 8 * (1 - 1e-9); w /= 2)
+                        for (double w = (axis == 0 ? stepX : stepY) / 2; w > 0 && w >= across / 8 * (1 - 1e-9); w /= 2)
                             for (const double v : {at - w, at + w}) {
                                 if (!(v > lo + 0.25 * w && v < hi - 0.25 * w)) continue;
                                 if (std::any_of(lines.cbegin(), lines.cend(), [&](double x) { return std::abs(x - v) < 0.25 * w; })) continue;
@@ -3091,7 +3108,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                         };
                         std::sort(lines.begin(), lines.end());
                         if (at > lo && at < hi) place(at, 0.25 * fine, true);
-                        for (double w = base / 2; w >= fine * 0.99; w /= 2)
+                        for (double w = base / 2; w > 0 && w >= fine * 0.99; w /= 2)
                             for (const double v : {at - w, at + w})
                                 if (v > lo + 0.25 * w && v < hi - 0.25 * w) place(v, 0.25 * w, false);
                         // (And along it, toward the rectangle's two ends: the
@@ -3110,7 +3127,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                         std::sort(across.begin(), across.end());
                         for (const double end : axis == 0 ? std::array{b.top(), b.bottom()} : std::array{b.left(), b.right()}) {
                             if (end > alo && end < ahi) placeAcross(end, 0.25 * fine, true);
-                            for (double w = base / 2; w >= fine * 0.99; w /= 2)
+                            for (double w = base / 2; w > 0 && w >= fine * 0.99; w /= 2)
                                 for (const double v : {end - w, end + w})
                                     if (v > alo + 0.25 * w && v < ahi - 0.25 * w) placeAcross(v, 0.25 * w, false);
                         }
@@ -3343,10 +3360,11 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             if (!quadsOf.at(c).ok() || uncut(c)) continue;
             double across = 0;
             bool strip = false;
-            const QList<MeshCell> cells =
-                stripCells(conductors.at(c), quadsOf.at(c), size, perFeature, how.stretch, how.edges, &across, &strip);
-            if (reserved + double(mesh.cells.size() + cells.size()) > 4.0 * pieceMost) {
-                *many = reserved + double(mesh.cells.size() + cells.size());
+            double wouldBe = 0;
+            const QList<MeshCell> cells = stripCells(conductors.at(c), quadsOf.at(c), size, perFeature, how.stretch, how.edges, &across,
+                                                     &strip, 4.0 * pieceMost, &wouldBe);
+            if (reserved + double(mesh.cells.size()) + std::max(double(cells.size()), wouldBe) > 4.0 * pieceMost) {
+                *many = reserved + double(mesh.cells.size()) + std::max(double(cells.size()), wouldBe);
                 return false;
             }
             for (const MeshCell& cell : cells) {

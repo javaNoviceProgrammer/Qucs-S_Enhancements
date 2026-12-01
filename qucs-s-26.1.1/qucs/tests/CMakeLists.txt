@@ -364,6 +364,11 @@ qucs_add_test(test_rf25_deembed)
 qucs_add_test(test_rf25_adaptive)
 qucs_add_test(test_rf25_dielectric)
 qucs_add_test(test_rf25_trl)
+# RF 2.5D fuzzed: random models and mutated model files through the tab's own
+# solve - a short pass of a fixed seed here, long ones by QUCS_FUZZ_SECONDS
+# (test_rf25_fuzz.cpp).
+qucs_add_test(test_rf25_fuzz)
+set_tests_properties(test_rf25_fuzz PROPERTIES TIMEOUT 900)
 # (Each calibration solves three strips now, and shorter ones beside them
 # where they disagree - a phase E check - and every strip's
 # ports their paths up from the ground since G9's fix: 731 s sanitized here,

@@ -164,7 +164,7 @@ AedtProject readAedt(const QString& text);
 
 /// \a text a length ("0.4mm", "1.5e-6", "$w/2+1um") in metres, \a variables in
 /// scope: a number with a unit, or an expression of them. False where it is
-/// neither.
+/// neither, or comes to no finite number.
 bool lengthOf(const QString& text, const QHash<QString, double>& variables, double* metres);
 
 } // namespace qucs_s::rf25

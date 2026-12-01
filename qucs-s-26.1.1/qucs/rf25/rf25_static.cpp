@@ -2342,10 +2342,13 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 // The corners are where the field crowds: the outermost
                 // cells halved until they are no wider than half the
                 // metal's thickness, which the 2D solve can afford and the
-                // mesh's own cells across need not be.
-                while (box.across.at(1) - box.across.at(0) > t / 2)
+                // mesh's own cells across need not be. (Sixty halvings at
+                // most: a metal 1e-300 m thick halved till its midpoint was
+                // its end, the same width inserted for ever - 9 GB in
+                // seconds, a fuzzed model's.)
+                for (int k = 0; k < 60 && box.across.at(1) - box.across.at(0) > t / 2; ++k)
                     box.across.insert(1, (box.across.at(0) + box.across.at(1)) / 2);
-                while (box.across.at(box.across.size() - 1) - box.across.at(box.across.size() - 2) > t / 2)
+                for (int k = 0; k < 60 && box.across.at(box.across.size() - 1) - box.across.at(box.across.size() - 2) > t / 2; ++k)
                     box.across.insert(box.across.size() - 1,
                                       (box.across.at(box.across.size() - 2) + box.across.last()) / 2);
                 box.net = it.key().first;
@@ -2373,7 +2376,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         }
         // Up each wall as finely as the finest cell across: the walls' grid
         // as the faces'.
-        for (Box2D& box : boxes) box.up = std::clamp(int(std::ceil((box.z1 - box.z0) / std::max(1e-30, finest))), 2, 16);
+        for (Box2D& box : boxes) box.up = boundedCount(std::ceil((box.z1 - box.z0) / std::max(1e-30, finest)), 2, 16);
         if (thin.isEmpty() && !boxes.isEmpty() && !signalNets.isEmpty()) {
             const int count = int(nets.size()), ns = int(signalNets.size());
             const double dn = 1e-4 * std::min(thinnest, finest);
