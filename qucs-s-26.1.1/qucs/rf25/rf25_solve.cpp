@@ -166,13 +166,16 @@ std::optional<FullWave> solvedStandard(const QString& path, const QList<double>&
     const Processed processed = processRead(*model, *read, shapesAlone ? QString() : QFileInfo(layoutPath).fileName());
     if (!processed.ok()) return fail(tr("%1: %2").arg(name, processed.problems.join(QLatin1Char(' '))));
     QStringList said;
-    const Mesh mesh = meshOf(processed.conductors, tabMeshSettings(*model, &said), model->solveStack(), topFrequency(*model));
+    const MeshSettings how = tabMeshSettings(*model, &said);
+    const Mesh mesh = meshOf(processed.conductors, how, model->solveStack(), topFrequency(*model));
     QString problem;
     const QList<FullWavePort> ports = portsOf(*model, &problem);
     if (!problem.isEmpty()) return fail(tr("%1: %2").arg(name, problem));
     if (ports.size() != 2) return fail(tr("%1 has %2 port(s): a standard has two.").arg(name).arg(ports.size()));
     const QList<ReturnMark> returns = returnMarksOf(*model, &problem);
     FullWaveControl c = control;
+    // (Its own layers that end, held to its own Mesh node's Most panels.)
+    c.mostPanels = how.mostPanels;
     c.extents.clear();
     const Stack stack = model->solveStack();
     for (auto it = processed.extents.cbegin(); it != processed.extents.cend(); ++it)
@@ -928,6 +931,9 @@ std::shared_ptr<FullWave> solveWaveOn(SolveJob& job, const Mesh& mesh, const Mes
     FullWaveControl quiet;
     quiet.stop = &job.stop;
     quiet.matrix = job.matrix;
+    // (The ports' strips are the structure's: their layers that end held to
+    //  its Most panels, as it is.)
+    quiet.mostPanels = how.mostPanels;
     // (Counted for the bar: the strips as they begin, with their
     //  frequencies, and those frequencies as they are solved.)
     quiet.done = &job.calibrated;
