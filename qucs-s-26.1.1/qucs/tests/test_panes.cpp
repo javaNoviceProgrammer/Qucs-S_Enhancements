@@ -357,6 +357,17 @@ private slots:
         app.slotFileSaveAll();
         for (QucsDoc* doc : app.allDocuments()) QVERIFY(!doc->getDocChanged());
         QCOMPARE(app.allDocuments().size(), 3);
+        // Again with one changed: that one written, the others not - their
+        // files keep their dates (each was written anew, every tab's).
+        QHash<QString, QDateTime> written;
+        for (const QString& file : {schA, schB, schC}) written.insert(file, QFileInfo(file).lastModified());
+        QThread::msleep(50);
+        app.findDoc(schB)->setDocChanged(true);
+        app.slotFileSaveAll();
+        QVERIFY(!app.findDoc(schB)->getDocChanged());
+        QVERIFY(QFileInfo(schB).lastModified() > written.value(schB));
+        for (const QString& file : {schA, schC})
+            QVERIFY2(QFileInfo(file).lastModified() == written.value(file), qPrintable(file + " written though unchanged"));
         // Close all: every document, and the panes left empty.
         QVERIFY(app.closeAllFiles());
         QCOMPARE(app.allDocuments().size(), 0);
