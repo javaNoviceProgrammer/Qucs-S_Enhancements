@@ -662,21 +662,28 @@ bool holdsRepository(const QString& root, const QString& rel)
     return it.hasNext();
 }
 
-// Whether \a a and \a b (from \a root), one name in two cases, are one file
-// on the disk: there under \a b's spelling, and its folder's listing not
-// holding both - a disk that tells cases apart lists two files.
+// Whether \a a and \a b (from \a root), one path in two cases, are one file
+// on the disk: there under \a b's spelling, and the folder that holds the
+// first part they spell differently not listing both of its spellings - a
+// disk that tells cases apart lists two (a file's, or a folder's on the way:
+// Dir/a.txt and dir/a.txt).
 bool oneFile(const QString& root, const QString& a, const QString& b)
 {
     if (!QFileInfo::exists(fileIn(root, b))) return false;
-    const QStringList names = QDir(QFileInfo(fileIn(root, a)).absolutePath())
-                                  .entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-    const QString nameA = QFileInfo(a).fileName(), nameB = QFileInfo(b).fileName();
-    const auto listed = [&names](const QString& name) {
-        for (const QString& n : names)
-            if (lookupForm(n) == lookupForm(name)) return true;
-        return false;
-    };
-    return !(listed(nameA) && listed(nameB));
+    const QStringList partsA = a.split(QLatin1Char('/')), partsB = b.split(QLatin1Char('/'));
+    if (partsA.size() != partsB.size()) return false;
+    for (qsizetype i = 0; i < partsA.size(); ++i) {
+        if (lookupForm(partsA.at(i)) == lookupForm(partsB.at(i))) continue;
+        const QString folder = i == 0 ? QDir::cleanPath(root) : fileIn(root, partsA.mid(0, i).join(QLatin1Char('/')));
+        const QStringList names = QDir(folder).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        const auto listed = [&names](const QString& name) {
+            for (const QString& n : names)
+                if (lookupForm(n) == lookupForm(name)) return true;
+            return false;
+        };
+        return !(listed(partsA.at(i)) && listed(partsB.at(i)));
+    }
+    return true;
 }
 
 } // namespace
