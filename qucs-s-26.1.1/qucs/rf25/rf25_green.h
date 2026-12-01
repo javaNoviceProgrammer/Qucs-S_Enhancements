@@ -79,6 +79,16 @@ constexpr double kEps0 = 8.8541878128e-12;
 /// the hundred million a layer standing for a metal is given - a layer that
 /// conducts is given its conductivity.
 constexpr double kMostPermittivity = 1e12;
+/// \a layer's relative permittivity, any of them - as given, along x, y or
+/// z, or beyond its shapes -, past kMostPermittivity or no number at all:
+/// no dielectric's. (An axis's nought is one not given.) One test for the
+/// model's checks and the solvers' alike, which had each a different few.
+template <class L> bool permittivityOfNone(const L& layer)
+{
+    for (const double e : {layer.epsr, layer.epsx, layer.epsy, layer.epsz, layer.beyond})
+        if (!(e <= kMostPermittivity)) return true;
+    return false;
+}
 constexpr double kLightSpeed = 299792458.0;
 
 /*!

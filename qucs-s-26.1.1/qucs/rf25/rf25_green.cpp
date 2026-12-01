@@ -496,8 +496,7 @@ QStringList valueProblemsOf(const Stack& stack)
             // (Past 1e12, no material's: the wavelength in it a hair, the
             //  mesh's cells cut to it past any count - eps_r 1e300 held the
             //  mesher to 20 GB before anything said it.)
-            if (l.epsr > kMostPermittivity || l.epsz > kMostPermittivity || l.epsx > kMostPermittivity || l.epsy > kMostPermittivity
-                || !std::isfinite(l.epsr))
+            if (permittivityOfNone(l))
                 out << tr("%1 has a relative permittivity above 1e12 (%2): no dielectric's - a layer that conducts is given its conductivity.").arg(l.name).arg(l.epsr);
             if (l.tand < 0) out << tr("%1 has a loss tangent below zero.").arg(l.name);
             if (l.sigma < 0) out << tr("%1 has a conductivity below zero.").arg(l.name);

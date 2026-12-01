@@ -1571,8 +1571,7 @@ Stack stackOf(const Node& node, const QList<fem::Model::Parameter>& parameters)
             out.problems << tr("%1 has no thickness.").arg(name(l));
         if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.epsr < 1 && read("epsr"))
             out.problems << tr("%1 has a relative permittivity below 1 (%2).").arg(name(l)).arg(l.epsr);
-        if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && read("epsr")
-            && (!(l.epsr <= kMostPermittivity) || l.epsz > kMostPermittivity || l.epsy > kMostPermittivity || l.beyond > kMostPermittivity))
+        if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && read("epsr") && permittivityOfNone(l))
             out.problems << tr("%1 has a relative permittivity above 1e12 (%2): no dielectric's - a layer that conducts is given its conductivity.").arg(name(l)).arg(l.epsr);
         if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.beyond < 1 && read("beyond"))
             out.problems << tr("%1 has a relative permittivity beyond its shapes below 1 (%2).").arg(name(l)).arg(l.beyond);
