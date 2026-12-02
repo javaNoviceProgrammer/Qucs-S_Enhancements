@@ -303,12 +303,13 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             return out;
         }
     } else {
-        double coverTop = stackTop;
-        for (const Layer& l : stack.layers)
-            if (l.kind == Layer::Cover) coverTop = std::max(coverTop, l.z1 * toUm);
+        // (An open Cover is air without end: its height is nothing to RF
+        //  2.5D's solve, and is not the box's. Taken as its least top, an
+        //  open Cover at its default millimetre over a capacitor asked
+        //  2.77 M tetrahedra where the 30 µm of air asked for gave 1.06 M,
+        //  and said nothing of the air asked for.)
         out.airUsed = options.air > 0 ? options.air * toUm : lambda0 / 4;
-        ceiling = std::max(coverTop, stackTop + out.airUsed);
-        out.airUsed = ceiling - stackTop;
+        ceiling = stackTop + out.airUsed;
     }
     if (openGround) floor = -(options.air > 0 ? options.air * toUm : std::max(out.airUsed, lambda0 / 4));
 

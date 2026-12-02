@@ -343,6 +343,23 @@ private slots:
     // healed - is on the whole side, as the solver's face is: its rectangle
     // the strip's width, not the piece its point is on (the review of
     // 1ed66b44).
+    // An open Cover is air without end: the box's ceiling is the Air above
+    // asked for over the stack, not the Cover's height - taken as its least
+    // top, a Cover's default millimetre made a box asked 30 µm of air 30
+    // times taller, and said nothing.
+    void anOpenCoversHeightLeavesTheAirAboveAsAsked()
+    {
+        const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "10[um]", "sigma": "5.8e7")")), QLatin1String(kTwoEdgePorts));
+        PalaceOptions options;
+        options.margin = 400e-6;
+        options.air = 100e-6;   // (under the Cover's 500 µm)
+        const PalaceExport e = palaceExportOf(model, {box(QStringLiteral("M1"), 0, -kW / 2, kL, kW / 2)}, options, QStringLiteral("line"),
+                                              QStringLiteral("Qucs-S test"));
+        QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+        QVERIFY2(std::abs(e.ceiling - (kH + 10 + 100)) < 1e-6, qPrintable(QString::number(e.ceiling)));
+        QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("the air above at 100 µm")), qPrintable(e.notes.join(QLatin1Char(' '))));
+    }
+
     void aPortOnASplitSideIsTheWholeSide()
     {
         const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "10[um]", "sigma": "5.8e7")")), QLatin1String(kTwoEdgePorts));
