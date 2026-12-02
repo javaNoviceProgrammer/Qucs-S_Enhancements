@@ -717,12 +717,24 @@ private slots:
         QPointer<QThread> thread = slow->jobThread();
         QTest::qWait(300);
         QVERIFY2(!thread.isNull() && thread->isRunning(), "still building when it is closed");
+        // (One waiting for its job - fem_stop - told whether it ended, after
+        // the tab has gone: told it had, of a build left running on, fem_stop
+        // said "stopped" of work that went on for its hour.)
+        int told = 0;
+        bool saidEnded = false;
+        slow->whenJobEnds(600000, [&told, &saidEnded](bool ended) {
+            ++told;
+            saidEnded = ended;
+        });
         QElapsedTimer t;
         t.start();
         slow->setDocChanged(false);
         app->closeAllFiles();
+        const bool leftRunning = !thread.isNull() && thread->isRunning();
         QVERIFY2(t.elapsed() < 8000, qPrintable(QString::number(t.elapsed())));
-        qInfo("closed in %lld ms, its build %s", t.elapsed(), thread.isNull() ? "ended" : "left to end");
+        qInfo("closed in %lld ms, its build %s", t.elapsed(), leftRunning ? "left to end" : "ended");
+        QTRY_COMPARE_WITH_TIMEOUT(told, 1, 5000);
+        QCOMPARE(saidEnded, !leftRunning);
         QTRY_VERIFY_WITH_TIMEOUT(thread.isNull(), 600000);
     }
 

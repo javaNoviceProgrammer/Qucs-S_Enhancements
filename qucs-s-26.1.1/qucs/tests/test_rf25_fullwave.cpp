@@ -5943,7 +5943,7 @@ private slots:
         ec.mostDense = 2000;
         const rf::Extraction e = rf::extract(mesh3, c, thick, 1e-6, {}, &ec);
         QVERIFY2(w3.ok() && e.ok() && e.c.size() == 2, qPrintable((w3.problems + e.problems).join(" | ")));
-        qWarning("three across: quasi-static %.3f fF, full wave %.3f", e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15);
+        qInfo("three across: quasi-static %.3f fF, full wave %.3f", e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15);
         QVERIFY2(e.c.at(0).at(1) > combCapacitance(w3, 0, 1e9) && e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9) < 0.02 * e.c.at(0).at(1),
                  qPrintable(QStringLiteral("%1 against %2").arg(e.c.at(0).at(1)).arg(combCapacitance(w3, 0, 1e9))));
     }

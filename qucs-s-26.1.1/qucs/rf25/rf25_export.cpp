@@ -541,10 +541,13 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
             if (it == smallest.end()) smallest.insert(sh.layer, d);
             else *it = std::min(*it, d);
         }
+        QStringList floored;   // the layers whose size the floor set, not their shapes
         for (const Material& c : std::as_const(conductors)) {
             const QString& name = c.rows.value(0);
             if (!smallest.contains(name)) continue;   // a ground plane, a lid
-            const double h = std::max(smallest.value(name) / kElementsAcross, shapesSide / kSizeOverShapes);
+            const double byShape = smallest.value(name) / kElementsAcross, floor = shapesSide / kSizeOverShapes;
+            const double h = std::max(byShape, floor);
+            if (floor > byShape) floored << name;
             sizes.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("size")},
                                      {QStringLiteral("label"), tr("Size on %1").arg(name)},
                                      {QStringLiteral("level"), QStringLiteral("domain")},
@@ -554,6 +557,10 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
         if (!sizes.isEmpty())
             out.notes << tr("Each metal's and via's elements are sized by its smallest shape (a Size each in the mesh): the "
                             "size presets size by the box, and a plate's edges want more than one element across it.");
+        if (!floored.isEmpty())
+            out.notes << tr("%1: no finer than a hundredth of the shapes' extent (%2 µm), coarser than its smallest shape asks - a "
+                            "narrow line in a wide layout would ask for millions of elements; a Size of its own on the line refines it.")
+                             .arg(floored.join(QStringLiteral(", ")), QString::number(shapesSide / kSizeOverShapes, 'g', 3));
     }
     QJsonObject mesh{{QStringLiteral("size"), QStringLiteral("normal")}};
     if (!sizes.isEmpty()) mesh.insert(QStringLiteral("features"), sizes);

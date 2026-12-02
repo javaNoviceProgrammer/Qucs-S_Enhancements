@@ -436,6 +436,28 @@ private slots:
             QVERIFY(size != nullptr);
             QCOMPARE(size->text(QStringLiteral("hmax")), QStringLiteral("10"));
         }
+        QVERIFY2(!x.notes.join(' ').contains(QStringLiteral("a hundredth of the shapes' extent")), qPrintable(x.notes.join(' ')));
+        {
+            // A narrow line beside a wide pad: its 3 µm would ask for 0.5 µm
+            // elements over a millimetre's layout; a hundredth of the layout
+            // instead, and said so - the note said "sized by its smallest
+            // shape" of a size the floor had set.
+            rf::Processed wide;
+            wide.conductors << rf::Conductor{QStringLiteral("M1"), box(-500, -30, 500, 30), false}
+                            << rf::Conductor{QStringLiteral("M1"), box(0, 200, 3, 300), false};
+            const rf::LayoutExport we = rf::layoutExportOf(m, wide);
+            QVERIFY2(we.ok(), qPrintable(we.problems.join(' ')));
+            const rf::Mp3dExport wx = rf::mp3dOf(m, we, QStringLiteral("wide.gds"), QStringLiteral("wide"));
+            QVERIFY2(wx.ok(), qPrintable(wx.problems.join(' ')));
+            QVERIFY2(wx.notes.join(' ').contains(QStringLiteral("M1: no finer than a hundredth of the shapes' extent (10 µm)")), qPrintable(wx.notes.join(' ')));
+            std::optional<fem::Model> wm = fem::Model::fromJson(wx.json, &why);
+            QVERIFY2(wm.has_value(), qPrintable(why));
+            const fem::Node* size = nullptr;
+            for (const fem::Node& f : wm->mesh().children)
+                if (f.type == QLatin1String("mesh/size")) size = &f;
+            QVERIFY(size != nullptr);
+            QCOMPARE(size->text(QStringLiteral("hmax")), QStringLiteral("10"));
+        }
         // (Some 30 s here, past a sanitized build's time: the export alone
         //  checked there.)
         if (slowBuild()) QSKIP("the 3D solve too slow in a sanitized build");
