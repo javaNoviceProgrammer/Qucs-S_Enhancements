@@ -2184,6 +2184,36 @@ private slots:
             QVERIFY2(why == QLatin1String("cancelled") && asked == 1, qPrintable(QStringLiteral("%1 (asked %2)").arg(why).arg(asked)));
             QVERIFY2(log.last().contains(QStringLiteral("stopped inside its iterative solve")), qPrintable(log.join(QLatin1Char('\n'))));
         }
+        // And through a study's electrostatics: its stop handed to the
+        // system it solves with. (Not handed, the solve ran to its end and
+        // was not stopped at all.) Told on through the checks before it -
+        // the step's start, the study's before each physics, its "solving"
+        // and the physics' own before it assembles -, then stop: what asks
+        // after them is the solve. (208,000 unknowns, a potential on its
+        // sides the mesh cannot hold, x²: a solve asks first 50 ms in, and a
+        // smaller or a linear one ended before - nothing asked.)
+        Model m = model3d(0.025);
+        addBox(m, QStringLiteral("box"), 0, 0, 0, 2, 1, 1);
+        const QString es = addPhysics(m, QStringLiteral("electrostatics"), 1, QStringLiteral("1"));
+        addFeature(m, es, QStringLiteral("electrostatics/potential"), rule(R"({"exterior": true})"), QJsonObject{{QStringLiteral("V0"), QStringLiteral("1e6[V/m^2]*x^2")}});
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+        QVERIFY(mb.mesh);
+        SolveAsked3 asked;
+        asked.solver = QStringLiteral("iterative");
+        int told = 0, solving = 0;
+        const StudyResult3 r = solveStudy3(m, ps, mb.mesh, {},
+                                           [&told, &solving](double, const QString& what) {
+                                               ++told;
+                                               if (what.endsWith(QLatin1String(": solving"))) ++solving;
+                                               return solving < 3;
+                                           },
+                                           asked);
+        const QString log = r.log.join(QLatin1Char('\n'));
+        QVERIFY2(!r.solution && r.error == QLatin1String("cancelled") && solving == 3 && log.contains(QStringLiteral("stopped inside its iterative solve")),
+                 qPrintable(QStringLiteral("%1 (told %2, %3 of them solving)\n%4").arg(r.error).arg(told).arg(solving).arg(log)));
     }
 };
 
