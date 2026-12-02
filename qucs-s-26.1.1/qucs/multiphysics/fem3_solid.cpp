@@ -1074,6 +1074,7 @@ bool SolidProblem3::solve(const Options3& o, QString* error)
         return false;
     }
     System3 sys;
+    sys.setStop(o.cancelled);
     // Multigrid's near null space: the six rigid-body motions at each
     // equation's dof - translations along x, y, z and rotations about them,
     // about the free dofs' middle.
@@ -1153,6 +1154,7 @@ bool SolidProblem3::solve(const Options3& o, QString* error)
             const bool changed = contactTerms(q, x, ud, Kc, rc, rcFixed, active, steps == 0);
             const Eigen::VectorXd grad = a.A * x - b + rc;
             System3 csys;
+            csys.setStop(o.cancelled);
             QStringList quiet;
             const Eigen::SparseMatrix<double> Ac = a.A + Kc;
             if (!csys.factorize(Ac, o.solver == QLatin1String("iterative") ? o.solver : QStringLiteral("direct"), 1, o.tolerance, name, &quiet, error)
@@ -1867,6 +1869,7 @@ bool SolidProblem3::solvePlastic(const Options3& o, QString* error)
             if (!r.allFinite()) break;
             if (a.P.nonZeros() > 0) K += a.P;
             System3 sys;
+            sys.setStop(o.cancelled);
             QString why;
             QStringList quiet;
             if (!sys.factorize(K, solver, 1, tol, name, &quiet, &why) && !sys.factorize(K, solver, 1, tol, name, &quiet, &why, false)) break;
@@ -2223,6 +2226,7 @@ bool SolidProblem3::solveLarge(const Options3& o, QString* error)
             if (!r.allFinite()) break;
             if (a.P.nonZeros() > 0) K += a.P;
             System3 sys;
+            sys.setStop(o.cancelled);
             QString why;
             QStringList quiet;
             if (!sys.factorize(K, solver, 1, tol, name, &quiet, &why) && !sys.factorize(K, solver, 1, tol, name, &quiet, &why, false)) break;

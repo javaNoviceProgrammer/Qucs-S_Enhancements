@@ -1206,6 +1206,7 @@ bool ScalarProblem3::solve(const Options3& o, QString* error)
         for (std::size_t t = 0; t < a_terminals.size(); ++t)
             if (a_terminals[t].floating && q.groupEq[t] >= 0) b(q.groupEq[t]) += evalAt(a_terminals[t].value, Vec3{});
         System3 sys;
+        sys.setStop(o.cancelled);
         if (newton) {
             // Newton's step: (A + J) δ = b - A x, from the field as it is -
             // its matrix not symmetric.
@@ -1290,6 +1291,7 @@ bool ScalarProblem3::sweepTerminals(const Options3& o, QString* error)
     assemble(q, false, a);
     const int n = int(a_terminals.size());
     System3 sys;
+    sys.setStop(o.cancelled);
     const QString name = tr("%1, terminal sweep").arg(a_node->name());
     if (!sys.factorize(a.A, o.solver, n, o.tolerance, name, &a_s.log, error)) return false;
     f.matrix.assign(std::size_t(n), std::vector<double>(std::size_t(n), 0));

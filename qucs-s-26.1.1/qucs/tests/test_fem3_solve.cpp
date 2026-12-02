@@ -21,6 +21,7 @@
 #include "fem3_estimate.h"
 #include "fem_amg.h"
 #include "fem3_export.h"
+#include "fem3_problem.h"
 #include "fem3_results.h"
 #include "fem3_solver.h"
 
@@ -2107,6 +2108,50 @@ private slots:
         m.component().children.push_back(pde);   // (as a file could have it: add() refuses it)
         why = refused(m, QStringLiteral("not solved in 3D yet"));
         QVERIFY2(why.isEmpty(), qPrintable(why));
+    }
+
+    // A physics' iterative solve stops when its study is stopped (Options3::
+    // cancelled, asked inside the iterations), said "cancelled": Stop was
+    // honoured only between solves, and a 6.4 M-unknown electrostatics went
+    // on for its hour in multigrid's conjugate gradients after it. (A
+    // tolerance it never reaches: unasked, multigrid's 500 iterations and the
+    // incomplete Cholesky's 5000 ran to "did not converge".)
+    void anIterativeSolveStopsWhenAsked()
+    {
+        // (A 3D grid's seven-point Laplacian, held at its sides: one along a
+        // line, multigrid's residual fell to nought.)
+        const int k = 30, n = k * k * k;
+        std::vector<Eigen::Triplet<double>> ts;
+        for (int z = 0; z < k; ++z)
+            for (int y = 0; y < k; ++y)
+                for (int x = 0; x < k; ++x) {
+                    const int i = (z * k + y) * k + x;
+                    ts.emplace_back(i, i, 6.0);
+                    if (x > 0) ts.emplace_back(i, i - 1, -1.0);
+                    if (x + 1 < k) ts.emplace_back(i, i + 1, -1.0);
+                    if (y > 0) ts.emplace_back(i, i - k, -1.0);
+                    if (y + 1 < k) ts.emplace_back(i, i + k, -1.0);
+                    if (z > 0) ts.emplace_back(i, i - k * k, -1.0);
+                    if (z + 1 < k) ts.emplace_back(i, i + k * k, -1.0);
+                }
+        Eigen::SparseMatrix<double> a(n, n);
+        a.setFromTriplets(ts.begin(), ts.end());
+        const Eigen::VectorXd b = Eigen::VectorXd::Ones(n);
+        for (const bool symmetric : {true, false}) {
+            detail3::System3 sys;
+            int asked = 0;
+            sys.setStop([&asked] {
+                ++asked;
+                return true;
+            });
+            QString why;
+            QStringList log;
+            QVERIFY2(sys.factorize(a, QStringLiteral("iterative"), 1, 1e-300, QStringLiteral("es"), &log, &why, symmetric), qPrintable(why));
+            Eigen::VectorXd x = Eigen::VectorXd::Zero(n);
+            QVERIFY(!sys.solve(b, x, QStringLiteral("es"), &log, &why));
+            QVERIFY2(why == QLatin1String("cancelled") && asked == 1, qPrintable(QStringLiteral("%1 (asked %2)").arg(why).arg(asked)));
+            QVERIFY2(log.last().contains(QStringLiteral("stopped inside its iterative solve")), qPrintable(log.join(QLatin1Char('\n'))));
+        }
     }
 };
 

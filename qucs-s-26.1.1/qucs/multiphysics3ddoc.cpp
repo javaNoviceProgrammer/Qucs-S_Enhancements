@@ -279,6 +279,7 @@ Multiphysics3DDoc::~Multiphysics3DDoc()
     // set the plot on this, half gone: a crash on Cocoa, SIGSEGV in
     // Expression::compile, found 12 November.)
     for (QObject* child : findChildren<QObject*>()) disconnect(child, nullptr, this, nullptr);
+    bool ended = true;
     if (a_job && a_job->thread) {
         a_job->cancel = true;
         // (A build that does not ask whether it is to stop - a geometry
@@ -288,15 +289,17 @@ Multiphysics3DDoc::~Multiphysics3DDoc()
         if (a_job->thread->wait(QDeadlineTimer(kJobStopMs))) {
             delete a_job->thread;
         } else {
+            ended = false;
             QThread* left = a_job->thread;
             QObject::connect(left, &QThread::finished, left, &QObject::deleteLater);
             if (left->isFinished()) left->deleteLater();
         }
         a_job->thread = nullptr;
     }
-    // (Calls waiting for its work told it ended without them - after it has
-    // gone: their pointers to it null by then.)
-    for (const auto& w : a_waiting) QTimer::singleShot(0, qApp, [then = w->then] { then(false); });
+    // (Calls waiting for its work told whether it ended - after it has gone:
+    // their pointers to it null by then. A job left running is not ended:
+    // fem_stop said "stopped" of a multigrid solve that ran on for its hour.)
+    for (const auto& w : a_waiting) QTimer::singleShot(0, qApp, [then = w->then, ended] { then(ended); });
     a_waiting.clear();
 }
 

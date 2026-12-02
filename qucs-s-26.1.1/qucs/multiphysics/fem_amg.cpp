@@ -27,8 +27,10 @@
 #include <QCoreApplication>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -39,16 +41,67 @@ namespace qucs_s::fem {
 
 namespace {
 
+// A solve asked to stop: thrown from inside an iteration, caught by solve().
+struct Stopped : std::exception {
+    const char* what() const noexcept override { return "stopped"; }
+};
+
+// The caller's question whether to stop, for the solve running on this
+// thread (AmgSolver::solve sets it for its call). AMGCL's iterations and
+// Eigen's run to their end with no hook of their own: a 6.4 M-unknown solve
+// asked to stop ran on for its hour, a core and 17 GB held after its tab
+// closed. They are asked through what each iteration calls - AMGCL's inner
+// products, the fallback's preconditioner - and at most every 50 ms, so that
+// a question that takes time costs none.
+thread_local const std::function<bool()>* t_stop = nullptr;
+thread_local std::chrono::steady_clock::time_point t_asked;
+
+void askWhetherToStop()
+{
+    if (t_stop == nullptr || !*t_stop) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - t_asked < std::chrono::milliseconds(50)) return;
+    t_asked = now;
+    if ((*t_stop)()) throw Stopped();
+}
+
+// AMGCL's inner product, asking first.
+struct AskingInnerProduct {
+    template <class Vec1, class Vec2>
+    typename amgcl::math::inner_product_impl<typename amgcl::backend::value_type<Vec1>::type>::return_type operator()(const Vec1& x,
+                                                                                                                     const Vec2& y) const
+    {
+        askWhetherToStop();
+        return amgcl::backend::inner_product(x, y);
+    }
+    int rank() const { return 0; }
+};
+
+// An Eigen preconditioner that asks before each application (once an
+// iteration in Eigen's conjugate gradients and twice in its BiCGStab).
+template <class Base>
+class Asking : public Base
+{
+public:
+    template <class Rhs>
+    Eigen::VectorXd solve(const Eigen::MatrixBase<Rhs>& b) const
+    {
+        askWhetherToStop();
+        return Base::solve(b);
+    }
+};
+
 using Backend = amgcl::backend::builtin<double>;
 template <template <class> class Relaxation>
-using SolverOf = amgcl::make_solver<amgcl::amg<Backend, amgcl::coarsening::smoothed_aggregation, Relaxation>, amgcl::solver::cg<Backend>>;
+using SolverOf = amgcl::make_solver<amgcl::amg<Backend, amgcl::coarsening::smoothed_aggregation, Relaxation>,
+                                    amgcl::solver::cg<Backend, AskingInnerProduct>>;
 using Spai0 = SolverOf<amgcl::relaxation::spai0>;
 using GaussSeidel = SolverOf<amgcl::relaxation::gauss_seidel>;
 using Ilu0 = SolverOf<amgcl::relaxation::ilu0>;
 // (A matrix not symmetric: BiCGStab, its smoother ILU(0) - no cycle need be
 // symmetric for it.)
-using Bicg = amgcl::make_solver<amgcl::amg<Backend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::ilu0>, amgcl::solver::bicgstab<Backend>>;
-using FallbackLu = Eigen::BiCGSTAB<Eigen::SparseMatrix<double>, Eigen::IncompleteLUT<double>>;
+using Bicg = amgcl::make_solver<amgcl::amg<Backend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::ilu0>, amgcl::solver::bicgstab<Backend, AskingInnerProduct>>;
+using FallbackLu = Eigen::BiCGSTAB<Eigen::SparseMatrix<double>, Asking<Eigen::IncompleteLUT<double>>>;
 
 /// The smoother: Gauss-Seidel, forward before the coarse level and backward
 /// after, so that the cycle conjugate gradients are preconditioned by is
@@ -70,7 +123,7 @@ int relaxation()
     }();
     return which;
 }
-using Fallback = Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper, Eigen::IncompleteCholesky<double>>;
+using Fallback = Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper, Asking<Eigen::IncompleteCholesky<double>>>;
 
 QString tr(const char* text)
 {
@@ -86,6 +139,7 @@ struct AmgSolver::Impl {
     int nullCols = 0;
     std::vector<double> nullB;
     int blockSize = 1;
+    std::function<bool()> stop;
     // (The matrix kept: the fallback's, and the residual's.)
     Eigen::SparseMatrix<double> a;
     // (One of them, by the smoother; a matrix not symmetric BiCGStab's.)
@@ -122,6 +176,11 @@ void AmgSolver::setTolerance(double tolerance)
 void AmgSolver::setMaxIterations(int iterations)
 {
     if (iterations > 0) a_impl->maxIterations = iterations;
+}
+
+void AmgSolver::setStop(std::function<bool()> stop)
+{
+    a_impl->stop = std::move(stop);
 }
 
 void AmgSolver::setNonsymmetric(bool nonsymmetric)
@@ -228,6 +287,22 @@ bool AmgSolver::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x, IterativeRep
         return r.converged;
     }
     const Eigen::VectorXd bn = b / norm;
+    // (Its question whether to stop asked on this thread for this call.)
+    struct Asked {
+        const std::function<bool()>* before;
+        explicit Asked(const std::function<bool()>* stop) : before(t_stop)
+        {
+            t_stop = stop;
+            t_asked = std::chrono::steady_clock::now();
+        }
+        ~Asked() { t_stop = before; }
+    } asked(d.stop ? &d.stop : nullptr);
+    const auto stopped = [&] {
+        r.cancelled = true;
+        if (report) *report = r;
+        if (error) *error = tr("stopped by its caller");
+        return false;
+    };
     if (d.ready()) {
         std::vector<double> rhs(bn.data(), bn.data() + n), sol(n);
         for (ptrdiff_t i = 0; i < n; ++i) sol[std::size_t(i)] = x(i) / norm;
@@ -243,6 +318,8 @@ bool AmgSolver::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x, IterativeRep
                 if (report) *report = r;
                 return true;
             }
+        } catch (const Stopped&) {
+            return stopped();
         } catch (const std::exception&) {
         }
     }
@@ -257,7 +334,11 @@ bool AmgSolver::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x, IterativeRep
             d.ilut->compute(d.a);
         }
         const Eigen::VectorXd guess = x / norm;
-        x = d.ilut->solveWithGuess(bn, guess) * norm;
+        try {
+            x = d.ilut->solveWithGuess(bn, guess) * norm;
+        } catch (const Stopped&) {
+            return stopped();
+        }
         r.iterations += int(d.ilut->iterations());
         r.residual = d.ilut->error();
         r.converged = d.ilut->info() == Eigen::Success && x.allFinite();
@@ -273,7 +354,11 @@ bool AmgSolver::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x, IterativeRep
         d.ic->compute(d.a);
     }
     const Eigen::VectorXd guess = x / norm;
-    x = d.ic->solveWithGuess(bn, guess) * norm;
+    try {
+        x = d.ic->solveWithGuess(bn, guess) * norm;
+    } catch (const Stopped&) {
+        return stopped();
+    }
     r.iterations += int(d.ic->iterations());
     r.residual = d.ic->error();
     r.converged = d.ic->info() == Eigen::Success && x.allFinite();
