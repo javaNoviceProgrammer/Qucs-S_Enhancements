@@ -5092,6 +5092,33 @@ private slots:
             QVERIFY(doc->exportRequest(ts, &asked, &why) && asked.version2);
             QVERIFY2(doc->exportText(asked, &why).contains(QStringLiteral("[Reference] 50 50")), qPrintable(why));
         }
+        // Held dense as the study asks, the dense limit at the structure's
+        // own size: the structure solved, its calibration's strips - 900 µm,
+        // more than the limit takes - cut to half and said, not solved whole
+        // past the limit as the structure is.
+        {
+            const int unknowns = doc->fullWave()->runs + doc->fullWave()->cells;
+            QCOMPARE(doc->fullWave()->deembedding.value(0).length, 900.0);
+            const QString study = doc->model().root.child(QStringLiteral("rf_study"))->tag;
+            QVERIFY(doc->editNode(study, [](rf::Node& n) { n.props.insert(QStringLiteral("matrix"), QStringLiteral("dense")); },
+                                  QStringLiteral("dense")));
+            QVERIFY(doc->waitForPrepared(60000));
+            {
+                const auto automatic = qScopeGuard([] { rf::setDenseLimit(0); });
+                rf::setDenseLimit(unknowns);
+                doc->solve();
+                QVERIFY(doc->waitForSolved(300000));
+            }
+            QVERIFY2(doc->fullWave() != nullptr && doc->fullWave()->ok(), qPrintable(doc->solveProblem()));
+            QCOMPARE(doc->fullWave()->deembedding.value(0).length, 450.0);
+            // (says() reads Latin-1: the words round the µ.)
+            QVERIFY2(says(doc->fullWave()->lines, "Strips of 900 ")
+                         && says(doc->fullWave()->lines, "were more than a dense solve takes on this mesh: they were cut to 450 "),
+                     qPrintable(doc->fullWave()->lines.join(" | ")));
+            QVERIFY(doc->editNode(study, [](rf::Node& n) { n.props.insert(QStringLiteral("matrix"), QStringLiteral("automatic")); },
+                                  QStringLiteral("automatic")));
+            QVERIFY(doc->waitForPrepared(60000));
+        }
         // Strips of a length asked - shorter than eight heights, as for a
         // substrate thick beside the wavelength - solved as asked; a length
         // that is none, refused.
