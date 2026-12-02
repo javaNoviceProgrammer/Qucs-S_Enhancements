@@ -75,17 +75,21 @@ private slots:
     // 3.6 % at 10 GHz and 1.6 % at 13 THz, its sharp corners' share
     // closing as the skin depth does), whose attenuation is
     // R sqrt(eps_eff)/(2 c L) and the substrate's loss beside it:
-    // - eps_eff within 2 %: 0.4 to 0.6 % under (1.1 to 1.6 % under on the
-    //   edges' one halving), and the paper puts its own models' offset down
-    //   to the substrate's permittivity, the metal's thickness and
-    //   roughness.
-    // - alpha within 12 % of the smooth line's: 2 % under at 10 GHz, 6 and
-    //   10 % over at 30 and 60. A metal solved as its two faces carries no
+    // - eps_eff within 3 %: 2.3 to 2.6 % under, and the paper puts its own
+    //   models' offset down to the substrate's permittivity, the metal's
+    //   thickness and roughness. (1.2 to 1.5 % over while the walls facing
+    //   across its gaps were spread over their edge cells by area: half
+    //   their charge sat on the bottom face, against the alumina, and its C
+    //   per metre at 10 MHz was 2.9 % over the quasi-static solve's, which
+    //   holds the walls' charge on panels of its own; now 0.1 % under it.)
+    // - alpha within 12 % of the smooth line's: 3 and 2 % under at 10 and
+    //   30 GHz, on it at 60 (2 % under, 6 and 10 % over before the walls'
+    //   panels). A metal solved as its two faces carries no
     //   current down its walls, so its narrow edge cells take the crowding
     //   in only as the frequency rises - its inductance 6 % over, its loss
     //   the more over the higher the frequency (on the edges' one halving
     //   the grounds' 45 µm outermost cells left it 20 to 14 % under).
-    // - alpha within 8 % of the measurement: 0.2 % under to 5 % over. The
+    // - alpha within 8 % of the measurement: 1.6 to 4.5 % under. The
     //   smooth line is itself 1.4 % over the measurement at 10 GHz, 0.2 %
     //   under at 30 and 4.5 % at 60 - the roughness the paper measured, 63.5
     //   nm rms, adds a few per cent there.
@@ -93,9 +97,9 @@ private slots:
     //   of the measured: faster than the root of the frequency a metal's
     //   loss alone gives (1.73 and 2.45), the bend the paper's quasi-TEM
     //   model missed and its model of radiation and dispersion found (its
-    //   Figs. 2 and 4). Here 5 % over it, the faces' crowding rising with
-    //   the frequency as above; the smooth line's 1.75 and 2.49 lie 2 and
-    //   6 % under.
+    //   Figs. 2 and 4). Here 0.3 and 3 % under it (5 % over before the
+    //   walls' panels, the faces' crowding rising with the frequency as
+    //   above); the smooth line's 1.75 and 2.49 lie 2 and 6 % under.
     void aCoplanarLineOnAluminaIsTheMeasuredOne()
     {
         if (slowBuild())
@@ -165,7 +169,7 @@ private slots:
             const QString at = QStringLiteral(" at %1 GHz").arg(fs.at(k) / 1e9);
             QVERIFY2(cal.residual.at(k) <= rf::kStripsAgree,
                      qPrintable(QStringLiteral("the strips agree to %1").arg(cal.residual.at(k)) + at));
-            QVERIFY2(std::abs(eps.at(k) / measured[k].eps - 1) < 0.02,
+            QVERIFY2(std::abs(eps.at(k) / measured[k].eps - 1) < 0.03,
                      qPrintable(QStringLiteral("eps_eff %1, measured %2").arg(eps.at(k)).arg(measured[k].eps) + at));
             QVERIFY2(std::abs(alpha.at(k) / smooth.at(k) - 1) < 0.12,
                      qPrintable(QStringLiteral("alpha %1 Np/m, the smooth line's %2").arg(alpha.at(k)).arg(smooth.at(k)) + at));

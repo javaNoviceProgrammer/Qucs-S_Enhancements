@@ -2911,8 +2911,12 @@ double staticPotentialOf(const Context& c, int i, int j, bool plain)
     //  outline a nanometre apart, read Z 2e-6 apart at a sharp cut, where
     //  it is the same to 1e-7.)
     const double here = staticPotentialAt(c, i, j, 0, plain);
-    // (A via's wall's panel, Context::nw: its part is the panel itself.)
-    if (i == j || i >= c.nc || j >= c.nc) return here;
+    // (A via's wall's panel, Context::nw: its part is the panel itself, as
+    //  wide as it is tall. A facing wall's is as long as its edge cell and
+    //  a slice of the wall tall, and is taken as a long cell is: at its
+    //  centre alone, a coplanar line's in air read eps_eff 1.30.)
+    const auto viaPanel = [&c](int k) { return k >= c.nc && (k >= c.charges.size() || c.charges.at(k).isEmpty() || c.charges.at(k).first().plane == 3); };
+    if (i == j || viaPanel(i) || viaPanel(j)) return here;
     const double si = std::max(c.rect.at(i).width(), c.rect.at(i).height());
     const double sj = std::max(c.rect.at(j).width(), c.rect.at(j).height());
     const double shorter = std::min(si, sj), length = std::max(si, sj);
@@ -6264,16 +6268,70 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     // shared by area. Left on the faces alone, a coplanar line of 2 µm gold
     // held 2.4 % less than Palace's and QFEM's per metre; with its walls'
     // current alone its Z0 came within 1.9 %, its eps_eff 1 % under.
+    // Where a wall faces another's across a narrow gap its charge is on
+    // panels of its own instead, as the quasi-static solve's (facingWalls()),
+    // each tied to its edge cell's two faces as a via's wall's panel is to
+    // its via's ends (below): shared by area, a wall carried no more than its
+    // face across a gap where it holds most of the field, and the C across
+    // it read low - a comb of 1 µm metal in 1 µm gaps 2 % under its 3D
+    // limit at three cells across, 2.6 % at six, where the quasi-static
+    // solve with its panels is within 1 %; and where the gap is over a
+    // dielectric, half the wall's charge sat on the bottom face against it -
+    // a coplanar line on alumina 2.9 % over the quasi-static C per metre.
+    // (Beyond a magnetic wall of symmetry the conductors' mirrors: the
+    //  cut along the plane is no edge to profile a charge to.)
+    // (Each that reaches the plane united with its mirror, as the whole
+    //  has it: beside it, the cut read as a gap of nothing, with walls.)
+    Thickened mirroredToo = thick;
+    if (c.symAxis != 0 && c.symCharge > 0) mirroredToo.conductors = withMirrors(thick.conductors, c.symAxis, c.symAt / micrometre);
+    const Thickened& charged = c.symAxis != 0 && c.symCharge > 0 ? mirroredToo : thick;
+    const auto faceHeight = [&](int m) { return metalHeight(stack, mesh.cells.at(m).layer); };
+    // (The panels' room, the vias' walls' and these together: what a
+    //  frequency's tie of them may take beside the cells.)
+    qsizetype mostPanels = kMostWallCells;
+    QString panelsBound = tr("the build's bound on them");
     {
-        // (Beyond a magnetic wall of symmetry the conductors' mirrors: the
-        //  cut along the plane is no edge to profile a charge to.)
-        // (Each that reaches the plane united with its mirror, as the whole
-        //  has it: beside it, the cut read as a gap of nothing, with walls.)
-        Thickened mirroredToo = thick;
-        if (c.symAxis != 0 && c.symCharge > 0) mirroredToo.conductors = withMirrors(thick.conductors, c.symAxis, c.symAt / micrometre);
-        const QHash<int, QList<ChargePart>> walls
-            = chargeParts(c.symAxis != 0 && c.symCharge > 0 ? mirroredToo : thick, micrometre,
-                          [&](int m) { return metalHeight(stack, mesh.cells.at(m).layer); });
+        const qsizetype fits = qsizetype(kWallBytes / (48.0 * std::max(1, nc)));
+        if (fits < mostPanels) {
+            mostPanels = fits;
+            panelsBound = tr("what %1 MB a frequency leaves them beside %2 cells").arg(kWallBytes / 1e6, 0, 'g', 3).arg(nc);
+        }
+    }
+    struct FacingPanel {
+        ChargePart part;
+        QRectF rect;   // m
+        int low, high;
+        double share;
+    };
+    QList<FacingPanel> facingPanels;
+    {
+        const ViaWalls facing = control != nullptr && !control->facingWalls
+                                    ? ViaWalls()
+                                    : facingWalls(charged, micrometre, faceHeight, 0, mostPanels, 0, panelsBound);
+        for (int k = 0; k < facing.cells.size(); ++k) {
+            const QList<ChargePart> parts = facing.parts.value(k);
+            const int bottom = facing.beside.value(k, -1);
+            const int top = thick.topOf.value(bottom, -1);
+            if (parts.size() != 1 || !nodeOf.contains(bottom) || !nodeOf.contains(top)) continue;
+            const double lo = faceHeight(bottom), hi = faceHeight(top);
+            FacingPanel panel;
+            panel.part = parts.first();
+            panel.rect = scaledBy(facing.cells.at(k).outline.boundingRect(), micrometre);
+            panel.low = nodeOf.value(bottom);
+            panel.high = nodeOf.value(top);
+            panel.share = hi > lo ? std::clamp((panel.part.z - lo) / (hi - lo), 0.0, 1.0) : 0.5;
+            facingPanels << panel;
+        }
+        out.lines << facing.said;
+        if (!facing.cells.isEmpty() && facingPanels.size() < facing.cells.size())
+            out.lines << tr("%1 panel(s) of the walls facing across a narrow gap are beside no charged cell, and are left out.")
+                             .arg(facing.cells.size() - facingPanels.size());
+        mostPanels -= facingPanels.size();
+    }
+    {
+        // (A wall with panels of its own: its edge cells' faces alone, each
+        //  profiled to its edge.)
+        const QHash<int, QList<ChargePart>> walls = chargeParts(charged, micrometre, faceHeight, facingPanels.isEmpty());
         c.charges = QList<QList<ChargePart>>(nc);
         for (int i = 0; i < nc; ++i) c.charges[i] = walls.value(cellOf.at(i));
     }
@@ -6287,13 +6345,8 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     // quasi-static solve 0.995.)
     c.nhMetals = c.nh;
     {
-        qsizetype most = kMostWallCells;
-        QString why = tr("the build's bound on them");
-        const qsizetype fits = qsizetype(kWallBytes / (48.0 * std::max(1, nc)));
-        if (fits < most) {
-            most = fits;
-            why = tr("what %1 MB a frequency leaves them beside %2 cells").arg(kWallBytes / 1e6, 0, 'g', 3).arg(nc);
-        }
+        const qsizetype most = std::max<qsizetype>(mostPanels, 0);
+        const QString& why = panelsBound;
         // (With a plane of symmetry, of the conductors whole and the half's
         //  panels alone: a via cut by the plane has no wall along it.)
         const QList<Conductor> shapes = c.symAxis != 0 ? withMirrors(conductors, c.symAxis, c.symAt / micrometre) : conductors;
@@ -6356,11 +6409,32 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             c.charges << parts;
             ++tied;
         }
-        c.nw = tied;
-        c.nh = int(c.heights.size());
         out.lines << walls.said;
         if (tied < walls.cells.size())
             out.lines << tr("%1 panel(s) of the vias' walls are on no run of their via, and are left out.").arg(walls.cells.size() - tied);
+        // The facing walls' panels after them, tied alike: each to its edge
+        // cell's two faces, as far up between them as it is.
+        for (const FacingPanel& panel : std::as_const(facingPanels)) {
+            c.wallLow << panel.low;
+            c.wallHigh << panel.high;
+            c.wallShare << panel.share;
+            c.rect << panel.rect;
+            c.centre << QPointF(panel.part.x, panel.part.y);
+            c.angle << 0.0;
+            c.cellZ << panel.part.z;
+            int h = -1;
+            for (int i = 0; i < c.heights.size() && h < 0; ++i)
+                if (std::abs(c.heights.at(i) - panel.part.z) <= tol) h = i;
+            if (h < 0) {
+                h = int(c.heights.size());
+                c.heights << panel.part.z;
+            }
+            c.hNode << h;
+            c.charges << QList<ChargePart>{panel.part};
+            ++tied;
+        }
+        c.nw = tied;
+        c.nh = int(c.heights.size());
     }
     // The ended layers' correction to P between the cells: dense, or (past
     // some thousands of cells, a compressed solve's) as its factors.
@@ -6874,15 +6948,20 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         //  edge's profile, and no walls.)
         for (const QList<Context::Part>& p : std::as_const(c.parts))
             alongWalls += std::any_of(p.begin(), p.end(), [](const Context::Part& q) { return q.run.rise > 0; }) ? 1 : 0;
-        for (const QList<ChargePart>& p : std::as_const(c.charges))
-            charged += std::any_of(p.begin(), p.end(), [](const ChargePart& q) { return q.plane == 1 || q.plane == 2; }) ? 1 : 0;
-        if (alongWalls > 0 || charged > 0)
+        // (The cells' own parts: the panels after them are the facing
+        //  walls' charge where it is on panels of their own.)
+        for (int i = 0; i < c.nc && i < c.charges.size(); ++i)
+            charged += std::any_of(c.charges.at(i).begin(), c.charges.at(i).end(), [](const ChargePart& q) { return q.plane == 1 || q.plane == 2; })
+                           ? 1
+                           : 0;
+        if (alongWalls > 0 || charged > 0 || !facingPanels.isEmpty())
             out.lines << tr("The walls of the metals solved as their two faces carry current: %1 run(s) along their edges, "
                             "each its face's strip and its half of the wall, their loss from each metal's edge solved in its "
-                            "cross-section; and charge where a wall faces another's across a narrow gap: %2 cell(s) there, "
-                            "each its face and its half of the wall.")
+                            "cross-section; and charge where a wall faces another's across a narrow gap: %2.")
                              .arg(alongWalls)
-                             .arg(charged);
+                             .arg(facingPanels.isEmpty() ? tr("%1 cell(s) there, each its face and its half of the wall").arg(charged)
+                                                         : tr("%1 panel(s) up the walls, each tied to its edge cell's two faces")
+                                                               .arg(facingPanels.size()));
     }
     if (!walled.isEmpty())
         out.lines << tr("%1 of the runs are the walls of the metals solved as their two faces, each from a cell along an "
@@ -7337,10 +7416,11 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                      .arg(c.nhMetals * (c.nhMetals + 1) / 2).arg(c.rhoMax * 1e3, 0, 'g', 3);
     // (And the walls' tie's, unretarded, of their panels' heights with them.)
     if (c.nw > 0)
-        out.lines << (c.still->same ? tr("The vias' walls' tie: the near field's Green's functions of %1 pair(s) of heights, the "
+        out.lines << (c.still->same ? tr("%1: the near field's Green's functions of %2 pair(s) of heights, the "
                                          "panels' with the metals', made once.")
-                                    : tr("The vias' walls' tie: the near field's Green's functions of %1 pair(s) of heights, the "
+                                    : tr("%1: the near field's Green's functions of %2 pair(s) of heights, the "
                                          "panels' with the metals', made at each frequency - a layer's permittivity changes with it."))
+                         .arg(facingPanels.isEmpty() ? tr("The vias' walls' tie") : tr("The walls' panels' tie"))
                          .arg(c.nh * (c.nh + 1) / 2);
     return out;
 }

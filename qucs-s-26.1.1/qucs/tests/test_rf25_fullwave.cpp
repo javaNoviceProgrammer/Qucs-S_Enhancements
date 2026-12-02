@@ -5911,12 +5911,13 @@ private slots:
     }
 
     // The same comb's quasi-static solve, the full wave's at 1 GHz within
-    // 2 % (at three cells across). Its walls facing across the gaps are cells
-    // of their own (rf25_static.h's facingWalls()), which hold the C across
-    // them as the mesh is refined - 32.53, 32.49 and 32.56 fF at three, four
-    // and six across -, where the full wave's are still spread over their
-    // edge cells, as the quasi-static solve's were, and read lower: 32.12
-    // here. (Spread alike, the two were within 1 %.)
+    // 0.6 % (at three cells across). Its walls facing across the gaps are
+    // cells of their own (rf25_static.h's facingWalls()), which hold the C
+    // across them as the mesh is refined - 32.53, 32.49 and 32.56 fF at
+    // three, four and six across -, and so are the full wave's, tied to
+    // their edge cells' faces: 32.38 here. Spread over their edge cells by
+    // area, as the quasi-static solve's once were, they read 32.12, 1.3 %
+    // under.
     //
     // Which is right: Multiphysics 3D's electrostatics of the comb as drawn
     // (second order, the box eight times the metal's height out), its C
@@ -5924,8 +5925,9 @@ private slots:
     // and two elements across a gap, the metal's micrometre in sixteen
     // layers (in thirty-two, 33.047 at one across); finer across the gaps,
     // 0.06 fF less again - reaches some 32.8 fF. The quasi-static 32.53 is
-    // within 1 % of it; the full wave's, 32.12 here and 31.94 at six across,
-    // and Palace's 31.8 are 2-3 % under it.
+    // within 1 % of it, the full wave's 32.38 within 1.3 %; Palace's 31.8
+    // is 3 % under it (the full wave's spread walls read 32.12 here and
+    // 31.94 at six across, 2-3 % under).
     void aThickCombsQuasiStaticSolveIsItsFullWave()
     {
         if (slowBuild()) QSKIP("compressed solves of 45 000 unknowns: Release only");
@@ -5944,7 +5946,7 @@ private slots:
         const rf::Extraction e = rf::extract(mesh3, c, thick, 1e-6, {}, &ec);
         QVERIFY2(w3.ok() && e.ok() && e.c.size() == 2, qPrintable((w3.problems + e.problems).join(" | ")));
         qInfo("three across: quasi-static %.3f fF, full wave %.3f", e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15);
-        QVERIFY2(e.c.at(0).at(1) > combCapacitance(w3, 0, 1e9) && e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9) < 0.02 * e.c.at(0).at(1),
+        QVERIFY2(std::abs(e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9)) < 0.006 * e.c.at(0).at(1),
                  qPrintable(QStringLiteral("%1 against %2").arg(e.c.at(0).at(1)).arg(combCapacitance(w3, 0, 1e9))));
     }
 

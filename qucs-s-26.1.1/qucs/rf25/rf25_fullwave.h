@@ -446,6 +446,10 @@ struct FullWaveControl {
     /// Tests: false leaves the vias' walls out (rf25_fullwave.cpp's
     /// Context::nw), each via a wire between two sheets as it was.
     bool viaWalls = true;
+    /// Tests: false leaves the metals' walls facing across a narrow gap
+    /// unpanelled (Context::nw), each edge cell's charge spread over its face
+    /// and its half of the wall by area, as it was.
+    bool facingWalls = true;
     /// A plane of symmetry (the layout's Processing): the conductors are the
     /// half on its far side - x >= at for a plane across x (axis 1), y >= at
     /// across y (axis 2), m - and every charge, run, via and port path has

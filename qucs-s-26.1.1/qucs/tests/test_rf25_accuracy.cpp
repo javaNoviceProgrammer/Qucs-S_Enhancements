@@ -616,10 +616,14 @@ private slots:
             //  100 µm cells taken by eight points. +0.60, +0.60 and +0.56 %
             //  since a long cell's potential of a shorter one's charge is its
             //  mean along it, where it
-            //  was +0.78, +0.79 and +0.75. Held to a band about its own, so
-            //  that a drift is caught.)
+            //  was +0.78, +0.79 and +0.75. Since the walls facing across
+            //  its gaps hold their charge on panels of their own - spread
+            //  over the edge cells by area, half of it sat on the bottom
+            //  face against the quartz -, within the references' spread:
+            //  -0.26 % at 10 GHz. Held to a band about its own, so that a
+            //  drift is caught.)
             QVERIFY2(std::abs(z / mid - 1) < 0.01, qPrintable(QStringLiteral("Z0 %1 Ohm at %2 GHz").arg(z).arg(ref[k].ghz)));
-            QVERIFY2(eps / midEps - 1 > 0.004 && eps / midEps - 1 < 0.008, qPrintable(QStringLiteral("eps_eff %1 at %2 GHz").arg(eps).arg(ref[k].ghz)));
+            QVERIFY2(eps / midEps - 1 > -0.006 && eps / midEps - 1 < 0.002, qPrintable(QStringLiteral("eps_eff %1 at %2 GHz").arg(eps).arg(ref[k].ghz)));
         }
     }
 

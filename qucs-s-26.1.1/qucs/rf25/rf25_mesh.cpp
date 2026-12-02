@@ -3797,15 +3797,15 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             const double t = metal->thickness / perUnit, gap = it.value();
             if (t < kThickBesideGap * gap) continue;
             // (Solved as its two faces - Automatic here is - the walls facing
-            //  across a narrow gap hold charge: the quasi-static solve's on
-            //  cells of their own up each wall (rf25_static.cpp's
-            //  facingWalls()), the full wave's each edge cell's spread over
-            //  its face and its half of the wall by area.)
+            //  across a narrow gap hold charge on cells of their own up each
+            //  wall (rf25_static.cpp's facingWalls()) - the full wave's tied
+            //  to their edge cells' faces -, else each edge cell's spread
+            //  over its face and its half of the wall by area.)
             const QString w = metal->twoSheets || metal->automatic
                                   ? tr("%1 is %2 µm thick beside gaps as narrow as %3 µm: the field between its side walls "
-                                       "is in this answer, the walls facing across them holding charge - in the quasi-static "
-                                       "solve on cells of their own up each wall where it has room for them, else and in the "
-                                       "full wave each edge cell's spread over its face and its half of the wall -, its "
+                                       "is in this answer, the walls facing across them holding charge - on cells of their own "
+                                       "up each wall where the solve has room for them, else each edge cell's spread over its "
+                                       "face and its half of the wall -, its "
                                        "corners and finger tips taken as straight walls.")
                                         .arg(it.key()).arg(t, 0, 'g', 3).arg(gap, 0, 'g', 3)
                                   : tr("%1 is %2 µm thick beside gaps as narrow as %3 µm: the field between its side walls "
