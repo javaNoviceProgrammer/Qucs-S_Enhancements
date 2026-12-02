@@ -505,8 +505,9 @@ private slots:
     // deep as the gap is long, in the metal's plane, from the signal towards
     // that ground. It was not written ("an edge port that does is not written
     // yet"). A terminal past another conductor on the line - a line's other
-    // signal between - is not written and said, as is a terminal facing
-    // another way.
+    // signal between - is not written and said, as are a terminal facing
+    // another way, one off the edge's line, and a lumped element returning
+    // through terminals.
     void anEdgePortReturningThroughTerminalsIsAnElementToEach()
     {
         const auto edge = [](const QString& name, double x, const QString& facing, const QString& returns) {
@@ -572,19 +573,26 @@ private slots:
             }
         }
         {
-            // (A far ground past the near one, and a terminal facing +y.)
+            // (A far ground past the near one, a terminal facing +y, one
+            //  facing -x 100 µm in from the edge's line, and a lumped
+            //  element - no port - returning through terminals.)
             QList<Conductor> far = gsg;
-            far << box(QStringLiteral("M1"), 0, -400, 1000, -250);
+            far << box(QStringLiteral("M1"), 0, -400, 1000, -250) << box(QStringLiteral("M1"), 100, 250, 1000, 300);
             const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")),
-                                        edge(QStringLiteral("P1"), 0, QStringLiteral("-x"), QStringLiteral(R"("TF", "TY")")) + QStringLiteral(", ")
+                                        edge(QStringLiteral("P1"), 0, QStringLiteral("-x"), QStringLiteral(R"("TF", "TY", "TO")")) + QStringLiteral(", ")
                                             + terminal(QStringLiteral("TF"), 0, -325, QStringLiteral("-x")) + QStringLiteral(", ")
-                                            + terminal(QStringLiteral("TY"), 500, 200, QStringLiteral("+y")));
+                                            + terminal(QStringLiteral("TY"), 500, 200, QStringLiteral("+y")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("TO"), 100, 275, QStringLiteral("-x")) + QStringLiteral(", ")
+                                            + QStringLiteral(R"({"type": "rf_internal_port", "tag": "r1", "label": "R1", "properties": {"x": "500[um]", "y": "0",
+                                                "from": "ground", "to": "M1", "element": "lumped", "r": "50", "return": "terminals", "returns": ["TY"]}})"));
             const PalaceExport e = palaceExportOf(model, far, options);
             QVERIFY(!e.ok());
             const QString why = e.problems.join(QLatin1Char(' '));
             QVERIFY2(why.contains(QStringLiteral("P1 returns through the terminals it names, and is not written"))
                          && why.contains(QStringLiteral("TF is past another conductor on P1's line"))
-                         && why.contains(QStringLiteral("TY is no face of M1 facing P1's way")),
+                         && why.contains(QStringLiteral("TY is no face of M1 facing P1's way"))
+                         && why.contains(QStringLiteral("TO's face is not on the line of P1's"))
+                         && why.contains(QStringLiteral("R1 returns through the terminals it names: a lumped element cannot")),
                      qPrintable(why));
         }
     }
