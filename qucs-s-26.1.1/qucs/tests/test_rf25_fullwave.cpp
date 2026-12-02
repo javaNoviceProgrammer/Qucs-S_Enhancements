@@ -979,7 +979,9 @@ private slots:
     // can be done: the loop inductance
     // for L and R at direct current, the charges' term so far over the
     // currents' - and "solve it dense" only where a dense solve is not past
-    // its limit, where it was said of 11,800 runs that dense then refused.
+    // its limit, where it was said of 11,800 runs that dense then refused;
+    // past it, where a frequency fits in the memory a solve may take, as the
+    // study's Matrix sets it up there (denseBeyondLimit), with what it takes.
     void aSolveThatDoesNotConvergeSaysWhatCanBeDone()
     {
         const rf::Stack st = grounded(9.8, 100e-6, 0, 3e-6, 5.8e7);
@@ -994,7 +996,8 @@ private slots:
             const QString said = w.problems.join(QLatin1Char(' '));
             QVERIFY2(said.contains(QStringLiteral("did not converge")) && said.contains(QStringLiteral("rf25_inductance gives L and R at direct current")),
                      qPrintable(said));
-            QVERIFY2(said.contains(QStringLiteral("solve it dense")) != small, qPrintable(said));
+            QVERIFY2(said.contains(QStringLiteral("solve it dense")) && said.contains(QStringLiteral("past the dense limit of 10 - some")) == small,
+                     qPrintable(said));
         }
     }
 
@@ -5214,6 +5217,46 @@ private slots:
         }
     }
 
+    // Dense asked by the study's Matrix past the limit: set up where a
+    // frequency fits in the memory a solve may take, said, its S the dense
+    // solve's within the limit - refused, a fenced line that stalled
+    // compressed solved dense only with the limit raised for the whole
+    // application. Past that memory, refused with what it would take. Not
+    // the study's (denseBeyondLimit false), refused as before.
+    void denseAskedPastTheLimitIsSetUpAsFarAsTheMemoryHoldsIt()
+    {
+        const rf::Stack stack = grounded(9.8, 100e-6);
+        const QList<rf::Conductor> l{strip(0, 0, 3000, 100)};
+        const rf::Mesh mesh = meshed(l, 4, 150e-6, 6);
+        const QList<rf::FullWavePort> ends{edgePort(QPointF(0, 50)), edgePort(QPointF(3000, 50))};
+        const auto refused = [](const rf::FullWave& fw, const char* words) {
+            return !fw.ok() && fw.z.isEmpty() && says(fw.problems, words);
+        };
+        rf::FullWaveControl asked;
+        asked.mostUnknowns = 200;
+        asked.matrix = rf::FullWaveControl::Matrix::Dense;
+        asked.denseBeyondLimit = true;
+        const rf::FullWave past = rf::fullWaveOf(mesh, l, stack, ends, {10e9}, 1e-6, &asked);
+        const rf::FullWave within = rf::fullWaveOf(mesh, l, stack, ends, {10e9});
+        QVERIFY2(past.ok() && within.ok() && !past.compressed && !within.compressed, qPrintable(why(past) + why(within)));
+        QVERIFY2(past.runs + past.cells > 200 && says(past.lines, "Held dense as the study's Matrix asks, past the limit of 200 runs and cells"),
+                 qPrintable(past.lines.join(" | ")));
+        QVERIFY(!says(within.lines, "Held dense as the study's Matrix asks"));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) QCOMPARE(past.s[0][i][j], within.s[0][i][j]);
+        rf::FullWaveControl tight = asked;
+        tight.mostBytes = 1e5;
+        const rf::FullWave over = rf::fullWaveOf(mesh, l, stack, ends, {10e9}, 1e-6, &tight);
+        QVERIFY(over.tooLarge);
+        QVERIFY2(refused(over, "held dense as the study's Matrix asks, past the limit of 200") && refused(over, "a solve may take here"),
+                 qPrintable(why(over)));
+        rf::FullWaveControl unasked = asked;
+        unasked.denseBeyondLimit = false;
+        const rf::FullWave refusedOne = rf::fullWaveOf(mesh, l, stack, ends, {10e9}, 1e-6, &unasked);
+        QVERIFY2(refusedOne.tooLarge && refused(refusedOne, "more than a dense complex matrix is set up for (200 in all)"),
+                 qPrintable(why(refusedOne)));
+    }
+
     // Dense up to the limit and compressed past it, unasked: the limit
     // lowered here, a line past it held compressed and said so, its S the
     // dense solve's. And in a Release build lines too fine for a dense solve
@@ -6041,6 +6084,30 @@ private slots:
                 }
             }
         }
+    }
+
+    // A port's returns tied to each other elsewhere - grounds on vias to the
+    // plane - carry a loop's current round between them besides the port's,
+    // and the columns' currents were said as shares of its return: thousands
+    // of times the port's current on each, or 78 % and 178 %. Their shares'
+    // sizes past one are twice that loop's current (returnsCirculating());
+    // past a quarter of an ampere for each into the port, said as such, the
+    // shares not.
+    void aPortsReturnsCarryingALoopsCurrentAreNotSaidAsItsShares()
+    {
+        rf::FullWave w;
+        w.frequencies = {1e9, 2e9};
+        w.portNames = {QStringLiteral("P1"), QStringLiteral("P2")};
+        w.returnsOf = {{{QStringLiteral("G1"), 4, rf::Complex(0.5, 0)}, {QStringLiteral("G2"), 4, rf::Complex(0.5, 0)}},
+                       {{QStringLiteral("G1"), 4, rf::Complex(-0.78, 0)}, {QStringLiteral("G2"), 4, rf::Complex(1.78, 0)}}};
+        QCOMPARE(rf::returnsCirculating(w.returnsOf.at(0)), 0.0);
+        QVERIFY(std::abs(rf::returnsCirculating(w.returnsOf.at(1)) - 0.78) < 1e-12);
+        const QStringList said = rf::returnSharesOf(w);
+        QCOMPARE(said.size(), 2);
+        QVERIFY2(said.at(0) == QStringLiteral("At 2 GHz P1's current comes back 50.0 % through G1, 50.0 % through G2."), qPrintable(said.at(0)));
+        QVERIFY2(said.at(1).startsWith(QStringLiteral("At 2 GHz P2's returns carry 0.78 A round between them for each ampere into it"))
+                     && said.at(1).contains(QStringLiteral("0.78 A on G1, 1.78 A on G2")) && !said.at(1).contains(QStringLiteral("%")),
+                 qPrintable(said.at(1)));
     }
 
     // An edge port stands on the edge it drives:

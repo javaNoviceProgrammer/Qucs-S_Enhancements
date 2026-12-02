@@ -414,8 +414,9 @@ struct ExtractControl {
  * their heights: its Green's functions are of each pair of heights.
  */
 constexpr int kMostViaSlices = 32;
-/// The most cells the vias' walls may add (a solve with a layer that ends
-/// gives them less: what its dense limit leaves).
+/// The most cells the vias' walls may add (a solve gives them less where
+/// the metals leave less: what the dense limit leaves them with a layer
+/// that ends, else what the compressed bound does).
 constexpr int kMostWallCells = 2000;
 
 struct ViaWalls {
@@ -430,7 +431,8 @@ struct ViaWalls {
 
 /// The walls of \a conductors' tall vias, cells numbered from \a first
 /// (\a mesh's own before them); \a why says what bounds \a most where they
-/// are cut coarser or left out: the build's own bound, or a dense limit.
+/// are cut coarser or left out: the build's own bound, or what the dense
+/// limit (a layer that ends) or the compressed bound leaves the metals.
 /// With \a halfAxis, the walls of the half beyond a plane of symmetry
 /// alone - x >= \a halfAt (the layout's units) across x (1), y >= across y
 /// (2) -, \a conductors whole (withMirrors()): a via cut by the plane has

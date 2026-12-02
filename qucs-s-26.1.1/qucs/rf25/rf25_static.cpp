@@ -754,7 +754,8 @@ double leastWidthOf(const QPolygonF& outline)
 } // namespace
 
 /// \a why says what bounds \a most where the walls are cut coarser or left
-/// out: the build's own bound, or a dense limit a layer that ends sets.
+/// out: the build's own bound, or what the dense limit (a layer that ends)
+/// or the compressed bound leaves the metals.
 ViaWalls viaWalls(const Stack& stack, const QList<Conductor>& conductors, const Mesh& mesh, int first, double micrometre,
                   qsizetype most, const QString& why, int mostSlices, bool slicesByLayer, int halfAxis, double halfAt)
 {

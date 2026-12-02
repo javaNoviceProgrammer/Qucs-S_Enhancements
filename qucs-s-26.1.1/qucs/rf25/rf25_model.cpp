@@ -588,7 +588,9 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("p"),
          tr("A port on the edge of a polygon, driven against the ground below it - or, for a coplanar line, "
             "against the conductors beside it on the line of its edge, as a ground-signal-ground probe drives it. "
-            "Solved as it is, its reference plane is at the centres of the cells along its face, and its own "
+            "Solved as it is, its reference plane is at its face for the resistance - the way in from the face to "
+            "the centres of the cells along it is in its impedance - and at those centres for the reactance, its "
+            "series L short by half its end cells; and its own "
             "discontinuity - the face's fringing charge, the current's turn into it - is in the answer. Taken out, by "
             "two strips of its feed solved the same way, the reference plane is at its edge, and can be moved along "
             "the line from there. The Edge Port tool puts one on an edge clicked on the layout, facing out of it.")});
@@ -743,7 +745,8 @@ QList<NodeKind> makeKinds()
                          {QStringLiteral("automatic"), QStringLiteral("dense"), QStringLiteral("compressed")},
                          {tr("Automatic"), tr("Dense"), tr("Compressed")}, QStringLiteral("automatic"),
                          tr("How the full-wave solve holds its system: dense up to the limit set in RF 2.5D > "
-                            "Settings… and compressed past it (Automatic), always dense - to that limit at most - or "
+                            "Settings… and compressed past it (Automatic), always dense - past that limit too, as far as "
+                            "half the memory holds a frequency, said - or "
                             "always compressed, its far blocks of low rank and solved by iteration, to some hundreds of "
                             "thousands")),
                   "kind=full_wave")},

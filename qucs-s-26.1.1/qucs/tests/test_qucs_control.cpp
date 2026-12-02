@@ -4302,6 +4302,16 @@ private slots:
                  qPrintable(QString::fromUtf8(QJsonDocument(de.value("ports").toArray()).toJson(QJsonDocument::Compact))));
         QVERIFY(!de.value("ports").toArray().at(1).toObject().contains("de-embedded"));
         QVERIFY(de.value("checks").toObject().contains("passive as solved"));
+        // Reciprocal within what a de-embedding holds it to, said - held to a
+        // dense solve's 1e-9, a de-embedded two-port read "reciprocal: false"
+        // at 1.8e-5; the plain solve above to 1e-9 still.
+        {
+            const QJsonObject c = de.value("checks").toObject();
+            QVERIFY2(c.value("reciprocal within").toDouble() == 1e-4 && c.value("reciprocal within, of").toString().contains("de-embedding")
+                         && c.value("reciprocal").toBool() == (c.value("S asymmetry").toDouble() <= 1e-4),
+                     qPrintable(QString::fromUtf8(QJsonDocument(c).toJson(QJsonDocument::Compact))));
+            QCOMPARE(checks.value("reciprocal within").toDouble(), 1e-9);
+        }
         // What its strips said - the third, which checks the other two, and
         // up to where they agree - and how far its feed runs straight beside
         // how far its own field reaches.

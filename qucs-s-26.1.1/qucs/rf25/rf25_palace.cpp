@@ -303,12 +303,13 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             return out;
         }
     } else {
-        double coverTop = stackTop;
-        for (const Layer& l : stack.layers)
-            if (l.kind == Layer::Cover) coverTop = std::max(coverTop, l.z1 * toUm);
+        // (An open Cover is air without end: its height is nothing to RF
+        //  2.5D's solve, and is not the box's. Taken as its least top, an
+        //  open Cover at its default millimetre over a capacitor asked
+        //  2.77 M tetrahedra where the 30 µm of air asked for gave 1.06 M,
+        //  and said nothing of the air asked for.)
         out.airUsed = options.air > 0 ? options.air * toUm : lambda0 / 4;
-        ceiling = std::max(coverTop, stackTop + out.airUsed);
-        out.airUsed = ceiling - stackTop;
+        ceiling = stackTop + out.airUsed;
     }
     if (openGround) floor = -(options.air > 0 ? options.air * toUm : std::max(out.airUsed, lambda0 / 4));
 
@@ -379,9 +380,14 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         w.name = own;
         w.driven = !lumpedElement;
         const QString returnKind = textOf(p, QStringLiteral("return"));
-        if (returnKind == QLatin1String("terminals")) {
-            out.notes << tr("%1 returns through the terminals it names: it is not written - a lumped port in Palace returns across "
-                            "its own rectangle.").arg(own);
+        // (An internal port that returns through the terminals it names - a
+        //  probe's signal tip on a pad, its ground tips on the pads beside -
+        //  is a lumped port of an element to each, in parallel: below. An
+        //  edge port that does is not written yet.)
+        const bool terminalReturn = returnKind == QLatin1String("terminals") && !edge && !lumpedElement;
+        if (returnKind == QLatin1String("terminals") && !terminalReturn) {
+            out.notes << tr("%1 returns through the terminals it names: it is not written - an edge port that does is not "
+                            "written yet; an internal port on its pad that does is.").arg(own);
             continue;
         }
         if (!textOf(p, QStringLiteral("pair")).trimmed().isEmpty())
@@ -408,7 +414,130 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 out.notes << tr("%1: its reference plane is at its rectangle - its own discontinuity is in Palace's S, and it is not "
                                 "moved along its line.").arg(own);
         }
-        if (edge) {
+        if (terminalReturn) {
+            // An element to each terminal it names, driven alike - the
+            // terminals tied, as the solve ties them. To one on its own metal,
+            // in that metal's plane across the gap between its conductor and
+            // the terminal's, along the line from its point to the
+            // terminal's, as wide as the narrower of their rectangles across
+            // it, from its conductor (plus) to the terminal's; to one on a
+            // metal under it or the ground, from that up to its own under its
+            // point, as a From-To port is.
+            const QString to = textOf(p, QStringLiteral("to")).trimmed();
+            const Layer* tl = stack.named(to);
+            if (tl == nullptr || tl->kind != Layer::Metal) {
+                out.notes << tr("%1 is not written: its To metal %2 is no metal of the stack.").arg(own, to);
+                continue;
+            }
+            const double wx = numberOf(p, QStringLiteral("width"), model, 0) * toUm,
+                         hy = numberOf(p, QStringLiteral("height"), model, 0) * toUm;
+            const double zMetal = tl->z0 * toUm;
+            QStringList said, why;
+            for (const QString& name : namesOf(p, QStringLiteral("returns"))) {
+                const Node* t = nullptr;
+                for (const Node& n : model.ports().children)
+                    if (n.enabled && n.type == QLatin1String("rf_terminal") && portName(n) == name) t = &n;
+                if (t == nullptr) {
+                    why << tr("%1 is no terminal of the model").arg(name);
+                    continue;
+                }
+                const QPointF tAt = QPointF(numberOf(*t, QStringLiteral("x"), model, 0), numberOf(*t, QStringLiteral("y"), model, 0)) * toUm;
+                QString metal = textOf(*t, QStringLiteral("metal")).trimmed();
+                if (metal.isEmpty() && containing(to, tAt)) metal = to;
+                const double twx = numberOf(*t, QStringLiteral("width"), model, 0) * toUm,
+                             thy = numberOf(*t, QStringLiteral("height"), model, 0) * toUm;
+                if (metal == to) {
+                    // (Where the line from its point to the terminal's
+                    //  crosses the metal's outlines: out of its conductor,
+                    //  across one gap, into the terminal's.)
+                    const QLineF line(at, tAt);
+                    const double len = line.length();
+                    if (!(len > tol) || !containing(to, at) || !containing(to, tAt)) {
+                        why << tr("%1 is not on %2 at its point, or is at %3's").arg(name, to, own);
+                        continue;
+                    }
+                    std::vector<double> cuts;
+                    for (const Shape& s : std::as_const(shapes)) {
+                        if (stack.layers.at(s.layer).name != to) continue;
+                        for (int i = 0, n = int(s.outline.size()); i < n; ++i) {
+                            QPointF x;
+                            if (line.intersects(QLineF(s.outline.at(i), s.outline.at((i + 1) % n)), &x) != QLineF::BoundedIntersection)
+                                continue;
+                            const double along = QLineF(at, x).length() / len;
+                            if (along > 1e-9 && along < 1 - 1e-9) cuts.push_back(along);
+                        }
+                    }
+                    std::sort(cuts.begin(), cuts.end());
+                    QList<std::pair<double, double>> gaps;
+                    for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+                        const double mid = (cuts[i] + cuts[i + 1]) / 2;
+                        if (cuts[i + 1] - cuts[i] > 1e-9 && !containing(to, line.pointAt(mid))) gaps << std::pair{cuts[i], cuts[i + 1]};
+                    }
+                    if (gaps.size() != 1) {
+                        why << (gaps.isEmpty() ? tr("%1 is on %2's own conductor, with no gap between them to drive across").arg(name, own)
+                                               : tr("%1 is %2 gaps of %3 away from %4, another conductor between them")
+                                                     .arg(name)
+                                                     .arg(gaps.size())
+                                                     .arg(to, own));
+                        continue;
+                    }
+                    const QPointF u = (tAt - at) / len, across(-u.y(), u.x());
+                    const auto widthOf = [&across](double w, double h) { return std::abs(w * across.x()) + std::abs(h * across.y()); };
+                    const double mine = widthOf(wx, hy), theirs = widthOf(twx, thy);
+                    const double width = mine > 0 && theirs > 0 ? std::min(mine, theirs) : mine > 0 ? mine : theirs > 0 ? theirs : out.edgesUsed;
+                    const QPointF a = line.pointAt(gaps.first().first), b = line.pointAt(gaps.first().second);
+                    PortElement e;
+                    e.vertical = false;
+                    e.z = zMetal;
+                    e.quad = QPolygonF({a + across * width / 2, b + across * width / 2, b - across * width / 2, a - across * width / 2});
+                    if (signedArea(e.quad) < 0) std::reverse(e.quad.begin(), e.quad.end());
+                    e.direction = {{u.x(), u.y(), 0}};
+                    e.area = QLineF(a, b).length() * width;
+                    w.elements << e;
+                    said << tr("across the %1 µm gap to %2").arg(um(QLineF(a, b).length()), name);
+                } else {
+                    // (A terminal under it: on a lower metal, or the ground.)
+                    const bool toGround = metal.isEmpty() || stack.isGround(metal);
+                    const Layer* fl = toGround ? nullptr : stack.named(metal);
+                    if ((toGround && openGround) || (!toGround && (fl == nullptr || fl->kind != Layer::Metal || !(fl->z0 < tl->z0)))) {
+                        why << tr("%1 is on %2, neither on %3 across a gap nor a metal or ground under it")
+                                   .arg(name, metal.isEmpty() ? tr("no metal") : metal, to);
+                        continue;
+                    }
+                    const double z0 = toGround ? 0.0 : zOf(metal, true), z1 = zMetal;
+                    const bool alongX = wx >= hy;
+                    const double span = std::max(wx, hy) > 0 ? std::max(wx, hy) : out.edgesUsed;
+                    PortElement e;
+                    e.vertical = true;
+                    e.a = alongX ? at - QPointF(span / 2, 0) : at - QPointF(0, span / 2);
+                    e.b = alongX ? at + QPointF(span / 2, 0) : at + QPointF(0, span / 2);
+                    if (!(z1 > z0 + tol) || !containing(to, e.a) || !containing(to, e.b)
+                        || (!toGround && (!containing(metal, e.a) || !containing(metal, e.b)))) {
+                        why << tr("%1 is on %2, which is not under all of %3's %4 µm across its point")
+                                   .arg(name, toGround ? tr("the ground") : metal, own, um(span));
+                        continue;
+                    }
+                    e.z0 = z0;
+                    e.z1 = z1;
+                    e.direction = {{0, 0, -1}};
+                    e.area = span * (z1 - z0);
+                    w.elements << e;
+                    said << tr("down to %1 under its point").arg(toGround ? (ground != nullptr ? ground->name : tr("the ground")) : metal);
+                }
+            }
+            if (!why.isEmpty() || w.elements.isEmpty()) {
+                out.notes << tr("%1 returns through the terminals it names, and is not written: %2.")
+                                 .arg(own, why.isEmpty() ? tr("it names none") : why.join(QStringLiteral("; ")));
+                continue;
+            }
+            out.portSaid << tr("%1: lumped port %2 of %3 element(s) in parallel, one to each terminal it returns through - %4. "
+                               "A field across each gap, where RF 2.5D drives the cells under its rectangle against the "
+                               "terminals' cells: the fixture's S may differ, not what is de-embedded past it")
+                                .arg(own)
+                                .arg(measuring + 1)
+                                .arg(w.elements.size())
+                                .arg(said.join(QStringLiteral(", ")));
+        } else if (edge) {
             const QString metal = textOf(p, QStringLiteral("conductor")).trimmed();
             const Layer* ml = stack.named(metal);
             QLineF face;
@@ -574,7 +703,14 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
     }
     out.ports = measuring;
     if (measuring == 0) {
-        out.problems << tr("No port could be written: the model's ports are on no edge or metal that is there.");
+        // (Each port's own reason, which the notes hold and a refusal does
+        //  not show: "on no edge or metal that is there" was said of probe
+        //  ports on their pads, skipped for returning through terminals.)
+        QStringList why;
+        for (const QString& n : std::as_const(out.notes))
+            if (n.contains(tr("not written"))) why << n;
+        out.problems << (why.isEmpty() ? tr("No port could be written: the model has no port to measure.")
+                                       : tr("No port could be written. %1").arg(why.join(QLatin1Char(' '))));
         return out;
     }
 

@@ -605,8 +605,23 @@ private slots:
         const int coarser = countIn(cVias.lines, "(\\d+) panels in all");
         QVERIFY2(cVias.ok() && coarser > 0 && coarser <= vias / 2 && cVias.unknowns == metals + coarser
                      && says(cVias.lines, "Their panels are coarser than the mesh beside them")
-                     && says(cVias.lines, "what the compressed bound of"),
+                     // (The vias' own line, its parenthesis closing where the
+                     //  facing walls' goes on to the vias' walls': that note
+                     //  names the bound too, and met this with the vias'
+                     //  reason not set, "the build's bound on them".)
+                     && says(cVias.lines, QStringLiteral("what the compressed bound of %1 leaves beside the metals' %2)")
+                                               .arg(metals + vias / 2)
+                                               .arg(metals)),
                  qPrintable((cVias.problems + cVias.lines).join(" | ")));
+        // Under the metals' own cells: refused before the Green's functions
+        // are built, the bound named.
+        {
+            QElapsedTimer clock;
+            clock.start();
+            const rf::Extraction under = compressedWith(metals - 1);
+            QVERIFY2(!under.ok() && says(under.problems, QStringLiteral("compressed (%1 at most)").arg(metals - 1)) && clock.elapsed() < 2000,
+                     qPrintable(under.problems.join(" | ") + QStringLiteral(" in %1 ms").arg(clock.elapsed())));
+        }
         for (const rf::Extraction* e : {&cHalf, &cOne, &cVias})
             QVERIFY2(std::abs(e->maxwell.at(0).at(0) / unended.maxwell.at(0).at(0) - 1) < 0.005,
                      qPrintable(QStringLiteral("compressed, C11 %1 fF, with room for all %2").arg(e->maxwell.at(0).at(0) * 1e15).arg(unended.maxwell.at(0).at(0) * 1e15)));

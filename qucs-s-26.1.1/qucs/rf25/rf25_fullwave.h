@@ -36,8 +36,9 @@
  * into the cells along that face, each by its share of the face's length,
  * and comes back through the ground plane; its voltage is those cells'
  * potentials averaged with the same shares, which keeps the port matrix
- * reciprocal. The reference plane is then at those cells' centres, half
- * their depth inside the face; taking the port's own discontinuity out and
+ * reciprocal. The reference plane is then at the face for the resistance -
+ * the way in to those cells' centres, half their depth, in the port's own
+ * impedance (addPortStubs()) - and at their centres for the reactance; taking the port's own discontinuity out and
  * moving the plane along its feed is rf25_deembed.h's, after the solve,
  * from the face's width and metal reported here. An internal port drives
  * the cell under its point, against the ground or against the cell under it
@@ -411,6 +412,12 @@ struct FullWaveControl {
     /// limit refused, as it was before there was a compressed one.
     enum class Matrix { Automatic, Dense, Compressed };
     Matrix matrix = Matrix::Automatic;
+    /// Dense asked past mostUnknowns: set up where a frequency comes within
+    /// the memory a solve may take (denseBudgetOf()), said, rather than
+    /// refused - the study's Matrix asking it, so that one model need not
+    /// raise the limit for the whole application (RF 2.5D > Settings…).
+    /// False: refused, as the calibration's strips take it to be cut.
+    bool denseBeyondLimit = false;
     /// The compressed matrix's tolerance, each low-rank block's of its own
     /// size; 0: the build's own (1e-5).
     double tolerance = 0;
@@ -483,6 +490,13 @@ void setSweepMemory(double bytes);
 /// What is in effect.
 int denseLimit();
 double sweepMemory();
+/// What a dense solve's frequency takes, bytes: its system, factorized
+/// where it is, and P - some 16 (nr^2 + nc^2) bytes (rf25_dense.h) -, a
+/// layer that ends and the vias' walls beyond.
+double denseBytesOf(int runs, int cells);
+/// The most a frequency's solve may take, bytes: \a control's mostBytes,
+/// else half the machine's memory (4 GB where it cannot be read).
+double denseBudgetOf(const FullWaveControl* control);
 /// Automatic's: the build's limit, 6000, whichever LU factorizes
 /// (rf25_dense.h); and a quarter of the machine's memory, 1.5 GB at least.
 int automaticDenseLimit();
@@ -700,8 +714,19 @@ QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, const QList<d
 /// out between them at the top frequency (FullWave::returnsOf), a line a
 /// port: "At 60 GHz P1's current comes back 50.0 % through T1, 50.0 %
 /// through T2." - a share's phase where it is a twentieth of a degree or
-/// more. Empty where none has more than one.
+/// more. Empty where none has more than one. Where the returns carry a
+/// current round between them (returnsCirculating() past a quarter), that
+/// is said instead, with what each carries: not shares of the port's
+/// return.
 QStringList returnSharesOf(const FullWave& solved);
+
+/// The current a port's returns carry round between them per ampere into
+/// it: half what their shares' sizes add to past one. Their shares add to
+/// one, so where all are in phase this is nought; where the returns are
+/// tied to each other elsewhere - grounds on vias to the plane - the
+/// columns carry a loop's current through the tie besides the port's, and
+/// each return's current can be thousands of times the port's.
+double returnsCirculating(const QList<PortReturn>& returns);
 
 /// The most a sweep's currents hold, bytes, before they are kept at some
 /// of its frequencies alone: a 10,001-point sweep of a four-port of 30,000

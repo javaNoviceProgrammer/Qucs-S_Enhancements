@@ -821,6 +821,7 @@ std::shared_ptr<FullWave> trlOn(SolveJob& job, const FullWave& wave)
     FullWaveControl control;
     control.stop = &job.stop;
     control.matrix = job.matrix;
+    control.denseBeyondLimit = job.matrix == FullWaveControl::Matrix::Dense;
     const QList<double>& f = wave.frequencies;
     // Each standard as it is, at the structure's frequencies.
     TrlStandards st;
@@ -901,6 +902,7 @@ std::shared_ptr<FullWave> solveWaveOn(SolveJob& job, const Mesh& mesh, const Mes
     control.atOnce = &job.atOnce;
     control.allowed = job.allowed.get();
     control.matrix = job.matrix;
+    control.denseBeyondLimit = job.matrix == FullWaveControl::Matrix::Dense;
     const auto solveAt = [&job, &mesh, &control](const QList<double>& f) {
         job.asked += int(f.size());
         return fullWaveOf(mesh, job.conductors, job.stack, job.ports, f, 1e-6, &control, job.returns);
@@ -939,6 +941,7 @@ std::shared_ptr<FullWave> solveWaveOn(SolveJob& job, const Mesh& mesh, const Mes
     FullWaveControl quiet;
     quiet.stop = &job.stop;
     quiet.matrix = job.matrix;
+    quiet.denseBeyondLimit = job.matrix == FullWaveControl::Matrix::Dense;
     // (The ports' strips are the structure's: their layers that end held to
     //  its Most panels, as it is.)
     quiet.mostPanels = how.mostPanels;

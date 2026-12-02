@@ -343,6 +343,23 @@ private slots:
     // healed - is on the whole side, as the solver's face is: its rectangle
     // the strip's width, not the piece its point is on (the review of
     // 1ed66b44).
+    // An open Cover is air without end: the box's ceiling is the Air above
+    // asked for over the stack, not the Cover's height - taken as its least
+    // top, a Cover's default millimetre made a box asked 30 µm of air 30
+    // times taller, and said nothing.
+    void anOpenCoversHeightLeavesTheAirAboveAsAsked()
+    {
+        const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "10[um]", "sigma": "5.8e7")")), QLatin1String(kTwoEdgePorts));
+        PalaceOptions options;
+        options.margin = 400e-6;
+        options.air = 100e-6;   // (under the Cover's 500 µm)
+        const PalaceExport e = palaceExportOf(model, {box(QStringLiteral("M1"), 0, -kW / 2, kL, kW / 2)}, options, QStringLiteral("line"),
+                                              QStringLiteral("Qucs-S test"));
+        QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+        QVERIFY2(std::abs(e.ceiling - (kH + 10 + 100)) < 1e-6, qPrintable(QString::number(e.ceiling)));
+        QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("the air above at 100 µm")), qPrintable(e.notes.join(QLatin1Char(' '))));
+    }
+
     void aPortOnASplitSideIsTheWholeSide()
     {
         const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "10[um]", "sigma": "5.8e7")")), QLatin1String(kTwoEdgePorts));
@@ -402,6 +419,83 @@ private slots:
             QVERIFY(!e.ok());
             QVERIFY2(e.problems.join(QLatin1Char(' ')).contains(QStringLiteral("No port could be written")), qPrintable(e.problems.join(' ')));
             QVERIFY(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("no ground or metal under its face")));
+        }
+    }
+
+    // A probe's port on a coplanar line's signal, returning through the
+    // terminals it names on the grounds beside - an internal port, return
+    // terminals: a lumped port of an element to each, across its gap in the
+    // metal's plane, from the signal to that ground, as wide as the port's
+    // rectangle across it. It was not written, and with every port such the
+    // export was refused as "on no edge or metal that is there", the reason
+    // in notes the refusal does not show. A terminal on the port's own
+    // conductor, no gap between them, is not written and said, in the
+    // refusal where no port is left.
+    void aProbesPortReturningThroughTerminalsIsAnElementToEach()
+    {
+        const auto probe = [](const QString& name, double x, const QString& near) {
+            return QStringLiteral(R"({"type": "rf_internal_port", "tag": "%1", "label": "%1", "properties": {"to": "M1", "x": "%2[um]", "y": "0",
+                "width": "40[um]", "height": "40[um]", "return": "terminals", "returns": ["%3a", "%3b"]}},
+               {"type": "rf_terminal", "tag": "%3a", "label": "%3a", "properties": {"metal": "M1", "x": "%2[um]", "y": "%4[um]", "width": "40[um]", "height": "40[um]"}},
+               {"type": "rf_terminal", "tag": "%3b", "label": "%3b", "properties": {"metal": "M1", "x": "%2[um]", "y": "-%4[um]", "width": "40[um]", "height": "40[um]"}})")
+                .arg(name)
+                .arg(x)
+                .arg(near)
+                .arg(near.endsWith(QLatin1Char('X')) ? 10 : 125);
+        };
+        const QList<Conductor> gsg{box(QStringLiteral("M1"), 0, -25, 1000, 25), box(QStringLiteral("M1"), 0, 50, 1000, 200),
+                                   box(QStringLiteral("M1"), 0, -200, 1000, -50)};
+        PalaceOptions options;
+        options.margin = 300e-6;
+        options.air = 500e-6;
+        options.sheets = true;
+        {
+            const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")),
+                                        probe(QStringLiteral("P1"), 100, QStringLiteral("T1")) + QStringLiteral(", ")
+                                            + probe(QStringLiteral("P2"), 900, QStringLiteral("T2")));
+            const PalaceExport e = palaceExportOf(model, gsg, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' ')) + e.notes.join(QLatin1Char(' '))));
+            QCOMPARE(e.ports, 2);
+            QVERIFY2(e.portSaid.join(QLatin1Char(' ')).contains(QStringLiteral("across the 25 µm gap to T1a")), qPrintable(e.portSaid.join(" | ")));
+            const Msh m = readMsh(e.mesh);
+            QVERIFY2(m.error.isEmpty(), qPrintable(m.error));
+            QCOMPARE(bareFaces(m), 0);
+            const QJsonArray lumped = configOf(e.config).value(QStringLiteral("Boundaries")).toObject().value(QStringLiteral("LumpedPort")).toArray();
+            QCOMPARE(lumped.size(), 2);
+            for (const QJsonValue& v : lumped) {
+                const QJsonArray elements = v.toObject().value(QStringLiteral("Elements")).toArray();
+                QCOMPARE(elements.size(), 2);
+                QStringList ways;
+                for (const QJsonValue& el : elements) {
+                    const QJsonObject o = el.toObject();
+                    ways << o.value(QStringLiteral("Direction")).toString();
+                    // Each the 25 µm gap by the port's 40, in the metal's
+                    // plane, from the signal towards its terminal's ground.
+                    const int a = o.value(QStringLiteral("Attributes")).toArray().at(0).toInt();
+                    QVERIFY2(std::abs(m.areaOf(a) - 25 * 40) < 1e-9, qPrintable(QString::number(m.areaOf(a))));
+                    double y = 0;
+                    for (const auto& [t, g] : m.tris)
+                        if (g == a)
+                            for (const int n : t) {
+                                QVERIFY(std::abs(m.nodes.at(n)[2] - kH) < 1e-9);
+                                y += m.nodes.at(n)[1];
+                            }
+                    QCOMPARE(ways.last(), y > 0 ? QStringLiteral("+Y") : QStringLiteral("-Y"));
+                }
+                ways.sort();
+                QCOMPARE(ways, (QStringList{QStringLiteral("+Y"), QStringLiteral("-Y")}));
+            }
+        }
+        {
+            // (Its terminals 10 µm off its point, on its own signal.)
+            const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")), probe(QStringLiteral("P1"), 100, QStringLiteral("TX")));
+            const PalaceExport e = palaceExportOf(model, gsg, options);
+            QVERIFY(!e.ok());
+            const QString why = e.problems.join(QLatin1Char(' '));
+            QVERIFY2(why.contains(QStringLiteral("P1 returns through the terminals it names, and is not written"))
+                         && why.contains(QStringLiteral("TXa is on P1's own conductor, with no gap between them to drive across"))
+                         && !why.contains(QStringLiteral("on no edge or metal")),
+                     qPrintable(why));
         }
     }
 

@@ -4429,6 +4429,10 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
                         .arg(out.chargeOverSeries, 0, 'g', 2);
         const int denseMost = control != nullptr && control->mostUnknowns > 0 ? control->mostUnknowns : denseLimit();
         if (c.nr + c.nc <= denseMost) ways << tr("solve it dense (the study's Matrix)");
+        else if (denseBytesOf(c.nr, c.nc) <= denseBudgetOf(control))
+            ways << tr("solve it dense (the study's Matrix), past the dense limit of %1 - some %2 GB a frequency")
+                        .arg(denseMost)
+                        .arg(denseBytesOf(c.nr, c.nc) / 1e9, 0, 'g', 3);
         ways << tr("mesh it differently");
         QString what = ways.join(QStringLiteral("; "));
         what[0] = what.at(0).toUpper();
@@ -4550,6 +4554,18 @@ double sweepMemory()
 {
     const double set = sweepMemorySet.load();
     return set > 0 ? set : automaticSweepMemory();
+}
+
+double denseBytesOf(int runs, int cells)
+{
+    return 16.0 * (double(runs) * runs + double(cells) * cells) + 1e6;
+}
+
+double denseBudgetOf(const FullWaveControl* control)
+{
+    if (control != nullptr && control->mostBytes > 0) return control->mostBytes;
+    const double memory = physicalMemory();
+    return memory > 0 ? 0.5 * memory : 4e9;
 }
 
 FillShared fillShared()
@@ -5426,12 +5442,40 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     //  compressed, which it cannot, and asked to, solved dense with no word.)
     const bool denseAlone = c.boxed || c.symAxis != 0;
     const QString why = c.boxed ? tr("a box") : tr("a plane of symmetry");
-    if (!compress && nr + nc > most) {
+    // (Dense asked past the limit by the study's Matrix: set up where a
+    //  frequency fits in what a solve may take, said - a fenced line that
+    //  stalled compressed solved dense only with the limit raised for the
+    //  whole application, and set back after.)
+    const bool beyond = !compress && nr + nc > most && asked == FullWaveControl::Matrix::Dense && control != nullptr
+                        && control->denseBeyondLimit;
+    if (beyond) {
+        const double bytes = denseBytesOf(nr, nc), budget = denseBudgetOf(control);
+        if (bytes > budget) {
+            out.tooLarge = true;
+            out.problems << tr("%1 runs of current over %2 cells, held dense as the study's Matrix asks, past the limit of %3, "
+                               "would take some %4 GB a frequency, more than the %5 GB a solve may take here. Mesh the layout "
+                               "more coarsely: fewer cells across a conductor, or a larger largest cell - or hold it "
+                               "compressed (the study's Matrix).")
+                                .arg(nr)
+                                .arg(nc)
+                                .arg(most)
+                                .arg(bytes / 1e9, 0, 'g', 3)
+                                .arg(budget / 1e9, 0, 'g', 3);
+            return out;
+        }
+        out.lines << tr("Held dense as the study's Matrix asks, past the limit of %1 runs and cells (RF 2.5D > Settings…): %2 "
+                        "of them, some %3 GB a frequency.")
+                         .arg(most)
+                         .arg(nr + nc)
+                         .arg(bytes / 1e9, 0, 'g', 3);
+    }
+    if (!compress && !beyond && nr + nc > most) {
         out.tooLarge = true;
         out.problems << (denseAlone ? tr("%1 runs of current over %2 cells is more than a dense complex matrix is set up for (%3 in "
                                          "all), and a solve in %4 is held dense alone. Mesh the layout more coarsely: fewer "
-                                         "cells across a conductor, or a larger largest cell - or raise the limit (RF 2.5D > "
-                                         "Settings…).")
+                                         "cells across a conductor, or a larger largest cell - or ask for it dense (the study's "
+                                         "Matrix), past the limit as far as the memory holds a frequency, or raise the limit "
+                                         "(RF 2.5D > Settings…).")
                                           .arg(nr).arg(nc).arg(most).arg(why)
                                     : tr("%1 runs of current over %2 cells is more than a dense complex matrix is set up for (%3 in "
                                          "all). Mesh the layout more coarsely: fewer cells across a conductor, or a larger largest "
@@ -7301,6 +7345,13 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     return out;
 }
 
+double returnsCirculating(const QList<PortReturn>& returns)
+{
+    double sizes = 0;
+    for (const PortReturn& r : returns) sizes += std::abs(r.share);
+    return std::max(0.0, (sizes - 1) / 2);
+}
+
 QStringList returnSharesOf(const FullWave& solved)
 {
     QStringList out;
@@ -7308,6 +7359,22 @@ QStringList returnSharesOf(const FullWave& solved)
     const double top = *std::max_element(solved.frequencies.begin(), solved.frequencies.end());
     for (int p = 0; p < solved.returnsOf.size() && p < solved.portNames.size(); ++p) {
         if (solved.returnsOf.at(p).size() < 2) continue;
+        // (Returns tied to each other elsewhere carry a loop's current
+        //  through the tie besides the port's: each column's current is
+        //  then mostly that loop's, not a share of the return.)
+        if (const double round = returnsCirculating(solved.returnsOf.at(p)); round > 0.25) {
+            QStringList each;
+            for (const PortReturn& r : solved.returnsOf.at(p))
+                each << tr("%1 A on %2").arg(std::abs(r.share), 0, 'g', 4).arg(r.name);
+            out << tr("At %1 GHz %2's returns carry %3 A round between them for each ampere into it, through what ties them "
+                      "elsewhere (the ground plane by vias, or one another): what each carries, %4, is not its share of the "
+                      "port's return.")
+                       .arg(top / 1e9, 0, 'g', 4)
+                       .arg(solved.portNames.at(p))
+                       .arg(round, 0, 'g', 4)
+                       .arg(each.join(QStringLiteral(", ")));
+            continue;
+        }
         QStringList each;
         for (const PortReturn& r : solved.returnsOf.at(p)) {
             const double degrees = std::arg(r.share) * 180 / M_PI;
