@@ -279,6 +279,13 @@ QString permittivityOf(const Layer& l)
 }
 
 constexpr double kPerfect = 1e12;   ///< S/m: a perfect conductor's, as written
+/// The window's margin unasked, at least: so many times the top metal's height.
+constexpr double kMarginOverHeight = 8;
+/// A metal's or a via's elements in the 3D mesh: its smallest shape's
+/// smaller side over this - but no finer than the shapes' larger side over
+/// kSizeOverShapes.
+constexpr double kElementsAcross = 6;
+constexpr double kSizeOverShapes = 100;
 
 } // namespace
 
@@ -308,7 +315,26 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
             return out;
         }
         const double side = std::max(b.width(), b.height());
-        const double m = std::isfinite(margin) && margin >= 0 ? margin * 1e6 : 0.1 * side;
+        // (Unasked, a tenth of their larger side - or eight times the top
+        //  metal's height, where that is more: the box's sides hold no
+        //  charge, and nearer a metal than its height over the ground they
+        //  take its fringing field's flux. Two 60 µm pads 130 µm up, 90 µm
+        //  apart, their window 21 µm round them, read their C 50 % short
+        //  and their mutual 2.5 times over; at four times their height,
+        //  their C right and their mutual 6 % over; at eight, 0.3 % and
+        //  1.6 %.)
+        double top = 0;   // µm
+        for (const Layer& l : stack.layers)
+            if (l.kind == Layer::Metal || l.kind == Layer::Via) top = std::max(top, l.z1 * 1e6);
+        double m = 0.1 * side;
+        if (std::isfinite(margin) && margin >= 0) {
+            m = margin * 1e6;
+        } else if (kMarginOverHeight * top > m) {
+            m = kMarginOverHeight * top;
+            out.notes << tr("The window reaches %1 µm beyond the shapes, eight times the top metal's height: the box's sides hold no "
+                            "charge, and nearer they would take the fringing field's.")
+                             .arg(um(m * 1e-6));
+        }
         window = b.adjusted(-m, -m, m, m);
         if (!(window.width() > 0) || !(window.height() > 0)) window = b.adjusted(-1, -1, 1, 1);
     } else {
@@ -497,12 +523,46 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
         stackNode.insert(QStringLiteral("file"), gdsFile);
         stackNode.insert(QStringLiteral("cell"), QStringLiteral("TOP"));
     }
+    // The metals' and the vias' elements sized by their shapes: the size
+    // presets size the mesh by the box, and a plate's edges, where its
+    // charge gathers, want more than one element across it. (A 60 µm pad,
+    // 2 µm thick, read its C 9 % over with one element across it at every
+    // preset; 0.9 % at 10 µm.)
+    QJsonArray sizes;
+    {
+        const QRectF b = shapes.bounds();
+        const double shapesSide = std::max(b.width(), b.height());
+        QMap<QString, double> smallest;   // a layer's smallest shape's smaller side, µm
+        for (const ExportedShape& sh : shapes.shapes) {
+            const QRectF r = sh.outline.boundingRect();
+            const double d = std::min(r.width(), r.height());
+            if (!(d > 0)) continue;
+            const auto it = smallest.find(sh.layer);
+            if (it == smallest.end()) smallest.insert(sh.layer, d);
+            else *it = std::min(*it, d);
+        }
+        for (const Material& c : std::as_const(conductors)) {
+            const QString& name = c.rows.value(0);
+            if (!smallest.contains(name)) continue;   // a ground plane, a lid
+            const double h = std::max(smallest.value(name) / kElementsAcross, shapesSide / kSizeOverShapes);
+            sizes.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("size")},
+                                     {QStringLiteral("label"), tr("Size on %1").arg(name)},
+                                     {QStringLiteral("level"), QStringLiteral("domain")},
+                                     {QStringLiteral("selection"), QJsonObject{{QStringLiteral("only"), QJsonArray{name}}}},
+                                     {QStringLiteral("hmax"), QString::number(h, 'g', 3)}});
+        }
+        if (!sizes.isEmpty())
+            out.notes << tr("Each metal's and via's elements are sized by its smallest shape (a Size each in the mesh): the "
+                            "size presets size by the box, and a plate's edges want more than one element across it.");
+    }
+    QJsonObject mesh{{QStringLiteral("size"), QStringLiteral("normal")}};
+    if (!sizes.isEmpty()) mesh.insert(QStringLiteral("features"), sizes);
     const QJsonObject component{{QStringLiteral("unit"), QStringLiteral("um")},
                                 {QStringLiteral("space"), QStringLiteral("3D")},
                                 {QStringLiteral("geometry"), QJsonArray{stackNode, QJsonObject{{QStringLiteral("type"), QStringLiteral("form union")}}}},
                                 {QStringLiteral("materials"), materials},
                                 {QStringLiteral("physics"), QJsonArray()},
-                                {QStringLiteral("mesh"), QJsonObject{{QStringLiteral("size"), QStringLiteral("normal")}}}};
+                                {QStringLiteral("mesh"), mesh}};
     QString description = tr("Made of the RF 2.5D model %1: its stack drawn up as a Layer Stack, each metal and via from its shapes as "
                              "processed, read from %2.")
                               .arg(title, gdsFile);
