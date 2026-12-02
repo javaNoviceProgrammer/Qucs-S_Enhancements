@@ -1062,6 +1062,16 @@ void collectTags(const Node& node, QSet<QString>& tags)
     for (const Node& c : node.children) collectTags(c, tags);
 }
 
+/// Every label in \a node's tree: a name a made tag must not be. A layer
+/// is found by its label or its tag (Stack::named()), a node by its tag or
+/// its label (rf25_edit), so a tag made "m1" beside a metal labelled m1
+/// moved a strip drawn on "m1" onto the layer that got the tag.
+void collectLabels(const Node& node, QSet<QString>& labels)
+{
+    if (!node.label.isEmpty()) labels.insert(node.label);
+    for (const Node& c : node.children) collectLabels(c, labels);
+}
+
 /// A child of \a type, made if it is not there (the fixed parts of the
 /// tree, which a file of an older build may not have).
 Node& child(Node& parent, const QString& type)
@@ -1878,7 +1888,10 @@ void Model::normalise()
     // its label, was then looked up by its empty tag and set the ground,
     // the first node without one. (A number counted on by prefix: newTag()
     // walks the tree, once for each of a layout's thousands of shapes.)
+    // (Nor another node's label: collectLabels().)
     QHash<QString, int> next;
+    QSet<QString> labels;
+    collectLabels(root, labels);
     std::function<void(Node&)> untagged = [&](Node& n) {
         if (n.tag.isEmpty()) {
             const NodeKind* k = nodeKind(n.type);
@@ -1886,7 +1899,7 @@ void Model::normalise()
             int& i = next[prefix];
             QString t;
             do t = prefix + QString::number(++i);
-            while (tags.contains(t));
+            while (tags.contains(t) || labels.contains(t));
             n.tag = t;
             tags.insert(t);
         }
@@ -1925,12 +1938,13 @@ Node* Model::parentOf(const QString& tag, int* index)
 
 QString Model::newTag(const QString& prefix) const
 {
-    QSet<QString> tags;
+    QSet<QString> tags, labels;
     collectTags(root, tags);
+    collectLabels(root, labels);
     const QString p = prefix.isEmpty() ? QStringLiteral("n") : prefix;
     for (int i = 1;; ++i) {
         const QString t = p + QString::number(i);
-        if (!tags.contains(t)) return t;
+        if (!tags.contains(t) && !labels.contains(t)) return t;
     }
 }
 
@@ -1994,14 +2008,17 @@ Node* Model::add(const QString& parentTag, Node node, int index, QString* error)
     if (k->unique && parent->child(node.type) != nullptr)
         return no(tr("%1 has a %2 already.").arg(nameOf(*parent), k->title));
     // Unique tags, the node's and its children's.
-    QSet<QString> tags;
+    QSet<QString> tags, labels;
     collectTags(root, tags);
+    collectLabels(root, labels);
+    collectLabels(node, labels);
     std::function<void(Node&)> retag = [&](Node& n) {
         const NodeKind* nk = nodeKind(n.type);
         if (n.tag.isEmpty() || tags.contains(n.tag)) {
+            // (A tag made here is no node's label either: collectLabels().)
             const QString prefix = nk != nullptr && !nk->prefix.isEmpty() ? nk->prefix : QStringLiteral("n");
             QString t = n.tag.isEmpty() ? prefix + QLatin1Char('1') : n.tag;
-            for (int i = 1; tags.contains(t); ++i) t = prefix + QString::number(i);
+            for (int i = 1; tags.contains(t) || (t != n.tag && labels.contains(t)); ++i) t = prefix + QString::number(i);
             n.tag = t;
         }
         tags.insert(n.tag);

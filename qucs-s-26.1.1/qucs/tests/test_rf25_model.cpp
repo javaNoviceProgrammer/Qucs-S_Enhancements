@@ -183,9 +183,11 @@ private slots:
             "{\"format\": \"qucs-s rf 2.5d 1\", \"tree\": {\"type\": \"rf_model\", \"children\": ["
             "{\"type\": \"rf_stack\", \"children\": ["
             "{\"type\": \"rf_ground\", \"label\": \"g1\"}, {\"type\": \"rf_substrate\", \"label\": \"d1\"},"
-            "{\"type\": \"rf_metal\", \"label\": \"t1\"}]},"
+            "{\"type\": \"rf_metal\", \"label\": \"t1\"}, {\"type\": \"rf_dielectric\", \"label\": \"ild\"},"
+            "{\"type\": \"rf_metal\", \"label\": \"poly\"}, {\"type\": \"rf_metal\", \"label\": \"m1\"}]},"
             "{\"type\": \"rf_ports\", \"children\": ["
-            "{\"type\": \"rf_edge_port\", \"label\": \"p1\"}, {\"type\": \"rf_edge_port\", \"label\": \"p2\"}]}]}}";
+            "{\"type\": \"rf_edge_port\", \"label\": \"p1\"}, {\"type\": \"rf_edge_port\", \"label\": \"p2\"},"
+            "{\"type\": \"rf_terminal\", \"label\": \"tip\"}]}]}}";
         const std::optional<rf::Model> b = rf::Model::fromJson(bare, &why);
         QVERIFY2(b.has_value(), qPrintable(why));
         QSet<QString> tags;
@@ -200,6 +202,52 @@ private slots:
         walk(b->root);
         QCOMPARE(int(tags.size()), nodes);
         QVERIFY(b->find(QString()) == nullptr);
+        // And no tag made is another node's label: a layer is found by its
+        // label or its tag, and poly made "m1" took the strips drawn on the
+        // metal labelled m1 (a terminal made "t1", the oxide "d1", alike).
+        QSet<QString> labels;
+        std::function<void(const rf::Node&)> named = [&](const rf::Node& n) {
+            if (!n.label.isEmpty()) labels.insert(n.label);
+            for (const rf::Node& c : n.children) named(c);
+        };
+        named(b->root);
+        std::function<void(const rf::Node&)> apart = [&](const rf::Node& n) {
+            QVERIFY2(!labels.contains(n.tag) || n.tag == n.label, qPrintable(QStringLiteral("%1 tagged %2").arg(n.label, n.tag)));
+            for (const rf::Node& c : n.children) apart(c);
+        };
+        apart(b->root);
+        const rf::Stack st = b->stack();
+        const rf::Layer* m1 = st.named(QStringLiteral("m1"));
+        QVERIFY2(m1 != nullptr && m1->name == QLatin1String("m1"), m1 != nullptr ? qPrintable(m1->name) : "none");
+        // A file that tags some nodes and not others: the tag made for an
+        // untagged metal is none the file gives, wherever that node stands.
+        const QByteArray partly =
+            "{\"format\": \"qucs-s rf 2.5d 1\", \"tree\": {\"type\": \"rf_model\", \"children\": ["
+            "{\"type\": \"rf_stack\", \"children\": ["
+            "{\"type\": \"rf_metal\", \"label\": \"low\"}, {\"type\": \"rf_metal\", \"label\": \"mid\"},"
+            "{\"type\": \"rf_metal\", \"tag\": \"m1\", \"label\": \"top\"},"
+            "{\"type\": \"rf_metal\", \"tag\": \"m2\", \"label\": \"cap\"}]}]}}";
+        const std::optional<rf::Model> p = rf::Model::fromJson(partly, &why);
+        QVERIFY2(p.has_value(), qPrintable(why));
+        QCOMPARE(p->find(QStringLiteral("m1"))->label, QStringLiteral("top"));
+        QCOMPARE(p->find(QStringLiteral("m2"))->label, QStringLiteral("cap"));
+        QSet<QString> metals;
+        for (const rf::Node& n : p->stackNode().children) {
+            QVERIFY2(!n.tag.isEmpty() && !metals.contains(n.tag), qPrintable(QStringLiteral("%1 tagged %2").arg(n.label, n.tag)));
+            metals.insert(n.tag);
+            QCOMPARE(p->find(n.tag), &n);
+        }
+        // A node made in the model, or added to it, is tagged apart from
+        // the labels too.
+        rf::Model made = *b;
+        const QString tag = made.newTag(QStringLiteral("m"));
+        QVERIFY2(!labels.contains(tag), qPrintable(tag));
+        rf::Node metal;
+        metal.type = QStringLiteral("rf_metal");
+        metal.label = QStringLiteral("m9");
+        rf::Node* added = made.add(QStringLiteral("stack"), metal);
+        QVERIFY(added != nullptr);
+        QVERIFY2(!labels.contains(added->tag) && added->tag != QLatin1String("m9"), qPrintable(added->tag));
     }
 
     // A node made is named one past the highest of its stem in use, by any
