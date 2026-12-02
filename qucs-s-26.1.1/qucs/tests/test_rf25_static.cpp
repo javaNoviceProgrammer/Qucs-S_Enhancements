@@ -614,13 +614,15 @@ private slots:
                                                .arg(metals)),
                  qPrintable((cVias.problems + cVias.lines).join(" | ")));
         // Under the metals' own cells: refused before the Green's functions
-        // are built, the bound named.
+        // are built, the bound named - before the nets' returns are listed,
+        // which a refusal after the build has.
         {
             QElapsedTimer clock;
             clock.start();
             const rf::Extraction under = compressedWith(metals - 1);
             QVERIFY2(!under.ok() && says(under.problems, QStringLiteral("compressed (%1 at most)").arg(metals - 1)) && clock.elapsed() < 2000,
                      qPrintable(under.problems.join(" | ") + QStringLiteral(" in %1 ms").arg(clock.elapsed())));
+            QVERIFY(under.returns.isEmpty());
         }
         for (const rf::Extraction* e : {&cHalf, &cOne, &cVias})
             QVERIFY2(std::abs(e->maxwell.at(0).at(0) / unended.maxwell.at(0).at(0) - 1) < 0.005,

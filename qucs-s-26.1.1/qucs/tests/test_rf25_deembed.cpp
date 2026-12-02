@@ -212,7 +212,6 @@ private slots:
         QVERIFY2(low.ok() && !low.warnings.join(' ').contains(QStringLiteral("half wavelengths")), qPrintable((low.problems + low.warnings).join(" | ")));
         const rf::Calibration high = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {56e9, 58e9, 60e9}, 1e-6, nullptr, 1000);
         QVERIFY2(high.ok(), qPrintable(high.problems.join(" | ")));
-        qWarning() << "strips" << high.stripAt << "line" << high.length << high.warnings;
         QVERIFY2(high.warnings.join(' ').contains(QStringLiteral("a whole number of half wavelengths from 56 to 60 GHz")), qPrintable(high.warnings.join(" | ")));
         // Two bands, around pi and 2 pi (eps_eff rising, short of twice the
         // first): each said, not the good frequencies between them (the

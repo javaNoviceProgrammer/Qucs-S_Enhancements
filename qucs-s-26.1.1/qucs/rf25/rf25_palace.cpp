@@ -370,6 +370,13 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         if (way == QLatin1String("-y")) return QPointF(0, -1);
         return QPointF();
     };
+    // (Each port not written, its reason: said among the notes, and the
+    //  refusal's where none is written.)
+    QStringList skipped;
+    const auto skip = [&out, &skipped](const QString& why) {
+        out.notes << why;
+        skipped << why;
+    };
     for (const Node* node : portNodes + lumpedNodes) {
         const Node& p = *node;
         const QString own = portName(p);
@@ -386,8 +393,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         //  edge port that does is not written yet.)
         const bool terminalReturn = returnKind == QLatin1String("terminals") && !edge && !lumpedElement;
         if (returnKind == QLatin1String("terminals") && !terminalReturn) {
-            out.notes << tr("%1 returns through the terminals it names: it is not written - an edge port that does is not "
-                            "written yet; an internal port on its pad that does is.").arg(own);
+            skip(tr("%1 returns through the terminals it names: it is not written - an edge port that does is not "
+                    "written yet; an internal port on its pad that does is.").arg(own));
             continue;
         }
         if (!textOf(p, QStringLiteral("pair")).trimmed().isEmpty())
@@ -397,8 +404,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                          c = numberOf(p, QStringLiteral("c"), model, 0);
             const int given = (r > 0) + (l > 0) + (c > 0);
             if (given == 0 || (given > 1 && textOf(p, QStringLiteral("topology")) != QLatin1String("parallel"))) {
-                out.notes << tr("%1 is a lumped element Palace cannot take - its R, L and C %2 - : it is not written.")
-                                 .arg(own, given == 0 ? tr("all nought") : tr("in series"));
+                skip(tr("%1 is a lumped element Palace cannot take - its R, L and C %2 - : it is not written.")
+                         .arg(own, given == 0 ? tr("all nought") : tr("in series")));
                 continue;
             }
             w.r = r;
@@ -407,7 +414,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         } else {
             w.r = numberOf(p, QStringLiteral("impedance"), model, 50);
             if (!(w.r > 0)) {
-                out.notes << tr("%1's reference impedance is none: it is not written.").arg(own);
+                skip(tr("%1's reference impedance is none: it is not written.").arg(own));
                 continue;
             }
             if (edge && (flagOf(p, QStringLiteral("calibrate")) || numberOf(p, QStringLiteral("deembed"), model, 0) != 0))
@@ -426,7 +433,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             const QString to = textOf(p, QStringLiteral("to")).trimmed();
             const Layer* tl = stack.named(to);
             if (tl == nullptr || tl->kind != Layer::Metal) {
-                out.notes << tr("%1 is not written: its To metal %2 is no metal of the stack.").arg(own, to);
+                skip(tr("%1 is not written: its To metal %2 is no metal of the stack.").arg(own, to));
                 continue;
             }
             const double wx = numberOf(p, QStringLiteral("width"), model, 0) * toUm,
@@ -526,8 +533,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 }
             }
             if (!why.isEmpty() || w.elements.isEmpty()) {
-                out.notes << tr("%1 returns through the terminals it names, and is not written: %2.")
-                                 .arg(own, why.isEmpty() ? tr("it names none") : why.join(QStringLiteral("; ")));
+                skip(tr("%1 returns through the terminals it names, and is not written: %2.")
+                         .arg(own, why.isEmpty() ? tr("it names none") : why.join(QStringLiteral("; "))));
                 continue;
             }
             out.portSaid << tr("%1: lumped port %2 of %3 element(s) in parallel, one to each terminal it returns through - %4. "
@@ -556,9 +563,9 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             const PortPlace place = portPlace(outlines, at, metal, way);
             if (ml == nullptr || ml->kind != Layer::Metal || place != PortPlace::OnEdge
                 || !faceEdge(outlines, at, metal, way, &face, &outward, &onLayer)) {
-                out.notes << (ml != nullptr && ml->kind == Layer::Metal && place != PortPlace::OnEdge
-                                  ? tr("%1 is not written: %2.").arg(own, portPlaceSaid(place, metal))
-                                  : tr("%1 is not written: no edge of a shape on %2 near its point faces the way it says.").arg(own, metal));
+                skip((ml != nullptr && ml->kind == Layer::Metal && place != PortPlace::OnEdge
+                          ? tr("%1 is not written: %2.").arg(own, portPlaceSaid(place, metal))
+                          : tr("%1 is not written: no edge of a shape on %2 near its point faces the way it says.").arg(own, metal)));
                 continue;
             }
             // (Its conductor's whole side, as the solver's face is.)
@@ -595,8 +602,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     w.elements << e;
                 }
                 if (w.elements.isEmpty()) {
-                    out.notes << tr("%1 returns through the conductors beside it, and there are none on the line of its edge: it is not "
-                                    "written.").arg(own);
+                    skip(tr("%1 returns through the conductors beside it, and there are none on the line of its edge: it is not "
+                            "written.").arg(own));
                     continue;
                 }
                 out.portSaid << tr("%1: lumped port %2 of %3 elements across its gaps to the conductors beside it, in the plane of %4")
@@ -607,7 +614,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 QString under;
                 const double z0 = returnUnder(inside, zMetal, &under);
                 if (!std::isfinite(z0) || !(zMetal > z0 + tol)) {
-                    out.notes << tr("%1 is not written: there is no ground or metal under its face to return to.").arg(own);
+                    skip(tr("%1 is not written: there is no ground or metal under its face to return to.").arg(own));
                     continue;
                 }
                 PortElement e;
@@ -627,7 +634,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             const QString from = textOf(p, QStringLiteral("from")).trimmed();
             const Layer* tl = stack.named(to);
             if (tl == nullptr || tl->kind != Layer::Metal) {
-                out.notes << tr("%1 is not written: its To metal %2 is no metal of the stack.").arg(own, to);
+                skip(tr("%1 is not written: its To metal %2 is no metal of the stack.").arg(own, to));
                 continue;
             }
             const bool toGround = from.isEmpty() || stack.isGround(from);
@@ -638,13 +645,13 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             bool toAbove = true;
             if (toGround) {
                 if (openGround) {
-                    out.notes << tr("%1 is not written: it returns to the ground, and the ground is open.").arg(own);
+                    skip(tr("%1 is not written: it returns to the ground, and the ground is open.").arg(own));
                     continue;
                 }
             } else {
                 const Layer* fl = stack.named(from);
                 if (fl == nullptr || fl->kind != Layer::Metal) {
-                    out.notes << tr("%1 is not written: its From metal %2 is no metal of the stack.").arg(own, from);
+                    skip(tr("%1 is not written: its From metal %2 is no metal of the stack.").arg(own, from));
                     continue;
                 }
                 toAbove = tl->z0 > fl->z0;
@@ -652,7 +659,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 z1 = toAbove ? zOf(to, false) : zOf(from, false);
             }
             if (!(z1 > z0 + tol)) {
-                out.notes << tr("%1 is not written: its two metals have no room between them.").arg(own);
+                skip(tr("%1 is not written: its two metals have no room between them.").arg(own));
                 continue;
             }
             const double wx = numberOf(p, QStringLiteral("width"), model, 0) * toUm, hy = numberOf(p, QStringLiteral("height"), model, 0) * toUm;
@@ -663,8 +670,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             e.a = alongX ? at - QPointF(span / 2, 0) : at - QPointF(0, span / 2);
             e.b = alongX ? at + QPointF(span / 2, 0) : at + QPointF(0, span / 2);
             if (!containing(to, e.a) || !containing(to, e.b) || (!toGround && (!containing(from, e.a) || !containing(from, e.b)))) {
-                out.notes << tr("%1 is not written: its %2 µm across its point is not all over %3.")
-                                 .arg(own, um(span), toGround ? to : tr("both its metals"));
+                skip(tr("%1 is not written: its %2 µm across its point is not all over %3.")
+                         .arg(own, um(span), toGround ? to : tr("both its metals")));
                 continue;
             }
             e.z0 = z0;
@@ -706,11 +713,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         // (Each port's own reason, which the notes hold and a refusal does
         //  not show: "on no edge or metal that is there" was said of probe
         //  ports on their pads, skipped for returning through terminals.)
-        QStringList why;
-        for (const QString& n : std::as_const(out.notes))
-            if (n.contains(tr("not written"))) why << n;
-        out.problems << (why.isEmpty() ? tr("No port could be written: the model has no port to measure.")
-                                       : tr("No port could be written. %1").arg(why.join(QLatin1Char(' '))));
+        out.problems << (skipped.isEmpty() ? tr("No port could be written: the model has no port to measure.")
+                                           : tr("No port could be written. %1").arg(skipped.join(QLatin1Char(' '))));
         return out;
     }
 

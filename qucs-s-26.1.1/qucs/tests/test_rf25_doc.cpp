@@ -2378,6 +2378,21 @@ private slots:
         QVERIFY(overlay(QStringLiteral("the ports")) == nullptr);
         doc->portsButton()->click();
         QVERIFY(overlay(QStringLiteral("the ports")) != nullptr);
+        // Solved, the export says where each one's reference plane is: an
+        // edge port's at its face for its resistance and at its cells'
+        // centres for its reactance, an internal one's at the centres of
+        // the cells it drives.
+        RF25Doc::SolveRequest one;
+        one.solver = QStringLiteral("full_wave");
+        one.frequencies = {2e9};
+        doc->solveWith(one);
+        QVERIFY(doc->waitForSolved(300000));
+        QVERIFY2(doc->fullWave() != nullptr && doc->fullWave()->ok(), qPrintable(doc->solveProblem()));
+        QString why;
+        const QString text = doc->exportText(RF25Doc::ExportRequest(), &why);
+        QVERIFY2(text.contains(QStringLiteral("P2's at its face for its resistance"))
+                     && text.contains(QStringLiteral("P3's at the centres of the cells it drives")),
+                 qPrintable(text.left(1500) + why));
     }
 
     // A coplanar port's grounds drawn where it returns:
@@ -4911,6 +4926,23 @@ private slots:
         doc->solveButton()->click();
         QVERIFY(doc->waitForSolved(300000));
         QVERIFY2(doc->fullWave() != nullptr && doc->fullWave()->ok() && !doc->fullWave()->compressed, qPrintable(doc->solveProblem()));
+        // Past the dense limit (RF 2.5D > Settings…), held dense as the study
+        // asks: set up and said, not refused - the limit not raised for the
+        // whole application to solve one model so.
+        {
+            const int unknowns = doc->fullWave()->runs + doc->fullWave()->cells;
+            const auto automatic = qScopeGuard([] { rf::setDenseLimit(0); });
+            rf::setDenseLimit(unknowns / 2);
+            doc->solveButton()->click();
+            QVERIFY(doc->waitForSolved(300000));
+            const std::shared_ptr<const rf::FullWave> past = doc->fullWave();
+            QVERIFY2(past != nullptr && past->ok() && !past->compressed, qPrintable(doc->solveProblem()));
+            QVERIFY2(says(past->lines, QStringLiteral("Held dense as the study's Matrix asks, past the limit of %1 runs and cells")
+                                           .arg(unknowns / 2)
+                                           .toUtf8()
+                                           .constData()),
+                     qPrintable(past->lines.join(" | ")));
+        }
         QVERIFY(doc->editNode(study->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("matrix"), QStringLiteral("compressed")); },
                               QStringLiteral("compressed")));
         QVERIFY(doc->waitForPrepared(60000));
@@ -5094,6 +5126,15 @@ private slots:
         QVERIFY2(says(doc->fullWaveSummary(), "along a given line of 50 Ohm") && says(doc->fullWaveSummary(), "discontinuity left in"),
                  qPrintable(doc->fullWaveSummary().join(" | ")));
         QVERIFY2(!says(doc->fullWave()->lines, "Three strips of the feed"), qPrintable(doc->fullWave()->lines.join(" | ")));
+        {
+            // Its plane where the solve put it - its face for the resistance,
+            // its cells' centres for the reactance - moved along the line.
+            QString why;
+            const QString text = doc->exportText(RF25Doc::ExportRequest(), &why);
+            QVERIFY2(text.contains(QStringLiteral("P1's 20 µm in from its face for its resistance and from the centres of the "
+                                                  "cells it drives for its reactance, along a given line of 50 Ohm")),
+                     qPrintable(text.left(1500) + why));
+        }
         QVERIFY(doc->editNode(p1, [](rf::Node& n) { n.props.insert(QStringLiteral("line_eps"), QStringLiteral("0.5")); },
                               QStringLiteral("no line")));
         QVERIFY(doc->waitForPrepared(60000));

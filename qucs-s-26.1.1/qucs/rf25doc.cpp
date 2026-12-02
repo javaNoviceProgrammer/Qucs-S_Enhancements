@@ -3465,8 +3465,12 @@ QString RF25Doc::exportText(const ExportRequest& what, QString* error) const
                               .arg(name);
             else if (!d.done)
                 planes << tr("%1's at the centres of the cells it drives").arg(name);
+            // (Moved along its line from where the solve put it, an edge
+            //  port's alone having a De-embed: its face for R, the cells'
+            //  centres for the reactance.)
             else if (!d.calibrated)
-                planes << tr("%1's %2 µm %3 from the centres of the cells it drives, %4, its own discontinuity left in")
+                planes << tr("%1's %2 µm %3 from its face for its resistance and from the centres of the cells it drives "
+                             "for its reactance, %4, its own discontinuity left in")
                               .arg(name)
                               .arg(std::abs(d.shift) * 1e6, 0, 'g', 4)
                               .arg(d.shift > 0 ? tr("in") : tr("out"), along);

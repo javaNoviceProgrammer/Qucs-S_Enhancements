@@ -941,7 +941,9 @@ std::shared_ptr<FullWave> solveWaveOn(SolveJob& job, const Mesh& mesh, const Mes
     FullWaveControl quiet;
     quiet.stop = &job.stop;
     quiet.matrix = job.matrix;
-    quiet.denseBeyondLimit = job.matrix == FullWaveControl::Matrix::Dense;
+    // (Not past the dense limit, held dense as the study asks: a strip
+    //  that does not fit is cut to it, as calibrate() cuts it - not set up
+    //  at the full length past the limit.)
     // (The ports' strips are the structure's: their layers that end held to
     //  its Most panels, as it is.)
     quiet.mostPanels = how.mostPanels;
