@@ -4061,7 +4061,11 @@ void QucsControl::fem3Stop(Multiphysics3DDoc* doc, const QJsonObject& args, cons
     const int timeout = waitsFor(QStringLiteral("fem_stop"), args);
     QPointer<Multiphysics3DDoc> d(doc);
     doc->whenJobEnds(timeout * 1000, [d, done, before, timeout](bool ended) {
-        if (!d) return done(jsonResult(QJsonObject{{QStringLiteral("stopped"), true}, {QStringLiteral("note"), tr("The model was closed.")}}));
+        if (!d)
+            return done(jsonResult(QJsonObject{{QStringLiteral("stopped"), ended},
+                                               {QStringLiteral("note"), ended ? tr("The model was closed.")
+                                                                              : tr("The model was closed while its work went on: it ends at its next check, "
+                                                                                   "and lets its memory go then.")}}));
         if (!ended) return done(errorResult(tr("Asked to stop, still at work after %1 s: it stops at its next check (fem_stop again waits more).").arg(timeout)));
         QJsonObject o{{QStringLiteral("stopped"), true}};
         const QJsonArray said = saidSince(d->messages(), before);

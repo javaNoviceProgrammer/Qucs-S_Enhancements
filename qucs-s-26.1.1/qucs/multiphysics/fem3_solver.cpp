@@ -1018,6 +1018,7 @@ bool System3::factorize(const Eigen::SparseMatrix<double>& a, const QString& sol
         a_amg = std::make_unique<AmgSolver>();
         a_amg->setTolerance(a_tolerance);
         a_amg->setNonsymmetric(true);
+        a_amg->setStop(a_stop);
         QString why;
         if (!a_amg->compute(a, &why) && log) *log << tr("%1: %2 - the incomplete LU's BiCGStab instead").arg(name, why);
         return true;
@@ -1053,6 +1054,7 @@ bool System3::factorize(const Eigen::SparseMatrix<double>& a, const QString& sol
     }
     a_amg = std::make_unique<AmgSolver>();
     a_amg->setTolerance(a_tolerance);
+    a_amg->setStop(a_stop);
     if (a_nullCols > 0) a_amg->setNearNullspace(a_nullCols, a_nullB, a_blockSize);
     QString why;
     if (!a_amg->compute(a, &why) && log) *log << tr("%1: %2 - the incomplete Cholesky's conjugate gradients instead").arg(name, why);
@@ -1075,6 +1077,11 @@ bool System3::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x, const QString&
     }
     IterativeReport r;
     const bool ok = a_amg->solve(b, x, &r, error);
+    if (r.cancelled) {
+        if (log) *log << tr("%1: %2 unknowns, stopped inside its iterative solve").arg(name).arg(a_n);
+        if (error) *error = tr("cancelled");
+        return false;
+    }
     if (log) {
         if (!a_symmetric)
             *log << tr("%1: %2 unknowns, %3 (Newton's matrix): %4 iterations, residual %5")

@@ -19,7 +19,9 @@
 #include <QString>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <vector>
 
 namespace qucs_s::fem {
 
@@ -29,7 +31,7 @@ struct IterativeReport {
     double residual = 0;      ///< relative: |b - A x| / |b|
     bool converged = false;
     bool fallback = false;    ///< multigrid did not converge: the incomplete Cholesky's
-    bool cancelled = false;   ///< stopped by its caller (GMRES's check)
+    bool cancelled = false;   ///< stopped by its caller (GMRES's check, AmgSolver's stop)
 };
 
 /*!
@@ -57,6 +59,10 @@ public:
     void setTolerance(double tolerance);
     /// Its iterations at most (500; the fallback's ten times as many).
     void setMaxIterations(int iterations);
+    /// Asked, at most every 50 ms inside its iterations (multigrid's and the
+    /// fallback's), whether to stop: true ends the solve at once, false
+    /// returned, the report's cancelled set.
+    void setStop(std::function<bool()> stop);
     /// A matrix that is not symmetric (Newton's method's): BiCGStab with the
     /// same multigrid over its rows, an incomplete LU's BiCGStab the
     /// fallback. Before compute().

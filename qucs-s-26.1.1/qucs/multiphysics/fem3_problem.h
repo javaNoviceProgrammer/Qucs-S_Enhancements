@@ -96,8 +96,13 @@ public:
         a_blockSize = blockSize;
     }
     int size() const { return a_n; }
+    /// Asked inside an iterative solve's iterations whether to stop
+    /// (Options3::cancelled), before factorize(): a solve stopped fails,
+    /// "cancelled" its error.
+    void setStop(std::function<bool()> stop) { a_stop = std::move(stop); }
 
 private:
+    std::function<bool()> a_stop;
     std::unique_ptr<AmgSolver> a_amg;
     std::unique_ptr<SparseCholesky> a_chol;
     std::unique_ptr<SparseLu<double>> a_lu;

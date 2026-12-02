@@ -5,7 +5,8 @@
  *                    hardly grow as the grid is refined - copper beside oxide
  *                    too -; from a guess; at any scale, the system's and its
  *                    right-hand side's; and where it cannot converge, the
- *                    incomplete Cholesky's conjugate gradients, said
+ *                    incomplete Cholesky's conjugate gradients, said; and
+ *                    asked to stop, stopped inside its iterations
  *
  * This file is part of Qucs-S.
  *
@@ -23,6 +24,7 @@
 
 #include <array>
 #include <cmath>
+#include <stdexcept>
 
 using namespace qucs_s::fem;
 
@@ -193,6 +195,71 @@ private slots:
         why.clear();
         QVERIFY(!amg.solve(bad, x, &r, &why) && !r.converged);
         QVERIFY2(why.contains(QStringLiteral("not finite")), qPrintable(why));
+    }
+
+    // Asked to stop, a solve stops inside its iterations - multigrid's
+    // conjugate gradients, its BiCGStab, and the incomplete Cholesky's after
+    // it -, said cancelled. AMGCL's loop and Eigen's had no check: a
+    // 6.4 M-unknown solve went on for its hour after Stop, its tab closed.
+    // (A tolerance no solve reaches and iterations enough for seconds: the
+    // stop asked for at once, it ends at its first question, some 50 ms in.
+    // At 16 divisions BiCGStab broke down - a residual of nought - in 63
+    // iterations and 47 ms, before it was asked.)
+    void stopsWhenAsked()
+    {
+        Eigen::SparseMatrix<double> A;
+        Eigen::VectorXd b;
+        laplacian(28, false, A, b);
+        for (const bool nonsymmetric : {false, true}) {
+            AmgSolver amg;
+            amg.setTolerance(1e-300);
+            amg.setMaxIterations(20000);
+            amg.setNonsymmetric(nonsymmetric);
+            int asked = 0;
+            amg.setStop([&asked] {
+                ++asked;
+                return true;
+            });
+            QString why;
+            QVERIFY(amg.compute(A, &why));
+            Eigen::VectorXd x = Eigen::VectorXd::Zero(A.rows());
+            IterativeReport r;
+            QElapsedTimer timer;
+            timer.start();
+            QVERIFY(!amg.solve(b, x, &r, &why));
+            QVERIFY2(r.cancelled && !r.fallback && asked == 1, qPrintable(QStringLiteral("%1: cancelled %2, fallback %3, asked %4, %5 ms")
+                                                                              .arg(nonsymmetric ? "BiCGStab" : "CG")
+                                                                              .arg(r.cancelled)
+                                                                              .arg(r.fallback)
+                                                                              .arg(asked)
+                                                                              .arg(timer.elapsed())));
+            QVERIFY2(why.contains(QStringLiteral("stopped")), qPrintable(why));
+        }
+        // The fallback: multigrid's try ended by a failure - here the
+        // question itself, the first time it is asked -, the incomplete
+        // Cholesky's iterations asked in turn.
+        AmgSolver amg;
+        amg.setTolerance(1e-300);
+        amg.setMaxIterations(20000);
+        int asked = 0;
+        amg.setStop([&asked]() -> bool {
+            if (++asked == 1) throw std::runtime_error("multigrid's try failed");
+            return true;
+        });
+        QString why;
+        QVERIFY(amg.compute(A, &why));
+        Eigen::VectorXd x = Eigen::VectorXd::Zero(A.rows());
+        IterativeReport r;
+        QVERIFY(!amg.solve(b, x, &r, &why));
+        QVERIFY2(r.cancelled && r.fallback && asked == 2,
+                 qPrintable(QStringLiteral("cancelled %1, fallback %2, asked %3").arg(r.cancelled).arg(r.fallback).arg(asked)));
+        // Not asked to stop, it is not: the same solve to its tolerance.
+        AmgSolver goes;
+        goes.setTolerance(1e-10);
+        goes.setStop([] { return false; });
+        QVERIFY(goes.compute(A, &why));
+        x.setZero();
+        QVERIFY2(goes.solve(b, x, &r, &why) && r.converged && !r.cancelled, qPrintable(why));
     }
 };
 
