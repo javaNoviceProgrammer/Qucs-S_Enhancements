@@ -948,7 +948,7 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                         }
                     }
                 }
-                if (sp.order() == 1) {
+                if (sp.order() == 1 && !(a_es || a_ec)) {
                     // A linear prism lumped: its in-plane term's factor along z,
                     // ∫ L_k L_l dz, and its vertical term's in the plane, ∫ T_a
                     // T_b dA, each as its row's sum. A thin layer's prisms - far
@@ -957,7 +957,12 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                     // falls steeply in z: the chip heater's oxide top, far from its
                     // cold back, 0.72 K under it. Linear fields and a field uniform
                     // in z stay exact; the tensor's cross terms (xz, yz) as they
-                    // are.
+                    // are. Heat's alone: an electrostatics or a current's
+                    // potential has no bound to keep, and lumped its matrix is
+                    // not the energy's - its W 4-6 % under ½ Q V, its C over
+                    // order 2's by 5 % on a plate and 14 % on a flip chip's
+                    // export, mesh after mesh. Consistent (the Galerkin
+                    // matrix, as order 2's), the two agree and C converges.
                     Shape t;
                     shapeAt(1, qp[0], qp[1], t);
                     const double L[2] = {1 - qp[2], qp[2]}, dL[2] = {-m.invDz, m.invDz};

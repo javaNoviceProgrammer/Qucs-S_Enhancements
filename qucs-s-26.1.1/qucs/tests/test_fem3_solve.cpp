@@ -2110,6 +2110,38 @@ private slots:
         QVERIFY2(why.isEmpty(), qPrintable(why));
     }
 
+    // Two thin plates in a grounded box, both at 1 V: the field's energy is
+    // what its terminals' charges say, es.W = ½ Σ Q V = ½ (C11 + C22 + 2 C12),
+    // at order 1 as at order 2; and order 1's C11 on the finer mesh within 3 %
+    // of order 2's. Order 1's stiffness was lumped - in the plane along z and
+    // along z in the plane, for heat's thin layers -, a matrix no longer the
+    // energy's: W 4 % under ½ Q V, C11 5.6 % over order 2's here, and on an
+    // exported flip chip 14 % over on every mesh.
+    void anElectrostaticsHoldsTheEnergyItsChargesSay()
+    {
+        double c11[3] = {0, 0, 0};
+        int k = 0;
+        for (const auto& [order, h] : {std::pair{1, 0.25}, std::pair{1, 0.125}, std::pair{2, 0.125}}) {
+            Model e = model3d(h);
+            addBox(e, QStringLiteral("air"), 0, 0, 0, 4, 2, 1);
+            addBox(e, QStringLiteral("a"), 0.5, 0.5, 0.4, 1, 1, 0.02);
+            addBox(e, QStringLiteral("b"), 2.5, 0.5, 0.4, 1, 1, 0.02);
+            const QString es = addPhysics(e, QStringLiteral("electrostatics"), order, QStringLiteral("1"));
+            addFeature(e, es, QStringLiteral("electrostatics/ground"), rule(R"({"exterior": true})"));
+            addFeature(e, es, QStringLiteral("electrostatics/terminal"), boxRule(0.49, 0.49, 0.39, 1.51, 1.51, 0.43), QJsonObject{{QStringLiteral("name"), QStringLiteral("1")}});
+            addFeature(e, es, QStringLiteral("electrostatics/terminal"), boxRule(2.49, 0.49, 0.39, 3.51, 1.51, 0.43), QJsonObject{{QStringLiteral("name"), QStringLiteral("2")}});
+            const Solved sv = solve(e);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const auto g = [&sv](const char* name) { return global(sv.s(), QString::fromLatin1(name)); };
+            const double w = g("es.W"), qv = 0.5 * (g("es.Q_1") + g("es.Q_2")), sum = 0.5 * (g("es.C11") + g("es.C22") + 2 * g("es.C12"));
+            QVERIFY2(std::abs(w - qv) < 1e-6 * qv && std::abs(sum - qv) < 1e-6 * qv,
+                     qPrintable(QStringLiteral("order %1 at %2 mm: W %3 J, ½ Q V %4 J, ½ ΣC %5 J").arg(order).arg(h).arg(w).arg(qv).arg(sum)));
+            c11[k++] = g("es.C11");
+        }
+        QVERIFY2(c11[1] < c11[0] && c11[1] > c11[2] && c11[1] - c11[2] < 0.03 * c11[2],
+                 qPrintable(QStringLiteral("C11 at order 1 %1 and %2 F, order 2 %3 F").arg(c11[0]).arg(c11[1]).arg(c11[2])));
+    }
+
     // A physics' iterative solve stops when its study is stopped (Options3::
     // cancelled, asked inside the iterations), said "cancelled": Stop was
     // honoured only between solves, and a 6.4 M-unknown electrostatics went
