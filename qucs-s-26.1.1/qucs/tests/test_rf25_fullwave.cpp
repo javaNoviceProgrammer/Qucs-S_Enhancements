@@ -5917,6 +5917,15 @@ private slots:
     // and six across -, where the full wave's are still spread over their
     // edge cells, as the quasi-static solve's were, and read lower: 32.12
     // here. (Spread alike, the two were within 1 %.)
+    //
+    // Which is right: Multiphysics 3D's electrostatics of the comb as drawn
+    // (second order, the box eight times the metal's height out), its C
+    // falling to its limit as the mesh is refined - 33.05, 32.92 fF at one
+    // and two elements across a gap, the metal's micrometre in sixteen
+    // layers (in thirty-two, 33.047 at one across); finer across the gaps,
+    // 0.06 fF less again - reaches some 32.8 fF. The quasi-static 32.53 is
+    // within 1 % of it; the full wave's, 32.12 here and 31.94 at six across,
+    // and Palace's 31.8 are 2-3 % under it.
     void aThickCombsQuasiStaticSolveIsItsFullWave()
     {
         if (slowBuild()) QSKIP("compressed solves of 45 000 unknowns: Release only");
@@ -5928,7 +5937,11 @@ private slots:
         control.matrix = rf::FullWaveControl::Matrix::Compressed;
         const rf::Mesh mesh3 = rf::meshOf(c, coarse, thick, 100e9);
         const rf::FullWave w3 = rf::fullWaveOf(mesh3, c, thick, combPorts(), {1e9}, 1e-6, &control);
-        const rf::Extraction e = rf::extract(mesh3, c, thick);
+        // (Its 7,804 charges compressed: dense they took 38 s of the test's
+        //  57, the same C to the fourth figure in 7.)
+        rf::ExtractControl ec;
+        ec.mostDense = 2000;
+        const rf::Extraction e = rf::extract(mesh3, c, thick, 1e-6, {}, &ec);
         QVERIFY2(w3.ok() && e.ok() && e.c.size() == 2, qPrintable((w3.problems + e.problems).join(" | ")));
         qWarning("three across: quasi-static %.3f fF, full wave %.3f", e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15);
         QVERIFY2(e.c.at(0).at(1) > combCapacitance(w3, 0, 1e9) && e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9) < 0.02 * e.c.at(0).at(1),
