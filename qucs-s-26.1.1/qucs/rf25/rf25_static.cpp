@@ -1178,6 +1178,15 @@ QStringList maxwellDoubts(const QList<QList<double>>& maxwell, const QStringList
 
 namespace {
 
+/// The most charges the solve takes compressed: the build's
+/// kMostCompressedCells, or the Mesh node's Most cells where that is more -
+/// or a test's lower bound (ExtractControl::compressedBound).
+int compressedMostOf(const ExtractControl* control)
+{
+    if (control != nullptr && control->compressedBound > 0) return control->compressedBound;
+    return std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0);
+}
+
 /// min |A x - b| over x >= 0 (Lawson and Hanson, Solving Least Squares
 /// Problems, 1974, ch. 23): columns taken in one at a time by the gradient,
 /// and dropped where the unconstrained solve on those in would turn one
@@ -1422,7 +1431,7 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     for (const Net& n : netsOf(thick.any ? thick.mesh : mesh, shapes, sheets)) metals += n.cells.size();
     const bool ending = control != nullptr && !control->extents.isEmpty();
     const int denseMost = control != nullptr && control->mostDense > 0 ? control->mostDense : kMostCharges;
-    const int compressedMost = std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0);
+    const int compressedMost = compressedMostOf(control);
     // A tall via's walls: cells of the charge solve after the mesh's own,
     // given their room first - without it they carry no charge at all,
     // where a metal's facing walls still have theirs spread with their edge
@@ -1513,7 +1522,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         // (Past the dense limit the charge is solved compressed - its far
         //  blocks of low rank, by iteration -, to the compressed mesh's own
         //  bound, where past 8,000 cells it was refused.)
-        const int compressedMost = std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0);
+        const int compressedMost = compressedMostOf(control);
         if (charges > compressedMost) {
             out.unknowns = int(charges);
             out.problems << tr("%1 cells is more than this build will solve the charge on, compressed (%2 at most): ask for "
@@ -1799,7 +1808,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     const QList<int> solved = which + wallCells;
     const int nAll = int(solved.size());
     out.unknowns = nAll;
-    if (const int compressedMost = std::max(kMostCompressedCells, control != nullptr ? control->mostCompressed : 0); nAll > compressedMost) {
+    if (const int compressedMost = compressedMostOf(control); nAll > compressedMost) {
         out.problems << tr("%1 cells is more than this build will solve the charge on, compressed (%2 at most): ask for fewer "
                            "cells across a conductor, or a larger largest cell.")
                             .arg(nAll).arg(compressedMost);
@@ -2223,8 +2232,10 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             for (int a = 0; a < m; ++a) row[netAt(section.at(a))] += q(a);
             matrix->append(row);
             if (crowd != nullptr) {
-                // (A top face's strip with its bottom's, and a facing wall's
-                //  with its edge cell's: the metal's, both faces together.)
+                // (A top face's strip with its bottom's: the metal's, both
+                //  faces together. A facing wall's strip alone, over its
+                //  slice's height - its cell's outline the wall's length by
+                //  that height: metalCellAt.)
                 double square = 0, total = 0;
                 QMap<int, double> ofCell;
                 for (int a = 0; a < m; ++a) {

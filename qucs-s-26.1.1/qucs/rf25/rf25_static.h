@@ -347,6 +347,11 @@ struct ExtractControl {
     /// kMostCompressedCells: that): the Mesh node's Most cells, where it asks
     /// for more (MeshSettings::mostCompressedCharges()).
     int mostCompressed = 0;
+    /// Tests: the most charges solved compressed, in place of the build's
+    /// kMostCompressedCells and mostCompressed (nought: theirs) - set lower,
+    /// to reach the bound, which kMostCompressedCells' 40,000 cells put out
+    /// of a test's reach.
+    int compressedBound = 0;
     /// The most panels a layer that ends sets up (the Mesh node's Most
     /// panels); 0: dielectricMostPanels().
     int mostPanels = 0;
