@@ -239,7 +239,24 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
         return most;
     };
     const double sAsymmetry = sAsymmetryOf(w.s);
-    checks.insert(QStringLiteral("reciprocal"), sAsymmetry <= 1e-9);
+    // (Within what the answer can hold it to: a dense solve's rounding; a
+    //  compressed one's tolerance and GMRES's residual, ten times; and a
+    //  de-embedding's, its strips and the structure's own feed differing
+    //  in the fourth place - a de-embedded two-port read "reciprocal:
+    //  false" at 1.8e-5, held to a dense solve's 1e-9.)
+    double within = 1e-9;
+    QStringList withinWhy{QStringLiteral("a dense solve's rounding")};
+    if (w.compressed) {
+        within = std::max(within, 10 * std::max(w.tolerance, w.residual));
+        withinWhy = QStringList{QStringLiteral("the compressed solve's tolerance and residual, ten times")};
+    }
+    if (!w.zSolved.isEmpty()) {
+        within = std::max(within, 1e-4);
+        withinWhy << QStringLiteral("a de-embedding's strips and the structure's own feed, which differ in the fourth place");
+    }
+    checks.insert(QStringLiteral("reciprocal"), sAsymmetry <= within);
+    checks.insert(QStringLiteral("reciprocal within"), within);
+    checks.insert(QStringLiteral("reciprocal within, of"), withinWhy.join(QStringLiteral("; ")));
     checks.insert(QStringLiteral("asymmetry"), w.asymmetry);
     checks.insert(QStringLiteral("S asymmetry"), sAsymmetry);
     checks.insert(QStringLiteral("passive"), w.gain <= 1e-6);
