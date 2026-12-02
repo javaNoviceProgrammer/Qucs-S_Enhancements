@@ -116,32 +116,8 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
         port.insert(QStringLiteral("name"), w.portNames.at(p));
         port.insert(QStringLiteral("reference impedance"), w.references.at(p));
         port.insert(QStringLiteral("drives"), w.portsSaid.value(p));
-        // What it returns through, where that is more than the ground or the
-        // metal under it - a coplanar port's conductors beside it, or the
-        // terminals and ports it names -: each return's cells, and its share
-        // of the port's current at the top of the sweep (an ampere in, the
-        // other ports open), which a symmetric GSG shares half and half.
-        if (!w.returnsOf.value(p).isEmpty()) {
-            QJsonArray returns;
-            for (const PortReturn& r : w.returnsOf.at(p)) {
-                QJsonObject back;
-                back.insert(QStringLiteral("name"), r.name);
-                back.insert(QStringLiteral("cells"), r.cells);
-                back.insert(QStringLiteral("share"), std::round(std::abs(r.share) * 1e6) / 1e6);
-                back.insert(QStringLiteral("phase degrees"), std::round(std::arg(r.share) * 180 / M_PI * 1e3) / 1e3);
-                returns.append(back);
-            }
-            port.insert(QStringLiteral("returns through"), w.namesReturns.value(p) ? QStringLiteral("the terminals and ports it names")
-                                                                                  : QStringLiteral("the conductors beside it"));
-            port.insert(QStringLiteral("returns"), returns);
-            port.insert(QStringLiteral("shares at"), *std::max_element(w.frequencies.begin(), w.frequencies.end()));
-            // (Returns tied to each other elsewhere carry a loop's current
-            //  round between them besides the port's: their "share"s are
-            //  then mostly that loop's, not the return's.)
-            const double round = returnsCirculating(w.returnsOf.at(p));
-            port.insert(QStringLiteral("circulating"), std::round(round * 1e6) / 1e6);
-            port.insert(QStringLiteral("shares are the return's"), !(round > kReturnsCirculatingSaid));
-        }
+        const QJsonObject returns = fullWaveReturnsJson(w, p);
+        for (auto it = returns.begin(); it != returns.end(); ++it) port.insert(it.key(), it.value());
         // Its own discontinuity taken out, at the top of the sweep: where
         // its reference plane is, the line of its feed, and the
         // discontinuity as a shunt C at its face and a series L at the port.
@@ -420,6 +396,37 @@ QJsonObject closedWhileWaited(const QString& name)
 }
 
 } // namespace
+
+QJsonObject qucs_s::control::fullWaveReturnsJson(const FullWave& w, int p)
+{
+    // What it returns through, where that is more than the ground or the
+    // metal under it - a coplanar port's conductors beside it, or the
+    // terminals and ports it names -: each return's cells, and its share of
+    // the port's current at the top of the sweep (an ampere in, the other
+    // ports open), which a symmetric GSG shares half and half.
+    QJsonObject port;
+    if (w.returnsOf.value(p).isEmpty() || w.frequencies.isEmpty()) return port;
+    QJsonArray returns;
+    for (const PortReturn& r : w.returnsOf.at(p)) {
+        QJsonObject back;
+        back.insert(QStringLiteral("name"), r.name);
+        back.insert(QStringLiteral("cells"), r.cells);
+        back.insert(QStringLiteral("share"), std::round(std::abs(r.share) * 1e6) / 1e6);
+        back.insert(QStringLiteral("phase degrees"), std::round(std::arg(r.share) * 180 / M_PI * 1e3) / 1e3);
+        returns.append(back);
+    }
+    port.insert(QStringLiteral("returns through"), w.namesReturns.value(p) ? QStringLiteral("the terminals and ports it names")
+                                                                          : QStringLiteral("the conductors beside it"));
+    port.insert(QStringLiteral("returns"), returns);
+    port.insert(QStringLiteral("shares at"), *std::max_element(w.frequencies.begin(), w.frequencies.end()));
+    // (Returns tied to each other elsewhere carry a loop's current round
+    //  between them besides the port's: their "share"s are then mostly that
+    //  loop's, not the return's.)
+    const double round = returnsCirculating(w.returnsOf.at(p));
+    port.insert(QStringLiteral("circulating"), std::round(round * 1e6) / 1e6);
+    port.insert(QStringLiteral("shares are the return's"), !(round > kReturnsCirculatingSaid));
+    return port;
+}
 
 QJsonObject QucsControl::rf25Solve(const QJsonObject& args)
 {

@@ -35,6 +35,9 @@ class Painting;
 class Schematic;
 class QWidget;
 class QRegularExpression;
+namespace qucs_s::rf25 {
+struct FullWave;
+}
 
 namespace qucs_s::control {
 
@@ -56,6 +59,13 @@ QString offThePlane(const QJsonValue& v, const char* key);
 /// beginning, or one inside the other -, for a "Meant %1?" after a name
 /// that is not there.
 QStringList nearNamesOf(const QStringList& unknown, const QStringList& takes);
+/// rf25_solve's account of where port \a p of \a w returns, where that is
+/// more than the ground or the metal under it: each return's cells, share
+/// and phase at the top of the sweep, what it returns through, and the
+/// least current round the returns ("circulating", returnsCirculating()) -
+/// "shares are the return's" only while that is not past
+/// kReturnsCirculatingSaid. Empty where it has no returns of its own.
+QJsonObject fullWaveReturnsJson(const qucs_s::rf25::FullWave& w, int p);
 QJsonObject textResult(const QString& text, bool error = false);
 /// \a value as JSON text: indented, or on one line (\a compact) - numbers
 /// by the hundred read better so, and cost less.

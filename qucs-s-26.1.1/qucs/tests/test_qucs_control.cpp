@@ -3115,6 +3115,24 @@ private slots:
         // the return's.
         QVERIFY2(std::abs(p1.value("circulating").toDouble()) < 1e-3 && p1.value("shares are the return's").toBool(),
                  qPrintable(QString::fromUtf8(QJsonDocument(p1).toJson())));
+        // Returns tied to each other elsewhere - grounds on vias to the
+        // plane - carry a loop's current round between them besides the
+        // port's (-78 % and 178 %): at least 0.78 A for each into the port,
+        // past the quarter, and the shares are not the return's. A port of
+        // no returns of its own, nothing said.
+        {
+            qucs_s::rf25::FullWave looped;
+            looped.frequencies = {10e9};
+            looped.portNames = {QStringLiteral("P1"), QStringLiteral("P2")};
+            looped.namesReturns = {true, false};
+            looped.returnsOf = {{{QStringLiteral("T1"), 4, qucs_s::rf25::Complex(-0.78, 0)}, {QStringLiteral("T2"), 4, qucs_s::rf25::Complex(1.78, 0)}},
+                                {}};
+            const QJsonObject round = qucs_s::control::fullWaveReturnsJson(looped, 0);
+            QVERIFY2(std::abs(round.value("circulating").toDouble() - 0.78) < 1e-6 && !round.value("shares are the return's").toBool(true)
+                         && round.value("returns").toArray().size() == 2,
+                     qPrintable(QString::fromUtf8(QJsonDocument(round).toJson())));
+            QVERIFY(qucs_s::control::fullWaveReturnsJson(looped, 1).isEmpty());
+        }
         // show_layout draws the terminals and each port's lines to its
         // returns, and says so.
         const QJsonObject shown = json(call("show_layout", {{"path", ws + "/rf/gsg.qrf25"}}, 60000)).toObject();
