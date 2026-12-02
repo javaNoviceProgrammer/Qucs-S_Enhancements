@@ -3301,13 +3301,11 @@ QJsonObject QucsControl::femPlot(const QJsonObject& args)
     QString error;
     const bool penAsked = args.contains(QLatin1String("pen")) || args.contains(QLatin1String("drawings")) || args.contains(QLatin1String("addressed"));
     const bool rulersAsked = args.contains(QLatin1String("rulers"));
-    // (A 3D model's: Multiphysics 3D's.)
-    if (Multiphysics3DDoc* three = fem3DocumentFor(args, &error)) {
-        if (penAsked) return errorResult(tr("'pen', 'drawings' and 'addressed' are a 2D model's: a 3D model's view has no pen."));
-        if (rulersAsked) return errorResult(tr("'rulers' are a 2D model's: a 3D model's view has no ruler."));
-        return fem3Plot(three, args);
-    }
-    if (!error.isEmpty()) return errorResult(error);
+    // (A 3D model's: Multiphysics 3D's - its pen below, as a 2D model's.)
+    Multiphysics3DDoc* three = fem3DocumentFor(args, &error);
+    if (three && rulersAsked) return errorResult(tr("'rulers' are a 2D model's: a 3D model's view has no ruler."));
+    if (three && !penAsked && three->view()->drawing().isEmpty() && !three->view()->penActive()) return fem3Plot(three, args);
+    if (!three && !error.isEmpty()) return errorResult(error);
     // The pen's arguments checked before anything is done, as show_picture
     // checks them.
     const QJsonValue pen = args.value(QLatin1String("pen"));
@@ -3329,6 +3327,7 @@ QJsonObject QucsControl::femPlot(const QJsonObject& args)
             return errorResult(tr("'addressed' is a list of the pen's stroke numbers, as read_drawings numbers them (marked dealt with: faded, and "
                                   "left out of what a prompt tells), or none."));
     }
+    if (three) return fem3PlotPen(three, args, penAsked, addressedIds, addressedNone);
     // Rulers added - each end snapped as a ruler's drag snaps it, to a
     // corner or edge of the geometry within a few pixels - or taken away.
     const QJsonValue rulers = args.value(QLatin1String("rulers"));
@@ -3412,6 +3411,62 @@ QJsonObject QucsControl::femPlot(const QJsonObject& args)
     if (!measured.isEmpty()) {
         o.insert(QStringLiteral("rulers"), measured);
         o.insert(QStringLiteral("rulers measure"), tr("the geometry's unit (%1), y up").arg(doc->unitName().isEmpty() ? tr("none built") : doc->unitName()));
+    }
+    return jsonResult(o);
+}
+
+QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& args, bool penAsked, const QList<int>& addressedIds, bool addressedNone)
+{
+    View3D* view = doc->view();
+    if (!addressedIds.isEmpty()) {
+        QStringList missing, there;
+        for (const int id : addressedIds)
+            if (view->drawing().find(View3D::penPart(), id) == nullptr) missing << QString::number(id);
+        if (!missing.isEmpty()) {
+            for (const qucs_s::markup::Stroke& s : view->drawing().strokes()) there << QString::number(s.id);
+            return errorResult(tr("The model has no stroke %1 (its strokes: %2).")
+                                   .arg(missing.join(QStringLiteral(", ")), there.isEmpty() ? tr("none") : there.join(QStringLiteral(", "))));
+        }
+    }
+    // What to show first - anything asked besides the pen -, so that the
+    // strokes are read against what the view shows once the call is done.
+    bool showAsked = false;
+    for (auto it = args.begin(); it != args.end() && !showAsked; ++it)
+        showAsked = !QStringList{QStringLiteral("path"), QStringLiteral("pen"), QStringLiteral("drawings"), QStringLiteral("addressed")}.contains(it.key());
+    QJsonObject o;
+    if (showAsked || !penAsked) {
+        const QJsonObject shown = fem3Plot(doc, args);
+        if (shown.value(QLatin1String("isError")).toBool()) return shown;
+        o = QJsonDocument::fromJson(shown.value(QLatin1String("content")).toArray().at(0).toObject().value(QLatin1String("text")).toString().toUtf8()).object();
+    } else {
+        a_app->DocumentTab->setCurrentWidget(doc);
+        o.insert(QStringLiteral("model"), titleOf(doc));
+    }
+    QStringList done;
+    if (args.value(QLatin1String("drawings")).toString().trimmed().toLower() == QLatin1String("clear"))
+        done << (view->clearDrawing() ? tr("what the pen drew taken away (the pen's Undo gives it back)") : tr("nothing was drawn to take away"));
+    if (!addressedIds.isEmpty()) {
+        done << tr("%n stroke(s) marked addressed: drawn faded, and left out of what a prompt tells", "", view->setAddressed(addressedIds, true));
+    } else if (addressedNone) {
+        QList<int> all;
+        for (const qucs_s::markup::Stroke& s : view->drawing().strokes()) all << s.id;
+        done << tr("%n stroke(s) no longer marked addressed", "", view->setAddressed(all, false));
+    }
+    if (const QJsonValue pen = args.value(QLatin1String("pen")); pen.isBool()) {
+        doc->penButton()->setChecked(pen.toBool());
+        done << (pen.toBool() ? tr("the pen taken up") : tr("the pen put down"));
+    }
+    if (!done.isEmpty()) o.insert(QStringLiteral("done"), done.join(QStringLiteral("; ")));
+    o.insert(QStringLiteral("pen"), view->penActive() ? tr("taken up: a drag on the 3D view draws on the model, laid on its faces (Escape puts it down)")
+                                                      : tr("put down: the view bar's pen takes it up"));
+    // What the user drew, read where each stroke lay on the model.
+    if (!view->drawing().isEmpty()) {
+        insertDrawings(o, doc->readDrawing(false));
+        o.insert(QStringLiteral("measures"), tr("the geometry's unit (%1), x y z; boundaries and domains by the numbers the model's selections use, read "
+                                                "where each point lay on the model as it was drawn")
+                                                 .arg(doc->geometryUnit().isEmpty() ? tr("none built") : doc->geometryUnit()));
+    } else {
+        o.insert(QStringLiteral("drawings"), tr("nothing is drawn on the model"));
     }
     return jsonResult(o);
 }

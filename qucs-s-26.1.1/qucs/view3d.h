@@ -7,7 +7,8 @@
  *            camera orbited, panned and zoomed by the mouse, set from the top,
  *            the front, the side or a corner; a half-space clipped away. Drawn
  *            by the CPU (a depth buffer of our own) or, chosen, by the GPU
- *            (view3dgpu.h: Qt's RHI)
+ *            (view3dgpu.h: Qt's RHI). Drawn on with the pen, its strokes
+ *            laid on the model's faces, turning with it
  *
  * This file is part of Qucs-S.
  *
@@ -20,8 +21,10 @@
 #define QUCS_VIEW3D_H
 
 #include "fem3_geometry.h"
+#include "markup.h"
 
 #include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QWidget>
 
@@ -136,6 +139,48 @@ public:
     /// The GPU's canvas over it (for the tests), or null.
     QWidget* gpuCanvas() const;
 
+    /// The pen taken up: a left drag draws on the model with the pen in
+    /// hand (or erases), instead of turning it; the right button still pans
+    /// and the wheel zooms. Escape lets go of the stroke being drawn, then
+    /// puts the pen down; Ctrl+Z undoes the drawing's last change.
+    bool penActive() const { return a_pen; }
+    void setPenActive(bool active);
+    /// What the pen drew, on penPart(). Each stroke's points are where it
+    /// was drawn on the screen (pixels over the scale then, y up - its
+    /// gesture's measures); where it lies on the model is its ink().
+    const qucs_s::markup::Drawing& drawing() const { return a_drawing; }
+    static QString penPart() { return QStringLiteral("model"); }
+    /// A stroke laid on the model: each of its points in the geometry's
+    /// unit - on the face under it as it was drawn, else between its
+    /// neighbours' depths (the centre's, with none) -, that face's id there
+    /// (-1: none), and the faces it went round: of each, the share of what
+    /// showed of it then that lay inside the stroke closed.
+    struct Ink {
+        std::vector<qucs_s::fem::Vec3> points;
+        std::vector<int> faces;
+        /// Each point's length on the model of one of the stroke's measures
+        /// (1 orthographic; in perspective, less nearer the eye).
+        std::vector<double> sizes;
+        std::vector<std::pair<int, double>> inside;
+        /// The faces that showed then, anywhere in the view, ascending.
+        std::vector<int> visible;
+        /// Points of what showed inside it closed: on a grid of 24 by 24
+        /// over its box at most.
+        std::vector<qucs_s::fem::Vec3> within;
+    };
+    /// Stroke \a id's ink, or null.
+    const Ink* inkOf(int id) const;
+    bool undoDrawing();
+    bool clearDrawing();
+    /// Strokes \a ids marked addressed, or not: how many changed.
+    int setAddressed(const QList<int>& ids, bool addressed);
+    /// A stroke drawn through \a pixels of the widget with \a pen, as a
+    /// drag draws it (the eraser: as it erases); whether it changed the
+    /// drawing.
+    bool drawThrough(const QList<QPointF>& pixels, const qucs_s::markup::Pen& pen);
+    /// \a q of the geometry where the widget shows it, pixels.
+    QPointF pixelOf(const qucs_s::fem::Vec3& q) const;
+
     QSize sizeHint() const override { return QSize(640, 480); }
     QSize minimumSizeHint() const override { return QSize(120, 90); }
 
@@ -145,8 +190,13 @@ signals:
     void perspectiveChanged(bool on);
     /// A click (not a drag) at \a p: the id there, -1 none.
     void clicked(int id, QPoint p, Qt::KeyboardModifiers modifiers);
+    void penActiveChanged(bool active);
+    /// A stroke drawn, erased, undone, cleared or marked.
+    void drawingChanged();
 
 protected:
+    bool event(QEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -195,8 +245,19 @@ private:
     std::vector<int> backToFront(const Camera& c) const;
     /// \a rgb lit by the camera's lights, its normal \a n.
     static QRgb lit(double r, double g, double b, const qucs_s::fem::Vec3& n, const Camera& c, const Shade& s);
-    /// Draws the scene into \a image, its ids into \a ids where given.
-    void render(QImage& image, std::vector<int>* ids) const;
+    /// Draws the scene into \a image, its ids into \a ids where given (and
+    /// then the opaque triangles' depth into \a depth, as project() gives
+    /// it: -infinity where there is none).
+    void render(QImage& image, std::vector<int>* ids, std::vector<float>* depth = nullptr) const;
+    /// The stroke being drawn, through a_live, laid on the model.
+    void endStroke();
+    /// The stroke being drawn or erased with let go - what an eraser took
+    /// kept.
+    void endInking();
+    /// The strokes within the eraser's reach of \a pixel taken away.
+    void eraseAt(QPointF pixel);
+    /// The strokes over the overlay: each ink's points where they show now.
+    void paintStrokes(QPainter& p) const;
     /// What is drawn over it: a word where it is empty, the axes, the cut,
     /// the legend.
     void paintOverlay(QPainter& p, const QSizeF& size) const;
@@ -227,6 +288,14 @@ private:
     quint64 a_sceneStamp = 1;             // a scene set: the GPU's buffers made again
     View3DCanvas* a_canvas = nullptr;     // the GPU's, over the view
     bool a_gpuBroken = false;
+    // The pen: its strokes, each one's ink by its number; the stroke being
+    // drawn (its pixels) or the eraser being dragged.
+    bool a_pen = false, a_inking = false, a_erasing = false, a_erased = false;
+    qucs_s::markup::Drawing a_drawing;
+    QHash<int, Ink> a_ink;
+    qucs_s::markup::Stroke a_stroke;
+    QPolygonF a_live;
+    QList<qucs_s::markup::Stroke> a_beforeErase;
     QPoint a_press, a_last;
     Qt::MouseButton a_button = Qt::NoButton;
     bool a_dragged = false;

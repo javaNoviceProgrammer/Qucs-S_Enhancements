@@ -38,6 +38,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMap>
 #include <QMenu>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -46,6 +47,7 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QBuffer>
+#include <QColorDialog>
 #include <QSaveFile>
 #include <QSlider>
 #include <QSplitter>
@@ -65,6 +67,8 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <optional>
+#include <unordered_map>
 
 using namespace qucs_s::fem;
 
@@ -584,6 +588,13 @@ void Multiphysics3DDoc::buildUi()
     row->addWidget(a_progress);
     a_cancel = button(tr("Cancel"), tr("Stop the work going on"), "mp3Cancel");
     connect(a_cancel, &QToolButton::clicked, this, &Multiphysics3DDoc::cancel);
+    // At the right: the pen, as the other viewers have it - what the user
+    // draws over the model, laid on its faces, Claude reads (its menu: the
+    // arrow beside it).
+    a_penButton = new qucs_s::markup::PenButton(tr("Model"), viewBar);
+    a_penButton->setObjectName(QStringLiteral("mp3Pen"));
+    a_penButton->setAutoRaise(true);
+    row->addWidget(a_penButton);
     a_stage->hide();
     a_progress->hide();
     a_cancel->hide();
@@ -595,6 +606,19 @@ void Multiphysics3DDoc::buildUi()
     a_view = new View3D(split);
     connect(a_perspectiveAction, &QAction::toggled, a_view, &View3D::setPerspective);
     connect(a_view, &View3D::perspectiveChanged, a_perspectiveAction, &QAction::setChecked);
+    // The pen taken up and put down; its menu's undo and clearing (one part:
+    // the model, through its geometry, mesh and results).
+    connect(a_penButton, &QToolButton::toggled, a_view, &View3D::setPenActive);
+    connect(a_view, &View3D::penActiveChanged, this, [this](bool on) {
+        const QSignalBlocker block(a_penButton);
+        a_penButton->setChecked(on);
+    });
+    a_penButton->setColorChooser([this](const QColor& now) { return QColorDialog::getColor(now, this, tr("The Pen's Colour")); });
+    connect(a_penButton, &qucs_s::markup::PenButton::undoRequested, a_view, [this] { a_view->undoDrawing(); });
+    connect(a_penButton, &qucs_s::markup::PenButton::clearPartRequested, a_view, [this] { a_view->clearDrawing(); });
+    connect(a_penButton, &qucs_s::markup::PenButton::clearAllRequested, a_view, [this] { a_view->clearDrawing(); });
+    connect(a_view, &View3D::drawingChanged, this, &Multiphysics3DDoc::updatePen);
+    updatePen();
     // Below it the messages, and the derived values' table beside them once
     // one is evaluated.
     auto* below = new QSplitter(Qt::Horizontal, split);
@@ -2495,6 +2519,12 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             legend.more.push_back(std::move(more));
         }
         a_plotRange = {first->lo, first->hi};
+        if (!def) {
+            std::shared_ptr<Solution3> held = sol == a_solution.get() ? a_solution : nullptr;
+            for (const std::shared_ptr<Solution3>& one : a_solutions)
+                if (one.get() == sol) held = one;
+            a_shown = Shown{held, sol->selected(), sol->phase(), first->text, first->e, first->unit};
+        }
         if (def) legend.title += tr(" (deformed %1×)").arg(formatNumber(def->used, 3));
         if ((harmonicSolid || animatedPhase) && (phase != 0 || animatedPhase || g.text(QStringLiteral("phasemode")) == QLatin1String("largest")))
             legend.title += tr(" at φ = %1°").arg(formatNumber(phase * 180 / M_PI, 3));
@@ -2878,6 +2908,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
     int groupClip = -1;
     View3D::Scene scene;
     View3D::Legend legend;
+    a_shown.reset();
     const Topology3* t = a_geometry.topology.get();
     const QColor text = palette().color(QPalette::Text);
     const bool dark = qucs_s::ink::isDark(palette().color(QPalette::Base));
@@ -3039,6 +3070,7 @@ void Multiphysics3DDoc::updateScene(bool fit)
         if (!(hi >= lo)) lo = hi = 0;
         else animatedRange(QStringLiteral(" solution"), lo, hi);
         a_plotRange = {lo, hi};
+        if (e.isValid()) a_shown = Shown{a_solution, sol.selected(), sol.phase(), text, e, DisplayUnit()};
         const QColor none(190, 190, 190);
         auto colourOf = [&table, lo, hi, none](double v) {
             if (!std::isfinite(v)) return none;
@@ -3205,4 +3237,433 @@ void Multiphysics3DDoc::updateScene(bool fit)
                                                          "the Geometry (the Multiphysics 3D panel's tree)."));
     a_view->setLegend(std::move(legend));
     a_view->setScene(std::move(scene), fit);
+}
+
+// ----------------------------------------------------------------------
+// The pen
+
+void Multiphysics3DDoc::updatePen()
+{
+    const qucs_s::markup::Drawing& d = a_view->drawing();
+    const int n = int(d.strokes().size());
+    a_penButton->setDrawingState(d.canUndo(), n, n);
+}
+
+QString Multiphysics3DDoc::geometryUnit() const
+{
+    if (!a_geometry.ok() || !a_geometry.topology || !a_geometry.topology->plan) return QString();
+    const QString u = a_geometry.topology->plan->unitName;
+    return u == QLatin1String("um") ? QStringLiteral("µm") : u;
+}
+
+namespace {
+
+/// Domain \a d of \a t named by the solid that holds it: "domain 2 (slab)".
+QString domainSaid3(const Topology3* t, int d)
+{
+    const int owner = t && d >= 0 && d < int(t->domains.size()) ? t->domains[std::size_t(d)].owner : -1;
+    return owner >= 0 && owner < t->objectNames.size() ? QStringLiteral("domain %1 (%2)").arg(d + 1).arg(t->objectNames.at(owner))
+                                                       : QStringLiteral("domain %1").arg(d + 1);
+}
+
+/// Face \a f of \a t as the model's selections number it, the domains either
+/// side named by the solid that holds them: "boundary 5 (between domain 1
+/// (box1) and domain 2 (slab))", "boundary 3 (of domain 1 (box1), outside)".
+QString faceSaid(const Topology3* t, int f)
+{
+    if (f < 0) return QString();
+    if (!t || f >= int(t->faces.size())) return QStringLiteral("boundary %1").arg(f + 1);
+    const Topology3::Face& face = t->faces[std::size_t(f)];
+    if (face.back >= 0 && face.front >= 0)
+        return QStringLiteral("boundary %1 (between %2 and %3)")
+            .arg(f + 1)
+            .arg(domainSaid3(t, std::min(face.back, face.front)), domainSaid3(t, std::max(face.back, face.front)));
+    const int d = std::max(face.back, face.front);
+    return d >= 0 ? QStringLiteral("boundary %1 (of %2, outside)").arg(f + 1).arg(domainSaid3(t, d)) : QStringLiteral("boundary %1").arg(f + 1);
+}
+
+/// Edge \a e of \a t, and the boundaries that meet on it: "edge 4 (of
+/// boundaries 2, 5)".
+QString edgeSaid(const Topology3* t, int e)
+{
+    QStringList faces;
+    if (t && e >= 0 && e < int(t->edges.size()))
+        for (const int f : t->edges[std::size_t(e)].faces) faces << QString::number(f + 1);
+    if (faces.isEmpty()) return QStringLiteral("edge %1").arg(e + 1);
+    return QStringLiteral("edge %1 (of %2 %3)").arg(e + 1).arg(faces.size() == 1 ? QStringLiteral("boundary") : QStringLiteral("boundaries"),
+                                                                faces.join(QStringLiteral(", ")));
+}
+
+/// \a v to six figures, nought where it is under a millionth of \a size
+/// (the model's): a point on a plane through the origin, not 9e-17.
+double figures(double v, double size)
+{
+    return !std::isfinite(v) || std::abs(v) <= 1e-6 * size ? 0 : QString::number(v, 'g', 6).toDouble();
+}
+
+QJsonArray pointJson3(const Vec3& p, double size)
+{
+    return QJsonArray{figures(p.x, size), figures(p.y, size), figures(p.z, size)};
+}
+
+QString pointSaid3(const QJsonArray& a)
+{
+    return QStringLiteral("(%1, %2, %3)").arg(a.at(0).toDouble()).arg(a.at(1).toDouble()).arg(a.at(2).toDouble());
+}
+
+/// \a p's distance from the segment \a a to \a b.
+double fromSegment(const Vec3& p, const Vec3& a, const Vec3& b)
+{
+    const Vec3 d = b - a;
+    const double l2 = d.dot(d);
+    const double u = l2 > 0 ? std::clamp((p - a).dot(d) / l2, 0.0, 1.0) : 0;
+    return (p - (a + d * u)).norm();
+}
+
+} // namespace
+
+QJsonArray Multiphysics3DDoc::readDrawing(bool points) const
+{
+    const Topology3* t = a_geometry.ok() ? a_geometry.topology.get() : nullptr;
+    const QList<qucs_s::markup::Stroke> strokes = a_view->drawing().on(View3D::penPart());
+    QList<QPointF> tips;
+    QList<int> heads;
+    const QList<qucs_s::markup::Gesture> gestures = qucs_s::markup::gesturesOf(strokes, &tips, &heads);
+    const double size = a_view->scene().bounds.diagonal();
+    const auto pointJson = [size](const Vec3& p) { return pointJson3(p, size); };
+    // The model's points and edges near a point of it, within a reach - the
+    // nearest -, the edges' lines read once.
+    std::vector<std::vector<Vec3>> lines;
+    const auto nearPoint = [&](const Vec3& p, double reach) {
+        int best = -1;
+        double d = reach;
+        for (int q = 0; t && q < int(t->points.size()); ++q)
+            if (const double e = (t->points[std::size_t(q)].position - p).norm(); e <= d) {
+                d = e;
+                best = q;
+            }
+        return best;
+    };
+    const auto nearEdge = [&](const Vec3& p, double reach) {
+        if (!t) return -1;
+        if (lines.empty())
+            for (int e = 0; e < int(t->edges.size()); ++e) lines.push_back(t->edgePolyline(e));
+        int best = -1;
+        double d = reach;
+        for (int e = 0; e < int(t->edges.size()); ++e) {
+            const Box3& b = t->edges[std::size_t(e)].bounds;
+            if (p.x < b.x0 - d || p.x > b.x1 + d || p.y < b.y0 - d || p.y > b.y1 + d || p.z < b.z0 - d || p.z > b.z1 + d) continue;
+            const std::vector<Vec3>& line = lines[std::size_t(e)];
+            for (std::size_t i = 0; i + 1 < line.size(); ++i)
+                if (const double f = fromSegment(p, line[i], line[i + 1]); f <= d) {
+                    d = f;
+                    best = e;
+                }
+        }
+        return best;
+    };
+    // The values the view colours, read where a stroke lies: on the
+    // solution as it was coloured (its snapshot and phase), as it was
+    // after.
+    const std::shared_ptr<Solution3> sol = a_shown ? a_shown->solution.lock() : nullptr;
+    const int snapshotBefore = sol ? sol->selected() : -1;
+    const double phaseBefore = sol ? sol->phase() : 0;
+    if (sol) {
+        if (a_shown->snapshot >= 0 && sol->selected() != a_shown->snapshot) sol->select(a_shown->snapshot);
+        sol->setPhase(a_shown->phase);
+    }
+    const auto valueAt = [&](const Vec3& p, int face) -> std::optional<double> {
+        if (!sol) return std::nullopt;
+        const double k = sol->mesh().unitScale;
+        if (const std::optional<double> v = evaluateAt3(*sol, a_shown->e, p * k)) return v;
+        // (On the model's outside, a hair beyond it as its depth was kept:
+        // on a flat face's plane, then a step in, a longer one.)
+        if (!t || face < 0 || face >= int(t->faces.size())) return std::nullopt;
+        const Topology3::Face& on = t->faces[std::size_t(face)];
+        const Vec3 base = on.planar && on.normal.norm() > 0 ? p - on.normal.normalized() * (p - on.middle).dot(on.normal.normalized()) : p;
+        for (const double step : {1e-6, 1e-4, 1e-2})
+            for (const int d : {on.back, on.front}) {
+                if (d < 0 || d >= int(t->domains.size())) continue;
+                const Vec3 q = base + (t->domains[std::size_t(d)].inside - base).normalized() * (step * size);
+                if (const std::optional<double> v = evaluateAt3(*sol, a_shown->e, q * k)) return v;
+            }
+        return std::nullopt;
+    };
+    const auto said = [&](double v) { return QStringLiteral("%1 = %2").arg(a_shown->text, shown(v, a_shown->e.dim(), a_shown->unit)); };
+    QJsonArray out;
+    for (int i = 0; i < strokes.size(); ++i) {
+        const qucs_s::markup::Stroke& s = strokes.at(i);
+        const qucs_s::markup::Gesture g = gestures.at(i);
+        QJsonObject o = qucs_s::markup::readingOf(s, i + 1, g, false);
+        o.remove(QStringLiteral("box"));
+        const View3D::Ink* ink = a_view->inkOf(s.id);
+        if (!ink || ink->points.empty() || s.points.size() != int(ink->points.size())) {
+            out.append(o);
+            continue;
+        }
+        // Its box where it lies on the model.
+        Box3 box;
+        for (const Vec3& p : ink->points) box.add(p);
+        o.insert(QStringLiteral("box"), QJsonArray{figures(box.x0, size), figures(box.y0, size), figures(box.z0, size), figures(box.x1, size),
+                                                   figures(box.y1, size), figures(box.z1, size)});
+        // (A point of its gesture's - a tip, its middle - as the point of it
+        // drawn nearest.)
+        const auto nearestTo = [&s](QPointF q) {
+            int best = 0;
+            double d = std::numeric_limits<double>::infinity();
+            for (int k = 0; k < s.points.size(); ++k)
+                if (const double e = QLineF(s.points.at(k), q).length(); e < d) {
+                    d = e;
+                    best = k;
+                }
+            return best;
+        };
+        // Its reach at a point of it on the model: its measures' there.
+        const double reach = qucs_s::markup::reachOf(s);
+        const auto reachAt = [&](int k) { return reach * (std::size_t(k) < ink->sizes.size() ? ink->sizes[std::size_t(k)] : 1.0); };
+        // What a point of it is on: the model's point within its reach, else
+        // its edge, else the face under it.
+        const auto on = [&](int k) {
+            const Vec3& p = ink->points[std::size_t(k)];
+            if (const int q = nearPoint(p, reachAt(k)); q >= 0)
+                return QStringLiteral("point %1 at %2").arg(q + 1).arg(pointSaid3(pointJson(t->points[std::size_t(q)].position)));
+            if (const int e = nearEdge(p, reachAt(k)); e >= 0) return edgeSaid(t, e);
+            return faceSaid(t, ink->faces[std::size_t(k)]);
+        };
+        const auto put = [&o](const char* key, const QString& text) {
+            if (!text.isEmpty()) o.insert(QLatin1String(key), text);
+        };
+        const auto putValue = [&](const char* key, int k) {
+            if (const std::optional<double> v = valueAt(ink->points[std::size_t(k)], ink->faces[std::size_t(k)])) o.insert(QLatin1String(key), said(*v));
+        };
+        // The faces it lies on, in the order it crosses them.
+        const auto crossed = [&] {
+            QJsonArray list;
+            QList<int> seen;
+            for (const int f : ink->faces)
+                if (f >= 0 && !seen.contains(f)) {
+                    seen << f;
+                    list.append(faceSaid(t, f));
+                }
+            return list;
+        };
+        // The edges it lies along, those it follows for a quarter of it at
+        // least, nearest first - when most of it (seven tenths) lies along
+        // one.
+        const auto followed = [&] {
+            QJsonArray list;
+            QMap<int, int> near;
+            int onAny = 0;
+            const int n = int(ink->points.size());
+            for (int k = 0; k < n; ++k)
+                if (const int e = nearEdge(ink->points[std::size_t(k)], reachAt(k)); e >= 0) {
+                    ++near[e];
+                    ++onAny;
+                }
+            if (onAny < 0.7 * n) return list;
+            std::vector<std::pair<int, int>> ranked;   // (count, edge)
+            for (auto it = near.cbegin(); it != near.cend(); ++it)
+                if (it.value() >= 0.25 * n) ranked.emplace_back(it.value(), it.key());
+            std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+            for (const auto& [count, e] : ranked) list.append(edgeSaid(t, e));
+            return list;
+        };
+        switch (g) {
+        case qucs_s::markup::Gesture::Arrowhead: {
+            const qucs_s::markup::Stroke& shaft = strokes.at(heads.at(i));
+            o.insert(QStringLiteral("of stroke"), shaft.id > 0 ? shaft.id : heads.at(i) + 1);
+            break;
+        }
+        case qucs_s::markup::Gesture::Dot:
+            put("on", on(0));
+            o.insert(QStringLiteral("point"), pointJson(ink->points.front()));
+            putValue("value at", 0);
+            break;
+        case qucs_s::markup::Gesture::Corner: {
+            const int k = nearestTo(tips.at(i));
+            put("at", on(k));
+            o.insert(QStringLiteral("point"), pointJson(ink->points[std::size_t(k)]));
+            putValue("value at", k);
+            break;
+        }
+        case qucs_s::markup::Gesture::Ring: {
+            // Round what showed then: the domains all of whose faces that
+            // showed lay half inside it at least; the faces most of whose
+            // showing did, or some - a small one on a face, part of it.
+            QJsonArray domains, faces, part;
+            std::unordered_map<int, double> shares;
+            for (const auto& [f, share] : ink->inside) {
+                shares[f] = share;
+                if (share >= 0.5) faces.append(faceSaid(t, f));
+                else if (share >= 0.05) part.append(faceSaid(t, f));
+            }
+            if (faces.isEmpty() && part.isEmpty())
+                for (const auto& [f, share] : ink->inside) part.append(faceSaid(t, f));
+            for (int d = 0; t && d < int(t->domains.size()); ++d) {
+                bool any = false, all = true;
+                for (const int f : ink->visible) {
+                    if (f < 0 || f >= int(t->faces.size()) || (t->faces[std::size_t(f)].back != d && t->faces[std::size_t(f)].front != d)) continue;
+                    any = true;
+                    const auto it = shares.find(f);
+                    all = all && it != shares.end() && it->second >= 0.5;
+                }
+                if (any && all) domains.append(domainSaid3(t, d));
+            }
+            QJsonObject around;
+            if (!domains.isEmpty()) around.insert(QStringLiteral("domains"), domains);
+            if (!faces.isEmpty()) around.insert(QStringLiteral("boundaries"), faces);
+            if (!around.isEmpty()) o.insert(QStringLiteral("around"), around);
+            if (!part.isEmpty()) o.insert(QStringLiteral("around part of"), part);
+            // The least and greatest of the values that showed inside it.
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+            Vec3 loAt, hiAt;
+            for (const Vec3& p : sol ? ink->within : std::vector<Vec3>()) {
+                const std::optional<double> v = valueAt(p, -1);
+                if (!v) continue;
+                if (*v < lo) {
+                    lo = *v;
+                    loAt = p;
+                }
+                if (*v > hi) {
+                    hi = *v;
+                    hiAt = p;
+                }
+            }
+            if (std::isfinite(lo)) {
+                o.insert(QStringLiteral("least inside"), QStringLiteral("%1 at %2").arg(said(lo), pointSaid3(pointJson(loAt))));
+                o.insert(QStringLiteral("greatest inside"), QStringLiteral("%1 at %2").arg(said(hi), pointSaid3(pointJson(hiAt))));
+            }
+            break;
+        }
+        case qucs_s::markup::Gesture::Mark:
+        case qucs_s::markup::Gesture::Line:
+        case qucs_s::markup::Gesture::Arrow: {
+            if (s.highlighter) {
+                // The edges it lies along, else the faces it crosses.
+                QJsonArray lit = followed();
+                if (lit.isEmpty()) lit = crossed();
+                if (!lit.isEmpty()) o.insert(QStringLiteral("highlights"), lit);
+                if (g != qucs_s::markup::Gesture::Arrow) break;
+            } else if (g == qucs_s::markup::Gesture::Mark) {
+                const int k = nearestTo(s.bounds().center());
+                put("on", on(k));
+                o.insert(QStringLiteral("point"), pointJson(ink->points[std::size_t(k)]));
+                putValue("value at", k);
+                break;
+            }
+            // An arrow's tail is whichever end lies farther from its tip.
+            const int end = nearestTo(tips.at(i));
+            const int last = int(s.points.size()) - 1;
+            const int start = g == qucs_s::markup::Gesture::Arrow && QLineF(s.points.at(end), s.points.at(last)).length()
+                                                                             > QLineF(s.points.at(end), s.points.at(0)).length()
+                                  ? last
+                                  : 0;
+            if (!s.highlighter) {
+                const QJsonArray along = followed();
+                if (!along.isEmpty()) o.insert(QStringLiteral("along"), along);
+                const QJsonArray over = crossed();
+                if (over.size() > 2) o.insert(QStringLiteral("over"), over);
+            }
+            put("from", on(start));
+            put("points at", on(end));
+            o.insert(QLatin1String(g == qucs_s::markup::Gesture::Arrow ? "tip" : "end"), pointJson(ink->points[std::size_t(end)]));
+            o.insert(QLatin1String(g == qucs_s::markup::Gesture::Arrow ? "tail" : "start"), pointJson(ink->points[std::size_t(start)]));
+            if (g == qucs_s::markup::Gesture::Arrow) {
+                putValue("value at", end);
+            } else {
+                putValue("value at its start", start);
+                putValue("value at its end", end);
+            }
+            break;
+        }
+        }
+        if (points) {
+            // Simplified as drawn on the screen - as every viewer's reading
+            // simplifies it, to 32 points at most -, each point kept where it
+            // lies on the model.
+            const QRectF drawn = s.points.boundingRect();
+            double tolerance = std::max({s.width / 2, 0.01 * std::hypot(drawn.width(), drawn.height()), 1e-12});
+            QPolygonF kept = qucs_s::markup::simplified(s.points, tolerance);
+            while (kept.size() > 32) kept = qucs_s::markup::simplified(s.points, tolerance *= 1.6);
+            QJsonArray list;
+            int k = 0;
+            for (const QPointF& q : kept) {
+                while (k < s.points.size() && s.points.at(k) != q) ++k;
+                if (k >= s.points.size()) break;
+                list.append(pointJson(ink->points[std::size_t(k)]));
+            }
+            o.insert(QStringLiteral("points"), list);
+        }
+        out.append(o);
+    }
+    if (sol) {
+        sol->setPhase(phaseBefore);
+        if (snapshotBefore >= 0 && sol->selected() != snapshotBefore) sol->select(snapshotBefore);
+    }
+    return out;
+}
+
+QString Multiphysics3DDoc::drawingSentences(int most) const
+{
+    const QString unit = geometryUnit().isEmpty() ? tr("the geometry's unit") : geometryUnit();
+    QStringList lines;
+    QJsonArray open;
+    QStringList addressed;
+    for (const QJsonValue& v : readDrawing(true)) {
+        const QJsonObject r = v.toObject();
+        if (r.value(QStringLiteral("addressed")).toBool()) addressed << QStringLiteral("stroke %1").arg(r.value(QStringLiteral("stroke")).toInt());
+        else open.append(r);
+    }
+    const int from = std::max(0, int(open.size()) - most);
+    if (from > 0) lines << QStringLiteral("(%1 earlier stroke(s) left out: read_drawings has them all)").arg(from);
+    const auto listSaid = [](const QJsonValue& v) {
+        QStringList parts;
+        if (v.isObject()) {
+            for (const char* key : {"domains", "boundaries"})
+                for (const QJsonValue& one : v.toObject().value(QLatin1String(key)).toArray()) parts << one.toString();
+        } else if (v.isArray()) {
+            for (const QJsonValue& one : v.toArray()) parts << one.toString();
+        } else {
+            parts << v.toString();
+        }
+        return parts.join(QStringLiteral(", "));
+    };
+    for (int i = from; i < open.size(); ++i) {
+        const QJsonObject r = open.at(i).toObject();
+        QJsonObject base;
+        for (const char* key : {"stroke", "drawn as", "tool", "colour", "of stroke"})
+            if (r.contains(QLatin1String(key))) base.insert(QLatin1String(key), r.value(QLatin1String(key)));
+        QString s = qucs_s::markup::sentenceOf(base, QStringLiteral("the 3D model"), unit);
+        if (r.value(QStringLiteral("drawn as")).toString() != QLatin1String("arrowhead")) {
+            const std::pair<const char*, const char*> fields[] = {{"around", "around"}, {"around part of", "around part of"}, {"highlights", "over"},
+                                                                  {"on", "on"},         {"at", "its point on"},                {"along", "along"},
+                                                                  {"over", "over"},     {"from", "from"},                      {"points at", "pointing at"}};
+            for (const auto& [key, words] : fields)
+                if (r.contains(QLatin1String(key))) s += QStringLiteral(" %1 %2").arg(QLatin1String(words), listSaid(r.value(QLatin1String(key))));
+            for (const auto& [key, words] : {std::pair{"tip", "its tip at"}, std::pair{"tail", "its tail at"}, std::pair{"start", "from"},
+                                             std::pair{"end", "to"}, std::pair{"point", "at"}})
+                if (r.contains(QLatin1String(key))) s += QStringLiteral(", %1 %2").arg(QLatin1String(words), pointSaid3(r.value(QLatin1String(key)).toArray()));
+            for (const char* key : {"value at", "value at its start", "value at its end", "least inside", "greatest inside"})
+                if (r.contains(QLatin1String(key))) s += QStringLiteral("; %1 %2").arg(QLatin1String(key), r.value(QLatin1String(key)).toString());
+            // (Its box, but a dot's: its point.)
+            const QJsonArray b = r.value(QStringLiteral("box")).toArray();
+            if (b.size() == 6 && r.value(QStringLiteral("drawn as")).toString() != QLatin1String("dot"))
+                s += QStringLiteral(" (its box %1 to %2 %3)")
+                         .arg(pointSaid3(QJsonArray{b.at(0), b.at(1), b.at(2)}), pointSaid3(QJsonArray{b.at(3), b.at(4), b.at(5)}), unit);
+            const QJsonArray pts = r.value(QStringLiteral("points")).toArray();
+            if (!pts.isEmpty() && pts.size() <= qucs_s::markup::MostPointsSaid) {
+                QStringList said;
+                for (const QJsonValue& p : pts) said << pointSaid3(p.toArray());
+                s += QStringLiteral("; its points %1").arg(said.join(QLatin1Char(' ')));
+            }
+        }
+        lines << s;
+    }
+    if (!addressed.isEmpty())
+        lines << QStringLiteral("(%1 stroke(s) marked addressed, left out: %2)").arg(addressed.size()).arg(addressed.join(QStringLiteral(", ")));
+    if (!lines.isEmpty())
+        lines << QStringLiteral("(In the geometry's unit, %1, x y z; boundaries and domains by the numbers the model's selections use, read where each "
+                                "point lay on the model as it was drawn.)")
+                     .arg(unit);
+    return lines.join(QLatin1Char('\n'));
 }

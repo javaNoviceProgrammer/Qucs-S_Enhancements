@@ -227,6 +227,17 @@ bool Drawing::eraseAt(const QString& part, QPointF point, double reach)
     return false;
 }
 
+bool Drawing::remove(const QString& part, int id)
+{
+    for (int i = int(a_strokes.size()) - 1; i >= 0; --i)
+        if (a_strokes.at(i).on == part && a_strokes.at(i).id == id) {
+            a_strokes.removeAt(i);
+            a_revision = nextRevision();
+            return true;
+        }
+    return false;
+}
+
 void Drawing::changed(const QList<Stroke>& before)
 {
     a_undo << before;

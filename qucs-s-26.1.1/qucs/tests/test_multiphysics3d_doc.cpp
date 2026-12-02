@@ -56,6 +56,7 @@
 #include "fem3_estimate.h"
 #include "extsimkernels/spicecompat.h"
 #include "isolated_settings.h"
+#include "markup.h"
 #include "main.h"
 #include "misc.h"
 #include "module.h"
@@ -2626,7 +2627,7 @@ private slots:
             QVERIFY2(w && first->isAncestorOf(w), name);
         }
         for (const char* name : {"mp3Top", "mp3Front", "mp3Side", "mp3Iso", "mp3Fit", "mp3Clip", "mp3ClipAt", "mp3Visibility", "mp3Stage",
-                                 "mp3Progress", "mp3Cancel"}) {
+                                 "mp3Progress", "mp3Cancel", "mp3Pen"}) {
             auto* w = doc->findChild<QWidget*>(QString::fromLatin1(name));
             QVERIFY2(w && second->isAncestorOf(w), name);
         }
@@ -3428,6 +3429,260 @@ private slots:
 
     /// The view: presets, fit, the cut, a picture, what is under a point; a
     /// shaded triangle its corners' colours blended across it.
+    /// The pen in the view bar, as the other viewers have it: taken up, a
+    /// left drag draws on the model instead of turning it, each stroke laid
+    /// on the faces under it - turning and zooming with them -, read for
+    /// Claude by the boundaries its points lay on; the eraser, Undo, Escape;
+    /// fem_plot's pen, drawings and addressed; read_drawings; the prompt's
+    /// sentences.
+    void thePenDrawsOnTheModel()
+    {
+        Multiphysics3DDoc* doc = open(copyOf(QStringLiteral("extruded_ring.qfem3d")));
+        QVERIFY(doc && doc->waitForIdle());
+        View3D* view = doc->view();
+        view->viewFrom(View3D::Preset::Top);
+        qucs_s::markup::setCurrentPen(qucs_s::markup::Pen());
+        auto* pen = doc->findChild<qucs_s::markup::PenButton*>(QStringLiteral("mp3Pen"));
+        QVERIFY(pen && pen == doc->penButton() && pen->isCheckable());
+        QVERIFY(doc->findChild<QWidget*>(QStringLiteral("multiphysics3dViewBar"))->isAncestorOf(pen));
+        pen->setChecked(true);
+        QVERIFY(view->penActive());
+        const auto send = [view](QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QMouseEvent e(type, at, view->mapToGlobal(at), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(view, &e);
+        };
+        const auto drag = [&](const QList<QPointF>& through) {
+            send(QEvent::MouseButtonPress, through.first(), Qt::LeftButton, Qt::LeftButton);
+            for (int i = 1; i < through.size(); ++i) send(QEvent::MouseMove, through.at(i), Qt::NoButton, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, through.last(), Qt::LeftButton, Qt::NoButton);
+        };
+        // A dot in the middle: on the plate's top under the ring's hole.
+        const QPointF middle(view->width() / 2.0, view->height() / 2.0);
+        const int under = view->idAt(middle.toPoint());
+        QVERIFY(under >= 0);
+        const double azimuth = view->azimuth(), elevation = view->elevation();
+        drag({middle});
+        QCOMPARE(view->azimuth(), azimuth);   // (drawn on, not turned)
+        QCOMPARE(view->elevation(), elevation);
+        QCOMPARE(int(view->drawing().strokes().size()), 1);
+        const View3D::Ink* dot = view->inkOf(view->drawing().strokes().last().id);
+        QVERIFY(dot && dot->points.size() == 1);
+        QCOMPARE(dot->faces.front(), under);
+        const Topology3::Face& face = doc->geometry().topology->faces[std::size_t(under)];
+        QVERIFY2(std::abs(dot->points.front().z - face.bounds.z1) < 1e-4 * std::max(1.0, face.bounds.diagonal()),
+                 qPrintable(QString::number(dot->points.front().z)));
+        // A ring round it.
+        QList<QPointF> ring;
+        for (int k = 0; k <= 48; ++k) ring << middle + 30.0 * QPointF(std::cos(2 * M_PI * k / 48), std::sin(2 * M_PI * k / 48));
+        drag(ring);
+        QCOMPARE(int(view->drawing().strokes().size()), 2);
+        // Turned and zoomed, each stays where it lies on the model: the dot
+        // drawn where its point now shows.
+        view->viewFrom(View3D::Preset::Iso);
+        doc->zoomBy(1.5);
+        const QPointF now = view->pixelOf(dot->points.front());
+        QVERIFY(QLineF(now, middle).length() > 3);
+        const QColor ink = view->picture().pixelColor(now.toPoint());
+        QVERIFY2(ink.red() > 150 && ink.green() < 110 && ink.blue() < 110, qPrintable(ink.name()));
+        // Read by the boundaries its points lay on as it was drawn.
+        const QString boundary = QStringLiteral("boundary %1").arg(under + 1);
+        QJsonArray read = doc->readDrawing(true);
+        QCOMPARE(read.size(), 2);
+        QCOMPARE(read.at(0).toObject().value(QStringLiteral("drawn as")).toString(), QStringLiteral("dot"));
+        QVERIFY2(read.at(0).toObject().value(QStringLiteral("on")).toString().startsWith(boundary + QStringLiteral(" (")),
+                 qPrintable(QJsonDocument(read.at(0).toObject()).toJson()));
+        QCOMPARE(read.at(0).toObject().value(QStringLiteral("point")).toArray().size(), 3);
+        const QJsonObject r = read.at(1).toObject();
+        QCOMPARE(r.value(QStringLiteral("drawn as")).toString(), QStringLiteral("ring"));
+        const QString round = QJsonDocument(QJsonArray{r.value(QStringLiteral("around")), r.value(QStringLiteral("around part of"))}).toJson();
+        QVERIFY2(round.contains(boundary + QStringLiteral(" (")), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(r.value(QStringLiteral("box")).toArray().size(), 6);
+        QVERIFY(r.value(QStringLiteral("points")).toArray().size() >= 3);
+        QVERIFY(r.value(QStringLiteral("points")).toArray().at(0).toArray().size() == 3);
+        const QString said = doc->drawingSentences();
+        QVERIFY2(said.contains(QStringLiteral("the 3D model, stroke 1")) && said.contains(boundary), qPrintable(said));
+        // The eraser takes the dot where it shows now; Undo gives it back.
+        qucs_s::markup::Pen eraser;
+        eraser.tool = qucs_s::markup::Tool::Eraser;
+        QVERIFY(view->drawThrough({now}, eraser));
+        QCOMPARE(int(view->drawing().strokes().size()), 1);
+        QVERIFY(view->undoDrawing());
+        QCOMPARE(int(view->drawing().strokes().size()), 2);
+        // Escape puts the pen down, the button with it; a drag turns again.
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!view->penActive() && !pen->isChecked());
+        drag({middle, middle + QPointF(20, 0), middle + QPointF(40, 0)});
+        QVERIFY(view->azimuth() != azimuth || view->elevation() != elevation);
+        QCOMPARE(int(view->drawing().strokes().size()), 2);
+        // The tools: fem_plot's pen, its strokes, addressed and cleared.
+        QJsonObject o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("pen"), true}}));
+        QVERIFY2(o.value(QStringLiteral("pen")).toString().startsWith(QStringLiteral("taken up")), qPrintable(QJsonDocument(o).toJson()));
+        QVERIFY(view->penActive() && pen->isChecked());
+        QCOMPARE(o.value(QStringLiteral("drawings")).toArray().size(), 2);
+        QVERIFY(o.value(QStringLiteral("measures")).toString().contains(QStringLiteral("x y z")));
+        QVERIFY(failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("addressed"), QJsonArray{7}}})));
+        o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("addressed"), QJsonArray{1}}}));
+        QVERIFY(view->drawing().find(View3D::penPart(), 1)->addressed);
+        QVERIFY(!doc->drawingSentences().contains(QStringLiteral("stroke 1:")));
+        // (What else it shows, then the strokes.)
+        o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("show"), QStringLiteral("geometry")}}));
+        QCOMPARE(o.value(QStringLiteral("drawings")).toArray().size(), 2);
+        // read_drawings: this model's strokes in x y z.
+        o = json(call(QStringLiteral("read_drawings"), {{QStringLiteral("path"), doc->getDocName()}}));
+        const QJsonObject one = o.value(QStringLiteral("documents")).toArray().at(0).toObject();
+        QVERIFY2(one.value(QStringLiteral("measures")).toString().contains(QStringLiteral("x y z")), qPrintable(QJsonDocument(o).toJson()));
+        QCOMPARE(one.value(QStringLiteral("strokes")).toArray().size(), 2);
+        o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("drawings"), QStringLiteral("clear")},
+                                                   {QStringLiteral("pen"), false}}));
+        QVERIFY(view->drawing().isEmpty() && !view->penActive() && !pen->isChecked());
+        QCOMPARE(o.value(QStringLiteral("drawings")).toString(), QStringLiteral("nothing is drawn on the model"));
+        // (Its rulers stay a 2D model's.)
+        QVERIFY(failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("rulers"), QStringLiteral("clear")}})));
+    }
+
+    /// The pen's readings on a solved block (300 K below, a flux in at its
+    /// top: T = 300 K + 5 K/mm z) from any side: a dot on each face that
+    /// shows - in Iso, from the front, in perspective - laid on that face
+    /// and the value there the solution's; on the corner the faces meet
+    /// at, that point; a line along an edge between two faces, that edge;
+    /// a ring round it, its domain whole and the least and greatest value
+    /// inside; on the geometry, no values.
+    void thePenReadsWhatItMarks()
+    {
+        Multiphysics3DDoc* block = app->newMultiphysics3DModel();
+        const std::optional<Model> heated = Model::fromJson(QJsonDocument(heatedBlock()).toJson());
+        QVERIFY(heated);
+        block->setModel(*heated, QStringLiteral("block"));
+        block->compute();
+        QVERIFY(block->waitForIdle(300000));
+        QVERIFY2(block->solution() && !block->solutionStale(), qPrintable(block->messages().join(QStringLiteral("\n"))));
+        QCOMPARE(block->show(), Multiphysics3DDoc::Show::Solution);
+        View3D* view = block->view();
+        const Topology3& t = *block->geometry().topology;
+        const double size = t.bounds.diagonal();
+        const qucs_s::markup::Pen pen;
+        const auto lastRead = [&] { return block->readDrawing(true).last().toObject(); };
+        const auto text = [](const QJsonObject& o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); };
+        // (A value said "ht.T = 302.5 K": its number.)
+        const auto valueOf = [](const QString& said) {
+            bool ok = false;
+            const double v = said.section(QStringLiteral(" = "), 1).section(QLatin1Char(' '), 0, 0).toDouble(&ok);
+            return ok && said.startsWith(QStringLiteral("ht.T = ")) ? v : std::numeric_limits<double>::quiet_NaN();
+        };
+        // A dot on each face whose middle shows: on it, and its value.
+        const auto dotsOnFaces = [&](int least) -> QString {
+            int checked = 0;
+            for (int f = 0; f < int(t.faces.size()); ++f) {
+                const QPointF at = view->pixelOf(t.faces[std::size_t(f)].middle);
+                if (view->idAt(at.toPoint()) != f) continue;
+                if (!view->drawThrough({at}, pen)) return QStringLiteral("not drawn");
+                const QJsonObject r = lastRead();
+                const View3D::Ink* ink = view->inkOf(view->drawing().strokes().last().id);
+                if (!ink || ink->faces.front() != f) return QStringLiteral("face %1 not under it: %2").arg(f + 1).arg(text(r));
+                const Vec3 p = ink->points.front();
+                const Box3& b = t.faces[std::size_t(f)].bounds;
+                const double e = 1e-3 * size;
+                if (p.x < b.x0 - e || p.x > b.x1 + e || p.y < b.y0 - e || p.y > b.y1 + e || p.z < b.z0 - e || p.z > b.z1 + e)
+                    return QStringLiteral("off face %1 at (%2, %3, %4)").arg(f + 1).arg(p.x).arg(p.y).arg(p.z);
+                const Topology3::Face& on = t.faces[std::size_t(f)];
+                if (on.planar && std::abs((p - on.middle).dot(on.normal.normalized())) > 1e-5 * size)
+                    return QStringLiteral("off face %1's plane by %2").arg(f + 1).arg((p - on.middle).dot(on.normal.normalized()));
+                if (!r.value(QStringLiteral("on")).toString().startsWith(QStringLiteral("boundary %1 (").arg(f + 1))) return text(r);
+                const double v = valueOf(r.value(QStringLiteral("value at")).toString());
+                // (Said to 4 figures.)
+                if (!(std::abs(v - (300 + 5 * p.z)) < 0.06)) return QStringLiteral("value %1 at z = %2: %3").arg(v).arg(p.z).arg(text(r));
+                ++checked;
+            }
+            return checked >= least ? QString() : QStringLiteral("%1 faces shown").arg(checked);
+        };
+        view->viewFrom(View3D::Preset::Iso);
+        QString why = dotsOnFaces(3);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        view->viewFrom(View3D::Preset::Front);
+        QVERIFY2((why = dotsOnFaces(1)).isEmpty(), qPrintable(why));
+        view->setPerspective(true);
+        QVERIFY2((why = dotsOnFaces(1)).isEmpty(), qPrintable(why));
+        view->viewFrom(View3D::Preset::Iso);
+        QVERIFY2((why = dotsOnFaces(3)).isEmpty(), qPrintable(why));
+        view->setPerspective(false);
+        // (Where the model shows all round a pixel: not on its outline.)
+        const auto inside = [&](QPointF at) {
+            for (const QPointF d : {QPointF(4, 0), QPointF(-4, 0), QPointF(0, 4), QPointF(0, -4)})
+                if (view->idAt((at + d).toPoint()) < 0) return false;
+            return true;
+        };
+        // The corner the three faces meet at: that point (the one behind
+        // them, hidden, left).
+        int corners = 0;
+        for (int q = 0; q < int(t.points.size()); ++q) {
+            const QPointF at = view->pixelOf(t.points[std::size_t(q)].position);
+            QSet<int> its;
+            for (const int e : t.points[std::size_t(q)].edges)
+                for (const int f : t.edges[std::size_t(e)].faces) its << f;
+            if (!inside(at) || !its.contains(view->idAt(at.toPoint()))) continue;
+            QVERIFY(view->drawThrough({at}, pen));
+            const QJsonObject r = lastRead();
+            QVERIFY2(r.value(QStringLiteral("on")).toString().startsWith(QStringLiteral("point %1 at (").arg(q + 1)), qPrintable(text(r)));
+            ++corners;
+        }
+        QCOMPARE(corners, 1);
+        // A line along each edge between two faces that show: that edge.
+        int edges = 0;
+        for (int e = 0; e < int(t.edges.size()); ++e) {
+            const std::vector<Vec3> line = t.edgePolyline(e);
+            const QPointF a = view->pixelOf(line.front()), b = view->pixelOf(line.back());
+            const std::vector<int>& its = t.edges[std::size_t(e)].faces;
+            if (QLineF(a, b).length() < 60 || !inside((a + b) / 2) || std::find(its.begin(), its.end(), view->idAt(((a + b) / 2).toPoint())) == its.end())
+                continue;
+            QList<QPointF> through;
+            for (int k = 0; k <= 12; ++k) through << a + (b - a) * (0.2 + 0.6 * k / 12);
+            QVERIFY(view->drawThrough(through, pen));
+            const QJsonObject r = lastRead();
+            QCOMPARE(r.value(QStringLiteral("drawn as")).toString(), QStringLiteral("line"));
+            const QJsonArray along = r.value(QStringLiteral("along")).toArray();
+            QVERIFY2(!along.isEmpty() && along.at(0).toString().startsWith(QStringLiteral("edge %1 (of boundaries ").arg(e + 1)), qPrintable(text(r)));
+            QVERIFY2(r.value(QStringLiteral("from")).toString().startsWith(QStringLiteral("edge %1 (").arg(e + 1)), qPrintable(text(r)));
+            QVERIFY(r.contains(QStringLiteral("value at its start")) && r.contains(QStringLiteral("value at its end")));
+            ++edges;
+        }
+        QVERIFY2(edges >= 3, qPrintable(QString::number(edges)));
+        // A ring round it all: its domain, and the values inside from the
+        // foot of its sides to its top.
+        QPointF centre;
+        for (const Topology3::Point& q : t.points) centre += view->pixelOf(q.position) / double(t.points.size());
+        double radius = 0;
+        for (const Topology3::Point& q : t.points) radius = std::max(radius, QLineF(centre, view->pixelOf(q.position)).length());
+        QList<QPointF> ring;
+        for (int k = 0; k <= 48; ++k) ring << centre + (radius + 20) * QPointF(std::cos(2 * M_PI * k / 48), std::sin(2 * M_PI * k / 48));
+        QVERIFY(view->drawThrough(ring, pen));
+        QJsonObject r = lastRead();
+        QCOMPARE(r.value(QStringLiteral("drawn as")).toString(), QStringLiteral("ring"));
+        const QJsonArray domains = r.value(QStringLiteral("around")).toObject().value(QStringLiteral("domains")).toArray();
+        QVERIFY2(domains.size() == 1 && domains.at(0).toString() == QStringLiteral("domain 1 (blk)"), qPrintable(text(r)));
+        const double least = valueOf(r.value(QStringLiteral("least inside")).toString()), most = valueOf(r.value(QStringLiteral("greatest inside")).toString());
+        QVERIFY2(least < 300.5 && most > 302 && most <= 302.5 + 1e-3, qPrintable(text(r)));
+        QVERIFY(r.value(QStringLiteral("least inside")).toString().contains(QStringLiteral(" at (")));
+        // A small ring on a face: part of it, not the domain.
+        {
+            const int f = view->idAt(centre.toPoint());
+            const QPointF at = view->pixelOf(t.faces[std::size_t(f)].middle);
+            QList<QPointF> small;
+            for (int k = 0; k <= 32; ++k) small << at + 10.0 * QPointF(std::cos(2 * M_PI * k / 32), std::sin(2 * M_PI * k / 32));
+            QVERIFY(view->drawThrough(small, pen));
+            r = lastRead();
+            QVERIFY2(!r.contains(QStringLiteral("around")), qPrintable(text(r)));
+            QCOMPARE(r.value(QStringLiteral("around part of")).toArray(), QJsonArray{QStringLiteral("boundary %1 (of domain 1 (blk), outside)").arg(f + 1)});
+        }
+        // The prompt's sentences say the values and the edge.
+        const QString said = block->drawingSentences(100);
+        QVERIFY2(said.contains(QStringLiteral("; value at ht.T = ")) && said.contains(QStringLiteral(" along edge ")) && said.contains(QStringLiteral("; least inside ht.T = ")),
+                 qPrintable(said));
+        // The geometry shown: no values.
+        block->showGeometry();
+        r = block->readDrawing(false).at(0).toObject();
+        QVERIFY2(r.contains(QStringLiteral("on")) && !r.contains(QStringLiteral("value at")), qPrintable(text(r)));
+    }
+
     void theView()
     {
         {
