@@ -254,6 +254,29 @@ private slots:
         QVERIFY2(!never.ok() && never.problems.join(' ').contains(QStringLiteral("GMRES")), qPrintable(never.problems.join(" | ")));
     }
 
+    // A microstrip feed's strips nearer than a quarter of a free-space
+    // wavelength, their ends radiating together, read the line's loss high
+    // (29.5 dB/m at 30 GHz where it loses 23.2, 100 µm of copper over
+    // 100 µm): said, with the length to give - not at 5 GHz, where the ends
+    // hardly radiate, nor where a length is given.
+    void shortStripsForALinesLossAreSaid()
+    {
+        const rf::Stack stack = grounded(3.8, 100e-6);
+        const rf::MeshSettings how = meshing(4, 100);
+        const auto said = [](const rf::Calibration& c) {
+            for (const QString& w : c.warnings)
+                if (w.contains(QStringLiteral("radiate together"))) return w;
+            return QString();
+        };
+        const rf::Calibration high = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {30e9});
+        QVERIFY2(high.ok(), qPrintable(high.problems.join(" | ")));
+        QVERIFY2(said(high).contains(QStringLiteral("Give the port Calibration strips of 2499 µm or more")), qPrintable(high.warnings.join(" | ")));
+        const rf::Calibration low = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {5e9});
+        QVERIFY2(low.ok() && said(low).isEmpty(), qPrintable(low.warnings.join(" | ")));
+        const rf::Calibration given = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 2500);
+        QVERIFY2(given.ok() && said(given).isEmpty(), qPrintable(given.warnings.join(" | ")));
+    }
+
     void aLineDeembeddedHalfWayIsAThru()
     {
         const double h = 100e-6, w = 100, l = 3000;

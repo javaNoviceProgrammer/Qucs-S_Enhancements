@@ -31,6 +31,7 @@
 #include <QtTest>
 
 #include <QHash>
+#include <QRegularExpression>
 
 #include "rf25/rf25_deembed.h"
 #include "rf25/rf25_edge.h"
@@ -172,6 +173,7 @@ struct LineErrors {
     double r = 0, l = 0, alpha = 0;
     QList<double> alphas;   ///< at each frequency
     QString said;
+    double strips = 0;      ///< µm: the strips the calibration said to give, where it said; nought: none
 };
 
 /// Every line's attenuation errors as theFiveLinesAreTheir2DSolves() finds
@@ -194,7 +196,17 @@ LineErrors solveLine(const Line& line)
     how.gaps = true;   // (as the tab meshes either study)
     QList<double> fs;
     for (const Line::At& a : line.at) fs << a.ghz * 1e9;
-    const rf::Calibration cal = rf::calibrate(stack, how, 0, feedOf(line.s, line.g, line.wg), fs);
+    rf::Calibration cal = rf::calibrate(stack, how, 0, feedOf(line.s, line.g, line.wg), fs);
+    // Where it says its strips are too short for the line's loss at the top
+    // frequency - a microstrip's at 30 GHz, their ends radiating together -,
+    // calibrated again with the strips it says to give, as a user would.
+    static const QRegularExpression give(QStringLiteral("Calibration strips of (\\d+) µm or more"));
+    for (const QString& w : std::as_const(cal.warnings))
+        if (const QRegularExpressionMatch m = give.match(w); m.hasMatch()) {
+            out.strips = m.captured(1).toDouble();
+            cal = rf::calibrate(stack, how, 0, feedOf(line.s, line.g, line.wg), fs, 1e-6, nullptr, out.strips);
+            break;
+        }
     if (!cal.ok()) {
         out.said = cal.problems.join(QStringLiteral(" | "));
         out.r = out.l = out.alpha = 1e9;
@@ -505,6 +517,10 @@ private slots:
         QTest::addColumn<double>("rMost");
         QTest::addColumn<double>("lMost");
         QTest::addColumn<double>("alphaMost");
+        // (The microstrip's R at 30 GHz +7.0 %, alpha +5.8 %, from strips of
+        //  2.5 mm, a quarter of a wavelength in free space, as its
+        //  calibration says to give; +31 and +30 % from the 1 mm ones it
+        //  makes, their ends radiating together - not its metal's loss.)
         // (The worst over each line's three frequencies, with the walls'
         //  current and charge and the edge band's loss (A1, A2): alumina R
         //  +4.4, L +1.0, alpha +3.4 %; copper +4.3, +1.5, +3.2; film -3.7,
@@ -534,7 +550,7 @@ private slots:
         //  reactance still over its share there, the share's correction kept
         //  where the fade had all but let it go.)
         QTest::newRow("narrow") << 3 << 0.085 << 0.012 << 0.085;
-        QTest::newRow("microstrip") << 4 << 0.37 << 0.015 << 0.35;
+        QTest::newRow("microstrip") << 4 << 0.085 << 0.015 << 0.075;
     }
     void theFiveLinesAreTheir2DSolves()
     {
@@ -545,6 +561,8 @@ private slots:
         QFETCH(double, alphaMost);
         const LineErrors e = solveLine(kLines[index]);
         qInfo("%s", qPrintable(e.said));
+        // (Said of the microstrip alone: the others' feeds are coplanar.)
+        QCOMPARE(e.strips > 0, QLatin1String(kLines[index].name) == QLatin1String("microstrip"));
         alphaErrors().insert(QLatin1String(kLines[index].name), e.alphas);
         QVERIFY2(std::abs(e.r) < rMost, qPrintable(e.said));
         QVERIFY2(std::abs(e.l) < lMost, qPrintable(e.said));
@@ -554,8 +572,7 @@ private slots:
     // The five lines' attenuation on the whole, against their 2D solves: the
     // edge band's loss within 5 % on average and 10 % at worst, where
     // crowding() was 8.6 and 19.9 on an emulator of 4 November (the
-    // microstrip's 30 GHz left out: its loss there is more than its metal's,
-    // the plan's phase 6).
+    // microstrip's 30 GHz from the strips its calibration says to give).
     void theLinesLossOnTheWhole()
     {
         if (slowBuild()) QSKIP("its strips, millimetres long: many minutes under the sanitizers");
@@ -565,7 +582,6 @@ private slots:
         int n = 0;
         for (auto it = all.constBegin(); it != all.constEnd(); ++it)
             for (int k = 0; k < it.value().size(); ++k) {
-                if (it.key() == QLatin1String("microstrip") && k == 2) continue;
                 sum += std::abs(it.value().at(k));
                 worst = std::max(worst, std::abs(it.value().at(k)));
                 ++n;
