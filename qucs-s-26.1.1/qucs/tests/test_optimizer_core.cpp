@@ -597,15 +597,13 @@ void TestOptimizerCore::aFitFromItsUpperBound()
     QVERIFY2(out.evaluations < 40, qPrintable(said(out)));
 }
 
-// With only the swarm's best to go to, a swarm falls into the first valley it
-// finds. A run says little; forty seeds at what is spent the same say it: a mean
-// of 6.6 here, and 9.9 without a particle's own best.
 // A target through a residual that steps by up to 0.3 % from one cell of 1e-5
 // of the range to the next, as a mesh remade for every candidate makes it -
 // C = 1/d, d = 0.3 * 10^u, to C = 1: Levenberg-Marquardt's forward difference,
 // 0.001 of the range, read the steps for the slope and it "converged" 6 %
 // short. It widens the difference and says so; a fit whose targets cannot
-// all be met still ends at its minimum, unwidened and unsaid.
+// all be met still ends at its minimum, unwidened and unsaid; one that stalls
+// at its minimum widens to the widest, finds no step, and says nothing.
 void TestOptimizerCore::aFitThroughNoise()
 {
     auto noise = [](double u) {
@@ -644,8 +642,27 @@ void TestOptimizerCore::aFitThroughNoise()
     QCOMPARE(least.status, SearchStatus::Converged);
     QVERIFY2(std::abs(least.best[0] - 0.4) < 1e-6, qPrintable(said(least)));
     QVERIFY2(!least.notes.join(QLatin1Char(' ')).contains(QLatin1String("widened")), qPrintable(said(least)));
+    // Started at its minimum, a residual 0.1 + (u - 0.4)^2 that cannot reach
+    // nought: every step, the slope a difference reads there small, overshoots
+    // - at 0.001, 0.008 and 0.064 alike.
+    Function floor;
+    floor.f = [](const Point& u, Evaluated& r) {
+        const double miss = 0.1 + (u[0] - 0.4) * (u[0] - 0.4);
+        r.residuals = {miss};
+        r.objective = miss * miss;
+    };
+    SearchProblem f = p;
+    f.start = {0.4};
+    const SearchOutcome stalled = search(f, o, floor);
+    QCOMPARE(stalled.status, SearchStatus::Converged);
+    QVERIFY2(std::abs(stalled.best[0] - 0.4) < 1e-12, qPrintable(said(stalled)));
+    QVERIFY2(!stalled.notes.join(QLatin1Char(' ')).contains(QLatin1String("widened")), qPrintable(said(stalled)));
+    QVERIFY2(stalled.evaluations < 50, qPrintable(said(stalled)));
 }
 
+// With only the swarm's best to go to, a swarm falls into the first valley it
+// finds. A run says little; forty seeds at what is spent the same say it: a mean
+// of 6.6 here, and 9.9 without a particle's own best.
 void TestOptimizerCore::aSwarmKeepsItsOwnBest()
 {
     double sum = 0;
