@@ -4,7 +4,8 @@
  *  An RF 2.5D model's shapes and stack written out (rf25_export.h): the
  *  GDSII file read back by the layout reader, the DXF drawing by the
  *  drawing importer, the 3D model built by Multiphysics 3D's geometry with
- *  every material on its solids.
+ *  every material on its solids, and two thin pads' capacitances solved
+ *  there against a boundary-element answer.
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -22,6 +23,9 @@
 #include <QTemporaryDir>
 
 #include "multiphysics/fem3_geometry.h"
+#include "multiphysics/fem3_mesh.h"
+#include "multiphysics/fem3_results.h"
+#include "multiphysics/fem3_solver.h"
 #include "multiphysics/fem_import.h"
 #include "multiphysics/fem_model.h"
 #include "rf25/rf25_export.h"
@@ -69,6 +73,21 @@ rf::Model stackedModel()
         ->props.insert(QStringLiteral("rows"), rowsOf({{QStringLiteral("31"), QStringLiteral("0"), QStringLiteral("M1")},
                                                        {QStringLiteral("7"), QStringLiteral("2"), QStringLiteral("M1")}}));
     return m;
+}
+
+/// A sanitized build (CI's Linux, build-asan): its solves some 30 to 200
+/// times slower.
+bool slowBuild()
+{
+    if (qEnvironmentVariableIsSet("QUCS_TEST_SLOW")) return true;
+#if defined(__SANITIZE_ADDRESS__)
+    return true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    return true;
+#endif
+#endif
+    return false;
 }
 
 QPolygonF box(double x0, double y0, double x1, double y1)
@@ -287,8 +306,29 @@ private slots:
                           QPointF(b.at(0).toString().toDouble(), b.at(1).toString().toDouble()));
         };
         QCOMPARE(windowOf(rf::mp3dOf(m, e, QStringLiteral("x.gds"), QStringLiteral("x"), 0)), QRectF(0, 0, 200, 60));
-        // (A tenth of the larger side when none is given.)
-        QCOMPARE(windowOf(rf::mp3dOf(m, e, QStringLiteral("x.gds"), QStringLiteral("x"))), QRectF(-20, -20, 240, 100));
+        // (A tenth of the larger side when none is given, or eight times the
+        //  top metal's height where that is more - here M2's, a little over
+        //  the blank substrate's.)
+        {
+            double top = 0;
+            for (const rf::Layer& l : m.stack().layers)
+                if (l.kind == rf::Layer::Metal) top = std::max(top, l.z1 * 1e6);
+            QVERIFY(8 * top > 20);
+            const double g = 8 * top;
+            const QRectF w = windowOf(rf::mp3dOf(m, e, QStringLiteral("x.gds"), QStringLiteral("x")));
+            QVERIFY2(std::abs(w.left() + g) < 1e-6 && std::abs(w.right() - 200 - g) < 1e-6 && std::abs(w.top() + g) < 1e-6
+                         && std::abs(w.bottom() - 60 - g) < 1e-6,
+                     qPrintable(QStringLiteral("%1 %2 %3 %4 against %5").arg(w.left()).arg(w.top()).arg(w.right()).arg(w.bottom()).arg(g)));
+            // (Shapes wide enough that a tenth of them is more.)
+            const double wide = std::ceil(100 * top);
+            rf::Processed p;
+            p.conductors << rf::Conductor{QStringLiteral("M1"), box(0, 0, wide, 20), false};
+            const rf::LayoutExport we = rf::layoutExportOf(m, p);
+            QVERIFY2(we.ok(), qPrintable(we.problems.join(' ')));
+            const rf::Mp3dExport wx = rf::mp3dOf(m, we, QStringLiteral("x.gds"), QStringLiteral("x"));
+            QCOMPARE(windowOf(wx), QRectF(-wide / 10, -wide / 10, wide * 1.2, 20 + wide / 5));
+            QVERIFY(!wx.notes.join(' ').contains(QStringLiteral("eight times")));
+        }
         for (rf::Node& n : m.stackNode().children)
             if (n.type == QLatin1String("rf_cover")) {
                 n.props.insert(QStringLiteral("kind"), QStringLiteral("perfect"));
@@ -338,6 +378,103 @@ private slots:
         for (rf::Node& n : broken.stackNode().children)
             if (n.type == QLatin1String("rf_substrate")) n.props.insert(QStringLiteral("thickness"), QStringLiteral("0"));
         QVERIFY(!rf::mp3dOf(broken, e, QStringLiteral("x.gds"), QStringLiteral("x")).ok());
+    }
+
+    // Two 60 µm pads, 2 µm thick and 90 µm apart, 130 µm over the ground in
+    // air, exported as written and solved there for their capacitances: a
+    // boundary-element solve (each pad's six faces in panels with their
+    // potentials exact, the ground by an image, panels halved to the limit)
+    // gives C11 = C22 = 2.860 fF and C12 = -0.2556 fF. Exported with a
+    // window a tenth of the shapes' side round them (21 µm) and the size
+    // presets alone, the 3D model read C11 1.43 fF (the box's sides, which
+    // hold no charge, taking the fringing field's flux) and, the window
+    // wide, 3.12 fF (+9 %: one element across a pad); now the window reaches
+    // eight times the pads' height and a Size on the pads keeps six elements
+    // across them.
+    void twoThinPadsReadTheirCapacitances()
+    {
+        rf::Model m = rf::Model::blank();
+        for (rf::Node& n : m.stackNode().children) {
+            if (n.type == QLatin1String("rf_substrate")) {
+                n.props.insert(QStringLiteral("thickness"), QStringLiteral("129[um]"));
+                n.props.insert(QStringLiteral("epsr"), QStringLiteral("1"));
+            } else if (n.type == QLatin1String("rf_dielectric")) {
+                n.props.insert(QStringLiteral("thickness"), QStringLiteral("1[um]"));
+                n.props.insert(QStringLiteral("epsr"), QStringLiteral("1"));
+            } else if (n.type == QLatin1String("rf_metal")) {
+                n.props.insert(QStringLiteral("thickness"), QStringLiteral("2[um]"));
+            }
+        }
+        rf::Node cover = m.make(QStringLiteral("rf_cover"));
+        cover.label = QStringLiteral("Air");
+        cover.props.insert(QStringLiteral("height"), QStringLiteral("600[um]"));
+        m.add(QStringLiteral("stack"), cover);
+        const rf::Stack st = m.stack();
+        QVERIFY2(st.ok(), qPrintable(st.problems.join(' ')));
+        const rf::Layer* m1 = st.named(QStringLiteral("M1"));
+        QVERIFY(m1 != nullptr);
+        QCOMPARE(m1->z0 * 1e6, 130.0);
+        rf::Processed p;
+        p.conductors << rf::Conductor{QStringLiteral("M1"), box(-30, -105, 30, -45), false}
+                     << rf::Conductor{QStringLiteral("M1"), box(-30, 45, 30, 105), false};
+        const rf::LayoutExport e = rf::layoutExportOf(m, p);
+        QVERIFY2(e.ok(), qPrintable(e.problems.join(' ')));
+        QTemporaryDir dir;
+        QString why;
+        QVERIFY(rf::writeLayoutGds(e, dir.filePath(QStringLiteral("pads.gds")), QStringLiteral("TOP"), &why));
+        const rf::Mp3dExport x = rf::mp3dOf(m, e, QStringLiteral("pads.gds"), QStringLiteral("pads"));
+        QVERIFY2(x.ok(), qPrintable(x.problems.join(' ')));
+        QVERIFY2(x.notes.join(' ').contains(QStringLiteral("eight times the top metal's height")), qPrintable(x.notes.join(' ')));
+        QVERIFY2(x.notes.join(' ').contains(QStringLiteral("sized by its smallest shape")), qPrintable(x.notes.join(' ')));
+        std::optional<fem::Model> model = fem::Model::fromJson(x.json, &why);
+        QVERIFY2(model.has_value(), qPrintable(why));
+        model->fileName = dir.filePath(QStringLiteral("pads.qfem3d"));
+        {
+            const fem::Node* size = nullptr;
+            for (const fem::Node& f : model->mesh().children)
+                if (f.type == QLatin1String("mesh/size")) size = &f;
+            QVERIFY(size != nullptr);
+            QCOMPARE(size->text(QStringLiteral("hmax")), QStringLiteral("10"));
+        }
+        // (Some 30 s here, past a sanitized build's time: the export alone
+        //  checked there.)
+        if (slowBuild()) QSKIP("the 3D solve too slow in a sanitized build");
+        // (Electrostatics on it, as a user would add it: the ground slab's
+        //  faces at nought, each pad's faces a terminal.)
+        fem::Node es = model->make(QStringLiteral("electrostatics"));
+        es.props.insert(QStringLiteral("order"), QStringLiteral("2"));
+        const QString physics = es.tag;
+        model->add(model->component().tag, es);
+        const auto boxed = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+            return QJsonObject{{QStringLiteral("box"), QJsonArray{x0, y0, z0, x1, y1, z1}}};
+        };
+        const auto feature = [&](const QString& type, const QJsonObject& selection, const QString& name) {
+            fem::Node f = model->make(type);
+            f.props.insert(QStringLiteral("selection"), selection);
+            if (!name.isEmpty()) f.props.insert(QStringLiteral("name"), name);
+            QString why;
+            QVERIFY2(model->add(physics, f, -1, &why) != nullptr, qPrintable(why));
+        };
+        feature(QStringLiteral("electrostatics/ground"), boxed(-1e5, -1e5, -3, 1e5, 1e5, 0.5), QString());
+        feature(QStringLiteral("electrostatics/terminal"), boxed(-30.5, -105.5, 129.5, 30.5, -44.5, 132.5), QStringLiteral("1"));
+        feature(QStringLiteral("electrostatics/terminal"), boxed(-30.5, 44.5, 129.5, 30.5, 105.5, 132.5), QStringLiteral("2"));
+        fem::Node study = model->make(QStringLiteral("study"));
+        model->add(QStringLiteral("model"), study);
+        const std::shared_ptr<fem::ParameterScope> ps = fem::evaluateParameters(*model);
+        const fem::GeometryBuild3 g = fem::buildGeometry3(*model, *ps);
+        QVERIFY2(g.ok(), qPrintable(QStringList(g.errors.values()).join(' ')));
+        const fem::Mesh3Build mb = fem::buildMesh3(*model, *ps, g.topology);
+        QVERIFY2(mb.mesh, qPrintable(mb.error));
+        const fem::StudyResult3 r = fem::solveStudy3(*model, ps, mb.mesh);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(r.solution);
+        const fem::Solution3& s = *r.solution;
+        const double c11 = s.global(QStringLiteral("es.C11")).value_or(NAN), c22 = s.global(QStringLiteral("es.C22")).value_or(NAN);
+        const double c12 = s.global(QStringLiteral("es.C12")).value_or(NAN);
+        qInfo("C11 %.4g fF, C22 %.4g fF, C12 %.4g fF", c11 * 1e15, c22 * 1e15, c12 * 1e15);
+        QVERIFY2(std::abs(c11 / 2.860e-15 - 1) < 0.02, qPrintable(QString::number(c11)));
+        QVERIFY2(std::abs(c22 / 2.860e-15 - 1) < 0.02, qPrintable(QString::number(c22)));
+        QVERIFY2(std::abs(c12 / -0.2556e-15 - 1) < 0.05, qPrintable(QString::number(c12)));
     }
 
     // Hidden is no part of what is solved: the model with nothing hidden is

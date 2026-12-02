@@ -876,12 +876,14 @@ QList<NodeKind> makeKinds()
          {file(QStringLiteral("file"), tr("File")),
           expr(QStringLiteral("margin"), tr("Margin"), QStringLiteral("m"), QString(),
                tr("How far the stack's slabs reach beyond the shapes on every side (empty: a tenth of the shapes' larger "
-                  "side; a lid's side walls, where it has them, give the box instead)"))},
+                  "side, or eight times the top metal's height where that is more - the box's sides hold no charge, and "
+                  "nearer they take the fringing field's; a lid's side walls, where it has them, give the box instead)"))},
          {}, {}, false, false, QStringLiteral("mp3"),
          tr("The model as a 3D model of Multiphysics 3D (.qfem3d), to open and look at in its panel: a Layer Stack of the "
             "stack's slabs across a window round the shapes, each metal and via drawn up from its shapes as processed - "
             "read from a GDSII file of the same name written beside it -, each with its material (permittivity, loss "
-            "tangent, conductivity). The air above is drawn as its frame alone; what is hidden in this tab is hidden there.")});
+            "tangent, conductivity), and a mesh Size from its smallest shape. The air above is drawn as its frame alone; "
+            "what is hidden in this tab is hidden there.")});
     // The model as a project of Palace, the open-source 3D solver, to run as
     // it is written.
     add({QStringLiteral("rf_palace"), tr("Palace EM"), QStringLiteral("export"), QStringLiteral("export"), none,

@@ -92,14 +92,17 @@ struct Mp3dExport {
  * name, which writeLayoutGds() writes beside it).
  *
  * One Layer Stack across a window round the shapes - \a margin (m) beyond
- * them on every side (NaN: a tenth of their larger side), a lid's side walls
- * where it has them - with a row of each slab of the stack: the substrate
+ * them on every side (NaN: a tenth of their larger side, or eight times the
+ * top metal's height where that is more, said), a lid's side walls where it
+ * has them - with a row of each slab of the stack: the substrate
  * and the dielectrics; the room each metal takes, filled with the dielectric
  * over it as the 2.5D stack has it; each metal and via drawn up from its
  * shapes (a via through the room between its two metals); a ground plane
  * under it all, as thick as the thinnest metal; the air above. Each with a
  * material of its own: εr (a uniaxial layer's along z too), tan δ, σ, µr. A
- * perfect conductor is written with σ = 1e12 S/m.
+ * perfect conductor is written with σ = 1e12 S/m. Each metal and via with
+ * shapes a mesh Size of its own: its smallest shape's smaller side over six,
+ * no finer than the shapes' larger side over a hundred.
  *
  * What is hidden in the RF 2.5D tab (layerVisibility()) is hidden there,
  * as the material's visibility; the air is drawn as its frame alone, unless
