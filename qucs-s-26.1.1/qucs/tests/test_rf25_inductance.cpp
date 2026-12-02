@@ -1808,6 +1808,195 @@ private slots:
         }
     }
 
+    // A via from the middle of one cell to the middle of another not under
+    // it leans, and its partial inductance with any run not parallel to it
+    // is Neumann's: mu0/4pi times the cosine between them times the double
+    // integral of 1/r along both, in closed form (skewIntegral()). Held here
+    // to the integral by Gauss's rule, along the two centre lines where they
+    // are apart, and over their widths too where they are near - a leaning
+    // via beside one straight up, over a strip it crosses below, and beside
+    // another leaning the other way. Measured along the first as though
+    // parallel, as a pair not in the plane was, the one beside a via straight
+    // up 5 µm off was 3.3 % over Neumann's.
+    void aLeaningViaIsNeumannsDoubleIntegral()
+    {
+        const auto via = [](QPointF from, QPointF to, double z0, double z1, double width) {
+            rf::Filament f;
+            f.from = from;
+            f.to = to;
+            f.z0 = z0;
+            f.z1 = z1;
+            f.width = f.thickness = width;
+            return f;
+        };
+        // Neumann's mu0/4pi Int Int dl.dl'/r over \a a and \a b: each centre
+        // line at \a across points over its width (along widthOf()'s
+        // direction, x less its part along a run that leans), 20 panels of
+        // eight Gauss points along each.
+        static const double xg[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290, -0.1834346424956498,
+                                     0.1834346424956498,  0.5255324099163290,  0.7966664774136267,  0.9602898564975363};
+        static const double wg[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873, 0.3626837833783620,
+                                     0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+        const auto neumann = [](const rf::Filament& a, const rf::Filament& b, int across) {
+            using V = std::array<double, 3>;
+            const auto ends = [](const rf::Filament& f) {
+                return std::pair<V, V>{V{f.from.x(), f.from.y(), f.z0}, V{f.to.x(), f.to.y(), f.z1}};
+            };
+            const auto widthAcross = [](const V& p, const V& q) {
+                V d{q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+                const double n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                for (double& x : d) x /= n;
+                V w = std::abs(d[2]) > 0.5 ? V{1 - d[0] * d[0], -d[0] * d[1], -d[0] * d[2]} : V{-d[1], d[0], 0};
+                const double m = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                for (double& x : w) x /= m;
+                return w;
+            };
+            const auto [a0, a1] = ends(a);
+            const auto [b0, b1] = ends(b);
+            const V wa = widthAcross(a0, a1), wb = widthAcross(b0, b1);
+            const V da{a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]}, db{b1[0] - b0[0], b1[1] - b0[1], b1[2] - b0[2]};
+            const double dot = da[0] * db[0] + da[1] * db[1] + da[2] * db[2];
+            const int panels = 20;
+            double sum = 0;
+            for (int i = 0; i < across; ++i)
+                for (int j = 0; j < across; ++j) {
+                    const double ua = across == 1 ? 0 : a.width * ((i + 0.5) / across - 0.5);
+                    const double ub = across == 1 ? 0 : b.width * ((j + 0.5) / across - 0.5);
+                    double line = 0;
+                    for (int pa = 0; pa < panels; ++pa)
+                        for (int k = 0; k < 8; ++k) {
+                            const double s = (pa + 0.5 + 0.5 * xg[k]) / panels;
+                            const V p{a0[0] + s * da[0] + ua * wa[0], a0[1] + s * da[1] + ua * wa[1], a0[2] + s * da[2] + ua * wa[2]};
+                            for (int pb = 0; pb < panels; ++pb)
+                                for (int m = 0; m < 8; ++m) {
+                                    const double t = (pb + 0.5 + 0.5 * xg[m]) / panels;
+                                    const double x = b0[0] + t * db[0] + ub * wb[0] - p[0], y = b0[1] + t * db[1] + ub * wb[1] - p[1],
+                                                 z = b0[2] + t * db[2] + ub * wb[2] - p[2];
+                                    line += wg[k] * wg[m] / std::sqrt(x * x + y * y + z * z);
+                                }
+                        }
+                    sum += line / (4.0 * panels * panels);
+                }
+            return kMu0 / (4 * M_PI) * dot * sum / (across * across);
+        };
+        const double h = 2.8e-6, w = 0.4e-6;
+        const rf::Filament leaning = via(QPointF(0, 0), QPointF(1.5e-6, 0.6e-6), 0, h, w);
+        rf::Filament under = alongX(-4e-6, 6e-6, 0.5e-6, 1e-6);
+        under.z0 = under.z1 = -1.5e-6;
+        const struct {
+            const char* what;
+            rf::Filament other;
+            int across;
+        } pairs[] = {
+            {"beside one straight up, 5 um off", via(QPointF(5e-6, -1e-6), QPointF(5e-6, -1e-6), 0, h, w), 1},
+            {"beside another leaning, 6 um off", via(QPointF(-6e-6, 0), QPointF(-6.4e-6, 1.1e-6), 0, h, w), 1},
+            {"over a strip it crosses", under, 64},
+            {"beside one straight up, 1 um off", via(QPointF(1.4e-6, -0.6e-6), QPointF(1.4e-6, -0.6e-6), 0, h, w), 64},
+        };
+        for (const auto& [what, other, across] : pairs) {
+            const double got = rf::partialInductance(leaning, other), wanted = neumann(leaning, other, across);
+            const QString said = QStringLiteral("%1: %2 pH, Neumann's %3")
+                                     .arg(QLatin1String(what))
+                                     .arg(got * 1e12, 0, 'g', 8)
+                                     .arg(wanted * 1e12, 0, 'g', 8);
+            QVERIFY2(std::abs(got / wanted - 1) < (across == 1 ? 1e-7 : 2e-4), qPrintable(said));
+            // Reciprocal, and the cosine times the kernel the compressed loop holds.
+            QVERIFY2(std::abs(rf::partialInductance(other, leaning) / got - 1) < 1e-12, qPrintable(said));
+            double ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0;
+            leaning.direction(&ax, &ay, &az);
+            other.direction(&bx, &by, &bz);
+            QVERIFY2(std::abs((ax * bx + ay * by + az * bz) * rf::alignedInductance(leaning, other) / got - 1) < 1e-12, qPrintable(said));
+        }
+        // Two straight up, parallel, as they were; one straight up and a run
+        // in the plane, nothing.
+        const rf::Filament up = via(QPointF(5e-6, -1e-6), QPointF(5e-6, -1e-6), 0, h, w);
+        QVERIFY(rf::partialInductance(up, via(QPointF(0, 0), QPointF(0, 0), 0, h, w)) > 0);
+        QCOMPARE(rf::partialInductance(up, under), 0.0);
+    }
+
+    // Two strips of a lower metal, each up through a via farm to a bridge
+    // on the metal above: the least-energy L converges as the mesh is made
+    // finer, onto the same path drawn on one metal, and no current runs
+    // round the farms. Each via cell a run straight up from its own middle,
+    // the vias' cells, the strips' and the bridge's each a grid of its own,
+    // the current went in and out of the metals' cells away from where their
+    // runs start: 13 to 20 A ran round the vias with 1 A in, and L was 58.3,
+    // 60.9, 56.0 and 59.0 pH at 6 to 12 across, against 64.8 on one metal (a
+    // spiral whose turns via farms join across, 4.59, 4.44, 4.24 and 4.45 nH
+    // at 6 to 12 across).
+    void aLoopThroughViaFarmsConverges()
+    {
+        rf::Stack two = grounded(4.1, 6e-6, 2e-6, 3e7);
+        rf::Layer ild;
+        ild.kind = rf::Layer::Dielectric;
+        ild.name = QStringLiteral("ILD");
+        ild.tag = QStringLiteral("ild");
+        ild.thickness = 2.8e-6;
+        ild.epsr = 4.1;
+        rf::Layer via;
+        via.kind = rf::Layer::Via;
+        via.name = QStringLiteral("V1");
+        via.tag = QStringLiteral("v1");
+        via.from = QStringLiteral("M1");
+        via.to = QStringLiteral("M2");
+        via.sigma = 3e6;
+        rf::Layer m2 = two.layers.last();
+        m2.name = QStringLiteral("M2");
+        m2.tag = QStringLiteral("m2");
+        m2.thickness = 3e-6;
+        two.layers << ild << via << m2;
+        const double w = 8, gap = 50;
+        const auto rect = [](const char* layer, double x0, double y0, double x1, double y1) {
+            rf::Conductor c;
+            c.layer = QString::fromLatin1(layer);
+            c.outline = QPolygonF(QRectF(QPointF(x0, y0), QPointF(x1, y1)));
+            return c;
+        };
+        QList<rf::Conductor> bridged{rect("M1", -w / 2, -50, w / 2, 0), rect("M1", gap - w / 2, -50, gap + w / 2, 0),
+                                     rect("M2", -w / 2, -w, gap + w / 2, 0)};
+        for (const double x : {0.0, gap}) {
+            // (A farm merged, its metal 28 % of its footprint.)
+            rf::Conductor farm = rect("V1", x - 3.4, -w / 2 - 3.4, x + 3.4, -w / 2 + 3.4);
+            farm.share = 0.28;
+            bridged << farm;
+        }
+        rf::Conductor flat = rect("M1", -w / 2, -50, w / 2, 0);
+        flat.outline = QPolygonF({{-w / 2, -50}, {w / 2, -50}, {w / 2, -w}, {gap - w / 2, -w}, {gap - w / 2, -50}, {gap + w / 2, -50},
+                                  {gap + w / 2, 0}, {-w / 2, 0}});
+        const auto loopOf = [&two](const QList<rf::Conductor>& cs, int across, double* round) {
+            const rf::Mesh mesh = rf::meshOf(cs, likeTheTab(25, across), two, 1e9);
+            const rf::Inductance l = rf::inductanceOf(mesh, cs, two, QPointF(0, -49), QPointF(50, -49), 1e-6, 0, nullptr,
+                                                      QStringLiteral("M1"), QStringLiteral("M1"));
+            *round = 0;
+            for (int i = 0; i < l.runs.size(); ++i)
+                if (l.runs.at(i).z0 != l.runs.at(i).z1) *round += std::abs(l.current.at(i));
+            return l;
+        };
+        double none = 0;
+        const rf::Inductance reference = loopOf({flat}, 12, &none);
+        QVERIFY2(reference.ok(), qPrintable(reference.problems.join(" | ")));
+        QList<double> ls;
+        QString said;
+        // (Under the sanitizers the two coarser meshes alone.)
+        const QList<int> meshes = slowBuild() ? QList<int>{6, 8} : QList<int>{6, 8, 10, 12};
+        for (const int across : meshes) {
+            double round = 0;
+            const rf::Inductance l = loopOf(bridged, across, &round);
+            QVERIFY2(l.ok(), qPrintable(l.problems.join(" | ")));
+            said += QStringLiteral(" %1 across: %2 pH, %3 A in its vias;").arg(across).arg(l.l * 1e12, 0, 'f', 2).arg(round, 0, 'f', 2);
+            ls << l.l;
+            // Each farm carries the 1 A that goes up it and little round it
+            // (2.04 to 2.39 A in all; 13 to 20 A, as they were).
+            QVERIFY2(round < 3, qPrintable(said));
+            QVERIFY2(l.l < l.lDc, qPrintable(said));
+        }
+        said += QStringLiteral(" %1 pH on one metal").arg(reference.l * 1e12, 0, 'f', 2);
+        qWarning("a loop through two via farms:%s", qPrintable(said));
+        const auto [least, most] = std::minmax_element(ls.cbegin(), ls.cend());
+        QVERIFY2(*most / *least - 1 < 0.015, qPrintable(said));
+        QVERIFY2(std::abs(ls.last() / reference.l - 1) < 0.02, qPrintable(said));
+    }
+
 };
 
 QTEST_MAIN(TestRf25Inductance)

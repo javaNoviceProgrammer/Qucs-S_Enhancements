@@ -158,8 +158,10 @@ double facesInside(double width, double thickness);
  * closed form, with the transverse distance averaged over both widths by
  * quadrature where they are near enough for it to matter and taken
  * between their middles where it is not. Where they are the same run it
- * is the self term, by selfDistance(). Two runs in the plane at any other
- * angle: the cosine between them times alignedInductance(), Neumann's.
+ * is the self term, by selfDistance(). Two runs at any other angle - in
+ * the plane, or one a via from the middle of one cell to the middle of
+ * another not under it -: the cosine between them times
+ * alignedInductance(), Neumann's.
  */
 double partialInductance(const Filament& a, const Filament& b);
 
@@ -173,6 +175,8 @@ double partialInductance(const Filament& a, const Filament& b);
  * this is the second of those - so that the full-wave solve's L is the
  * cosine times one kernel smooth in where the two runs are, whichever way
  * they point: what a compressed matrix of it wants, beside a dense one.
+ * Of a run not in the plane and another at an angle to it, the double
+ * integral itself, in closed form over their cross-sections.
  */
 double alignedInductance(const Filament& a, const Filament& b);
 
@@ -356,7 +360,9 @@ void setLoopFactorizing(const std::function<void()>& hook);
 
 /// The runs of current the mesh of \a conductors makes: the pairs of
 /// cells that share an edge, and - unless not \a vias - the vias that join
-/// one layer to another. Public because it is what the tests count.
+/// one layer to another, each from the middle of the cell of one metal to
+/// the middle of the cell of the other, a via's cells that land on the same
+/// two cells one run. Public because it is what the tests count.
 ///
 /// The cells' shared edges are found by their middles, to a nanometre:
 /// \a clashes, given, is how many places more than two cells' edges, or two
