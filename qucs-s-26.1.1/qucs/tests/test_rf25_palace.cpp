@@ -499,6 +499,96 @@ private slots:
         }
     }
 
+    // An edge port returning through the terminals it names, on the grounds'
+    // faces on its edge's line: a lumped port of an element to each, across
+    // the gap on that line from its face's end to the terminal's face, as
+    // deep as the gap is long, in the metal's plane, from the signal towards
+    // that ground. It was not written ("an edge port that does is not written
+    // yet"). A terminal past another conductor on the line - a line's other
+    // signal between - is not written and said, as is a terminal facing
+    // another way.
+    void anEdgePortReturningThroughTerminalsIsAnElementToEach()
+    {
+        const auto edge = [](const QString& name, double x, const QString& facing, const QString& returns) {
+            return QStringLiteral(R"({"type": "rf_edge_port", "tag": "%1", "label": "%1", "properties": {"conductor": "M1", "x": "%2[um]",
+                "y": "0", "facing": "%3", "return": "terminals", "returns": [%4]}})")
+                .arg(name)
+                .arg(x)
+                .arg(facing, returns);
+        };
+        const auto terminal = [](const QString& name, double x, double y, const QString& face) {
+            return QStringLiteral(R"({"type": "rf_terminal", "tag": "%1", "label": "%1", "properties": {"metal": "M1", "x": "%2[um]",
+                "y": "%3[um]", "face": "%4"}})")
+                .arg(name)
+                .arg(x)
+                .arg(y)
+                .arg(face);
+        };
+        const QList<Conductor> gsg{box(QStringLiteral("M1"), 0, -25, 1000, 25), box(QStringLiteral("M1"), 0, 50, 1000, 200),
+                                   box(QStringLiteral("M1"), 0, -200, 1000, -50)};
+        PalaceOptions options;
+        options.margin = 300e-6;
+        options.air = 500e-6;
+        options.sheets = true;
+        {
+            const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")),
+                                        edge(QStringLiteral("P1"), 0, QStringLiteral("-x"), QStringLiteral(R"("A1", "B1")")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("A1"), 0, 125, QStringLiteral("-x")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("B1"), 0, -125, QStringLiteral("auto")) + QStringLiteral(", ")
+                                            + edge(QStringLiteral("P2"), 1000, QStringLiteral("+x"), QStringLiteral(R"("A2", "B2")")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("A2"), 1000, 125, QStringLiteral("+x")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("B2"), 1000, -125, QStringLiteral("+x")));
+            const PalaceExport e = palaceExportOf(model, gsg, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' ')) + e.notes.join(QLatin1Char(' '))));
+            QCOMPARE(e.ports, 2);
+            QVERIFY2(e.portSaid.join(QLatin1Char(' ')).contains(QStringLiteral("across the 25 µm gap to A1")), qPrintable(e.portSaid.join(" | ")));
+            const Msh m = readMsh(e.mesh);
+            QVERIFY2(m.error.isEmpty(), qPrintable(m.error));
+            QCOMPARE(bareFaces(m), 0);
+            const QJsonArray lumped = configOf(e.config).value(QStringLiteral("Boundaries")).toObject().value(QStringLiteral("LumpedPort")).toArray();
+            QCOMPARE(lumped.size(), 2);
+            for (const QJsonValue& v : lumped) {
+                const QJsonArray elements = v.toObject().value(QStringLiteral("Elements")).toArray();
+                QCOMPARE(elements.size(), 2);
+                QStringList ways;
+                for (const QJsonValue& el : elements) {
+                    const QJsonObject o = el.toObject();
+                    ways << o.value(QStringLiteral("Direction")).toString();
+                    // Each the 25 µm gap, 25 µm deep, in the metal's plane,
+                    // from the signal towards its terminal's ground.
+                    const int a = o.value(QStringLiteral("Attributes")).toArray().at(0).toInt();
+                    QVERIFY2(std::abs(m.areaOf(a) - 25 * 25) < 1e-9, qPrintable(QString::number(m.areaOf(a))));
+                    double y = 0;
+                    for (const auto& [t, g] : m.tris)
+                        if (g == a)
+                            for (const int n : t) {
+                                QVERIFY(std::abs(m.nodes.at(n)[2] - kH) < 1e-9);
+                                y += m.nodes.at(n)[1];
+                            }
+                    QCOMPARE(ways.last(), y > 0 ? QStringLiteral("+Y") : QStringLiteral("-Y"));
+                }
+                ways.sort();
+                QCOMPARE(ways, (QStringList{QStringLiteral("+Y"), QStringLiteral("-Y")}));
+            }
+        }
+        {
+            // (A far ground past the near one, and a terminal facing +y.)
+            QList<Conductor> far = gsg;
+            far << box(QStringLiteral("M1"), 0, -400, 1000, -250);
+            const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")),
+                                        edge(QStringLiteral("P1"), 0, QStringLiteral("-x"), QStringLiteral(R"("TF", "TY")")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("TF"), 0, -325, QStringLiteral("-x")) + QStringLiteral(", ")
+                                            + terminal(QStringLiteral("TY"), 500, 200, QStringLiteral("+y")));
+            const PalaceExport e = palaceExportOf(model, far, options);
+            QVERIFY(!e.ok());
+            const QString why = e.problems.join(QLatin1Char(' '));
+            QVERIFY2(why.contains(QStringLiteral("P1 returns through the terminals it names, and is not written"))
+                         && why.contains(QStringLiteral("TF is past another conductor on P1's line"))
+                         && why.contains(QStringLiteral("TY is no face of M1 facing P1's way")),
+                     qPrintable(why));
+        }
+    }
+
     // A probe's port's elements as its terminals are: to a terminal on the
     // ground, one down from its metal under its point (-Z, its span by the
     // substrate); to one on its metal past two gaps, another conductor
