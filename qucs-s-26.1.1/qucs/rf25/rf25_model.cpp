@@ -745,7 +745,8 @@ QList<NodeKind> makeKinds()
                          {QStringLiteral("automatic"), QStringLiteral("dense"), QStringLiteral("compressed")},
                          {tr("Automatic"), tr("Dense"), tr("Compressed")}, QStringLiteral("automatic"),
                          tr("How the full-wave solve holds its system: dense up to the limit set in RF 2.5D > "
-                            "Settings… and compressed past it (Automatic), always dense - to that limit at most - or "
+                            "Settings… and compressed past it (Automatic), always dense - past that limit too, as far as "
+                            "half the memory holds a frequency, said - or "
                             "always compressed, its far blocks of low rank and solved by iteration, to some hundreds of "
                             "thousands")),
                   "kind=full_wave")},

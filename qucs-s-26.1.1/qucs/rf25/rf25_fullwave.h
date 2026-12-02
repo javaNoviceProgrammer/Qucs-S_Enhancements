@@ -412,6 +412,12 @@ struct FullWaveControl {
     /// limit refused, as it was before there was a compressed one.
     enum class Matrix { Automatic, Dense, Compressed };
     Matrix matrix = Matrix::Automatic;
+    /// Dense asked past mostUnknowns: set up where a frequency comes within
+    /// the memory a solve may take (denseBudgetOf()), said, rather than
+    /// refused - the study's Matrix asking it, so that one model need not
+    /// raise the limit for the whole application (RF 2.5D > Settings…).
+    /// False: refused, as the calibration's strips take it to be cut.
+    bool denseBeyondLimit = false;
     /// The compressed matrix's tolerance, each low-rank block's of its own
     /// size; 0: the build's own (1e-5).
     double tolerance = 0;
@@ -484,6 +490,13 @@ void setSweepMemory(double bytes);
 /// What is in effect.
 int denseLimit();
 double sweepMemory();
+/// What a dense solve's frequency takes, bytes: its system, factorized
+/// where it is, and P - some 16 (nr^2 + nc^2) bytes (rf25_dense.h) -, a
+/// layer that ends and the vias' walls beyond.
+double denseBytesOf(int runs, int cells);
+/// The most a frequency's solve may take, bytes: \a control's mostBytes,
+/// else half the machine's memory (4 GB where it cannot be read).
+double denseBudgetOf(const FullWaveControl* control);
 /// Automatic's: the build's limit, 6000, whichever LU factorizes
 /// (rf25_dense.h); and a quarter of the machine's memory, 1.5 GB at least.
 int automaticDenseLimit();
