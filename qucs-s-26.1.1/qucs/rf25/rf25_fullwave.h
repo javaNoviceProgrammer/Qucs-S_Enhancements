@@ -701,8 +701,19 @@ QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, const QList<d
 /// out between them at the top frequency (FullWave::returnsOf), a line a
 /// port: "At 60 GHz P1's current comes back 50.0 % through T1, 50.0 %
 /// through T2." - a share's phase where it is a twentieth of a degree or
-/// more. Empty where none has more than one.
+/// more. Empty where none has more than one. Where the returns carry a
+/// current round between them (returnsCirculating() past a quarter), that
+/// is said instead, with what each carries: not shares of the port's
+/// return.
 QStringList returnSharesOf(const FullWave& solved);
+
+/// The current a port's returns carry round between them per ampere into
+/// it: half what their shares' sizes add to past one. Their shares add to
+/// one, so where all are in phase this is nought; where the returns are
+/// tied to each other elsewhere - grounds on vias to the plane - the
+/// columns carry a loop's current through the tie besides the port's, and
+/// each return's current can be thousands of times the port's.
+double returnsCirculating(const QList<PortReturn>& returns);
 
 /// The most a sweep's currents hold, bytes, before they are kept at some
 /// of its frequencies alone: a 10,001-point sweep of a four-port of 30,000

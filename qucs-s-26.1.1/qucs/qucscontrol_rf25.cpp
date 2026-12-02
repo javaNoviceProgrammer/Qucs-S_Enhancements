@@ -135,6 +135,12 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
                                                                                   : QStringLiteral("the conductors beside it"));
             port.insert(QStringLiteral("returns"), returns);
             port.insert(QStringLiteral("shares at"), *std::max_element(w.frequencies.begin(), w.frequencies.end()));
+            // (Returns tied to each other elsewhere carry a loop's current
+            //  round between them besides the port's: their "share"s are
+            //  then mostly that loop's, not the return's.)
+            const double round = returnsCirculating(w.returnsOf.at(p));
+            port.insert(QStringLiteral("circulating"), std::round(round * 1e6) / 1e6);
+            port.insert(QStringLiteral("shares are the return's"), !(round > 0.25));
         }
         // Its own discontinuity taken out, at the top of the sweep: where
         // its reference plane is, the line of its feed, and the

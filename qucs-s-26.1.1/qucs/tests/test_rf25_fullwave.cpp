@@ -6043,6 +6043,30 @@ private slots:
         }
     }
 
+    // A port's returns tied to each other elsewhere - grounds on vias to the
+    // plane - carry a loop's current round between them besides the port's,
+    // and the columns' currents were said as shares of its return: thousands
+    // of times the port's current on each, or 78 % and 178 %. Their shares'
+    // sizes past one are twice that loop's current (returnsCirculating());
+    // past a quarter of an ampere for each into the port, said as such, the
+    // shares not.
+    void aPortsReturnsCarryingALoopsCurrentAreNotSaidAsItsShares()
+    {
+        rf::FullWave w;
+        w.frequencies = {1e9, 2e9};
+        w.portNames = {QStringLiteral("P1"), QStringLiteral("P2")};
+        w.returnsOf = {{{QStringLiteral("G1"), 4, rf::Complex(0.5, 0)}, {QStringLiteral("G2"), 4, rf::Complex(0.5, 0)}},
+                       {{QStringLiteral("G1"), 4, rf::Complex(-0.78, 0)}, {QStringLiteral("G2"), 4, rf::Complex(1.78, 0)}}};
+        QCOMPARE(rf::returnsCirculating(w.returnsOf.at(0)), 0.0);
+        QVERIFY(std::abs(rf::returnsCirculating(w.returnsOf.at(1)) - 0.78) < 1e-12);
+        const QStringList said = rf::returnSharesOf(w);
+        QCOMPARE(said.size(), 2);
+        QVERIFY2(said.at(0) == QStringLiteral("At 2 GHz P1's current comes back 50.0 % through G1, 50.0 % through G2."), qPrintable(said.at(0)));
+        QVERIFY2(said.at(1).startsWith(QStringLiteral("At 2 GHz P2's returns carry 0.78 A round between them for each ampere into it"))
+                     && said.at(1).contains(QStringLiteral("0.78 A on G1, 1.78 A on G2")) && !said.at(1).contains(QStringLiteral("%")),
+                 qPrintable(said.at(1)));
+    }
+
     // An edge port stands on the edge it drives:
     // the nearest edge was taken however far, so that a port 4
     // mm off a strip drove its face, one in its middle its whole 1000 µm

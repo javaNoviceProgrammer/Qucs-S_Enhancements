@@ -7301,6 +7301,13 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     return out;
 }
 
+double returnsCirculating(const QList<PortReturn>& returns)
+{
+    double sizes = 0;
+    for (const PortReturn& r : returns) sizes += std::abs(r.share);
+    return std::max(0.0, (sizes - 1) / 2);
+}
+
 QStringList returnSharesOf(const FullWave& solved)
 {
     QStringList out;
@@ -7308,6 +7315,22 @@ QStringList returnSharesOf(const FullWave& solved)
     const double top = *std::max_element(solved.frequencies.begin(), solved.frequencies.end());
     for (int p = 0; p < solved.returnsOf.size() && p < solved.portNames.size(); ++p) {
         if (solved.returnsOf.at(p).size() < 2) continue;
+        // (Returns tied to each other elsewhere carry a loop's current
+        //  through the tie besides the port's: each column's current is
+        //  then mostly that loop's, not a share of the return.)
+        if (const double round = returnsCirculating(solved.returnsOf.at(p)); round > 0.25) {
+            QStringList each;
+            for (const PortReturn& r : solved.returnsOf.at(p))
+                each << tr("%1 A on %2").arg(std::abs(r.share), 0, 'g', 4).arg(r.name);
+            out << tr("At %1 GHz %2's returns carry %3 A round between them for each ampere into it, through what ties them "
+                      "elsewhere (the ground plane by vias, or one another): what each carries, %4, is not its share of the "
+                      "port's return.")
+                       .arg(top / 1e9, 0, 'g', 4)
+                       .arg(solved.portNames.at(p))
+                       .arg(round, 0, 'g', 4)
+                       .arg(each.join(QStringLiteral(", ")));
+            continue;
+        }
         QStringList each;
         for (const PortReturn& r : solved.returnsOf.at(p)) {
             const double degrees = std::arg(r.share) * 180 / M_PI;
