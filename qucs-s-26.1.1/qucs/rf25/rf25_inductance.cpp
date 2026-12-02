@@ -149,8 +149,15 @@ Vector startOf(const Filament& f) { return {f.from.x(), f.from.y(), f.z0}; }
 Vector widthOf(const Filament& f)
 {
     const Vector d = directionOf(f);
-    if (std::abs(d.z) > 0.5) return {1, 0, 0};
-    return {-d.y, d.x, 0};
+    if (d.z == 0) return {-d.y, d.x, 0};
+    // (A via leaning - from the middle of one cell to the middle of another
+    //  - x less its part along it, or in the plane where it leans the more.)
+    if (std::abs(d.z) > 0.5) {
+        const Vector w = Vector{1, 0, 0} - d * d.x;
+        return w * (1.0 / w.norm());
+    }
+    const double n = std::hypot(d.x, d.y);
+    return {-d.y / n, d.x / n, 0};
 }
 
 /// A run's breadth across its direction: its rise standing upright, its
@@ -158,6 +165,22 @@ Vector widthOf(const Filament& f)
 double breadthOf(const Filament& f)
 {
     return f.rise > 0 ? f.rise : f.width;
+}
+
+/// Two runs not both in the plane nearer parallel than this - the sine of
+/// the angle between them -: measured along the first as though they were
+/// (partialInductance()), a part in 1e6 or so from Neumann's.
+constexpr double kSkewSine = 1e-3;
+
+/// Whether \a a and \a b, the dot product of their directions \a along,
+/// are taken along one axis, parallel: they are, or nearly (kSkewSine) where
+/// one is not in the plane. Else they are at an angle, and their partial
+/// inductance the cosine times alignedInductance().
+bool alongOneAxis(const Filament& a, const Filament& b, double along)
+{
+    if (std::abs(std::abs(along) - 1) < 1e-12) return true;
+    if (a.z0 == a.z1 && b.z0 == b.z1) return false;
+    return 1 - along * along < kSkewSine * kSkewSine;
 }
 
 /// Gauss-Legendre's nodes and weights on [-1/2, 1/2], \a n of them (Newton
@@ -387,7 +410,11 @@ double partialInductance(const Filament& a, const Filament& b)
     // 45 degrees came out 30 to 50 % over the same strip along x - the
     // compressed one, past the dense limit, the same as it to 0.1 % (on
     // octagonal spirals).
-    if (std::abs(std::abs(along) - 1) >= 1e-12 && a.z0 == a.z1 && b.z0 == b.z1) return along * alignedInductance(a, b);
+    // A run not in the plane - a via from the middle of the cell it leaves
+    // to the middle of the one it reaches - and another not parallel to it:
+    // the same, the aligned one Neumann's double integral in closed form
+    // (skewIntegral()).
+    if (!alongOneAxis(a, b, along)) return along * alignedInductance(a, b);
     const double sign = along > 0 ? 1.0 : -1.0;
 
     // Both runs measured along a's own direction: a spans [0, la], and b
@@ -526,11 +553,114 @@ double partialInductance(const Filament& a, const Filament& b)
     return sign * kMu0 / (4 * M_PI) * sum;
 }
 
+namespace {
+
+/// s asinh((t - s c)/sqrt(s^2 sin^2 + d^2)) + t asinh((s - t c)/sqrt(t^2
+/// sin^2 + d^2)) - (d/sin) atan((s t sin^2 + d^2 c)/(d sin r)): the second
+/// antiderivative of 1/r between a point s along one line and a point t
+/// along another, each from the foot of their common perpendicular, \a d
+/// its length, \a c and \a sine the cosine and the sine of the angle
+/// between them - its mixed derivative d^2/ds dt is 1/r, r^2 = s^2 + t^2
+/// - 2 s t c + d^2 (Grover, "Inductance Calculations", of two straight
+/// filaments in any positions).
+double skewAntiderivative(double s, double t, double c, double sine, double d)
+{
+    const double r = std::sqrt(std::max(0.0, s * s + t * t - 2 * s * t * c + d * d));
+    double sum = 0;
+    // (Each term nought with its factor: s asinh(x/|s|) goes as s ln|s|.)
+    if (s != 0) sum += s * std::asinh((t - s * c) / std::sqrt(s * s * sine * sine + d * d));
+    if (t != 0) sum += t * std::asinh((s - t * c) / std::sqrt(t * t * sine * sine + d * d));
+    if (d > 0) sum -= d / sine * std::atan((s * t * sine * sine + d * d * c) / (d * sine * r));
+    return sum;
+}
+
+/// The double line integral of 1/r along two straight filaments not
+/// parallel, m: from \a p a length \a la along the unit vector \a u, and
+/// from \a q \a lb along \a v. Positive: ds dt, not dl.dl'.
+double skewPair(const Vector& p, const Vector& u, double la, const Vector& q, const Vector& v, double lb)
+{
+    const double c = u.dot(v);
+    const Vector n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    const double sine = n.norm();
+    const Vector w = q - p;
+    const double d = std::abs(w.dot(n)) / sine;
+    // The feet of the common perpendicular, sigma along the first and tau
+    // along the second: (w - sigma u + tau v) at right angles to both.
+    const double wu = w.dot(u), wv = w.dot(v), s2 = sine * sine;
+    const double sigma = (wu - c * wv) / s2, tau = (c * wu - wv) / s2;
+    const double s0 = -sigma, s1 = la - sigma, t0 = -tau, t1 = lb - tau;
+    return skewAntiderivative(s1, t1, c, sine, d) - skewAntiderivative(s0, t1, c, sine, d) - skewAntiderivative(s1, t0, c, sine, d)
+           + skewAntiderivative(s0, t0, c, sine, d);
+}
+
+/// The points of a run's cross-section and their weights, which sum to
+/// one, as offsets from its start: four across its width - or one, at its
+/// middle, where it has none - and \a up up its thickness, its bar's from
+/// its height or its rise's about it (four, or one half way up).
+std::vector<std::pair<Vector, double>> sectionOf(const Filament& f, int up)
+{
+    const Vector w = widthOf(f);
+    const auto rule = [](bool four) {
+        std::vector<std::pair<double, double>> r;
+        if (!four) return std::vector<std::pair<double, double>>{{0.0, 1.0}};
+        for (int i = 0; i < 4; ++i) r.emplace_back(kGaussAt[i], kGaussWeight[i]);
+        return r;
+    };
+    const double breadth = f.rise > 0 ? 0.0 : f.width, height = f.rise > 0 ? f.rise : f.bar;
+    const double base = f.rise > 0 ? 0.0 : 0.5 * f.bar;
+    std::vector<std::pair<Vector, double>> out;
+    for (const auto& [x, wx] : rule(breadth > 0))
+        for (const auto& [z, wz] : rule(height > 0 && up > 1))
+            out.push_back({w * (x * breadth) + Vector{0, 0, base + z * height}, wx * wz});
+    return out;
+}
+
+/// The least distance between two segments, from \a p along \a u for
+/// \a la and from \a q along \a v for \a lb, m.
+double segmentsApart(const Vector& p, const Vector& u, double la, const Vector& q, const Vector& v, double lb)
+{
+    const Vector w = p - q;
+    const double b = u.dot(v), d = u.dot(w), e = v.dot(w), den = 1 - b * b;
+    double s = den > 1e-12 ? std::clamp((b * e - d) / den, 0.0, la) : 0.0;
+    const double t = std::clamp(e + s * b, 0.0, lb);
+    s = std::clamp(t * b - d, 0.0, la);
+    return (w + u * s - v * t).norm();
+}
+
+/*!
+ * The double line integral of 1/r along runs \a a and \a b, not parallel,
+ * over their cross-sections, m (skewPair()): between their middles - a
+ * bar's half way up - where they are further apart than kNearWidths of their
+ * breadths and thicknesses; nearer, four points across each width and,
+ * where a bar is thick against how far apart they are (kThinBars), four up
+ * each thickness.
+ */
+double skewIntegral(const Filament& a, const Filament& b)
+{
+    const Vector da = directionOf(a), db = directionOf(b);
+    const double la = a.length(), lb = b.length();
+    const Vector pa = startOf(a), pb = startOf(b);
+    const auto middle = [](const Filament& f) { return Vector{0, 0, f.rise > 0 ? 0.0 : 0.5 * f.bar}; };
+    const Vector ma = pa + middle(a), mb = pb + middle(b);
+    const double apart = segmentsApart(ma, da, la, mb, db, lb), tallest = std::max(a.bar, b.bar);
+    if (apart > kNearWidths * std::max({breadthOf(a), breadthOf(b), tallest})) return skewPair(ma, da, la, mb, db, lb);
+    const int up = tallest > kThinBars * apart ? 4 : 1;
+    double sum = 0;
+    for (const auto& [oa, wa] : sectionOf(a, up))
+        for (const auto& [ob, wb] : sectionOf(b, up)) sum += wa * wb * skewPair(pa + oa, da, la, pb + ob, db, lb);
+    return sum;
+}
+
+} // namespace
+
 double alignedInductance(const Filament& a, const Filament& b)
 {
     const Vector da = directionOf(a), db = directionOf(b);
     const double along = da.dot(db);
-    if (std::abs(std::abs(along) - 1) < 1e-12) return std::abs(partialInductance(a, b));
+    if (alongOneAxis(a, b, along)) return std::abs(partialInductance(a, b));
+    // A run not in the plane, and another at an angle to it: Neumann's
+    // double integral itself, in closed form.
+    if (!(a.z0 == a.z1 && b.z0 == b.z1)) return kMu0 / (4 * M_PI) * skewIntegral(a, b);
     // The direction halfway between the two, the second made to point as
     // the first does; each run turned onto it about its own middle.
     const double flip = along < 0 ? -1.0 : 1.0;
@@ -686,13 +816,30 @@ QList<Filament> runsOf(const Mesh& mesh, const QList<Conductor>& conductors, con
         if (ends != nullptr) ends->append({a, b});
     }
 
-    // A via joins a cell of one metal to a cell of another: a run in z,
-    // which puts no flux through anything in the plane. (The full-wave
-    // solve makes its vias its own way, and asks for none of these: each
-    // is a search of every cell, a large mesh's vias a large part of it.)
+    // A via joins a cell of one metal to a cell of another: a run from the
+    // middle of the one to the middle of the other - in z where the two are
+    // one over the other -, its cells that land on the same two one run, as
+    // the full wave makes its vias (viaRunsOf()).
+    //
+    // Each of a via's cells a run straight up from its own middle, as they
+    // were, the current went in and out of the two metals' cells somewhere
+    // other than where their runs start, and a loop through two of them - up
+    // one, along a metal, down the other - was not the loop the runs drew:
+    // the least-energy current ran amperes round the via farms, the vias'
+    // cells and the metals' each a grid of its own beside the other. Two
+    // metal strips joined by via farms, 1 A in, had 9 to 20 A in their vias
+    // and an L up to 14 % under the same path drawn on one metal, up and
+    // down as the mesh was made finer; a spiral whose turns via farms join
+    // across read 4.59, 4.44, 4.24 and 4.45 nH at 6 to 12 cells across.
     // (The bins made at the first via cell: none without vias - the full
     //  wave's call, which asks for none.)
     std::optional<CellBins> binned;
+    struct ViaGroup {
+        int tail = -1, head = -1;
+        double metal = 0, z0 = 0, z1 = 0, sigma = 0;
+    };
+    QList<ViaGroup> groups;
+    QHash<QString, int> grouped;
     for (int v = 0; vias && v < mesh.cells.size(); ++v) {
         const MeshCell& cell = mesh.cells.at(v);
         const Layer* via = stack.named(cell.layer);
@@ -736,19 +883,40 @@ QList<Filament> runsOf(const Mesh& mesh, const QList<Conductor>& conductors, con
             if (offMetal != nullptr) ++*offMetal;
             continue;
         }
+        const int tail = za < zb ? a : b, head = za < zb ? b : a;
+        const QString key = QStringLiteral("%1|%2|%3").arg(cell.layer).arg(tail).arg(head);
+        if (const auto it = grouped.constFind(key); it != grouped.constEnd()) {
+            groups[it.value()].metal += cell.area * cell.share;
+            continue;
+        }
+        if (!(cell.area > 0) || !(cell.share > 0)) continue;
+        grouped.insert(key, int(groups.size()));
+        ViaGroup g;
+        g.tail = tail;
+        g.head = head;
+        g.metal = cell.area * cell.share;
+        g.z0 = std::min(za, zb);
+        g.z1 = std::max(za, zb);
+        g.sigma = via->sigma;
+        groups << g;
+    }
+    for (const ViaGroup& g : std::as_const(groups)) {
         Filament f;
-        f.from = f.to = cell.centre * micrometre;
-        f.z0 = std::min(za, zb);
-        f.z1 = std::max(za, zb);
+        f.from = mesh.cells.at(g.tail).centre * micrometre;
+        f.to = mesh.cells.at(g.head).centre * micrometre;
+        f.z0 = g.z0;
+        f.z1 = g.z1;
         // A via's cross-section is what it covers - a merged farm's metal,
         // its share of its footprint (Conductor::share); one side of it
         // stands for its breadth.
-        f.width = std::sqrt(std::max(0.0, cell.area * cell.share)) * micrometre;
+        f.width = std::sqrt(g.metal) * micrometre;
         f.thickness = f.width;
-        f.sigma = via->sigma;
+        // (Its resistance its height's: where it leans, the way across is in
+        //  the metals, whose own runs have it.)
+        f.sigma = g.sigma * f.length() / (g.z1 - g.z0);
         if (!(f.length() > 0) || !(f.width > 0)) continue;
         runs << f;
-        if (ends != nullptr) ends->append({za < zb ? a : b, za < zb ? b : a});
+        if (ends != nullptr) ends->append({g.tail, g.head});
     }
     return runs;
 }
@@ -1114,9 +1282,11 @@ namespace {
  *
  *     L_ab = (x_a x_b + y_a y_b + z_a z_b) K_ab
  *
- * K alignedInductance() in the plane and the vias' own partial inductance
- * between them. Neither is nought between a pair of its runs as L is
- * between two at right angles, which a cross approximation would take for
+ * K alignedInductance() (loopKernel()): in the plane, of the vias straight
+ * up their own partial inductance between them, and of a via that leans -
+ * the middle of the cell it leaves not under the middle of the one it
+ * reaches - in all three, Neumann's double integral. Neither is nought
+ * between a pair of its runs as L is between two at right angles, which a cross approximation would take for
  * a block done when it was half done. Two runs parallel or at right angles
  * - an axis-aligned mesh's every pair - have the dense solve's L to the
  * digit; two oblique ones Neumann's cosine times their aligned integral,
@@ -1149,11 +1319,13 @@ struct LoopL {
     }
 };
 
-/// The kernel of \a a and \a b, as LoopL holds it.
+/// The kernel of \a a and \a b, as LoopL holds it: alignedInductance(),
+/// of two vias straight up their own partial inductance, and of a via that
+/// leans and another run Neumann's double integral - the one kernel, whichever
+/// of the three parts it is held in.
 double loopKernel(const Filament& a, const Filament& b)
 {
-    const bool planar = a.z0 == a.z1 && b.z0 == b.z1;
-    return planar ? alignedInductance(a, b) : std::abs(partialInductance(a, b));
+    return alignedInductance(a, b);
 }
 
 /// \a runs' L held compressed into \a l, filled; false (and why) where it
@@ -1669,17 +1841,13 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
         QList<QList<std::pair<int, double>>> next(nn);
         for (int b = 0; b < nb; ++b) {
             const int a = nodeOf.value(ends.at(b).first), c = nodeOf.value(ends.at(b).second);
-            // (A via's run stands at the via, its length its height: the two
-            //  cells it joins, the nearest of each metal, may be a cell
-            //  apart in the plane. Counted as its height alone, a strip on M1
-            //  over a strip on M2, a via where they overlap and their cells
-            //  10 µm long, went from end to end in 391 µm of 400, and the
-            //  loop was refused as made wrong.)
-            double length = out.runs.at(b).length();
-            if (out.runs.at(b).z0 != out.runs.at(b).z1) {
-                const QPointF d = (mesh.cells.at(ends.at(b).first).centre - mesh.cells.at(ends.at(b).second).centre) * micrometre;
-                length = std::hypot(length, std::hypot(d.x(), d.y()));
-            }
+            // (A via's run goes from the middle of one cell to the middle of
+            //  the other, which may be a cell apart in the plane: its length
+            //  is that way. Counted as its height alone, a strip on M1 over a
+            //  strip on M2, a via where they overlap and their cells 10 µm
+            //  long, went from end to end in 391 µm of 400, and the loop was
+            //  refused as made wrong.)
+            const double length = out.runs.at(b).length();
             next[a].append({c, length});
             next[c].append({a, length});
         }
