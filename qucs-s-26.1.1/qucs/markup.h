@@ -96,6 +96,10 @@ public:
     /// half width more) taken away, and whether there was one. The change
     /// is not kept for undo(): changed() is, with what the strokes were.
     bool eraseAt(const QString& part, QPointF point, double reach);
+    /// The stroke on \a part numbered \a id taken away - an eraser that
+    /// finds it by other measures than its points (a 3D view's, on the
+    /// screen) -, and whether there was one; kept for undo() as eraseAt().
+    bool remove(const QString& part, int id);
     /// What the strokes were before a change made of several - an eraser
     /// dragged - kept for undo().
     void changed(const QList<Stroke>& before);

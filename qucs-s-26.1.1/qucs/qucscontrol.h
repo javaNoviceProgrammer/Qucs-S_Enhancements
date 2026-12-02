@@ -879,6 +879,10 @@ private:
     /// or with no 'path' the one in front; null where it names none (a 2D
     /// model's tool then), and why where one named could not be opened.
     Multiphysics3DDoc* fem3DocumentFor(const QJsonObject& args, QString* error);
+    /// fem_plot's pen on a 3D model ('pen', 'drawings', 'addressed', checked
+    /// by femPlot()), after what else it asks is shown: the pen and the
+    /// strokes as read_drawings reads them.
+    QJsonObject fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& args, bool penAsked, const QList<int>& addressedIds, bool addressedNone);
     QJsonObject fem3Describe(Multiphysics3DDoc* doc, const QJsonObject& args);
     QJsonObject fem3Model(const QJsonObject& args, Multiphysics3DDoc* doc);
     void fem3Build(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);

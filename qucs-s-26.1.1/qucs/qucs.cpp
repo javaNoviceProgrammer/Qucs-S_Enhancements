@@ -616,6 +616,12 @@ std::pair<quint64, QString> QucsApp::drawingsOf(const QString &file, quint64 kno
       const quint64 revision = fem->view()->drawing().revision();
       return {revision, revision == known ? QString() : penSaid(fem->drawingSentences(), fem->penButton(), "fem_plot")};
     }
+    // A 3D multiphysics model's view: its strokes read where they lay on
+    // its faces.
+    if (auto *fem3 = dynamic_cast<Multiphysics3DDoc *>(doc)) {
+      const quint64 revision = fem3->view()->drawing().revision();
+      return {revision, revision == known ? QString() : penSaid(fem3->drawingSentences(), fem3->penButton(), "fem_plot")};
+    }
     if (auto *deck = dynamic_cast<PptxDoc *>(doc)) {
       const quint64 revision = deck->view()->drawing().revision();
       return {revision, revision == known ? QString() : penSaid(qucs_s::markup::sentencesOf(deck->readDrawing(true), true), deck->penButton(), "show_pptx")};

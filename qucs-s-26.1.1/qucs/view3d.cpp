@@ -21,6 +21,7 @@
 
 #include <QContextMenuEvent>
 #include <QEvent>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -423,7 +424,7 @@ void View3D::invalidate()
     redraw();
 }
 
-void View3D::render(QImage& image, std::vector<int>* ids) const
+void View3D::render(QImage& image, std::vector<int>* ids, std::vector<float>* depthOut) const
 {
     const int W = image.width(), H = image.height();
     const double dpr = image.devicePixelRatio();
@@ -513,6 +514,7 @@ void View3D::render(QImage& image, std::vector<int>* ids) const
         if (!(a_scene.triangles[i].opacity < 1)) triangle(i, false);
     const std::vector<int> seeThrough = backToFront(c);
     if (ids) {
+        if (depthOut) *depthOut = depth;
         for (int i : seeThrough) triangle(std::size_t(i), true);
         return;
     }
@@ -669,6 +671,8 @@ void View3D::paintOverlay(QPainter& p, const QSizeF& size) const
             p.drawText(QRectF(8, at - 22, size.width() - 16, 16), Qt::AlignRight | Qt::AlignVCenter, l.title);
         }
     }
+    // What the pen drew, over all of it.
+    paintStrokes(p);
 }
 
 QImage View3D::picture(double scale)
@@ -738,6 +742,26 @@ void View3D::changeEvent(QEvent* event)
 
 void View3D::mousePressEvent(QMouseEvent* event)
 {
+    // With the pen up, the left button draws or erases, before it turns the
+    // model or picks.
+    if (a_pen && event->button() == Qt::LeftButton) {
+        event->accept();
+        if (a_inking || a_erasing) return;
+        setFocus(Qt::MouseFocusReason);
+        const qucs_s::markup::Pen pen = qucs_s::markup::currentPen();
+        if (pen.tool == qucs_s::markup::Tool::Eraser) {
+            a_erasing = true;
+            a_erased = false;
+            a_beforeErase = a_drawing.strokes();
+            eraseAt(event->position());
+        } else {
+            a_stroke = qucs_s::markup::begin(pen, penPart(), QPointF(), a_scale);
+            a_live = QPolygonF{event->position()};
+            a_inking = true;
+            redraw();
+        }
+        return;
+    }
     a_press = a_last = event->position().toPoint();
     a_button = event->button();
     a_dragged = false;
@@ -746,6 +770,18 @@ void View3D::mousePressEvent(QMouseEvent* event)
 
 void View3D::mouseMoveEvent(QMouseEvent* event)
 {
+    // The pen and the eraser follow every move, the least of them too.
+    if (a_inking) {
+        if (QLineF(a_live.last(), event->position()).length() >= qucs_s::markup::LeastStep) {
+            a_live << event->position();
+            redraw();
+        }
+        return;
+    }
+    if (a_erasing) {
+        eraseAt(event->position());
+        return;
+    }
     if (a_button == Qt::NoButton) return;
     const QPoint now = event->position().toPoint();
     const QPoint d = now - a_last;
@@ -766,6 +802,11 @@ void View3D::mouseMoveEvent(QMouseEvent* event)
 
 void View3D::mouseReleaseEvent(QMouseEvent* event)
 {
+    if ((a_inking || a_erasing) && event->button() == Qt::LeftButton) {
+        if (a_inking) endStroke();
+        else endInking();
+        return;
+    }
     const bool click = !a_dragged && event->button() == a_button && a_button == Qt::LeftButton;
     a_button = Qt::NoButton;
     if (click) emit clicked(idAt(event->position().toPoint()), event->position().toPoint(), event->modifiers());
@@ -785,4 +826,297 @@ void View3D::wheelEvent(QWheelEvent* event)
     invalidate();
     emit cameraChanged();
     event->accept();
+}
+
+// ----------------------------------------------------------------------
+// The pen
+
+bool View3D::event(QEvent* event)
+{
+    // The pen's Escape and Ctrl+Z before the window's: its Undo would take
+    // back an edit of the model, its Escape end what it is doing.
+    if (event->type() == QEvent::ShortcutOverride && (a_pen || a_inking || a_erasing)) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if ((key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier) || key->matches(QKeySequence::Undo)) {
+            event->accept();
+            return true;
+        }
+    }
+    return QWidget::event(event);
+}
+
+void View3D::keyPressEvent(QKeyEvent* event)
+{
+    // With the pen up, Ctrl+Z is its own; Escape lets go of the stroke
+    // being drawn, then puts the pen down - one thing at a time.
+    if (a_pen && event->matches(QKeySequence::Undo)) {
+        if (!a_inking && !a_erasing) undoDrawing();
+        return;
+    }
+    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && (a_inking || a_erasing || a_pen)) {
+        if (a_inking) {
+            a_inking = false;
+            a_live.clear();
+            a_stroke = qucs_s::markup::Stroke();
+            redraw();
+        } else if (a_erasing) {
+            endInking();
+        } else {
+            setPenActive(false);
+        }
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void View3D::setPenActive(bool active)
+{
+    if (active == a_pen) return;
+    a_pen = active;
+    // Put down mid-stroke: the stroke let go, what an eraser took kept.
+    if (!active) endInking();
+    // (A turn the left button began goes on no further.)
+    if (active) a_button = Qt::NoButton;
+    setCursor(active ? Qt::CrossCursor : Qt::ArrowCursor);
+    emit penActiveChanged(active);
+}
+
+void View3D::endInking()
+{
+    if (!a_inking && !a_erasing) return;
+    if (a_erasing && a_erased) a_drawing.changed(a_beforeErase);
+    const bool changed = a_erasing && a_erased;
+    a_inking = a_erasing = a_erased = false;
+    a_live.clear();
+    a_stroke = qucs_s::markup::Stroke();
+    a_beforeErase.clear();
+    redraw();
+    if (changed) emit drawingChanged();
+}
+
+QPointF View3D::pixelOf(const Vec3& q) const
+{
+    const Projected s = project(q, camera(), width(), height(), 1);
+    return QPointF(s.x, s.y);
+}
+
+const View3D::Ink* View3D::inkOf(int id) const
+{
+    const auto it = a_ink.constFind(id);
+    return it == a_ink.constEnd() ? nullptr : &it.value();
+}
+
+void View3D::endStroke()
+{
+    const QPolygonF pixels = a_live;
+    qucs_s::markup::Stroke stroke = a_stroke;
+    a_inking = false;
+    a_live.clear();
+    a_stroke = qucs_s::markup::Stroke();
+    if (pixels.isEmpty()) {
+        redraw();
+        return;
+    }
+    // What lies under it: the faces and their depth, as the view shows them
+    // now (the CPU's, either way).
+    const qreal dpr = devicePixelRatioF();
+    QImage image((QSizeF(size()) * dpr).toSize(), QImage::Format_RGB32);
+    image.setDevicePixelRatio(dpr);
+    std::vector<int> ids;
+    std::vector<float> depth;
+    render(image, &ids, &depth);
+    const int W = image.width(), H = image.height();
+    const Camera c = camera();
+    const double w = width(), h = height(), k = a_scale;
+    const int n = int(pixels.size());
+    // Each point's depth along the view - orthographic, toward the eye
+    // from the centre; in perspective, the distance from the eye -, the
+    // face's where one is under it.
+    // (Where a face is under it, at the middle of the pixel its depth is
+    // of: on the face, not a slope's half a pixel off it.)
+    std::vector<double> along(std::size_t(n), std::numeric_limits<double>::quiet_NaN());
+    QPolygonF where = pixels;
+    Ink ink;
+    ink.faces.assign(std::size_t(n), -1);
+    for (int i = 0; i < n; ++i) {
+        const int x = int(pixels[i].x() * dpr), y = int(pixels[i].y() * dpr);
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const std::size_t at = std::size_t(y) * std::size_t(W) + std::size_t(x);
+        const float z = depth.empty() ? -std::numeric_limits<float>::infinity() : depth[at];
+        if (!std::isfinite(z)) continue;
+        along[std::size_t(i)] = c.eye > 0 ? 1.0 / double(z) : double(z);
+        ink.faces[std::size_t(i)] = ids[at];
+        where[i] = QPointF(x + 0.5, y + 0.5) / dpr;
+    }
+    // Off the model: between its neighbours' depths along the stroke, the
+    // nearest's beyond its last; with none, the centre's.
+    int last = -1;
+    for (int i = 0; i < n; ++i) {
+        if (std::isnan(along[std::size_t(i)])) continue;
+        for (int j = last + 1; j < i; ++j)
+            along[std::size_t(j)] = last < 0 ? along[std::size_t(i)]
+                                             : along[std::size_t(last)] + (along[std::size_t(i)] - along[std::size_t(last)]) * (j - last) / double(i - last);
+        last = i;
+    }
+    for (int j = last + 1; j < n; ++j) along[std::size_t(j)] = last < 0 ? (c.eye > 0 ? c.eye : 0.0) : along[std::size_t(last)];
+    // (A point of the widget at \a a along the view, on the model.)
+    const auto onModel = [&](QPointF pixel, double a) {
+        const double f = c.eye > 0 ? c.eye / a : 1;
+        const double x = (pixel.x() - w / 2) / (k * f), y = (h / 2 - pixel.y()) / (k * f), t = c.eye > 0 ? c.eye - a : a;
+        return a_center + c.right * x + c.up * y + c.toward * t;
+    };
+    ink.points.reserve(std::size_t(n));
+    for (int i = 0; i < n; ++i) {
+        const double a = along[std::size_t(i)];
+        ink.points.push_back(onModel(where[i], a));
+        ink.sizes.push_back(c.eye > 0 ? a / c.eye : 1.0);
+    }
+    // The faces that show, and those it goes round: of each, the share of
+    // what shows of it that lies inside it closed - and what shows inside
+    // it, on a grid.
+    QPolygonF ring;
+    if (n >= 3)
+        for (const QPointF& q : pixels) ring << q * dpr;
+    const QRect box = n >= 3 ? ring.boundingRect().toAlignedRect().intersected(QRect(0, 0, W, H)) : QRect();
+    std::unordered_map<int, int> in, all;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int id = ids[std::size_t(y) * std::size_t(W) + std::size_t(x)];
+            if (id < 0) continue;
+            ++all[id];
+            if (box.contains(x, y) && ring.containsPoint(QPointF(x + 0.5, y + 0.5), Qt::OddEvenFill)) ++in[id];
+        }
+    for (const auto& [id, count] : all) ink.visible.push_back(id);
+    std::sort(ink.visible.begin(), ink.visible.end());
+    for (const auto& [id, count] : in) ink.inside.emplace_back(id, double(count) / double(all[id]));
+    std::sort(ink.inside.begin(), ink.inside.end(), [](const auto& a, const auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+    if (!box.isEmpty() && !depth.empty()) {
+        constexpr int grid = 24;
+        for (int i = 0; i < grid; ++i)
+            for (int j = 0; j < grid; ++j) {
+                const QPointF q(box.left() + box.width() * (i + 0.5) / grid, box.top() + box.height() * (j + 0.5) / grid);
+                const int x = int(q.x()), y = int(q.y());
+                if (x < 0 || y < 0 || x >= W || y >= H || !ring.containsPoint(q, Qt::OddEvenFill)) continue;
+                const float z = depth[std::size_t(y) * std::size_t(W) + std::size_t(x)];
+                if (!std::isfinite(z)) continue;
+                ink.within.push_back(onModel(QPointF(x + 0.5, y + 0.5) / dpr, c.eye > 0 ? 1.0 / double(z) : double(z)));
+            }
+    }
+    // Its points as drawn on the screen, in its measures (over the scale,
+    // y up): its gesture's.
+    stroke.points.clear();
+    for (const QPointF& q : pixels) stroke.points << QPointF(q.x() / k, -q.y() / k);
+    a_drawing.add(stroke);
+    a_ink.insert(a_drawing.strokes().last().id, std::move(ink));
+    redraw();
+    emit drawingChanged();
+}
+
+void View3D::eraseAt(QPointF pixel)
+{
+    bool erased = false;
+    for (bool again = true; again;) {
+        again = false;
+        const QList<qucs_s::markup::Stroke>& strokes = a_drawing.strokes();
+        for (int i = int(strokes.size()) - 1; i >= 0 && !again; --i) {
+            const qucs_s::markup::Stroke& s = strokes.at(i);
+            const Ink* ink = inkOf(s.id);
+            if (s.on != penPart() || !ink || ink->points.empty()) continue;
+            const double near = qucs_s::markup::EraserReach + s.width * a_scale / 2;
+            QPointF before = pixelOf(ink->points.front());
+            bool hit = QLineF(before, pixel).length() <= near;
+            for (std::size_t k = 1; k < ink->points.size() && !hit; ++k) {
+                const QPointF now = pixelOf(ink->points[k]);
+                // (Its distance from the segment.)
+                const QPointF d = now - before;
+                const double l2 = d.x() * d.x() + d.y() * d.y();
+                const double u = l2 > 0 ? std::clamp(((pixel.x() - before.x()) * d.x() + (pixel.y() - before.y()) * d.y()) / l2, 0.0, 1.0) : 0;
+                hit = QLineF(before + d * u, pixel).length() <= near;
+                before = now;
+            }
+            if (hit) again = erased = a_drawing.remove(penPart(), s.id);
+        }
+    }
+    if (erased) {
+        a_erased = true;
+        redraw();
+        emit drawingChanged();
+    }
+}
+
+bool View3D::drawThrough(const QList<QPointF>& pixels, const qucs_s::markup::Pen& pen)
+{
+    if (pixels.isEmpty()) return false;
+    endInking();
+    if (pen.tool == qucs_s::markup::Tool::Eraser) {
+        a_erasing = true;
+        a_erased = false;
+        a_beforeErase = a_drawing.strokes();
+        for (const QPointF& q : pixels) eraseAt(q);
+        const bool erased = a_erased;
+        endInking();
+        return erased;
+    }
+    a_stroke = qucs_s::markup::begin(pen, penPart(), QPointF(), a_scale);
+    a_live = QPolygonF(pixels.toVector());
+    a_inking = true;
+    endStroke();
+    return true;
+}
+
+bool View3D::undoDrawing()
+{
+    if (!a_drawing.undo()) return false;
+    redraw();
+    emit drawingChanged();
+    return true;
+}
+
+bool View3D::clearDrawing()
+{
+    endInking();
+    if (!a_drawing.clear()) return false;
+    redraw();
+    emit drawingChanged();
+    return true;
+}
+
+int View3D::setAddressed(const QList<int>& ids, bool addressed)
+{
+    const int changed = a_drawing.setAddressed(penPart(), ids, addressed);
+    if (changed > 0) {
+        redraw();
+        emit drawingChanged();
+    }
+    return changed;
+}
+
+void View3D::paintStrokes(QPainter& p) const
+{
+    // Each stroke where its ink shows now - as broad as it was drawn at the
+    // zoom it was drawn at, turning and zooming with the model -, then the
+    // one being drawn, where the pointer took it.
+    QList<qucs_s::markup::Stroke> shown;
+    const Camera c = camera();
+    const double w = width(), h = height();
+    for (const qucs_s::markup::Stroke& s : a_drawing.strokes()) {
+        const Ink* ink = inkOf(s.id);
+        if (s.on != penPart() || !ink) continue;
+        qucs_s::markup::Stroke one = s;
+        one.points.clear();
+        for (const Vec3& q : ink->points) {
+            const Projected at = project(q, c, w, h, 1);
+            // (In perspective, a point behind the eye left out.)
+            if (c.eye > 0 && at.e < nearest(c)) continue;
+            one.points << QPointF(at.x, at.y);
+        }
+        if (!one.points.isEmpty()) shown << one;
+    }
+    if (a_inking && !a_live.isEmpty()) {
+        qucs_s::markup::Stroke one = a_stroke;
+        one.points = a_live;
+        shown << one;
+    }
+    if (shown.isEmpty()) return;
+    qucs_s::markup::paint(p, shown, [](QPointF q) { return q; }, a_scale);
 }

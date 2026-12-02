@@ -298,6 +298,24 @@ public:
     QString exportAnimation(const QString& path, int frames = 0);
     /// The view bar's Play.
     QToolButton* playButton() const { return a_playButton; }
+    /// The view bar's pen, as the other viewers have it: taken up, a drag
+    /// draws on the model, each stroke laid on its faces.
+    qucs_s::markup::PenButton* penButton() const { return a_penButton; }
+    /// What the pen drew, for Claude: each stroke as markup::readingOf()
+    /// begins it, its box in the geometry's unit (x, y, z), and by its
+    /// gesture what it marks - the boundaries (by the numbers the model's
+    /// selections use, the domains either side named) its points lay on as
+    /// it was drawn: a ring's "around" (at least half of what showed of a
+    /// face inside it) and "around part of"; a dot's or a mark's "on"; a
+    /// corner's "at"; a line's or an arrow's "from" and "points at", an
+    /// arrow's "tip" and "tail"; a highlighter's "highlights". \a points:
+    /// its points, simplified, in the geometry's unit.
+    QJsonArray readDrawing(bool points) const;
+    /// The readings a sentence each, a line each, for a prompt - the latest
+    /// \a most, those marked addressed left out and named.
+    QString drawingSentences(int most = 30) const;
+    /// The geometry's unit ("mm", "µm"; empty: none built).
+    QString geometryUnit() const;
     /// \a frames as an animated PNG, each shown \a delayMs: its bytes, or
     /// none and why.
     static QByteArray apngOf(const std::vector<QImage>& frames, int delayMs, QString* error = nullptr);
@@ -402,6 +420,9 @@ private:
     AnimationState a_anim;
     QTimer* a_animTimer = nullptr;
     QToolButton* a_playButton = nullptr;
+    qucs_s::markup::PenButton* a_penButton = nullptr;
+    /// The pen's menu as the drawing is.
+    void updatePen();
     /// The solution an animation is of: the plot group's point's, or the tab's.
     qucs_s::fem::Solution3* animatedSolution() const;
     /// \a lo, \a hi a plot's (\a key) range: the widest seen while its
@@ -410,6 +431,18 @@ private:
     /// The Play button as what is shown can be animated.
     void updatePlayButton();
     PlotCache a_plotCache;
+    /// The values the view colours, as last drawn - the expression, its
+    /// unit, and the solution, snapshot and phase they were read at -, for
+    /// the pen's readings; none on a deformed shape.
+    struct Shown {
+        std::weak_ptr<qucs_s::fem::Solution3> solution;
+        int snapshot = -1;
+        double phase = 0;
+        QString text;
+        qucs_s::fem::Expression e;
+        qucs_s::fem::DisplayUnit unit;
+    };
+    std::optional<Shown> a_shown;
     bool a_closed = false;
 
     Show a_show = Show::Geometry;
