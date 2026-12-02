@@ -128,6 +128,7 @@ private slots:
     void aFitAlongACurvedValley();
     void aFitFromItsUpperBound_data();
     void aFitFromItsUpperBound();
+    void aFitThroughNoise();
     void aSwarmKeepsItsOwnBest();
     void theSurrogateLooksWhereItExpectsBetter();
     void anEarlyFrontHoldsOnlyItsFirstRank();
@@ -599,6 +600,52 @@ void TestOptimizerCore::aFitFromItsUpperBound()
 // With only the swarm's best to go to, a swarm falls into the first valley it
 // finds. A run says little; forty seeds at what is spent the same say it: a mean
 // of 6.6 here, and 9.9 without a particle's own best.
+// A target through a residual that steps by up to 0.3 % from one cell of 1e-5
+// of the range to the next, as a mesh remade for every candidate makes it -
+// C = 1/d, d = 0.3 * 10^u, to C = 1: Levenberg-Marquardt's forward difference,
+// 0.001 of the range, read the steps for the slope and it "converged" 6 %
+// short. It widens the difference and says so; a fit whose targets cannot
+// all be met still ends at its minimum, unwidened and unsaid.
+void TestOptimizerCore::aFitThroughNoise()
+{
+    auto noise = [](double u) {
+        const double cell = std::floor(u / 1e-5);
+        const double r = std::sin(cell * 12.9898) * 43758.5453;
+        return 0.003 * (2 * (r - std::floor(r)) - 1);
+    };
+    Function e;
+    e.f = [&noise](const Point& u, Evaluated& r) {
+        const double miss = (1 + noise(u[0])) / (0.3 * std::pow(10.0, u[0])) - 1;
+        r.residuals = {miss};
+        r.objective = miss * miss;
+    };
+    SearchProblem p;
+    p.names = QStringList{QStringLiteral("d")};
+    p.start = {std::log10(2 / 0.3)};
+    p.residuals = 1;
+    SearchOptions o;
+    o.method = QStringLiteral("lm");
+    o.maxIter = 60;
+    const SearchOutcome out = search(p, o, e);
+    const double d = 0.3 * std::pow(10.0, out.best[0]);
+    QVERIFY2(std::abs(d - 1) < 0.01 && out.cost < 1e-4, qPrintable(QStringLiteral("d %1: ").arg(d) + said(out)));
+    QVERIFY2(out.notes.join(QLatin1Char(' ')).contains(QLatin1String("the finite difference was widened from 0.001")), qPrintable(said(out)));
+    QVERIFY2(out.evaluations < 80, qPrintable(said(out)));
+    // Two targets that pull apart, no noise: their least squares at 0.4.
+    Function apart;
+    apart.f = [](const Point& u, Evaluated& r) {
+        r.residuals = {u[0] - 0.2, u[0] - 0.6};
+        r.objective = (u[0] - 0.2) * (u[0] - 0.2) + (u[0] - 0.6) * (u[0] - 0.6);
+    };
+    SearchProblem q = p;
+    q.start = {0.9};
+    q.residuals = 2;
+    const SearchOutcome least = search(q, o, apart);
+    QCOMPARE(least.status, SearchStatus::Converged);
+    QVERIFY2(std::abs(least.best[0] - 0.4) < 1e-6, qPrintable(said(least)));
+    QVERIFY2(!least.notes.join(QLatin1Char(' ')).contains(QLatin1String("widened")), qPrintable(said(least)));
+}
+
 void TestOptimizerCore::aSwarmKeepsItsOwnBest()
 {
     double sum = 0;

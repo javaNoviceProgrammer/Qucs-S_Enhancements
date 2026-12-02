@@ -1248,10 +1248,17 @@ void Search::nelderMead(Vec& ubest, double& fbest)
 
 // -------------------------------------------------------- Levenberg-Marquardt
 
+// (Where no step lowers the cost, its finite difference is widened eight
+// times at a time, up to 0.064 of the range, before that is taken for a
+// minimum - ngspice's stops at once: a residual that moves by more than its
+// slope over the difference - a mesh remade at every candidate does, by some
+// tenths of a percent - gave a Jacobian of its noise, and a fit "converged"
+// 6 % from its target. Said where a wider one then found a step.)
 void Search::levenbergMarquardt(Vec& ubest, double& fbest)
 {
     const std::size_t m = std::size_t(m_problem.residuals) + (m_alActive ? std::size_t(m_ncside) : 0);
-    const double h = m_options.fdStep > 0 ? m_options.fdStep : 1e-3;
+    const double h0 = m_options.fdStep > 0 ? m_options.fdStep : 1e-3;
+    double h = h0, helped = 0;
     Vec u(std::size_t(n), 0.0), r0, rj, g(std::size_t(n), 0.0), A(std::size_t(n) * std::size_t(n)), delta, unew(std::size_t(n), 0.0);
     std::vector<Vec> J(m, Vec(std::size_t(n), 0.0));
     double lambda = 1e-3;
@@ -1321,6 +1328,7 @@ void Search::levenbergMarquardt(Vec& ubest, double& fbest)
                 u = unew;
                 r0 = rj;
                 accepted = true;
+                if (h > h0) helped = h;
                 lambda *= 0.3;
                 if (lambda < 1e-12) lambda = 1e-12;
             } else {
@@ -1331,7 +1339,13 @@ void Search::levenbergMarquardt(Vec& ubest, double& fbest)
         if (m_status == SearchStatus::Interrupted) break;
         if (!accepted) {
             // No step of any length lowers the cost: a minimum to within the
-            // finite-difference accuracy, which is what convergence means here.
+            // finite-difference accuracy, which is what convergence means here
+            // - once the difference is as wide as it is let be.
+            if (h < 0.064 * (1 - 1e-9)) {
+                h = std::min(h * 8, 0.064);
+                lambda = 1e-3;
+                continue;
+            }
             m_status = SearchStatus::Converged;
             break;
         }
@@ -1342,6 +1356,11 @@ void Search::levenbergMarquardt(Vec& ubest, double& fbest)
             break;
         }
     }
+    if (helped > 0)
+        m_notes << tr("the finite difference was widened from %1 to %2 of the range: no step lowered the cost at the narrower one - "
+                      "the objective moves by more than its slope over it (a mesh remade for every candidate does)")
+                       .arg(h0)
+                       .arg(helped);
     ubest = u;
     fbest = cost0;
 }
