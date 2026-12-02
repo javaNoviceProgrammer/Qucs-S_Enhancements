@@ -1873,16 +1873,38 @@ void Model::normalise()
         for (Node& c : n.children) unique(c);
     };
     unique(root);
+    // A node with no tag - a file written by hand or by a script - one of
+    // its kind's: a tool names nodes by tag, and rf25_edit's "p1", found by
+    // its label, was then looked up by its empty tag and set the ground,
+    // the first node without one. (A number counted on by prefix: newTag()
+    // walks the tree, once for each of a layout's thousands of shapes.)
+    QHash<QString, int> next;
+    std::function<void(Node&)> untagged = [&](Node& n) {
+        if (n.tag.isEmpty()) {
+            const NodeKind* k = nodeKind(n.type);
+            const QString prefix = k != nullptr && !k->prefix.isEmpty() ? k->prefix : QStringLiteral("n");
+            int& i = next[prefix];
+            QString t;
+            do t = prefix + QString::number(++i);
+            while (tags.contains(t));
+            n.tag = t;
+            tags.insert(t);
+        }
+        for (Node& c : n.children) untagged(c);
+    };
+    untagged(root);
 }
 
 Node* Model::find(const QString& tag)
 {
-    return root.find(tag);
+    // (Every node has a tag: an empty one names none, not the first
+    //  without one.)
+    return tag.isEmpty() ? nullptr : root.find(tag);
 }
 
 const Node* Model::find(const QString& tag) const
 {
-    return root.find(tag);
+    return tag.isEmpty() ? nullptr : root.find(tag);
 }
 
 Node* Model::parentOf(const QString& tag, int* index)

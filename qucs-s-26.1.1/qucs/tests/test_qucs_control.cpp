@@ -3826,6 +3826,37 @@ private slots:
         QVERIFY(failed(notRf));
     }
 
+    // A model written by a script, its nodes with no tags: rf25_edit's
+    // "p1" sets the port labelled p1. It set the ground: found by its label,
+    // the port was looked up again by its empty tag, and the first node
+    // without one is the ground ("rf_ground has no property 'calibrate'").
+    void rf25EditFindsAnUntaggedNodeByItsLabel()
+    {
+        const QString ws = QucsSettings.qucsWorkspaceDir.absolutePath();
+        QVERIFY(QDir().mkpath(ws + "/rfx"));
+        const QString model = ws + "/rfx/untagged.qrf25";
+        QFile f(model);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write("{\"format\": \"qucs-s rf 2.5d 1\", \"tree\": {\"type\": \"rf_model\", \"children\": ["
+                "{\"type\": \"rf_stack\", \"children\": ["
+                "{\"type\": \"rf_ground\", \"label\": \"g1\"}, {\"type\": \"rf_substrate\", \"label\": \"d1\"},"
+                "{\"type\": \"rf_metal\", \"label\": \"t1\"}]},"
+                "{\"type\": \"rf_ports\", \"children\": ["
+                "{\"type\": \"rf_edge_port\", \"label\": \"p1\", \"properties\": {\"conductor\": \"t1\"}},"
+                "{\"type\": \"rf_edge_port\", \"label\": \"p2\", \"properties\": {\"conductor\": \"t1\"}}]}]}}");
+        f.close();
+        const QJsonObject set = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "p1"}, {"properties", QJsonObject{{"calibrate", true}}}}, 60000);
+        QVERIFY2(!failed(set), qPrintable(text(set)));
+        auto* doc = qobject_cast<RF25Doc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        const QString tag = json(set).toObject().value("node").toString();
+        const qucs_s::rf25::Node* port = doc->model().find(tag);
+        QVERIFY2(port != nullptr && port->label == QLatin1String("p1") && port->type == QLatin1String("rf_edge_port"), qPrintable(tag));
+        const QJsonValue calibrate = port->props.value(QStringLiteral("calibrate"));
+        QVERIFY2(calibrate.toBool() || calibrate.toString() == QLatin1String("true"), qPrintable(text(set)));
+        QVERIFY(!failed(call("close_document", {{"path", model}, {"unsaved", "discard"}}, 30000)));
+    }
+
     // Claude's tools for RF 2.5D's analyses (phase 8 of its optimization),
     // on the shipped microstrip: rf25_edit adds a Parametric Sweep and sets
     // it, refusing a kind, a property or a node there is not; rf25_sweep runs
