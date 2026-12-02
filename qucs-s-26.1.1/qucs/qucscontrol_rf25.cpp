@@ -2000,7 +2000,7 @@ QJsonObject QucsControl::rf25Edit(const QJsonObject& args)
     } else if (action == QLatin1String("set") || action == QLatin1String("remove")) {
         const QString nodeText = args.value(QLatin1String("node")).toString().trimmed();
         const rf::Node* named = nodeNamed(m, nodeText);
-        if (named == nullptr) return errorResult(tr("There is no node %1.").arg(nodeText));
+        if (named == nullptr || named->tag.isEmpty()) return errorResult(tr("There is no node %1.").arg(nodeText));
         tag = named->tag;
         if (action == QLatin1String("remove")) {
             QString error;

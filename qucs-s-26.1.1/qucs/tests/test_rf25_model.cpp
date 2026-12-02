@@ -174,6 +174,32 @@ private slots:
         QVERIFY(!second.isEmpty());
         QCOMPARE(m->find(first)->label, QStringLiteral("M1"));
         QCOMPARE(m->find(second)->label, QStringLiteral("M2"));
+
+        // Nodes with no tag at all, as a script writes them: each one of
+        // its own, and an empty tag finds none. (rf25_edit's "p1", found by
+        // its label, was looked up by its empty tag and set the ground, the
+        // first node without one.)
+        const QByteArray bare =
+            "{\"format\": \"qucs-s rf 2.5d 1\", \"tree\": {\"type\": \"rf_model\", \"children\": ["
+            "{\"type\": \"rf_stack\", \"children\": ["
+            "{\"type\": \"rf_ground\", \"label\": \"g1\"}, {\"type\": \"rf_substrate\", \"label\": \"d1\"},"
+            "{\"type\": \"rf_metal\", \"label\": \"t1\"}]},"
+            "{\"type\": \"rf_ports\", \"children\": ["
+            "{\"type\": \"rf_edge_port\", \"label\": \"p1\"}, {\"type\": \"rf_edge_port\", \"label\": \"p2\"}]}]}}";
+        const std::optional<rf::Model> b = rf::Model::fromJson(bare, &why);
+        QVERIFY2(b.has_value(), qPrintable(why));
+        QSet<QString> tags;
+        int nodes = 0;
+        std::function<void(const rf::Node&)> walk = [&](const rf::Node& n) {
+            ++nodes;
+            QVERIFY2(!n.tag.isEmpty(), qPrintable(n.type));
+            tags.insert(n.tag);
+            QCOMPARE(b->find(n.tag), &n);
+            for (const rf::Node& c : n.children) walk(c);
+        };
+        walk(b->root);
+        QCOMPARE(int(tags.size()), nodes);
+        QVERIFY(b->find(QString()) == nullptr);
     }
 
     // A node made is named one past the highest of its stem in use, by any
