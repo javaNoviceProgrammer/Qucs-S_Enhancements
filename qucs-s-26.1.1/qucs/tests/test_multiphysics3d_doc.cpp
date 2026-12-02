@@ -3440,6 +3440,8 @@ private slots:
         Multiphysics3DDoc* doc = open(copyOf(QStringLiteral("extruded_ring.qfem3d")));
         QVERIFY(doc && doc->waitForIdle());
         View3D* view = doc->view();
+        // (Run at a scale of 2 too, by its own ctest entry: its ratio that.)
+        if (qEnvironmentVariable("QT_SCALE_FACTOR") == QLatin1String("2")) QCOMPARE(view->devicePixelRatioF(), 2.0);
         view->viewFrom(View3D::Preset::Top);
         qucs_s::markup::setCurrentPen(qucs_s::markup::Pen());
         auto* pen = doc->findChild<qucs_s::markup::PenButton*>(QStringLiteral("mp3Pen"));
@@ -3501,6 +3503,11 @@ private slots:
         QVERIFY(r.value(QStringLiteral("points")).toArray().at(0).toArray().size() == 3);
         const QString said = doc->drawingSentences();
         QVERIFY2(said.contains(QStringLiteral("the 3D model, stroke 1")) && said.contains(boundary), qPrintable(said));
+        // The prompt's note: those sentences, once, the pen said still up.
+        const auto [revision, told] = app->drawingsOf(doc->getDocName(), 0);
+        QVERIFY(revision > 0);
+        QVERIFY2(told.startsWith(said) && told.contains(QStringLiteral("fem_plot's pen: false puts it down")), qPrintable(told));
+        QVERIFY(app->drawingsOf(doc->getDocName(), revision).second.isEmpty());
         // The eraser takes the dot where it shows now; Undo gives it back.
         qucs_s::markup::Pen eraser;
         eraser.tool = qucs_s::markup::Tool::Eraser;
@@ -3508,6 +3515,7 @@ private slots:
         QCOMPARE(int(view->drawing().strokes().size()), 1);
         QVERIFY(view->undoDrawing());
         QCOMPARE(int(view->drawing().strokes().size()), 2);
+        QVERIFY(app->drawingsOf(doc->getDocName(), revision).second.contains(QStringLiteral("the 3D model, stroke 1")));
         // Escape puts the pen down, the button with it; a drag turns again.
         QTest::keyClick(view, Qt::Key_Escape);
         QVERIFY(!view->penActive() && !pen->isChecked());
@@ -3558,6 +3566,7 @@ private slots:
         QVERIFY2(block->solution() && !block->solutionStale(), qPrintable(block->messages().join(QStringLiteral("\n"))));
         QCOMPARE(block->show(), Multiphysics3DDoc::Show::Solution);
         View3D* view = block->view();
+        if (qEnvironmentVariable("QT_SCALE_FACTOR") == QLatin1String("2")) QCOMPARE(view->devicePixelRatioF(), 2.0);
         const Topology3& t = *block->geometry().topology;
         const double size = t.bounds.diagonal();
         const qucs_s::markup::Pen pen;

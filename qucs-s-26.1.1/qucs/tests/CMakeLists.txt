@@ -423,6 +423,14 @@ qucs_add_test(test_multiphysics_doc)
 qucs_add_test(test_multiphysics_optimize)
 qucs_add_test(test_multiphysics_converge)
 qucs_add_test(test_multiphysics3d_doc)
+# (The pen's tests again at a device pixel ratio of 2, a Retina display's:
+# the view's ids and depth are in device pixels, its strokes in the
+# widget's - at 1 the two are alike, and a stroke read off the wrong
+# pixels passes.)
+add_test(NAME test_multiphysics3d_doc_pen_ratio2 COMMAND test_multiphysics3d_doc thePenDrawsOnTheModel thePenReadsWhatItMarks)
+set_tests_properties(test_multiphysics3d_doc_pen_ratio2 PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2;ASAN_OPTIONS=detect_leaks=0;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1;QUCS_CLAUDE=/nonexistent/claude;QUCS_GH=/nonexistent/gh"
+  TIMEOUT 300)
 qucs_add_test(test_multiphysics_view)
 qucs_add_test(test_view3d)
 # (The window's multiphysics end to end - every physics' examples solved:
