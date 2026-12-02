@@ -7362,11 +7362,11 @@ QStringList returnSharesOf(const FullWave& solved)
         // (Returns tied to each other elsewhere carry a loop's current
         //  through the tie besides the port's: each column's current is
         //  then mostly that loop's, not a share of the return.)
-        if (const double round = returnsCirculating(solved.returnsOf.at(p)); round > 0.25) {
+        if (const double round = returnsCirculating(solved.returnsOf.at(p)); round > kReturnsCirculatingSaid) {
             QStringList each;
             for (const PortReturn& r : solved.returnsOf.at(p))
                 each << tr("%1 A on %2").arg(std::abs(r.share), 0, 'g', 4).arg(r.name);
-            out << tr("At %1 GHz %2's returns carry %3 A round between them for each ampere into it, through what ties them "
+            out << tr("At %1 GHz %2's returns carry at least %3 A round between them for each ampere into it, through what ties them "
                       "elsewhere (the ground plane by vias, or one another): what each carries, %4, is not its share of the "
                       "port's return.")
                        .arg(top / 1e9, 0, 'g', 4)

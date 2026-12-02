@@ -3111,6 +3111,10 @@ private slots:
         QVERIFY(returns.at(0).toObject().value("cells").toInt() > 0);
         for (const QJsonValue& r : returns)
             QVERIFY2(std::abs(r.toObject().value("share").toDouble() - 0.5) < 1e-5, qPrintable(QString::fromUtf8(QJsonDocument(returns).toJson())));
+        // Two tips' halves in phase: no loop round them, and the shares are
+        // the return's.
+        QVERIFY2(std::abs(p1.value("circulating").toDouble()) < 1e-3 && p1.value("shares are the return's").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(p1).toJson())));
         // show_layout draws the terminals and each port's lines to its
         // returns, and says so.
         const QJsonObject shown = json(call("show_layout", {{"path", ws + "/rf/gsg.qrf25"}}, 60000)).toObject();
@@ -4239,6 +4243,16 @@ private slots:
         QCOMPARE(kept.value("tolerance").toDouble(), 1e-5);
         QVERIFY2(kept.value("memory MB").toDouble() > 0 && kept.value("iterations").toInt() > 0 && kept.value("residual").toDouble() <= 1e-10,
                  qPrintable(QJsonDocument(kept).toJson()));
+        // Reciprocal within what a compressed solve holds it to: its
+        // tolerance and GMRES's residual, ten times - not a dense solve's
+        // rounding.
+        {
+            const QJsonObject c = held.value("checks").toObject();
+            QVERIFY2(std::abs(c.value("reciprocal within").toDouble() - 10 * std::max(1e-5, kept.value("residual").toDouble())) < 1e-12
+                         && c.value("reciprocal within, of").toString() == QStringLiteral("the compressed solve's tolerance and residual, ten times")
+                         && c.value("reciprocal").toBool() == (c.value("S asymmetry").toDouble() <= c.value("reciprocal within").toDouble()),
+                     qPrintable(QString::fromUtf8(QJsonDocument(c).toJson(QJsonDocument::Compact))));
+        }
         const QJsonArray denseDb = s.value("dB").toArray(), heldDb = held.value("s matrix").toObject().value("dB").toArray();
         for (int i = 0; i < 2; ++i)
             for (int j = 0; j < 2; ++j)
@@ -4308,6 +4322,7 @@ private slots:
         {
             const QJsonObject c = de.value("checks").toObject();
             QVERIFY2(c.value("reciprocal within").toDouble() == 1e-4 && c.value("reciprocal within, of").toString().contains("de-embedding")
+                         && !c.value("reciprocal within, of").toString().contains("dense solve's rounding")
                          && c.value("reciprocal").toBool() == (c.value("S asymmetry").toDouble() <= 1e-4),
                      qPrintable(QString::fromUtf8(QJsonDocument(c).toJson(QJsonDocument::Compact))));
             QCOMPARE(checks.value("reciprocal within").toDouble(), 1e-9);

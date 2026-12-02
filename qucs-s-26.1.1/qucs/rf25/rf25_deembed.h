@@ -15,7 +15,8 @@
  * An edge port drives the face of its conductor as a gap: what a circuit
  * connects there is the line the face ends, and the port adds a
  * discontinuity of its own - the face's fringing charge, the current's turn
- * into the face, a reference half a cell in - which is the port's, not the
+ * into the face, its reactance's reference half a cell in (its resistance's
+ * is at the face: rf25_fullwave.h) - which is the port's, not the
  * structure's. It is found by solving two straight strips of the port's
  * feed, the face's width on the port's metal, l and 2l long, each with a
  * port of the same kind at both ends:

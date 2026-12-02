@@ -140,7 +140,7 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
             //  then mostly that loop's, not the return's.)
             const double round = returnsCirculating(w.returnsOf.at(p));
             port.insert(QStringLiteral("circulating"), std::round(round * 1e6) / 1e6);
-            port.insert(QStringLiteral("shares are the return's"), !(round > 0.25));
+            port.insert(QStringLiteral("shares are the return's"), !(round > kReturnsCirculatingSaid));
         }
         // Its own discontinuity taken out, at the top of the sweep: where
         // its reference plane is, the line of its feed, and the
@@ -251,6 +251,8 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
         withinWhy = QStringList{QStringLiteral("the compressed solve's tolerance and residual, ten times")};
     }
     if (!w.zSolved.isEmpty()) {
+        // (A dense solve's rounding is nothing beside it: not named.)
+        if (!w.compressed) withinWhy.clear();
         within = std::max(within, 1e-4);
         withinWhy << QStringLiteral("a de-embedding's strips and the structure's own feed, which differ in the fourth place");
     }

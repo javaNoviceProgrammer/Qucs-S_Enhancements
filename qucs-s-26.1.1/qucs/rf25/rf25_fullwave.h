@@ -38,8 +38,9 @@
  * potentials averaged with the same shares, which keeps the port matrix
  * reciprocal. The reference plane is then at the face for the resistance -
  * the way in to those cells' centres, half their depth, in the port's own
- * impedance (addPortStubs()) - and at their centres for the reactance; taking the port's own discontinuity out and
- * moving the plane along its feed is rf25_deembed.h's, after the solve,
+ * impedance (addPortStubs()) - and at their centres for the reactance;
+ * taking the port's own discontinuity out and moving the plane along its
+ * feed is rf25_deembed.h's, after the solve,
  * from the face's width and metal reported here. An internal port drives
  * the cell under its point, against the ground or against the cell under it
  * on another metal.
@@ -715,18 +716,25 @@ QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, const QList<d
 /// port: "At 60 GHz P1's current comes back 50.0 % through T1, 50.0 %
 /// through T2." - a share's phase where it is a twentieth of a degree or
 /// more. Empty where none has more than one. Where the returns carry a
-/// current round between them (returnsCirculating() past a quarter), that
-/// is said instead, with what each carries: not shares of the port's
-/// return.
+/// current round between them (returnsCirculating() past
+/// kReturnsCirculatingSaid), that is said instead, with what each carries:
+/// not shares of the port's return.
 QStringList returnSharesOf(const FullWave& solved);
 
-/// The current a port's returns carry round between them per ampere into
-/// it: half what their shares' sizes add to past one. Their shares add to
-/// one, so where all are in phase this is nought; where the returns are
-/// tied to each other elsewhere - grounds on vias to the plane - the
-/// columns carry a loop's current through the tie besides the port's, and
-/// each return's current can be thousands of times the port's.
+/// The least current a port's returns carry round between them per ampere
+/// into it, as their shares hold it: half what their shares' sizes add to
+/// past one (a loop's current out of phase with the port's shows less in
+/// the sizes than it is). Their shares add to one, so where all are in
+/// phase this is nought; where the returns are tied to each other
+/// elsewhere - grounds on vias to the plane - the columns carry a loop's
+/// current through the tie besides the port's, and each return's current
+/// can be thousands of times the port's.
 double returnsCirculating(const QList<PortReturn>& returns);
+
+/// Amperes round a port's returns for each into it past which their shares
+/// are said as a loop's current, not as shares of the port's return -
+/// returnSharesOf() and the tools' "shares are the return's" alike.
+constexpr double kReturnsCirculatingSaid = 0.25;
 
 /// The most a sweep's currents hold, bytes, before they are kept at some
 /// of its frequencies alone: a 10,001-point sweep of a four-port of 30,000
