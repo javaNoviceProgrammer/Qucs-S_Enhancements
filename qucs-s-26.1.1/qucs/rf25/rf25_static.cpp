@@ -1439,13 +1439,19 @@ Extraction extract(const Mesh& mesh, const QList<Conductor>& conductors, const S
     // its dense limit leaves the metals' cells: counted against it as they
     // were, two posts that solved with squat vias were refused, and the
     // refusal asked for fewer cells across a conductor, which left the
-    // walls as many.)
+    // walls as many. With none, what the compressed bound leaves them:
+    // given the build's bound on them whatever the metals left, a mesh just
+    // under the compressed bound with tall vias built the stack's Green's
+    // functions, minutes of them, and was refused after.)
     Mesh withWalls = thick.any ? thick.mesh : mesh;
     qsizetype most = kMostWallCells;
     QString why = tr("the build's bound on them");
     if (ending && denseMost - metals < most) {
         most = denseMost - metals;
         why = tr("what the dense limit of %1 leaves beside the metals' %2, a layer ending").arg(denseMost).arg(metals);
+    } else if (!ending && compressedMost - metals < most) {
+        most = compressedMost - metals;
+        why = tr("what the compressed bound of %1 leaves beside the metals' %2").arg(compressedMost).arg(metals);
     }
     ViaWalls walls = viaWalls(sheets, shapes, withWalls, int(withWalls.cells.size()), micrometre, most, why);
     withWalls.cells += walls.cells;

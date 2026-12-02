@@ -578,10 +578,15 @@ private slots:
             QVERIFY2(std::abs(e->maxwell.at(0).at(0) / all.maxwell.at(0).at(0) - 1) < 0.02,
                      qPrintable(QStringLiteral("C11 %1 fF, with room for all %2").arg(e->maxwell.at(0).at(0) * 1e15).arg(all.maxwell.at(0).at(0) * 1e15)));
         // With no layer ending, the compressed bound's room - lowered to
-        // reach it, and the solve held compressed: the vias' walls counted,
-        // the facing walls fewer slices up, then none, each said. Uncounted,
-        // the vias' walls and the facing walls together passed the bound, and
-        // the solve was refused once the Green's functions were built.
+        // reach it, and the solve held compressed: the facing walls fewer
+        // slices up, then none, then the vias' walls coarser too, each said.
+        // Uncounted, the vias' walls and the facing walls together passed the
+        // bound, and the solve was refused once the Green's functions were
+        // built; given the build's bound on them whatever the metals left,
+        // the vias' walls alone did (1,304 cells at a bound of 952). Of the
+        // same posts' C11 with room for all and no layer ending, dense.
+        const rf::Extraction unended = rf::extract(mesh, two, stack, 1e-6);
+        QVERIFY2(unended.ok() && unended.unknowns == all.unknowns, qPrintable((unended.problems + unended.lines).join(" | ")));
         const auto compressedWith = [&](int bound) {
             rf::ExtractControl ctl;
             ctl.mostDense = metals / 2;
@@ -596,9 +601,15 @@ private slots:
         QVERIFY2(cOne.ok() && cOne.unknowns == metals + vias && countIn(cOne.lines, "(\\d+) panels in all") == vias
                      && says(cOne.lines, "their charge is spread with their edge cells'"),
                  qPrintable((cOne.problems + cOne.lines).join(" | ")));
-        for (const rf::Extraction* e : {&cHalf, &cOne})
-            QVERIFY2(std::abs(e->maxwell.at(0).at(0) / all.maxwell.at(0).at(0) - 1) < 0.03,
-                     qPrintable(QStringLiteral("compressed, C11 %1 fF, with room for all %2").arg(e->maxwell.at(0).at(0) * 1e15).arg(all.maxwell.at(0).at(0) * 1e15)));
+        const rf::Extraction cVias = compressedWith(metals + vias / 2);
+        const int coarser = countIn(cVias.lines, "(\\d+) panels in all");
+        QVERIFY2(cVias.ok() && coarser > 0 && coarser <= vias / 2 && cVias.unknowns == metals + coarser
+                     && says(cVias.lines, "Their panels are coarser than the mesh beside them")
+                     && says(cVias.lines, "what the compressed bound of"),
+                 qPrintable((cVias.problems + cVias.lines).join(" | ")));
+        for (const rf::Extraction* e : {&cHalf, &cOne, &cVias})
+            QVERIFY2(std::abs(e->maxwell.at(0).at(0) / unended.maxwell.at(0).at(0) - 1) < 0.005,
+                     qPrintable(QStringLiteral("compressed, C11 %1 fF, with room for all %2").arg(e->maxwell.at(0).at(0) * 1e15).arg(unended.maxwell.at(0).at(0) * 1e15)));
     }
 
     // Two conductors 250 nm thick, solved as their faces, 66 nm apart, the
