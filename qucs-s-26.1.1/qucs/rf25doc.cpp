@@ -3454,6 +3454,15 @@ QString RF25Doc::exportText(const ExportRequest& what, QString* error) const
                 planes << tr("%1's at the cells it drives and those it returns through, a source between them: the probe's "
                              "own loop not in it")
                               .arg(name);
+            // (An edge port's stubs from its face in to its cells carry their
+            //  sheet's impedance, not their own field: its R's plane is at
+            //  the face, its reactance's still at the cells' centres -
+            //  addPortStubs().)
+            else if (!d.done && a_fullWave->faceWidths.value(p) > 0)
+                planes << tr("%1's at its face for its resistance - the way in to the centres of the cells it drives in "
+                             "its impedance - and at those centres for its reactance, its series L short by half its end "
+                             "cells")
+                              .arg(name);
             else if (!d.done)
                 planes << tr("%1's at the centres of the cells it drives").arg(name);
             else if (!d.calibrated)

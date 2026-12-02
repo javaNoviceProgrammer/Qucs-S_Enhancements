@@ -5049,7 +5049,7 @@ private slots:
             QString why;
             const QString text = doc->exportText(RF25Doc::ExportRequest(), &why);
             QVERIFY2(text.contains(QStringLiteral("P1's 20 µm in from its edge along its feed"))
-                         && text.contains(QStringLiteral("P2's at the centres of the cells it drives")),
+                         && text.contains(QStringLiteral("P2's at its face for its resistance")),
                      qPrintable(text.left(900)));
             // Touchstone 2.0 through the export's own Version: each port into
             // its own reference.

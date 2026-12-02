@@ -588,7 +588,9 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("p"),
          tr("A port on the edge of a polygon, driven against the ground below it - or, for a coplanar line, "
             "against the conductors beside it on the line of its edge, as a ground-signal-ground probe drives it. "
-            "Solved as it is, its reference plane is at the centres of the cells along its face, and its own "
+            "Solved as it is, its reference plane is at its face for the resistance - the way in from the face to "
+            "the centres of the cells along it is in its impedance - and at those centres for the reactance, its "
+            "series L short by half its end cells; and its own "
             "discontinuity - the face's fringing charge, the current's turn into it - is in the answer. Taken out, by "
             "two strips of its feed solved the same way, the reference plane is at its edge, and can be moved along "
             "the line from there. The Edge Port tool puts one on an edge clicked on the layout, facing out of it.")});

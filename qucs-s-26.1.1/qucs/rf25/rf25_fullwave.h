@@ -36,8 +36,9 @@
  * into the cells along that face, each by its share of the face's length,
  * and comes back through the ground plane; its voltage is those cells'
  * potentials averaged with the same shares, which keeps the port matrix
- * reciprocal. The reference plane is then at those cells' centres, half
- * their depth inside the face; taking the port's own discontinuity out and
+ * reciprocal. The reference plane is then at the face for the resistance -
+ * the way in to those cells' centres, half their depth, in the port's own
+ * impedance (addPortStubs()) - and at their centres for the reactance; taking the port's own discontinuity out and
  * moving the plane along its feed is rf25_deembed.h's, after the solve,
  * from the face's width and metal reported here. An internal port drives
  * the cell under its point, against the ground or against the cell under it
