@@ -115,6 +115,7 @@ private slots:
     void everyMethodFindsTheGap_data();
     void everyMethodFindsTheGap();
     void differentialEvolutionsVariants();
+    void aTargetThroughRemeshedCandidates();
     void aMinimumInsideItsRange_data();
     void aMinimumInsideItsRange();
     void severalObjectivesAreWeighed();
@@ -241,6 +242,49 @@ void TestFemOptimize::differentialEvolutionsVariants()
     const OptimizationResult r = run(settled);
     QVERIFY2(r.evaluations < 8 * 200, qPrintable(said(r)));
     QCOMPARE(r.status, QStringLiteral("converged"));
+}
+
+// A capacitor whose field fringes into the air about it, its gap varied: each
+// candidate meshed again, its C moving by up to 0.7 % from one gap to the
+// next on the normal preset (0.24 % rms) - as much as Levenberg-Marquardt's
+// finite difference moves it. The automatic method, Levenberg-Marquardt for a
+// target, took that for the slope and "converged" at 0.937 mm, its C 6.2 %
+// from the target; it widens the difference now, and says so.
+void TestFemOptimize::aTargetThroughRemeshedCandidates()
+{
+    auto fringing = [](const QByteArray& section, const QString& d) {
+        return QByteArray(R"({"format": "qucs-s multiphysics 1", "parameters": [
+            {"name": "w", "expression": "4[mm]"}, {"name": "d", "expression": ")") + d.toUtf8() + R"("}, {"name": "er", "expression": "4"}],
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "air", "base": "center", "size": ["20", "12"]},
+              {"type": "rectangle", "name": "gap", "base": "center", "size": ["w", "d"]}],
+            "materials": [{"label": "air", "epsilonr": "1", "selection": {"all": true}}, {"label": "dielectric", "epsilonr": "er", "selection": {"only": ["gap"]}}],
+            "physics": [{"type": "electrostatics", "tag": "es", "order": "2", "features": [
+              {"type": "terminal", "name": "1", "V0": "1[V]", "selection": {"of": ["gap"], "side": "top"}},
+              {"type": "ground", "selection": {"of": ["gap"], "side": "bottom"}}]}],
+            "mesh": {"size": "normal"}}],
+          "studies": [{"type": "study", "tag": "std1", "steps": [{"type": "stationary"}]}],
+          "optimizations": [)" + section + R"(]})";
+    };
+    // The target: its C at 1 mm.
+    const Model at1 = modelOf(fringing("", QStringLiteral("1[mm]")));
+    const std::shared_ptr<ParameterScope> ps = evaluateParameters(at1);
+    const GeometryBuild g = buildGeometry(at1, *ps);
+    QVERIFY(g.ok());
+    const MeshBuild mb = buildMesh(at1, *ps, g.topology);
+    QVERIFY2(mb.mesh, qPrintable(mb.error));
+    const StudyResult solved = solveStudy(at1, ps, mb.mesh, QString());
+    QVERIFY2(solved.solution, qPrintable(solved.error));
+    const double target = solved.solution->global(QStringLiteral("es.C11")).value_or(NAN);
+    QVERIFY(target > 0);
+    const OptimizationResult r = run(fringing(R"({"type": "optimization", "tag": "opt1", "maxiter": 60,
+        "variables": [["d", "", "0.3[mm]", "3[mm]", "LOG_DOUBLE"]],
+        "objectives": [["es.C11", "TARGET", ")" + QByteArray::number(target, 'g', 17) + R"([F]"]]})", QStringLiteral("2[mm]")));
+    QVERIFY2(r.error.isEmpty() && r.method == QLatin1String("lm"), qPrintable(r.method + QLatin1String(": ") + said(r)));
+    const double d = value(r, QStringLiteral("d")), c = value(r, QStringLiteral("es.C11"));
+    QVERIFY2(std::abs(d - 1e-3) < 0.015e-3 && std::abs(c / target - 1) < 0.005,
+             qPrintable(QStringLiteral("d %1 mm, C %2 of %3: ").arg(d * 1e3).arg(c).arg(target) + said(r)));
+    QVERIFY2(r.notes.join(QLatin1Char(' ')).contains(QLatin1String("the finite difference was widened from 0.001")), qPrintable(said(r)));
+    QVERIFY2(r.notes.join(QLatin1Char(' ')).contains(QLatin1String("each candidate was meshed again")), qPrintable(said(r)));
 }
 
 void TestFemOptimize::aMinimumInsideItsRange_data()
