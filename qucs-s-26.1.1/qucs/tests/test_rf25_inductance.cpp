@@ -1967,8 +1967,9 @@ private slots:
             const rf::Mesh mesh = rf::meshOf(cs, likeTheTab(25, across), two, 1e9);
             const rf::Inductance l = rf::inductanceOf(mesh, cs, two, QPointF(0, -49), QPointF(50, -49), 1e-6, 0, nullptr,
                                                       QStringLiteral("M1"), QStringLiteral("M1"));
+            // (A refused loop has no currents: it fails below, on ok().)
             *round = 0;
-            for (int i = 0; i < l.runs.size(); ++i)
+            for (int i = 0; l.ok() && i < l.runs.size() && i < l.current.size(); ++i)
                 if (l.runs.at(i).z0 != l.runs.at(i).z1) *round += std::abs(l.current.at(i));
             return l;
         };
@@ -1991,10 +1992,35 @@ private slots:
             QVERIFY2(l.l < l.lDc, qPrintable(said));
         }
         said += QStringLiteral(" %1 pH on one metal").arg(reference.l * 1e12, 0, 'f', 2);
-        qWarning("a loop through two via farms:%s", qPrintable(said));
+        qInfo("a loop through two via farms:%s", qPrintable(said));
         const auto [least, most] = std::minmax_element(ls.cbegin(), ls.cend());
         QVERIFY2(*most / *least - 1 < 0.015, qPrintable(said));
         QVERIFY2(std::abs(ls.last() / reference.l - 1) < 0.02, qPrintable(said));
+
+        // Compressed, the same loop alike: its kernel pairs the leaning vias
+        // with the metal's runs as the dense matrix does.
+        double round = 0;
+        const rf::Inductance dense = loopOf(bridged, 6, &round);
+        rf::setLoopDenseLimit(50);
+        const rf::Inductance held = loopOf(bridged, 6, &round);
+        rf::setLoopDenseLimit(0);
+        QVERIFY2(dense.ok() && held.ok() && held.compressed && !dense.compressed, qPrintable((dense.problems + held.problems).join(" | ")));
+        qInfo("compressed: %.6f pH against %.6f pH dense", held.l * 1e12, dense.l * 1e12);
+        QVERIFY2(std::abs(held.l / dense.l - 1) < 1e-5, qPrintable(QStringLiteral("%1 against %2 pH").arg(held.l * 1e12).arg(dense.l * 1e12)));
+
+        // Each via run's resistance is its height over its metal, leaning or
+        // not: the farms' runs conduct, all together, σ·A/h of each farm.
+        const rf::Mesh mesh = rf::meshOf(bridged, likeTheTab(25, 8), two, 1e9);
+        double conductance = 0, longest = 0;
+        for (const rf::Filament& f : rf::runsOf(mesh, bridged, two, 1e-6)) {
+            if (f.z0 == f.z1) continue;
+            conductance += 1 / f.resistance();
+            longest = std::max(longest, f.length() / (f.z1 - f.z0));
+        }
+        const double farms = 2 * via.sigma * 0.28 * 6.8e-6 * 6.8e-6 / ild.thickness;
+        qInfo("the vias: %.6g S against %.6g S, the most leaning %.3f times its height", conductance, farms, longest);
+        QVERIFY2(longest > 1.05, "no via run leans: the farms' cells and the metals' line up");
+        QVERIFY2(std::abs(conductance / farms - 1) < 1e-9, qPrintable(QStringLiteral("%1 against %2 S").arg(conductance).arg(farms)));
     }
 
 };
