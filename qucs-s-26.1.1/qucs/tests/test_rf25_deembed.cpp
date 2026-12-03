@@ -374,6 +374,22 @@ private slots:
         QVERIFY2(!board.lines.join(' ').contains(QStringLiteral("e+")), qPrintable(board.lines.join(" | ")));
     }
 
+    // Numbers in the calibration's lines without an exponent past their
+    // figures, judged as rounded: 999.6 to three figures was "1e+03".
+    void numbersAreSaidWithoutAnExponent()
+    {
+        QCOMPARE(rf::figuresText(904.2, 3), QStringLiteral("904"));
+        QCOMPARE(rf::figuresText(999.4, 3), QStringLiteral("999"));
+        QCOMPARE(rf::figuresText(999.6, 3), QStringLiteral("1000"));
+        QCOMPARE(rf::figuresText(-1018.3, 3), QStringLiteral("-1018"));
+        QCOMPARE(rf::figuresText(9999.6, 4), QStringLiteral("10000"));
+        QCOMPARE(rf::figuresText(0.25, 3), QStringLiteral("0.25"));
+        QCOMPARE(rf::micronsText(12200), QStringLiteral("12200"));
+        QCOMPARE(rf::micronsText(2499.4), QStringLiteral("2499"));
+        QCOMPARE(rf::micronsText(999.96), QStringLiteral("1000"));
+        QCOMPARE(rf::micronsText(12.5), QStringLiteral("12.5"));
+    }
+
     // Shorter strips read beside the longer where those disagree are not
     // strips cut to solve: no coarser mesh is asked for them. And where
     // the longest agree at none of the frequencies, or the shorter are
