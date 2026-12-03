@@ -169,6 +169,14 @@ constexpr double kStripsAgree = 1e-2;
 /// solved does not - goes into its warnings.
 FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports);
 
+/// \a x to \a figures significant figures, whole where it has more before
+/// the point - a line losing -1020 dB/m, not "-1.02e+03" -, judged as
+/// rounded: 999.6 to three figures is 1000, not "1e+03".
+QString figuresText(double x, int figures);
+/// A length in µm as the calibration's lines say it: whole from a
+/// millimetre up (12200, not 1.22e+04), else to four figures.
+QString micronsText(double um);
+
 } // namespace qucs_s::rf25
 
 #endif

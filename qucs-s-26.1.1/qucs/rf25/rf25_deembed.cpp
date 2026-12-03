@@ -21,21 +21,18 @@
 
 namespace qucs_s::rf25 {
 
-namespace {
-
-// A length in µm as the lines say it: whole from a millimetre up, not
-// 1.22e+04 for a strip over 1.5 mm.
-QString micronsText(double um)
-{
-    return std::abs(um) >= 1000 ? QString::number(um, 'f', 0) : QString::number(um, 'g', 4);
-}
-
-// A number to so many figures, whole past them: a line losing -1020 dB/m,
-// not "-1.02e+03".
 QString figuresText(double x, int figures)
 {
-    return std::abs(x) >= std::pow(10.0, figures) ? QString::number(x, 'f', 0) : QString::number(x, 'g', figures);
+    // (Judged as rounded to them: 999.6 to three figures is "1e+03".)
+    return std::abs(x) >= std::pow(10.0, figures) - 0.5 ? QString::number(x, 'f', 0) : QString::number(x, 'g', figures);
 }
+
+QString micronsText(double um)
+{
+    return std::abs(um) >= 1000 ? QString::number(um, 'f', 0) : figuresText(um, 4);
+}
+
+namespace {
 
 QString tr(const char* text)
 {
@@ -725,8 +722,8 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     const double c0 = 1.0 / std::sqrt(kMu0 * kEps0);
     // (Its frequency in GHz from 1 GHz up: in MHz, "1.89e+03".)
     const QString following = !base.anchored          ? QString()
-                              : base.anchor >= 1e9 ? tr(" and at %1 GHz to follow the phase up from").arg(base.anchor / 1e9, 0, 'g', 3)
-                                                   : tr(" and at %1 MHz to follow the phase up from").arg(base.anchor / 1e6, 0, 'g', 3);
+                              : base.anchor >= 999.5e6 ? tr(" and at %1 GHz to follow the phase up from").arg(figuresText(base.anchor / 1e9, 3))
+                                                       : tr(" and at %1 MHz to follow the phase up from").arg(figuresText(base.anchor / 1e6, 3));
     const double thirdStrip = 2 * offset + base.third;
     if (!feed.coplanar) {
         QStringList through;
