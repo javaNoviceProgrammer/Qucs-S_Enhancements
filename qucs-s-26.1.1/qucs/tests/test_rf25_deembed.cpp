@@ -388,6 +388,7 @@ private slots:
         QCOMPARE(rf::micronsText(2499.4), QStringLiteral("2499"));
         QCOMPARE(rf::micronsText(999.96), QStringLiteral("1000"));
         QCOMPARE(rf::micronsText(12.5), QStringLiteral("12.5"));
+        QCOMPARE(rf::micronsText(123.46), QStringLiteral("123.5"));   // (four figures, the fourth shown)
         // The phase followed up from just under 1 GHz: "at 1 GHz", where it
         // read "1e+03 MHz"; a little lower, in MHz. (A perfect metal over
         // 1.5 mm of 9.8 given 4790 µm strips: 0.05 c0 / (4790 µm sqrt 9.8),
