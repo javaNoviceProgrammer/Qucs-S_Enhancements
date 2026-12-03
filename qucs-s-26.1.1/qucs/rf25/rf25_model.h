@@ -247,6 +247,10 @@ public:
     Node* parentOf(const QString& tag, int* index = nullptr);
     /// A tag no node has yet: \a prefix and a number.
     QString newTag(const QString& prefix) const;
+    /// The node other than \a tag's whose tag is \a label: a node is found
+    /// by its tag or its label (rf25_edit, Stack::named()), so a label that
+    /// is another node's tag would find that node. Null where there is none.
+    const Node* taggedAs(const QString& label, const QString& tag) const;
     /// A node of kind \a type as one is added: a tag, and the name the
     /// layer map, the vias and the ports will call it by (M2, ILD2, P1) -
     /// a layer without one could be named by nothing.
@@ -272,6 +276,16 @@ public:
     /// returns (a port's "returns") and pairs.
     void renamePort(const QString& from, const QString& to);
 };
+
+/*!
+ * \a nodes' tags made again, each one of its kind's in order, none another's
+ * nor any label among them or in \a rest (its tags kept clear of too):
+ * nodes made one by one with Model::make() were each tagged before the
+ * later ones' labels were there to avoid - a stack file's layer "poly" was
+ * tagged m1 under the metal labelled m1, and the strips drawn on "m1" were
+ * solved on poly.
+ */
+void tagApart(QList<Node>& nodes, const Model* rest = nullptr);
 
 /// The names a node's list of them holds (a port's "returns"): a list of
 /// texts, or a text of them apart by commas or spaces, as a file written by

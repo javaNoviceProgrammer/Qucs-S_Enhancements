@@ -1521,8 +1521,10 @@ Model withStackOf(const Model& model, const StackRead& read, QStringList* notes)
         }
     QStringList keptFaces, keptRough, sheets;
     m.stackNode().children.clear();
-    for (Node n : read.nodes) {
-        n.tag = m.make(n.type).tag;
+    // (Tagged once every label is there: tagApart().)
+    QList<Node> made = read.nodes;
+    tagApart(made, &m);
+    for (Node n : std::as_const(made)) {
         if (n.type == QLatin1String("rf_metal")) {
             const Node* was = before.value(n.label, beforeLoose.value(looseName(n.label)));
             if (was != nullptr) {

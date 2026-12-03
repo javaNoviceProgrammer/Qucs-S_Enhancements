@@ -1721,6 +1721,64 @@ private slots:
         QVERIFY2(read.problems.isEmpty(), qPrintable(read.problems.join(QLatin1Char(' '))));
     }
 
+    // A layer is found by its label or its tag, and a control file's layers
+    // were tagged one by one from the bottom up: a metal "poly" under the
+    // metal named m1 was tagged m1 before m1 was read, and the strips drawn
+    // on "m1" were solved on poly. Each layer is found as itself.
+    void aLayerIsFoundAsItselfWhateverItsNeighboursAreCalled()
+    {
+        QTemporaryDir dir;
+        const QString control = QDir(dir.path()).filePath(QStringLiteral("chip.xml"));
+        {
+            QFile f(control);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n"
+            "<c:Control xmlns:c=\"http://www.ansys.com/control\" schemaVersion=\"1.0\">\n"
+            "  <Stackup schemaVersion=\"1.0\">\n"
+            "    <Materials>\n"
+            "      <Material Name=\"Al\"><Conductivity><Double>3e7</Double></Conductivity></Material>\n"
+            "      <Material Name=\"Si\"><Conductivity><Double>4e4</Double></Conductivity></Material>\n"
+            "      <Material Name=\"SiO2\"><Permittivity><Double>4.1</Double></Permittivity></Material>\n"
+            "      <Material Name=\"sub\"><Permittivity><Double>11.7</Double></Permittivity><Conductivity><Double>10</Double></Conductivity></Material>\n"
+            "    </Materials>\n"
+            "    <ELayers LengthUnit=\"um\">\n"
+            "      <Dielectrics>\n"
+            "        <Layer Material=\"SiO2\" Name=\"top_ox\" Thickness=\"2\"/>\n"
+            "        <Layer Material=\"SiO2\" Name=\"mid_ox\" Thickness=\"3\"/>\n"
+            "        <Layer Material=\"SiO2\" Name=\"low_ox\" Thickness=\"1\"/>\n"
+            "        <Layer Material=\"sub\" Name=\"subst\" Thickness=\"200\"/>\n"
+            "      </Dielectrics>\n"
+            "      <Layers>\n"
+            "        <Layer Elevation=\"204.5\" GDSDataType=\"0\" Name=\"9\" TargetLayer=\"m1\" Material=\"Al\" Thickness=\"1\" Type=\"conductor\"/>\n"
+            "        <Layer Elevation=\"201\" GDSDataType=\"0\" Name=\"5\" TargetLayer=\"poly\" Material=\"Si\" Thickness=\"0.5\" Type=\"conductor\"/>\n"
+            "      </Layers>\n"
+            "    </ELayers>\n"
+            "  </Stackup>\n"
+            "</c:Control>\n");
+        }
+        QString why;
+        QVERIFY(writeGdsOf({qMakePair(9, box(QString(), 0, 0, 100, 10).outline)}, QDir(dir.path()).filePath(QStringLiteral("chip.gds")),
+                           QStringLiteral("TOP"), &why));
+        const HfssImport read = hfssImportOf(control, {}, &why);
+        QVERIFY2(read.model.has_value(), qPrintable(why));
+        const Stack s = read.model->stack();
+        const Layer* m1 = s.named(QStringLiteral("m1"));
+        QVERIFY2(m1 != nullptr && m1->name == QLatin1String("m1") && m1->sigma == 3e7, m1 != nullptr ? qPrintable(m1->name) : "none");
+        // And no node tagged with another's label.
+        QSet<QString> labels;
+        std::function<void(const Node&)> named = [&](const Node& n) {
+            if (!n.label.isEmpty()) labels.insert(n.label);
+            for (const Node& c : n.children) named(c);
+        };
+        named(read.model->root);
+        std::function<void(const Node&)> apart = [&](const Node& n) {
+            QVERIFY2(!labels.contains(n.tag) || n.tag == n.label, qPrintable(QStringLiteral("%1 tagged %2").arg(n.label, n.tag)));
+            for (const Node& c : n.children) apart(c);
+        };
+        apart(read.model->root);
+    }
+
     // An export's control file read back: the same stack in z, and a lid-less
     // plane its ground.
     void aSweepFromNoughtBeginsAtItsFirstStep()

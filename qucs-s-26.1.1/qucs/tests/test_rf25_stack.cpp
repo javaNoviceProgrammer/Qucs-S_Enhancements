@@ -195,6 +195,7 @@ private slots:
     void whatCannotBeReadIsRefused();
     void aFileCutAnywhereNeverFaults();
     void theStackReplacesTheModelsAlone();
+    void aLayerIsFoundAsItselfWhateverItsNeighboursAreCalled();
     void whatNeitherFileSaysOfAMetalIsKeptByName();
     void realProcessFilesRead();
 };
@@ -667,6 +668,35 @@ void TestRf25Stack::theStackReplacesTheModelsAlone()
         for (const Node& c : n.children) walk(c);
     };
     walk(back.root);
+}
+
+// A layer is found by its label or its tag, and a stack file's layers
+// were tagged one by one from the bottom up: a metal "poly" under the metal
+// labelled m1 was tagged m1 before m1 was read, and the strips drawn on "m1"
+// were solved on poly - from a process file, and from a stackup written
+// out of such a stack. Each layer is found as itself.
+void TestRf25Stack::aLayerIsFoundAsItselfWhateverItsNeighboursAreCalled()
+{
+    const char* const process = "assume microns\ndefine poly = L3T0\ndefine m1 = L2T0\nlayer 100 3.5\nlayer 1 3.5\n"
+                                "conductor 0.5 4e4 poly\nlayer 2 3.5\nconductor 1 5.8e7 m1\nlayer infinity 1\n";
+    const Model fromProcess = readBack(QString::fromLatin1(process), StackFormat::Emx);
+    const Model fromStackup = readBack(hfssStackupOf(fromProcess).text, StackFormat::Hfss);
+    for (const Model* m : {&fromProcess, &fromStackup}) {
+        const Stack st = m->stack();
+        const Layer* m1 = st.named(QStringLiteral("m1"));
+        QVERIFY2(m1 != nullptr && m1->name == QLatin1String("m1") && m1->sigma == 5.8e7, m1 != nullptr ? qPrintable(m1->name) : "none");
+        QSet<QString> labels;
+        std::function<void(const Node&)> named = [&](const Node& n) {
+            if (!n.label.isEmpty()) labels.insert(n.label);
+            for (const Node& c : n.children) named(c);
+        };
+        named(m->root);
+        std::function<void(const Node&)> apart = [&](const Node& n) {
+            QVERIFY2(!labels.contains(n.tag) || n.tag == n.label, qPrintable(QStringLiteral("%1 tagged %2").arg(n.label, n.tag)));
+            for (const Node& c : n.children) apart(c);
+        };
+        apart(m->root);
+    }
 }
 
 // S1, a metal solved as its two faces came back a sheet, unsaid;

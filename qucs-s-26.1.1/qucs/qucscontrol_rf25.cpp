@@ -1991,6 +1991,9 @@ QJsonObject QucsControl::rf25Edit(const QJsonObject& args)
         if (parent == nullptr) return errorResult(tr("There is no node %1 to add under.").arg(parentText));
         rf::Node n = m.make(type);
         if (args.contains(QLatin1String("label"))) n.label = args.value(QLatin1String("label")).toString();
+        if (const rf::Node* other = m.taggedAs(n.label, QString()))
+            return errorResult(tr("\"%1\" is %2's tag: a node is found by its tag or its label, so this one would be found as "
+                                  "that. Give it another label.").arg(n.label, nameOf(*other)));
         if (!setProperties(n)) return errorResult(why);
         QString error;
         const rf::Node* added = m.add(parent->tag, n, -1, &error);
@@ -2008,7 +2011,13 @@ QJsonObject QucsControl::rf25Edit(const QJsonObject& args)
             did = tr("removed %1").arg(tag);
         } else {
             rf::Node* n = m.find(tag);
-            if (args.contains(QLatin1String("label"))) n->label = args.value(QLatin1String("label")).toString();
+            if (args.contains(QLatin1String("label"))) {
+                const QString label = args.value(QLatin1String("label")).toString();
+                if (const rf::Node* other = m.taggedAs(label, tag))
+                    return errorResult(tr("\"%1\" is %2's tag: a node is found by its tag or its label, so this one would be "
+                                          "found as that. Give it another label.").arg(label, nameOf(*other)));
+                n->label = label;
+            }
             if (args.contains(QLatin1String("enabled"))) n->enabled = args.value(QLatin1String("enabled")).toBool(true);
             // What the view draws of a layer of the stack, as its tree's Hide,
             // Frame Only and Show set it.

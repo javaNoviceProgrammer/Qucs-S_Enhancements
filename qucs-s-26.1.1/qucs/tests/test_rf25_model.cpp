@@ -242,12 +242,14 @@ private slots:
         rf::Model made = *b;
         const QString tag = made.newTag(QStringLiteral("m"));
         QVERIFY2(!labels.contains(tag), qPrintable(tag));
+        // (The node added labelled with the first tag free, the one its own
+        //  tag would otherwise be.)
         rf::Node metal;
         metal.type = QStringLiteral("rf_metal");
-        metal.label = QStringLiteral("m9");
+        metal.label = tag;
         rf::Node* added = made.add(QStringLiteral("stack"), metal);
         QVERIFY(added != nullptr);
-        QVERIFY2(!labels.contains(added->tag) && added->tag != QLatin1String("m9"), qPrintable(added->tag));
+        QVERIFY2(!labels.contains(added->tag) && added->tag != tag, qPrintable(added->tag));
     }
 
     // A node made is named one past the highest of its stem in use, by any
