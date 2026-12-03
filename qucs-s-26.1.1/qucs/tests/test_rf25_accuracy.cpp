@@ -594,9 +594,10 @@ private slots:
     // The same coplanar line, 2 µm of gold as its two faces, 12 cells
     // across, full wave: Z0 and eps_eff against Palace 2D's and QFEM's mode
     // solves (the Palace benchmark's comparison 1). With its walls' current
-    // and charge (A1), Z0 +0.37, +0.36, +0.47 % at 10, 30, 50 GHz and eps_eff
-    // +0.30, +0.26, +0.23 %, where the faces alone read Z0 +2.7 % - L high,
-    // C 2.4 % low.
+    // and charge (A1), and the walls facing across its gaps on panels of
+    // their own, Z0 +0.32, +0.35, +0.44 % at 10, 30, 50 GHz and eps_eff
+    // -0.26, -0.23, -0.28 % (their charge spread over the edge cells, eps_eff
+    // +0.6 %), where the faces alone read Z0 +2.7 % - L high, C 2.4 % low.
     void theBenchmarksCoplanarLineIsPalacesAndQfems()
     {
         if (slowBuild()) QSKIP("its strips, millimetres long: many minutes under the sanitizers");

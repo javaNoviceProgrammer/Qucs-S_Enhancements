@@ -114,6 +114,7 @@ struct Strips {
     double leakFrom = 0;
     double third = 0;              ///< the third's, which checks the other two
     double strip = 0;              ///< how long the shorter strip is, whole
+    bool loses = false;            ///< anything of the feed can lose: else its line is lossless below leakFrom
     QList<double> at;              ///< Hz, as solved: those asked, and one below them to follow the phase up from
     double anchor = 0;
     bool anchored = false;
@@ -163,6 +164,7 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
     }
     out.between = between;
     out.strip = 2 * offset + between;
+    out.loses = loses;
     // The third: where the shorter is a whole number of half waves, the
     // longer is too, and the third is not - but with rows of vias it is a
     // whole number of their periods, never the shorter's or the longer's.
@@ -580,18 +582,43 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     // Said, with the length to give: not made so, since strips that long on
     // a substrate of high permittivity are half a guided wavelength apart
     // below the top frequency (ill-conditioned, said above), and dearer to
-    // solve.
-    if (chosen <= 0 && plane && !feed.coplanar && feed.returns.isEmpty()) {
-        const double fTop = *std::max_element(frequencies.cbegin(), frequencies.cend());
+    // solve. Said of the strips the top frequency was read from, given or
+    // made (a given 1000 µm read the loss as high), and only where the line
+    // loses there: a lossless feed's line is taken lossless, its loss in no
+    // answer. Where eps_eff passes 4 the length named is half a guided
+    // wavelength at or below the top frequency, (pi/2) sqrt(eps_eff) of a
+    // turn at it: said with it, where - a microstrip on 9.8 given 2499 µm
+    // read its band at 22 to 24 GHz.
+    if (plane && !feed.coplanar && feed.returns.isEmpty() && !frequencies.isEmpty()) {
+        const int kTop = int(std::max_element(frequencies.cbegin(), frequencies.cend()) - frequencies.cbegin());
+        const double fTop = frequencies.at(kTop);
         const double k0 = 2 * M_PI * fTop / kC0, quarter = 0.5 * M_PI / k0 / micrometre;
-        if (k0 * h > kRadiatingEnds && base.strip < quarter)
-            out.warnings << tr("At %1 GHz its strips' ends, %2 µm apart, are nearer than a quarter of a wavelength in free space, "
-                               "%3 µm: they radiate together, as a longer strip's do not, and the loss they read of its line is "
-                               "high - a copper microstrip over 100 µm read 29.5 dB/m at 30 GHz from strips of 1 mm, where it "
-                               "loses 23.2. Give the port Calibration strips of %3 µm or more.")
-                                .arg(fTop / 1e9, 0, 'g', 4)
-                                .arg(base.strip, 0, 'g', 4)
-                                .arg(std::ceil(quarter), 0, 'f', 0);
+        const double strip = kTop < out.stripAt.size() ? out.stripAt.at(kTop) : base.strip;
+        const bool lossy = base.loses || (base.leakFrom > 0 && fTop >= base.leakFrom);
+        if (lossy && k0 * h > kRadiatingEnds && strip < quarter) {
+            QString line = tr("At %1 GHz its strips' ends, %2 µm apart, are nearer than a quarter of a wavelength in free space, "
+                              "%3 µm: they radiate together, as a longer strip's do not, and the loss they read of its line is "
+                              "high - a copper microstrip over 100 µm read 29.5 dB/m at 30 GHz from strips of 1 mm, where it "
+                              "loses 23.2. Give the port Calibration strips of %3 µm or more.")
+                               .arg(fTop / 1e9, 0, 'g', 4)
+                               .arg(strip, 0, 'g', 4)
+                               .arg(std::ceil(quarter), 0, 'f', 0);
+            const double beta = kTop < out.gamma.size() ? out.gamma.at(kTop).imag() : 0;
+            // (The named strips' lines differ by their length less the
+            //  ends' offsets, as these strips' do.)
+            const double apart = (std::ceil(quarter) - (base.strip - base.between)) * micrometre;
+            if (beta > 0 && apart > 0) {
+                const double halfAt = fTop * M_PI / (beta * apart);   // (beta as f: the first half wave)
+                if (halfAt <= fTop * (1 + 1e-9))
+                    line += QLatin1Char(' ')
+                            + tr("Strips that long are half a guided wavelength apart at %1 GHz, and at every %1 GHz above it "
+                                 "(its eps_eff is %2): what they read there is ill-conditioned, so take the sweep's "
+                                 "frequencies away from there, or keep these strips and the loss read high.")
+                                  .arg(halfAt / 1e9, 0, 'g', 3)
+                                  .arg(std::pow(beta / k0, 2), 0, 'f', 2);
+            }
+            out.warnings << line;
+        }
     }
     if (base.leakFrom > 0)
         out.lines << tr("Nothing of the feed loses, but from %1 GHz the stack carries a second surface wave, into which its "

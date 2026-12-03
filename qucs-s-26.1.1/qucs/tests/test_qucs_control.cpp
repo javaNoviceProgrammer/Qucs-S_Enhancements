@@ -3871,6 +3871,17 @@ private slots:
         const qucs_s::rf25::Node* substrate = doc->model().find(json(eps).toObject().value("node").toString());
         QVERIFY2(substrate != nullptr && substrate->label == QLatin1String("d1") && substrate->type == QLatin1String("rf_substrate"), qPrintable(text(eps)));
         QCOMPARE(substrate->props.value(QStringLiteral("epsr")).toVariant().toString(), QStringLiteral("4"));
+        // Nor is a node labelled with another's tag, set or added: it would
+        // be found as that node.
+        const QString metalTag = metal->tag, substrateTag = substrate->tag;
+        const QJsonObject clash = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "ild"}, {"label", metalTag}}, 60000);
+        QVERIFY2(failed(clash) && text(clash).contains(QStringLiteral("'s tag")), qPrintable(text(clash)));
+        const QJsonObject added = call("rf25_edit", {{"path", model}, {"action", "add"}, {"type", "rf_dielectric"}, {"parent", "stack"}, {"label", substrateTag}}, 60000);
+        QVERIFY2(failed(added) && text(added).contains(QStringLiteral("'s tag")), qPrintable(text(added)));
+        const qucs_s::rf25::Node* found = doc->model().find(metalTag);
+        QVERIFY(found != nullptr && found->label == QLatin1String("t1"));
+        const QJsonObject own = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "t1"}, {"label", metalTag}}, 60000);
+        QVERIFY2(!failed(own), qPrintable(text(own)));
         QVERIFY(!failed(call("close_document", {{"path", model}, {"unsaved", "discard"}}, 30000)));
     }
 

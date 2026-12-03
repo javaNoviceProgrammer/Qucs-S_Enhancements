@@ -261,7 +261,15 @@ private slots:
     // hardly radiate, nor where a length is given.
     void shortStripsForALinesLossAreSaid()
     {
-        const rf::Stack stack = grounded(3.8, 100e-6);
+        // (Copper 1 um thick: a perfect metal's line is taken lossless, and
+        //  the loss the warning speaks of is in no answer - said of one.)
+        const auto copper = [](double epsr) {
+            rf::Stack st = grounded(epsr, 100e-6);
+            st.layers.last().thickness = 1e-6;
+            st.layers.last().sigma = 5.8e7;
+            return st;
+        };
+        const rf::Stack stack = copper(3.8);
         const rf::MeshSettings how = meshing(4, 100);
         const auto said = [](const rf::Calibration& c) {
             for (const QString& w : c.warnings)
@@ -271,10 +279,22 @@ private slots:
         const rf::Calibration high = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {30e9});
         QVERIFY2(high.ok(), qPrintable(high.problems.join(" | ")));
         QVERIFY2(said(high).contains(QStringLiteral("Give the port Calibration strips of 2499 µm or more")), qPrintable(high.warnings.join(" | ")));
+        // (On 3.8 the length named is no half wave below 30 GHz.)
+        QVERIFY2(!said(high).contains(QStringLiteral("half a guided wavelength")), qPrintable(said(high)));
         const rf::Calibration low = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {5e9});
         QVERIFY2(low.ok() && said(low).isEmpty(), qPrintable(low.warnings.join(" | ")));
+        // A length given: said where it is short, not where it is long enough.
+        const rf::Calibration shortGiven = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 1000);
+        QVERIFY2(shortGiven.ok() && said(shortGiven).contains(QStringLiteral("1000 µm apart")), qPrintable(shortGiven.warnings.join(" | ")));
         const rf::Calibration given = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 2500);
         QVERIFY2(given.ok() && said(given).isEmpty(), qPrintable(given.warnings.join(" | ")));
+        // A perfect metal's: its line lossless, nothing said.
+        const rf::Calibration perfect = rf::calibrate(grounded(3.8, 100e-6), how, 0, QStringLiteral("M1"), 100, {30e9});
+        QVERIFY2(perfect.ok() && said(perfect).isEmpty(), qPrintable(perfect.warnings.join(" | ")));
+        // On 9.8, eps_eff past 4: the length named is half a guided
+        // wavelength below 30 GHz, said with it.
+        const rf::Calibration alumina = rf::calibrate(copper(9.8), how, 0, QStringLiteral("M1"), 100, {30e9});
+        QVERIFY2(alumina.ok() && said(alumina).contains(QStringLiteral("half a guided wavelength apart at")), qPrintable(alumina.warnings.join(" | ")));
     }
 
     void aLineDeembeddedHalfWayIsAThru()

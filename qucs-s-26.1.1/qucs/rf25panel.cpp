@@ -753,6 +753,14 @@ bool RF25Panel::renameNode(const QString& tag, const QString& label)
                 rebuildTree();
                 return false;
             }
+    // (Nor another node's tag: a node is found by its tag or its label.)
+    if (const Node* other = m.taggedAs(name, tag)) {
+        misc::reportError(tr("\"%1\" is %2's tag: a node is found by its tag or its label, so this one would be found as that. "
+                             "Give it another name.")
+                              .arg(name, nameOf(*other)));
+        rebuildTree();
+        return false;
+    }
     // (A port or a terminal is named by the ports' returns and pairs: they
     // follow it.)
     const QString oldName = portName(*n);

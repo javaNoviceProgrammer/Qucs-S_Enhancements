@@ -260,6 +260,10 @@ StackBuilt stackFrom(const QList<EdbLayer>& given, const QHash<QString, EdbMater
     }
     if (!overlapping.isEmpty())
         notes->append(tr("%1 overlap(s) what is below in the project's stack. Here each layer stands on the last, so this stack is taller than the project's: check its heights.").arg(overlapping.join(QStringLiteral(", "))));
+    // (Tagged again once every layer's label is there: tagApart().)
+    Model rest = blank;
+    rest.stackNode().children.clear();
+    tagApart(out.nodes, &rest);
     return out;
 }
 

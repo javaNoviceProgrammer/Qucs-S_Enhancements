@@ -1520,9 +1520,12 @@ private slots:
     // pair's potential at its cells' centres, made symmetric by the mean of
     // the two ways, read eps_eff 1.459 and Z0 40.29 Ohm at 2 µm (the review's
     // 1.093, of 1 and 3 mm at 10 GHz, twelve across). Now the longer's mean
-    // potential of the shorter's charge: 1.0050 and 47.92 at 2 µm, 1.0013 and
-    // 67.07 at 5. Z0 against a 2D boundary-element solve of the cross-section
-    // in air, its metal solid: 47.26 and 66.45 Ohm. (At 30 GHz, not
+    // potential of the shorter's charge, and the walls facing across the
+    // gaps on panels of their own: 1.0081 and 47.84 at 2 µm, 1.0024 and
+    // 67.04 at 5 - over 1 by the metal's own inductance at 1e10 S/m, its R/omega
+    // beside the line's L (with the metal at 1e14, 0.9974 at 2 µm). Z0 against a
+    // 2D boundary-element solve of the cross-section in air, its metal
+    // solid: 47.26 and 66.45 Ohm. (At 30 GHz, not
     // the review's 10: a third of the cells, 1.9 s here where 10 GHz took
     // 8.6, and past five minutes under the sanitizers.)
     void aCoplanarLineInAirIsAsFastAsLight()
@@ -4405,6 +4408,47 @@ private slots:
     // compressed as dense, through a layer ended over everything as drawn
     // everywhere, lossy, cut by a plane of symmetry, four times as tall as
     // wide, unlike on one layer, and beside a pillar to the ground.
+    // The walls' tie has room for so many panels a frequency: the vias'
+    // walls take it first, the walls facing across a narrow gap what they
+    // leave. Given it first, the facing walls of a comb beside 44 posts to
+    // the ground took 1496 of 1545 cells and the posts' walls were left
+    // out, a post without its walls 0.844 of its capacitance; beside 40 they
+    // kept 160 panels of 1280. Here a post, its 144 panels, beside two
+    // strips of 2 µm metal 2 µm apart, their 96, in a room of 192: the post
+    // keeps all 144, and the strips' walls are cut to the 48 left.
+    void theViasWallsTakeTheTiesRoomFirst()
+    {
+        const double a = 100e-6;
+        rf::Stack st = twoMetals();
+        for (rf::Layer& layer : st.layers) {
+            if (layer.kind == rf::Layer::Dielectric || layer.kind == rf::Layer::Substrate) layer.thickness = a;
+            layer.epsr = 1;
+            layer.tand = 0;
+            if (layer.name == QLatin1String("M2")) {
+                layer.thickness = 2e-6;
+                layer.twoSheets = true;
+            }
+        }
+        st = withVia(st, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("M2"));
+        const QString m2 = QStringLiteral("M2");
+        const QList<rf::Conductor> c = {strip(0, 0, 100, 100), on(m2, 0, 0, 100, 100), on(QStringLiteral("V1"), 0, 0, 100, 100),
+                                        on(m2, 150, 0, 200, 20), on(m2, 150, 22, 200, 20)};
+        rf::MeshSettings how;
+        how.cellsAcross = 4;
+        how.gaps = true;
+        const rf::Mesh mesh = rf::meshOf(c, how, st, 1e9);
+        const QList<rf::FullWavePort> port = {internalPort(QPointF(50, 50), QStringLiteral("M1"))};
+        // (Room enough, 144 and 96; 192 for both.)
+        rf::FullWaveControl control;
+        control.mostWallPanels = 192;
+        const rf::FullWave w = rf::fullWaveOf(mesh, c, st, port, {1e7}, 1e-6, &control);
+        QVERIFY2(w.ok(), qPrintable(why(w)));
+        QVERIFY2(says(w.lines, "1 via(s) of V1 are as tall as they are wide or taller: their walls carry charge, 144 panels in all"),
+                 qPrintable(w.lines.join(" | ")));
+        QVERIFY2(says(w.lines, "The walls facing across the narrow gaps hold their charge on cells of their own, 48 in all"),
+                 qPrintable(w.lines.join(" | ")));
+    }
+
     void aViaAsTallAsItIsWideCarriesChargeOnItsWallsFullWave()
     {
         const double a = 100e-6, f = 1e7, omega = 2 * M_PI * f;
@@ -5945,9 +5989,15 @@ private slots:
         ec.mostDense = 2000;
         const rf::Extraction e = rf::extract(mesh3, c, thick, 1e-6, {}, &ec);
         QVERIFY2(w3.ok() && e.ok() && e.c.size() == 2, qPrintable((w3.problems + e.problems).join(" | ")));
-        qInfo("three across: quasi-static %.3f fF, full wave %.3f", e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15);
+        qInfo("three across: quasi-static %.3f fF, full wave %.3f; the near field's P %.0f terms over %d cells",
+              e.c.at(0).at(1) * 1e15, combCapacitance(w3, 0, 1e9) * 1e15, w3.nearTerms, w3.cells);
         QVERIFY2(std::abs(e.c.at(0).at(1) - combCapacitance(w3, 0, 1e9)) < 0.006 * e.c.at(0).at(1),
                  qPrintable(QStringLiteral("%1 against %2").arg(e.c.at(0).at(1)).arg(combCapacitance(w3, 0, 1e9))));
+        // Its facing walls' panels tie its edge cells together in the near
+        // field's P only where they are near: tied there between every two,
+        // its 4700 cells' P held 2.62 million terms where it holds 0.40, the
+        // LU filled in from them, and a comb beside 44 posts took 7.3 GB.
+        QVERIFY2(w3.nearTerms > 0 && w3.nearTerms < 150.0 * w3.cells, qPrintable(QStringLiteral("%1 terms over %2 cells").arg(w3.nearTerms).arg(w3.cells)));
     }
 
     // In the thin limit the comb's two faces 0.01 µm apart are the sheet,

@@ -396,6 +396,10 @@ struct FullWaveControl {
     /// The most panels a layer that ends sets up (the Mesh node's Most
     /// panels); 0: dielectricMostPanels().
     int mostPanels = 0;
+    /// The most panels the walls' tie takes, the vias' and the facing
+    /// walls' together; 0: what its memory leaves beside the cells. (Lower,
+    /// a test meets that room with a few hundred cells.)
+    int mostWallPanels = 0;
     /// The most a sweep's currents hold before they are kept at some of its
     /// frequencies alone, bytes; 0: kKeptCurrentsBytes. (Lower, a test thins
     /// them without a sweep of gigabytes.)
@@ -618,6 +622,9 @@ struct FullWave {
     bool compressed = false;
     double tolerance = 0;
     double memory = 0, denseMemory = 0;
+    /// Compressed: the most terms the near field's P between the cells held
+    /// at a frequency, which its LU fills in from.
+    double nearTerms = 0;
     int largestRank = 0;
     int iterations = 0;
     double residual = 0;

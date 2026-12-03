@@ -258,9 +258,17 @@ void TestRf25Adaptive::theEndsOfTheBandAreChecked()
 // within the tolerance.
 void TestRf25Adaptive::theLowEndIsCheckedByOctaves()
 {
-    for (const double len : {0.5e-3, 1e-3}) {
-        const auto zOf = [len](double f) {
-            const double c0 = 299792458.0, w = 2 * M_PI * f, sigma = 4.1e7, t = 4e-6, width = 10e-6;
+    // A strip 4 um thick: lossy, 10 um wide, over 1 to 150 GHz; and nearly
+    // lossless, 50 um wide and 3 mm long, over 0.01 to 150 GHz, its first
+    // gap both wider than the median and more than an octave - checked at
+    // its geometric middle alone, the fit stopped one support point short,
+    // S 0.025 off at 65 GHz beside the line's second resonance.
+    struct Line { double sigma, width, len, low; bool wide; };
+    for (const Line line : {Line{4.1e7, 10e-6, 0.5e-3, 1e9, false}, Line{4.1e7, 10e-6, 1e-3, 1e9, false},
+                            Line{1e12, 50e-6, 3e-3, 1e7, true}}) {
+        const double len = line.len;
+        const auto zOf = [line, len](double f) {
+            const double c0 = 299792458.0, w = 2 * M_PI * f, sigma = line.sigma, t = 4e-6, width = line.width;
             const double delta = 1 / std::sqrt(M_PI * f * 4e-7 * M_PI * sigma);
             const cd k(1, 1);
             const cd zi = k / (2 * sigma * delta * width) / std::tanh(k * t / (2 * delta));
@@ -271,7 +279,7 @@ void TestRf25Adaptive::theLowEndIsCheckedByOctaves()
             return QList<QList<cd>>{{z11, z12}, {z12, z11}};
         };
         Solver solver{zOf};
-        const QList<double> sweep = sweepOf(1e9, 150e9, 150);
+        const QList<double> sweep = sweepOf(line.low, 150e9, 150);
         const rf::Adapted a = rf::adaptiveSweep(sweep, std::ref(solver));
         QVERIFY(a.wave.ok() && a.converged);
         double worst = 0, at = 0;
@@ -285,6 +293,9 @@ void TestRf25Adaptive::theLowEndIsCheckedByOctaves()
         QVERIFY2(worst <= 2e-3, qPrintable(QStringLiteral("%1 mm: %2 at %3 GHz | %4").arg(len * 1e3).arg(worst).arg(at / 1e9).arg(a.wave.lines.join(" | "))));
         QVERIFY2(a.wave.lines.join(' ').contains(QStringLiteral("the frequency nearest its geometric middle was solved and held to the fit")),
                  qPrintable(a.wave.lines.join(" | ")));
+        if (line.wide)
+            QVERIFY2(a.wave.lines.join(' ').contains(QStringLiteral("At an end of the band where the gap was wider than the median")),
+                     qPrintable(a.wave.lines.join(" | ")));
         // (Not every frequency below the first octave: the check stops where it is met.)
         QVERIFY2(a.solved.size() < 30, qPrintable(QString::number(a.solved.size())));
         qInfo("The line %g mm long: %d of 150 solved, S within %.2g everywhere", len * 1e3, int(a.solved.size()), worst);

@@ -1141,6 +1141,9 @@ struct Context {
     /// theirs as far up between them as it is (wallShare) and its charge
     /// drawn from them alike, and taken out of P (Kernels::walls).
     int nw = 0, nhMetals = 0;
+    /// Of the nw panels the first are the vias' walls', the rest the walls
+    /// facing across a narrow gap (facingWalls()).
+    int nwVias = 0;
     QList<int> wallLow, wallHigh;        ///< each panel's cells below and above it (-1 below: the ground)
     QList<double> wallShare;             ///< how far up from the one to the other, 0 to 1
     /// The walls' tie's kernels (Kernels::tieWalls()), made once for every
@@ -1535,6 +1538,7 @@ struct AtFrequency {
     int largestRank = 0;
     int iterations = 0;
     double residual = 0;
+    double nearTerms = 0;            ///< Compressed: the terms of the near field's P between the cells
     /// What makes its answer doubtful: GMRES short of its residual, or near
     /// its limit.
     QStringList warnings;
@@ -2754,28 +2758,40 @@ void Kernels::tieWalls(int threads)
         }
     }
     // W = P T over the cells; P T over the panels, P(p, e) = P(e, p); and
-    // S = T^T P T.
-    MatrixC w = pcp, y = ppp;
+    // S = T^T P T. (Each made in place of what it is made from, and P over
+    // the cells and their ends let go as soon as it is used: a matrix of
+    // cells by panels is the room for the panels itself, and with a copy of
+    // each the tie took half as much again as the frequencies at once were
+    // counted by - wallBytes -, a film's five-line row 16.75 GB.)
+    MatrixC y = std::move(ppp);
     for (int p = 0; p < nw; ++p) {
         const double s = c.wallShare.at(p);
         const int low = c.wallLow.at(p), high = c.wallHigh.at(p);
-        if (low >= 0) {
-            w.col(p) -= (1 - s) * pce.col(endOf.value(low));
-            y.col(p) -= (1 - s) * pcp.row(low).transpose();
-        }
-        w.col(p) -= s * pce.col(endOf.value(high));
+        if (low >= 0) y.col(p) -= (1 - s) * pcp.row(low).transpose();
         y.col(p) -= s * pcp.row(high).transpose();
     }
-    MatrixC tpt = y;
+    MatrixC w = std::move(pcp);
+    for (int p = 0; p < nw; ++p) {
+        const double s = c.wallShare.at(p);
+        const int low = c.wallLow.at(p), high = c.wallHigh.at(p);
+        if (low >= 0) w.col(p) -= (1 - s) * pce.col(endOf.value(low));
+        w.col(p) -= s * pce.col(endOf.value(high));
+    }
+    pce = MatrixC();
+    MatrixC tpt = std::move(y);
     for (int p = 0; p < nw; ++p) {
         const double s = c.wallShare.at(p);
         if (c.wallLow.at(p) >= 0) tpt.row(p) -= (1 - s) * w.row(c.wallLow.at(p));
         tpt.row(p) -= s * w.row(c.wallHigh.at(p));
     }
     const Eigen::PartialPivLU<MatrixC> lu(0.5 * (tpt + tpt.transpose()));
+    tpt = MatrixC();
     auto made = std::make_shared<ComplexCorrection>();
-    made->v = lu.solve(w.transpose()).transpose();
-    made->u = -w;
+    made->u = std::move(w);
+    made->u *= Complex(-1, 0);
+    // (V = S^-1 W^T transposed, W = -U.)
+    made->v = lu.solve(made->u.transpose()).transpose();
+    made->v *= Complex(-1, 0);
     made->factored = true;
     walls = std::move(made);
 }
@@ -2844,15 +2860,31 @@ bool dearPotential(const Context& c, int i, int j)
     return !(apart > 4 * side * (1 + 1e-6));
 }
 
+/// Cell \a k's length and whether it runs along x in its own frame: its
+/// longest side, or a facing wall's panel's along its wall (its part's plane
+/// 1 or 2), however tall it is - its box the wall's length by its height,
+/// a comb's 0.17 um panels 0.5 um tall were taken across their wall, their
+/// midpoints in the gap.
+std::pair<double, bool> runOf(const Context& c, int k)
+{
+    const QRectF& r = c.rect.at(k);
+    if (k >= c.nc && k < c.charges.size() && !c.charges.at(k).isEmpty()) {
+        const int plane = c.charges.at(k).first().plane;
+        if (plane == 1) return {r.width(), true};
+        if (plane == 2) return {r.height(), false};
+    }
+    return {std::max(r.width(), r.height()), r.width() >= r.height()};
+}
+
 /// Cell \a i's potential of a unit charge spread over cell \a j, at i's
-/// centre - or \a shift (m) from it along i's longest side, in i's own
+/// centre - or \a shift (m) from it along i's length (runOf()), in i's own
 /// frame, its parts moved with it.
 double staticPotentialAt(const Context& c, int i, int j, double shift, bool plain = false)
 {
     // (\a plain: the cells' own rectangles alone, their parts not taken.)
     const bool partsI = !plain && i < c.charges.size() && !c.charges.at(i).isEmpty();
     const bool partsJ = !plain && j < c.charges.size() && !c.charges.at(j).isEmpty();
-    const bool alongX = c.rect.at(i).width() >= c.rect.at(i).height();
+    const bool alongX = runOf(c, i).second;
     const double turn = i < c.angle.size() ? c.angle.at(i) : 0.0;
     const QPointF own = alongX ? QPointF(shift, 0) : QPointF(0, shift);
     const QPointF moved = turn == 0 ? own : QPointF(own.x() * std::cos(turn) - own.y() * std::sin(turn),
@@ -2917,8 +2949,7 @@ double staticPotentialOf(const Context& c, int i, int j, bool plain)
     //  centre alone, a coplanar line's in air read eps_eff 1.30.)
     const auto viaPanel = [&c](int k) { return k >= c.nc && (k >= c.charges.size() || c.charges.at(k).isEmpty() || c.charges.at(k).first().plane == 3); };
     if (i == j || viaPanel(i) || viaPanel(j)) return here;
-    const double si = std::max(c.rect.at(i).width(), c.rect.at(i).height());
-    const double sj = std::max(c.rect.at(j).width(), c.rect.at(j).height());
+    const double si = runOf(c, i).first, sj = runOf(c, j).first;
     const double shorter = std::min(si, sj), length = std::max(si, sj);
     const double apart = std::hypot(c.centre.at(i).x() - c.centre.at(j).x(), c.centre.at(i).y() - c.centre.at(j).y());
     const double weight = shorter > 0 ? std::clamp((length / shorter - 2) / 0.5, 0.0, 1.0) : 0.0;
@@ -3902,7 +3933,8 @@ void System::operator()(const VectorC& x, VectorC& y) const
  */
 Eigen::SparseMatrix<Complex> nearField(const Context& c, const Compression& z, const Kernels& k,
                                        const std::vector<Eigen::Triplet<Complex>>& own,
-                                       Eigen::SparseMatrix<Complex>* runsOut = nullptr, Eigen::SparseMatrix<Complex>* pOut = nullptr)
+                                       Eigen::SparseMatrix<Complex>* runsOut = nullptr, Eigen::SparseMatrix<Complex>* pOut = nullptr,
+                                       double* pTerms = nullptr)
 {
     const int nr = c.nr, nc = c.nc, nv = int(c.vias.size());
     const Complex jw = k.jw;
@@ -3927,12 +3959,16 @@ Eigen::SparseMatrix<Complex> nearField(const Context& c, const Compression& z, c
     }
     // (The vias' walls' correction between every two cells they are tied
     // to, near or not: it couples them through the walls' panels, and the
-    // near pairs' alone left a farm of 144 vias some 15 iterations more.)
-    if (k.walls != nullptr) {
+    // near pairs' alone left a farm of 144 vias some 15 iterations more.
+    // The facing walls' between their near pairs alone, as above: a comb's
+    // are tied to every edge cell, and every two of them held filled the
+    // near field's LU in as a dense one's - 7.3 GB for 20,910 unknowns, and
+    // the comb 211 s where it took 63.)
+    if (k.walls != nullptr && c.nwVias > 0) {
         QSet<qint64> held;
         for (const QPair<int, int>& q : z.nearCells) held.insert((qint64(q.first) << 32) | qint64(q.second));
         QList<int> tied;
-        for (int p = 0; p < c.nw; ++p)
+        for (int p = 0; p < c.nwVias; ++p)
             for (const int e : {c.wallLow.at(p), c.wallHigh.at(p)})
                 if (e >= 0) tied << e;
         std::sort(tied.begin(), tied.end());
@@ -3948,6 +3984,7 @@ Eigen::SparseMatrix<Complex> nearField(const Context& c, const Compression& z, c
     }
     Eigen::SparseMatrix<Complex> pNear(nc, nc);
     pNear.setFromTriplets(terms.begin(), terms.end());
+    if (pTerms != nullptr) *pTerms = double(pNear.nonZeros());
     terms.clear();
     for (int a = 0; a < nr; ++a) {
         if (c.tail.at(a) >= 0) terms.emplace_back(c.tail.at(a), a, Complex(1, 0));
@@ -4273,7 +4310,7 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         system.charges = !augmented;
         const fem::SparseLu<Complex>* failed = nullptr;
         if (augmented) {
-            (void)nearField(c, z, k, own, &nearRuns, &nearP);
+            (void)nearField(c, z, k, own, &nearRuns, &nearP, &out.nearTerms);
             const VectorC diagonal = nearRuns.diagonal();
             for (int a = 0; a < nr; ++a) {
                 const double size = loops.tree(a) ? std::abs(k.potential(c.head.at(a), c.head.at(a))) / std::abs(jw)
@@ -4331,7 +4368,7 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
             blocks.held = failed == nullptr;
             blocks.iterations = 0;
         } else if (!augmented) {
-            lu.compute(nearField(c, z, k, own));
+            lu.compute(nearField(c, z, k, own, nullptr, nullptr, &out.nearTerms));
             failed = lu.info() != Eigen::Success ? &lu : nullptr;
         }
         if (failed != nullptr) {
@@ -6296,6 +6333,10 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             mostPanels = fits;
             panelsBound = tr("what %1 MB a frequency leaves them beside %2 cells").arg(kWallBytes / 1e6, 0, 'g', 3).arg(nc);
         }
+        if (control != nullptr && control->mostWallPanels > 0 && control->mostWallPanels < mostPanels) {
+            mostPanels = control->mostWallPanels;
+            panelsBound = tr("the room given them");
+        }
     }
     struct FacingPanel {
         ChargePart part;
@@ -6304,10 +6345,22 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         double share;
     };
     QList<FacingPanel> facingPanels;
+    // The vias' walls (below) first, the facing walls in the room they
+    // leave: given it first, the walls of a comb beside 44 posts to the
+    // ground took 1496 of 1545 cells and the posts' walls were left out - a
+    // post without its walls 0.844 of its capacitance (below).
+    // (With a plane of symmetry, of the conductors whole and the half's
+    //  panels alone: a via cut by the plane has no wall along it.)
+    const QList<Conductor> viaShapes = c.symAxis != 0 ? withMirrors(conductors, c.symAxis, c.symAt / micrometre) : conductors;
+    const ViaWalls walls = control != nullptr && !control->viaWalls
+                               ? ViaWalls()
+                               : viaWalls(stack, viaShapes, mesh, int(mesh.cells.size()), micrometre, std::max<qsizetype>(mostPanels, 0),
+                                          panelsBound, kMostWallSlices, true, c.symAxis, c.symAt / micrometre);
     {
+        const qsizetype left = std::max<qsizetype>(mostPanels - walls.cells.size(), 0);
         const ViaWalls facing = control != nullptr && !control->facingWalls
                                     ? ViaWalls()
-                                    : facingWalls(charged, micrometre, faceHeight, 0, mostPanels, 0, panelsBound);
+                                    : facingWalls(charged, micrometre, faceHeight, 0, left, 0, panelsBound);
         for (int k = 0; k < facing.cells.size(); ++k) {
             const QList<ChargePart> parts = facing.parts.value(k);
             const int bottom = facing.beside.value(k, -1);
@@ -6326,14 +6379,13 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         if (!facing.cells.isEmpty() && facingPanels.size() < facing.cells.size())
             out.lines << tr("%1 panel(s) of the walls facing across a narrow gap are beside no charged cell, and are left out.")
                              .arg(facing.cells.size() - facingPanels.size());
-        mostPanels -= facingPanels.size();
     }
     {
         // (A wall with panels of its own: its edge cells' faces alone, each
         //  profiled to its edge.)
-        const QHash<int, QList<ChargePart>> walls = chargeParts(charged, micrometre, faceHeight, facingPanels.isEmpty());
+        const QHash<int, QList<ChargePart>> parts = chargeParts(charged, micrometre, faceHeight, facingPanels.isEmpty());
         c.charges = QList<QList<ChargePart>>(nc);
-        for (int i = 0; i < nc; ++i) c.charges[i] = walls.value(cellOf.at(i));
+        for (int i = 0; i < nc; ++i) c.charges[i] = parts.value(cellOf.at(i));
     }
     // The vias' walls (Context::nw): the quasi-static solve's panels up each
     // via as tall as it is wide or taller - each via layer's as many up, so
@@ -6345,21 +6397,12 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     // quasi-static solve 0.995.)
     c.nhMetals = c.nh;
     {
-        const qsizetype most = std::max<qsizetype>(mostPanels, 0);
-        const QString& why = panelsBound;
-        // (With a plane of symmetry, of the conductors whole and the half's
-        //  panels alone: a via cut by the plane has no wall along it.)
-        const QList<Conductor> shapes = c.symAxis != 0 ? withMirrors(conductors, c.symAxis, c.symAt / micrometre) : conductors;
-        const ViaWalls walls = control != nullptr && !control->viaWalls
-                                   ? ViaWalls()
-                                   : viaWalls(stack, shapes, mesh, int(mesh.cells.size()), micrometre, most, why, kMostWallSlices, true,
-                                              c.symAxis, c.symAt / micrometre);
         // (Each via's runs: those whose cells are within its outline.)
         QHash<int, QList<int>> runsOf;
         const auto runsOfVia = [&](int v) -> const QList<int>& {
             if (!runsOf.contains(v)) {
                 QList<int> found;
-                const Conductor& via = shapes.at(v);
+                const Conductor& via = viaShapes.at(v);
                 for (int r = 0; r < viaRuns.size(); ++r) {
                     const ViaRun& run = viaRuns.at(r);
                     if (run.cells.isEmpty() || run.cells.first() >= thick.cells) continue;
@@ -6412,6 +6455,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         out.lines << walls.said;
         if (tied < walls.cells.size())
             out.lines << tr("%1 panel(s) of the vias' walls are on no run of their via, and are left out.").arg(walls.cells.size() - tied);
+        c.nwVias = tied;
         // The facing walls' panels after them, tied alike: each to its edge
         // cell's two faces, as far up between them as it is.
         for (const FacingPanel& panel : std::as_const(facingPanels)) {
@@ -6876,6 +6920,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         out.denseMemory = z.denseBytes;
         for (const AtFrequency& a : std::as_const(solved)) {
             out.memory = std::max(out.memory, a.bytes);
+            out.nearTerms = std::max(out.nearTerms, a.nearTerms);
             out.largestRank = std::max(out.largestRank, a.largestRank);
             out.iterations = std::max(out.iterations, a.iterations);
             out.residual = std::max(out.residual, a.residual);

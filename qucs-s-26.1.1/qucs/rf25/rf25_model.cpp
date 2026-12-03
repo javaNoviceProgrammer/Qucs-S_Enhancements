@@ -1936,6 +1936,35 @@ Node* Model::parentOf(const QString& tag, int* index)
     return walk(root);
 }
 
+const Node* Model::taggedAs(const QString& label, const QString& tag) const
+{
+    const Node* n = find(label);
+    return n != nullptr && n->tag != tag ? n : nullptr;
+}
+
+void tagApart(QList<Node>& nodes, const Model* rest)
+{
+    QSet<QString> tags, labels;
+    if (rest != nullptr) {
+        collectTags(rest->root, tags);
+        collectLabels(rest->root, labels);
+    }
+    for (const Node& n : std::as_const(nodes)) collectLabels(n, labels);
+    QHash<QString, int> next;
+    std::function<void(Node&)> retag = [&](Node& n) {
+        const NodeKind* k = nodeKind(n.type);
+        const QString prefix = k != nullptr && !k->prefix.isEmpty() ? k->prefix : QStringLiteral("n");
+        int& i = next[prefix];
+        QString t;
+        do t = prefix + QString::number(++i);
+        while (tags.contains(t) || labels.contains(t));
+        n.tag = t;
+        tags.insert(t);
+        for (Node& c : n.children) retag(c);
+    };
+    for (Node& n : nodes) retag(n);
+}
+
 QString Model::newTag(const QString& prefix) const
 {
     QSet<QString> tags, labels;
@@ -2018,7 +2047,7 @@ Node* Model::add(const QString& parentTag, Node node, int index, QString* error)
             // (A tag made here is no node's label either: collectLabels().)
             const QString prefix = nk != nullptr && !nk->prefix.isEmpty() ? nk->prefix : QStringLiteral("n");
             QString t = n.tag.isEmpty() ? prefix + QLatin1Char('1') : n.tag;
-            for (int i = 1; tags.contains(t) || (t != n.tag && labels.contains(t)); ++i) t = prefix + QString::number(i);
+            for (int i = 1; tags.contains(t) || labels.contains(t); ++i) t = prefix + QString::number(i);
             n.tag = t;
         }
         tags.insert(n.tag);
