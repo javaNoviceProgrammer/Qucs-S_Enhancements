@@ -846,6 +846,11 @@ bool readControlFile(const QString& path, const QString& layoutGiven, HfssImport
         model.ports().children.push_back(n);
         ++out->ports;
     }
+    // (Each via and port was tagged as it was made, clear of the labels
+    //  then; its label, the file's name, came after, and may be an earlier
+    //  one's tag: vias v2 then v1, the via labelled v2 tagged v1 and found
+    //  for it.)
+    model.tagClearOfLabels();
     if (control.ports.isEmpty()) out->notes << tr("The control file names no port: a control file has circuit ports alone, and these are set in Electronics Desktop afterwards.");
     if (control.hasSweep) {
         if (Node* study = model.root.child(QStringLiteral("rf_study"))) sweepIntoStudy(control.sweep, study, out);
@@ -1257,6 +1262,7 @@ bool readProject(const QString& path, HfssImport* out, QString* error)
 
     out->notes << tr("Read from a format no one documents (edb.def version %1, its cell %2): look it over before trusting it.").arg(design.version, design.name);
     out->notes << tr("Each metal is solved as a sheet: its Solved as \"faces\" puts its thickness in the field too, as HFSS has it.");
+    model.tagClearOfLabels();   // (its ports labelled by the project's names after they were tagged)
     model.normalise();
     out->kind = QStringLiteral("project");
     out->model = model;

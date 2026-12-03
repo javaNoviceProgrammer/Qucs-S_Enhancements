@@ -1751,10 +1751,19 @@ private slots:
             "      </Dielectrics>\n"
             "      <Layers>\n"
             "        <Layer Elevation=\"204.5\" GDSDataType=\"0\" Name=\"9\" TargetLayer=\"m1\" Material=\"Al\" Thickness=\"1\" Type=\"conductor\"/>\n"
+            "        <Layer Elevation=\"203\" GDSDataType=\"0\" Name=\"7\" TargetLayer=\"mid\" Material=\"Al\" Thickness=\"0.5\" Type=\"conductor\"/>\n"
             "        <Layer Elevation=\"201\" GDSDataType=\"0\" Name=\"5\" TargetLayer=\"poly\" Material=\"Si\" Thickness=\"0.5\" Type=\"conductor\"/>\n"
             "      </Layers>\n"
+            "      <Vias>\n"
+            "        <Layer GDSDataType=\"0\" Material=\"Al\" Name=\"6\" StartLayer=\"mid\" StopLayer=\"poly\" TargetLayer=\"v2\"/>\n"
+            "        <Layer GDSDataType=\"0\" Material=\"Al\" Name=\"8\" StartLayer=\"m1\" StopLayer=\"mid\" TargetLayer=\"v1\"/>\n"
+            "      </Vias>\n"
             "    </ELayers>\n"
             "  </Stackup>\n"
+            "  <Boundaries LengthUnit=\"um\">\n"
+            "    <CircuitPortPt Name=\"p2\" x1=\"0\" y1=\"5\" Layer1=\"m1\" x2=\"0\" y2=\"5\" Layer2=\"mid\" Z0=\"50\"/>\n"
+            "    <CircuitPortPt Name=\"p1\" x1=\"100\" y1=\"5\" Layer1=\"m1\" x2=\"100\" y2=\"5\" Layer2=\"mid\" Z0=\"50\"/>\n"
+            "  </Boundaries>\n"
             "</c:Control>\n");
         }
         QString why;
@@ -1765,6 +1774,19 @@ private slots:
         const Stack s = read.model->stack();
         const Layer* m1 = s.named(QStringLiteral("m1"));
         QVERIFY2(m1 != nullptr && m1->name == QLatin1String("m1") && m1->sigma == 3e7, m1 != nullptr ? qPrintable(m1->name) : "none");
+        // Its vias and ports likewise, named out of the order they are made
+        // in: each was tagged as it was made, and labelled after - the via
+        // labelled v2 was tagged v1, and found for it.
+        for (const QString& v : {QStringLiteral("v1"), QStringLiteral("v2")}) {
+            const Layer* via = s.named(v);
+            QVERIFY2(via != nullptr && via->name == v, via != nullptr ? qPrintable(v + QStringLiteral(" found as ") + via->name) : "none");
+        }
+        QCOMPARE(s.named(QStringLiteral("v1"))->from, QStringLiteral("mid"));
+        QCOMPARE(read.model->ports().children.size(), std::size_t(2));
+        for (const QString& p : {QStringLiteral("p1"), QStringLiteral("p2")}) {
+            const Node* port = read.model->find(p);
+            QVERIFY2(port == nullptr || port->label == p, qPrintable(p + QStringLiteral(" found as ") + (port != nullptr ? port->label : QString())));
+        }
         // And no node tagged with another's label.
         QSet<QString> labels;
         std::function<void(const Node&)> named = [&](const Node& n) {

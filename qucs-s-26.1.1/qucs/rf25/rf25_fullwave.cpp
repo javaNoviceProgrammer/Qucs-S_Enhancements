@@ -6356,11 +6356,54 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                                ? ViaWalls()
                                : viaWalls(stack, viaShapes, mesh, int(mesh.cells.size()), micrometre, std::max<qsizetype>(mostPanels, 0),
                                           panelsBound, kMostWallSlices, true, c.symAxis, c.symAt / micrometre);
+    // (Each via's runs: those whose cells are within its outline.)
+    QHash<int, QList<int>> runsOf;
+    const auto runsOfVia = [&](int v) -> const QList<int>& {
+        if (!runsOf.contains(v)) {
+            QList<int> found;
+            const Conductor& via = viaShapes.at(v);
+            for (int r = 0; r < viaRuns.size(); ++r) {
+                const ViaRun& run = viaRuns.at(r);
+                if (run.cells.isEmpty() || run.cells.first() >= thick.cells) continue;
+                const MeshCell& cell = mesh.cells.at(run.cells.first());
+                if (cell.layer == via.layer && via.outline.containsPoint(cell.centre, Qt::OddEvenFill)) found << r;
+            }
+            runsOf.insert(v, found);
+        }
+        return runsOf[v];
+    };
+    // The run of its via a wall's panel k is tied to, nearest it, landing on
+    // cells solved for; -1 where there is none and it is left out.
+    const auto viaTieOf = [&](int k) -> int {
+        const int index = int(mesh.cells.size()) + k;
+        const QList<ChargePart> parts = walls.parts.value(index);
+        if (parts.size() != 1) return -1;
+        const ChargePart& panel = parts.first();
+        int best = -1;
+        double nearest = std::numeric_limits<double>::infinity();
+        for (const int r : runsOfVia(walls.via.value(index, -1))) {
+            const double d = std::hypot(viaRuns.at(r).at.x() - panel.x, viaRuns.at(r).at.y() - panel.y);
+            if (d < nearest) {
+                nearest = d;
+                best = r;
+            }
+        }
+        if (best < 0) return -1;
+        const ViaRun& run = viaRuns.at(best);
+        const int low = run.tail >= 0 ? nodeOf.value(run.tail, -2) : -1, high = nodeOf.value(run.head, -2);
+        return low == -2 || high < 0 ? -1 : best;
+    };
     {
-        const qsizetype left = std::max<qsizetype>(mostPanels - walls.cells.size(), 0);
+        // (The room the vias' walls' panels tied leave: those on no run of
+        //  their via are left out, and take none.)
+        qsizetype viaTied = 0;
+        for (int k = 0; k < walls.cells.size(); ++k)
+            if (viaTieOf(k) >= 0) ++viaTied;
+        const qsizetype left = std::max<qsizetype>(mostPanels - viaTied, 0);
+        const QString leftBound = viaTied > 0 ? tr("%1, less the vias' walls' %2 panel(s)").arg(panelsBound).arg(viaTied) : panelsBound;
         const ViaWalls facing = control != nullptr && !control->facingWalls
                                     ? ViaWalls()
-                                    : facingWalls(charged, micrometre, faceHeight, 0, left, 0, panelsBound);
+                                    : facingWalls(charged, micrometre, faceHeight, 0, left, 0, leftBound);
         for (int k = 0; k < facing.cells.size(); ++k) {
             const QList<ChargePart> parts = facing.parts.value(k);
             const int bottom = facing.beside.value(k, -1);
@@ -6397,41 +6440,15 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     // quasi-static solve 0.995.)
     c.nhMetals = c.nh;
     {
-        // (Each via's runs: those whose cells are within its outline.)
-        QHash<int, QList<int>> runsOf;
-        const auto runsOfVia = [&](int v) -> const QList<int>& {
-            if (!runsOf.contains(v)) {
-                QList<int> found;
-                const Conductor& via = viaShapes.at(v);
-                for (int r = 0; r < viaRuns.size(); ++r) {
-                    const ViaRun& run = viaRuns.at(r);
-                    if (run.cells.isEmpty() || run.cells.first() >= thick.cells) continue;
-                    const MeshCell& cell = mesh.cells.at(run.cells.first());
-                    if (cell.layer == via.layer && via.outline.containsPoint(cell.centre, Qt::OddEvenFill)) found << r;
-                }
-                runsOf.insert(v, found);
-            }
-            return runsOf[v];
-        };
         int tied = 0;
         for (int k = 0; k < walls.cells.size(); ++k) {
             const int index = int(mesh.cells.size()) + k;
-            const QList<ChargePart> parts = walls.parts.value(index);
-            if (parts.size() != 1) continue;
-            const ChargePart& panel = parts.first();
-            int best = -1;
-            double nearest = std::numeric_limits<double>::infinity();
-            for (const int r : runsOfVia(walls.via.value(index, -1))) {
-                const double d = std::hypot(viaRuns.at(r).at.x() - panel.x, viaRuns.at(r).at.y() - panel.y);
-                if (d < nearest) {
-                    nearest = d;
-                    best = r;
-                }
-            }
+            const int best = viaTieOf(k);
             if (best < 0) continue;
+            const QList<ChargePart> parts = walls.parts.value(index);
+            const ChargePart& panel = parts.first();
             const ViaRun& run = viaRuns.at(best);
             const int low = run.tail >= 0 ? nodeOf.value(run.tail, -2) : -1, high = nodeOf.value(run.head, -2);
-            if (low == -2 || high < 0) continue;
             const double z0 = std::min(run.run.z0, run.run.z1), z1 = std::max(run.run.z0, run.run.z1);
             c.wallLow << low;
             c.wallHigh << high;

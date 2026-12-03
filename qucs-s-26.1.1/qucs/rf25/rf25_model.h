@@ -251,6 +251,12 @@ public:
     /// by its tag or its label (rf25_edit, Stack::named()), so a label that
     /// is another node's tag would find that node. Null where there is none.
     const Node* taggedAs(const QString& label, const QString& tag) const;
+    /// Every node, other than a part of the tree itself, whose tag is
+    /// another node's label is given a tag clear of every tag and label: for
+    /// nodes made with make() and labelled afterwards from a file's names,
+    /// once all of them are (an import's vias and ports). Not of a model
+    /// read back: a sweep or an optimisation is named by its tag.
+    void tagClearOfLabels();
     /// A node of kind \a type as one is added: a tag, and the name the
     /// layer map, the vias and the ports will call it by (M2, ILD2, P1) -
     /// a layer without one could be named by nothing.

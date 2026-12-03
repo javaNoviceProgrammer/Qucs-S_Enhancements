@@ -4447,6 +4447,50 @@ private slots:
                  qPrintable(w.lines.join(" | ")));
         QVERIFY2(says(w.lines, "The walls facing across the narrow gaps hold their charge on cells of their own, 48 in all"),
                  qPrintable(w.lines.join(" | ")));
+        // Saying that the vias' walls took the rest of the room.
+        QVERIFY2(says(w.lines, "to come within the 48 this solve has room for (the room given them, less the vias' walls' 144 panel(s))"),
+                 qPrintable(w.lines.join(" | ")));
+        // In a room of 144, none left them.
+        control.mostWallPanels = 144;
+        const rf::FullWave none = rf::fullWaveOf(mesh, c, st, port, {1e7}, 1e-6, &control);
+        QVERIFY2(none.ok(), qPrintable(why(none)));
+        QVERIFY2(says(none.lines, "more than the 0 this solve has room for (the room given them, less the vias' walls' 144 panel(s))"),
+                 qPrintable(none.lines.join(" | ")));
+    }
+
+    // The compressed solve's near field takes the vias' walls' correction
+    // between every two cells they are tied to, near or not: it couples
+    // them through the walls' panels, and the near pairs' alone left a farm
+    // of 144 vias some 15 iterations more. Two posts far apart: their ends'
+    // cells are held together in the near field only through it.
+    void theViasWallsAreTiedInTheNearFieldBetweenEveryTwoCells()
+    {
+        const double a = 100e-6;
+        rf::Stack st = twoMetals();
+        for (rf::Layer& layer : st.layers) {
+            if (layer.kind == rf::Layer::Dielectric || layer.kind == rf::Layer::Substrate) layer.thickness = a;
+            layer.epsr = 1;
+            layer.tand = 0;
+        }
+        st = withVia(st, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("M2"));
+        QList<rf::Conductor> c;
+        for (const double x : {0.0, 1000.0})
+            c << strip(x, 0, 100, 100) << on(QStringLiteral("M2"), x, 0, 100, 100) << on(QStringLiteral("V1"), x, 0, 100, 100);
+        rf::MeshSettings how;
+        how.cellsAcross = 4;
+        const rf::Mesh mesh = rf::meshOf(c, how, st, 1e9);
+        const QList<rf::FullWavePort> ports = {internalPort(QPointF(50, 50), QStringLiteral("M1")), internalPort(QPointF(1050, 50), QStringLiteral("M1"))};
+        const auto solve = [&](bool walls) {
+            rf::FullWaveControl control;
+            control.matrix = rf::FullWaveControl::Matrix::Compressed;
+            control.viaWalls = walls;
+            return rf::fullWaveOf(mesh, c, st, ports, {1e7}, 1e-6, &control);
+        };
+        const rf::FullWave with = solve(true), without = solve(false);
+        QVERIFY2(with.ok() && with.compressed && without.ok() && without.compressed, qPrintable(why(with) + why(without)));
+        QVERIFY2(says(with.lines, "their walls carry charge"), qPrintable(with.lines.join(" | ")));
+        qInfo("The near field's P: %.0f terms with the vias' walls, %.0f without", with.nearTerms, without.nearTerms);
+        QVERIFY2(with.nearTerms > without.nearTerms, qPrintable(QStringLiteral("%1 and %2").arg(with.nearTerms).arg(without.nearTerms)));
     }
 
     void aViaAsTallAsItIsWideCarriesChargeOnItsWallsFullWave()
