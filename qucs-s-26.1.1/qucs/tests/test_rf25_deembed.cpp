@@ -345,9 +345,20 @@ private slots:
         // Strips made and cut below the reach to solve on this mesh: the
         // length made named, not the quarter under the reach, and the
         // coarser mesh.
+        // (The limit between the unknowns of a strip of 4100 µm and one of
+        //  8200, the longer of the reach's pair and of the pair made.)
+        const auto unknowns = [&](double l) {
+            const QList<rf::Conductor> one = {strip(0, 0, l, 100)};
+            const rf::FullWave fw = rf::fullWaveOf(rf::meshOf(one, meshing(4, 100), thick, 0), one, thick,
+                                                   {edgePort(QPointF(0, 50), QPointF(-1, 0)), edgePort(QPointF(l, 50), QPointF(1, 0))},
+                                                   {1e9});
+            return fw.runs + fw.cells;
+        };
+        const int reachPair = unknowns(4100), madePair = unknowns(8200);
+        QVERIFY2(reachPair < madePair, qPrintable(QStringLiteral("%1 %2").arg(reachPair).arg(madePair)));
         rf::FullWaveControl dense;
         dense.matrix = rf::FullWaveControl::Matrix::Dense;
-        dense.mostUnknowns = 2119;
+        dense.mostUnknowns = (reachPair + madePair) / 2;
         const rf::Calibration cut = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, &dense);
         QVERIFY2(cut.ok() && cut.strip < 4100, qPrintable(cut.problems.join(" | ") + QString::number(cut.strip)));
         QVERIFY2(said(cut).contains(QStringLiteral("Give the port Calibration strips of 8200 µm or more"))
@@ -358,6 +369,40 @@ private slots:
         const rf::Calibration board = rf::calibrate(grounded(9.8, 1.5e-3), meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 1000);
         QVERIFY2(board.ok() && meet(board).contains(QStringLiteral("Give strips of 12200 µm")) && !board.warnings.join(' ').contains(QStringLiteral("e+")),
                  qPrintable(board.warnings.join(" | ")));
+        // (Nor in its lines: the phase followed up from 1.89 GHz, not
+        //  "1.89e+03 MHz".)
+        QVERIFY2(!board.lines.join(' ').contains(QStringLiteral("e+")), qPrintable(board.lines.join(" | ")));
+    }
+
+    // Shorter strips read beside the longer where those disagree are not
+    // strips cut to solve: no coarser mesh is asked for them. And where
+    // the longest agree at none of the frequencies, or the shorter are
+    // taken at none, it is said so, not "to 0 GHz" or "from 0 GHz".
+    void shorterStripsReadBesideAreNotCut()
+    {
+        rf::Stack board = grounded(9.8, 254e-6);
+        board.layers.last().thickness = 1e-6;
+        board.layers.last().sigma = 5.8e7;
+        const auto said = [](const rf::Calibration& c) {
+            for (const QString& w : c.warnings)
+                if (w.contains(QStringLiteral("radiate together"))) return w;
+            return QString();
+        };
+        const rf::Calibration top = rf::calibrate(board, meshing(3, 100), 0, QStringLiteral("M1"), 250, {26e9});
+        QVERIFY2(top.ok() && top.tried.size() > 1 && top.stripAt.first() < top.tried.first(),
+                 qPrintable(top.problems.join(" | ") + top.lines.join(" | ")));
+        QVERIFY2(!said(top).isEmpty() && !said(top).contains(QStringLiteral("coarser mesh")), qPrintable(said(top)));
+        QVERIFY2(top.lines.join(' ').contains(QStringLiteral("agreed within a percent at none of the frequencies")),
+                 qPrintable(top.lines.join(" | ")));
+        QVERIFY2(!top.lines.join(' ').contains(QStringLiteral(" 0 GHz")), qPrintable(top.lines.join(" | ")));
+
+        rf::Stack thin = grounded(9.8, 100e-6);
+        thin.layers.last().thickness = 1e-6;
+        thin.layers.last().sigma = 5.8e7;
+        const rf::Calibration none = rf::calibrate(thin, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9, 60e9, 90e9, 120e9, 140e9});
+        QVERIFY2(none.ok(), qPrintable(none.problems.join(" | ")));
+        QVERIFY2(none.lines.join(' ').contains(QStringLiteral("the shorter at none, the longest taken at every one")),
+                 qPrintable(none.lines.join(" | ")));
     }
 
     void aLineDeembeddedHalfWayIsAThru()

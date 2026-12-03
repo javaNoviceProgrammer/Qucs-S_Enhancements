@@ -30,6 +30,13 @@ QString micronsText(double um)
     return std::abs(um) >= 1000 ? QString::number(um, 'f', 0) : QString::number(um, 'g', 4);
 }
 
+// A number to so many figures, whole past them: a line losing -1020 dB/m,
+// not "-1.02e+03".
+QString figuresText(double x, int figures)
+{
+    return std::abs(x) >= std::pow(10.0, figures) ? QString::number(x, 'f', 0) : QString::number(x, 'g', figures);
+}
+
 QString tr(const char* text)
 {
     return QCoreApplication::translate("qucs_s::rf25", text);
@@ -643,7 +650,9 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                                .arg(micronsText(strip))
                                .arg(std::ceil(quarter), 0, 'f', 0)
                                .arg(give, 0, 'f', 0);
-            if (chosen <= 0 && strip < whole * (1 - 1e-9))
+            // (Of strips cut, as the line above says them: not of shorter
+            //  strips read beside the longer, where those disagree.)
+            if (chosen <= 0 && base.strip < whole * (1 - 1e-9))
                 line += QLatin1Char(' ') + tr("Strips that long need a coarser mesh: these were cut to solve on this one (above).");
             // (The named strips' lines differ by their length less the
             //  ends' offsets, as these strips' do.)
@@ -714,8 +723,10 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     const int last = int(order.last());
     const double w = 2 * M_PI * frequencies.at(last);
     const double c0 = 1.0 / std::sqrt(kMu0 * kEps0);
-    const QString following = base.anchored ? tr(" and at %1 MHz to follow the phase up from").arg(base.anchor / 1e6, 0, 'g', 3)
-                                            : QString();
+    // (Its frequency in GHz from 1 GHz up: in MHz, "1.89e+03".)
+    const QString following = !base.anchored          ? QString()
+                              : base.anchor >= 1e9 ? tr(" and at %1 GHz to follow the phase up from").arg(base.anchor / 1e9, 0, 'g', 3)
+                                                   : tr(" and at %1 MHz to follow the phase up from").arg(base.anchor / 1e6, 0, 'g', 3);
     const double thirdStrip = 2 * offset + base.third;
     if (!feed.coplanar) {
         QStringList through;
@@ -779,11 +790,11 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     out.lines << tr("At %1 GHz: the line %2 Ohm, eps_eff %3, %4 dB/m; the port's own discontinuity %5 fF at its face and "
                     "%6 pH at the port%7.")
                      .arg(frequencies.at(last) / 1e9, 0, 'g', 4)
-                     .arg(out.impedance.at(last).real(), 0, 'g', 4)
-                     .arg(std::pow(out.gamma.at(last).imag() * c0 / w, 2), 0, 'g', 4)
-                     .arg(20 / std::log(10.0) * out.gamma.at(last).real(), 0, 'g', 3)
-                     .arg(out.discontinuity.at(last)[2].imag() / w * 1e15, 0, 'g', 3)
-                     .arg(out.discontinuity.at(last)[1].imag() / w * 1e12, 0, 'g', 3)
+                     .arg(figuresText(out.impedance.at(last).real(), 4))
+                     .arg(figuresText(std::pow(out.gamma.at(last).imag() * c0 / w, 2), 4))
+                     .arg(figuresText(20 / std::log(10.0) * out.gamma.at(last).real(), 3))
+                     .arg(figuresText(out.discontinuity.at(last)[2].imag() / w * 1e15, 3))
+                     .arg(figuresText(out.discontinuity.at(last)[1].imag() / w * 1e12, 3))
                      .arg(out.residual.at(last) > kStripsAgree ? tr(" - neither to be trusted: the strips do not agree on one line there")
                                                                : QString());
     if (offFrom == 0)
@@ -802,13 +813,16 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     if (sets.size() > 1) {
         QStringList lengths;
         for (int i = 1; i < sets.size(); ++i) lengths << micronsText(sets.at(i).strip);
-        out.lines << tr("Strips of %1 µm agreed within a percent to %2 GHz; shorter ones, %3 µm - none shorter than the "
+        // (Where they agree at none of the frequencies, and where the
+        //  shorter are taken at none - "to 0 GHz", "from 0 GHz".)
+        const QString agreed = baseAgreed > 0 ? tr("agreed within a percent to %1 GHz").arg(baseAgreed / 1e9, 0, 'g', 4)
+                                              : tr("agreed within a percent at none of the frequencies");
+        const QString taken = shorterFrom > 0 ? tr("the shorter from %1 GHz").arg(shorterFrom / 1e9, 0, 'g', 4)
+                                              : tr("the shorter at none, the longest taken at every one");
+        out.lines << tr("Strips of %1 µm %2; shorter ones, %3 µm - none shorter than the "
                         "ports' own fields reach -, were solved beside them, and each frequency is taken from the longest that agree "
-                        "within a percent there, else from the longest - the shorter from %4 GHz.")
-                         .arg(micronsText(base.strip))
-                         .arg(baseAgreed / 1e9, 0, 'g', 4)
-                         .arg(lengths.join(tr(" and ")))
-                         .arg(shorterFrom / 1e9, 0, 'g', 4);
+                        "within a percent there, else from the longest - %4.")
+                         .arg(micronsText(base.strip), agreed, lengths.join(tr(" and ")), taken);
         if (blended > 0)
             out.lines << tr("Where one set of strips takes over from another, the two are blended over 3 % of the frequency "
                             "either side - %1 frequency(ies) -, so that the de-embedded S does not step there.")
