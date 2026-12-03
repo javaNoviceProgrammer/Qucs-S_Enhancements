@@ -284,6 +284,7 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
             base.accelerated = base.accelerated || w.accelerated;
             base.openBlas = base.openBlas || w.openBlas;
             base.memory = std::max(base.memory, w.memory);
+            base.nearTerms = std::max(base.nearTerms, w.nearTerms);
             base.denseMemory = std::max(base.denseMemory, w.denseMemory);
             base.largestRank = std::max(base.largestRank, w.largestRank);
             base.iterations = std::max(base.iterations, w.iterations);
