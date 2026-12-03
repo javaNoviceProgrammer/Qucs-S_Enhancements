@@ -388,6 +388,17 @@ private slots:
         QCOMPARE(rf::micronsText(2499.4), QStringLiteral("2499"));
         QCOMPARE(rf::micronsText(999.96), QStringLiteral("1000"));
         QCOMPARE(rf::micronsText(12.5), QStringLiteral("12.5"));
+        // The phase followed up from just under 1 GHz: "at 1 GHz", where it
+        // read "1e+03 MHz"; a little lower, in MHz. (A perfect metal over
+        // 1.5 mm of 9.8 given 4790 µm strips: 0.05 c0 / (4790 µm sqrt 9.8),
+        // 999.6 MHz.)
+        const auto anchorOf = [](double strip) {
+            const rf::Calibration c = rf::calibrate(grounded(9.8, 1.5e-3), meshing(4, 100), 0, QStringLiteral("M1"), 100, {2e9}, 1e-6, nullptr, strip);
+            return c.lines.join(QStringLiteral(" | "));
+        };
+        const QString at = anchorOf(4790), under = anchorOf(4795);
+        QVERIFY2(at.contains(QStringLiteral("and at 1 GHz to follow the phase up from")), qPrintable(at));
+        QVERIFY2(under.contains(QStringLiteral("and at 999 MHz to follow the phase up from")), qPrintable(under));
     }
 
     // Shorter strips read beside the longer where those disagree are not
