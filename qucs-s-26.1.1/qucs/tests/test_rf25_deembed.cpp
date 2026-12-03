@@ -326,6 +326,38 @@ private slots:
         const rf::Calibration reaching = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 4100);
         QVERIFY2(reaching.ok() && meet(reaching).isEmpty(), qPrintable(reaching.warnings.join(" | ")));
         QVERIFY2(meet(given).isEmpty() && meet(shortGiven).isEmpty(), qPrintable(meet(given) + meet(shortGiven)));
+
+        // One length in both where the quarter is the longer: copper over
+        // 1 mm given 1000 µm at 5 GHz, the quarter 14990 µm past the length
+        // made, 8200 - the two were named apart.
+        rf::Stack thickCopper = thick;
+        thickCopper.layers.last().thickness = 1e-6;
+        thickCopper.layers.last().sigma = 5.8e7;
+        const rf::Calibration lower = rf::calibrate(thickCopper, meshing(4, 100), 0, QStringLiteral("M1"), 100, {5e9}, 1e-6, nullptr, 1000);
+        QVERIFY2(lower.ok() && said(lower).contains(QStringLiteral("Give the port Calibration strips of 14990 µm or more"))
+                     && meet(lower).contains(QStringLiteral("Give strips of 14990 µm")),
+                 qPrintable(lower.warnings.join(" | ")));
+        // Given past the reach, the quarter alone: 5000 µm at 12 GHz, the
+        // quarter 6246 µm, not the 8200 made.
+        const rf::Calibration past = rf::calibrate(thickCopper, meshing(4, 100), 0, QStringLiteral("M1"), 100, {12e9}, 1e-6, nullptr, 5000);
+        QVERIFY2(past.ok() && said(past).contains(QStringLiteral("Give the port Calibration strips of 6246 µm or more")) && meet(past).isEmpty(),
+                 qPrintable(past.warnings.join(" | ")));
+        // Strips made and cut below the reach to solve on this mesh: the
+        // length made named, not the quarter under the reach, and the
+        // coarser mesh.
+        rf::FullWaveControl dense;
+        dense.matrix = rf::FullWaveControl::Matrix::Dense;
+        dense.mostUnknowns = 2119;
+        const rf::Calibration cut = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, &dense);
+        QVERIFY2(cut.ok() && cut.strip < 4100, qPrintable(cut.problems.join(" | ") + QString::number(cut.strip)));
+        QVERIFY2(said(cut).contains(QStringLiteral("Give the port Calibration strips of 8200 µm or more"))
+                     && said(cut).contains(QStringLiteral("need a coarser mesh")),
+                 qPrintable(cut.warnings.join(" | ")));
+        // Lengths past 10 mm whole: over 1.5 mm, 12200 µm made, not
+        // 1.22e+04.
+        const rf::Calibration board = rf::calibrate(grounded(9.8, 1.5e-3), meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 1000);
+        QVERIFY2(board.ok() && meet(board).contains(QStringLiteral("Give strips of 12200 µm")) && !board.warnings.join(' ').contains(QStringLiteral("e+")),
+                 qPrintable(board.warnings.join(" | ")));
     }
 
     void aLineDeembeddedHalfWayIsAThru()
