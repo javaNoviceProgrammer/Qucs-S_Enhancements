@@ -29,7 +29,9 @@ QString figuresText(double x, int figures)
 
 QString micronsText(double um)
 {
-    return std::abs(um) >= 1000 ? QString::number(um, 'f', 0) : figuresText(um, 4);
+    // (Four figures are whole from a millimetre up, and figuresText() says
+    //  them whole past 9999.5.)
+    return figuresText(um, 4);
 }
 
 namespace {
@@ -720,7 +722,8 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     const int last = int(order.last());
     const double w = 2 * M_PI * frequencies.at(last);
     const double c0 = 1.0 / std::sqrt(kMu0 * kEps0);
-    // (Its frequency in GHz from 1 GHz up: in MHz, "1.89e+03".)
+    // (Its frequency in GHz from 999.5 MHz up, which rounds to 1 GHz: in
+    //  MHz it had read "1.89e+03 MHz", and just under 1 GHz "1e+03 MHz".)
     const QString following = !base.anchored          ? QString()
                               : base.anchor >= 999.5e6 ? tr(" and at %1 GHz to follow the phase up from").arg(figuresText(base.anchor / 1e9, 3))
                                                        : tr(" and at %1 MHz to follow the phase up from").arg(figuresText(base.anchor / 1e6, 3));
