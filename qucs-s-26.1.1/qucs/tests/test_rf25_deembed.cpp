@@ -292,9 +292,35 @@ private slots:
         const rf::Calibration perfect = rf::calibrate(grounded(3.8, 100e-6), how, 0, QStringLiteral("M1"), 100, {30e9});
         QVERIFY2(perfect.ok() && said(perfect).isEmpty(), qPrintable(perfect.warnings.join(" | ")));
         // On 9.8, eps_eff past 4: the length named is half a guided
-        // wavelength below 30 GHz, said with it.
+        // wavelength at 23.1 GHz, said where the sweep has a frequency there
+        // - not of 30 GHz alone, where strips that long are 1.3 pi apart.
         const rf::Calibration alumina = rf::calibrate(copper(9.8), how, 0, QStringLiteral("M1"), 100, {30e9});
-        QVERIFY2(alumina.ok() && said(alumina).contains(QStringLiteral("half a guided wavelength apart at")), qPrintable(alumina.warnings.join(" | ")));
+        QVERIFY2(alumina.ok() && said(alumina).contains(QStringLiteral("Give the port Calibration strips of 2499 µm or more")),
+                 qPrintable(alumina.warnings.join(" | ")));
+        QVERIFY2(!said(alumina).contains(QStringLiteral("half guided wavelengths")), qPrintable(said(alumina)));
+        const rf::Calibration across = rf::calibrate(copper(9.8), how, 0, QStringLiteral("M1"), 100, {23e9, 30e9});
+        QVERIFY2(across.ok() && said(across).contains(QStringLiteral("a whole number of half guided wavelengths apart at 23 GHz (its eps_eff is")),
+                 qPrintable(across.warnings.join(" | ")));
+
+        // A feed nothing of which loses, past its stack's second surface
+        // wave: its line leaks there, and the loss is as its strips read it.
+        // A perfect metal over 1 mm of 9.8 leaks from some 25 GHz: given
+        // strips of 1000 µm, said at 30 GHz. They are besides shorter than
+        // the ports' own fields reach there, 4.1 mm: their two ports meet,
+        // said too - not of strips as long as the reach.
+        const auto meet = [](const rf::Calibration& c) {
+            for (const QString& w : c.warnings)
+                if (w.contains(QStringLiteral("shorter than the ports' own fields reach"))) return w;
+            return QString();
+        };
+        const rf::Stack thick = grounded(9.8, 1e-3);
+        const rf::Calibration meeting = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 1000);
+        QVERIFY2(meeting.ok() && said(meeting).contains(QStringLiteral("1000 µm apart")), qPrintable(meeting.warnings.join(" | ")));
+        QVERIFY2(meet(meeting).contains(QStringLiteral("Its Calibration strips, 1000 µm, are shorter than the ports' own fields reach along the feed, 4100 µm")),
+                 qPrintable(meeting.warnings.join(" | ")));
+        const rf::Calibration reaching = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 4100);
+        QVERIFY2(reaching.ok() && meet(reaching).isEmpty(), qPrintable(reaching.warnings.join(" | ")));
+        QVERIFY2(meet(given).isEmpty() && meet(shortGiven).isEmpty(), qPrintable(meet(given) + meet(shortGiven)));
     }
 
     void aLineDeembeddedHalfWayIsAThru()

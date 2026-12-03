@@ -437,7 +437,20 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     const double span = feed.coplanar ? width + feed.gap[0] + feed.gap[1] : high - low;
     const double byHeight = 8 * h / micrometre + 2 * width;
     const bool byGaps = (feed.coplanar || !feed.returns.isEmpty()) && !plane && span > width;
-    const double first = chosen > 0 ? chosen : byGaps ? 8 * span + 2 * width : byHeight;   // the layout's units
+    const double made = byGaps ? 8 * span + 2 * width : byHeight;   // the layout's units
+    const double first = chosen > 0 ? chosen : made;
+    // A length given shorter than the ports' own fields reach, half the
+    // length made: the strips' two ports meet, and what they read is theirs
+    // together. A perfect metal's microstrip over 1 mm of 9.8 given 1000 µm
+    // strips, a quarter of its 4.1 mm reach, read its line as losing
+    // -508 dB/m at 30 GHz - a gain -, and nothing said.
+    if (chosen > 0 && chosen < 0.5 * made * (1 - 1e-9))
+        out.warnings << tr("Its Calibration strips, %1 µm, are shorter than the ports' own fields reach along the feed, %2 µm: "
+                           "the strips' two ports meet, and what they read of the line and of the ports is theirs together. "
+                           "Give strips of %3 µm, or clear the length for strips made.")
+                            .arg(chosen, 0, 'g', 4)
+                            .arg(0.5 * made, 0, 'g', 4)
+                            .arg(made, 0, 'g', 4);
     if (!feed.coplanar) out.reach = 4 * h / micrometre + width;
     const double offset = feed.offset();
     // Where the strips at that length are more than a dense solve takes on
@@ -587,8 +600,11 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     // loses there: a lossless feed's line is taken lossless, its loss in no
     // answer. Where eps_eff passes 4 the length named is half a guided
     // wavelength at or below the top frequency, (pi/2) sqrt(eps_eff) of a
-    // turn at it: said with it, where - a microstrip on 9.8 given 2499 µm
-    // read its band at 22 to 24 GHz.
+    // turn at it: said with it, where the sweep has a frequency near it (as
+    // the strips' own check above, each frequency's beta) - a microstrip on
+    // 9.8 given 2499 µm read its band at 22 to 24 GHz. (Not of a sweep with
+    // none there: 26 to 30 GHz on that microstrip were told to move away
+    // from 23.1 GHz.)
     if (plane && !feed.coplanar && feed.returns.isEmpty() && !frequencies.isEmpty()) {
         const int kTop = int(std::max_element(frequencies.cbegin(), frequencies.cend()) - frequencies.cbegin());
         const double fTop = frequencies.at(kTop);
@@ -603,19 +619,36 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                                .arg(fTop / 1e9, 0, 'g', 4)
                                .arg(strip, 0, 'g', 4)
                                .arg(std::ceil(quarter), 0, 'f', 0);
-            const double beta = kTop < out.gamma.size() ? out.gamma.at(kTop).imag() : 0;
             // (The named strips' lines differ by their length less the
             //  ends' offsets, as these strips' do.)
             const double apart = (std::ceil(quarter) - (base.strip - base.between)) * micrometre;
-            if (beta > 0 && apart > 0) {
-                const double halfAt = fTop * M_PI / (beta * apart);   // (beta as f: the first half wave)
-                if (halfAt <= fTop * (1 + 1e-9))
-                    line += QLatin1Char(' ')
-                            + tr("Strips that long are half a guided wavelength apart at %1 GHz, and at every %1 GHz above it "
-                                 "(its eps_eff is %2): what they read there is ill-conditioned, so take the sweep's "
-                                 "frequencies away from there, or keep these strips and the loss read high.")
-                                  .arg(halfAt / 1e9, 0, 'g', 3)
-                                  .arg(std::pow(beta / k0, 2), 0, 'f', 2);
+            QList<int> order;
+            for (int k = 0; k < frequencies.size() && k < out.gamma.size(); ++k) order << k;
+            std::sort(order.begin(), order.end(), [&frequencies](int a, int b) { return frequencies.at(a) < frequencies.at(b); });
+            QList<std::pair<double, double>> near;
+            bool nearLast = false;
+            double eps = 0;
+            for (const int k : std::as_const(order)) {
+                const double beta = out.gamma.at(k).imag(), turn = beta * apart;
+                const bool half = apart > 0 && turn > M_PI / 2 && std::abs(std::sin(turn)) < 0.2;
+                if (half) {
+                    if (!nearLast) near << std::make_pair(frequencies.at(k), frequencies.at(k));
+                    near.last().second = frequencies.at(k);
+                    if (eps == 0) eps = std::pow(beta * kC0 / (2 * M_PI * frequencies.at(k)), 2);
+                }
+                nearLast = half;
+            }
+            if (!near.isEmpty()) {
+                QStringList bands;
+                for (const auto& [from, to] : std::as_const(near))
+                    bands << (from == to ? tr("at %1 GHz").arg(from / 1e9, 0, 'g', 4)
+                                         : tr("from %1 to %2 GHz").arg(from / 1e9, 0, 'g', 4).arg(to / 1e9, 0, 'g', 4));
+                line += QLatin1Char(' ')
+                        + tr("Strips that long are a whole number of half guided wavelengths apart %1 (its eps_eff is %2): "
+                             "what they would read there is ill-conditioned, so take the sweep's frequencies away from "
+                             "there, or keep these strips and the loss read high.")
+                              .arg(bands.join(tr(", and ")))
+                              .arg(eps, 0, 'f', 2);
             }
             out.warnings << line;
         }
