@@ -338,12 +338,18 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
     // a spiral's 87 to 100 GHz, the widest gap, missed by three times the
     // tolerance at 99 GHz where the test, met in the middle, never looked.
     // The low end besides: a first gap spanning more than an octave has the
-    // frequency nearest its geometric middle solved and held to the fit, as
-    // long as it does. Z there turns from the metal's DC to its skin: a
-    // coplanar line 1 mm long over 1 to 150 GHz, its first gap 1 to 19 GHz
-    // and no wider than the rest, was never split, and the fit read S 0.008
-    // off at 2 GHz - eps_eff 17 % high - where it met the tolerance at every
-    // frequency it held it to.
+    // frequency nearest its geometric middle solved and held to the fit too.
+    // Z there turns from the metal's DC to its skin: a coplanar line 1 mm
+    // long over 1 to 150 GHz, its first gap 1 to 19 GHz and no wider than
+    // the rest, was never split, and the fit read S 0.008 off at 2 GHz -
+    // eps_eff 17 % high - where it met the tolerance at every frequency it
+    // held it to. The two checks are each made: a lossless line 3 mm long
+    // over 0.01 to 150 GHz, its first gap 0.01 to 13 GHz checked only at
+    // 1 GHz, stopped one support point short and read S 0.025 off beside
+    // its resonance at 65 GHz.
+    // Once met, the checks end the sweep, though the first gap may still
+    // span an octave: lines over 1 to 150 GHz stopped with 1 to 4 GHz
+    // unsplit, within the tolerance there.
     // True where every such check was met.
     int endChecks = 0, octaveChecks = 0;
     const auto endsHold = [&]() -> bool {
@@ -358,17 +364,18 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
         for (const int j : {0, int(gaps.size()) - 1}) {
             if (gaps.at(j) <= 1) continue;
             const double low = sweep.at(solved.at(j)), high = sweep.at(solved.at(j + 1));
-            int mid = -1;
             if (j == 0 && low > 0 && high > 2 * low) {
                 const double middle = std::sqrt(low * high);
-                mid = solved.at(0) + 1;
+                int mid = solved.at(0) + 1;
                 for (int i = mid + 1; i < solved.at(1); ++i)
                     if (std::abs(sweep.at(i) - middle) < std::abs(sweep.at(mid) - middle)) mid = i;
+                next << mid;
                 ++octaves;
-            } else if (gaps.at(j) > median) {
-                mid = (solved.at(j) + solved.at(j + 1)) / 2;
             }
-            if (mid >= 0 && !next.contains(mid)) next << mid;
+            if (gaps.at(j) > median) {
+                const int mid = (solved.at(j) + solved.at(j + 1)) / 2;
+                if (!next.contains(mid)) next << mid;
+            }
         }
         if (next.isEmpty()) return true;
         octaveChecks += octaves;
