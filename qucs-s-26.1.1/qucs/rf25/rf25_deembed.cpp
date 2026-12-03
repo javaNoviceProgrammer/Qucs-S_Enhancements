@@ -29,6 +29,10 @@ QString tr(const char* text)
 }
 
 constexpr double kMu0 = 4e-7 * M_PI;
+constexpr double kC0 = 299792458.0;   ///< m/s
+/// k0 h at the top frequency past which a microstrip feed's strips shorter
+/// than a quarter of a free-space wavelength are said (calibrateOnce()).
+constexpr double kRadiatingEnds = 0.03;
 
 using Chain = std::array<Complex, 4>;   // [A, B, C, D]
 using MatrixC = Eigen::Matrix<Complex, Eigen::Dynamic, Eigen::Dynamic>;
@@ -563,6 +567,32 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                             .arg(bands.join(tr(", and ")));
     }
     for (const Strips& s : std::as_const(sets)) out.warnings << s.warnings;
+    // A feed over a plane that returns through it, a microstrip's: where
+    // its strips' two ends are less than a quarter of a wavelength apart in
+    // free space they radiate together, unlike a longer strip's, so the
+    // strips' lines differ by more than their length, and what they read of
+    // the line's loss is high. A copper microstrip 100 µm wide over 100 µm
+    // read 29.5 dB/m at 30 GHz from strips of 1 and 2 mm, where it loses
+    // 23.2 (lines of 4 and 8 mm, one less the other; a 2D solve 22.2): 25.7
+    // from strips of 1.5 mm, then 23.4, 22.3, 23.2 and 22.6 from 1.8, 2.5, 4
+    // and 6 mm. The excess went as f^3 (0.2 dB/m at 10 GHz): below some
+    // 0.03 of k0 h at the top frequency, 3 % of that line's loss, not said.
+    // Said, with the length to give: not made so, since strips that long on
+    // a substrate of high permittivity are half a guided wavelength apart
+    // below the top frequency (ill-conditioned, said above), and dearer to
+    // solve.
+    if (chosen <= 0 && plane && !feed.coplanar && feed.returns.isEmpty()) {
+        const double fTop = *std::max_element(frequencies.cbegin(), frequencies.cend());
+        const double k0 = 2 * M_PI * fTop / kC0, quarter = 0.5 * M_PI / k0 / micrometre;
+        if (k0 * h > kRadiatingEnds && base.strip < quarter)
+            out.warnings << tr("At %1 GHz its strips' ends, %2 µm apart, are nearer than a quarter of a wavelength in free space, "
+                               "%3 µm: they radiate together, as a longer strip's do not, and the loss they read of its line is "
+                               "high - a copper microstrip over 100 µm read 29.5 dB/m at 30 GHz from strips of 1 mm, where it "
+                               "loses 23.2. Give the port Calibration strips of %3 µm or more.")
+                                .arg(fTop / 1e9, 0, 'g', 4)
+                                .arg(base.strip, 0, 'g', 4)
+                                .arg(std::ceil(quarter), 0, 'f', 0);
+    }
     if (base.leakFrom > 0)
         out.lines << tr("Nothing of the feed loses, but from %1 GHz the stack carries a second surface wave, into which its "
                         "line may leak: there the line's loss is as its strips read it, not taken as nought.")
