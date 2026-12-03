@@ -23,6 +23,13 @@ namespace qucs_s::rf25 {
 
 namespace {
 
+// A length in µm as the lines say it: whole from a millimetre up, not
+// 1.22e+04 for a strip over 1.5 mm.
+QString micronsText(double um)
+{
+    return std::abs(um) >= 1000 ? QString::number(um, 'f', 0) : QString::number(um, 'g', 4);
+}
+
 QString tr(const char* text)
 {
     return QCoreApplication::translate("qucs_s::rf25", text);
@@ -224,8 +231,7 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
         out.facing = std::max(out.facing, mesh.facing);
         if (!mesh.problems.isEmpty() || mesh.cells.isEmpty()) {
             out.problem = tr("A calibration strip of %1 by %2 µm on %3 could not be meshed: %4")
-                              .arg(l, 0, 'g', 4)
-                              .arg(width, 0, 'g', 4)
+                              .arg(micronsText(l), micronsText(width))
                               .arg(metal, mesh.problems.join(QLatin1Char(' ')));
             return out;
         }
@@ -260,14 +266,14 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
         }
         if (!fw.ok()) {
             out.problem = tr("A calibration strip %1 µm long would not solve: %2")
-                              .arg(l, 0, 'g', 4)
+                              .arg(micronsText(l))
                               .arg(fw.problems.join(QLatin1Char(' ')));
             return out;
         }
         for (const QList<QList<Complex>>& z : fw.z) chains[i] << chainOf(z);
         // (What makes a strip's answer doubtful is the calibration's too:
         //  a strip's GMRES short of its residual was taken as solved, unsaid.)
-        for (const QString& w : fw.warnings) out.warnings << tr("A calibration strip %1 µm long: %2").arg(l, 0, 'g', 4).arg(w);
+        for (const QString& w : fw.warnings) out.warnings << tr("A calibration strip %1 µm long: %2").arg(micronsText(l), w);
     }
 
     // At each frequency, up from the lowest: E from E E' = T_l T_2l^-1 T_l,
@@ -444,13 +450,19 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
     // together. A perfect metal's microstrip over 1 mm of 9.8 given 1000 µm
     // strips, a quarter of its 4.1 mm reach, read its line as losing
     // -508 dB/m at 30 GHz - a gain -, and nothing said.
-    if (chosen > 0 && chosen < 0.5 * made * (1 - 1e-9))
-        out.warnings << tr("Its Calibration strips, %1 µm, are shorter than the ports' own fields reach along the feed, %2 µm: "
-                           "the strips' two ports meet, and what they read of the line and of the ports is theirs together. "
-                           "Give strips of %3 µm, or clear the length for strips made.")
-                            .arg(chosen, 0, 'g', 4)
-                            .arg(0.5 * made, 0, 'g', 4)
-                            .arg(made, 0, 'g', 4);
+    // (The length it names may be raised below, where the strips are too
+    //  short for the line's loss too: one length named in both.)
+    const auto meetingLine = [&](double give) {
+        return tr("Its Calibration strips, %1 µm, are shorter than the ports' own fields reach along the feed, %2 µm: "
+                  "the strips' two ports meet, and what they read of the line and of the ports is theirs together. "
+                  "Give strips of %3 µm, or clear the length for strips made.")
+            .arg(micronsText(chosen), micronsText(0.5 * made), micronsText(std::ceil(give)));
+    };
+    qsizetype meetingAt = -1;
+    if (chosen > 0 && chosen < 0.5 * made * (1 - 1e-9)) {
+        meetingAt = out.warnings.size();
+        out.warnings << meetingLine(made);
+    }
     if (!feed.coplanar) out.reach = 4 * h / micrometre + width;
     const double offset = feed.offset();
     // Where the strips at that length are more than a dense solve takes on
@@ -578,7 +590,7 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
         out.warnings << tr("Its strips' lines differ by %1 µm, a whole number of half wavelengths %2: what they read of the "
                            "line there is ill-conditioned - its impedance and eps_eff, and the de-embedding of a port on it, "
                            "not to be trusted there. Strips of another length (the port's own) move it.")
-                            .arg(halfApart, 0, 'g', 4)
+                            .arg(micronsText(halfApart))
                             .arg(bands.join(tr(", and ")));
     }
     for (const Strips& s : std::as_const(sets)) out.warnings << s.warnings;
@@ -612,19 +624,27 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
         const double strip = kTop < out.stripAt.size() ? out.stripAt.at(kTop) : base.strip;
         const bool lossy = base.loses || (base.leakFrom > 0 && fTop >= base.leakFrom);
         if (lossy && k0 * h > kRadiatingEnds && strip < quarter) {
-            // (The length to give: the quarter, or the length made where
-            //  given strips are under the ports' reach too, and that line,
-            //  above, asks for it - one length named, not two.)
-            const double give = chosen > 0 && chosen < 0.5 * made * (1 - 1e-9) ? std::max(std::ceil(quarter), std::ceil(made))
-                                                                              : std::ceil(quarter);
+            // (The length to give: the quarter, or where the strips read are
+            //  under the ports' reach too - given so, which the line above
+            //  says, or cut to solve on this mesh - the larger of it and the
+            //  length made, named in both lines. Over 1 mm of 9.8 given
+            //  1000 µm at 5 GHz, the quarter 14990 µm and the length made
+            //  8200 were named apart; cut from 8200 to 2050 µm by a dense
+            //  limit at 30 GHz, the quarter, 2499, was under the 4100 µm
+            //  reach.)
+            const bool meet = strip < 0.5 * made * (1 - 1e-9);
+            const double give = meet ? std::max(std::ceil(quarter), std::ceil(made)) : std::ceil(quarter);
+            if (meetingAt >= 0) out.warnings[meetingAt] = meetingLine(give);
             QString line = tr("At %1 GHz its strips' ends, %2 µm apart, are nearer than a quarter of a wavelength in free space, "
                               "%3 µm: they radiate together, as a longer strip's do not, and the loss they read of its line is "
                               "high - a copper microstrip over 100 µm read 29.5 dB/m at 30 GHz from strips of 1 mm, where it "
                               "loses 23.2. Give the port Calibration strips of %4 µm or more.")
                                .arg(fTop / 1e9, 0, 'g', 4)
-                               .arg(strip, 0, 'g', 4)
+                               .arg(micronsText(strip))
                                .arg(std::ceil(quarter), 0, 'f', 0)
                                .arg(give, 0, 'f', 0);
+            if (chosen <= 0 && strip < whole * (1 - 1e-9))
+                line += QLatin1Char(' ') + tr("Strips that long need a coarser mesh: these were cut to solve on this one (above).");
             // (The named strips' lines differ by their length less the
             //  ends' offsets, as these strips' do.)
             const double apart = (give - (base.strip - base.between)) * micrometre;
@@ -705,9 +725,9 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                         "shorter's, to check the other two by - solved at the %7 frequency(ies)%8.%9")
                          .arg(width, 0, 'g', 4)
                          .arg(metal)
-                         .arg(base.strip, 0, 'g', 4)
-                         .arg(base.strip + base.between, 0, 'g', 4)
-                         .arg(thirdStrip, 0, 'g', 4)
+                         .arg(micronsText(base.strip))
+                         .arg(micronsText(base.strip + base.between))
+                         .arg(micronsText(thirdStrip))
                          .arg(base.third / base.between, 0, 'g', 4)
                          .arg(frequencies.size())
                          .arg(following)
@@ -733,9 +753,9 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                          .arg(metal)
                          .arg(width, 0, 'g', 4)
                          .arg(beside.join(tr(" and ")), vias)
-                         .arg(base.strip, 0, 'g', 4)
-                         .arg(base.strip + base.between, 0, 'g', 4)
-                         .arg(thirdStrip, 0, 'g', 4)
+                         .arg(micronsText(base.strip))
+                         .arg(micronsText(base.strip + base.between))
+                         .arg(micronsText(thirdStrip))
                          .arg(base.third / base.between, 0, 'g', 4)
                          .arg(frequencies.size())
                          .arg(following);
@@ -781,11 +801,11 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                          .arg(out.worstAt / 1e9, 0, 'g', 4);
     if (sets.size() > 1) {
         QStringList lengths;
-        for (int i = 1; i < sets.size(); ++i) lengths << QString::number(sets.at(i).strip, 'g', 4);
+        for (int i = 1; i < sets.size(); ++i) lengths << micronsText(sets.at(i).strip);
         out.lines << tr("Strips of %1 µm agreed within a percent to %2 GHz; shorter ones, %3 µm - none shorter than the "
                         "ports' own fields reach -, were solved beside them, and each frequency is taken from the longest that agree "
                         "within a percent there, else from the longest - the shorter from %4 GHz.")
-                         .arg(base.strip, 0, 'g', 4)
+                         .arg(micronsText(base.strip))
                          .arg(baseAgreed / 1e9, 0, 'g', 4)
                          .arg(lengths.join(tr(" and ")))
                          .arg(shorterFrom / 1e9, 0, 'g', 4);
@@ -798,8 +818,8 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
         out.lines << tr("Strips of %1 µm, eight heights and twice the width, were more than a dense solve takes on this "
                         "mesh: they were cut to %2 µm, their ports the nearer and the line they read the less sure. A "
                         "coarser mesh takes them whole.")
-                         .arg(whole, 0, 'g', 4)
-                         .arg(out.strip, 0, 'g', 4);
+                         .arg(micronsText(whole))
+                         .arg(micronsText(out.strip));
     if (!base.halfWaves.isEmpty())
         out.lines << tr("At %1 GHz the shorter strip is a whole number of half waves long, where its line gives the "
                         "impedance poorly: the third strip's is taken there.")
@@ -1005,8 +1025,8 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                              .arg(said.seriesL * 1e12, 0, 'g', 3)
                              .arg(solved.frequencies.at(top) / 1e9, 0, 'g', 4)
                              .arg(said.coplanar ? tr("coplanar ") : QString())
-                             .arg(said.length, 0, 'g', 4)
-                             .arg(said.longer, 0, 'g', 4)
+                             .arg(micronsText(said.length))
+                             .arg(micronsText(said.longer))
                              .arg(plane, said.shift == 0 ? QString() : QStringLiteral(" ") + line, gaining)
                              .arg(untrusted);
         else
@@ -1041,9 +1061,9 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                                "feeds at nine tenths of the reach moved its L and Q by a few tenths of a per cent to 15 GHz, "
                                "1.4 % at 30. A feed as long, or a port that returns beside it, takes it out.")
                                 .arg(solved.portNames.at(p))
-                                .arg(said.feedLength, 0, 'g', 4)
+                                .arg(micronsText(said.feedLength))
                                 .arg(int(std::round(100 * said.feedLength / said.reach)))
-                                .arg(said.reach, 0, 'g', 4);
+                                .arg(micronsText(said.reach));
     }
     if (out.gain > 1e-6 && worst >= 0 && solvedGiven.value(worst) < 0.5 * out.gain)
         out.warnings << tr("De-embedded, it gives back %1 % more than it is given at %2 GHz, where as solved it gives back "
