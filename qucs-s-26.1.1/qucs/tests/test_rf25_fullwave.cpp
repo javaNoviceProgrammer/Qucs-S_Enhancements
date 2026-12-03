@@ -4458,6 +4458,39 @@ private slots:
                  qPrintable(none.lines.join(" | ")));
     }
 
+    // The facing walls are given the room the vias' walls' panels tied
+    // leave: a coplanar line's fences of 14 vias to the ground have 224
+    // panels, 64 of them on no run of their via and left out, beside two
+    // strips of 3 um metal 3 um apart, whose walls want 56. In a room of
+    // 260 the vias keep their 224 and the facing walls their 56, within the
+    // 100 the 160 tied leave - counted from all 224, 36, they were cut.
+    void theFacingWallsGetTheRoomTheViasTiedLeave()
+    {
+        rf::Stack st = withVia(grounded(9.8, 200e-6), QStringLiteral("V1"), QStringLiteral("ground"), QStringLiteral("M1"));
+        for (rf::Layer& l : st.layers)
+            if (l.kind == rf::Layer::Metal) {
+                l.thickness = 3e-6;
+                l.twoSheets = true;
+            }
+        const QString m1 = QStringLiteral("M1");
+        QList<rf::Conductor> c = {on(m1, 0, -50, 1000, 100), on(m1, 0, 100, 1000, 250), on(m1, 0, -350, 1000, 250)};
+        for (double x = 25; x < 1000; x += 150)
+            for (const double y : {200.0, -250.0}) c << on(QStringLiteral("V1"), x, y, 50, 50);
+        c << on(m1, 0, 500, 300, 20) << on(m1, 0, 523, 300, 20);
+        const rf::Mesh mesh = meshed(c, 3, 1e-3);
+        QList<rf::FullWavePort> ports = {edgePort(QPointF(0, 0), m1, QPointF(-1, 0)), edgePort(QPointF(1000, 0), m1, QPointF(1, 0))};
+        for (rf::FullWavePort& p : ports) p.coplanar = true;
+        rf::FullWaveControl control;
+        control.mostWallPanels = 260;
+        const rf::FullWave w = rf::fullWaveOf(mesh, c, st, ports, {10e9}, 1e-6, &control);
+        QVERIFY2(w.ok(), qPrintable(why(w)));
+        QVERIFY2(says(w.lines, "their walls carry charge, 224 panels in all") && says(w.lines, "64 panel(s) of the vias' walls are on no run"),
+                 qPrintable(w.lines.join(" | ")));
+        QVERIFY2(says(w.lines, "The walls facing across the narrow gaps hold their charge on cells of their own, 56 in all (M1 2 up)."),
+                 qPrintable(w.lines.join(" | ")));
+        QVERIFY2(!says(w.lines, "Fewer slices up"), qPrintable(w.lines.join(" | ")));
+    }
+
     // The compressed solve's near field takes the vias' walls' correction
     // between every two cells they are tied to, near or not: it couples
     // them through the walls' panels, and the near pairs' alone left a farm

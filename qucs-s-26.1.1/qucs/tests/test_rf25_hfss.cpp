@@ -1979,6 +1979,36 @@ private slots:
         QVERIFY2(std::abs(padArea - (2000.0 * 2000 + bow - 1000.0 * 400)) < 0.03 * (2000.0 * 2000), qPrintable(QString::number(padArea)));
     }
 
+    // A project's ports are labelled by its names after they are made and
+    // tagged: its point port named p1, the edge port made before it tagged
+    // p1 was found for it.
+    void aProjectsPortIsFoundAsItselfWhateverTheOthersAreTagged()
+    {
+        QByteArray bytes = edbFile();
+        QByteArray inner;
+        const qint32 innerLength = 10, renamedLength = 2;
+        inner.append(reinterpret_cast<const char*>(&innerLength), 4).append("Inner port");
+        QCOMPARE(bytes.count(inner), 1);
+        QByteArray renamed;
+        renamed.append(reinterpret_cast<const char*>(&renamedLength), 4).append("p1");
+        bytes.replace(inner, renamed);
+        QTemporaryDir dir;
+        const QString aedb = QDir(dir.path()).filePath(QStringLiteral("board.aedb"));
+        QVERIFY(QDir().mkpath(aedb));
+        {
+            QFile f(QDir(aedb).filePath(QStringLiteral("edb.def")));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        }
+        QString why;
+        const HfssImport read = hfssImportOf(aedb, {}, &why);
+        QVERIFY2(read.model.has_value(), qPrintable(why));
+        QCOMPARE(read.model->ports().children.size(), std::size_t(2));
+        QCOMPARE(read.model->ports().children.at(1).label, QStringLiteral("p1"));
+        const Node* p1 = read.model->find(QStringLiteral("p1"));
+        QVERIFY2(p1 == nullptr || p1->label == QLatin1String("p1"), qPrintable(p1 != nullptr ? p1->label : QString()));
+    }
+
     // Metals and via layers one on another, as a process's stack has them, in a
     // dielectric that goes round them as an Overlap stack's does: metal and via
     // take turns, one via layer of no height, each where the project has it, and
