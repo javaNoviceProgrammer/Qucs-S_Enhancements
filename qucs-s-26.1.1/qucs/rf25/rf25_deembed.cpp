@@ -612,16 +612,22 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
         const double strip = kTop < out.stripAt.size() ? out.stripAt.at(kTop) : base.strip;
         const bool lossy = base.loses || (base.leakFrom > 0 && fTop >= base.leakFrom);
         if (lossy && k0 * h > kRadiatingEnds && strip < quarter) {
+            // (The length to give: the quarter, or the length made where
+            //  given strips are under the ports' reach too, and that line,
+            //  above, asks for it - one length named, not two.)
+            const double give = chosen > 0 && chosen < 0.5 * made * (1 - 1e-9) ? std::max(std::ceil(quarter), std::ceil(made))
+                                                                              : std::ceil(quarter);
             QString line = tr("At %1 GHz its strips' ends, %2 µm apart, are nearer than a quarter of a wavelength in free space, "
                               "%3 µm: they radiate together, as a longer strip's do not, and the loss they read of its line is "
                               "high - a copper microstrip over 100 µm read 29.5 dB/m at 30 GHz from strips of 1 mm, where it "
-                              "loses 23.2. Give the port Calibration strips of %3 µm or more.")
+                              "loses 23.2. Give the port Calibration strips of %4 µm or more.")
                                .arg(fTop / 1e9, 0, 'g', 4)
                                .arg(strip, 0, 'g', 4)
-                               .arg(std::ceil(quarter), 0, 'f', 0);
+                               .arg(std::ceil(quarter), 0, 'f', 0)
+                               .arg(give, 0, 'f', 0);
             // (The named strips' lines differ by their length less the
             //  ends' offsets, as these strips' do.)
-            const double apart = (std::ceil(quarter) - (base.strip - base.between)) * micrometre;
+            const double apart = (give - (base.strip - base.between)) * micrometre;
             QList<int> order;
             for (int k = 0; k < frequencies.size() && k < out.gamma.size(); ++k) order << k;
             std::sort(order.begin(), order.end(), [&frequencies](int a, int b) { return frequencies.at(a) < frequencies.at(b); });

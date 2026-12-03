@@ -288,9 +288,21 @@ private slots:
         rf::Node stackLabelled = k.make(QStringLiteral("rf_metal"));
         stackLabelled.label = QStringLiteral("stack");
         k.stackNode().children = {a, b, own, stackLabelled};
+        // (The tag given clear of the labels too: three oxides labelled
+        //  with the first three a metal would take.)
+        const QString prefix = k.make(QStringLiteral("rf_metal")).tag.chopped(1);
+        QStringList taken;
+        for (int i = 1; i <= 3; ++i) {
+            rf::Node oxide = k.make(QStringLiteral("rf_dielectric"));
+            oxide.tag = QStringLiteral("y%1").arg(i);
+            oxide.label = prefix + QString::number(i);
+            taken << oxide.label;
+            k.stackNode().children.push_back(oxide);
+        }
         k.tagClearOfLabels();
         QCOMPARE(k.stackNode().children[0].tag, QStringLiteral("x1"));
         QVERIFY2(k.stackNode().children[1].tag != QStringLiteral("x2"), qPrintable(k.stackNode().children[1].tag));
+        QVERIFY2(!taken.contains(k.stackNode().children[1].tag), qPrintable(k.stackNode().children[1].tag));
         QCOMPARE(k.stackNode().children[2].tag, QStringLiteral("x3"));
         QCOMPARE(k.stackNode().tag, QStringLiteral("stack"));
         QVERIFY(k.find(QStringLiteral("x2")) == nullptr);

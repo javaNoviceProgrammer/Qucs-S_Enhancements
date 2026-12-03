@@ -298,7 +298,9 @@ private slots:
         QVERIFY2(alumina.ok() && said(alumina).contains(QStringLiteral("Give the port Calibration strips of 2499 µm or more")),
                  qPrintable(alumina.warnings.join(" | ")));
         QVERIFY2(!said(alumina).contains(QStringLiteral("half guided wavelengths")), qPrintable(said(alumina)));
-        const rf::Calibration across = rf::calibrate(copper(9.8), how, 0, QStringLiteral("M1"), 100, {23e9, 30e9});
+        // (Not at 1 GHz, where they are 0.04 of a turn apart: within the
+        //  band of a whole number of half turns, nought, but no half wave.)
+        const rf::Calibration across = rf::calibrate(copper(9.8), how, 0, QStringLiteral("M1"), 100, {1e9, 23e9, 30e9});
         QVERIFY2(across.ok() && said(across).contains(QStringLiteral("a whole number of half guided wavelengths apart at 23 GHz (its eps_eff is")),
                  qPrintable(across.warnings.join(" | ")));
 
@@ -316,6 +318,9 @@ private slots:
         const rf::Stack thick = grounded(9.8, 1e-3);
         const rf::Calibration meeting = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 1000);
         QVERIFY2(meeting.ok() && said(meeting).contains(QStringLiteral("1000 µm apart")), qPrintable(meeting.warnings.join(" | ")));
+        // (One length named in both: the length made, 8200 µm, past the
+        //  quarter, 2499.)
+        QVERIFY2(said(meeting).contains(QStringLiteral("Give the port Calibration strips of 8200 µm or more")), qPrintable(said(meeting)));
         QVERIFY2(meet(meeting).contains(QStringLiteral("Its Calibration strips, 1000 µm, are shorter than the ports' own fields reach along the feed, 4100 µm")),
                  qPrintable(meeting.warnings.join(" | ")));
         const rf::Calibration reaching = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 4100);
