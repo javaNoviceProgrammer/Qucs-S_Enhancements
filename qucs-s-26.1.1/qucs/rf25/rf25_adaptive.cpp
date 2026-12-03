@@ -336,8 +336,15 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
     // has its middle solved and held to the fit before the sweep may stop -
     // a spiral's 87 to 100 GHz, the widest gap, missed by three times the
     // tolerance at 99 GHz where the test, met in the middle, never looked.
+    // The low end besides: a first gap spanning more than an octave has the
+    // frequency nearest its geometric middle solved and held to the fit, as
+    // long as it does. Z there turns from the metal's DC to its skin: a
+    // coplanar line 1 mm long over 1 to 150 GHz, its first gap 1 to 19 GHz
+    // and no wider than the rest, was never split, and the fit read S 0.008
+    // off at 2 GHz - eps_eff 17 % high - where it met the tolerance at every
+    // frequency it held it to.
     // True where every such check was met.
-    int endChecks = 0;
+    int endChecks = 0, octaveChecks = 0;
     const auto endsHold = [&]() -> bool {
         if (solved.size() < 3) return true;
         QList<int> gaps;
@@ -346,18 +353,30 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
         std::sort(sorted.begin(), sorted.end());
         const int median = sorted.at(sorted.size() / 2);
         QList<int> next;
-        for (const int j : {0, int(gaps.size()) - 1})
-            if (gaps.at(j) > median && gaps.at(j) > 1) {
-                const int mid = (solved.at(j) + solved.at(j + 1)) / 2;
-                if (!next.contains(mid)) next << mid;
+        int octaves = 0;
+        for (const int j : {0, int(gaps.size()) - 1}) {
+            if (gaps.at(j) <= 1) continue;
+            const double low = sweep.at(solved.at(j)), high = sweep.at(solved.at(j + 1));
+            int mid = -1;
+            if (j == 0 && low > 0 && high > 2 * low) {
+                const double middle = std::sqrt(low * high);
+                mid = solved.at(0) + 1;
+                for (int i = mid + 1; i < solved.at(1); ++i)
+                    if (std::abs(sweep.at(i) - middle) < std::abs(sweep.at(mid) - middle)) mid = i;
+                ++octaves;
+            } else if (gaps.at(j) > median) {
+                mid = (solved.at(j) + solved.at(j + 1)) / 2;
             }
+            if (mid >= 0 && !next.contains(mid)) next << mid;
+        }
         if (next.isEmpty()) return true;
+        octaveChecks += octaves;
         const auto said = fitOf(solved);
         QList<QList<QList<C>>> foretold;
         for (const int i : std::as_const(next)) foretold << sAtFit(said, i);
         before = solved;
         if (!take(next)) return false;   // (out.wave says why)
-        endChecks += int(next.size());
+        endChecks += int(next.size()) - octaves;
         solved << next;
         std::sort(solved.begin(), solved.end());
         bool all = true;
@@ -488,6 +507,10 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
     if (endChecks > 0)
         out.lines << tr("At an end of the band where the gap was wider than the median, its middle was solved and held to "
                         "the fit before stopping: %n frequency(ies).", nullptr, endChecks);
+    if (octaveChecks > 0)
+        out.lines << tr("At the low end, where the first gap spanned more than an octave, the frequency nearest its "
+                        "geometric middle was solved and held to the fit before stopping: %n frequency(ies).",
+                        nullptr, octaveChecks);
     if (keptCount < n)
         out.lines << tr("Each run's current kept at %1 of the %2 frequencies, evenly spread, the highest among them: the "
                         "drawn currents and the far field are of those.")
