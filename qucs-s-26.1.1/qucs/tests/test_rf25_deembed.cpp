@@ -323,6 +323,13 @@ private slots:
         QVERIFY2(said(meeting).contains(QStringLiteral("Give the port Calibration strips of 8200 µm or more")), qPrintable(said(meeting)));
         QVERIFY2(meet(meeting).contains(QStringLiteral("Its Calibration strips, 1000 µm, are shorter than the ports' own fields reach along the feed, 4100 µm")),
                  qPrintable(meeting.warnings.join(" | ")));
+        // (The half wave of the length named, 8200 µm: at 29.5 GHz, its
+        //  eps_eff 6.13 - not of the quarter's, 2499 µm, which comes near
+        //  one elsewhere.)
+        const rf::Calibration halfNamed = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {25.5e9, 29.5e9, 30e9}, 1e-6, nullptr, 1000);
+        QVERIFY2(halfNamed.ok() && said(halfNamed).contains(QStringLiteral("Give the port Calibration strips of 8200 µm or more. Strips that long are a "
+                                                                           "whole number of half guided wavelengths apart at 29.5 GHz (")),
+                 qPrintable(said(halfNamed)));
         const rf::Calibration reaching = rf::calibrate(thick, meshing(4, 100), 0, QStringLiteral("M1"), 100, {30e9}, 1e-6, nullptr, 4100);
         QVERIFY2(reaching.ok() && meet(reaching).isEmpty(), qPrintable(reaching.warnings.join(" | ")));
         QVERIFY2(meet(given).isEmpty() && meet(shortGiven).isEmpty(), qPrintable(meet(given) + meet(shortGiven)));
@@ -420,6 +427,10 @@ private slots:
         QVERIFY2(top.ok() && top.tried.size() > 1 && top.stripAt.first() < top.tried.first(),
                  qPrintable(top.problems.join(" | ") + top.lines.join(" | ")));
         QVERIFY2(!said(top).isEmpty() && !said(top).contains(QStringLiteral("coarser mesh")), qPrintable(said(top)));
+        // (Said of the strips the top frequency was read from, the shorter,
+        //  not of those made.)
+        QVERIFY2(said(top).contains(QStringLiteral("its strips' ends, %1 µm apart").arg(rf::micronsText(top.stripAt.first()))),
+                 qPrintable(said(top)));
         QVERIFY2(top.lines.join(' ').contains(QStringLiteral("agreed within a percent at none of the frequencies")),
                  qPrintable(top.lines.join(" | ")));
         QVERIFY2(!top.lines.join(' ').contains(QStringLiteral(" 0 GHz")), qPrintable(top.lines.join(" | ")));
