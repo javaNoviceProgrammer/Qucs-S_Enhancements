@@ -1942,6 +1942,37 @@ const Node* Model::taggedAs(const QString& label, const QString& tag) const
     return n != nullptr && n->tag != tag ? n : nullptr;
 }
 
+void Model::tagClearOfLabels()
+{
+    // Each label against the nodes other than its own: a node whose tag is
+    // its own label keeps it.
+    QHash<QString, int> labelled;
+    std::function<void(const Node&)> count = [&](const Node& n) {
+        if (!n.label.isEmpty()) ++labelled[n.label];
+        for (const Node& c : n.children) count(c);
+    };
+    count(root);
+    QSet<QString> tags, labels;
+    collectTags(root, tags);
+    collectLabels(root, labels);
+    QHash<QString, int> next;
+    std::function<void(Node&)> walk = [&](Node& n) {
+        const NodeKind* k = nodeKind(n.type);
+        const int others = labelled.value(n.tag) - (n.label == n.tag ? 1 : 0);
+        if (!n.tag.isEmpty() && others > 0 && (k == nullptr || !k->fixed)) {
+            const QString prefix = k != nullptr && !k->prefix.isEmpty() ? k->prefix : QStringLiteral("n");
+            int& i = next[prefix];
+            QString t;
+            do t = prefix + QString::number(++i);
+            while (tags.contains(t) || labels.contains(t));
+            n.tag = t;
+            tags.insert(t);
+        }
+        for (Node& c : n.children) walk(c);
+    };
+    walk(root);
+}
+
 void tagApart(QList<Node>& nodes, const Model* rest)
 {
     QSet<QString> tags, labels;

@@ -252,6 +252,50 @@ private slots:
         QVERIFY2(!labels.contains(added->tag) && added->tag != tag, qPrintable(added->tag));
     }
 
+    // Nodes made one by one and tagged together (a stack file's layers read
+    // in) are tagged clear of the rest of the model's labels too: a port
+    // labelled with the tag the first metal would take.
+    void nodesTaggedApartAreClearOfTheRestsLabels()
+    {
+        rf::Model m = rf::Model::blank();
+        m.stackNode().children.clear();
+        const QString first = m.make(QStringLiteral("rf_metal")).tag;
+        rf::Node port = m.make(QStringLiteral("rf_internal_port"));
+        port.label = first;
+        m.ports().children.push_back(port);
+        QList<rf::Node> made;
+        for (const QString& label : {QStringLiteral("top"), QStringLiteral("low")}) {
+            rf::Node n = m.make(QStringLiteral("rf_metal"));
+            n.label = label;
+            made << n;
+        }
+        rf::tagApart(made, &m);
+        for (const rf::Node& n : std::as_const(made)) QVERIFY2(n.tag != first, qPrintable(n.label + QStringLiteral(" tagged ") + n.tag));
+        QVERIFY(made.at(0).tag != made.at(1).tag);
+
+        // And labelled after they were made, in the model: each one whose tag
+        // is another's label gets one of its own; one whose tag is its own
+        // label keeps it, and so does a part of the tree.
+        rf::Model k = rf::Model::blank();
+        k.stackNode().children.clear();
+        rf::Node a = k.make(QStringLiteral("rf_metal")), b = k.make(QStringLiteral("rf_metal"));
+        a.tag = QStringLiteral("x1");
+        a.label = QStringLiteral("x2");
+        b.tag = QStringLiteral("x2");
+        b.label = QStringLiteral("x2b");
+        rf::Node own = k.make(QStringLiteral("rf_metal"));
+        own.tag = own.label = QStringLiteral("x3");
+        rf::Node stackLabelled = k.make(QStringLiteral("rf_metal"));
+        stackLabelled.label = QStringLiteral("stack");
+        k.stackNode().children = {a, b, own, stackLabelled};
+        k.tagClearOfLabels();
+        QCOMPARE(k.stackNode().children[0].tag, QStringLiteral("x1"));
+        QVERIFY2(k.stackNode().children[1].tag != QStringLiteral("x2"), qPrintable(k.stackNode().children[1].tag));
+        QCOMPARE(k.stackNode().children[2].tag, QStringLiteral("x3"));
+        QCOMPARE(k.stackNode().tag, QStringLiteral("stack"));
+        QVERIFY(k.find(QStringLiteral("x2")) == nullptr);
+    }
+
     // A node made is named one past the highest of its stem in use, by any
     // node: an internal port made beside edge ports P1 and P2 is P3 - it was
     // counted among internal ports alone, and came out a second P1 (found
