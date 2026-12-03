@@ -262,10 +262,12 @@ void TestRf25Adaptive::theLowEndIsCheckedByOctaves()
     // lossless, 50 um wide and 3 mm long, over 0.01 to 150 GHz, its first
     // gap both wider than the median and more than an octave - checked at
     // its geometric middle alone, the fit stopped one support point short,
-    // S 0.025 off at 65 GHz beside the line's second resonance.
+    // S 0.025 off at 65 GHz beside the line's second resonance. The same
+    // 1 mm long stopped with S 7.8e-3 off at 97.65 GHz, beside its half-wave
+    // resonance at 97.8, its third round met.
     struct Line { double sigma, width, len, low; bool wide; };
     for (const Line line : {Line{4.1e7, 10e-6, 0.5e-3, 1e9, false}, Line{4.1e7, 10e-6, 1e-3, 1e9, false},
-                            Line{1e12, 50e-6, 3e-3, 1e7, true}}) {
+                            Line{1e12, 50e-6, 3e-3, 1e7, true}, Line{1e12, 50e-6, 1e-3, 1e7, false}}) {
         const double len = line.len;
         const auto zOf = [line, len](double f) {
             const double c0 = 299792458.0, w = 2 * M_PI * f, sigma = line.sigma, t = 4e-6, width = line.width;
