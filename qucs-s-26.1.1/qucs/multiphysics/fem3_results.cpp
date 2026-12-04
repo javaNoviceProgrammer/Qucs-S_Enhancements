@@ -640,6 +640,9 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
                 label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             else if (snapshot >= 0 && s.spectral)
                 label << QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / s.snapshotFrequency(snapshot), Dim::length()));
+            // (A step at rest's among modes or frequencies: said so.)
+            if (snapshot >= 0 && !mode && !harmonic && !s.timeDependent && !s.spectral && s.snapshotCount() > 1)
+                label << QCoreApplication::translate("Results3", "at rest");
             if (mode)
                 label << QCoreApplication::translate("Results3", "mode %1 (%2)").arg(s.snapshotModeNumber(snapshot)).arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             in.label = label.join(QLatin1String(", "));
@@ -656,7 +659,8 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
     }
     const int p = point <= 0 || point > int(set.size()) ? int(set.size()) - 1 : point - 1;
     const Solution3& s = *set[std::size_t(p)];
-    int snapshot = s.snapshotCount() > 0 ? s.snapshotCount() - 1 : -1;
+    // (None asked: the one the study shows at its end.)
+    int snapshot = s.snapshotCount() > 0 ? s.endSnapshot() : -1;
     if (!time.trimmed().isEmpty() && s.snapshotCount() > 0 && s.spectral) {
         // (Over wavelengths: the one nearest a wavelength, or a frequency - an
         // RF solve's a frequency.)

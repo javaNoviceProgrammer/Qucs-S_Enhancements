@@ -2433,6 +2433,22 @@ private slots:
         QVERIFY2(json(r).value(QStringLiteral("values")).toArray().first().toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 2")),
                  qPrintable(text(r)));
         QCOMPARE(doc->shownTime(), 1);
+        // A plot group's own time in a study of modes alone: the snapshot
+        // nearest it, the first mode - not the last for want of an output
+        // time.
+        {
+            doc->setShownTime(0);
+            QVERIFY(doc->showPlotGroup(moving));
+            const double mode1 = sum();
+            doc->setShownTime(1);
+            QVERIFY(doc->showPlotGroup(moving));
+            const double mode2 = sum();
+            QVERIFY2(std::abs(mode1 - mode2) > 1e-9 * std::abs(mode1), qPrintable(QStringLiteral("%1, %2").arg(mode1).arg(mode2)));
+            QVERIFY(doc->editNode(moving, [](FNode& n) { n.props.insert(QStringLiteral("time"), QStringLiteral("0[s]")); }, QStringLiteral("time")));
+            QVERIFY(doc->showPlotGroup(moving));
+            QCOMPARE(sum(), mode1);
+            QVERIFY(doc->editNode(moving, [](FNode& n) { n.props.remove(QStringLiteral("time")); }, QStringLiteral("time")));
+        }
         // A plot of the solved fields added: read by them, nothing said; one
         // that does not read, said.
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", moving}, {"type", "streamline"},
@@ -2460,31 +2476,44 @@ private slots:
         QVERIFY(!sm.isEmpty());
         // (The beam's modes first, then steps of their own: at rest; at
         // rest, a Frequency Domain step's 1 kHz - far below its first mode -
-        // and modes again, those nearest 1 MHz; or in time.)
-        enum Then { AtRest, AtRestFrequencyModes, InTime };
+        // and modes again, those nearest 1 MHz; or in time. Or no modes: a
+        // Frequency Domain step's 1 kHz, a step in time, 2 kHz.)
+        enum Then { AtRest, AtRestFrequencyModes, InTime, FrequenciesAroundTime };
         auto made = [this](const QString& name, Then then) -> Multiphysics3DDoc* {
             std::optional<Model> m = Model::fromJson(QJsonDocument(loadedBeam()).toJson());
             if (!m) return nullptr;
             for (FNode& st : m->root.children)
                 if (st.type == QLatin1String("study")) {
-                    for (FNode& step : st.children) step.enabled = then != InTime;
+                    for (FNode& step : st.children) step.enabled = then == AtRest || then == AtRestFrequencyModes;
+                    auto frequency = [&m](const QString& f) {
+                        FNode fr = m->make(QStringLiteral("frequency"));
+                        fr.props.insert(QStringLiteral("frequencies"), f);
+                        return fr;
+                    };
+                    auto inTime = [&m] {
+                        FNode t = m->make(QStringLiteral("transient"));
+                        t.props.insert(QStringLiteral("times"), QStringLiteral("range(0, 1[ms], 2[ms])"));
+                        t.props.insert(QStringLiteral("stepping"), QStringLiteral("fixed"));
+                        t.props.insert(QStringLiteral("dt"), QStringLiteral("0.5[ms]"));
+                        return t;
+                    };
+                    if (then == FrequenciesAroundTime) {
+                        st.children.push_back(frequency(QStringLiteral("1[kHz]")));
+                        st.children.push_back(inTime());
+                        st.children.push_back(frequency(QStringLiteral("2[kHz]")));
+                        continue;
+                    }
                     FNode e = m->make(QStringLiteral("eigenfrequency"));
                     e.props.insert(QStringLiteral("count"), 2);
                     st.children.insert(st.children.begin(), e);
                     if (then == AtRestFrequencyModes) {
-                        FNode fr = m->make(QStringLiteral("frequency"));
-                        fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("1[kHz]"));
-                        st.children.push_back(fr);
+                        st.children.push_back(frequency(QStringLiteral("1[kHz]")));
                         FNode again = m->make(QStringLiteral("eigenfrequency"));
                         again.props.insert(QStringLiteral("count"), 2);
                         again.props.insert(QStringLiteral("fshift"), QStringLiteral("1[MHz]"));
                         st.children.push_back(again);
                     } else if (then == InTime) {
-                        FNode t = m->make(QStringLiteral("transient"));
-                        t.props.insert(QStringLiteral("times"), QStringLiteral("range(0, 1[ms], 2[ms])"));
-                        t.props.insert(QStringLiteral("stepping"), QStringLiteral("fixed"));
-                        t.props.insert(QStringLiteral("dt"), QStringLiteral("0.5[ms]"));
-                        st.children.push_back(t);
+                        st.children.push_back(inTime());
                     }
                 }
             QFile::remove(path(name + QStringLiteral(".qfem3d")));
@@ -2510,6 +2539,19 @@ private slots:
             return call(QStringLiteral("fem_evaluate"), args);
         };
         auto first = [](const QJsonObject& r) { return r.value(QStringLiteral("values")).toArray().first().toObject().value(QStringLiteral("SI")).toDouble(); };
+        auto sum = [](Multiphysics3DDoc* doc) {
+            double out = 0;
+            for (const View3D::Triangle& t : doc->view()->scene().triangles)
+                for (const Vec3& v : t.p) out += v.x + v.y + v.z;
+            return out;
+        };
+        auto deformationOf = [](Multiphysics3DDoc* doc) {
+            for (const FNode& c : doc->model().results().children)
+                if (c.type == QLatin1String("plotgroup3d"))
+                    for (const FNode& p : c.children)
+                        if (p.type == QLatin1String("deformation")) return c.tag;
+            return QString();
+        };
 
         // Modes, then at rest: the one at rest shown, said so, its
         // Deformation animated as snapshots, not swung.
@@ -2581,6 +2623,10 @@ private slots:
             QCOMPARE(json(r).value(QStringLiteral("mode")).toObject().value(QStringLiteral("mode")).toInt(), 2);
             r = freq(file, {{"mode", 1}});
             QVERIFY2(!failed(r) && std::abs(first(json(r)) - g1) < 1e-9 * g1, qPrintable(text(r)));
+            // (Nothing asked: the one the study ends on, the last step's
+            // lowest mode.)
+            r = freq(file, {});
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - g1) < 1e-9 * g1, qPrintable(text(r)));
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"mode", 3}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("last Eigenfrequency step has 2 modes")), qPrintable(text(r)));
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", "1[kHz]"}});
@@ -2608,11 +2654,14 @@ private slots:
             QVERIFY2(!failed(r), qPrintable(text(r)));
             const QJsonArray each = json(r).value(QStringLiteral("values")).toArray();
             QVERIFY2(each.size() == 6 && each[0].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 1 ("))
+                         && each[2].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest"))
                          && each[3].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("f = 1 kHz"))
                          && each[4].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 1 (")),
                      qPrintable(text(r)));
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "1[ms]"}});
-            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("no step in time")) && text(r).contains(QStringLiteral("'mode'"))
+                         && text(r).contains(QStringLiteral("'frequency'")),
+                     qPrintable(text(r)));
         }
         // Modes, then in time: 'time' an output time's snapshot, not a mode
         // kept at the same time; a mode's label no "t = ", an output time's
@@ -2642,6 +2691,57 @@ private slots:
                      qPrintable(text(r)));
             r = freq(file, {{"mode", 1}});
             QVERIFY2(!failed(r) && std::abs(first(json(r)) - sol->snapshotFrequency(0)) < 1e-9 * sol->snapshotFrequency(0), qPrintable(text(r)));
+            // A plot group's own time an output time's while mode 1 is shown:
+            // animated through the cycle, not swung - what it draws is no
+            // mode.
+            const QString moving = deformationOf(doc);
+            QVERIFY(!moving.isEmpty());
+            QVERIFY(doc->editNode(moving, [](FNode& n) { n.props.insert(QStringLiteral("time"), QStringLiteral("1[ms]")); }, QStringLiteral("time")));
+            doc->setShownTime(0);
+            QVERIFY(doc->showPlotGroup(moving));
+            QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Phase);
+            QVERIFY(doc->showAnimationFrame(0));
+            const double s0 = sum(doc);
+            QVERIFY(doc->showAnimationFrame(6));
+            const double s6 = sum(doc);
+            doc->endAnimation();
+            QVERIFY2(s0 == s6, qPrintable(QStringLiteral("%1, then %2 at 90°").arg(s0, 0, 'g', 17).arg(s6, 0, 'g', 17)));
+        }
+        // No modes: Frequency Domain steps either side of a step in time -
+        // the label "Solution:", 'time' an output time's (not the Frequency
+        // Domain step's kept at t = 0), 'time' empty the last output time,
+        // the shown one's report its time.
+        {
+            Multiphysics3DDoc* doc = made(QStringLiteral("beam3dfreqtime"), FrequenciesAroundTime);
+            QVERIFY(doc);
+            const QString file = path(QStringLiteral("beam3dfreqtime.qfem3d"));
+            QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+            QCOMPARE(doc->solution()->snapshotCount(), 5);
+            QCOMPARE(doc->shownTime(), 4);
+            const QStringList got = items(doc);
+            QVERIFY2(got == (QStringList{QStringLiteral("1 kHz"), QStringLiteral("0 s"), QStringLiteral("1 ms"), QStringLiteral("2 ms"), QStringLiteral("2 kHz")})
+                         && label(doc) == QStringLiteral("Solution:"),
+                     qPrintable(label(doc) + QLatin1Char(' ') + got.join(QStringLiteral(" | "))));
+            QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "0[s]"}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 1, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", ""}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 3, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            QVERIFY2(json(r).value(QStringLiteral("time")).toString() == QStringLiteral("2 ms") && !json(r).contains(QStringLiteral("frequency")), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", ""}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 4, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            // (Evaluated: 'time' empty at the last output time - its freq not
+            // the 2 kHz kept after it; nothing asked, the last, 2 kHz.)
+            auto at = [this, &file](const QJsonObject& more) {
+                QJsonObject args{{"path", file}, {"expression", "freq"}};
+                for (auto it = more.begin(); it != more.end(); ++it) args.insert(it.key(), it.value());
+                return call(QStringLiteral("fem_evaluate"), args);
+            };
+            r = at({{"time", ""}});
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - 2e3) > 1, qPrintable(text(r)));
+            r = at({});
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - 2e3) < 1e-9, qPrintable(text(r)));
+            r = at({{"frequency", ""}});
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - 2e3) < 1e-9, qPrintable(text(r)));
         }
     }
 

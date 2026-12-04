@@ -157,6 +157,14 @@ public:
     /// snapshot as the step keeps it, whatever later steps solve.
     bool snapshotMode(int i) const { return snapshotModeNumber(i) > 0; }
     int snapshotModeNumber(int i) const { return i >= 0 && i < int(a_snapshots.size()) ? a_snapshots[std::size_t(i)].mode : 0; }
+    /// The snapshot a study shows at its end: its last, or where that is a
+    /// mode, the lowest of its step's (-1: none).
+    int endSnapshot() const
+    {
+        const int last = int(a_snapshots.size()) - 1;
+        const int k = snapshotModeNumber(last);
+        return k > 1 ? last - (k - 1) : last;
+    }
     /// Field \a field's terminals in snapshot \a i (null: none kept).
     const std::vector<Field3::Terminal>* snapshotTerminals(int i, int field) const
     {
