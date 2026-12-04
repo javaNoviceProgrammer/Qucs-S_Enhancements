@@ -694,10 +694,11 @@ Solution3::Snapshot Solution3::snapshotNow() const
     return s;
 }
 
-void Solution3::addSnapshot(bool frequencyDomain)
+void Solution3::addSnapshot(bool frequencyDomain, int mode)
 {
     a_snapshots.push_back(snapshotNow());
     a_snapshots.back().frequencyDomain = frequencyDomain;
+    a_snapshots.back().mode = mode;
     for (const auto& [name, g] : a_snapshots.back().globals) a_snapshotNames.insert(name);
     a_selected = int(a_snapshots.size()) - 1;
 }
@@ -708,21 +709,6 @@ void Solution3::replaceLastSnapshot()
     a_snapshots.back() = snapshotNow();
     for (const auto& [name, g] : a_snapshots.back().globals) a_snapshotNames.insert(name);
     a_selected = int(a_snapshots.size()) - 1;
-}
-
-bool Solution3::snapshotMode(int i) const
-{
-    if (i < 0 || i >= int(a_snapshots.size())) return false;
-    for (char m : a_snapshots[std::size_t(i)].modes)
-        if (m) return true;
-    return false;
-}
-
-int Solution3::snapshotModeNumber(int i) const
-{
-    int k = 0;
-    while (snapshotMode(i - k)) ++k;
-    return k;
 }
 
 void Solution3::select(int i)
@@ -2246,7 +2232,7 @@ bool eigenStep3(Problems3& problems, Solution3& s, const Node& node, const detai
         s.setGlobal(tag + QStringLiteral("omega"), 2 * M_PI * shown, Dim::of(0, 0, -1), tr("angular eigenfrequency"));
         s.setGlobal(tag + QStringLiteral("omega2"), w2, Dim::of(0, 0, -2), tr("its eigenvalue ω² (below 0: buckled)"));
         s.setGlobal(tag + QStringLiteral("mode"), double(k + 1), Dim(), tr("the mode's number, lowest first"));
-        s.addSnapshot();
+        s.addSnapshot(false, int(k + 1));
         if (fk < 0 && !(eo.prestress && -w2 > 1e-8 * most)) {
             s.log << tr("%1: mode %2 at 0 Hz, a rigid motion (ω² = %3, rounding's)")
                          .arg(node.name())
