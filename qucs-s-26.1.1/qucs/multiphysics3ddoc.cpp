@@ -1613,10 +1613,11 @@ void Multiphysics3DDoc::fillTimeChoices()
     // step kept it, a study's steps of more than one kind each theirs.)
     const int n = a_solution ? a_solution->snapshotCount() : 0;
     const bool spectral = n > 0 && a_solution->spectral;
-    int modes = 0, frequencies = 0;
+    int modes = 0, frequencies = 0, rests = 0;
     for (int i = 0; i < n; ++i) {
         if (a_solution->snapshotMode(i)) ++modes;
         else if (a_solution->snapshotFrequencyDomain(i)) ++frequencies;
+        else if (a_solution->snapshotAtRest(i)) ++rests;
     }
     const bool inTime = n > 0 && (a_solution->timeDependent || spectral || modes > 0 || frequencies > 0);
     a_timeLabel->setVisible(inTime);
@@ -1625,7 +1626,7 @@ void Multiphysics3DDoc::fillTimeChoices()
     // (An RF solve's spectral snapshots in Hz.)
     const bool hertz = spectral && a_solution->inHertz;
     // (Steps of more than one kind: each item saying its own.)
-    const bool mixed = !spectral && modes < n && frequencies < n && modes + frequencies > 0;
+    const bool mixed = !spectral && modes < n && frequencies < n && modes + frequencies + rests > 0;
     a_timeLabel->setText(hertz              ? tr("Frequency:")
                          : spectral         ? tr("Wavelength:")
                          : modes == n       ? tr("Eigenfrequency:")
@@ -1640,7 +1641,7 @@ void Multiphysics3DDoc::fillTimeChoices()
                            : spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
                            : a_solution->snapshotMode(i) ? (mixed ? tr("mode %1: %2") : tr("%1: %2")).arg(a_solution->snapshotModeNumber(i)).arg(f)
                            : a_solution->snapshotFrequencyDomain(i) ? f
-                           : a_solution->timeDependent ? formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1))
+                           : a_solution->timeDependent && !a_solution->snapshotAtRest(i) ? formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1))
                                                        : tr("at rest"));
     }
     a_timeBox->setCurrentIndex(a_solution->selected());
@@ -1830,10 +1831,19 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
     for (const QString& w : r.warnings) say(tr("Warning: %1").arg(w));
     if (!r.stopped.isEmpty()) say(r.stopped, true);
     if (a_solutions.size() > 1) say(tr("%1 points of %2: %3, the last, shown").arg(a_solutions.size()).arg(r.swept.join(QLatin1String(", ")), a_solution->label));
-    if (a_solution->timeDependent && a_solution->snapshotCount() > 0)
-        say(tr("At t = %1, the last of %2 output times:")
-                .arg(formatQuantity(a_solution->time(), Dim::of(0, 0, 1)))
-                .arg(a_solution->snapshotCount()));
+    // (Its output times alone; where it ends past them - on a mode, a
+    // Frequency Domain step's, a step at rest's -, the globals beneath that
+    // one's, said.)
+    if (const std::vector<int> times = a_solution->outputTimes(); a_solution->timeDependent && !times.empty()) {
+        const QString end = studyEnd3(*a_solution);
+        if (end.isEmpty())
+            say(tr("At t = %1, the last of %2 output times:").arg(formatQuantity(a_solution->snapshotTime(times.back()), Dim::of(0, 0, 1))).arg(times.size()));
+        else
+            say(tr("%1 output times, %2 to %3; at the study's end, %4:")
+                    .arg(times.size())
+                    .arg(formatQuantity(a_solution->snapshotTime(times.front()), Dim::of(0, 0, 1)),
+                         formatQuantity(a_solution->snapshotTime(times.back()), Dim::of(0, 0, 1)), end));
+    }
     if (a_solution->spectral && !a_solution->optics.empty()) {
         // An eigenmode expansion's or a full-wave solve's: its ports' modes
         // and |S|² in dB at the last wavelength, a row a fed port mode - not every global (five of

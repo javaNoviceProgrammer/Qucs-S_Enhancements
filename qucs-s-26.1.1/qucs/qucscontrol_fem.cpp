@@ -3744,16 +3744,6 @@ Multiphysics3DDoc* QucsControl::fem3DocumentFor(const QJsonObject& args, QString
 
 namespace {
 
-/// 3D solution \a s's output times: its snapshots neither a mode nor a
-/// Frequency Domain step's.
-std::vector<int> outputTimes3(const Solution3& s)
-{
-    std::vector<int> out;
-    for (int i = 0; i < s.snapshotCount(); ++i)
-        if (!s.snapshotMode(i) && !s.snapshotFrequencyDomain(i)) out.push_back(i);
-    return out;
-}
-
 QJsonArray triple(const Vec3& v)
 {
     return QJsonArray{formatNumber(v.x, 6), formatNumber(v.y, 6), formatNumber(v.z, 6)};
@@ -3945,7 +3935,7 @@ QJsonObject QucsControl::fem3Describe(Multiphysics3DDoc* doc, const QJsonObject&
         if (from > 0) log.append(tr("(%1 lines before these)").arg(from));
         for (qsizetype i = from; i < lines.size(); ++i) log.append(lines.at(i));
         if (!log.isEmpty()) so.insert(QStringLiteral("log"), log);
-        if (s->timeDependent) so.insert(QStringLiteral("output times"), int(outputTimes3(*s).size()));
+        if (s->timeDependent) so.insert(QStringLiteral("output times"), int(s->outputTimes().size()));
         if (doc->solutions().size() > 1) so.insert(QStringLiteral("sweep points"), int(doc->solutions().size()));
         o.insert(QStringLiteral("solved"), so);
     } else {
@@ -4306,15 +4296,12 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
         o.insert(QStringLiteral("optics"), optics);
     }
     estimatesInto(o, doc->estimates());
-    // (Its output times alone - not the modes nor a Frequency Domain step's
-    // beside them -, its globals those of the snapshot it ends on.)
-    if (const std::vector<int> times = outputTimes3(*s); s->timeDependent && !times.empty()) {
-        const int end = s->endSnapshot();
-        const QString f = formatQuantity(s->snapshotFrequency(end), Dim::of(0, 0, -1));
-        const QString at = end == times.back()               ? tr("the last")
-                           : s->snapshotMode(end)            ? tr("the study's end: mode %1 of its last Eigenfrequency step (%2)").arg(s->snapshotModeNumber(end)).arg(f)
-                           : s->snapshotFrequencyDomain(end) ? tr("the study's end: its Frequency Domain step's %1").arg(f)
-                                                             : tr("the study's end");
+    // (Its output times alone - not the modes, a Frequency Domain step's nor
+    // a step at rest's beside them -, its globals those of the snapshot it
+    // ends on.)
+    if (const std::vector<int> times = s->outputTimes(); s->timeDependent && !times.empty()) {
+        const QString end = studyEnd3(*s);
+        const QString at = end.isEmpty() ? tr("the last") : tr("the study's end: %1").arg(end);
         o.insert(QStringLiteral("output times"), QJsonObject{{QStringLiteral("count"), int(times.size())},
                                                              {QStringLiteral("first"), formatQuantity(s->snapshotTime(times.front()), Dim::of(0, 0, 1))},
                                                              {QStringLiteral("last"), formatQuantity(s->snapshotTime(times.back()), Dim::of(0, 0, 1))},
@@ -4413,13 +4400,12 @@ int lastInFrequency3(const Solution3& s)
     return -1;
 }
 
-/// 3D solution \a s's last snapshot in time - neither a mode nor a
-/// Frequency Domain step's -, or its last where none is.
+/// 3D solution \a s's last output time, or its last snapshot where it has
+/// none.
 int lastInTime3(const Solution3& s)
 {
-    for (int i = s.snapshotCount() - 1; i >= 0; --i)
-        if (!s.snapshotMode(i) && !s.snapshotFrequencyDomain(i)) return i;
-    return s.snapshotCount() - 1;
+    const std::vector<int> times = s.outputTimes();
+    return times.empty() ? s.snapshotCount() - 1 : times.back();
 }
 
 /// Mode \a mode (from 1) of 3D solution \a s's last Eigenfrequency step:

@@ -694,11 +694,12 @@ Solution3::Snapshot Solution3::snapshotNow() const
     return s;
 }
 
-void Solution3::addSnapshot(bool frequencyDomain, int mode)
+void Solution3::addSnapshot(bool frequencyDomain, int mode, bool atRest)
 {
     a_snapshots.push_back(snapshotNow());
     a_snapshots.back().frequencyDomain = frequencyDomain;
     a_snapshots.back().mode = mode;
+    a_snapshots.back().atRest = atRest;
     for (const auto& [name, g] : a_snapshots.back().globals) a_snapshotNames.insert(name);
     a_selected = int(a_snapshots.size()) - 1;
 }
@@ -749,7 +750,7 @@ int Solution3::snapshotAt(double t) const
     for (const bool any : {false, true}) {
         for (int i = 0; i < int(a_snapshots.size()); ++i) {
             const Snapshot& s = a_snapshots[std::size_t(i)];
-            if (!any && (s.mode > 0 || s.frequencyDomain)) continue;
+            if (!any && (s.mode > 0 || s.frequencyDomain || s.atRest)) continue;
             if (best < 0 || std::abs(s.time - t) < std::abs(a_snapshots[std::size_t(best)].time - t)) best = i;
         }
         if (best >= 0) break;
@@ -2878,7 +2879,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                 s->blankGlobals(mine, {QStringLiteral("freq")});
                 setSolvedGlobals(problems, subset);
                 if (afterTime) s->replaceLastSnapshot();
-                else s->addSnapshot();
+                else s->addSnapshot(false, 0, true);
             }
         }
         afterTime = inTime || (afterTime && !small && !modal);

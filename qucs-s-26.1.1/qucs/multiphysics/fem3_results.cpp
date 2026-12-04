@@ -617,6 +617,19 @@ Deformation3 deformation3(const Solution3& s, const std::array<Expression, 3>& u
 
 // --------------------------------------------------------- Instances
 
+QString studyEnd3(const Solution3& s)
+{
+    const std::vector<int> times = s.outputTimes();
+    const int end = s.endSnapshot();
+    if (end < 0 || (!times.empty() && end == times.back())) return {};
+    const QString f = formatQuantity(s.snapshotFrequency(end), Dim::of(0, 0, -1));
+    if (s.snapshotMode(end))
+        return QCoreApplication::translate("Results3", "mode %1 of its last Eigenfrequency step (%2)").arg(s.snapshotModeNumber(end)).arg(f);
+    if (s.snapshotFrequencyDomain(end)) return QCoreApplication::translate("Results3", "its Frequency Domain step's %1").arg(f);
+    if (s.snapshotAtRest(end)) return QCoreApplication::translate("Results3", "its step at rest's");
+    return {};
+}
+
 std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, const QString& time, QString* error)
 {
     std::vector<Instance3> out;
@@ -635,14 +648,14 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
             // Frequency Domain step's by its frequency, in time by its time.)
             const bool mode = snapshot >= 0 && s.snapshotMode(snapshot);
             const bool harmonic = snapshot >= 0 && !mode && !s.spectral && s.snapshotFrequencyDomain(snapshot);
-            if (snapshot >= 0 && s.timeDependent && !mode && !harmonic) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
+            const bool rest = snapshot >= 0 && s.snapshotAtRest(snapshot);
+            if (snapshot >= 0 && s.timeDependent && !mode && !harmonic && !rest) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
             if ((snapshot >= 0 && s.spectral && s.inHertz) || harmonic)
                 label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             else if (snapshot >= 0 && s.spectral)
                 label << QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / s.snapshotFrequency(snapshot), Dim::length()));
             // (A step at rest's among modes or frequencies: said so.)
-            if (snapshot >= 0 && !mode && !harmonic && !s.timeDependent && !s.spectral && s.snapshotCount() > 1)
-                label << QCoreApplication::translate("Results3", "at rest");
+            if (rest) label << QCoreApplication::translate("Results3", "at rest");
             if (mode)
                 label << QCoreApplication::translate("Results3", "mode %1 (%2)").arg(s.snapshotModeNumber(snapshot)).arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             in.label = label.join(QLatin1String(", "));
