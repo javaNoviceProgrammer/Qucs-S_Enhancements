@@ -2399,17 +2399,25 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
         // resonance, lightly damped, |x| is large by design - its residual
         // against |b| alone refused one. With a
         // damping in each of its domains the system is never singular
-        // (Im xᴴAx = η xᴴKx + ωα xᴴMx > 0); where a domain has none, a
-        // residual not small against |b| is a resonance with no damping.
+        // (Im xᴴAx = η xᴴKx + ωα xᴴMx > 0). Where a domain has none, a
+        // residual not small against |b| is a resonance with no damping only
+        // if the response itself has none: its damping's share of xᴴAx,
+        // |Im xᴴAx| / |xᴴAx|, rounding's. (A connected solid's mode moves
+        // every domain: a damping on any of them - a layer, a mount - holds
+        // it; that a domain had none once refused it.)
         const double rb = (A * x - b).norm(), nb = b.norm();
         const double backward = rb / std::max(A.norm() * x.norm() + nb, 1e-300);
         bool undamped = false;
         for (std::size_t d = 0; d < f.domains.size(); ++d)
             if (f.domains[d] && !(d < D && (kScale[d] > 0 || mScale[d] > 0))) undamped = true;
+        const cd form = x.dot(A * x);   // (xᴴ A x: Eigen's dot conjugates its first)
+        const double share = std::abs(form) > 0 ? std::abs(form.imag()) / std::abs(form) : 0.0;
+        const bool resonance = undamped && !(rb <= 1e-6 * std::max(nb, 1e-300)) && !(share > 1e-6);
         const QString at = formatQuantity(o.frequency, Dim::of(0, 0, -1));
-        if (!x.allFinite() || (undamped && !(rb <= 1e-6 * std::max(nb, 1e-300)))) {
-            *error = undamped ? tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)").arg(name, at)
-                              : tr("%1: its harmonic system at %2 could not be solved (its solve not finite)").arg(name, at);
+        if (!x.allFinite() || resonance) {
+            *error = resonance || undamped
+                         ? tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)").arg(name, at)
+                         : tr("%1: its harmonic system at %2 could not be solved (its solve not finite)").arg(name, at);
             return false;
         }
         if (!(backward <= 1e-10)) {
