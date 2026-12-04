@@ -688,6 +688,7 @@ Solution3::Snapshot Solution3::snapshotNow() const
         s.terminals.push_back(f.terminals);
         s.matrices.push_back(f.matrix);
         s.internals.push_back(f.internal);
+        s.modes.push_back(f.mode ? 1 : 0);
     }
     s.globals = a_globals;
     return s;
@@ -720,6 +721,7 @@ void Solution3::select(int i)
         a_fields[f].terminals = s.terminals[f];
         a_fields[f].matrix = s.matrices[f];
         if (f < s.internals.size()) a_fields[f].internal = s.internals[f];
+        if (f < s.modes.size()) a_fields[f].mode = s.modes[f] != 0;
     }
     for (const auto& [name, g] : s.globals) {
         a_globals[name] = g;
@@ -900,7 +902,7 @@ bool PointEvaluator3::field(int f, int part, double& u, double g[3])
     const double phi = a_s.phase();
     const int count = field.count();
     const bool turned = phi != 0 && harmonicLayout(field);
-    const bool swung = phi != 0 && a_s.eigen && !turned;
+    const bool swung = phi != 0 && field.mode && !turned;
     const int re = part % count;
     const double wre = swung ? std::cos(phi) : !turned ? 1.0 : part < count ? std::cos(phi) : std::sin(phi);
     const double wim = !turned ? 0.0 : part < count ? -std::sin(phi) : std::cos(phi);
@@ -2221,6 +2223,7 @@ bool eigenStep3(Problems3& problems, Solution3& s, const Node& node, const detai
         const double fk = frequencies[k], w2 = (fk < 0 ? -1.0 : 1.0) * std::pow(2 * M_PI * fk, 2);
         const double shown = std::max(fk, 0.0);
         f.values = modes[k];
+        f.mode = true;
         s.setFrequency(shown);
         for (int i : atRest) problems[std::size_t(i)]->setGlobals();
         p.setGlobals();
@@ -2824,6 +2827,9 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             out.error = tr("%1 solves none of the model's physics (%2)").arg(step.name(), chosen.join(QLatin1String(", ")));
             return out;
         }
+        // (What it solves no longer a mode's: an Eigenfrequency step marks
+        // its own as it keeps them.)
+        for (int i : subset) s->fields()[std::size_t(i)].mode = false;
         QString why;
         if (small) {
             if (!frequencyStep3(problems, *s, step, o, subset, &why)) {

@@ -55,7 +55,7 @@ std::vector<double> nodalValues(const Solution3& s, const Expression& e)
         // PointEvaluator3::field() reads them.)
         const double phi = s.phase();
         const bool turned = phi != 0 && harmonicLayout(field) && part < field.count();
-        const double swing = phi != 0 && s.eigen && !harmonicLayout(field) ? std::cos(phi) : 1.0;   // (an eigenmode's)
+        const double swing = phi != 0 && field.mode && !harmonicLayout(field) ? std::cos(phi) : 1.0;   // (an eigenmode's)
         const std::size_t size = field.space ? std::size_t(field.space->size()) : 0;
         const std::size_t offset = std::size_t(part) * size, offsetIm = std::size_t(part + field.count()) * size;
         const double c = std::cos(phi), sn = std::sin(phi);

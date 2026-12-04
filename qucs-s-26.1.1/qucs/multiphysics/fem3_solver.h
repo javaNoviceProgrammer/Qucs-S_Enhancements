@@ -68,6 +68,11 @@ struct Field3 {
     std::vector<std::vector<double>> matrix;
     double initial = 0;           ///< its value before it is solved
     bool solved = false;
+    /// Its values an eigenmode's - a shape scaled to 1, not a state: a
+    /// solid's stress of its shape alone, its phase a swing. Set by an
+    /// Eigenfrequency step as it keeps each mode, cleared as a step begins;
+    /// each snapshot its own.
+    bool mode = false;
     /// Its state at its elements' quadrature points (a plastic solid's
     /// plastic strain, Voigt's with engineering shears, and its equivalent:
     /// 7 a point), \a internalStride a prism's; empty: none.
@@ -279,6 +284,7 @@ private:
         std::vector<std::vector<Field3::Terminal>> terminals;     // by field
         std::vector<std::vector<std::vector<double>>> matrices;   // by field
         std::vector<std::vector<double>> internals;               // by field
+        std::vector<char> modes;                                  // by field: Field3::mode
         std::map<QString, Global> globals;
     };
     Snapshot snapshotNow() const;
