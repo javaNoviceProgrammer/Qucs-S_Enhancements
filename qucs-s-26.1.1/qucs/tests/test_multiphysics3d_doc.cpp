@@ -56,6 +56,7 @@
 #include "fem3_estimate.h"
 #include "extsimkernels/spicecompat.h"
 #include "isolated_settings.h"
+#include "layoutdoc.h"
 #include "markup.h"
 #include "main.h"
 #include "misc.h"
@@ -3447,6 +3448,10 @@ private slots:
         auto* pen = doc->findChild<qucs_s::markup::PenButton*>(QStringLiteral("mp3Pen"));
         QVERIFY(pen && pen == doc->penButton() && pen->isCheckable());
         QVERIFY(doc->findChild<QWidget*>(QStringLiteral("multiphysics3dViewBar"))->isAncestorOf(pen));
+        // Drawn as the 2D tab's pen: the layout tab's sheet, its icon in the
+        // middle of the room its arrow leaves (test_menu_buttons looks).
+        QVERIFY(pen->property("layoutTool").toBool());
+        QCOMPARE(pen->styleSheet(), LayoutDoc::toolButtonRules(doc->palette()));
         pen->setChecked(true);
         QVERIFY(view->penActive());
         const auto send = [view](QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons buttons) {
