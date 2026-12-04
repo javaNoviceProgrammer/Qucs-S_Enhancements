@@ -4061,6 +4061,53 @@ private slots:
                      && std::abs(near600.left() - near100.left()) < 6 && std::abs(near600.right() - near100.right()) < 6,
                  qPrintable(said));
 
+        // Text beside a large emoji at 800 %, drawn smaller and stretched
+        // only past 2048 pixels: a little soft, not half (0.5 grey pixels a
+        // black one at 1024). A check mark Qt draws from an outline - no
+        // bitmap - leaves its text as sharp as alone, with a no-break space
+        // after it (no outline and, in some fonts, a box: not a candidate,
+        // not asked; a plain space would not do, the line wraps there).
+        const auto softness = [](const QImage& image) {
+            int black = 0, grey = 0;
+            for (int y = 0; y < 400; ++y)
+                for (int x = 0; x < 2600; ++x) {
+                    const int v = image.pixelColor(x, y).lightness();
+                    black += v < 60;
+                    grey += v >= 60 && v < 200;
+                }
+            return black > 0 ? qreal(grey) / black : 0.0;
+        };
+        Deck k;
+        for (const QString& beside : {QStringLiteral("😀"), QStringLiteral("✓"), QString(), QStringLiteral("✓\u00A0word")}) {
+            Deck::SlideSpec v;
+            v.tree = shape(2, xfrm(10, 10, 866, 472) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                           text(para(run("The quick brown fox jumps", "<a:rPr lang=\"en-US\" sz=\"1800\"/>"))
+                                + (beside.isEmpty() ? QByteArray() : para(run(beside, "<a:rPr lang=\"en-US\" sz=\"30000\"/>")))));
+            k.slides << v;
+        }
+        const auto soft = readDeck(k);
+        QVERIFY(soft != nullptr);
+        const QSize eight = soft->pixels(8);
+        const auto top = [&](int slide) { return soft->render(slide, 8, QRect(0, 0, std::min(2600, eight.width()), 400)); };
+        const qreal alone = softness(top(2)), withEmoji = softness(top(0)), withCheck = softness(top(1)), withSpace = softness(top(3));
+        QVERIFY2(withEmoji < 0.3, qPrintable(QStringLiteral("%1 against %2 alone").arg(withEmoji).arg(alone)));
+        QVERIFY2(std::abs(withCheck - alone) < 0.01, qPrintable(QStringLiteral("%1 against %2 alone").arg(withCheck).arg(alone)));
+        QVERIFY2(std::abs(withSpace - alone) < 0.01, qPrintable(QStringLiteral("%1 against %2 alone").arg(withSpace).arg(alone)));
+    }
+
+    /// Letters spaced (spc) as PowerPoint spaces them: the spacing after
+    /// each letter, wherever the platform's dots an inch are 96 - where Qt
+    /// dropped an absolute spacing on the reader's 72-dpi device
+    /// (offscreen, Linux, Windows) - and held to DrawingML's 4000 points.
+    void lettersSpacedAsPowerPointSpacesThem()
+    {
+        const auto inked = [](const QImage& image, qreal scale) {
+            QRectF r;
+            for (int y = 0; y < image.height(); y += 2)
+                for (int x = 0; x < image.width(); x += 2)
+                    if (image.pixelColor(x, y).lightness() < 240) r |= QRectF(x / scale, y / scale, 2 / scale, 2 / scale);
+            return r;
+        };
         // Letters spaced: 10 points apart, the B about 10 points further
         // right (Qt dropped an absolute spacing on the reader's 72-dpi
         // device wherever the platform's is 96 - offscreen, Linux,
@@ -4123,36 +4170,6 @@ private slots:
         QVERIFY(narrow != nullptr);
         const qreal runApart = inked(narrow->render(0, 2), 2).right() - inked(narrow->render(1, 2), 2).right();
         QVERIFY2(std::abs(runApart - 60) <= 2, qPrintable(QString::number(runApart)));
-
-        // Text beside a large emoji at 800 %, drawn smaller and stretched
-        // only past 2048 pixels: a little soft, not half (0.5 grey pixels a
-        // black one at 1024). A check mark Qt draws from an outline - no
-        // bitmap - leaves its text as sharp as alone.
-        const auto softness = [](const QImage& image) {
-            int black = 0, grey = 0;
-            for (int y = 0; y < 400; ++y)
-                for (int x = 0; x < 2600; ++x) {
-                    const int v = image.pixelColor(x, y).lightness();
-                    black += v < 60;
-                    grey += v >= 60 && v < 200;
-                }
-            return black > 0 ? qreal(grey) / black : 0.0;
-        };
-        Deck k;
-        for (const QString& beside : {QStringLiteral("😀"), QStringLiteral("✓"), QString()}) {
-            Deck::SlideSpec v;
-            v.tree = shape(2, xfrm(10, 10, 866, 472) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
-                           text(para(run("The quick brown fox jumps", "<a:rPr lang=\"en-US\" sz=\"1800\"/>"))
-                                + (beside.isEmpty() ? QByteArray() : para(run(beside, "<a:rPr lang=\"en-US\" sz=\"30000\"/>")))));
-            k.slides << v;
-        }
-        const auto soft = readDeck(k);
-        QVERIFY(soft != nullptr);
-        const QSize eight = soft->pixels(8);
-        const auto top = [&](int slide) { return soft->render(slide, 8, QRect(0, 0, std::min(2600, eight.width()), 400)); };
-        const qreal alone = softness(top(2)), withEmoji = softness(top(0)), withCheck = softness(top(1));
-        QVERIFY2(withEmoji < 0.3, qPrintable(QStringLiteral("%1 against %2 alone").arg(withEmoji).arg(alone)));
-        QVERIFY2(std::abs(withCheck - alone) < 0.01, qPrintable(QStringLiteral("%1 against %2 alone").arg(withCheck).arg(alone)));
     }
 
     /// Text placed and coloured as PowerPoint places and colours it: tab

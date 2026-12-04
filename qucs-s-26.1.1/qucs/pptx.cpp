@@ -1004,11 +1004,13 @@ struct TextFrame {
     qreal emojiPoints(qreal width) const
     {
         if (a_emojiPoints) return *a_emojiPoints;
-        const auto mayBeEmoji = [](const QString& text) {
+        const auto candidate = [](char32_t u) {
+            return (u >= 0x1F000 && u <= 0x1FAFF) || (u >= 0x2600 && u <= 0x27BF) || (u >= 0x2B00 && u <= 0x2BFF) || u == 0xFE0F
+                   || u == 0x231A || u == 0x231B || (u >= 0x23E9 && u <= 0x23EC) || u == 0x23F0 || u == 0x23F3 || u == 0x25FD || u == 0x25FE;
+        };
+        const auto mayBeEmoji = [&](const QString& text) {
             for (const char32_t u : text.toUcs4())
-                if ((u >= 0x1F000 && u <= 0x1FAFF) || (u >= 0x2600 && u <= 0x27BF) || (u >= 0x2B00 && u <= 0x2BFF) || u == 0xFE0F
-                    || u == 0x231A || u == 0x231B || (u >= 0x23E9 && u <= 0x23EC) || u == 0x23F0 || u == 0x23F3 || u == 0x25FD || u == 0x25FE)
-                    return true;
+                if (candidate(u)) return true;
             return false;
         };
         // A glyph Qt draws from a picture has a box but no outline (Apple
@@ -1042,9 +1044,21 @@ struct TextFrame {
             if (layout == nullptr) continue;
             for (auto it = b.begin(); !it.atEnd(); ++it) {
                 const QTextFragment fragment = it.fragment();
-                if (fragment.isValid() && mayBeEmoji(fragment.text())
-                    && colour(layout->glyphRuns(fragment.position() - b.position(), fragment.length())))
-                    most = std::max(most, fragment.charFormat().fontPointSize());
+                if (!fragment.isValid() || fragment.charFormat().fontPointSize() <= most) continue;
+                // Only the candidates' own glyphs: an outline is built
+                // anew for each glyph asked (a long run's letters cost
+                // milliseconds), and a letter beside a check mark drawn
+                // from a bitmap font is no emoji.
+                const QString text = fragment.text();
+                for (qsizetype i = 0; i < text.size(); ++i) {
+                    const bool pair = text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate();
+                    const char32_t u = pair ? QChar::surrogateToUcs4(text.at(i), text.at(i + 1)) : text.at(i).unicode();
+                    if (candidate(u) && colour(layout->glyphRuns(fragment.position() - b.position() + int(i), pair ? 2 : 1))) {
+                        most = fragment.charFormat().fontPointSize();
+                        break;
+                    }
+                    if (pair) ++i;
+                }
             }
         }
         // Hanging bullets, drawn apart from the text (the others are in it).
