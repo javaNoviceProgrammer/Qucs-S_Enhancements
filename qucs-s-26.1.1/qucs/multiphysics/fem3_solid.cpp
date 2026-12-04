@@ -2688,13 +2688,17 @@ bool solidStateAt(PointEvaluator3& ev, int f, SolidState& out, bool imaginary)
     // it out: a static strain, no amplitude); a piezoelectric stress the
     // drive's amplitude, in phase - at the phase φ shown its real part
     // SP cos φ, its imaginary part SP sin φ, as the displacement's turn.
-    if (harmonicLayout(s.fields()[std::size_t(f)])) {
+    // An eigenmode: a shape, scaled to 1, its stress C ε alone - the static
+    // thermal, piezoelectric and plastic strains of its solid at rest are
+    // none of its own.
+    const bool harmonic = harmonicLayout(s.fields()[std::size_t(f)]), mode = s.eigen && !harmonic;
+    if (harmonic) {
         const double phi = s.phase(), w = imaginary ? std::sin(phi) : std::cos(phi);
         for (int I = 0; I < 6; ++I) {
             S0[I] = 0;
             SP[I] *= w;
         }
-    } else if (imaginary) {
+    } else if (imaginary || mode) {
         for (int I = 0; I < 6; ++I) S0[I] = SP[I] = 0;
     }
     // Large deformation: the Green-Lagrange strain (engineering shears), its
@@ -2742,7 +2746,7 @@ bool solidStateAt(PointEvaluator3& ev, int f, SolidState& out, bool imaginary)
     // point, taken from the strain.
     double ep[6] = {0, 0, 0, 0, 0, 0};
     const Field3& field = s.fields()[std::size_t(f)];
-    if (!field.internal.empty() && field.internalStride > 0 && !imaginary) {
+    if (!field.internal.empty() && field.internalStride > 0 && !imaginary && !harmonic && !mode) {
         const int prism = ev.prism();
         const PrismRule& rule = field.space->order() == 1 ? prismRule(2, 2) : prismRule(4, 3);
         const int nq = int(rule.points.size());

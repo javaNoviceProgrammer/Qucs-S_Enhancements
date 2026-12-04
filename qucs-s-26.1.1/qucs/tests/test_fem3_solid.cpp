@@ -1109,6 +1109,63 @@ private slots:
         info(said);
     }
 
+    // A free block's modes, not prestressed: its six rigid motions at 0 Hz
+    // (ω² a hair either side of nought, rounding's), its seventh elastic -
+    // none said buckled (four were, ω² some -0.1 s⁻² against 1e11). A warmed
+    // cantilever's mode: its stress C ε of the shape alone, as the same
+    // cantilever's unwarmed (the static thermal strain is none of a mode's).
+    void modesOfAFreeAndOfAWarmedSolid()
+    {
+        auto model = [](bool free, bool warmed, int count) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("block"), 0, 0, 0, 10, 1, 1);
+            zDivisions(m, QStringLiteral("block"), 2);
+            QJsonObject props{{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                              {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}};
+            if (warmed) {
+                props.insert(QStringLiteral("thermal"), true);
+                props.insert(QStringLiteral("alpha"), QStringLiteral("1e-5[1/K]"));
+                props.insert(QStringLiteral("T"), QStringLiteral("393.15[K]"));
+                props.insert(QStringLiteral("Tref"), QStringLiteral("293.15[K]"));
+            }
+            const QString solid = addSolid(m, 2, props);
+            if (!free) addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("block"), QStringLiteral("left")));
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) {
+                    c.children.clear();
+                    Node e = m.make(QStringLiteral("eigenfrequency"));
+                    e.props.insert(QStringLiteral("count"), count);
+                    c.children.push_back(e);
+                }
+            return m;
+        };
+        {
+            const Solved sv = solve(model(true, false, 8));
+            QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+            Solution3& s = sv.s();
+            QCOMPARE(s.snapshotCount(), 8);
+            QString all;
+            for (int k = 0; k < 8; ++k) all += QStringLiteral(" %1").arg(s.snapshotFrequency(k));
+            const double f7 = s.snapshotFrequency(6);
+            for (int k = 0; k < 6; ++k) QVERIFY2(s.snapshotFrequency(k) < 1e-4 * f7, qPrintable(all));
+            QVERIFY2(f7 > 1e3, qPrintable(all));
+            const QString said = sv.r.warnings.join(QLatin1Char(' '));
+            QVERIFY2(!said.contains(QStringLiteral("buckled")), qPrintable(said));
+            info(QStringLiteral("free block:%1 Hz").arg(all));
+        }
+        {
+            const Solved cold = solve(model(false, false, 1)), warm = solve(model(false, true, 1));
+            QVERIFY2(cold.error.isEmpty() && warm.error.isEmpty(), qPrintable(why(cold) + why(warm)));
+            QString said;
+            for (const char* name : {"solid.sx", "solid.sz", "solid.mises", "solid.p"}) {
+                const double a = valueAt(cold.s(), QString::fromLatin1(name), 2, 0.5, 0.9), b = valueAt(warm.s(), QString::fromLatin1(name), 2, 0.5, 0.9);
+                said += QStringLiteral(" %1 %2 against %3;").arg(QString::fromLatin1(name)).arg(b).arg(a);
+                QVERIFY2(std::abs(a - b) <= 1e-9 * std::abs(valueAt(cold.s(), QStringLiteral("solid.mises"), 2, 0.5, 0.9)), qPrintable(said));
+            }
+            info(QStringLiteral("a warmed cantilever's mode:%1").arg(said));
+        }
+    }
+
     // Prestress in the eigenfrequencies: a beam 20 mm long, 1 mm square, E
     // 200 GPa, ν 0, clamped at both ends and its right end pulled (or pushed)
     // 2 µm - σ0 = ±20 MPa along it, a hundredth of its buckling stress. Its

@@ -2209,6 +2209,12 @@ bool eigenStep3(Problems3& problems, Solution3& s, const Node& node, const detai
     f.solved = true;
     const QString tag = f.tag + QLatin1Char('.');
     s.eigen = true;
+    // (Buckled: ω² below 0 by more than rounding's, of a prestressed solid -
+    // unstressed, its stiffness is never below 0, and a free solid's rigid
+    // motions come out a hair either side of it: ω² some 1e-12 of its first
+    // elastic mode's, once said buckled four times over.)
+    double most = 0;
+    for (double fk : frequencies) most = std::max(most, std::pow(2 * M_PI * fk, 2));
     for (std::size_t k = 0; k < frequencies.size(); ++k) {
         // (A frequency below 0: ω² below 0, buckled - its prestress past a
         // critical load; its frequency 0, said, ω² kept.)
@@ -2223,7 +2229,12 @@ bool eigenStep3(Problems3& problems, Solution3& s, const Node& node, const detai
         s.setGlobal(tag + QStringLiteral("omega2"), w2, Dim::of(0, 0, -2), tr("its eigenvalue ω² (below 0: buckled)"));
         s.setGlobal(tag + QStringLiteral("mode"), double(k + 1), Dim(), tr("the mode's number, lowest first"));
         s.addSnapshot();
-        if (fk < 0) {
+        if (fk < 0 && !(eo.prestress && -w2 > 1e-8 * most)) {
+            s.log << tr("%1: mode %2 at 0 Hz, a rigid motion (ω² = %3, rounding's)")
+                         .arg(node.name())
+                         .arg(k + 1)
+                         .arg(formatQuantity(w2, Dim::of(0, 0, -2), 4));
+        } else if (fk < 0) {
             const QString said = tr("%1: mode %2 has ω² = %3 below 0 - buckled, its prestress past a critical load (shown at 0 Hz)")
                                      .arg(node.name())
                                      .arg(k + 1)
