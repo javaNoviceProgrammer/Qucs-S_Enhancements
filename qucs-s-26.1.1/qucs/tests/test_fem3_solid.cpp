@@ -1009,6 +1009,49 @@ private slots:
         info(said);
         const Solved bare = solve(model(QStringLiteral("%1[Hz]").arg(f1, 0, 'g', 17), false));
         QVERIFY2(bare.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")), qPrintable(bare.error));
+        // Damped in part: the cantilever two blocks of 5 mm, a damping on the
+        // held one or the free one alone - its mode moves both, so either
+        // holds it: solved, its tip's amplitude past the static deflection's
+        // ten times over; neither damped, refused. (A domain with no damping
+        // once refused each.)
+        auto halves = [&](const QString& step, const QString& damped) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("held"), 0, 0, 0, 5, 1, 0.2);
+            addBox(m, QStringLiteral("free"), 5, 0, 0, 5, 1, 0.2);
+            for (const char* b : {"held", "free"}) zDivisions(m, QString::fromLatin1(b), 2);
+            const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                                  {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}});
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("held"), QStringLiteral("left")));
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("free"), QStringLiteral("right")),
+                       {{QStringLiteral("Fz"), QStringLiteral("1[MPa]")}});
+            if (!damped.isEmpty())
+                addFeature(m, solid, QStringLiteral("solid/damping"), objects(damped),
+                           {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), QString::number(eta)}});
+            for (Node& st : m.root.children)
+                if (st.type == QLatin1String("study")) {
+                    for (Node& c : st.children) c.enabled = false;
+                    Node e = m.make(step.isEmpty() ? QStringLiteral("eigenfrequency") : QStringLiteral("frequency"));
+                    if (step.isEmpty()) e.props.insert(QStringLiteral("count"), 1);
+                    else e.props.insert(QStringLiteral("frequencies"), step);
+                    st.children.push_back(e);
+                }
+            return m;
+        };
+        const Solved halfModes = solve(halves(QString(), QString()));
+        QVERIFY2(halfModes.error.isEmpty(), qPrintable(why(halfModes)));
+        const double h1 = halfModes.s().snapshotFrequency(0);
+        const QString atH1 = QStringLiteral("%1[Hz]").arg(h1, 0, 'g', 17);
+        QString part;
+        for (const char* damped : {"held", "free"}) {
+            const Solved one = solve(halves(atH1, QString::fromLatin1(damped)));
+            QVERIFY2(one.error.isEmpty(), qPrintable(QStringLiteral("the %1 block damped, at %2 Hz: %3").arg(QString::fromLatin1(damped)).arg(h1).arg(why(one))));
+            const double tip = valueAt(one.s(), QStringLiteral("solid.disp"), 10, 0.5, 0.1);
+            part += QStringLiteral(" the %1 block damped: tip %2 m;").arg(QString::fromLatin1(damped)).arg(tip);
+            QVERIFY2(std::isfinite(tip) && tip > 10 * w0, qPrintable(part));
+        }
+        const Solved neither = solve(halves(atH1, QString()));
+        QVERIFY2(neither.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")), qPrintable(neither.error));
+        info(QStringLiteral("two blocks at %1 Hz:%2").arg(h1).arg(part));
     }
 
     // A response's stress leaves the thermal strain out: a bar 10 mm by 1
@@ -1101,11 +1144,18 @@ private slots:
         const double w = valueAt(s, QStringLiteral("solid.w"), 0.5, 0.5, 1), sz = valueAt(s, QStringLiteral("solid.sz"), 0.5, 0.5, 0.5);
         s.setPhase(M_PI / 2);
         const double sz90 = valueAt(s, QStringLiteral("solid.sz"), 0.5, 0.5, 0.5), mises90 = valueAt(s, QStringLiteral("solid.mises"), 0.5, 0.5, 0.5);
+        // (Its peak over a cycle reads both parts: at 90° and at 45° nought
+        // too - the imaginary part's drive, SP sin φ, left out or turned
+        // round, read half e33 V/h or all of it there.)
+        const double peak90 = valueAt(s, QStringLiteral("solid.misespeak"), 0.5, 0.5, 0.5);
+        s.setPhase(M_PI / 4);
+        const double peak45 = valueAt(s, QStringLiteral("solid.misespeak"), 0.5, 0.5, 0.5);
         s.setPhase(0);
-        const QString said = QStringLiteral("top w %1 m (-e33 V / C33 %2 m), sz %3 Pa, at 90° sz %4 Pa and von Mises %5 Pa; e33 V/h %6 Pa")
-                                 .arg(w).arg(wantW).arg(sz).arg(sz90).arg(mises90).arg(drive);
+        const QString said = QStringLiteral("top w %1 m (-e33 V / C33 %2 m), sz %3 Pa, at 90° sz %4 Pa and von Mises %5 Pa, its peak %6 Pa, at 45° %7 Pa; e33 V/h %8 Pa")
+                                 .arg(w).arg(wantW).arg(sz).arg(sz90).arg(mises90).arg(peak90).arg(peak45).arg(drive);
         QVERIFY2(std::abs(w - wantW) < 1e-4 * std::abs(wantW), qPrintable(said));
         QVERIFY2(std::abs(sz) < 1e-3 * drive && std::abs(sz90) < 1e-3 * drive && mises90 < 1e-3 * drive, qPrintable(said));
+        QVERIFY2(peak90 < 1e-3 * drive && peak45 < 1e-3 * drive, qPrintable(said));
         info(said);
     }
 
