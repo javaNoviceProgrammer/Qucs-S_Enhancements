@@ -1685,7 +1685,7 @@ DerivedResult Multiphysics3DDoc::evaluate(const QString& tag)
         if (out.note.isEmpty()) out.note = one.note;
     }
     for (const auto& s : a_solutions)
-        if (s->snapshotCount() > 0) s->select(s->snapshotCount() - 1);
+        if (s->snapshotCount() > 0) s->select(s->endSnapshot());
     if (a_solution && shown >= 0) a_solution->select(shown);
     // Its rows in the table, in place of its last.
     for (int r = a_table->rowCount() - 1; r >= 0; --r)
@@ -1741,7 +1741,7 @@ QString Multiphysics3DDoc::runExport(const QString& tag, QString* error, const s
     const int shown = shownTime();
     const Export3 out = export3(a_solutions, *n, base);
     for (const auto& s : a_solutions)
-        if (s->snapshotCount() > 0) s->select(s->snapshotCount() - 1);
+        if (s->snapshotCount() > 0) s->select(s->endSnapshot());
     if (a_solution && shown >= 0) a_solution->select(shown);
     if (!out.main.error.isEmpty()) return fail(tr("%1: %2").arg(n->name(), out.main.error));
     if (path.isEmpty()) path = QDir(dir).filePath(base + QLatin1Char('.') + out.main.suffix);
