@@ -4902,12 +4902,12 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         if (s->snapshotMode(k))
             o.insert(QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), s->snapshotModeNumber(k)},
                                                          {QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1))}});
+        // (A step at rest's own, after modes, a Frequency Domain step's or
+        // a spectrum's: no output time nor frequency, as the time box says.)
+        else if (s->snapshotAtRest(k)) o.insert(QStringLiteral("at rest"), true);
         else if (s->spectral && s->inHertz) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else if (s->spectral) o.insert(QStringLiteral("wavelength"), formatQuantity(299792458.0 / s->snapshotFrequency(k), Dim::length()));
         else if (s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
-        // (A step at rest's own, after modes or a Frequency Domain step's:
-        // no output time, as the time box says.)
-        else if (s->snapshotAtRest(k)) o.insert(QStringLiteral("at rest"), true);
         else o.insert(QStringLiteral("time"), formatQuantity(s->time(), Dim::of(0, 0, 1)));
     }
     if (doc->solutions().size() > 1 && doc->solution()) o.insert(QStringLiteral("point"), doc->solution()->label);

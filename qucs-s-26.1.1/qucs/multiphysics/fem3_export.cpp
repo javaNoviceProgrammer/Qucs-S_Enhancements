@@ -245,16 +245,19 @@ Export3 vtuExport(const Solutions3& set, const Node& node, const QString& base)
     }
     QByteArray pvd = "<?xml version=\"1.0\"?>\n<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n  <Collection>\n";
     const bool swept = set.size() > 1;
-    // (A study in time's output times a series, a part a point; any other
-    // snapshot - a mode, a Frequency Domain step's, a step at rest's own -
-    // a part of its own, not a step of the series at the same time as one.)
+    // (A study in time's output times a series at their times, a part a
+    // point; any other snapshot of it - a mode, a Frequency Domain step's, a
+    // step at rest's own - a part of its own, not a step of the series at
+    // the same time as one. A study not in time's snapshots a series by
+    // their order - a sweep of frequencies, wavelengths, modes stepped
+    // through, not drawn over one another.)
     std::map<int, int> seriesPart;
     int parts = swept ? int(set.size()) : 1;
     for (int p = 0; p < int(set.size()); ++p) seriesPart[p] = swept ? p : 0;
     for (std::size_t i = 0; i < at.size(); ++i) {
         Solution3* s = select3(set, at[i]);
         const int k = at[i].snapshot;
-        const bool inSeries = k < 0 || (s->timeDependent && !s->snapshotMode(k) && !s->snapshotFrequencyDomain(k) && !s->snapshotAtRest(k));
+        const bool inSeries = k < 0 || !s->timeDependent || (!s->snapshotMode(k) && !s->snapshotFrequencyDomain(k) && !s->snapshotAtRest(k));
         const int part = inSeries ? seriesPart[at[i].point] : parts++;
         const QByteArray one = vtu3(*s, items, quadraticFor(*s), &why);
         if (one.isEmpty()) {
@@ -265,7 +268,7 @@ Export3 vtuExport(const Solutions3& set, const Node& node, const QString& base)
         out.parts.emplace_back(end, one);
         // (A time series's time; a sweep's points each a part of its own, at
         // its number where it has no time.)
-        const double step = at[i].snapshot >= 0 ? at[i].time : (swept ? double(at[i].point) : double(i));
+        const double step = k >= 0 ? (s->timeDependent ? at[i].time : double(k)) : (swept ? double(at[i].point) : double(i));
         pvd += "    <DataSet timestep=\"" + QByteArray::number(step, 'g', 12) + "\" group=\"\" part=\"" + QByteArray::number(at[i].snapshot >= 0 ? part : 0)
                + "\" file=\"" + (base + end).toHtmlEscaped().toUtf8() + "\"/>\n";
     }
