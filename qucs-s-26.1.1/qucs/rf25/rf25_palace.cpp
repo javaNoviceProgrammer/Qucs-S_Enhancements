@@ -178,7 +178,7 @@ void append(std::string& out, long long v)
 } // namespace
 
 PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, const PalaceOptions& options, const QString& name,
-                            const QString& madeBy)
+                            const QString& madeBy, const QList<bool>& returns)
 {
     // (A merged via farm's footprint as its metal: this solver takes a shape
     //  as solid - asSolid().)
@@ -215,12 +215,14 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
     struct Shape {
         int layer = -1;
         QPolygonF outline;
+        bool returns = true;   // (a return conductor's, or no returns given)
     };
     QList<Shape> shapes;
     QStringList offStack;
     QRectF bounds;
     double narrowest = kInfinity;
-    for (const Conductor& c : conductors) {
+    for (int k = 0; k < conductors.size(); ++k) {
+        const Conductor& c = conductors.at(k);
         const int li = layerIndex.value(c.layer, -1);
         if (li < 0 || (stack.layers.at(li).kind != Layer::Metal && stack.layers.at(li).kind != Layer::Via)) {
             if (!offStack.contains(c.layer)) offStack << c.layer;
@@ -230,7 +232,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         if (o.size() > 1 && o.first() == o.last()) o.removeLast();
         if (o.size() < 3 || !(std::abs(signedArea(o)) > 0)) continue;
         if (signedArea(o) < 0) std::reverse(o.begin(), o.end());
-        shapes << Shape{li, o};
+        shapes << Shape{li, o, returns.value(k, true)};
         bounds = bounds.isNull() ? o.boundingRect() : bounds.united(o.boundingRect());
         if (stack.layers.at(li).kind == Layer::Metal) narrowest = std::min(narrowest, 2 * std::abs(signedArea(o)) / perimeter(o));
     }
@@ -318,7 +320,11 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
 
     // ---- The ports, resolved to rectangles ----
     QList<Conductor> outlines;   // (µm, for faceEdge and besideEdges)
-    for (const Shape& s : std::as_const(shapes)) outlines << Conductor{stack.layers.at(s.layer).name, s.outline, false};
+    QList<bool> outlineReturns;
+    for (const Shape& s : std::as_const(shapes)) {
+        outlines << Conductor{stack.layers.at(s.layer).name, s.outline, false};
+        outlineReturns << s.returns;
+    }
     const auto containing = [&](const QString& layer, QPointF p) {
         for (const Shape& s : std::as_const(shapes))
             if (stack.layers.at(s.layer).name == layer && s.outline.containsPoint(p, Qt::OddEvenFill)) return true;
@@ -572,9 +578,16 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             face = wholeSideOf(outlines, face, onLayer);
             const double zMetal = ml->z0 * toUm;
             if (returnKind == QLatin1String("beside")) {
-                const std::array<QLineF, 2> beside = besideEdges(outlines, face, outward, onLayer);
+                // (Given the returns, the nearest return either side, as the
+                //  solve has it - a pair's other signal passed over
+                //  (besideFaces()); taken as the conductor beside, the
+                //  signals of a pair each drove the gap between them, and
+                //  one port came out of the mesh with none of it.)
+                const QList<bool>* marks = returns.contains(false) ? &outlineReturns : nullptr;
+                const std::array<QLineF, 2> beside = besideEdges(outlines, face, outward, onLayer, marks);
                 const double len = face.length();
                 const QPointF u = (face.p2() - face.p1()) / len;
+                int passed = 0;
                 for (const QLineF& s : beside) {
                     if (s.isNull()) continue;
                     const double s1 = QPointF::dotProduct(s.p1() - face.p1(), u), s2 = QPointF::dotProduct(s.p2() - face.p1(), u);
@@ -590,6 +603,15 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     }
                     const double gap = QLineF(from, to).length();
                     if (!(gap > tol)) continue;
+                    // (A return past a signal: no rectangle across to it
+                    //  but would cross that signal.)
+                    const QPointF in = -outward * std::min(gap, len) * 1e-3;
+                    bool between = false;
+                    for (int k = 1; k < 64 && !between; ++k) between = containing(onLayer, from + (to - from) * (k / 64.0) + in);
+                    if (between) {
+                        ++passed;
+                        continue;
+                    }
                     const double depth = gap;
                     PortElement e;
                     e.vertical = false;
@@ -602,10 +624,16 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     w.elements << e;
                 }
                 if (w.elements.isEmpty()) {
-                    skip(tr("%1 returns through the conductors beside it, and there are none on the line of its edge: it is not "
-                            "written.").arg(own));
+                    skip(passed > 0 ? tr("%1 returns through the conductors beside it, and each return is past another signal: no "
+                                         "rectangle across to it but would cross that signal - it is not written.").arg(own)
+                                    : tr("%1 returns through the conductors beside it, and there are none on the line of its edge: it is not "
+                                         "written.").arg(own));
                     continue;
                 }
+                if (passed > 0)
+                    out.notes << tr("%1: its return on one side is past another signal, which RF 2.5D's port passes over - here no "
+                                    "element to it, which would cross that signal: its port drives the gap to the return on the other "
+                                    "side alone.").arg(own);
                 out.portSaid << tr("%1: lumped port %2 of %3 elements across its gaps to the conductors beside it, in the plane of %4")
                                     .arg(own).arg(measuring + 1).arg(w.elements.size()).arg(metal);
             } else if (returnKind == QLatin1String("terminals")) {
@@ -796,6 +824,23 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
             if (!w.driven) w.index = ++next;
     }
     out.ports = measuring;
+    // (Two ports across the same gap - a pair's signals each returning
+    //  beside, to the other, where no returns are known: one would come out
+    //  of the mesh with none of it, said only after meshing.)
+    for (int a = 0; a < ports.size(); ++a)
+        for (int b = a + 1; b < ports.size(); ++b)
+            for (const PortElement& ea : ports.at(a).elements)
+                for (const PortElement& eb : ports.at(b).elements) {
+                    if (ea.vertical || eb.vertical || std::abs(ea.z - eb.z) > tol) continue;
+                    if (!ea.quad.boundingRect().intersects(eb.quad.boundingRect())) continue;
+                    const double shared = std::abs(signedArea(ea.quad.intersected(eb.quad)));   // (both convex: one piece)
+                    if (!(shared > 1e-6 * std::min(ea.area, eb.area))) continue;
+                    out.problems << tr("%1 and %2 each drive the same %3 µm² between their conductors, which one rectangle of the mesh "
+                                       "cannot be for both: mark the line's returns (a Return Conductor), so that each returns past the "
+                                       "other, or return them to the ground.")
+                                        .arg(ports.at(a).name, ports.at(b).name, um(shared));
+                    return out;
+                }
     if (measuring == 0) {
         // (Each port's own reason, which the notes hold and a refusal does
         //  not show: "on no edge or metal that is there" was said of probe

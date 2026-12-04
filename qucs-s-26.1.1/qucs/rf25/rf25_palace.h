@@ -127,9 +127,15 @@ constexpr int kPalaceMostTetrahedra = 6000000;
  * To metal, along x across its width (across y where its height is the
  * larger; an element's size where it has neither). A lumped element is an
  * undriven lumped port of its R, L and C (in parallel, or one alone).
+ *
+ * \a returns, given, says of each of \a conductors whether it is a return
+ * (RF25Doc::returnShapes()): a port returning beside takes the nearest
+ * return either side, as the solve does, a signal between passed over - and
+ * no rectangle to a return past one, which would cross it. Two ports that
+ * would drive the same gap are refused before meshing.
  */
 PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& conductors, const PalaceOptions& options = {},
-                            const QString& name = {}, const QString& madeBy = {});
+                            const QString& name = {}, const QString& madeBy = {}, const QList<bool>& returns = {});
 
 /// \a written's two files, <name>.json at \a configPath and the mesh beside
 /// it (its name as the configuration says it: <name>.msh). The paths written
