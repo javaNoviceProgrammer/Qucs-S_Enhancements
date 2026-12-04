@@ -722,6 +722,12 @@ private slots:
         QImage dull(20, 20, QImage::Format_RGB32);
         dull.fill(QColor(160, 96, 96));
         d.extra << zip::Entry{QStringLiteral("ppt/media/image3.png"), png(dull)};
+        QImage halfRed(20, 20, QImage::Format_ARGB32);
+        halfRed.fill(QColor(255, 0, 0, 128));
+        d.extra << zip::Entry{QStringLiteral("ppt/media/image4.png"), png(halfRed)};
+        d.extra << zip::Entry{QStringLiteral("ppt/media/image5.svg"),
+                              "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#00ff00\"/>"
+                              "<rect x=\"10\" width=\"10\" height=\"10\" fill=\"#0000ff\"/></svg>"};
         d.extra << zip::Entry{QStringLiteral("ppt/media/image2.svg"),
                               "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#00ff00\"/></svg>"};
         const auto pic = [](int id, const QByteArray& rel, const QByteArray& effects, double x, double y) {
@@ -729,6 +735,8 @@ private slots:
                    + "\">" + effects + "</a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>" + xfrm(x, y, 80, 80)
                    + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>";
         };
+        // (A change of a colour none of the picture has: a look, drawing it unchanged.)
+        const QByteArray kept = "<a:clrChange><a:clrFrom><a:srgbClr val=\"123456\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"654321\"/></a:clrTo></a:clrChange>";
         Deck::SlideSpec s;
         s.tree = pic(2, "rP", QByteArray(), 20, 20)
                  + pic(3, "rP", "<a:alphaModFix amt=\"50000\"/>", 120, 20)
@@ -754,10 +762,25 @@ private slots:
                  // A colour near the one made transparent (a JPEG's), and one
                  // that must match in its alpha too (useA), which this does not.
                  + pic(17, "rP", "<a:clrChange><a:clrFrom><a:srgbClr val=\"FD0202\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 720, 220)
-                 + pic(18, "rP", "<a:clrChange useA=\"1\"><a:clrFrom><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrFrom><a:clrTo><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 20, 400);
+                 + pic(18, "rP", "<a:clrChange useA=\"1\"><a:clrFrom><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrFrom><a:clrTo><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 20, 400)
+                 // The same SVG at the same size, recoloured another way:
+                 // not the grey one kept from before.
+                 + pic(19, "rS", "<a:duotone><a:prstClr val=\"black\"/><a:srgbClr val=\"FF0000\"/></a:duotone>", 120, 400)
+                 // One SVG, at one size, cropped two ways: each its own part.
+                 + pic(20, "rT", kept, 220, 400)
+                 + "<p:pic><p:nvPicPr><p:cNvPr id=\"21\" name=\"p\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rT\">" + kept
+                 + "</a:blip><a:srcRect l=\"50000\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>" + xfrm(320, 400, 80, 80)
+                 + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>"
+                 // useA as Office has it: true unless it says otherwise -
+                 // a half-transparent red not the opaque one asked, kept;
+                 // useA="0", the colour changed and its alpha kept.
+                 + pic(22, "rH", "<a:clrChange><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"0000FF\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 420, 400)
+                 + pic(23, "rP", "<a:clrChange useA=\"0\"><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"0000FF\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 520, 400);
         s.rels = "<Relationship Id=\"rP\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image1.png\"/>"
                  "<Relationship Id=\"rS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image2.svg\"/>"
-                 "<Relationship Id=\"rD\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image3.png\"/>";
+                 "<Relationship Id=\"rD\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image3.png\"/>"
+                 "<Relationship Id=\"rH\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image4.png\"/>"
+                 "<Relationship Id=\"rT\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image5.svg\"/>";
         d.slides << s;
         const auto deck = readDeck(d);
         QVERIFY(deck != nullptr);
@@ -781,6 +804,12 @@ private slots:
             {{660, 260}, QColor(193, 65, 65)},     // (v - 0.5) * 2 + 0.5
             {{760, 260}, QColor(255, 255, 255)},
             {{60, 440}, QColor(255, 0, 0)},
+            {{160, 440}, QColor(qGray(qRgb(0, 255, 0)), 0, 0)},   // green's grey, black to red
+            {{240, 440}, QColor(0, 255, 0)},                        // the left half, green
+            {{290, 440}, QColor(0, 0, 255)},                        // ... and the right, blue
+            {{340, 440}, QColor(0, 0, 255)},                        // cropped to the right half: blue all over
+            {{460, 440}, QColor(255, 127, 127)},                    // half-transparent red, kept
+            {{560, 440}, QColor(0, 0, 255)},                        // blue, still opaque
         };
         for (const auto& [where, colour] : expected)
             QVERIFY2(near(at(image, where), colour, 4), qPrintable(QStringLiteral("at %1, %2: %3, not %4").arg(where.x()).arg(where.y()).arg(str(at(image, where)), str(colour))));
@@ -4038,6 +4067,62 @@ private slots:
         QCOMPARE(spaced->render(0, 1), spaced->render(1, 1));
         const qreal apart = inked(spaced->render(2, 1), 1).right() - inked(spaced->render(3, 1), 1).right();
         QVERIFY2(apart > 5 && apart < 20, qPrintable(QString::number(apart)));
+        // In a monospaced font every letter as wide as the average: 10
+        // points after each of four, the last 30 points further right.
+        QByteArray mono;
+        {
+            QStringList families{QStringLiteral("Courier New"), QStringLiteral("Courier"), QStringLiteral("Menlo"), QStringLiteral("DejaVu Sans Mono"),
+                                 QStringLiteral("Liberation Mono")};
+            families += QFontDatabase::families();
+            for (const QString& family : families)
+                if (QFontDatabase::families().contains(family) && QFontDatabase::isFixedPitch(family)) {
+                    mono = family.toUtf8();
+                    break;
+                }
+        }
+        Deck h;
+        for (const char* spc : {"1000", "0"}) {
+            Deck::SlideSpec v;
+            v.tree = shape(2, xfrm(100, 100, 600, 100) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                           text(para(run("MMMM", "<a:rPr lang=\"en-US\" sz=\"4000\" spc=\"" + QByteArray(spc) + "\"><a:latin typeface=\"" + mono + "\"/></a:rPr>")),
+                                "<a:bodyPr wrap=\"none\"/>"));
+            h.slides << v;
+        }
+        const auto monoDeck = readDeck(h);
+        QVERIFY(monoDeck != nullptr);
+        const qreal monoApart = inked(monoDeck->render(0, 2), 2).right() - inked(monoDeck->render(1, 2), 2).right();
+        if (!mono.isEmpty())   // (a host with a monospaced font)
+            QVERIFY2(std::abs(monoApart - 30) <= 1.5, qPrintable(QString::fromUtf8(mono) + QLatin1String(": ") + QString::number(monoApart)));
+
+        // Text beside a large emoji at 800 %, drawn smaller and stretched
+        // only past 2048 pixels: a little soft, not half (0.5 grey pixels a
+        // black one at 1024). A check mark Qt draws from an outline - no
+        // bitmap - leaves its text as sharp as alone.
+        const auto softness = [](const QImage& image) {
+            int black = 0, grey = 0;
+            for (int y = 0; y < 400; ++y)
+                for (int x = 0; x < 2600; ++x) {
+                    const int v = image.pixelColor(x, y).lightness();
+                    black += v < 60;
+                    grey += v >= 60 && v < 200;
+                }
+            return black > 0 ? qreal(grey) / black : 0.0;
+        };
+        Deck k;
+        for (const QString& beside : {QStringLiteral("😀"), QStringLiteral("✓"), QString()}) {
+            Deck::SlideSpec v;
+            v.tree = shape(2, xfrm(10, 10, 866, 472) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                           text(para(run("The quick brown fox jumps", "<a:rPr lang=\"en-US\" sz=\"1800\"/>"))
+                                + (beside.isEmpty() ? QByteArray() : para(run(beside, "<a:rPr lang=\"en-US\" sz=\"30000\"/>")))));
+            k.slides << v;
+        }
+        const auto soft = readDeck(k);
+        QVERIFY(soft != nullptr);
+        const QSize eight = soft->pixels(8);
+        const auto top = [&](int slide) { return soft->render(slide, 8, QRect(0, 0, std::min(2600, eight.width()), 400)); };
+        const qreal alone = softness(top(2)), withEmoji = softness(top(0)), withCheck = softness(top(1));
+        QVERIFY2(withEmoji < 0.3, qPrintable(QStringLiteral("%1 against %2 alone").arg(withEmoji).arg(alone)));
+        QVERIFY2(std::abs(withCheck - alone) < 0.01, qPrintable(QStringLiteral("%1 against %2 alone").arg(withCheck).arg(alone)));
     }
 
     /// Text placed and coloured as PowerPoint places and colours it: tab
