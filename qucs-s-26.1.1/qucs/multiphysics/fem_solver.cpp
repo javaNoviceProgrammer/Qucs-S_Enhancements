@@ -750,7 +750,10 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.variable = QStringLiteral("V");
         f.dim = Dim::voltage();
     }
-    if (p.type == QLatin1String("solid")) f.components = QStringList{QStringLiteral("u"), QStringLiteral("v")};
+    // (A solid's imaginary parts after them: in the frequency domain it is
+    // complex.)
+    if (p.type == QLatin1String("solid"))
+        f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("u_im"), QStringLiteral("v_im")};
     else if (p.type == QLatin1String("flow")) f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("p")};
     // (Its real and imaginary parts: in the frequency domain it is complex.)
     else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves"))
@@ -860,14 +863,19 @@ struct StressState {
     double elastic = 0;                        // strain energy density
 };
 
-StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT)
+StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part)
 {
     StressState st;
     double u = 0, ux = 0, uy = 0, v = 0, vx = 0, vy = 0;
-    e.component(field, 0, u, ux, uy);
-    e.component(field, 1, v, vx, vy);
+    e.component(field, 2 * part, u, ux, uy);
+    e.component(field, 2 * part + 1, v, vx, vy);
     const double E = e.value(sE), nu = e.value(sNu);
-    const double a = e.value(sAlpha), dT = e.value(sDT);
+    // (A mode, or a response in the frequency domain - its field's extra 1 -:
+    // its strain alone, no free strain - thermal, piezoelectric - of the
+    // state at rest; nor its imaginary part's.)
+    const std::vector<double>& extra = e.solution().fields()[std::size_t(field)].extra;
+    const bool dynamic = part > 0 || (!extra.empty() && extra.front() != 0);
+    const double a = dynamic ? 0.0 : e.value(sAlpha), dT = dynamic ? 0.0 : e.value(sDT);
     const double th = (std::isfinite(a) ? a : 0) * (std::isfinite(dT) ? dT : 0);   // the free thermal strain
     st.e1 = ux;
     st.e2 = vy;
@@ -882,7 +890,7 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
             for (int J = 0; J < 6; ++J) C[I][J] = e.coefficient(field, QStringLiteral("C%1%2").arg(I + 1).arg(J + 1));
             const double al = e.coefficient(field, QStringLiteral("alpha%1").arg(I + 1));
             S0[I] = std::isfinite(al) && std::isfinite(dT) ? (I < 3 ? 1.0 : 2.0) * al * dT : 0.0;
-            const double p = e.coefficient(field, QStringLiteral("sp%1").arg(I + 1));
+            const double p = dynamic ? 0.0 : e.coefficient(field, QStringLiteral("sp%1").arg(I + 1));
             sp[I] = std::isfinite(p) ? p : 0.0;
         }
         if (axisymmetric) {
@@ -1096,8 +1104,17 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             component(QStringLiteral("v"), Dim::length(), tr("displacement, %1 component (%2)").arg(b, field.tag), K::Value, f, 1);
             const int su = component(p + QStringLiteral("u"), Dim::length(), QString(), K::Value, f, 0);
             const int sv = component(p + QStringLiteral("v"), Dim::length(), QString(), K::Value, f, 1);
-            define(p + QStringLiteral("disp"), Dim::length(), tr("displacement, magnitude"), K::Derived, f,
-                   [su, sv](PointEvaluator& e) { return std::hypot(e.value(su), e.value(sv)); });
+            // (In the frequency domain u and v their real parts; _im their
+            // imaginary ones, nought at rest.)
+            const int sui = component(p + QStringLiteral("u_im"), Dim::length(),
+                                      tr("displacement, %1 component, its imaginary part (the frequency domain's)").arg(a), K::Value, f, 2);
+            const int svi = component(p + QStringLiteral("v_im"), Dim::length(),
+                                      tr("displacement, %1 component, its imaginary part (the frequency domain's)").arg(b), K::Value, f, 3);
+            define(p + QStringLiteral("disp"), Dim::length(), tr("displacement, magnitude (its amplitude in the frequency domain)"), K::Derived, f,
+                   [su, sv, sui, svi](PointEvaluator& e) {
+                       const double x = e.value(su), y = e.value(sv), xi = e.value(sui), yi = e.value(svi);
+                       return std::sqrt(x * x + y * y + (std::isfinite(xi) ? xi * xi : 0.0) + (std::isfinite(yi) ? yi * yi : 0.0));
+                   });
             const int sE = coefficient(p + QStringLiteral("E"), pressure, tr("Young's modulus"), f, QStringLiteral("E"));
             const int sNu = coefficient(p + QStringLiteral("nu"), Dim(), tr("Poisson's ratio"), f, QStringLiteral("nu"));
             const int sA = coefficient(p + QStringLiteral("alpha"), Dim::of(0, 0, 0, 0, -1), tr("coefficient of thermal expansion"), f,
@@ -1105,7 +1122,7 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             const int sT = coefficient(p + QStringLiteral("dT"), Dim::temperature(), tr("temperature above the strain-free one"), f,
                                        QStringLiteral("dT"));
             const bool ps = field.planeStress;
-            auto st = [f, ps, axisymmetric, sE, sNu, sA, sT](PointEvaluator& e) { return stressAt(e, f, ps, axisymmetric, sE, sNu, sA, sT); };
+            auto st = [f, ps, axisymmetric, sE, sNu, sA, sT](PointEvaluator& e) { return stressAt(e, f, ps, axisymmetric, sE, sNu, sA, sT, 0); };
             struct Out {
                 const char* plane;
                 const char* axi;
@@ -1140,6 +1157,23 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                    [st](PointEvaluator& e) {
                        const StressState s = st(e);
                        return -(s.s1 + s.s2 + s.s3) / 3;
+                   });
+            // Its von Mises stress's peak over a cycle (the frequency domain's;
+            // at rest von Mises itself): σ(t) = A cos t - B sin t of its parts
+            // A and B, q = σ_vm² a quadratic form - q(t) = q(A) cos² t + q(B)
+            // sin² t - 2 b(A, B) sin t cos t, greatest (q(A) + q(B))/2 +
+            // √(((q(A) - q(B))/2)² + b²).
+            define(p + QStringLiteral("misespeak"), pressure, tr("von Mises stress, its peak over a cycle (the frequency domain's; at rest von Mises)"),
+                   K::Derived, f, [st, f, ps, axisymmetric, sE, sNu, sA, sT](PointEvaluator& e) {
+                       const StressState A = st(e), B = stressAt(e, f, ps, axisymmetric, sE, sNu, sA, sT, 1);
+                       const auto form = [](const StressState& x, const StressState& y) {
+                           return 0.5 * ((x.s1 - x.s2) * (y.s1 - y.s2) + (x.s2 - x.s3) * (y.s2 - y.s3) + (x.s3 - x.s1) * (y.s3 - y.s1))
+                                  + 3 * x.s12 * y.s12;
+                       };
+                       const double qa = form(A, A), qb = form(B, B), b = form(A, B);
+                       if (!std::isfinite(qb) || !std::isfinite(b)) return std::sqrt(std::max(qa, 0.0));
+                       const double q = 0.5 * (qa + qb) + std::sqrt(0.25 * (qa - qb) * (qa - qb) + b * b);
+                       return std::sqrt(std::max(q, 0.0));
                    });
             continue;
         }
@@ -3236,8 +3270,81 @@ bool eigenvalueStep(Solution& s, const Node& node, const std::function<bool(doub
     return true;
 }
 
+/// A solid's natural frequencies, K x = ω² M x, the \a solids' first's
+/// (the \a others at rest solved first, in turn till they agree): the
+/// modes nearest the step's frequency (fshift), each a snapshot at its
+/// eigenfrequency - the solid's field the mode, scaled to a largest
+/// displacement of 1 -, its globals <tag>.freq, .omega, .omega2 and .mode.
+/// The lowest is the one the steps after see.
+bool solidModes(Step& st, const std::vector<int>& solids, const std::vector<int>& others, Telling& tell, QStringList* warnings, QString* error)
+{
+    Solution& s = st.s;
+    const Node& node = st.node;
+    if (solids.size() > 1) *warnings << tr("%1: its first solid's eigenfrequencies only").arg(node.name());
+    const int count = node.integer(QStringLiteral("count"));
+    if (count < 1 || count > 200) {
+        *error = tr("%1: it finds from 1 to 200 modes, not %2").arg(node.name()).arg(count);
+        return false;
+    }
+    double shift = 0;
+    {
+        QString why;
+        const QString text = node.text(QStringLiteral("fshift")).trimmed();
+        if (!text.isEmpty()) {
+            const std::optional<double> v = evaluateConstant(text, s.parameters().scope, Dim::of(0, 0, -1), &why);
+            if (!v) {
+                *error = tr("%1: what it searches about: %2").arg(node.name(), why);
+                return false;
+            }
+            shift = std::max(0.0, *v);
+        }
+    }
+    for (auto& p : st.problems)
+        if (!p->field().solved) p->initialize();
+    if (!tell(0.1, tr("%1: the eigenfrequencies").arg(node.name()))) {
+        *error = tr("cancelled");
+        return false;
+    }
+    if (!others.empty() && !solveTogether(st, others, [&](int) { return st.options; }, false, error)) return false;
+    if (!solvedBefore(st, others, error)) return false;
+    s.frequencyDomain = true;
+    s.modeAnalysis = true;
+    s.eigenfrequencies = true;
+    detail::Problem& e = *st.problems[std::size_t(solids.front())];
+    const int found = e.solveModes(st.options, count, shift, error);
+    if (found < 0) return false;
+    if (found == 0) *warnings << tr("%1: no eigenfrequency found").arg(node.name());
+    const QString tag = e.field().tag + QLatin1Char('.');
+    const auto globals = [&](int k) {
+        e.selectMode(k);
+        for (auto& p : st.problems) p->setGlobals();
+        const double fk = s.frequency();
+        s.setGlobal(tag + QStringLiteral("freq"), fk, Dim::of(0, 0, -1), tr("eigenfrequency"));
+        s.setGlobal(tag + QStringLiteral("omega"), 2 * M_PI * fk, Dim::of(0, 0, -1), tr("angular eigenfrequency"));
+        s.setGlobal(tag + QStringLiteral("omega2"), std::pow(2 * M_PI * fk, 2), Dim::of(0, 0, -2), tr("its eigenvalue ω²"));
+        s.setGlobal(tag + QStringLiteral("mode"), double(k + 1), Dim(), tr("the mode's number, lowest first"));
+        return fk;
+    };
+    for (int k = 0; k < found; ++k) {
+        const double fk = globals(k);
+        s.addSnapshot();
+        s.log << tr("%1: mode %2 at %3").arg(node.name()).arg(k + 1).arg(formatQuantity(fk, Dim::of(0, 0, -1), 6));
+    }
+    // (The lowest the one the steps after see, and its globals said.)
+    if (found > 0) {
+        const int first = s.snapshotCount() - found;
+        s.chooseSnapshot(first);
+        if (found > 1) {
+            globals(0);
+            s.leaveAt(first);
+        }
+    }
+    return true;
+}
+
 /// A resonator's eigenfrequencies about a frequency or a free-space
-/// wavelength ("around"): each mode a solution, by frequency.
+/// wavelength ("around"): each mode a solution, by frequency. Without a
+/// resonator, a solid's natural frequencies (solidModes).
 bool eigenfrequencyStep(Solution& s, const Node& node, const std::function<bool(double, const QString&)>& told, QStringList* warnings,
                         QString* error)
 {
@@ -3245,11 +3352,20 @@ bool eigenfrequencyStep(Solution& s, const Node& node, const std::function<bool(
     Step st{s, node, {}, {}, {}, 50, 1e-6};
     if (!setupStep(st, error, &tell)) return false;
     cancelWith(st, tell);
-    std::vector<int> resonators, others;
-    for (int i = 0; i < int(st.problems.size()); ++i)
-        (st.problems[std::size_t(i)]->field().type == QLatin1String("resonator") ? resonators : others).push_back(i);
+    std::vector<int> resonators, solids, others;
+    for (int i = 0; i < int(st.problems.size()); ++i) {
+        const QString& type = st.problems[std::size_t(i)]->field().type;
+        (type == QLatin1String("resonator") ? resonators : others).push_back(i);
+        if (type == QLatin1String("solid")) solids.push_back(i);
+    }
+    if (resonators.empty() && !solids.empty()) {
+        std::vector<int> rest;
+        for (int i : others)
+            if (st.problems[std::size_t(i)]->field().type != QLatin1String("solid")) rest.push_back(i);
+        return solidModes(st, solids, rest, tell, warnings, error);
+    }
     if (resonators.empty()) {
-        *error = tr("%1: none of its physics has eigenfrequencies (Electromagnetic Waves, Eigenfrequency has)").arg(node.name());
+        *error = tr("%1: none of its physics has eigenfrequencies (Electromagnetic Waves, Eigenfrequency and Solid Mechanics have)").arg(node.name());
         return false;
     }
     if (resonators.size() > 1) *warnings << tr("%1: its first resonator's eigenfrequencies only").arg(node.name());

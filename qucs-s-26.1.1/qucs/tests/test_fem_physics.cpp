@@ -4,7 +4,10 @@
  *                        BDF2's and Euler's orders), Newton's method (k(T)
  *                        by Kirchhoff's transform, radiation), solid
  *                        mechanics (a cantilever, Lamé's thick cylinder
- *                        about its axis, thermal expansion free and held),
+ *                        about its axis, thermal expansion free and held;
+ *                        natural frequencies of a cantilever, a free beam
+ *                        and a rod about its axis; a bar's harmonic
+ *                        response, damped three ways),
  *                        a spherical capacitor about its axis, sweeps that
  *                        mesh again or not, cut lines, DXF and SVG drawings
  *
@@ -23,6 +26,7 @@
 #include <QtTest>
 
 #include <cmath>
+#include <complex>
 
 using namespace qucs_s::fem;
 
@@ -128,6 +132,9 @@ private slots:
     void newtonConductivity();
     void radiation();
     void cantilever();
+    void solidEigenfrequencies();
+    void solidHarmonic();
+    void solidMassNeeded();
     void thickCylinder();
     void thermalExpansion();
     void sphericalCapacitor();
@@ -367,6 +374,163 @@ void TestFemPhysics::cantilever()
     // Its strain energy: half the load's work.
     QVERIFY2(std::abs(global(r, QStringLiteral("solid.W")) - 0.5 * P * got) / (0.5 * P * got) < 0.02,
              qPrintable(QString::number(global(r, QStringLiteral("solid.W")))));
+}
+
+void TestFemPhysics::solidEigenfrequencies()
+{
+    // A slender steel beam, 100 x 2 mm, in plane stress: Euler and
+    // Bernoulli's f = βn² / (2π) √(EI / (ρA L⁴)) - held at x = 0, β 1.875104,
+    // 4.694091, 7.854757 (Timoshenko's shear and rotary inertia 0.02 %,
+    // 0.15 % and 0.4 % below them at L/h 50); free, three rigid motions at
+    // nought, then β 4.730041.
+    const double E = 200e9, rho = 7850, L = 0.1, h = 0.002;
+    const double scale = std::sqrt(E * h * h / (12 * rho)) / (L * L) / (2 * M_PI);
+    for (const bool held : {true, false}) {
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+            {"type": "rectangle", "name": "beam", "size": ["100", "2"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0.3", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [%1]}],
+            "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": %2}]}]})json")
+                                    .arg(held ? QStringLiteral(R"json({"type": "fixed", "selection": {"of": ["beam"], "side": "left"}})json") : QString())
+                                    .arg(held ? 3 : 4)
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(r.solution->frequencyDomain && r.solution->eigenfrequencies);
+        QCOMPARE(r.solution->snapshotCount(), held ? 3 : 4);
+        std::vector<double> f;
+        for (int k = 0; k < r.solution->snapshotCount(); ++k) {
+            r.solution->select(k);
+            f.push_back(global(r, QStringLiteral("solid.freq")));
+            QCOMPARE(global(r, QStringLiteral("solid.mode")), double(k + 1));
+            QVERIFY(std::abs(r.solution->snapshotFrequency(k) - f.back()) <= 1e-9 * std::max(1.0, f.back()));
+        }
+        if (held) {
+            const double beta[3] = {1.875104, 4.694091, 7.854757}, tolerance[3] = {0.003, 0.005, 0.012};
+            for (int k = 0; k < 3; ++k) {
+                const double exact = beta[k] * beta[k] * scale;
+                qInfo("cantilever mode %d: %.3f Hz, Euler-Bernoulli %.3f Hz (%.3f %%)", k + 1, f[std::size_t(k)], exact, 100 * (f[std::size_t(k)] - exact) / exact);
+                QVERIFY2(std::abs(f[std::size_t(k)] - exact) / exact < tolerance[k], qPrintable(QStringLiteral("mode %1: %2, beam theory %3").arg(k + 1).arg(f[std::size_t(k)]).arg(exact)));
+                // (Shear and rotary inertia lower them, never raise them.)
+                QVERIFY(f[std::size_t(k)] < exact * 1.0005);
+            }
+            // The first mode's largest displacement its tip's, scaled to 1.
+            r.solution->select(0);
+            QVERIFY2(std::abs(std::abs(at(r, QStringLiteral("solid.v"), {100, 1})) - 1) < 0.01, qPrintable(QString::number(at(r, QStringLiteral("solid.v"), {100, 1}))));
+            QVERIFY2(std::abs(global(r, QStringLiteral("solid.dmax")) - 1) < 0.01, qPrintable(QString::number(global(r, QStringLiteral("solid.dmax")))));
+            QVERIFY(global(r, QStringLiteral("solid.W")) > 0);
+        } else {
+            for (int k = 0; k < 3; ++k) QVERIFY2(f[std::size_t(k)] < 1, qPrintable(QStringLiteral("rigid motion %1 at %2 Hz").arg(k + 1).arg(f[std::size_t(k)])));
+            const double exact = 4.730041 * 4.730041 * scale;
+            qInfo("free beam: %.3f Hz, Euler-Bernoulli %.3f Hz (%.3f %%)", f[3], exact, 100 * (f[3] - exact) / exact);
+            QVERIFY2(std::abs(f[3] - exact) / exact < 0.003, qPrintable(QStringLiteral("%1, beam theory %2").arg(f[3]).arg(exact)));
+        }
+    }
+    // About the axis, a rod 1 mm in radius, 100 mm long, held at z = 0: with
+    // ν 0 its longitudinal waves are exact, f = (2k - 1) c / (4L), c = √(E/ρ).
+    const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
+        {"type": "rectangle", "name": "rod", "size": ["1", "100"]}],
+        "materials": [{"label": "m", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+        "physics": [{"type": "solid", "tag": "solid", "features": [
+          {"type": "fixed", "selection": {"of": ["rod"], "side": "bottom"}}]}],
+        "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
+      "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 2, "fshift": "1[kHz]"}]}]})json"));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QCOMPARE(r.solution->snapshotCount(), 2);
+    const double c = std::sqrt(E / rho);
+    for (int k = 0; k < 2; ++k) {
+        r.solution->select(k);
+        const double got = global(r, QStringLiteral("solid.freq")), exact = (2 * k + 1) * c / (4 * L);
+        QVERIFY2(std::abs(got - exact) / exact < 1e-3, qPrintable(QStringLiteral("mode %1: %2, exactly %3").arg(k + 1).arg(got).arg(exact)));
+        // (Along the axis: no radial motion with ν 0.)
+        QVERIFY(std::abs(at(r, QStringLiteral("solid.u"), {0.5, 50})) < 1e-6);
+    }
+    // The steps after see the lowest.
+    QVERIFY(r.solution->snapshotChosen(0));
+}
+
+void TestFemPhysics::solidHarmonic()
+{
+    // A steel bar, 100 x 5 mm, 1 mm thick, ν 0 (uniaxial, exactly), held at
+    // x = 0 and pulled at x = L by F0 cos ωt: u(x) = F0 sin(kx) / (E* A k
+    // cos kL), k = ω √(ρ*/E*) - its stress F0 cos(kx) / (A cos kL), its
+    // reaction -F0 / cos kL. Damped by a loss factor (E* = E (1 + jη)),
+    // by Rayleigh's βdK (η = ωβ) or αdM (ρ* = ρ (1 - jα/ω)), below its first
+    // resonance (12.6 kHz) and above it. A thermal strain the state at rest
+    // has is no load here, nor in its stress.
+    using cd = std::complex<double>;
+    const double E = 200e9, rho = 7850, L = 0.1, A = 0.005 * 0.001, F0 = 100;
+    const char* dampings[3] = {R"("kind": "loss", "eta": "0.02")", R"("kind": "rayleigh", "betadK": "2e-7[s]")",
+                               R"("kind": "rayleigh", "alphadM": "300[1/s]")"};
+    for (int which = 0; which < 3; ++which) {
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+            {"type": "rectangle", "name": "bar", "size": ["100", "5"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "alpha": "1e-5[1/K]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [
+              {"type": "elastic", "default": true, "thermal": true, "T": "393.15[K]", "selection": {"all": true}},
+              {"type": "roller", "selection": {"of": ["bar"], "side": "left"}},
+              {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}},
+              {"type": "load", "Fx": "100[N]/(5[mm]*1[mm])", "selection": {"of": ["bar"], "side": "right"}},
+              {"type": "damping", %1, "selection": {"all": true}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "2.5"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "5[kHz], 20[kHz]"}]}]})json")
+                                    .arg(QString::fromUtf8(dampings[which]))
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QCOMPARE(r.solution->snapshotCount(), 2);
+        for (int k = 0; k < 2; ++k) {
+            r.solution->select(k);
+            const double f = r.solution->snapshotFrequency(k), w = 2 * M_PI * f;
+            const cd Es = which == 0 ? cd(E, E * 0.02) : which == 1 ? cd(E, E * w * 2e-7) : cd(E, 0);
+            const cd rhos = which == 2 ? cd(rho, -rho * 300 / w) : cd(rho, 0);
+            const cd kk = w * std::sqrt(rhos / Es);
+            const cd tip = F0 * std::tan(kk * L) / (Es * A * kk);
+            const cd got(at(r, QStringLiteral("solid.u"), {100, 2.5}), at(r, QStringLiteral("solid.u_im"), {100, 2.5}));
+            qInfo("damping %d at %g kHz: tip %.6e%+.6ej m, exactly %.6e%+.6ej m", which, f / 1e3, got.real(), got.imag(), tip.real(), tip.imag());
+            QVERIFY2(std::abs(got - tip) < 2e-3 * std::abs(tip),
+                     qPrintable(QStringLiteral("%1 Hz: %2%3j, exactly %4%5j").arg(f).arg(got.real()).arg(got.imag()).arg(tip.real()).arg(tip.imag())));
+            // Its stress at the middle: no thermal stress (-200 MPa) in it;
+            // its peak over a cycle the stress's modulus.
+            const cd stress = F0 * std::cos(kk * 0.05) / (A * std::cos(kk * L));
+            const double sx = at(r, QStringLiteral("solid.sx"), {50, 2.5});
+            QVERIFY2(std::abs(sx - stress.real()) < 3e-3 * std::abs(stress), qPrintable(QStringLiteral("%1 Hz: sx %2, exactly %3").arg(f).arg(sx).arg(stress.real())));
+            const double peak = at(r, QStringLiteral("solid.misespeak"), {50, 2.5});
+            QVERIFY2(std::abs(peak - std::abs(stress)) < 3e-3 * std::abs(stress), qPrintable(QStringLiteral("%1 Hz: peak %2, exactly %3").arg(f).arg(peak).arg(std::abs(stress))));
+            QVERIFY(std::abs(at(r, QStringLiteral("solid.disp"), {100, 2.5}) - std::abs(got)) < 1e-9 * std::abs(got));
+            // What holds it, in phase and in quadrature.
+            const cd reaction = -F0 / std::cos(kk * L);
+            const cd R(global(r, QStringLiteral("solid.Rx")), global(r, QStringLiteral("solid.Rx_im")));
+            QVERIFY2(std::abs(R - reaction) < 3e-3 * std::abs(reaction),
+                     qPrintable(QStringLiteral("%1 Hz: %2%3j, exactly %4%5j").arg(f).arg(R.real()).arg(R.imag()).arg(reaction.real()).arg(reaction.imag())));
+        }
+    }
+}
+
+void TestFemPhysics::solidMassNeeded()
+{
+    // No density: an Eigenfrequency step says which domain needs one; a free
+    // solid at rest is still said to be held nowhere.
+    const QByteArray json = R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [
+        {"type": "rectangle", "name": "beam", "size": ["10", "2"]}],
+        "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0.3", "selection": {"all": true}}],
+        "physics": [{"type": "solid", "tag": "solid", "features": [%1]}],
+        "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "%2"}]}]})json";
+    const Run eig = run(modelOf(QString::fromUtf8(json).arg(QStringLiteral(R"({"type": "fixed", "selection": {"of": ["beam"], "side": "left"}})"),
+                                                             QStringLiteral("eigenfrequency")).toUtf8()));
+    QVERIFY2(eig.error.contains(QLatin1String("domain 1 (beam) has no density rho")), qPrintable(eig.error));
+    const Run free = run(modelOf(QString::fromUtf8(json).arg(QString(), QStringLiteral("stationary")).toUtf8()));
+    QVERIFY2(free.error.contains(QLatin1String("nothing holds the solid")), qPrintable(free.error));
+    // What it takes is offered in the plane and about the axis: a density,
+    // a Damping, what an Eigenfrequency step searches about.
+    const NodeKind* damping = nodeKind(QStringLiteral("solid/damping"));
+    QVERIFY(damping && (damping->spaces & Spaces::TwoD) == Spaces::TwoD);
+    const PropertyDef* rho = nodeKind(QStringLiteral("solid/elastic"))->property(QStringLiteral("rho"));
+    QVERIFY(rho && (rho->spaces & Spaces::TwoD) == Spaces::TwoD);
+    const PropertyDef* fshift = nodeKind(QStringLiteral("eigenfrequency"))->property(QStringLiteral("fshift"));
+    QVERIFY(fshift && (fshift->spaces & Spaces::TwoD) == Spaces::TwoD);
 }
 
 void TestFemPhysics::thickCylinder()
