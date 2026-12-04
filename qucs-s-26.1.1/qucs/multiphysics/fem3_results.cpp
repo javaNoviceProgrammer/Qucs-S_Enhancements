@@ -635,8 +635,8 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
             if (snapshot >= 0 && s.spectral && s.inHertz) label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             else if (snapshot >= 0 && s.spectral)
                 label << QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / s.snapshotFrequency(snapshot), Dim::length()));
-            if (snapshot >= 0 && s.eigen)
-                label << QCoreApplication::translate("Results3", "mode %1 (%2)").arg(snapshot + 1).arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
+            if (snapshot >= 0 && s.snapshotMode(snapshot))
+                label << QCoreApplication::translate("Results3", "mode %1 (%2)").arg(s.snapshotModeNumber(snapshot)).arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             in.label = label.join(QLatin1String(", "));
         }
         out.push_back(in);
