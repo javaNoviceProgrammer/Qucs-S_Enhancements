@@ -1276,7 +1276,8 @@ QList<NodeKind> makeKinds()
          {QStringLiteral("solid/elastic"), QStringLiteral("solid/free")}, false, false, QStringLiteral("solid"),
          tr("The displacement (u, v) of a linear elastic solid: -∇·σ = f, σ = D (ε - ε0), ε0 a thermal strain. In the plane, "
             "in plane strain or plane stress; about an axis, axisymmetric (the component's space); in 3D (u, v, w) on prisms, "
-            "order 2 for bending (a linear prism locks).")});
+            "order 2 for bending (a linear prism locks). Its natural frequencies in an Eigenfrequency step, its response in a "
+            "Frequency Domain step - its density ρ its mass.")});
     add({QStringLiteral("solid/elastic"), tr("Linear Elastic Material"), QStringLiteral("solid"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(choice(QStringLiteral("anisotropy"), tr("Anisotropy"), {QStringLiteral("isotropic"), QStringLiteral("anisotropic")},
@@ -1290,10 +1291,9 @@ QList<NodeKind> makeKinds()
                        tr("Voigt's, the model's axes (xx, yy, zz, yz, xz, xy), entries split by ';' - silicon's along its cube's axes "
                           "by default. In 3D all 21 of a triclinic crystal's may be named (C14, C15...)")),
                   QStringLiteral("source=user&anisotropy=anisotropic")),
-          inSpaces(shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("7850[kg/m^3]"),
-                                   tr("Its mass: an Eigenfrequency step's")),
-                           QStringLiteral("source=user")),
-                   Spaces::ThreeD),
+          shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("7850[kg/m^3]"),
+                          tr("Its mass: an Eigenfrequency or a Frequency Domain step's")),
+                  QStringLiteral("source=user")),
           flag(QStringLiteral("thermal"), tr("Thermal expansion"), false, tr("A strain α (T - Tref), T from a heat physics or as given")),
           shownIf(spatial(QStringLiteral("alpha"), tr("Coefficient of thermal expansion α"), QStringLiteral("1/K"), QStringLiteral("1e-5[1/K]"),
                           tr("One, or a tensor: x; y; z (or six, symmetric)")),
@@ -3729,7 +3729,7 @@ QList<NodeKind> makeKinds()
                           "again")),
               adaptSteps, adaptPhysics},
              {}, {}, false, false, QStringLiteral("freq"),
-             tr("The fields at each frequency: magnetic fields with their eddy currents, waves in the plane, a 3D solid's harmonic "
+             tr("The fields at each frequency: magnetic fields with their eddy currents, waves in the plane, a solid's harmonic "
                 "response (complex: their real and imaginary parts), the other physics at rest at each; kept at each frequency.")});
         add({QStringLiteral("wavelength"), tr("Wavelength Domain"), QStringLiteral("step"), QStringLiteral("wavelength"), Level::None,
              {physics,
@@ -3798,12 +3798,11 @@ QList<NodeKind> makeKinds()
                 "eigenfunctions: each a solution, as a mode is.")});
         add({QStringLiteral("eigenfrequency"), tr("Eigenfrequency"), QStringLiteral("step"), QStringLiteral("eigenfrequency"), Level::None,
              {physics, integer(QStringLiteral("count"), tr("Eigenfrequencies"), 6, tr("Those nearest what it searches about")),
-              inSpaces(expr(QStringLiteral("around"), tr("Search about"), QString(), QStringLiteral("1[um]"),
-                            tr("A free-space wavelength (980[nm]) or a frequency (306[THz]); its media taken there")),
+              inSpaces(expr(QStringLiteral("around"), tr("Search about (light)"), QString(), QStringLiteral("1[um]"),
+                            tr("A resonator's: a free-space wavelength (980[nm]) or a frequency (306[THz]); its media taken there")),
                        Spaces::TwoD),
-              inSpaces(expr(QStringLiteral("fshift"), tr("Search about"), QStringLiteral("Hz"), QStringLiteral("0[Hz]"),
-                            tr("A frequency: the modes nearest it (0: the lowest)")),
-                       Spaces::ThreeD),
+              expr(QStringLiteral("fshift"), tr("Search about (solid)"), QStringLiteral("Hz"), QStringLiteral("0[Hz]"),
+                   tr("A solid's: a frequency, the modes nearest it (0: the lowest)")),
               inSpaces(flag(QStringLiteral("prestress"), tr("Prestressed"), false,
                             tr("The solid solved at rest first, its loads' stress stiffening it - K + Kσ, a string's tension: "
                                "a tension raises its frequencies, a compression lowers them (to nought where it buckles)")),
@@ -3817,8 +3816,8 @@ QList<NodeKind> makeKinds()
              {}, {}, false, false, QStringLiteral("eig"),
              tr("A resonator's (Electromagnetic Waves, Eigenfrequency) modes nearest a frequency or wavelength: each a solution, "
                 "by frequency - its eigenfrequency, Q and fields. Physics at rest are solved first; the steps after see the mode "
-                "kept. In 3D a solid's natural frequencies, K x = ω² M x, its density ρ its mass: each mode a solution, "
-                "solid.freq its frequency.")});
+                "kept. Without a resonator (and in 3D) a solid's natural frequencies, K x = ω² M x, its density ρ its mass: each "
+                "mode a solution, solid.freq its frequency.")});
         add({QStringLiteral("laser"), tr("Laser L-I"), QStringLiteral("step"), QStringLiteral("laser"), Level::None,
              {physics,
               text(QStringLiteral("contact"), tr("Contact swept"), QStringLiteral("anode"), tr("A semiconductor's metal contact, by name")),
@@ -4944,9 +4943,8 @@ QList<NodeKind> makeKinds()
             kind.spaces = Spaces::ThreeD;
         if (kind.type == QLatin1String("surface") || kind.type == QLatin1String("meshplot") || kind.type == QLatin1String("deformation"))
             kind.spaces = Spaces::All;
-        // (A solid's frequency response is a 3D model's alone.)
-        if (kind.type == QLatin1String("solid/damping") || kind.type == QLatin1String("solid/contact") || kind.type == QLatin1String("magnetic/force"))
-            kind.spaces = Spaces::ThreeD;
+        // (A solid's contact and a magnetic force are a 3D model's alone.)
+        if (kind.type == QLatin1String("solid/contact") || kind.type == QLatin1String("magnetic/force")) kind.spaces = Spaces::ThreeD;
         // Derived values of a 3D solution: globals, integrals, averages and
         // extrema over its domains, faces or edges, values at points - an
         // axisymmetric model's revolution the plane's.

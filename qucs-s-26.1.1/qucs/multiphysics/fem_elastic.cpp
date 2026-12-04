@@ -3,7 +3,9 @@
  *                   plane strain or about an axis, its displacement (u, v)
  *                   on Lagrange elements; loads on boundaries and in
  *                   domains, a thermal strain α (T - Tref), constraints
- *                   fixed, prescribed or rolling
+ *                   fixed, prescribed or rolling; its eigenfrequencies,
+ *                   K x = ω² M x, and its harmonic response in a Frequency
+ *                   Domain step - (K (1 + jη) + jω (αM + βK) - ω² M) u = F
  *
  * This file is part of Qucs-S.
  *
@@ -12,14 +14,18 @@
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  */
+#include "fem_edge.h"
 #include "fem_problem.h"
+#include "fem_sparse.h"
 
 #include <Eigen/Dense>
+#include <Eigen/Sparse>
 
 #include <QCoreApplication>
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 
 namespace qucs_s::fem::detail {
 
@@ -84,9 +90,24 @@ public:
     bool setup(QString* error) override;
     bool solve(const SolveOptions& options, QString* error) override;
     void setGlobals() override;
+    /// A Frequency Domain step's: its response at each frequency.
+    bool harmonic() const override { return true; }
+    /// Its natural frequencies, the \a count nearest \a guess (Hz; 0: the
+    /// lowest) - an Eigenfrequency step's.
+    int solveModes(const SolveOptions& options, int count, double guess, QString* error) override;
+    void selectMode(int k) override;
 
 private:
-    void elementMatrices();
+    /// Its stiffness and loads by element; \a strains false: no free strain
+    /// (thermal, piezoelectric) among the loads - the frequency domain's
+    /// and its modes', about the state at rest.
+    void elementMatrices(bool strains = true);
+    /// Its mass by element, each component's own ∫ ρ Ni Nj; false and why
+    /// where a domain has no density.
+    bool elementMasses(QString* error);
+    bool solveHarmonic(const SolveOptions& o, QString* error);
+    /// The strain energy ∫ Ws of the field as it is.
+    void strainEnergy();
     bool buildEquations(QString* error);
     void constrainedValues();
     int n() const { return field().space->size(); }
@@ -125,6 +146,19 @@ private:
     bool a_patternReady = false;
     bool a_varies = true;
     double a_rx = 0, a_ry = 0, a_energy = 0;
+    int a_constrained = 0;                      // dofs held and edges on springs
+    std::vector<Expression> a_rho;              // by domain: its density (invalid: none given)
+    /// A domain's damping (a Damping feature's): its loss factor η and
+    /// Rayleigh's αdM (1/s) and βdK (s).
+    struct Damping {
+        double eta = 0, alpha = 0, beta = 0;
+    };
+    std::vector<Damping> a_damping;             // by domain
+    std::vector<double> a_M;                    // by element: per², one component's
+    bool a_harmonic = false;                    // its last solve a frequency domain's
+    double a_rxIm = 0, a_ryIm = 0;
+    std::vector<double> a_modeFrequencies;      // Hz, its modes found (below 0: ω² below 0)
+    std::vector<std::vector<double>> a_modes;   // their values, the field's layout
 };
 
 bool ElasticProblem::setup(QString* error)
@@ -162,6 +196,8 @@ bool ElasticProblem::setup(QString* error)
     a_anisotropic.assign(nd, 0);
     a_hasPiezo.assign(nd, 0);
     a_body.assign(nd, {});
+    a_rho.assign(nd, Expression());
+    a_damping.assign(nd, Damping());
     a_constraints.assign(topo.boundaries.size(), Constraint());
     a_loads.assign(topo.boundaries.size(), {});
     std::vector<const Node*> elasticOf(nd, nullptr), piezoOf(nd, nullptr);
@@ -176,6 +212,27 @@ bool ElasticProblem::setup(QString* error)
             for (int d : picked) elasticOf[std::size_t(d)] = &feature;
         } else if (t == QLatin1String("solid/piezo")) {
             for (int d : picked) piezoOf[std::size_t(d)] = &feature;
+        } else if (t == QLatin1String("solid/damping")) {
+            // (Constants: its parameters', not the point's.)
+            Damping dm;
+            auto constant = [&](const QString& key, double* out) {
+                const Expression e = compile(feature.text(key), feature, key, false);
+                if (!e.isValid()) return;
+                if (!e.isConstant()) {
+                    problem(tr("%1: its %2 must be a constant").arg(feature.name(), key));
+                    return;
+                }
+                *out = e.constant();
+                if (!(*out >= 0) || !std::isfinite(*out)) problem(tr("%1: its %2 must be 0 or more").arg(feature.name(), key));
+            };
+            if (feature.text(QStringLiteral("kind")) == QLatin1String("rayleigh")) {
+                constant(QStringLiteral("alphadM"), &dm.alpha);
+                constant(QStringLiteral("betadK"), &dm.beta);
+            } else {
+                constant(QStringLiteral("eta"), &dm.eta);
+            }
+            for (int d : picked)
+                if (d >= 0 && d < int(nd)) a_damping[std::size_t(d)] = dm;
         } else if (t == QLatin1String("solid/bodyload")) {
             const Expression fx = compile(feature.text(QStringLiteral("fx")), feature, QStringLiteral("fx"));
             const Expression fy = compile(feature.text(QStringLiteral("fy")), feature, QStringLiteral("fy"));
@@ -275,6 +332,12 @@ bool ElasticProblem::setup(QString* error)
             if (E.isValid() && E.isConstant()) a_emax = std::max(a_emax, E.constant());
             coef.named[QStringLiteral("E")][std::size_t(d)] = E;
             coef.named[QStringLiteral("nu")][std::size_t(d)] = nu;
+        }
+        // Its density, where it is given (its mass: an Eigenfrequency or a
+        // Frequency Domain step's, which say so where it is not).
+        {
+            const QString rho = user ? feat->text(QStringLiteral("rho")) : (m ? materialProperty(*m, QStringLiteral("rho")) : QString());
+            if (!rho.trimmed().isEmpty()) a_rho[std::size_t(d)] = compile(rho, user ? *feat : *m, QStringLiteral("rho"));
         }
         if (feat->flag(QStringLiteral("thermal"))) {
             Expression alpha;
@@ -450,11 +513,9 @@ bool ElasticProblem::buildEquations(QString* error)
                 a_constraintOf[std::size_t(dof)] = -2;
             }
     }
-    if (constrained == 0) {
-        *error = tr("%1: nothing holds the solid (no Fixed Constraint, Prescribed Displacement or Roller): it may move as a whole")
-                     .arg(a_node->name());
-        return false;
-    }
+    // (Nothing holding it: a solve at rest says so - a free solid has modes,
+    // and a response at a frequency above nought.)
+    a_constrained = constrained;
     a_neq = 0;
     for (std::size_t k = 0; k < a_eq.size(); ++k)
         if (a_eq[k] == -2) a_eq[k] = a_neq++;
@@ -514,7 +575,7 @@ void ElasticProblem::constrainedValues()
     }
 }
 
-void ElasticProblem::elementMatrices()
+void ElasticProblem::elementMatrices(bool strains)
 {
     Field& fld = field();
     const Space& sp = *fld.space;
@@ -591,6 +652,7 @@ void ElasticProblem::elementMatrices()
                     const int idx[4] = {0, 1, axi ? 2 : 5, 5};
                     for (int i = 0; i < rows; ++i) sigma0[i] += ev.eval(a_piezo[d][std::size_t(idx[i])]);
                 }
+                if (!strains) std::fill(sigma0, sigma0 + 4, 0.0);
                 // B: a column for each (node, component).
                 double B[4][12] = {};
                 for (int i = 0; i < per; ++i) {
@@ -706,6 +768,13 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
     const int per = sp.perElement();
     const int m = 2 * per;
     if (!a_patternReady && !buildEquations(error)) return false;
+    // (A Frequency Domain step's, above nought: its harmonic response.)
+    if (o.harmonic && o.frequency > 0) return solveHarmonic(o, error);
+    if (a_constrained == 0) {
+        *error = tr("%1: nothing holds the solid (no Fixed Constraint, Prescribed Displacement or Roller): it may move as a whole")
+                     .arg(a_node->name());
+        return false;
+    }
     elementMatrices();
     constrainedValues();
     a_system.clear();
@@ -778,8 +847,13 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
     if (!a_system.solve(r, delta, a_node->name(), error)) return false;
     for (std::size_t k = 0; k < u.size(); ++k)
         if (a_eq[k] >= 0) u[k] += delta[a_eq[k]];
-    fld.values = u;
+    // (Its imaginary parts nought: at rest.)
+    fld.values.assign(std::size_t(4 * nn), 0.0);
+    std::copy(u.begin(), u.end(), fld.values.begin());
+    fld.extra.assign(1, 0.0);
     fld.solved = true;
+    a_harmonic = false;
+    a_rxIm = a_ryIm = 0;
     // The reactions: K u - F where it is held (springs too), summed.
     a_rx = a_ry = 0;
     std::vector<double> reaction(u.size(), 0);
@@ -816,24 +890,360 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
             (a % 2 == 0 ? a_rx : a_ry) += v;
         }
     }
-    // The strain energy: ∫ Ws.
+    strainEnergy();
+    return true;
+}
+
+void ElasticProblem::strainEnergy()
+{
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
     a_energy = 0;
     const Expression ws = Expression::compile(fld.tag + QStringLiteral(".Ws"), a_s.pointScope());
-    if (ws.isValid()) {
+    if (!ws.isValid()) return;
+    PointEvaluator ev(a_s);
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        for (const auto& q : triangleRule(sp.order() == 1 ? 2 : 4).points) {
+            const Space::Map map = sp.map(t, q[0], q[1]);
+            ev.moveTo(t, q[0], q[1]);
+            const double v = ev.eval(ws);
+            if (std::isfinite(v)) a_energy += q[2] * std::abs(map.det) * a_s.weight(map.x) * v;
+        }
+    }
+}
+
+// ------------------------------------------------------------------- Mass
+
+bool ElasticProblem::elementMasses(QString* error)
+{
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const Topology& topo = a_s.topology();
+    for (std::size_t d = 0; d < fld.domains.size() && d < a_rho.size(); ++d)
+        if (fld.domains[d] && !a_rho[d].isValid()) {
+            *error = tr("%1: domain %2 (%3) has no density rho: its mass is needed (an Eigenfrequency or a Frequency Domain step)")
+                         .arg(a_node->name())
+                         .arg(d + 1)
+                         .arg(topo.objectNames.value(topo.domains[d].owner));
+            return false;
+        }
+    const int per = sp.perElement();
+    const int nt = sp.elements();
+    const bool axi = a_s.axisymmetric();
+    a_M.assign(std::size_t(nt) * std::size_t(per * per), 0.0);
+    parallelFor(nt, [&](int begin, int end) {
         PointEvaluator ev(a_s);
-        for (int t = 0; t < sp.elements(); ++t) {
+        Shape s;
+        for (int t = begin; t < end; ++t) {
             const int dom = mesh.domain[std::size_t(t)];
             if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
-            for (const auto& q : triangleRule(sp.order() == 1 ? 2 : 4).points) {
+            const Expression& rho = a_rho[std::size_t(dom)];
+            double* M = &a_M[std::size_t(t) * std::size_t(per * per)];
+            for (const auto& q : triangleRule(sp.curved(t) || axi ? 5 : sp.order() == 1 ? 2 : 4).points) {
+                shapeAt(sp.order(), q[0], q[1], s);
                 const Space::Map map = sp.map(t, q[0], q[1]);
-                ev.moveTo(t, q[0], q[1]);
-                const double v = ev.eval(ws);
-                if (std::isfinite(v)) a_energy += q[2] * std::abs(map.det) * a_s.weight(map.x) * v;
+                double r = 0;
+                if (rho.isConstant()) r = rho.constant();
+                else {
+                    ev.moveTo(t, q[0], q[1]);
+                    r = ev.eval(rho);
+                }
+                const double w = q[2] * std::abs(map.det) * a_s.weight(map.x) * (std::isfinite(r) ? r : 0.0);
+                for (int i = 0; i < per; ++i)
+                    for (int j = 0; j < per; ++j) M[i * per + j] += w * s.n[i] * s.n[j];
+            }
+        }
+    });
+    return true;
+}
+
+// ----------------------------------------------------- Frequency domain
+
+bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
+{
+    using cd = std::complex<double>;
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const int nn = n();
+    const int per = sp.perElement();
+    const int m = 2 * per;
+    const double w = 2 * M_PI * o.frequency;
+    const QString name = a_node->name();
+    // Its loads are amplitudes, its free strains (thermal, piezoelectric) a
+    // state at rest's, not among them.
+    elementMatrices(false);
+    if (!elementMasses(error)) return false;
+    constrainedValues();
+    // The held dofs' amplitudes (a prescribed displacement's: a base
+    // shaken), in phase.
+    std::vector<cd> u(std::size_t(2 * nn), 0.0);
+    for (std::size_t k = 0; k < u.size(); ++k)
+        if (a_eq[k] == -3) u[k] = a_fixed[k];
+    auto eqOf = [&](int dof, int c) { return a_eq[std::size_t(c * nn + dof)]; };
+    // An element's entry of K (1 + jη) + jω (αM + βK) - ω² M: its stiffness
+    // and its mass (a component's own, along the block's diagonal).
+    const auto entry = [&](int t, int a, int b) {
+        const Damping& dm = a_damping[std::size_t(mesh.domain[std::size_t(t)])];
+        const double k = a_K[std::size_t(t) * std::size_t(m * m) + std::size_t(a * m + b)];
+        const double mm = a % 2 == b % 2 ? a_M[std::size_t(t) * std::size_t(per * per) + std::size_t((a / 2) * per + b / 2)] : 0.0;
+        return k * cd(1.0, dm.eta + w * dm.beta) + mm * cd(-w * w, w * dm.alpha);
+    };
+    std::vector<Eigen::Triplet<cd>> trip;
+    Eigen::VectorXcd rhs = Eigen::VectorXcd::Zero(a_neq);
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* F = &a_F[std::size_t(t) * std::size_t(m)];
+        const int* dofs = sp.dofs(t);
+        for (int a = 0; a < m; ++a) {
+            const int qa = eqOf(dofs[a / 2], a % 2);
+            if (qa < 0) continue;
+            rhs[qa] += F[a];
+            for (int b = 0; b < m; ++b) {
+                const std::size_t kb = std::size_t((b % 2) * nn + dofs[b / 2]);
+                const int qb = a_eq[kb];
+                if (qb >= 0) trip.emplace_back(qa, qb, entry(t, a, b));
+                else if (qb == -3 && u[kb] != 0.0) rhs[qa] -= entry(t, a, b) * u[kb];
             }
         }
     }
-    Q_UNUSED(per);
+    for (const EdgeLoad& el : a_edgeLoads) {
+        const std::array<int, 3> d = sp.edgeDofs(el.edge);
+        for (int i = 0; i < 3; ++i) {
+            if (d[std::size_t(i)] < 0) continue;
+            for (int c = 0; c < 2; ++c) {
+                const int q = eqOf(d[std::size_t(i)], c);
+                if (q >= 0) rhs[q] += el.F[2 * i + c];
+            }
+        }
+    }
+    // (An oblique roller's springs: stiffness alone, undamped.)
+    auto penaltyDofs = [&](const Penalty& p, int* local) {
+        const std::array<int, 3> d = sp.edgeDofs(p.edge);
+        for (int i = 0; i < 3; ++i)
+            for (int c = 0; c < 2; ++c) local[2 * i + c] = d[std::size_t(i)] < 0 ? -1 : c * nn + d[std::size_t(i)];
+    };
+    for (const Penalty& p : a_penalties) {
+        int local[6];
+        penaltyDofs(p, local);
+        for (int a = 0; a < 6; ++a) {
+            if (local[a] < 0 || a_eq[std::size_t(local[a])] < 0) continue;
+            const int qa = a_eq[std::size_t(local[a])];
+            for (int b = 0; b < 6; ++b) {
+                if (local[b] < 0) continue;
+                const int qb = a_eq[std::size_t(local[b])];
+                if (qb >= 0) trip.emplace_back(qa, qb, cd(p.K[a * 6 + b], 0.0));
+                else if (qb == -3) rhs[qa] -= p.K[a * 6 + b] * u[std::size_t(local[b])];
+            }
+        }
+    }
+    Eigen::SparseMatrix<cd> A(a_neq, a_neq);
+    A.setFromTriplets(trip.begin(), trip.end());
+    trip.clear();
+    trip.shrink_to_fit();
+    SparseComplexLdlt ldlt;
+    ldlt.compute(A);
+    if (ldlt.info() != Eigen::Success) {
+        *error = tr("%1: its harmonic system at %2 could not be factorized (%3) - at a resonance with no damping it is singular")
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), QString::fromStdString(ldlt.lastErrorMessage()));
+        return false;
+    }
+    if (cancelled()) {
+        *error = tr("cancelled");
+        return false;
+    }
+    const Eigen::VectorXcd x = ldlt.solve(rhs);
+    // (A resonance undamped: the factors' solve not finite, or not the
+    // system's.)
+    const double rr = (A * x - rhs).norm(), nr = rhs.norm();
+    if (!x.allFinite() || !(rr <= 1e-6 * std::max(nr, 1e-300))) {
+        *error = tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)")
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)));
+        return false;
+    }
+    a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(a_neq).arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), ldlt.name());
+    for (std::size_t k = 0; k < u.size(); ++k)
+        if (a_eq[k] >= 0) u[k] = x[a_eq[k]];
+    // Its values: the real parts by component, then the imaginary ones.
+    fld.values.assign(std::size_t(4 * nn), 0.0);
+    for (std::size_t k = 0; k < u.size(); ++k) {
+        fld.values[k] = u[k].real();
+        fld.values[k + std::size_t(2 * nn)] = u[k].imag();
+    }
+    fld.extra.assign(1, 1.0);
+    fld.solved = true;
+    // The reactions, in phase and in quadrature: the held dofs' rows of the
+    // whole system, less their loads.
+    cd rx = 0, ry = 0;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* F = &a_F[std::size_t(t) * std::size_t(m)];
+        const int* dofs = sp.dofs(t);
+        for (int a = 0; a < m; ++a) {
+            if (a_eq[std::size_t((a % 2) * nn + dofs[a / 2])] != -3) continue;
+            cd v = -F[a];
+            for (int b = 0; b < m; ++b) v += entry(t, a, b) * u[std::size_t((b % 2) * nn + dofs[b / 2])];
+            (a % 2 == 0 ? rx : ry) += v;
+        }
+    }
+    for (const EdgeLoad& el : a_edgeLoads) {
+        const std::array<int, 3> d = sp.edgeDofs(el.edge);
+        for (int i = 0; i < 3; ++i)
+            for (int c = 0; c < 2; ++c)
+                if (d[std::size_t(i)] >= 0 && a_eq[std::size_t(c * nn + d[std::size_t(i)])] == -3) (c == 0 ? rx : ry) -= el.F[2 * i + c];
+    }
+    for (const Penalty& p : a_penalties) {
+        int local[6];
+        penaltyDofs(p, local);
+        for (int a = 0; a < 6; ++a) {
+            if (local[a] < 0) continue;
+            cd v = 0;
+            for (int b = 0; b < 6; ++b)
+                if (local[b] >= 0) v += p.K[a * 6 + b] * u[std::size_t(local[b])];
+            (a % 2 == 0 ? rx : ry) += v;
+        }
+    }
+    a_rx = rx.real();
+    a_ry = ry.real();
+    a_rxIm = rx.imag();
+    a_ryIm = ry.imag();
+    a_harmonic = true;
+    strainEnergy();
     return true;
+}
+
+// ------------------------------------------------------- Eigenfrequencies
+
+int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, QString* error)
+{
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const int nn = n();
+    const int per = sp.perElement();
+    const int m = 2 * per;
+    const QString name = a_node->name();
+    if (!a_patternReady && !buildEquations(error)) return -1;
+    elementMatrices(false);
+    if (!elementMasses(error)) return -1;
+    // Its stiffness (what holds it: those dofs nought; an oblique roller's
+    // springs) and its consistent mass, each component's own.
+    using T = Eigen::Triplet<double>;
+    std::vector<T> tk, tm;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_K[std::size_t(t) * std::size_t(m * m)];
+        const double* M = &a_M[std::size_t(t) * std::size_t(per * per)];
+        const int* dofs = sp.dofs(t);
+        for (int a = 0; a < m; ++a) {
+            const int qa = a_eq[std::size_t((a % 2) * nn + dofs[a / 2])];
+            if (qa < 0) continue;
+            for (int b = 0; b < m; ++b) {
+                const int qb = a_eq[std::size_t((b % 2) * nn + dofs[b / 2])];
+                if (qb < 0) continue;
+                tk.emplace_back(qa, qb, K[a * m + b]);
+                if (a % 2 == b % 2) tm.emplace_back(qa, qb, M[(a / 2) * per + b / 2]);
+            }
+        }
+    }
+    for (const Penalty& p : a_penalties) {
+        const std::array<int, 3> d = sp.edgeDofs(p.edge);
+        int local[6];
+        for (int i = 0; i < 3; ++i)
+            for (int c = 0; c < 2; ++c) local[2 * i + c] = d[std::size_t(i)] < 0 ? -1 : a_eq[std::size_t(c * nn + d[std::size_t(i)])];
+        for (int a = 0; a < 6; ++a)
+            for (int b = 0; b < 6; ++b)
+                if (local[a] >= 0 && local[b] >= 0) tk.emplace_back(local[a], local[b], p.K[a * 6 + b]);
+    }
+    Eigen::SparseMatrix<double> K(a_neq, a_neq), M(a_neq, a_neq);
+    K.setFromTriplets(tk.begin(), tk.end());
+    M.setFromTriplets(tm.begin(), tm.end());
+    // Shift and invert about σ = (2π f)² - 1 s⁻² (a free solid's rigid
+    // motions, at nought, then not singular): (K - σ M)⁻¹ M, its largest
+    // eigenvalues θ those of K x = λ M x nearest σ, λ = σ + 1/θ.
+    const double sigma = std::pow(2 * M_PI * std::max(guess, 0.0), 2) - 1.0;
+    const Eigen::SparseMatrix<double> S = K - sigma * M;
+    SparseLu<double> lu;
+    lu.compute(S);
+    if (lu.info() != Eigen::Success) {
+        *error = tr("%1: K - σM could not be factorized (%2)").arg(name, QString::fromStdString(lu.lastErrorMessage()));
+        return -1;
+    }
+    a_s.log << tr("%1: %2 unknowns, eigenfrequencies by shift and invert about %3 (an LU)")
+                   .arg(name)
+                   .arg(a_neq)
+                   .arg(formatQuantity(std::max(guess, 0.0), Dim::of(0, 0, -1)));
+    const auto apply = [&lu, &M](const Eigen::VectorXcd& x, Eigen::VectorXcd& y) {
+        const Eigen::VectorXd re = lu.solve(M * x.real()), im = lu.solve(M * x.imag());
+        y.resize(x.size());
+        for (Eigen::Index i = 0; i < x.size(); ++i) y(i) = std::complex<double>(re(i), im(i));
+    };
+    const int wanted = std::clamp(count, 1, a_neq);
+    const EigenResult r = largestEigenvalues(a_neq, wanted, apply, 0, std::min(1e-10, o.tolerance), 300, [this] { return cancelled(); });
+    if (r.cancelled) {
+        *error = tr("cancelled");
+        return -1;
+    }
+    if (r.values.empty()) {
+        *error = tr("%1: no eigenfrequency converged%2").arg(name, r.error.isEmpty() ? QString() : QStringLiteral(" (") + r.error + QLatin1Char(')'));
+        return -1;
+    }
+    struct Mode {
+        double lambda;
+        int index;
+    };
+    std::vector<Mode> found;
+    for (int k = 0; k < int(r.values.size()); ++k) {
+        const std::complex<double> theta = r.values[std::size_t(k)];
+        if (std::abs(theta) == 0) continue;
+        found.push_back({sigma + (1.0 / theta).real(), k});
+    }
+    std::sort(found.begin(), found.end(), [](const Mode& x, const Mode& y) { return x.lambda < y.lambda; });
+    a_modeFrequencies.clear();
+    a_modes.clear();
+    for (const Mode& md : found) {
+        const Eigen::VectorXcd& v = r.vectors[std::size_t(md.index)];
+        // (Its phase that of its largest entry: a real mode, scaled to a
+        // largest displacement component of 1.)
+        Eigen::Index big = 0;
+        for (Eigen::Index i = 0; i < v.size(); ++i)
+            if (std::abs(v(i)) > std::abs(v(big))) big = i;
+        const std::complex<double> phase = std::abs(v(big)) > 0 ? std::conj(v(big)) / std::abs(v(big)) : 1.0;
+        std::vector<double> values(std::size_t(4 * nn), 0.0);
+        double most = 0;
+        for (std::size_t k = 0; k < std::size_t(2 * nn); ++k)
+            if (a_eq[k] >= 0) {
+                values[k] = (v(a_eq[k]) * phase).real();
+                most = std::max(most, std::abs(values[k]));
+            }
+        if (most > 0)
+            for (double& x : values) x /= most;
+        a_modeFrequencies.push_back((md.lambda < 0 ? -1.0 : 1.0) * std::sqrt(std::abs(md.lambda)) / (2 * M_PI));
+        a_modes.push_back(std::move(values));
+    }
+    a_rx = a_ry = a_rxIm = a_ryIm = 0;
+    a_harmonic = false;
+    return int(a_modes.size());
+}
+
+void ElasticProblem::selectMode(int k)
+{
+    if (k < 0 || k >= int(a_modes.size())) return;
+    Field& fld = field();
+    fld.values = a_modes[std::size_t(k)];
+    // (A mode's strain alone: no free strain in its stress.)
+    fld.extra.assign(1, 1.0);
+    fld.solved = true;
+    a_s.setMode(k + 1);
+    a_s.setFrequency(std::max(a_modeFrequencies[std::size_t(k)], 0.0));
+    strainEnergy();
 }
 
 void ElasticProblem::setGlobals()
@@ -841,9 +1251,13 @@ void ElasticProblem::setGlobals()
     const Field& f = field();
     const QString p = f.tag + QLatin1Char('.');
     const int nn = n();
+    // (Its amplitude in the frequency domain: the imaginary parts too.)
     double dmax = 0;
+    const bool parts = f.values.size() >= std::size_t(4 * nn);
     for (int dof = 0; dof < nn; ++dof) {
-        const double d = std::hypot(f.values[std::size_t(dof)], f.values[std::size_t(nn + dof)]);
+        double d2 = 0;
+        for (int c = 0; c < (parts ? 4 : 2); ++c) d2 += f.values[std::size_t(c * nn + dof)] * f.values[std::size_t(c * nn + dof)];
+        const double d = std::sqrt(d2);
         if (std::isfinite(d)) dmax = std::max(dmax, d);
     }
     const bool axi = a_s.axisymmetric();
@@ -853,6 +1267,14 @@ void ElasticProblem::setGlobals()
     a_s.setGlobal(p + (axi ? QStringLiteral("Rz") : QStringLiteral("Ry")), a_ry, Dim::of(1, 1, -2),
                   axi ? tr("reaction force where it is held, along the axis (all round it)")
                       : tr("reaction force where it is held, y component (over the thickness)"));
+    if (a_harmonic) {
+        if (!axi)
+            a_s.setGlobal(p + QStringLiteral("Rx_im"), a_rxIm, Dim::of(1, 1, -2),
+                          tr("reaction force where it is held, x component, its imaginary part (the frequency domain's)"));
+        a_s.setGlobal(p + (axi ? QStringLiteral("Rz_im") : QStringLiteral("Ry_im")), a_ryIm, Dim::of(1, 1, -2),
+                      axi ? tr("reaction force where it is held, along the axis, its imaginary part (the frequency domain's)")
+                          : tr("reaction force where it is held, y component, its imaginary part (the frequency domain's)"));
+    }
 }
 
 } // namespace
