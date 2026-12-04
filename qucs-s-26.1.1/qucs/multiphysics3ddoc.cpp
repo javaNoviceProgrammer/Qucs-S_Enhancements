@@ -424,6 +424,7 @@ void Multiphysics3DDoc::buildUi()
     connect(a_plotBox->lineEdit(), &QLineEdit::editingFinished, this, [this] { setPlotExpression(a_plotBox->currentText()); });
     // (A solution in time: which of its output times is shown.)
     a_timeLabel = new QLabel(tr("Time:"), bar);
+    a_timeLabel->setObjectName(QStringLiteral("mp3TimeLabel"));
     row->addWidget(a_timeLabel);
     a_timeBox = new QComboBox(bar);
     a_timeBox->setObjectName(QStringLiteral("mp3Time"));
@@ -1608,23 +1609,40 @@ void Multiphysics3DDoc::fillTimeChoices()
     if (!a_timeBox) return;
     a_timeBox->clear();
     // (In time, its output times; over wavelengths, its wavelengths; of an
-    // Eigenfrequency step, its modes' frequencies.)
-    const bool spectral = a_solution && a_solution->spectral && a_solution->snapshotCount() > 0;
-    const bool modes = a_solution && a_solution->eigen && a_solution->snapshotCount() > 0;
-    const bool small = a_solution && a_solution->smallSignal && a_solution->snapshotCount() > 0;
-    const bool inTime = a_solution && (a_solution->timeDependent || spectral || modes || small) && a_solution->snapshotCount() > 0;
+    // Eigenfrequency step, its modes' frequencies - each snapshot as its own
+    // step kept it, a study's steps of more than one kind each theirs.)
+    const int n = a_solution ? a_solution->snapshotCount() : 0;
+    const bool spectral = n > 0 && a_solution->spectral;
+    int modes = 0, frequencies = 0;
+    for (int i = 0; i < n; ++i) {
+        if (a_solution->snapshotMode(i)) ++modes;
+        else if (a_solution->smallSignal || a_solution->snapshotFrequencyDomain(i)) ++frequencies;
+    }
+    const bool inTime = n > 0 && (a_solution->timeDependent || spectral || modes > 0 || frequencies > 0);
     a_timeLabel->setVisible(inTime);
     a_timeBox->setVisible(inTime);
     if (!inTime) return;
     // (An RF solve's spectral snapshots in Hz.)
     const bool hertz = spectral && a_solution->inHertz;
-    a_timeLabel->setText(hertz ? tr("Frequency:") : spectral ? tr("Wavelength:") : modes ? tr("Eigenfrequency:") : small ? tr("Frequency:") : tr("Time:"));
-    for (int i = 0; i < a_solution->snapshotCount(); ++i)
-        a_timeBox->addItem(hertz ? formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1))
+    // (Steps of more than one kind: each item saying its own.)
+    const bool mixed = !spectral && modes < n && frequencies < n && modes + frequencies > 0;
+    a_timeLabel->setText(hertz              ? tr("Frequency:")
+                         : spectral         ? tr("Wavelength:")
+                         : modes == n       ? tr("Eigenfrequency:")
+                         : frequencies == n ? tr("Frequency:")
+                         : mixed            ? tr("Solution:")
+                                            : tr("Time:"));
+    for (int i = 0; i < n; ++i) {
+        const QString f = formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1));
+        // (A step at rest's among modes or frequencies, not in time: said so,
+        // not "0 s".)
+        a_timeBox->addItem(hertz      ? f
                            : spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
-                           : modes  ? tr("%1: %2").arg(i + 1).arg(formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1)))
-                           : small  ? formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1))
-                                    : formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1)));
+                           : a_solution->snapshotMode(i) ? (mixed ? tr("mode %1: %2") : tr("%1: %2")).arg(a_solution->snapshotModeNumber(i)).arg(f)
+                           : a_solution->smallSignal || a_solution->snapshotFrequencyDomain(i) ? f
+                           : a_solution->timeDependent ? formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1))
+                                                       : tr("at rest"));
+    }
     a_timeBox->setCurrentIndex(a_solution->selected());
 }
 
@@ -2239,7 +2257,7 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                 scale = evaluateConstant(p.text(QStringLiteral("scale")), sol->parameters().scope, Dim()).value_or(1);
             // (An eigenmode animated: its shape - read at rest, scaled as it
             // is - swung through the cycle, nought where cos φ is.)
-            const bool swung = animatedPhase && sol->eigen;
+            const bool swung = animatedPhase && sol->snapshotMode(sol->selected());
             if (swung) sol->setPhase(0);
             Deformation3 d = deformation3(*sol, u, scale);
             if (swung) {
@@ -2732,10 +2750,11 @@ Multiphysics3DDoc::Animation Multiphysics3DDoc::animationKind() const
     const Solution3* sol = animatedSolution();
     if (!sol) return Animation::None;
     // A frequency domain's solid: its cycle; an eigenmode's Deformation: its
-    // shape swung through it.
+    // shape swung through it (the snapshot shown a mode - a step at rest's
+    // after the modes animated as snapshots).
     for (const Field3& f : sol->fields())
         if (f.type == QLatin1String("solid") && harmonicLayout(f)) return Animation::Phase;
-    if (sol->eigen && a_show == Show::Plot)
+    if (sol->snapshotMode(sol->selected()) && a_show == Show::Plot)
         if (const Node* g = a_model.find(a_plotGroup))
             for (const Node& p : g->children)
                 if (p.enabled && p.type == QLatin1String("deformation")) return Animation::Phase;

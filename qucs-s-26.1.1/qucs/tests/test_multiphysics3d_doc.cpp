@@ -2443,6 +2443,159 @@ private slots:
         QVERIFY2(!failed(r) && QJsonDocument(json(r).value(QStringLiteral("check")).toArray()).toJson().contains("does not read"), qPrintable(text(r)));
     }
 
+    /// A study of modes and another step, through the doc and the tools:
+    /// each snapshot as its own step kept it - the time box's items, the
+    /// animation's kind on the one shown, 'mode' among the last step's
+    /// modes, 'frequency' a Frequency Domain step's snapshot, not a mode.
+    void aMixedStudysModesThroughTheTools()
+    {
+        QString sm;
+        {
+            std::optional<Model> beam = Model::fromJson(QJsonDocument(loadedBeam()).toJson());
+            QVERIFY(beam);
+            for (const FNode& c : beam->component().children)
+                if (c.type == QLatin1String("solid")) sm = c.tag;
+        }
+        QVERIFY(!sm.isEmpty());
+        // (The beam's modes first, then a step of its own: at rest, or a
+        // Frequency Domain step's 1 kHz - far below its first mode - and its
+        // modes again.)
+        auto made = [this](const QString& name, bool atRest) -> Multiphysics3DDoc* {
+            std::optional<Model> m = Model::fromJson(QJsonDocument(loadedBeam()).toJson());
+            if (!m) return nullptr;
+            for (FNode& st : m->root.children)
+                if (st.type == QLatin1String("study")) {
+                    for (FNode& step : st.children) step.enabled = atRest;
+                    FNode e = m->make(QStringLiteral("eigenfrequency"));
+                    e.props.insert(QStringLiteral("count"), 2);
+                    st.children.insert(st.children.begin(), e);
+                    if (!atRest) {
+                        FNode fr = m->make(QStringLiteral("frequency"));
+                        fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("1[kHz]"));
+                        st.children.push_back(fr);
+                        FNode again = m->make(QStringLiteral("eigenfrequency"));
+                        again.props.insert(QStringLiteral("count"), 2);
+                        st.children.push_back(again);
+                    }
+                }
+            QFile::remove(path(name + QStringLiteral(".qfem3d")));
+            QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m->toJson()).object()}, {"path", name}});
+            if (failed(r)) return nullptr;
+            r = call(QStringLiteral("fem_solve"), {{"path", path(name + QStringLiteral(".qfem3d"))}});
+            if (failed(r)) return nullptr;
+            return front();
+        };
+        auto items = [](Multiphysics3DDoc* doc) {
+            QStringList out;
+            auto* box = doc->findChild<QComboBox*>(QStringLiteral("mp3Time"));
+            for (int i = 0; box && i < box->count(); ++i) out << box->itemText(i);
+            return out;
+        };
+        auto label = [](Multiphysics3DDoc* doc) {
+            const auto* l = doc->findChild<QLabel*>(QStringLiteral("mp3TimeLabel"));
+            return l ? l->text() : QString();
+        };
+        auto freq = [this, &sm](const QString& file, const QJsonObject& more) {
+            QJsonObject args{{"path", file}, {"expression", sm + QStringLiteral(".freq")}};
+            for (auto it = more.begin(); it != more.end(); ++it) args.insert(it.key(), it.value());
+            return call(QStringLiteral("fem_evaluate"), args);
+        };
+        auto first = [](const QJsonObject& r) { return r.value(QStringLiteral("values")).toArray().first().toObject().value(QStringLiteral("SI")).toDouble(); };
+
+        // Modes, then at rest: the one at rest shown, said so, its
+        // Deformation animated as snapshots, not swung.
+        {
+            Multiphysics3DDoc* doc = made(QStringLiteral("beam3dmodesrest"), true);
+            QVERIFY(doc);
+            const QString file = path(QStringLiteral("beam3dmodesrest.qfem3d"));
+            QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+            const auto sol = doc->solution();
+            QCOMPARE(sol->snapshotCount(), 3);
+            QCOMPARE(doc->shownTime(), 2);
+            const double f1 = sol->snapshotFrequency(0), f2 = sol->snapshotFrequency(1);
+            QVERIFY(f2 > f1 && f1 > 0);
+            const QStringList got = items(doc);
+            QVERIFY2(got.size() == 3 && got[0].startsWith(QStringLiteral("mode 1: ")) && got[1].startsWith(QStringLiteral("mode 2: "))
+                         && got[2] == QStringLiteral("at rest") && label(doc) == QStringLiteral("Solution:"),
+                     qPrintable(label(doc) + QLatin1Char(' ') + got.join(QStringLiteral(" | "))));
+            QString moving;
+            for (const FNode& c : doc->model().results().children)
+                if (c.type == QLatin1String("plotgroup3d"))
+                    for (const FNode& p : c.children)
+                        if (p.type == QLatin1String("deformation")) moving = c.tag;
+            QVERIFY(!moving.isEmpty());
+            QVERIFY(doc->showPlotGroup(moving));
+            QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Snapshots);
+            // 'mode' 1: the first, swung; one past the last refused.
+            QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", moving}, {"mode", 1}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QCOMPARE(doc->shownTime(), 0);
+            QCOMPARE(json(r).value(QStringLiteral("mode")).toObject().value(QStringLiteral("mode")).toInt(), 1);
+            QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Phase);
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"mode", 3}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
+            QCOMPARE(doc->shownTime(), 0);
+            for (const auto& [mode, f] : {std::pair{1, f1}, std::pair{2, f2}}) {
+                r = freq(file, {{"mode", mode}});
+                QVERIFY2(!failed(r) && std::abs(first(json(r)) - f) < 1e-9 * f, qPrintable(text(r)));
+            }
+            r = freq(file, {{"mode", 3}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
+            // (The step at rest's shown again: no mode said.)
+            doc->setShownTime(2);
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", moving}});
+            QVERIFY2(!failed(r) && !json(r).contains(QStringLiteral("mode")), qPrintable(text(r)));
+            QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Snapshots);
+        }
+        // Modes, a Frequency Domain step, modes again: the last step's lowest
+        // shown, 'mode' among them; 'frequency' finds the Frequency Domain
+        // step's snapshot, not a mode; its own label "f = ".
+        {
+            Multiphysics3DDoc* doc = made(QStringLiteral("beam3dmodesfreq"), false);
+            QVERIFY(doc);
+            const QString file = path(QStringLiteral("beam3dmodesfreq.qfem3d"));
+            QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+            const auto sol = doc->solution();
+            QCOMPARE(sol->snapshotCount(), 5);
+            QCOMPARE(doc->shownTime(), 3);
+            const QStringList got = items(doc);
+            QVERIFY2(got.size() == 5 && got[0].startsWith(QStringLiteral("mode 1: ")) && got[2] == QStringLiteral("1 kHz")
+                         && got[3].startsWith(QStringLiteral("mode 1: ")) && got[4].startsWith(QStringLiteral("mode 2: ")) && label(doc) == QStringLiteral("Solution:"),
+                     qPrintable(label(doc) + QLatin1Char(' ') + got.join(QStringLiteral(" | "))));
+            QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"mode", 2}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QCOMPARE(doc->shownTime(), 4);
+            QCOMPARE(json(r).value(QStringLiteral("mode")).toObject().value(QStringLiteral("mode")).toInt(), 2);
+            r = freq(file, {{"mode", 1}});
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - sol->snapshotFrequency(3)) < 1e-9 * sol->snapshotFrequency(3), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"mode", 3}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("last Eigenfrequency step has 2 modes")), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", "1[kHz]"}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QCOMPARE(doc->shownTime(), 2);
+            QVERIFY2(!json(r).contains(QStringLiteral("mode")) && json(r).value(QStringLiteral("frequency")).toString() == QStringLiteral("1 kHz"), qPrintable(text(r)));
+            // (A Frequency Domain step's frequency: the study's freq.)
+            auto at = [this, &file](const QString& f) {
+                return call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "freq"}, {"frequency", f}});
+            };
+            r = at(QStringLiteral("1[kHz]"));
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - 1e3) < 1e-9, qPrintable(text(r)));
+            // (Near the first mode's frequency: still the Frequency Domain
+            // step's, the only one in frequency.)
+            r = at(QString::number(sol->snapshotFrequency(0), 'g', 15));
+            QVERIFY2(!failed(r) && std::abs(first(json(r)) - 1e3) < 1e-9, qPrintable(text(r)));
+            r = freq(file, {{"all", true}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const QJsonArray each = json(r).value(QStringLiteral("values")).toArray();
+            QVERIFY2(each.size() == 5 && each[0].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 1 ("))
+                         && each[2].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("f = 1 kHz"))
+                         && each[3].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("mode 1 (")),
+                     qPrintable(text(r)));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "1[ms]"}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
+        }
+    }
+
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z
     /// in an insulated air box, made, solved and read - its energy positive,
     /// B round the bar, Plot offering mf.normB.

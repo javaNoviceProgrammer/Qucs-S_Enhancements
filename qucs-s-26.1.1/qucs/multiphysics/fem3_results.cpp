@@ -631,11 +631,16 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
         if (all) {
             QStringList label;
             if (swept) label << s.label;
-            if (snapshot >= 0 && s.timeDependent) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
-            if (snapshot >= 0 && s.spectral && s.inHertz) label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
+            // (Each snapshot by its own step's kind: a mode by its number, a
+            // Frequency Domain step's by its frequency, in time by its time.)
+            const bool mode = snapshot >= 0 && s.snapshotMode(snapshot);
+            const bool harmonic = snapshot >= 0 && !mode && !s.spectral && s.snapshotFrequencyDomain(snapshot);
+            if (snapshot >= 0 && s.timeDependent && !mode && !harmonic) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
+            if ((snapshot >= 0 && s.spectral && s.inHertz) || harmonic)
+                label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             else if (snapshot >= 0 && s.spectral)
                 label << QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / s.snapshotFrequency(snapshot), Dim::length()));
-            if (snapshot >= 0 && s.snapshotMode(snapshot))
+            if (mode)
                 label << QCoreApplication::translate("Results3", "mode %1 (%2)").arg(s.snapshotModeNumber(snapshot)).arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
             in.label = label.join(QLatin1String(", "));
         }
