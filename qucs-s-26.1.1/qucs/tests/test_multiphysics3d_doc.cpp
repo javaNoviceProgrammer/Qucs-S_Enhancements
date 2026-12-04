@@ -3464,6 +3464,17 @@ private slots:
         // middle of the room its arrow leaves (test_menu_buttons looks).
         QVERIFY(pen->property("layoutTool").toBool());
         QCOMPARE(pen->styleSheet(), LayoutDoc::toolButtonRules(doc->palette()));
+        {
+            // And again in a theme switched to with the tab open: its hover
+            // and checked colours the new palette's.
+            const int before = qucs_s::apptheme::current();
+            const QString was = pen->styleSheet();
+            app->applyTheme(before == int(qucs_s::apptheme::Nord) ? qucs_s::apptheme::Dracula : qucs_s::apptheme::Nord);
+            QTRY_COMPARE(pen->styleSheet(), LayoutDoc::toolButtonRules(doc->palette()));
+            QVERIFY(pen->styleSheet() != was);
+            app->applyTheme(before);
+            QTRY_COMPARE(pen->styleSheet(), was);
+        }
         pen->setChecked(true);
         QVERIFY(view->penActive());
         const auto send = [view](QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons buttons) {
