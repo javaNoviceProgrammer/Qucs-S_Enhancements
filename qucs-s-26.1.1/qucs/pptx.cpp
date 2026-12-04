@@ -580,7 +580,7 @@ struct Look {
     struct Step {
         enum Kind { Grey, BiLevel, Lum, Duotone, ColourChange };
         Kind kind = Grey;
-        qreal a = 0, b = 0;   // BiLevel: threshold; Lum: brightness, contrast (fractions)
+        qreal a = 0, b = 0;   // BiLevel: threshold; Lum: brightness, contrast (fractions); ColourChange: 1 to match alpha too
         QColor from, to;      // Duotone: dark, light; ColourChange: from, to
     };
     qreal alpha = 1;   // alphaModFix
@@ -630,7 +630,7 @@ QImage recoloured(const QImage& image, const Look& look)
                 case Look::Step::ColourChange:
                     // (Within a little of it: a JPEG's pixels drift.)
                     if (qAlpha(c) > 0 && std::abs(qRed(c) - s.from.red()) <= 3 && std::abs(qGreen(c) - s.from.green()) <= 3
-                        && std::abs(qBlue(c) - s.from.blue()) <= 3)
+                        && std::abs(qBlue(c) - s.from.blue()) <= 3 && (s.a == 0 || std::abs(qAlpha(c) - s.from.alpha()) <= 3))
                         c = s.to.rgba();
                     break;
                 }
@@ -800,13 +800,18 @@ struct TextFrame {
         // A colour emoji has no outline: Qt draws it from a picture of it,
         // as large as it lands on the device - 4000 points of it at 800 %,
         // 32,000 pixels square, 4 GB. Past kMaxEmojiPixels the frame is
-        // drawn into a picture that much smaller, then stretched.
+        // drawn into a picture that much smaller, then stretched: all of
+        // its text a little soft, at a size where an emoji is 2048 pixels.
         static thread_local bool smaller = false;
         const QTransform world = p.worldTransform();
         const qreal pixels = emojiPoints() * std::sqrt(std::abs(world.determinant()));
         if (!smaller && pixels > kMaxEmojiPixels && p.device() != nullptr) {
             const qreal k = kMaxEmojiPixels / pixels;
-            const QRectF around = frame.adjusted(-frame.width(), -frame.height(), frame.width(), frame.height());
+            // As far round the frame as its text can reach: a line not
+            // wrapped, a box too small for its text.
+            const QTextDocument* doc = document((vertical != 0 ? frame.height() : frame.width()) - l - r);
+            const qreal reach = std::max({frame.width(), frame.height(), doc->idealWidth(), doc->size().width(), doc->size().height()});
+            const QRectF around = frame.adjusted(-reach, -reach, reach, reach);
             const QRect device = world.mapRect(around).toAlignedRect() & QRect(0, 0, p.device()->width(), p.device()->height());
             if (device.isEmpty()) return;
             QImage picture(QSize(std::max(1, int(std::ceil(device.width() * k))), std::max(1, int(std::ceil(device.height() * k)))),
@@ -874,7 +879,11 @@ struct TextFrame {
                     for (qsizetype g = 0; g < glyphs.size() && g < at.size(); ++g) path.addPath(font.pathForGlyph(glyphs[g]).translated(at[g]));
                     // A superscript raised, a subscript lowered, as Qt
                     // draws them (qtextlayout.cpp): its glyph runs are not.
-                    const qreal height = font.ascent() + font.descent();
+                    // By the run's own font, at the two thirds Qt sets
+                    // such a run in - not the glyph run's, which may be a
+                    // fallback (a Hebrew letter in a Latin run).
+                    const QFontMetricsF own(fragment.charFormat().font(), pointDevice());
+                    const qreal height = (own.ascent() + own.descent()) * 2 / 3;
                     const qreal shift = valign == QTextCharFormat::AlignSuperScript ? -height / 2 : valign == QTextCharFormat::AlignSubScript ? height / 6 : 0;
                     if (!path.isEmpty()) p.strokePath(path.translated(layout->position() + QPointF(0, shift)), pen);
                 }
@@ -974,16 +983,20 @@ struct TextFrame {
     mutable qreal a_width = -2;
     mutable std::optional<qreal> a_emojiPoints;
 
-    static constexpr qreal kMaxEmojiPixels = 1024;
+    static constexpr qreal kMaxEmojiPixels = 2048;   // (16 MB a glyph)
 
     /// The size of its largest run with a colour emoji in it (points; 0:
-    /// none) - by the ranges emoji are in.
+    /// none) - by the ranges emoji are in, and the emoji outside them
+    /// (Unicode's Emoji_Presentation: watch, hourglass, alarm clock,
+    /// media buttons, small squares).
     qreal emojiPoints() const
     {
         if (a_emojiPoints) return *a_emojiPoints;
         const auto hasEmoji = [](const QString& text) {
             for (const char32_t u : text.toUcs4())
-                if ((u >= 0x1F000 && u <= 0x1FAFF) || (u >= 0x2600 && u <= 0x27BF) || (u >= 0x2B00 && u <= 0x2BFF) || u == 0xFE0F) return true;
+                if ((u >= 0x1F000 && u <= 0x1FAFF) || (u >= 0x2600 && u <= 0x27BF) || (u >= 0x2B00 && u <= 0x2BFF) || u == 0xFE0F
+                    || u == 0x231A || u == 0x231B || (u >= 0x23E9 && u <= 0x23EC) || u == 0x23F0 || u == 0x23F3 || u == 0x25FD || u == 0x25FE)
+                    return true;
             return false;
         };
         qreal most = 0;
@@ -1379,6 +1392,7 @@ Look lookOf(const Node* blip, const Ctx& c)
             s.kind = Look::Step::ColourChange;
             s.from = *from;
             s.to = *to;
+            s.a = k->flag(u"useA") ? 1 : 0;
         } else {
             continue;
         }
@@ -2649,7 +2663,18 @@ QTextCharFormat charFormat(const RunSpec& r, qreal scale, const Ctx& c)
     const QString caps = r.caps.value_or(QString());
     if (caps == QLatin1String("all")) font.setCapitalization(QFont::AllUppercase);
     else if (caps == QLatin1String("small")) font.setCapitalization(QFont::SmallCaps);
-    if (r.spacing && *r.spacing != 0) font.setLetterSpacing(QFont::AbsoluteSpacing, *r.spacing);
+    if (r.spacing && *r.spacing != 0) {
+        // Qt multiplies an absolute letter spacing by the device's dots an
+        // inch over the platform's, in whole numbers (qtextengine.cpp): on
+        // the 72-dpi point device, 72 / 96 - offscreen, Linux, Windows - is
+        // 0, and every run's spacing was lost. There, a percentage of the
+        // font's average letter, which Qt does not scale.
+        if (pointDevice()->logicalDpiY() >= qt_defaultDpiY()) {
+            font.setLetterSpacing(QFont::AbsoluteSpacing, *r.spacing);
+        } else if (const qreal average = QFontMetricsF(font, pointDevice()).averageCharWidth(); average > 0) {
+            font.setLetterSpacing(QFont::PercentageSpacing, std::max(1.0, 100 * (1 + *r.spacing / average)));
+        }
+    }
     f.setFont(font, QTextCharFormat::FontPropertiesAll);
     const QString u = r.linkUnderline ? QStringLiteral("sng") : r.underline.value_or(QStringLiteral("none"));
     if (u != QLatin1String("none")) {
@@ -3675,19 +3700,26 @@ bool placed(const Media& m, const QRectF& target, const QRectF& crop, const QTra
 
 /// \a image of \a m recoloured by \a look, kept for the next time it is
 /// drawn the same.
-QImage recolouredOf(const Media& m, const QImage& image, const Look& look)
+/// The recoloured picture kept by \a key, else \a make's, kept.
+template<typename Make>
+QImage keptRecoloured(const QString& key, Make make)
 {
-    if (!look.recolours() || image.isNull()) return image;
-    const QString key = QStringLiteral("%1:%2x%3:").arg(m.serial).arg(image.width()).arg(image.height()) + look.key;
     DecodedPictures& pictures = decodedPictures();
     {
         const QMutexLocker held(&pictures.lock);
         if (const QImage* kept = pictures.recoloured.object(key)) return *kept;
     }
-    const QImage out = recoloured(image, look);
+    const QImage out = make();
     const QMutexLocker held(&pictures.lock);
     pictures.recoloured.insert(key, new QImage(out), std::max<qsizetype>(1, out.sizeInBytes() / 1024));
     return out;
+}
+
+QImage recolouredOf(const Media& m, const QImage& image, const Look& look)
+{
+    if (!look.recolours() || image.isNull()) return image;
+    return keptRecoloured(QStringLiteral("%1:%2x%3:").arg(m.serial).arg(image.width()).arg(image.height()) + look.key,
+                          [&] { return recoloured(image, look); });
 }
 
 void drawMedia(QPainter& p, const Media& m, const QRectF& target, const QRectF& crop, const Look& look = {})
@@ -3708,19 +3740,25 @@ void drawMedia(QPainter& p, const Media& m, const QRectF& target, const QRectF& 
         p.setClipRect(target, Qt::IntersectClip);
         if (look.recolours()) {
             // Recoloured: drawn into a picture as large as it lands on the
-            // device, which is then recoloured.
+            // device, which is then recoloured - and kept, for the next
+            // tile of the same zoom.
             const QRectF device = p.worldTransform().mapRect(target);
             const QSize size(int(std::ceil(std::clamp(device.width(), 1.0, 4096.0))), int(std::ceil(std::clamp(device.height(), 1.0, 4096.0))));
-            QImage drawnImage(size, QImage::Format_ARGB32_Premultiplied);
-            drawnImage.fill(Qt::transparent);
-            {
-                QPainter q(&drawnImage);
-                q.scale(size.width() / target.width(), size.height() / target.height());
-                q.translate(-target.topLeft());
-                const QMutexLocker locked(&m.lock);
-                m.svg->render(&q, drawn);
-            }
-            p.drawImage(target, recoloured(drawnImage, look));
+            const QString key = QStringLiteral("svg:%1:%2x%3:%4,%5,%6,%7:").arg(m.serial).arg(size.width()).arg(size.height())
+                                    .arg(crop.x()).arg(crop.y()).arg(crop.width()).arg(crop.height())
+                                + look.key;
+            p.drawImage(target, keptRecoloured(key, [&] {
+                QImage drawnImage(size, QImage::Format_ARGB32_Premultiplied);
+                drawnImage.fill(Qt::transparent);
+                {
+                    QPainter q(&drawnImage);
+                    q.scale(size.width() / target.width(), size.height() / target.height());
+                    q.translate(-target.topLeft());
+                    const QMutexLocker locked(&m.lock);
+                    m.svg->render(&q, drawn);
+                }
+                return recoloured(drawnImage, look);
+            }));
             return;
         }
         // (Its tree is walked as it is drawn: one painter at a time.)

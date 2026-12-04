@@ -719,6 +719,9 @@ private slots:
         QImage red(20, 20, QImage::Format_RGB32);
         red.fill(Qt::red);
         d.extra << zip::Entry{QStringLiteral("ppt/media/image1.png"), png(red)};
+        QImage dull(20, 20, QImage::Format_RGB32);
+        dull.fill(QColor(160, 96, 96));
+        d.extra << zip::Entry{QStringLiteral("ppt/media/image3.png"), png(dull)};
         d.extra << zip::Entry{QStringLiteral("ppt/media/image2.svg"),
                               "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#00ff00\"/></svg>"};
         const auto pic = [](int id, const QByteArray& rel, const QByteArray& effects, double x, double y) {
@@ -741,9 +744,20 @@ private slots:
                  + shape(12, xfrm(220, 220, 80, 80) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed=\"rP\"><a:alphaModFix amt=\"50000\"/>"
                                  "</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>")
                  + shape(13, xfrm(320, 220, 80, 80) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed=\"rP\"><a:grayscl/>"
-                                 "</a:blip><a:tile/></a:blipFill>");
+                                 "</a:blip><a:tile/></a:blipFill>")
+                 + shape(14, xfrm(420, 220, 80, 80) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed=\"rP\"><a:alphaModFix amt=\"50000\"/>"
+                                 "</a:blip><a:tile/></a:blipFill>")
+                 // In their order: duotone, then grey - not grey, then duotone.
+                 + pic(15, "rP", "<a:duotone><a:prstClr val=\"black\"/><a:srgbClr val=\"00FF00\"/></a:duotone><a:grayscl/>", 520, 220)
+                 // More contrast steeper about the middle.
+                 + pic(16, "rD", "<a:lum contrast=\"50000\"/>", 620, 220)
+                 // A colour near the one made transparent (a JPEG's), and one
+                 // that must match in its alpha too (useA), which this does not.
+                 + pic(17, "rP", "<a:clrChange><a:clrFrom><a:srgbClr val=\"FD0202\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 720, 220)
+                 + pic(18, "rP", "<a:clrChange useA=\"1\"><a:clrFrom><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrFrom><a:clrTo><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 20, 400);
         s.rels = "<Relationship Id=\"rP\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image1.png\"/>"
-                 "<Relationship Id=\"rS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image2.svg\"/>";
+                 "<Relationship Id=\"rS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image2.svg\"/>"
+                 "<Relationship Id=\"rD\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image3.png\"/>";
         d.slides << s;
         const auto deck = readDeck(d);
         QVERIFY(deck != nullptr);
@@ -762,6 +776,11 @@ private slots:
             {{160, 260}, QColor(191, 255, 191)},
             {{260, 260}, QColor(255, 128, 128)},
             {{360, 260}, QColor(g, g, g)},
+            {{460, 260}, QColor(255, 128, 128)},   // tiled, half transparent
+            {{560, 260}, QColor(qGray(qRgb(0, g, 0)), qGray(qRgb(0, g, 0)), qGray(qRgb(0, g, 0)))},
+            {{660, 260}, QColor(193, 65, 65)},     // (v - 0.5) * 2 + 0.5
+            {{760, 260}, QColor(255, 255, 255)},
+            {{60, 440}, QColor(255, 0, 0)},
         };
         for (const auto& [where, colour] : expected)
             QVERIFY2(near(at(image, where), colour, 4), qPrintable(QStringLiteral("at %1, %2: %3, not %4").arg(where.x()).arg(where.y()).arg(str(at(image, where)), str(colour))));
@@ -3857,11 +3876,32 @@ private slots:
                  + shape(5, xfrm(100, 300, 600, 200) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
                          text(para(run("HIM", "<a:rPr lang=\"en-US\" sz=\"9600\" b=\"1\"><a:ln w=\"38100\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>"
                                                 "<a:noFill/></a:rPr>"))))
-                 // An outlined superscript: its outline raised with it.
-                 + shape(6, xfrm(100, 30, 600, 200) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
-                         text(para(run("x", "<a:rPr lang=\"en-US\" sz=\"9600\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:rPr>")
-                                   + run("2", "<a:rPr lang=\"en-US\" sz=\"9600\" baseline=\"30000\"><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>"
-                                              "<a:noFill/></a:rPr>"))));
+                 // Outlined superscripts and subscripts, filled blue: each
+                 // outline on its letters - a Hebrew one drawn from a
+                 // fallback font too, after a Latin x.
+                 + [] {
+                       QByteArray boxes;
+                       int id = 6;
+                       for (const char* base : {"30000", "-25000"})
+                           for (const char* lang : {"en-US", "he-IL"}) {
+                               const QString letter = QLatin1String(lang) == QLatin1String("he-IL") ? QStringLiteral("ם") : QStringLiteral("2");
+                               boxes += shape(id, xfrm(60 + 220 * (id - 6), 20, 210, 200) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                                              text(para(run("x", "<a:rPr lang=\"en-US\" sz=\"9600\"><a:solidFill><a:srgbClr val=\"00AA00\"/></a:solidFill></a:rPr>")
+                                                        + run(letter, "<a:rPr lang=\"" + QByteArray(lang) + "\" sz=\"9600\" baseline=\"" + base
+                                                                          + "\"><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>"
+                                                                            "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:rPr>")),
+                                                   "<a:bodyPr wrap=\"none\"/>"));
+                               ++id;
+                           }
+                       return boxes;
+                   }()
+                 // A colour emoji in an outlined run, and in a plain one:
+                 // drawn in both (Qt's own outline drew such a run as
+                 // outlines alone, and an emoji has none).
+                 + shape(10, xfrm(720, 300, 110, 100) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run(QStringLiteral("😀"), "<a:rPr lang=\"en-US\" sz=\"4800\"><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></a:rPr>"))))
+                 + shape(11, xfrm(840, 300, 110, 100) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run(QStringLiteral("😀"), "<a:rPr lang=\"en-US\" sz=\"4800\"/>"))));
         d.slides << s;
         const auto deck = readDeck(d);
         QVERIFY(deck != nullptr);
@@ -3879,15 +3919,40 @@ private slots:
             }
         QVERIFY2(red > 1500, qPrintable(QString::number(red)));
         QCOMPARE(dark, 0);
-        // The superscript's lowest red well above the x's lowest blue.
-        int redBottom = -1, blueBottom = -1;
-        for (int y = 30; y < 230; ++y)
-            for (int x = 100; x < 700; ++x) {
-                const QColor c = image.pixelColor(x, y);
-                if (c.red() > 200 && c.green() < 80 && c.blue() < 80) redBottom = y;
-                if (c.blue() > 200 && c.red() < 80 && c.green() < 80) blueBottom = y;
-            }
-        QVERIFY2(redBottom > 0 && blueBottom > 0 && redBottom < blueBottom - 20, qPrintable(QStringLiteral("%1 %2").arg(redBottom).arg(blueBottom)));
+        // Each outline on its letters, at 200 %: its top and bottom rows
+        // within the pen of the letters' (both 2 px out of them).
+        const QImage twice = deck->render(0, 2);
+        for (int k = 0; k < 4; ++k) {
+            int redTop = 1 << 20, redBottom = -1, blueTop = 1 << 20, blueBottom = -1;
+            for (int y = 0; y < 2 * 280; ++y)
+                for (int x = 2 * (60 + 220 * k); x < 2 * (270 + 220 * k); ++x) {
+                    const QColor c = twice.pixelColor(x, y);
+                    if (c.red() > 200 && c.green() < 90 && c.blue() < 90) {
+                        redTop = std::min(redTop, y);
+                        redBottom = y;
+                    }
+                    if (c.blue() > 200 && c.red() < 90 && c.green() < 90) {
+                        blueTop = std::min(blueTop, y);
+                        blueBottom = y;
+                    }
+                }
+            if (blueBottom < 0 && k % 2 == 1) continue;   // (no Hebrew font on this host)
+            const QString said = QStringLiteral("box %1: red %2-%3, blue %4-%5").arg(k).arg(redTop).arg(redBottom).arg(blueTop).arg(blueBottom);
+            QVERIFY2(blueBottom > 0 && redBottom > 0, qPrintable(said));
+            QVERIFY2(std::abs(redTop - blueTop) <= 4 && std::abs(redBottom - blueBottom) <= 4, qPrintable(said));
+        }
+        // The emoji in the outlined run as much drawn as in the plain one.
+        const auto yellow = [&image](int x0) {
+            int n = 0;
+            for (int y = 300; y < 400; ++y)
+                for (int x = x0; x < x0 + 110; ++x) {
+                    const QColor c = image.pixelColor(x, y);
+                    n += c.red() > 200 && c.green() > 150 && c.blue() < 100;
+                }
+            return n;
+        };
+        if (yellow(840) > 0)   // (a host with a colour emoji font)
+            QVERIFY2(yellow(720) > yellow(840) / 2, qPrintable(QStringLiteral("%1 %2").arg(yellow(720)).arg(yellow(840))));
     }
 
     /// A colour emoji at PowerPoint's largest size, 4000 points, seen at
@@ -3903,7 +3968,11 @@ private slots:
                        text(para(run(QStringLiteral("😀"), "<a:rPr lang=\"en-US\" sz=\"400000\"/>"))
                             + para(run("WWWW", "<a:rPr lang=\"en-US\" spc=\"-99999999999\"/>"))
                             + para(run("WWWW", "<a:rPr lang=\"en-US\" spc=\"99999999999\"/>")),
-                            "<a:bodyPr><a:normAutofit fontScale=\"17308140\"/></a:bodyPr>"));
+                            "<a:bodyPr><a:normAutofit fontScale=\"17308140\"/></a:bodyPr>"))
+                 // Emoji outside the ranges first looked in: a watch, an
+                 // alarm clock, a small square - in a frame of their own.
+                 + shape(3, xfrm(100, 50, 700, 400) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run(QStringLiteral("⏰⌚◾"), "<a:rPr lang=\"en-US\" sz=\"400000\"/>"))));
         d.slides << s;
         const auto deck = readDeck(d);
         QVERIFY(deck != nullptr);
@@ -3926,6 +3995,49 @@ private slots:
         const auto two = readDeck(e);
         QVERIFY(two != nullptr);
         QCOMPARE(two->render(0, 1), two->render(1, 1));
+
+        // An emoji larger than its box, not wrapped: drawn whole when drawn
+        // smaller and stretched (at 600 %) as when not (at 100 %).
+        Deck f;
+        Deck::SlideSpec u;
+        u.tree = shape(2, xfrm(100, 30, 100, 40) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                       text(para(run(QStringLiteral("😀"), "<a:rPr lang=\"en-US\" sz=\"40000\"/>")), "<a:bodyPr wrap=\"none\"/>"));
+        f.slides << u;
+        const auto one = readDeck(f);
+        QVERIFY(one != nullptr);
+        const auto inked = [](const QImage& image, qreal scale) {
+            QRectF r;
+            for (int y = 0; y < image.height(); y += 2)
+                for (int x = 0; x < image.width(); x += 2)
+                    if (image.pixelColor(x, y).lightness() < 240) r |= QRectF(x / scale, y / scale, 2 / scale, 2 / scale);
+            return r;
+        };
+        const QRectF near100 = inked(one->render(0, 1), 1), near600 = inked(one->render(0, 6), 6);
+        QVERIFY(!near100.isEmpty());
+        const QString said = QStringLiteral("%1,%2 %3x%4 against %5,%6 %7x%8").arg(near600.x()).arg(near600.y()).arg(near600.width()).arg(near600.height())
+                                 .arg(near100.x()).arg(near100.y()).arg(near100.width()).arg(near100.height());
+        QVERIFY2(std::abs(near600.top() - near100.top()) < 6 && std::abs(near600.bottom() - near100.bottom()) < 6
+                     && std::abs(near600.left() - near100.left()) < 6 && std::abs(near600.right() - near100.right()) < 6,
+                 qPrintable(said));
+
+        // Letters spaced: 10 points apart, the B about 10 points further
+        // right (Qt dropped an absolute spacing on the reader's 72-dpi
+        // device wherever the platform's is 96 - offscreen, Linux,
+        // Windows); past DrawingML's 4000 points, held there, the B well
+        // off the slide - "AB" drawn as "A" is.
+        Deck g;
+        for (const auto& [letters, spc] : {std::pair{"AB", "99999999999"}, std::pair{"A", "99999999999"}, std::pair{"AB", "1000"}, std::pair{"AB", "0"}}) {
+            Deck::SlideSpec v;
+            v.tree = shape(2, xfrm(100, 100, 300, 100) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                           text(para(run(QString::fromLatin1(letters), "<a:rPr lang=\"en-US\" sz=\"4000\" spc=\"" + QByteArray(spc) + "\"/>")),
+                                "<a:bodyPr wrap=\"none\"/>"));
+            g.slides << v;
+        }
+        const auto spaced = readDeck(g);
+        QVERIFY(spaced != nullptr);
+        QCOMPARE(spaced->render(0, 1), spaced->render(1, 1));
+        const qreal apart = inked(spaced->render(2, 1), 1).right() - inked(spaced->render(3, 1), 1).right();
+        QVERIFY2(apart > 5 && apart < 20, qPrintable(QString::number(apart)));
     }
 
     /// Text placed and coloured as PowerPoint places and colours it: tab
