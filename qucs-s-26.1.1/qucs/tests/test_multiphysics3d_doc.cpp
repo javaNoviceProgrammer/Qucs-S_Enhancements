@@ -3467,7 +3467,17 @@ private slots:
         {
             // And again in a theme switched to with the tab open: its hover
             // and checked colours the new palette's.
-            const int before = qucs_s::apptheme::current();
+            // (The first theme put back however the test returns: a failure
+            //  here would leave the others in another.)
+            struct ThemeBack {
+                QucsApp* app;
+                int theme = qucs_s::apptheme::current();
+                ~ThemeBack()
+                {
+                    if (qucs_s::apptheme::current() != theme) app->applyTheme(theme);
+                }
+            } back{app};
+            const int before = back.theme;
             const QString was = pen->styleSheet();
             app->applyTheme(before == int(qucs_s::apptheme::Nord) ? qucs_s::apptheme::Dracula : qucs_s::apptheme::Nord);
             QTRY_COMPARE(pen->styleSheet(), LayoutDoc::toolButtonRules(doc->palette()));
