@@ -1057,7 +1057,7 @@ private slots:
         // b's first eigenfrequency refused - b's resonance, though a's
         // damping, driven hard, is most of the whole response's (once solved,
         // b's tip 490 m, rounding's); at a's, solved.
-        auto apart = [&](const QString& step) {
+        auto apart = [&](const QString& step, const QString& loadB = QStringLiteral("10[kPa]")) {
             Model m = model3d(0.5);
             addBox(m, QStringLiteral("a"), 0, 0, 0, 10, 1, 0.2);
             addBox(m, QStringLiteral("b"), 0, 3, 0, 9, 1, 0.2);
@@ -1066,7 +1066,7 @@ private slots:
                                                   {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}});
             for (const char* bx : {"a", "b"}) addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QString::fromLatin1(bx), QStringLiteral("left")));
             addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("a"), QStringLiteral("right")), {{QStringLiteral("Fz"), QStringLiteral("1[MPa]")}});
-            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("b"), QStringLiteral("right")), {{QStringLiteral("Fz"), QStringLiteral("10[kPa]")}});
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("b"), QStringLiteral("right")), {{QStringLiteral("Fz"), loadB}});
             addFeature(m, solid, QStringLiteral("solid/damping"), objects(QStringLiteral("a")),
                        {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), QString::number(eta)}});
             for (Node& st : m.root.children)
@@ -1085,6 +1085,11 @@ private slots:
         const Solved atB = solve(apart(QStringLiteral("%1[Hz]").arg(fb1, 0, 'g', 17)));
         QVERIFY2(atB.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")),
                  qPrintable(QStringLiteral("at b's %1 Hz: %2").arg(fb1).arg(atB.error.isEmpty() ? QStringLiteral("solved, b's tip %1 m").arg(valueAt(atB.s(), QStringLiteral("solid.disp"), 9, 3.5, 0.1)) : atB.error)));
+        // (b loaded a thousand-millionth of a: its rows judged against its
+        // own |b|, not the whole's, which its residual would sit under.)
+        const Solved atBFaint = solve(apart(QStringLiteral("%1[Hz]").arg(fb1, 0, 'g', 17), QStringLiteral("1[mPa]")));
+        QVERIFY2(atBFaint.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")),
+                 qPrintable(QStringLiteral("b at 1 mPa: %1").arg(atBFaint.error.isEmpty() ? QStringLiteral("solved, b's tip %1 m").arg(valueAt(atBFaint.s(), QStringLiteral("solid.disp"), 9, 3.5, 0.1)) : atBFaint.error)));
         const Solved atA = solve(apart(QStringLiteral("%1[Hz]").arg(fa1, 0, 'g', 17)));
         QVERIFY2(atA.error.isEmpty(), qPrintable(QStringLiteral("at a's %1 Hz: %2").arg(fa1).arg(why(atA))));
         const double tipA = valueAt(atA.s(), QStringLiteral("solid.disp"), 10, 0.5, 0.1);
@@ -1299,6 +1304,13 @@ private slots:
             QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
             Solution3& s = sv.s();
             QCOMPARE(s.snapshotCount(), 2);
+            // (Shown at the end: the step at rest's, the last; labelled a mode
+            // only where it is one.)
+            QCOMPARE(s.selected(), 1);
+            const std::vector<Instance3> each = instances3(Solutions3{sv.r.solution}, true);
+            QCOMPARE(int(each.size()), 2);
+            QVERIFY2(each[0].label.contains(QStringLiteral("mode 1")) && !each[1].label.contains(QStringLiteral("mode")),
+                     qPrintable(each[0].label + QStringLiteral(" | ") + each[1].label));
             const Solved alone = solve(model({{eigen, false}}, true));
             QVERIFY2(alone.error.isEmpty(), qPrintable(why(alone)));
             const double modeSx = valueAt(alone.s(), QStringLiteral("solid.sx"), 2, 0.5, 0.9);
@@ -1311,6 +1323,23 @@ private slots:
             QVERIFY2(std::abs(sx - want) < 1e-6 * std::abs(want), qPrintable(said));
             QVERIFY2(std::abs(back - modeSx) <= 1e-9 * std::abs(modeSx), qPrintable(said));
             info(said);
+        }
+        {
+            // Modes, at rest, modes again (two): shown at the end the last
+            // step's lowest; each mode numbered among its own step's.
+            Model m = model({{eigen, false}, {rest, false}, {eigen, false}}, true);
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) c.children.back().props.insert(QStringLiteral("count"), 2);
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+            QCOMPARE(sv.s().snapshotCount(), 4);
+            QCOMPARE(sv.s().selected(), 2);
+            const std::vector<Instance3> each = instances3(Solutions3{sv.r.solution}, true);
+            QString labels;
+            for (const Instance3& in : each) labels += in.label + QStringLiteral(" | ");
+            QVERIFY2(each.size() == 4 && each[0].label.contains(QStringLiteral("mode 1")) && !each[1].label.contains(QStringLiteral("mode"))
+                         && each[2].label.contains(QStringLiteral("mode 1")) && each[3].label.contains(QStringLiteral("mode 2")),
+                     qPrintable(labels));
         }
         {
             const Solved twice = solve(model({{eigen, false}, {eigen, true}}, true)), once = solve(model({{eigen, true}}, true));

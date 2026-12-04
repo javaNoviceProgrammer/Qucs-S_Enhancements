@@ -149,6 +149,11 @@ public:
     /// Snapshot \a i a Frequency Domain step's (not an Eigenfrequency
     /// step's mode, nor a Wavelength Domain step's).
     bool snapshotFrequencyDomain(int i) const { return a_snapshots[std::size_t(i)].frequencyDomain; }
+    /// Whether snapshot \a i is an Eigenfrequency step's mode (a field of it
+    /// marked Field3::mode), and its number among the modes kept in turn
+    /// before it, lowest 1 (0: not a mode).
+    bool snapshotMode(int i) const;
+    int snapshotModeNumber(int i) const;
     /// Field \a field's terminals in snapshot \a i (null: none kept).
     const std::vector<Field3::Terminal>* snapshotTerminals(int i, int field) const
     {

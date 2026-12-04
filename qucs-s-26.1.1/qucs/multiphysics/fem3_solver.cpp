@@ -710,6 +710,21 @@ void Solution3::replaceLastSnapshot()
     a_selected = int(a_snapshots.size()) - 1;
 }
 
+bool Solution3::snapshotMode(int i) const
+{
+    if (i < 0 || i >= int(a_snapshots.size())) return false;
+    for (char m : a_snapshots[std::size_t(i)].modes)
+        if (m) return true;
+    return false;
+}
+
+int Solution3::snapshotModeNumber(int i) const
+{
+    int k = 0;
+    while (snapshotMode(i - k)) ++k;
+    return k;
+}
+
 void Solution3::select(int i)
 {
     if (a_snapshots.empty()) return;
@@ -2889,8 +2904,12 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     }
     // The globals: those of the last output time, kept, or of the fields at
     // rest.
-    // (An Eigenfrequency step's: its lowest mode.)
-    if (s->snapshotCount() > 0) s->select(s->eigen ? 0 : s->snapshotCount() - 1);
+    // (An Eigenfrequency step's, the study's last: its lowest mode; a step
+    // after one, its own.)
+    if (s->snapshotCount() > 0) {
+        const int last = s->snapshotCount() - 1;
+        s->select(last - std::max(s->snapshotModeNumber(last) - 1, 0));
+    }
     else
         for (auto& p : problems)
             if (p->field().solved) p->setGlobals();
