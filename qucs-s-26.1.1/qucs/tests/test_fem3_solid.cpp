@@ -1052,6 +1052,44 @@ private slots:
         const Solved neither = solve(halves(atH1, QString()));
         QVERIFY2(neither.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")), qPrintable(neither.error));
         info(QStringLiteral("two blocks at %1 Hz:%2").arg(h1).arg(part));
+        // Two cantilevers apart in one solid, each part judged by itself: a
+        // (10 mm, damped) pushed by 1 MPa, b (9 mm, not damped) by 10 kPa. At
+        // b's first eigenfrequency refused - b's resonance, though a's
+        // damping, driven hard, is most of the whole response's (once solved,
+        // b's tip 490 m, rounding's); at a's, solved.
+        auto apart = [&](const QString& step) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("a"), 0, 0, 0, 10, 1, 0.2);
+            addBox(m, QStringLiteral("b"), 0, 3, 0, 9, 1, 0.2);
+            for (const char* bx : {"a", "b"}) zDivisions(m, QString::fromLatin1(bx), 2);
+            const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                                  {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}});
+            for (const char* bx : {"a", "b"}) addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QString::fromLatin1(bx), QStringLiteral("left")));
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("a"), QStringLiteral("right")), {{QStringLiteral("Fz"), QStringLiteral("1[MPa]")}});
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("b"), QStringLiteral("right")), {{QStringLiteral("Fz"), QStringLiteral("10[kPa]")}});
+            addFeature(m, solid, QStringLiteral("solid/damping"), objects(QStringLiteral("a")),
+                       {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), QString::number(eta)}});
+            for (Node& st : m.root.children)
+                if (st.type == QLatin1String("study")) {
+                    for (Node& c : st.children) c.enabled = false;
+                    Node e = m.make(step.isEmpty() ? QStringLiteral("eigenfrequency") : QStringLiteral("frequency"));
+                    if (step.isEmpty()) e.props.insert(QStringLiteral("count"), 2);
+                    else e.props.insert(QStringLiteral("frequencies"), step);
+                    st.children.push_back(e);
+                }
+            return m;
+        };
+        const Solved twoModes = solve(apart(QString()));
+        QVERIFY2(twoModes.error.isEmpty(), qPrintable(why(twoModes)));
+        const double fa1 = twoModes.s().snapshotFrequency(0), fb1 = twoModes.s().snapshotFrequency(1);
+        const Solved atB = solve(apart(QStringLiteral("%1[Hz]").arg(fb1, 0, 'g', 17)));
+        QVERIFY2(atB.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")),
+                 qPrintable(QStringLiteral("at b's %1 Hz: %2").arg(fb1).arg(atB.error.isEmpty() ? QStringLiteral("solved, b's tip %1 m").arg(valueAt(atB.s(), QStringLiteral("solid.disp"), 9, 3.5, 0.1)) : atB.error)));
+        const Solved atA = solve(apart(QStringLiteral("%1[Hz]").arg(fa1, 0, 'g', 17)));
+        QVERIFY2(atA.error.isEmpty(), qPrintable(QStringLiteral("at a's %1 Hz: %2").arg(fa1).arg(why(atA))));
+        const double tipA = valueAt(atA.s(), QStringLiteral("solid.disp"), 10, 0.5, 0.1);
+        QVERIFY2(tipA > 10 * w0, qPrintable(QStringLiteral("a's tip %1 m").arg(tipA)));
+        info(QStringLiteral("two cantilevers apart: a's f1 %1 Hz (its tip %2 m), b's %3 Hz refused").arg(fa1).arg(tipA).arg(fb1));
     }
 
     // A response's stress leaves the thermal strain out: a bar 10 mm by 1
