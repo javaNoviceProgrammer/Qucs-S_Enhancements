@@ -1048,14 +1048,26 @@ struct TextFrame {
                 // Only the candidates' own glyphs: an outline is built
                 // anew for each glyph asked (a long run's letters cost
                 // milliseconds), and a letter beside a check mark drawn
-                // from a bitmap font is no emoji.
+                // from a bitmap font is no emoji. Each candidate asked once
+                // in a fragment (a run of one symbol), by itself and the
+                // character after it: a variation selector changes its font.
                 const QString text = fragment.text();
+                const auto at = [&](qsizetype i, bool* pair) -> char32_t {
+                    *pair = text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate();
+                    return *pair ? QChar::surrogateToUcs4(text.at(i), text.at(i + 1)) : text.at(i).unicode();
+                };
+                QSet<quint64> asked;
                 for (qsizetype i = 0; i < text.size(); ++i) {
-                    const bool pair = text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate();
-                    const char32_t u = pair ? QChar::surrogateToUcs4(text.at(i), text.at(i + 1)) : text.at(i).unicode();
-                    if (candidate(u) && colour(layout->glyphRuns(fragment.position() - b.position() + int(i), pair ? 2 : 1))) {
-                        most = fragment.charFormat().fontPointSize();
-                        break;
+                    bool pair = false, nextPair = false;
+                    const char32_t u = at(i, &pair);
+                    const qsizetype n = i + (pair ? 2 : 1);
+                    const quint64 key = candidate(u) ? quint64(u) << 32 | (n < text.size() ? at(n, &nextPair) : 0) : 0;
+                    if (key != 0 && !asked.contains(key)) {
+                        asked.insert(key);
+                        if (colour(layout->glyphRuns(fragment.position() - b.position() + int(i), pair ? 2 : 1))) {
+                            most = fragment.charFormat().fontPointSize();
+                            break;
+                        }
                     }
                     if (pair) ++i;
                 }
