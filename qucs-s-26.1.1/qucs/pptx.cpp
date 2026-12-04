@@ -29,6 +29,7 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QGlyphRun>
 #include <QHash>
 #include <QImageReader>
 #include <QLocale>
@@ -36,7 +37,9 @@
 #include <QMutex>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRawFont>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSvgRenderer>
 #include <QTextBlock>
@@ -441,6 +444,7 @@ QColor modified(QColor c, const Node* clr)
 struct DecodedPictures {
     QMutex lock;
     QCache<quint64, QImage> kept{256 * 1024};   // kB: 256 MB
+    QCache<QString, QImage> recoloured{64 * 1024};   // kB: by serial, size and Look::key
     std::atomic<quint64> serials{0};
 };
 DecodedPictures& decodedPictures()
@@ -568,6 +572,75 @@ struct Media {
 // ---------------------------------------------------------------------------
 // Fills and lines.
 
+/// How a picture is recoloured as it is drawn (its blip's effects, in
+/// their order): PowerPoint's Color and Transparency settings - greyscale,
+/// black and white, washout (brightness and contrast), duotone, one colour
+/// made transparent - and the picture's transparency.
+struct Look {
+    struct Step {
+        enum Kind { Grey, BiLevel, Lum, Duotone, ColourChange };
+        Kind kind = Grey;
+        qreal a = 0, b = 0;   // BiLevel: threshold; Lum: brightness, contrast (fractions)
+        QColor from, to;      // Duotone: dark, light; ColourChange: from, to
+    };
+    qreal alpha = 1;   // alphaModFix
+    QList<Step> steps;
+    QString key;   // the steps, said: what a recoloured picture is kept by
+
+    bool recolours() const { return !steps.isEmpty(); }
+};
+
+/// \a image recoloured by \a look's steps (not its transparency, which the
+/// painter's opacity gives).
+QImage recoloured(const QImage& image, const Look& look)
+{
+    QImage out = image.convertToFormat(QImage::Format_ARGB32);
+    const auto grey = [](QRgb c) { return qGray(c) / 255.0; };
+    for (int y = 0; y < out.height(); ++y) {
+        auto* row = reinterpret_cast<QRgb*>(out.scanLine(y));
+        for (int x = 0; x < out.width(); ++x) {
+            QRgb c = row[x];
+            for (const Look::Step& s : look.steps) {
+                switch (s.kind) {
+                case Look::Step::Grey: {
+                    const int g = qGray(c);
+                    c = qRgba(g, g, g, qAlpha(c));
+                    break;
+                }
+                case Look::Step::BiLevel: {
+                    const int v = grey(c) >= s.a ? 255 : 0;
+                    c = qRgba(v, v, v, qAlpha(c));
+                    break;
+                }
+                case Look::Step::Lum: {
+                    // Brightness added, then contrast about the middle:
+                    // more of it steeper (all of it a step), less flatter.
+                    const qreal k = s.b >= 0 ? 1 / std::max(1e-3, 1 - s.b) : 1 + s.b;
+                    const auto f = [&](int v) { return int(std::lround(std::clamp(((v / 255.0 + s.a) - 0.5) * k + 0.5, 0.0, 1.0) * 255)); };
+                    c = qRgba(f(qRed(c)), f(qGreen(c)), f(qBlue(c)), qAlpha(c));
+                    break;
+                }
+                case Look::Step::Duotone: {
+                    const qreal t = grey(c);
+                    const auto mix = [t](int u, int v) { return int(std::lround(u + (v - u) * t)); };
+                    c = qRgba(mix(s.from.red(), s.to.red()), mix(s.from.green(), s.to.green()), mix(s.from.blue(), s.to.blue()),
+                              qAlpha(c) * mix(s.from.alpha(), s.to.alpha()) / 255);
+                    break;
+                }
+                case Look::Step::ColourChange:
+                    // (Within a little of it: a JPEG's pixels drift.)
+                    if (qAlpha(c) > 0 && std::abs(qRed(c) - s.from.red()) <= 3 && std::abs(qGreen(c) - s.from.green()) <= 3
+                        && std::abs(qBlue(c) - s.from.blue()) <= 3)
+                        c = s.to.rgba();
+                    break;
+                }
+            }
+            row[x] = c;
+        }
+    }
+    return out;
+}
+
 struct Fill {
     enum Kind { Unset, None, Solid, Gradient, Picture };
     Kind kind = Unset;
@@ -577,6 +650,7 @@ struct Fill {
     bool radial = false;
     std::shared_ptr<const Media> media;
     bool tile = false;
+    Look look;   // a picture's
 
     bool visible() const { return kind == Solid || kind == Gradient || kind == Picture; }
 };
@@ -648,6 +722,13 @@ qreal tabScale()
     return qreal(qt_defaultDpiY()) / pointDevice()->logicalDpiY();
 }
 
+/// A run's letters' outline (a:ln), a QPen: stroked by TextFrame::paint
+/// rather than given to Qt as the text's outline. Qt draws a text outline
+/// through the font it finds for the run, which need not be the one the
+/// run was laid out in: a run of Latin, Arabic, Hebrew and emoji, outlined,
+/// read a fallback font that font had never loaded - a null pointer.
+constexpr int kLetterOutline = QTextFormat::UserProperty + 1;
+
 struct TextFrame {
     qreal l = 7.2, t = 3.6, r = 7.2, b = 3.6;
     QString anchor = QStringLiteral("t");
@@ -716,6 +797,38 @@ struct TextFrame {
     {
         if (paras.isEmpty()) return;
         if (box) frame = *box;
+        // A colour emoji has no outline: Qt draws it from a picture of it,
+        // as large as it lands on the device - 4000 points of it at 800 %,
+        // 32,000 pixels square, 4 GB. Past kMaxEmojiPixels the frame is
+        // drawn into a picture that much smaller, then stretched.
+        static thread_local bool smaller = false;
+        const QTransform world = p.worldTransform();
+        const qreal pixels = emojiPoints() * std::sqrt(std::abs(world.determinant()));
+        if (!smaller && pixels > kMaxEmojiPixels && p.device() != nullptr) {
+            const qreal k = kMaxEmojiPixels / pixels;
+            const QRectF around = frame.adjusted(-frame.width(), -frame.height(), frame.width(), frame.height());
+            const QRect device = world.mapRect(around).toAlignedRect() & QRect(0, 0, p.device()->width(), p.device()->height());
+            if (device.isEmpty()) return;
+            QImage picture(QSize(std::max(1, int(std::ceil(device.width() * k))), std::max(1, int(std::ceil(device.height() * k)))),
+                           QImage::Format_ARGB32_Premultiplied);
+            picture.fill(Qt::transparent);
+            {
+                QPainter q(&picture);
+                q.setRenderHints(p.renderHints());
+                q.scale(k, k);
+                q.translate(-device.topLeft());
+                q.setWorldTransform(world, true);
+                smaller = true;
+                const auto done = qScopeGuard([] { smaller = false; });
+                paint(q, frame);
+            }
+            p.save();
+            p.resetTransform();
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.drawImage(QRectF(device), picture);
+            p.restore();
+            return;
+        }
         p.save();
         if (vertical != 0) {
             // Turned about its middle, laid out in the box turned.
@@ -743,6 +856,30 @@ struct TextFrame {
         QAbstractTextDocumentLayout::PaintContext context;
         context.palette.setColor(QPalette::Text, Qt::black);
         doc->documentLayout()->draw(&p, context);
+        // Outlined letters: each glyph run's outlines, from the font it was
+        // laid out in.
+        for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+            const QTextLayout* layout = b.layout();
+            if (layout == nullptr) continue;
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                if (!fragment.isValid() || !fragment.charFormat().hasProperty(kLetterOutline)) continue;
+                const QPen pen = fragment.charFormat().penProperty(kLetterOutline);
+                const QTextCharFormat::VerticalAlignment valign = fragment.charFormat().verticalAlignment();
+                for (const QGlyphRun& run : layout->glyphRuns(fragment.position() - b.position(), fragment.length())) {
+                    const QRawFont font = run.rawFont();
+                    const QList<quint32> glyphs = run.glyphIndexes();
+                    const QList<QPointF> at = run.positions();
+                    QPainterPath path;
+                    for (qsizetype g = 0; g < glyphs.size() && g < at.size(); ++g) path.addPath(font.pathForGlyph(glyphs[g]).translated(at[g]));
+                    // A superscript raised, a subscript lowered, as Qt
+                    // draws them (qtextlayout.cpp): its glyph runs are not.
+                    const qreal height = font.ascent() + font.descent();
+                    const qreal shift = valign == QTextCharFormat::AlignSuperScript ? -height / 2 : valign == QTextCharFormat::AlignSubScript ? height / 6 : 0;
+                    if (!path.isEmpty()) p.strokePath(path.translated(layout->position() + QPointF(0, shift)), pen);
+                }
+            }
+        }
         // Hanging bullets, -indent before their paragraph's first line's
         // text (at marL + indent, aligned left; next to the text centred
         // or aligned right - not at the box's left; on its right, right
@@ -835,6 +972,29 @@ struct TextFrame {
 
     mutable std::unique_ptr<QTextDocument> a_doc;
     mutable qreal a_width = -2;
+    mutable std::optional<qreal> a_emojiPoints;
+
+    static constexpr qreal kMaxEmojiPixels = 1024;
+
+    /// The size of its largest run with a colour emoji in it (points; 0:
+    /// none) - by the ranges emoji are in.
+    qreal emojiPoints() const
+    {
+        if (a_emojiPoints) return *a_emojiPoints;
+        const auto hasEmoji = [](const QString& text) {
+            for (const char32_t u : text.toUcs4())
+                if ((u >= 0x1F000 && u <= 0x1FAFF) || (u >= 0x2600 && u <= 0x27BF) || (u >= 0x2B00 && u <= 0x2BFF) || u == 0xFE0F) return true;
+            return false;
+        };
+        qreal most = 0;
+        for (const TextPara& para : paras) {
+            for (const TextRun& run : para.runs)
+                if (hasEmoji(run.text)) most = std::max(most, run.format.fontPointSize());
+            if (hasEmoji(para.bullet)) most = std::max(most, para.bulletFormat.fontPointSize());
+        }
+        a_emojiPoints = most;
+        return most;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -943,6 +1103,7 @@ struct Element {
     std::shared_ptr<TextFrame> text;
     std::shared_ptr<const Media> media;
     QRectF crop;   // a picture's part left out on each side: fractions (l, t, r, b)
+    Look look;     // a picture's
     QRectF childSpace;   // a group's
     QList<Element> children;
     std::shared_ptr<Table> table;
@@ -1150,29 +1311,81 @@ QColor presetColor(const QString& name)
     return QColor::fromString(n);
 }
 
+/// The colour element \a k (srgbClr, schemeClr ...) with its modifiers;
+/// none where it is no colour.
+std::optional<QColor> colourNode(const Node* k, const Ctx& c, const std::optional<QColor>& ph = std::nullopt)
+{
+    QColor base;
+    const QString& n = k->name;
+    if (n == QLatin1String("srgbClr")) base = QColor(QLatin1Char('#') + k->attr(u"val"));
+    else if (n == QLatin1String("schemeClr")) base = schemeColor(k->attr(u"val"), c, ph);
+    else if (n == QLatin1String("sysClr"))
+        base = QColor(QLatin1Char('#') + k->attr(u"lastClr", k->attr(u"val") == QLatin1String("window") ? QStringLiteral("FFFFFF") : QStringLiteral("000000")));
+    else if (n == QLatin1String("prstClr")) base = presetColor(k->attr(u"val"));
+    else if (n == QLatin1String("scrgbClr"))
+        base = QColor::fromRgbF(float(k->num(u"r") / 100000), float(k->num(u"g") / 100000), float(k->num(u"b") / 100000));
+    else if (n == QLatin1String("hslClr"))
+        base = QColor::fromHslF(float(std::fmod(k->num(u"hue") / 21600000.0, 1.0)), float(std::clamp(k->num(u"sat") / 100000, 0.0, 1.0)),
+                                float(std::clamp(k->num(u"lum") / 100000, 0.0, 1.0)));
+    else return std::nullopt;
+    if (!base.isValid()) base = Qt::black;
+    return modified(base, k);
+}
+
 /// The colour \a holder holds (its srgbClr, schemeClr ... child), its
 /// modifiers applied; none when it holds none.
 std::optional<QColor> colorOf(const Node* holder, const Ctx& c, const std::optional<QColor>& ph = std::nullopt)
 {
     if (holder == nullptr) return std::nullopt;
-    for (const auto& k : holder->kids) {
-        QColor base;
-        const QString& n = k->name;
-        if (n == QLatin1String("srgbClr")) base = QColor(QLatin1Char('#') + k->attr(u"val"));
-        else if (n == QLatin1String("schemeClr")) base = schemeColor(k->attr(u"val"), c, ph);
-        else if (n == QLatin1String("sysClr"))
-            base = QColor(QLatin1Char('#') + k->attr(u"lastClr", k->attr(u"val") == QLatin1String("window") ? QStringLiteral("FFFFFF") : QStringLiteral("000000")));
-        else if (n == QLatin1String("prstClr")) base = presetColor(k->attr(u"val"));
-        else if (n == QLatin1String("scrgbClr"))
-            base = QColor::fromRgbF(float(k->num(u"r") / 100000), float(k->num(u"g") / 100000), float(k->num(u"b") / 100000));
-        else if (n == QLatin1String("hslClr"))
-            base = QColor::fromHslF(float(std::fmod(k->num(u"hue") / 21600000.0, 1.0)), float(std::clamp(k->num(u"sat") / 100000, 0.0, 1.0)),
-                                    float(std::clamp(k->num(u"lum") / 100000, 0.0, 1.0)));
-        else continue;
-        if (!base.isValid()) base = Qt::black;
-        return modified(base, k.get());
-    }
+    for (const auto& k : holder->kids)
+        if (auto colour = colourNode(k.get(), c, ph)) return colour;
     return std::nullopt;
+}
+
+/// How blip \a blip's picture is recoloured: its effects, in their order.
+Look lookOf(const Node* blip, const Ctx& c)
+{
+    Look look;
+    if (blip == nullptr) return look;
+    const auto fraction = [](const Node* k, QAnyStringView name) { return std::clamp(k->num(name) / 100000, -1.0, 1.0); };
+    for (const auto& kid : blip->kids) {
+        const Node* k = kid.get();
+        const QString& n = k->name;
+        Look::Step s;
+        if (n == QLatin1String("alphaModFix")) {
+            look.alpha *= std::clamp(k->num(u"amt", 100000) / 100000, 0.0, 1.0);
+            continue;
+        }
+        if (n == QLatin1String("grayscl")) s.kind = Look::Step::Grey;
+        else if (n == QLatin1String("biLevel")) {
+            s.kind = Look::Step::BiLevel;
+            s.a = std::clamp(k->num(u"thresh", 50000) / 100000, 0.0, 1.0);
+        } else if (n == QLatin1String("lum")) {
+            s.kind = Look::Step::Lum;
+            s.a = fraction(k, u"bright");
+            s.b = fraction(k, u"contrast");
+            if (s.a == 0 && s.b == 0) continue;
+        } else if (n == QLatin1String("duotone")) {
+            QList<QColor> two;
+            for (const auto& ck : k->kids)
+                if (auto colour = colourNode(ck.get(), c); colour && two.size() < 2) two << *colour;
+            if (two.size() < 2) continue;
+            s.kind = Look::Step::Duotone;
+            s.from = two[0];
+            s.to = two[1];
+        } else if (n == QLatin1String("clrChange")) {
+            const auto from = colorOf(k->child(u"clrFrom"), c), to = colorOf(k->child(u"clrTo"), c);
+            if (!from || !to) continue;
+            s.kind = Look::Step::ColourChange;
+            s.from = *from;
+            s.to = *to;
+        } else {
+            continue;
+        }
+        look.steps << s;
+        look.key += QStringLiteral("%1:%2:%3:%4:%5;").arg(int(s.kind)).arg(s.a).arg(s.b).arg(s.from.rgba()).arg(s.to.rgba());
+    }
+    return look;
 }
 
 /// The extension of a blip that holds an SVG (asvg:svgBlip): PowerPoint's
@@ -1238,6 +1451,7 @@ Fill fillElement(const Node* k, const Ctx& c, const std::optional<QColor>& ph, b
             f.kind = Fill::Picture;
             f.media = std::move(media);
             f.tile = k->child(u"tile") != nullptr;
+            f.look = lookOf(k->child(u"blip"), c);
         }
         if (f.media == nullptr) f.kind = Fill::None;
     } else if (n == QLatin1String("grpFill")) {
@@ -1954,7 +2168,10 @@ RunSpec readRun(const Node* rPr, const Ctx& c)
     if (rPr->has(u"strike")) r.strike = rPr->attr(u"strike") != QLatin1String("noStrike");
     if (rPr->has(u"cap")) r.caps = rPr->attr(u"cap");
     if (rPr->has(u"baseline")) r.baseline = rPr->whole(u"baseline", 0, -100000, 100000) / 1000;
-    if (rPr->has(u"spc")) r.spacing = rPr->num(u"spc") / 100;
+    // (Within DrawingML's range, +-4000 points: Qt keeps a glyph's place
+    // in 26.6 fixed point, which a letter spacing of a billion points
+    // overflows.)
+    if (rPr->has(u"spc")) r.spacing = std::clamp(rPr->num(u"spc") / 100, -4000.0, 4000.0);
     const Fill f = fillOf(rPr, c);
     if (f.kind == Fill::Solid) r.color = f.color;
     else if (f.kind == Fill::Gradient && !f.stops.isEmpty()) r.color = f.stops.first().second;
@@ -2443,7 +2660,7 @@ QTextCharFormat charFormat(const RunSpec& r, qreal scale, const Ctx& c)
         else if (u.contains(QLatin1String("dot"))) f.setUnderlineStyle(QTextCharFormat::DotLine);
     }
     f.setForeground(r.linkColor.value_or(r.color.value_or(schemeColor(QStringLiteral("tx1"), c, std::nullopt))));
-    if (r.outline && r.outline->style() != Qt::NoPen) f.setTextOutline(*r.outline);
+    if (r.outline && r.outline->style() != Qt::NoPen) f.setProperty(kLetterOutline, *r.outline);
     if (r.highlight) f.setBackground(*r.highlight);
     if (const int b = r.baseline.value_or(0); b > 0) f.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
     else if (b < 0) f.setVerticalAlignment(QTextCharFormat::AlignSubScript);
@@ -2481,7 +2698,8 @@ std::shared_ptr<TextFrame> buildText(const Node* txBody, const TextChain& chain,
             frame->vertical = v == QLatin1String("vert") || v == QLatin1String("eaVert") ? 90 : v == QLatin1String("vert270") ? 270 : 0;
         }
         if (const Node* fit = b->child(u"normAutofit")) {
-            fontScale = fit->num(u"fontScale", 100000) / 100000;
+            // (A shrink, as DrawingML says: 1 % to 100 %.)
+            fontScale = std::clamp(fit->num(u"fontScale", 100000) / 100000, 0.01, 1.0);
             lineReduction = fit->num(u"lnSpcReduction", 0) / 100000;
         } else if (b->child(u"noAutofit") != nullptr || b->child(u"spAutoFit") != nullptr) {
             fontScale = 1;
@@ -3090,6 +3308,7 @@ Element buildPicture(const Node* pic, Layer layer, Ctx& c, bool* skip)
     if (e.stroke.kind == Stroke::Unset) e.stroke.kind = Stroke::None;
     const Node* blipFill = pic->child(u"blipFill");
     e.media = blipMedia(blipFill != nullptr ? blipFill->child(u"blip") : nullptr, c);
+    e.look = lookOf(blipFill != nullptr ? blipFill->child(u"blip") : nullptr, c);
     if (const Node* src = blipFill != nullptr ? blipFill->child(u"srcRect") : nullptr)
         e.crop = QRectF(src->num(u"l") / 100000, src->num(u"t") / 100000, src->num(u"r") / 100000, src->num(u"b") / 100000);
     if (layer == Layer::Slide && c.counting && c.info != nullptr) ++c.info->pictures;
@@ -3454,9 +3673,30 @@ bool placed(const Media& m, const QRectF& target, const QRectF& crop, const QTra
     return true;
 }
 
-void drawMedia(QPainter& p, const Media& m, const QRectF& target, const QRectF& crop)
+/// \a image of \a m recoloured by \a look, kept for the next time it is
+/// drawn the same.
+QImage recolouredOf(const Media& m, const QImage& image, const Look& look)
+{
+    if (!look.recolours() || image.isNull()) return image;
+    const QString key = QStringLiteral("%1:%2x%3:").arg(m.serial).arg(image.width()).arg(image.height()) + look.key;
+    DecodedPictures& pictures = decodedPictures();
+    {
+        const QMutexLocker held(&pictures.lock);
+        if (const QImage* kept = pictures.recoloured.object(key)) return *kept;
+    }
+    const QImage out = recoloured(image, look);
+    const QMutexLocker held(&pictures.lock);
+    pictures.recoloured.insert(key, new QImage(out), std::max<qsizetype>(1, out.sizeInBytes() / 1024));
+    return out;
+}
+
+void drawMedia(QPainter& p, const Media& m, const QRectF& target, const QRectF& crop, const Look& look = {})
 {
     m.probe();
+    if (!(look.alpha > 0)) return;
+    p.save();
+    p.setOpacity(p.opacity() * look.alpha);
+    const auto restore = qScopeGuard([&p] { p.restore(); });
     if (m.svg != nullptr) {
         // The part left of it after the crop, stretched into the target:
         // drawn from its tree, as sharp as the device is fine.
@@ -3465,20 +3705,33 @@ void drawMedia(QPainter& p, const Media& m, const QRectF& target, const QRectF& 
         const QRectF drawn(target.x() - kept.x() / kept.width() * target.width(), target.y() - kept.y() / kept.height() * target.height(),
                            target.width() / kept.width(), target.height() / kept.height());
         if (!drawn.isValid() || !std::isfinite(drawn.width()) || !std::isfinite(drawn.height())) return;
-        p.save();
         p.setClipRect(target, Qt::IntersectClip);
-        {
-            // (Its tree is walked as it is drawn: one painter at a time.)
-            const QMutexLocker locked(&m.lock);
-            m.svg->render(&p, drawn);
+        if (look.recolours()) {
+            // Recoloured: drawn into a picture as large as it lands on the
+            // device, which is then recoloured.
+            const QRectF device = p.worldTransform().mapRect(target);
+            const QSize size(int(std::ceil(std::clamp(device.width(), 1.0, 4096.0))), int(std::ceil(std::clamp(device.height(), 1.0, 4096.0))));
+            QImage drawnImage(size, QImage::Format_ARGB32_Premultiplied);
+            drawnImage.fill(Qt::transparent);
+            {
+                QPainter q(&drawnImage);
+                q.scale(size.width() / target.width(), size.height() / target.height());
+                q.translate(-target.topLeft());
+                const QMutexLocker locked(&m.lock);
+                m.svg->render(&q, drawn);
+            }
+            p.drawImage(target, recoloured(drawnImage, look));
+            return;
         }
-        p.restore();
+        // (Its tree is walked as it is drawn: one painter at a time.)
+        const QMutexLocker locked(&m.lock);
+        m.svg->render(&p, drawn);
         return;
     }
     QRectF source, dest;
     QSize wanted;
     if (!placed(m, target, crop, p.worldTransform(), &source, &dest, &wanted)) return;
-    const QImage image = m.image(wanted);
+    const QImage image = recolouredOf(m, m.image(wanted), look);
     if (image.isNull()) {
         // (Its header read, its pixels not: a light box where it was.)
         p.fillRect(dest, QColor(240, 240, 240));
@@ -3494,9 +3747,13 @@ void fillPath(QPainter& p, const QPainterPath& path, const Fill& f, const QRectF
     if (f.kind == Fill::Picture && f.media != nullptr) {
         p.save();
         p.setClipPath(path, Qt::IntersectClip);
-        const QImage tile = f.tile && f.media->svg == nullptr ? f.media->image() : QImage();
-        if (!tile.isNull()) p.fillRect(box, QBrush(tile));
-        else drawMedia(p, *f.media, box, QRectF());
+        const QImage tile = f.tile && f.media->svg == nullptr ? recolouredOf(*f.media, f.media->image(), f.look) : QImage();
+        if (!tile.isNull()) {
+            p.setOpacity(p.opacity() * f.look.alpha);
+            p.fillRect(box, QBrush(tile));
+        } else {
+            drawMedia(p, *f.media, box, QRectF(), f.look);
+        }
         p.restore();
         return;
     }
@@ -4437,7 +4694,7 @@ void paintElement(QPainter& p, const Element& e)
         if (e.media != nullptr) {
             p.save();
             p.setClipPath(e.path, Qt::IntersectClip);
-            drawMedia(p, *e.media, box, e.crop);
+            drawMedia(p, *e.media, box, e.crop, e.look);
             p.restore();
         }
         drawStroke(p, e);
