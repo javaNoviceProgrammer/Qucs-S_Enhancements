@@ -743,6 +743,63 @@ private slots:
         }
     }
 
+    // A pair of signals between two grounds, each port returning beside.
+    // Not told the returns, each signal's port takes the other signal as
+    // beside it, and both would drive the gap between them: refused before
+    // meshing, said. Told the grounds are the returns, each port passes the
+    // other signal over as the solve does, and drives the gap to its own
+    // outer ground alone - no element across the other signal.
+    void aPairsPortsReturningBesideShareNoGap()
+    {
+        const QString ports = QStringLiteral(
+            R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "-50[um]", "facing": "-x", "return": "beside"}},
+               {"type": "rf_edge_port", "tag": "p2", "label": "P2", "properties": {"conductor": "M1", "x": "0", "y": "50[um]", "facing": "-x", "return": "beside"}})");
+        const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")), ports);
+        // The signals 46 µm wide, 54 apart; the grounds 27 out from each.
+        const QList<Conductor> pair{box(QStringLiteral("M1"), 0, -73, 1000, -27), box(QStringLiteral("M1"), 0, 27, 1000, 73),
+                                    box(QStringLiteral("M1"), 0, -160, 1000, -100), box(QStringLiteral("M1"), 0, 100, 1000, 160)};
+        PalaceOptions options;
+        options.margin = 300e-6;
+        options.air = 500e-6;
+        options.sheets = true;
+        const PalaceExport shared = palaceExportOf(model, pair, options);
+        QVERIFY(!shared.ok());
+        QVERIFY2(shared.problems.join(QLatin1Char(' ')).contains(QStringLiteral("P1 and P2 each drive the same 2916 µm²")),
+                 qPrintable(shared.problems.join(QLatin1Char(' '))));
+        QVERIFY(shared.mesh.isEmpty());
+        QCOMPARE(shared.tetrahedra, 0);
+
+        const PalaceExport e = palaceExportOf(model, pair, options, {}, {}, {false, false, true, true});
+        QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+        QCOMPARE(e.ports, 2);
+        const QString notes = e.notes.join(QLatin1Char(' '));
+        QVERIFY2(notes.contains(QStringLiteral("P1: its return on one side is past another signal")), qPrintable(notes));
+        QVERIFY2(notes.contains(QStringLiteral("P2: its return on one side is past another signal")), qPrintable(notes));
+        const Msh m = readMsh(e.mesh);
+        QVERIFY2(m.error.isEmpty(), qPrintable(m.error));
+        QCOMPARE(bareFaces(m), 0);
+        const QJsonArray lumped = configOf(e.config).value(QStringLiteral("Boundaries")).toObject().value(QStringLiteral("LumpedPort")).toArray();
+        QCOMPARE(lumped.size(), 2);
+        for (const QJsonValue& v : lumped) {
+            const QJsonObject p = v.toObject();
+            // One element each, flat: the 27 µm gap square to its own
+            // ground, in the signals' plane, out from its signal.
+            QVERIFY2(!p.contains(QStringLiteral("Elements")), qPrintable(QJsonDocument(p).toJson()));
+            const int index = p.value(QStringLiteral("Index")).toInt();
+            QCOMPARE(p.value(QStringLiteral("Direction")).toString(), index == 1 ? QStringLiteral("-Y") : QStringLiteral("+Y"));
+            const int a = p.value(QStringLiteral("Attributes")).toArray().at(0).toInt();
+            QVERIFY2(std::abs(m.areaOf(a) - 27 * 27) < 1e-9, qPrintable(QString::number(m.areaOf(a))));
+            for (const auto& [t, g] : m.tris)
+                if (g == a)
+                    for (const int n : t) {
+                        QVERIFY(std::abs(m.nodes.at(n)[2] - kH) < 1e-9);
+                        const double y = m.nodes.at(n)[1];
+                        QVERIFY2(index == 1 ? (y >= -100 - 1e-9 && y <= -73 + 1e-9) : (y >= 73 - 1e-9 && y <= 100 + 1e-9),
+                                 qPrintable(QString::number(y)));
+                    }
+        }
+    }
+
     // An internal port from the ground up to a pad, and a lumped element
     // across a gap: the element an undriven port of its R and C in parallel,
     // numbered after the measuring ports; one in series not written, said.

@@ -3679,7 +3679,8 @@ QStringList RF25Doc::writePalace(const QString& path, const PalaceOptions& optio
     PalaceOptions how = options;
     if (!(how.portReach > 0)) how.portReach = a_processed->report.simplifiedMost + 0.002;
     const PalaceExport written =
-        palaceExportOf(a_model, a_processed->conductors, how, info.completeBaseName(), QStringLiteral("Qucs-S %1").arg(misc::buildName()));
+        palaceExportOf(a_model, a_processed->conductors, how, info.completeBaseName(), QStringLiteral("Qucs-S %1").arg(misc::buildName()),
+                       returnShapes());
     if (!written.ok()) return fail(written.problems.join(QLatin1Char(' ')));
     QStringList files;
     QString why;
