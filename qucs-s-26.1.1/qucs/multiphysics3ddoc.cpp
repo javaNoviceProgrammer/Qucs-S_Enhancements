@@ -1616,7 +1616,7 @@ void Multiphysics3DDoc::fillTimeChoices()
     int modes = 0, frequencies = 0;
     for (int i = 0; i < n; ++i) {
         if (a_solution->snapshotMode(i)) ++modes;
-        else if (a_solution->smallSignal || a_solution->snapshotFrequencyDomain(i)) ++frequencies;
+        else if (a_solution->snapshotFrequencyDomain(i)) ++frequencies;
     }
     const bool inTime = n > 0 && (a_solution->timeDependent || spectral || modes > 0 || frequencies > 0);
     a_timeLabel->setVisible(inTime);
@@ -1639,7 +1639,7 @@ void Multiphysics3DDoc::fillTimeChoices()
         a_timeBox->addItem(hertz      ? f
                            : spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
                            : a_solution->snapshotMode(i) ? (mixed ? tr("mode %1: %2") : tr("%1: %2")).arg(a_solution->snapshotModeNumber(i)).arg(f)
-                           : a_solution->smallSignal || a_solution->snapshotFrequencyDomain(i) ? f
+                           : a_solution->snapshotFrequencyDomain(i) ? f
                            : a_solution->timeDependent ? formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1))
                                                        : tr("at rest"));
     }

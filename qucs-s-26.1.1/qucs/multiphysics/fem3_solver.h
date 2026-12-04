@@ -126,7 +126,9 @@ public:
     /// The last snapshot made again of the fields as they are now (a step at
     /// rest after one in time).
     void replaceLastSnapshot();
-    /// The snapshot nearest time \a t (s), or -1 when there is none.
+    /// The snapshot nearest time \a t (s), or -1 when there is none - among
+    /// those neither a mode nor a Frequency Domain step's where there are
+    /// any (theirs kept at the time of the step before).
     int snapshotAt(double t) const;
     /// \a text, an expression of the globals and parameters, at each
     /// snapshot (none: empty, and why); its dimension in \a dim. The
