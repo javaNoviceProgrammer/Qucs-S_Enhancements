@@ -34,6 +34,7 @@
 #include <limits>
 #include <set>
 #include <thread>
+#include <unordered_map>
 
 namespace qucs_s::fem::detail3 {
 
@@ -2404,18 +2405,62 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
         // if the response itself has none: its damping's share of xᴴAx,
         // |Im xᴴAx| / |xᴴAx|, rounding's. (A connected solid's mode moves
         // every domain: a damping on any of them - a layer, a mount - holds
-        // it; that a domain had none once refused it.)
+        // it; that a domain had none once refused it.) Each connected part of
+        // the solid judged by itself - parts apart share no rows, (Ax)_c =
+        // A_cc x_c: of one whole, a damped part driven hard hid an undamped
+        // one's resonance, its tip 490 m by rounding.
         const double rb = (A * x - b).norm(), nb = b.norm();
         const double backward = rb / std::max(A.norm() * x.norm() + nb, 1e-300);
-        bool undamped = false;
-        for (std::size_t d = 0; d < f.domains.size(); ++d)
-            if (f.domains[d] && !(d < D && (kScale[d] > 0 || mScale[d] > 0))) undamped = true;
-        const cd form = x.dot(A * x);   // (xᴴ A x: Eigen's dot conjugates its first)
-        const double share = std::abs(form) > 0 ? std::abs(form.imag()) / std::abs(form) : 0.0;
-        const bool resonance = undamped && !(rb <= 1e-6 * std::max(nb, 1e-300)) && !(share > 1e-6);
+        bool resonance = false;
+        {
+            const Mesh3& mesh = a_s.mesh();
+            const int per = sp.perElement();
+            std::vector<int> root(static_cast<std::size_t>(n));
+            for (int i = 0; i < n; ++i) root[std::size_t(i)] = i;
+            const auto find = [&root](int i) {
+                while (root[std::size_t(i)] != i) i = root[std::size_t(i)] = root[std::size_t(root[std::size_t(i)])];
+                return i;
+            };
+            const auto inField = [&](int e) {
+                const int d = mesh.domain[std::size_t(e)];
+                return d >= 0 && d < int(f.domains.size()) && f.domains[std::size_t(d)];
+            };
+            for (int e = 0; e < sp.elements(); ++e) {
+                if (!inField(e)) continue;
+                const int* dofs = sp.dofs(e);
+                for (int i = 1; i < per; ++i) {
+                    const int u = find(dofs[0]), v = find(dofs[i]);
+                    if (u != v) root[std::size_t(std::max(u, v))] = std::min(u, v);
+                }
+            }
+            struct Part {
+                bool undamped = false;
+                double rr = 0, bb = 0;
+                cd form = 0;
+            };
+            std::unordered_map<int, Part> parts;
+            for (int e = 0; e < sp.elements(); ++e) {
+                if (!inField(e)) continue;
+                const std::size_t d = std::size_t(mesh.domain[std::size_t(e)]);
+                if (!(d < D && (kScale[d] > 0 || mScale[d] > 0))) parts[find(sp.dofs(e)[0])].undamped = true;
+            }
+            const Eigen::VectorXcd Ax = A * x;
+            for (std::size_t k = 0; k < q.eq.size(); ++k) {
+                const int i = q.eq[k];
+                if (i < 0) continue;
+                Part& pt = parts[find(int(k % std::size_t(n)))];
+                pt.rr += std::norm(Ax(i) - b(i));
+                pt.bb += std::norm(b(i));
+                pt.form += std::conj(x(i)) * Ax(i);   // (xᴴ A x, the part's rows)
+            }
+            for (const auto& [r, pt] : parts) {
+                const double share = std::abs(pt.form) > 0 ? std::abs(pt.form.imag()) / std::abs(pt.form) : 0.0;
+                if (pt.undamped && !(std::sqrt(pt.rr) <= 1e-6 * std::max(std::sqrt(pt.bb), 1e-300)) && !(share > 1e-6)) resonance = true;
+            }
+        }
         const QString at = formatQuantity(o.frequency, Dim::of(0, 0, -1));
         if (!x.allFinite() || resonance) {
-            *error = resonance || undamped
+            *error = resonance
                          ? tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)").arg(name, at)
                          : tr("%1: its harmonic system at %2 could not be solved (its solve not finite)").arg(name, at);
             return false;
