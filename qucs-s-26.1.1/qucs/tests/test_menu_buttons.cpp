@@ -2,9 +2,10 @@
  * The tool buttons with a menu - Reopen Closed Tab on the Running Jobs
  * toolbar, the pens of the layout viewer and of the PPTX viewer, and every
  * other one on a toolbar or a viewer's bar: the menu's arrow beside the
- * icon and its text, never on them, in every theme and style, at one and
- * two device pixels a pixel, with the icon of the button's size and larger
- * ones, with and without the text beside it.
+ * icon and its text, never on them, and the icon alone in the middle of
+ * the rest, in every theme and style, at one and two device pixels a
+ * pixel, with the icon of the button's size and larger ones, with and
+ * without the text beside it.
  *
  * Qt's style-sheet style keeps no room for the arrow on a tool button with
  * a border or padding of its own (a toolbar's under a designed theme, a
@@ -250,9 +251,9 @@ QString lookAt(QToolButton* b, qreal ratio, bool icon, const QSize& iconSize, bo
                 .arg(alone.box.width()).arg(alone.box.height());
         if (const int on = onBox(shown.box)) return QStringLiteral("the arrow on the icon: %1 pixels").arg(on);
         if (part.intersects(shown.box)) return QStringLiteral("the arrow's part on the icon");
-        // A viewer's pen: in the middle of what is left of the arrow's part,
-        // a pixel either way at most (an odd room's).
-        if (!withText && qobject_cast<qucs_s::markup::PenButton*>(b) != nullptr) {
+        // In the middle of what is left of the arrow's part, a pixel either
+        // way at most (an odd room's).
+        if (!withText) {
             const int left = shown.box.left(), right = (part.isValid() ? part.left() : size.width()) - 1 - shown.box.right();
             const int top = shown.box.top(), bottom = size.height() - 1 - shown.box.bottom();
             if (std::abs(left - right) > ratio || std::abs(top - bottom) > ratio)
