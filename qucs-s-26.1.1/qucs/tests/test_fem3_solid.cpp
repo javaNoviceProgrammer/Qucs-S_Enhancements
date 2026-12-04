@@ -1399,6 +1399,98 @@ private slots:
         info(said);
     }
 
+    // A snapshot is a mode where an Eigenfrequency step kept it, numbered
+    // among that step's, whatever later steps solve: a bar held at x = 0,
+    // warmed by a heat physics beside its solid. Its modes (two), then the
+    // heat alone at rest: shown the step at rest's, labelled mode 1, mode
+    // 2, none; its modes then the heat alone in time: no output time a
+    // mode; modes, the heat at rest, modes: shown the last step's lowest,
+    // labelled 1, 2, none, 1, 2; two Eigenfrequency steps in a row: each's
+    // from 1, the last's lowest shown. (A field's mark, kept by a step that
+    // left the solid out, labelled the heat's snapshots "mode 3 (0 Hz)".)
+    void modeSnapshotsBesideAHeatPhysics()
+    {
+        struct Step {
+            QString type;
+            bool heatOnly = false;
+        };
+        auto model = [](const QList<Step>& steps) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("bar"), 0, 0, 0, 10, 1, 1);
+            zDivisions(m, QStringLiteral("bar"), 2);
+            Node ht = m.make(QStringLiteral("heat"));
+            ht.props.insert(QStringLiteral("order"), QStringLiteral("1"));
+            const QString heat = ht.tag;
+            m.add(m.component().tag, ht);
+            for (Node& c : m.find(heat)->children)
+                if (c.type == QLatin1String("heat/solid")) {
+                    c.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+                    c.props.insert(QStringLiteral("k"), QStringLiteral("100[W/(m*K)]"));
+                    c.props.insert(QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]"));
+                    c.props.insert(QStringLiteral("Cp"), QStringLiteral("500[J/(kg*K)]"));
+                }
+            addFeature(m, heat, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"), {{QStringLiteral("T0"), QStringLiteral("343.15[K]")}});
+            const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                                  {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}, {QStringLiteral("thermal"), true},
+                                                  {QStringLiteral("alpha"), QStringLiteral("1e-5[1/K]")}, {QStringLiteral("T"), QStringLiteral("ht.T")},
+                                                  {QStringLiteral("Tref"), QStringLiteral("293.15[K]")}});
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("bar"), QStringLiteral("left")));
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) {
+                    c.children.clear();
+                    for (const Step& st : steps) {
+                        Node e = m.make(st.type);
+                        if (st.type == QLatin1String("eigenfrequency")) e.props.insert(QStringLiteral("count"), 2);
+                        if (st.type == QLatin1String("transient")) {
+                            e.props.insert(QStringLiteral("times"), QStringLiteral("range(0, 0.5[s], 1[s])"));
+                            e.props.insert(QStringLiteral("solver"), QStringLiteral("direct"));
+                        }
+                        if (st.heatOnly) e.props.insert(QStringLiteral("physics"), QJsonArray{heat});
+                        c.children.push_back(e);
+                    }
+                }
+            return m;
+        };
+        const QString E = QStringLiteral("eigenfrequency"), R = QStringLiteral("stationary"), T = QStringLiteral("transient");
+        // The labels' mode numbers, 0 where not a mode.
+        auto numbers = [](const Solved& sv) {
+            QList<int> out;
+            for (const Instance3& in : instances3(Solutions3{sv.r.solution}, true)) {
+                const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("mode (\\d+)")).match(in.label);
+                out << (m.hasMatch() ? m.captured(1).toInt() : 0);
+            }
+            return out;
+        };
+        const struct {
+            QList<Step> steps;
+            QList<int> labels;   // (empty: none a mode, whatever their count)
+            int shown;           // (-1: the last)
+        } cases[] = {
+            {{{E}, {R, true}}, {1, 2, 0}, 2},
+            {{{E}, {T, true}}, {}, -1},
+            {{{E}, {R, true}, {E}}, {1, 2, 0, 1, 2}, 3},
+            {{{E}, {E}}, {1, 2, 1, 2}, 2},
+        };
+        int k = 0;
+        for (const auto& c : cases) {
+            const Solved sv = solve(model(c.steps));
+            QVERIFY2(sv.error.isEmpty(), qPrintable(QStringLiteral("case %1: %2").arg(k).arg(why(sv))));
+            const QList<int> got = numbers(sv);
+            QString said = QStringLiteral("case %1: labels").arg(k);
+            for (int g : got) said += QStringLiteral(" %1").arg(g);
+            said += QStringLiteral(", shown %1 of %2").arg(sv.s().selected()).arg(sv.s().snapshotCount());
+            if (c.labels.isEmpty()) {
+                QVERIFY2(got.size() >= 3 && got.mid(2).count(0) == got.size() - 2, qPrintable(said));
+                QCOMPARE(sv.s().selected(), sv.s().snapshotCount() - 1);
+            } else {
+                QVERIFY2(got == c.labels, qPrintable(said));
+                QVERIFY2(sv.s().selected() == c.shown, qPrintable(said));
+            }
+            info(said);
+            ++k;
+        }
+    }
+
     // At a phase a mode swings, and what is at rest beside it does not: a
     // bar 10 mm by 1 mm square held at x = 0, warmed by a heat physics (its
     // outline at 343.15 K), its first mode - at 60° its tip's w half its

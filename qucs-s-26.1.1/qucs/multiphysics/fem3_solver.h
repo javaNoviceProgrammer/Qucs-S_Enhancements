@@ -121,7 +121,8 @@ public:
     void select(int i);
     /// The fields and globals as they are now, kept as a snapshot at time()
     /// (\a frequencyDomain: a Frequency Domain step's, at frequency()).
-    void addSnapshot(bool frequencyDomain = false);
+    /// (\a mode: an Eigenfrequency step's mode, its number lowest 1; 0 none.)
+    void addSnapshot(bool frequencyDomain = false, int mode = 0);
     /// The last snapshot made again of the fields as they are now (a step at
     /// rest after one in time).
     void replaceLastSnapshot();
@@ -149,11 +150,11 @@ public:
     /// Snapshot \a i a Frequency Domain step's (not an Eigenfrequency
     /// step's mode, nor a Wavelength Domain step's).
     bool snapshotFrequencyDomain(int i) const { return a_snapshots[std::size_t(i)].frequencyDomain; }
-    /// Whether snapshot \a i is an Eigenfrequency step's mode (a field of it
-    /// marked Field3::mode), and its number among the modes kept in turn
-    /// before it, lowest 1 (0: not a mode).
-    bool snapshotMode(int i) const;
-    int snapshotModeNumber(int i) const;
+    /// Whether snapshot \a i is an Eigenfrequency step's mode, and its
+    /// number among that step's, lowest 1 (0: not a mode) - kept with the
+    /// snapshot as the step keeps it, whatever later steps solve.
+    bool snapshotMode(int i) const { return snapshotModeNumber(i) > 0; }
+    int snapshotModeNumber(int i) const { return i >= 0 && i < int(a_snapshots.size()) ? a_snapshots[std::size_t(i)].mode : 0; }
     /// Field \a field's terminals in snapshot \a i (null: none kept).
     const std::vector<Field3::Terminal>* snapshotTerminals(int i, int field) const
     {
@@ -285,6 +286,7 @@ private:
         double time = 0;
         double frequency = 0;
         bool frequencyDomain = false;                             // a Frequency Domain step's
+        int mode = 0;                                             // an Eigenfrequency step's mode's number (0: none)
         std::vector<std::vector<double>> values;                  // by field
         std::vector<std::vector<Field3::Terminal>> terminals;     // by field
         std::vector<std::vector<std::vector<double>>> matrices;   // by field
