@@ -4354,7 +4354,7 @@ bool hasModes3(const Solution3& s)
 /// not a mode, which 'mode' picks.
 bool snapshotInFrequency3(const Solution3& s, int i)
 {
-    return !s.snapshotMode(i) && (s.spectral || s.smallSignal || s.snapshotFrequencyDomain(i));
+    return !s.snapshotMode(i) && (s.spectral || s.snapshotFrequencyDomain(i));
 }
 
 /// Whether any of 3D solution \a s's snapshots is a frequency's.
@@ -4867,7 +4867,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                                                          {QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1))}});
         else if (s->spectral && s->inHertz) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else if (s->spectral) o.insert(QStringLiteral("wavelength"), formatQuantity(299792458.0 / s->snapshotFrequency(k), Dim::length()));
-        else if (s->smallSignal || s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
+        else if (s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else o.insert(QStringLiteral("time"), formatQuantity(s->time(), Dim::of(0, 0, 1)));
     }
     if (doc->solutions().size() > 1 && doc->solution()) o.insert(QStringLiteral("point"), doc->solution()->label);

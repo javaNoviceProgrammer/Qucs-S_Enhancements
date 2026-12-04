@@ -746,8 +746,14 @@ void Solution3::select(int i)
 int Solution3::snapshotAt(double t) const
 {
     int best = -1;
-    for (int i = 0; i < int(a_snapshots.size()); ++i)
-        if (best < 0 || std::abs(a_snapshots[std::size_t(i)].time - t) < std::abs(a_snapshots[std::size_t(best)].time - t)) best = i;
+    for (const bool any : {false, true}) {
+        for (int i = 0; i < int(a_snapshots.size()); ++i) {
+            const Snapshot& s = a_snapshots[std::size_t(i)];
+            if (!any && (s.mode > 0 || s.frequencyDomain)) continue;
+            if (best < 0 || std::abs(s.time - t) < std::abs(a_snapshots[std::size_t(best)].time - t)) best = i;
+        }
+        if (best >= 0) break;
+    }
     return best;
 }
 
