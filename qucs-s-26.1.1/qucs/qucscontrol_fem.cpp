@@ -4327,20 +4327,47 @@ QJsonObject QucsControl::fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& a
 
 namespace {
 
-/// Whether 3D solution \a s's snapshots are frequencies (a Frequency Domain
-/// step's, a small signal's, an eigenmode expansion's wavelengths) - an
-/// Eigenfrequency study's are modes, 'mode' picks them.
+/// The modes of 3D solution \a s's last Eigenfrequency step - those its
+/// study ends on, which 'mode' picks: their first snapshot, their count in
+/// \a count (-1 and 0: none).
+int lastModes3(const Solution3& s, int* count)
+{
+    *count = 0;
+    for (int i = s.snapshotCount() - 1; i >= 0; --i)
+        if (const int k = s.snapshotModeNumber(i); k > 0) {
+            *count = k;
+            return i - k + 1;
+        }
+    return -1;
+}
+
+/// Whether any of 3D solution \a s's snapshots is a mode.
+bool hasModes3(const Solution3& s)
+{
+    int count = 0;
+    lastModes3(s, &count);
+    return count > 0;
+}
+
+/// Whether 3D solution \a s's snapshot \a i is a frequency's (a Frequency
+/// Domain step's, a small signal's, an eigenmode expansion's wavelength) -
+/// not a mode, which 'mode' picks.
+bool snapshotInFrequency3(const Solution3& s, int i)
+{
+    return !s.snapshotMode(i) && (s.spectral || s.smallSignal || s.snapshotFrequencyDomain(i));
+}
+
+/// Whether any of 3D solution \a s's snapshots is a frequency's.
 bool snapshotsInFrequency3(const Solution3& s)
 {
-    if (s.snapshotCount() == 0 || s.eigen) return false;
-    if (s.spectral || s.smallSignal) return true;
     for (int i = 0; i < s.snapshotCount(); ++i)
-        if (s.snapshotFrequencyDomain(i)) return true;
+        if (snapshotInFrequency3(s, i)) return true;
     return false;
 }
 
-/// Its snapshot nearest the frequency \a text (Hz, or with a unit; over
-/// wavelengths also a wavelength): -1 with \a why where it does not read.
+/// Its frequency's snapshot nearest the frequency \a text (Hz, or with a
+/// unit; over wavelengths also a wavelength): -1 with \a why where it does
+/// not read, or where it has none.
 int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
 {
     QString whyHz, whyLambda;
@@ -4352,10 +4379,33 @@ int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
         *why = f ? QCoreApplication::translate("QucsControl", "it must be more than 0") : whyHz;
         return -1;
     }
-    int k = 0;
-    for (int i = 1; i < s.snapshotCount(); ++i)
-        if (std::abs(s.snapshotFrequency(i) - *f) < std::abs(s.snapshotFrequency(k) - *f)) k = i;
+    int k = -1;
+    for (int i = 0; i < s.snapshotCount(); ++i)
+        if (snapshotInFrequency3(s, i) && (k < 0 || std::abs(s.snapshotFrequency(i) - *f) < std::abs(s.snapshotFrequency(k) - *f))) k = i;
+    if (k < 0) *why = QCoreApplication::translate("QucsControl", "the solution has no frequency's snapshot");
     return k;
+}
+
+/// Mode \a mode (from 1) of 3D solution \a s's last Eigenfrequency step:
+/// its snapshot, or -1 with \a why.
+int snapshotOfMode3(const Solution3& s, int mode, QString* why)
+{
+    int count = 0;
+    const int first = lastModes3(s, &count);
+    if (count == 0) {
+        *why = QCoreApplication::translate("QucsControl", "the study solved has none");
+        return -1;
+    }
+    if (mode < 1 || mode > count) {
+        // (Two Eigenfrequency steps or more: the last's.)
+        int all = 0;
+        for (int i = 0; i < s.snapshotCount(); ++i) all += s.snapshotMode(i) ? 1 : 0;
+        *why = all == count ? QCoreApplication::translate("QucsControl", "the study has %1 modes (from 1)").arg(count)
+                            : QCoreApplication::translate("QucsControl", "the study's last Eigenfrequency step has %1 modes (from 1) - 'mode' picks among them")
+                                  .arg(count);
+        return -1;
+    }
+    return first + mode - 1;
 }
 
 /// Why 'time' is not a 3D solution's where its snapshots are not times
@@ -4363,7 +4413,7 @@ int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
 QString timeRefused3(const Solution3& s)
 {
     if (s.snapshotCount() == 0 || s.timeDependent) return {};
-    if (s.eigen) return QCoreApplication::translate("QucsControl", "'time': the study solved is an Eigenfrequency study's - its modes are 'mode'");
+    if (hasModes3(s)) return QCoreApplication::translate("QucsControl", "'time': the study solved is an Eigenfrequency study's - its modes are 'mode'");
     return QCoreApplication::translate("QucsControl", "'time': the study solved is in frequency, not in time - its frequencies are 'frequency'");
 }
 
@@ -4384,7 +4434,7 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
     if (args.contains(QLatin1String("frequency")) && !(doc->solution() && snapshotsInFrequency3(*doc->solution())))
         return errorResult(tr("'frequency' picks a study in frequency's solution (a Frequency Domain step's, an eigenmode expansion's wavelengths): "
                               "the study solved has none%1.")
-                               .arg(doc->solution() && doc->solution()->eigen ? tr(" - its modes are 'mode'") : QString()));
+                               .arg(doc->solution() && hasModes3(*doc->solution()) ? tr(" - its modes are 'mode'") : QString()));
     if (args.contains(QLatin1String("time")) && doc->solution())
         if (const QString why = timeRefused3(*doc->solution()); !why.isEmpty()) return errorResult(why);
     const Solutions3& set = doc->solutions();
@@ -4399,10 +4449,9 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
     const bool hasMode = args.contains(QLatin1String("mode"));
     const int mode = args.value(QLatin1String("mode")).toInt(0);
     if (hasMode) {
-        if (!doc->solution()->eigen || doc->solution()->snapshotCount() == 0)
+        if (!hasModes3(*doc->solution()))
             return errorResult(tr("'mode' is an Eigenfrequency study's: the mode, from 1 - the study solved has none."));
-        if (mode < 1 || mode > doc->solution()->snapshotCount())
-            return errorResult(tr("'mode' %1: the study has %2 modes (from 1)").arg(mode).arg(doc->solution()->snapshotCount()));
+        if (snapshotOfMode3(*doc->solution(), mode, &why) < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(why));
     }
     // (A frequency of a study in frequency: its snapshot found below.)
     const QString picked = args.contains(QLatin1String("frequency")) && !spectral ? QString() : time;
@@ -4411,7 +4460,7 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
     if (!all && args.value(QLatin1String("point")).toInt(0) > int(set.size()))
         return errorResult(set.size() <= 1 ? tr("'point' %1: the study is not swept - it has one solution%2")
                                                  .arg(args.value(QLatin1String("point")).toInt())
-                                                 .arg(doc->solution()->eigen ? tr(" (its modes are 'mode')") : QString())
+                                                 .arg(hasModes3(*doc->solution()) ? tr(" (its modes are 'mode')") : QString())
                                            : tr("'point' %1: the sweep has %2 points (from 1)").arg(args.value(QLatin1String("point")).toInt()).arg(set.size()));
     // (In frequency, not over wavelengths: the snapshot nearest the one
     // asked, at each point.)
@@ -4435,7 +4484,9 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
         std::vector<Instance3> each;
         for (Instance3 in : at) {
             if (!each.empty() && each.back().point == in.point) continue;
-            in.snapshot = mode - 1;
+            QString whyNot;
+            in.snapshot = snapshotOfMode3(*set[std::size_t(in.point)], mode, &whyNot);
+            if (in.snapshot < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(whyNot));
             if (all) in.label = set.size() > 1 ? tr("%1, mode %2").arg(set[std::size_t(in.point)]->label).arg(mode) : tr("mode %1").arg(mode);
             each.push_back(in);
         }
@@ -4607,17 +4658,18 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         if (point > int(doc->solutions().size()))
             return errorResult(doc->solutions().size() <= 1
                                    ? tr("'point' %1: the study is not swept - it has one solution%2").arg(point).arg(
-                                         doc->solution() && doc->solution()->eigen ? tr(" (its modes are 'mode')") : QString())
+                                         doc->solution() && hasModes3(*doc->solution()) ? tr(" (its modes are 'mode')") : QString())
                                    : tr("'point' %1: the sweep has %2 points (from 1)").arg(point).arg(doc->solutions().size()));
         if (doc->solutions().size() > 1) doc->setShownPoint(point <= 0 ? int(doc->solutions().size()) - 1 : point - 1);
     }
     if (args.contains(QLatin1String("mode"))) {
         const auto s = doc->solution();
-        if (!s || !s->eigen || s->snapshotCount() == 0)
-            return errorResult(tr("'mode' is an Eigenfrequency study's: the mode shown, from 1 - the study solved has none."));
+        if (!s || !hasModes3(*s)) return errorResult(tr("'mode' is an Eigenfrequency study's: the mode shown, from 1 - the study solved has none."));
         const int mode = args.value(QLatin1String("mode")).toInt();
-        if (mode < 1 || mode > s->snapshotCount()) return errorResult(tr("'mode' %1: the study has %2 modes (from 1)").arg(mode).arg(s->snapshotCount()));
-        doc->setShownTime(mode - 1);
+        QString why;
+        const int k = snapshotOfMode3(*s, mode, &why);
+        if (k < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(why));
+        doc->setShownTime(k);
     }
     // (A study in frequency's snapshot: the one nearest the frequency asked -
     // over wavelengths, a wavelength too.)
@@ -4626,11 +4678,16 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         if (!s || !snapshotsInFrequency3(*s))
             return errorResult(tr("'frequency' picks a study in frequency's solution shown (a Frequency Domain step's, an eigenmode expansion's "
                                   "wavelengths): the study solved has none%1.")
-                                   .arg(s && s->eigen ? tr(" - its modes are 'mode'") : QString()));
+                                   .arg(s && hasModes3(*s) ? tr(" - its modes are 'mode'") : QString()));
         const QJsonValue v = args.value(QLatin1String("frequency"));
         const QString text = v.isDouble() ? formatNumber(v.toDouble(), 15) : v.toString();
         QString why;
-        const int k = text.trimmed().isEmpty() ? s->snapshotCount() - 1 : snapshotAtFrequency3(*s, text, &why);
+        // (None given: its last frequency's.)
+        int k = -1;
+        if (!text.trimmed().isEmpty()) k = snapshotAtFrequency3(*s, text, &why);
+        else
+            for (int i = 0; i < s->snapshotCount(); ++i)
+                if (snapshotInFrequency3(*s, i)) k = i;
         if (k < 0) return errorResult(tr("'frequency' %1: %2").arg(text, why));
         doc->setShownTime(k);
     }
@@ -4805,8 +4862,8 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
     // mode, a wavelength or a frequency.)
     if (const auto s = doc->solution(); s && s->snapshotCount() > 0) {
         const int k = s->selected();
-        if (s->eigen)
-            o.insert(QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), k + 1},
+        if (s->snapshotMode(k))
+            o.insert(QStringLiteral("mode"), QJsonObject{{QStringLiteral("mode"), s->snapshotModeNumber(k)},
                                                          {QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1))}});
         else if (s->spectral && s->inHertz) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else if (s->spectral) o.insert(QStringLiteral("wavelength"), formatQuantity(299792458.0 / s->snapshotFrequency(k), Dim::length()));
