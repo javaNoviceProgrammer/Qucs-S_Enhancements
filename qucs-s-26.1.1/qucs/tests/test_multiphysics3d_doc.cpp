@@ -30,6 +30,7 @@
 #include <QFontDatabase>
 #include <QJsonArray>
 #include <QLabel>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -2605,10 +2606,12 @@ private slots:
             }
             r = freq(file, {{"mode", 3}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
-            // (The step at rest's shown again: no mode said.)
+            // (The step at rest's shown again: said at rest - no mode, no
+            // time.)
             doc->setShownTime(2);
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"plot", moving}});
-            QVERIFY2(!failed(r) && !json(r).contains(QStringLiteral("mode")), qPrintable(text(r)));
+            QVERIFY2(!failed(r) && !json(r).contains(QStringLiteral("mode")) && json(r).value(QStringLiteral("at rest")).toBool() && !json(r).contains(QStringLiteral("time")),
+                     qPrintable(text(r)));
             QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Snapshots);
         }
         // Modes, at rest, a Frequency Domain step, modes again: the last
@@ -2721,6 +2724,10 @@ private slots:
             QVERIFY2(got.size() == 5 && got[0].startsWith(QStringLiteral("mode 1: ")) && got[1].startsWith(QStringLiteral("mode 2: ")) && got[2] == QStringLiteral("0 s")
                          && got[4] == QStringLiteral("2 ms") && label(doc) == QStringLiteral("Solution:"),
                      qPrintable(label(doc) + QLatin1Char(' ') + got.join(QStringLiteral(" | "))));
+            // (The doc's message: its own output times, three - not the five
+            // snapshots.)
+            const QString said = doc->messages().join(QLatin1Char('\n'));
+            QVERIFY2(said.contains(QStringLiteral("At t = 2 ms, the last of 3 output times:")), qPrintable(said));
             QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "0[s]"}});
             QVERIFY2(!failed(r), qPrintable(text(r)));
             QCOMPARE(doc->shownTime(), 2);
@@ -2835,7 +2842,10 @@ private slots:
             const QJsonObject times = solved.value(QStringLiteral("output times")).toObject();
             QVERIFY2(times.value(QStringLiteral("count")).toInt() == 3 && times.value(QStringLiteral("globals at")).toString().contains(QStringLiteral("step at rest")),
                      qPrintable(QJsonDocument(solved).toJson(QJsonDocument::Compact)));
-            QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", ""}});
+            // (Its end shown: said at rest, not at 2 ms.)
+            QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"show", "solution"}});
+            QVERIFY2(!failed(r) && json(r).value(QStringLiteral("at rest")).toBool() && !json(r).contains(QStringLiteral("time")), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", ""}});
             QVERIFY2(!failed(r) && doc->shownTime() == 2, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "2[ms]"}});
             QVERIFY2(!failed(r) && doc->shownTime() == 2, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
@@ -2845,6 +2855,29 @@ private slots:
             QVERIFY2(each.size() == 6 && each[5].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest"))
                          && each[2].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("t = 2 ms")),
                      qPrintable(text(r)));
+            // A VTU export of them all: its output times a series in one
+            // part, the modes and the step at rest's each a part of its own -
+            // not three more steps at 2 ms.
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "exports"}, {"type", "vtu"},
+                                                  {"props", QJsonObject{{"expressions", sm + ".w"}, {"solutions", "all"}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QString vtu;
+            for (const FNode& c : doc->model().results().child(QStringLiteral("exports"))->children)
+                if (c.type == QLatin1String("vtu")) vtu = c.tag;
+            QVERIFY(!vtu.isEmpty());
+            r = call(QStringLiteral("fem_export"), {{"path", file}, {"export", vtu}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QFile pvd(json(r).value(QStringLiteral("written")).toString());
+            QVERIFY2(pvd.fileName().endsWith(QStringLiteral(".pvd")) && pvd.open(QIODevice::ReadOnly), qPrintable(text(r)));
+            QStringList steps;
+            const QRegularExpression set(QStringLiteral("timestep=\"([^\"]*)\" group=\"\" part=\"(\\d+)\""));
+            for (auto it = set.globalMatch(QString::fromUtf8(pvd.readAll())); it.hasNext();) {
+                const QRegularExpressionMatch one = it.next();
+                steps << one.captured(1) + QLatin1Char('@') + one.captured(2);
+            }
+            QVERIFY2(steps.size() == 6 && steps.mid(0, 3) == (QStringList{QStringLiteral("0@0"), QStringLiteral("0.001@0"), QStringLiteral("0.002@0")})
+                         && steps[3].endsWith(QStringLiteral("@1")) && steps[4].endsWith(QStringLiteral("@2")) && steps[5].endsWith(QStringLiteral("@3")),
+                     qPrintable(steps.join(QStringLiteral(", "))));
         }
         // A Frequency Domain step, then at rest: 'time' refused as a study
         // in frequency's, no modes named.
