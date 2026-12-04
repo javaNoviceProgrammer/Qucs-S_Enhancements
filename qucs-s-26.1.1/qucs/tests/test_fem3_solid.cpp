@@ -1285,6 +1285,107 @@ private slots:
         }
     }
 
+    // A mode and a response after a solve past yield are elastic, of their
+    // own: plasticity()'s block (2 mm by 1 mm by 1 mm on rollers, pulled by
+    // 375 MPa past its yield, a plastic strain of some 5.6e-3 kept) given a
+    // density, then its first mode, or its response at 10 kHz - each's
+    // stress that of the same alone, its epeq nought. (The plastic strain
+    // the solve at rest left was taken from both: σx -490 MPa for 375 at 10
+    // kHz.)
+    void modesAndResponsesAfterYield()
+    {
+        auto model = [](bool first, const QString& then) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("blk"), 0, 0, 0, 2, 1, 1);
+            const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                                  {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}, {QStringLiteral("plastic"), true},
+                                                  {QStringLiteral("sigmay"), QStringLiteral("250[MPa]")}, {QStringLiteral("Et"), QStringLiteral("20[GPa]")}});
+            for (const char* side : {"left", "front", "bottom"}) addFeature(m, solid, QStringLiteral("solid/roller"), ofSide(QStringLiteral("blk"), QString::fromLatin1(side)));
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("blk"), QStringLiteral("right")), {{QStringLiteral("Fx"), QStringLiteral("375[MPa]")}});
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) {
+                    c.children.clear();
+                    if (first) c.children.push_back(m.make(QStringLiteral("stationary")));
+                    Node e = m.make(then);
+                    if (then == QLatin1String("eigenfrequency")) e.props.insert(QStringLiteral("count"), 1);
+                    else e.props.insert(QStringLiteral("frequencies"), QStringLiteral("10[kHz]"));
+                    c.children.push_back(e);
+                }
+            return m;
+        };
+        QString said;
+        for (const QString& then : {QStringLiteral("frequency"), QStringLiteral("eigenfrequency")}) {
+            const Solved after = solve(model(true, then)), alone = solve(model(false, then));
+            QVERIFY2(after.error.isEmpty() && alone.error.isEmpty(), qPrintable(why(after) + why(alone)));
+            Solution3& a = after.s();
+            Solution3& b = alone.s();
+            a.select(a.snapshotCount() - 1);
+            b.select(b.snapshotCount() - 1);
+            const double scale = std::abs(valueAt(b, QStringLiteral("solid.mises"), 1, 0.5, 0.5));
+            for (const char* name : {"solid.sx", "solid.sy", "solid.mises"}) {
+                const double x = valueAt(a, QString::fromLatin1(name), 1, 0.5, 0.5), y = valueAt(b, QString::fromLatin1(name), 1, 0.5, 0.5);
+                said += QStringLiteral(" %1 %2: %3 against %4 alone;").arg(then, QString::fromLatin1(name)).arg(x).arg(y);
+                QVERIFY2(std::abs(x - y) <= 1e-6 * scale, qPrintable(said));
+            }
+            QVERIFY2(valueAt(a, QStringLiteral("solid.epeq"), 1, 0.5, 0.5) == 0, qPrintable(said + QStringLiteral(" epeq %1").arg(valueAt(a, QStringLiteral("solid.epeq"), 1, 0.5, 0.5))));
+        }
+        info(said);
+    }
+
+    // At a phase a mode swings, and what is at rest beside it does not: a
+    // bar 10 mm by 1 mm square held at x = 0, warmed by a heat physics (its
+    // outline at 343.15 K), its first mode - at 60° its tip's w half its
+    // own, ht.T 343.15 K still, at a point and at the nodes. (A study's flag
+    // that it had found modes swung the temperature too: 171.575 K.)
+    void aModeSwingsAndTheRestStays()
+    {
+        Model m = model3d(0.5);
+        addBox(m, QStringLiteral("bar"), 0, 0, 0, 10, 1, 1);
+        zDivisions(m, QStringLiteral("bar"), 2);
+        Node ht = m.make(QStringLiteral("heat"));
+        ht.props.insert(QStringLiteral("order"), QStringLiteral("1"));
+        const QString heat = ht.tag;
+        m.add(m.component().tag, ht);
+        for (Node& c : m.find(heat)->children)
+            if (c.type == QLatin1String("heat/solid")) {
+                c.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+                c.props.insert(QStringLiteral("k"), QStringLiteral("100[W/(m*K)]"));
+            }
+        addFeature(m, heat, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"), {{QStringLiteral("T0"), QStringLiteral("343.15[K]")}});
+        const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                              {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}, {QStringLiteral("thermal"), true},
+                                              {QStringLiteral("alpha"), QStringLiteral("1e-5[1/K]")}, {QStringLiteral("T"), QStringLiteral("ht.T")},
+                                              {QStringLiteral("Tref"), QStringLiteral("293.15[K]")}});
+        addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("bar"), QStringLiteral("left")));
+        for (Node& c : m.root.children)
+            if (c.type == QLatin1String("study")) {
+                c.children.clear();
+                Node e = m.make(QStringLiteral("eigenfrequency"));
+                e.props.insert(QStringLiteral("count"), 1);
+                c.children.push_back(e);
+            }
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+        Solution3& s = sv.s();
+        const double w0 = valueAt(s, QStringLiteral("solid.w"), 10, 0.5, 0.5), v0 = valueAt(s, QStringLiteral("solid.v"), 10, 0.5, 0.5);
+        const double tip0 = std::abs(w0) > std::abs(v0) ? w0 : v0;
+        const QString which = std::abs(w0) > std::abs(v0) ? QStringLiteral("solid.w") : QStringLiteral("solid.v");
+        s.setPhase(M_PI / 3);
+        const double tip = valueAt(s, which, 10, 0.5, 0.5), T = valueAt(s, QStringLiteral("ht.T"), 5, 0.5, 0.5);
+        const std::vector<double> nodal = nodalValues(s, Expression::compile(QStringLiteral("ht.T"), s.pointScope()));
+        s.setPhase(0);
+        double lo = 1e300, hi = -1e300;
+        for (double v : nodal)
+            if (std::isfinite(v)) {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+        const QString said = QStringLiteral("at 60°: tip %1 %2 m (%3 at 0), ht.T %4 K, at the nodes %5 to %6 K").arg(which).arg(tip).arg(tip0).arg(T).arg(lo).arg(hi);
+        QVERIFY2(std::abs(tip - 0.5 * tip0) <= 1e-12 * std::abs(tip0), qPrintable(said));
+        QVERIFY2(std::abs(T - 343.15) < 1e-9 && std::abs(lo - 343.15) < 1e-9 && std::abs(hi - 343.15) < 1e-9, qPrintable(said));
+        info(said);
+    }
+
     // Prestress in the eigenfrequencies: a beam 20 mm long, 1 mm square, E
     // 200 GPa, ν 0, clamped at both ends and its right end pulled (or pushed)
     // 2 µm - σ0 = ±20 MPa along it, a hundredth of its buckling stress. Its
