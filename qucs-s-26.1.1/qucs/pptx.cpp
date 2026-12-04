@@ -444,7 +444,10 @@ QColor modified(QColor c, const Node* clr)
 struct DecodedPictures {
     QMutex lock;
     QCache<quint64, QImage> kept{256 * 1024};   // kB: 256 MB
-    QCache<QString, QImage> recoloured{64 * 1024};   // kB: by serial, size and Look::key
+    // kB: by serial, size and Look::key. As large as the decoded: a
+    // slide-wide SVG recoloured at 800 % is 64 MB, and two side by side
+    // drove each other out of a 64 MB cache at every tile.
+    QCache<QString, QImage> recoloured{256 * 1024};
     std::atomic<quint64> serials{0};
 };
 DecodedPictures& decodedPictures()
@@ -580,7 +583,7 @@ struct Look {
     struct Step {
         enum Kind { Grey, BiLevel, Lum, Duotone, ColourChange };
         Kind kind = Grey;
-        qreal a = 0, b = 0;   // BiLevel: threshold; Lum: brightness, contrast (fractions); ColourChange: 1 to match alpha too
+        qreal a = 0, b = 0;   // BiLevel: threshold; Lum: brightness, contrast (fractions); ColourChange: 1 to match and replace alpha (useA)
         QColor from, to;      // Duotone: dark, light; ColourChange: from, to
     };
     qreal alpha = 1;   // alphaModFix
@@ -628,10 +631,12 @@ QImage recoloured(const QImage& image, const Look& look)
                     break;
                 }
                 case Look::Step::ColourChange:
-                    // (Within a little of it: a JPEG's pixels drift.)
+                    // (Within a little of it: a JPEG's pixels drift.) With
+                    // useA, its alpha matched too and replaced; without,
+                    // the colour alone changed, its alpha kept.
                     if (qAlpha(c) > 0 && std::abs(qRed(c) - s.from.red()) <= 3 && std::abs(qGreen(c) - s.from.green()) <= 3
                         && std::abs(qBlue(c) - s.from.blue()) <= 3 && (s.a == 0 || std::abs(qAlpha(c) - s.from.alpha()) <= 3))
-                        c = s.to.rgba();
+                        c = s.a != 0 ? s.to.rgba() : qRgba(s.to.red(), s.to.green(), s.to.blue(), qAlpha(c));
                     break;
                 }
             }
@@ -804,8 +809,8 @@ struct TextFrame {
         // its text a little soft, at a size where an emoji is 2048 pixels.
         static thread_local bool smaller = false;
         const QTransform world = p.worldTransform();
-        const qreal pixels = emojiPoints() * std::sqrt(std::abs(world.determinant()));
-        if (!smaller && pixels > kMaxEmojiPixels && p.device() != nullptr) {
+        const qreal pixels = smaller ? 0 : emojiPoints() * std::sqrt(std::abs(world.determinant()));
+        if (pixels > kMaxEmojiPixels && p.device() != nullptr) {
             const qreal k = kMaxEmojiPixels / pixels;
             // As far round the frame as its text can reach: a line not
             // wrapped, a box too small for its text.
@@ -986,24 +991,58 @@ struct TextFrame {
     static constexpr qreal kMaxEmojiPixels = 2048;   // (16 MB a glyph)
 
     /// The size of its largest run with a colour emoji in it (points; 0:
-    /// none) - by the ranges emoji are in, and the emoji outside them
-    /// (Unicode's Emoji_Presentation: watch, hourglass, alarm clock,
-    /// media buttons, small squares).
+    /// none): a glyph drawn from a colour emoji font, among the characters
+    /// emoji are (Unicode's ranges of them, and the Emoji_Presentation
+    /// characters outside them: watch, hourglass, alarm clock, media
+    /// buttons, small squares). A symbol among them that Qt draws from
+    /// an outline (a check mark, a star from a symbol font) is no bitmap
+    /// and does not count.
     qreal emojiPoints() const
     {
         if (a_emojiPoints) return *a_emojiPoints;
-        const auto hasEmoji = [](const QString& text) {
+        const auto mayBeEmoji = [](const QString& text) {
             for (const char32_t u : text.toUcs4())
                 if ((u >= 0x1F000 && u <= 0x1FAFF) || (u >= 0x2600 && u <= 0x27BF) || (u >= 0x2B00 && u <= 0x2BFF) || u == 0xFE0F
                     || u == 0x231A || u == 0x231B || (u >= 0x23E9 && u <= 0x23EC) || u == 0x23F0 || u == 0x23F3 || u == 0x25FD || u == 0x25FE)
                     return true;
             return false;
         };
+        // (Apple Color Emoji, Noto Color Emoji, Segoe UI Emoji ...)
+        const auto colour = [](const QList<QGlyphRun>& runs) {
+            for (const QGlyphRun& run : runs)
+                if (run.rawFont().familyName().contains(QLatin1String("emoji"), Qt::CaseInsensitive)) return true;
+            return false;
+        };
         qreal most = 0;
+        bool any = false;
         for (const TextPara& para : paras) {
-            for (const TextRun& run : para.runs)
-                if (hasEmoji(run.text)) most = std::max(most, run.format.fontPointSize());
-            if (hasEmoji(para.bullet)) most = std::max(most, para.bulletFormat.fontPointSize());
+            any = any || mayBeEmoji(para.bullet);
+            for (const TextRun& run : para.runs) any = any || mayBeEmoji(run.text);
+        }
+        if (!any) {
+            a_emojiPoints = 0;
+            return 0;
+        }
+        // Laid out at any width: which font draws a glyph is the same.
+        QTextDocument* doc = a_doc != nullptr ? a_doc.get() : document(-1);
+        (void)doc->size();
+        for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+            const QTextLayout* layout = b.layout();
+            if (layout == nullptr) continue;
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                if (fragment.isValid() && mayBeEmoji(fragment.text())
+                    && colour(layout->glyphRuns(fragment.position() - b.position(), fragment.length())))
+                    most = std::max(most, fragment.charFormat().fontPointSize());
+            }
+        }
+        for (const TextPara& para : paras) {
+            if (!mayBeEmoji(para.bullet)) continue;
+            QTextLayout bullet(para.bullet, para.bulletFormat.font(), pointDevice());
+            bullet.beginLayout();
+            (void)bullet.createLine();
+            bullet.endLayout();
+            if (colour(bullet.glyphRuns())) most = std::max(most, para.bulletFormat.fontPointSize());
         }
         a_emojiPoints = most;
         return most;
@@ -1392,7 +1431,8 @@ Look lookOf(const Node* blip, const Ctx& c)
             s.kind = Look::Step::ColourChange;
             s.from = *from;
             s.to = *to;
-            s.a = k->flag(u"useA") ? 1 : 0;
+            // (useA: true unless it says otherwise, ECMA-376's default.)
+            s.a = k->flag(u"useA", true) ? 1 : 0;
         } else {
             continue;
         }
