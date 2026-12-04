@@ -957,6 +957,158 @@ private slots:
         info(said);
     }
 
+    // A lightly damped resonance is solved: a cantilever 10 mm by 1 mm by
+    // 0.2 mm, steel (ν 0.3), its free end pushed along z, a loss factor
+    // 0.01, at its first eigenfrequency. The solve's residual is rounding's
+    // of |A| |x|, |x| large by design (some 1e-6 of |b| here): judged
+    // against |b| alone it was refused as a resonance with no damping. Its
+    // tip moves a quarter cycle behind the load, the static deflection over
+    // η (the first mode's share of it, some 97 %); with no damping the same
+    // frequency is refused, a Damping named.
+    void harmonicAtALightlyDampedResonance()
+    {
+        const double eta = 0.01;
+        auto model = [&](const QString& step, bool damped) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("beam"), 0, 0, 0, 10, 1, 0.2);
+            zDivisions(m, QStringLiteral("beam"), 2);
+            const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                                  {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}});
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("beam"), QStringLiteral("left")));
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("beam"), QStringLiteral("right")),
+                       {{QStringLiteral("Fz"), QStringLiteral("1[MPa]")}});
+            if (damped)
+                addFeature(m, solid, QStringLiteral("solid/damping"), objects(QStringLiteral("beam")),
+                           {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), QString::number(eta)}});
+            for (Node& st : m.root.children)
+                if (st.type == QLatin1String("study")) {
+                    for (Node& c : st.children) c.enabled = false;
+                    Node e = m.make(step.isEmpty() ? QStringLiteral("eigenfrequency") : QStringLiteral("frequency"));
+                    if (step.isEmpty()) e.props.insert(QStringLiteral("count"), 1);
+                    else e.props.insert(QStringLiteral("frequencies"), step);
+                    st.children.push_back(e);
+                }
+            return m;
+        };
+        const Solved modes = solve(model(QString(), false));
+        QVERIFY2(modes.error.isEmpty(), qPrintable(why(modes)));
+        const double f1 = modes.s().snapshotFrequency(0);
+        const QString at = QStringLiteral("0[Hz], %1[Hz]").arg(f1, 0, 'g', 17);
+        const Solved sv = solve(model(at, true));
+        QVERIFY2(sv.error.isEmpty(), qPrintable(QStringLiteral("at f1 %1 Hz: %2").arg(f1).arg(why(sv))));
+        Solution3& s = sv.s();
+        QCOMPARE(s.snapshotCount(), 2);
+        s.select(0);
+        const double w0 = valueAt(s, QStringLiteral("solid.w"), 10, 0.5, 0.1);
+        s.select(1);
+        const double re = valueAt(s, QStringLiteral("solid.w"), 10, 0.5, 0.1), im = valueAt(s, QStringLiteral("solid.w_im"), 10, 0.5, 0.1);
+        const QString said = QStringLiteral("f1 %1 Hz: static tip w %2 m, at f1 %3%4j m, over static/η %5")
+                                 .arg(f1).arg(w0).arg(re).arg(im, 0, 'g', 6, QLatin1Char('+')).arg(std::hypot(re, im) / (std::abs(w0) / eta));
+        QVERIFY2(w0 > 0 && std::abs(re) < 0.02 * std::abs(im) && im < 0, qPrintable(said));
+        QVERIFY2(std::abs(std::hypot(re, im) / (w0 / eta) - 0.97) < 0.03, qPrintable(said));
+        info(said);
+        const Solved bare = solve(model(QStringLiteral("%1[Hz]").arg(f1, 0, 'g', 17), false));
+        QVERIFY2(bare.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")), qPrintable(bare.error));
+    }
+
+    // A response's stress leaves the thermal strain out: a bar 10 mm by 1
+    // mm square, ν 0, warmed 100 K (α 1e-5) - static, no amplitude, so no
+    // part of its load -, fixed at x = 0 and pulled by 1 MPa at its end, a
+    // loss factor 0.02, at 5 kHz: σx the elastic stress E ε, σ0 cos kx /
+    // cos kL over 1 + jη (the loss's jη E ε is not in a solid's stress), its
+    // real part at the phase 0 and minus its imaginary part a quarter cycle
+    // on; its pressure -σx/3. (The real part took the strain away: -199
+    // MPa.)
+    void harmonicStressWithoutTheThermalStrain()
+    {
+        using cd = std::complex<double>;
+        const double L = 10e-3, E = 200e9, rho = 7850, s0 = 1e6, eta = 0.02, f = 5e3;
+        Model m = model3d(0.5);
+        addBox(m, QStringLiteral("bar"), 0, 0, 0, 10, 1, 1);
+        zDivisions(m, QStringLiteral("bar"), 2);
+        const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0")},
+                                              {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}, {QStringLiteral("thermal"), true},
+                                              {QStringLiteral("alpha"), QStringLiteral("1e-5[1/K]")}, {QStringLiteral("T"), QStringLiteral("393.15[K]")},
+                                              {QStringLiteral("Tref"), QStringLiteral("293.15[K]")}});
+        addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("bar"), QStringLiteral("left")));
+        addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("bar"), QStringLiteral("right")), {{QStringLiteral("Fx"), QStringLiteral("1[MPa]")}});
+        addFeature(m, solid, QStringLiteral("solid/damping"), objects(QStringLiteral("bar")),
+                   {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), QString::number(eta)}});
+        for (Node& st : m.root.children)
+            if (st.type == QLatin1String("study")) {
+                for (Node& step : st.children) step.enabled = false;
+                Node fr = m.make(QStringLiteral("frequency"));
+                fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("5[kHz]"));
+                st.children.push_back(fr);
+            }
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+        Solution3& s = sv.s();
+        const cd Es = E * cd(1, eta), k = 2 * M_PI * f * std::sqrt(rho / Es);
+        const cd want = s0 * std::cos(k * 5e-3) / std::cos(k * L) / cd(1, eta);
+        const double sx = valueAt(s, QStringLiteral("solid.sx"), 5, 0.5, 0.5), p = valueAt(s, QStringLiteral("solid.p"), 5, 0.5, 0.5);
+        s.setPhase(M_PI / 2);
+        const double sx90 = valueAt(s, QStringLiteral("solid.sx"), 5, 0.5, 0.5), sy90 = valueAt(s, QStringLiteral("solid.sy"), 5, 0.5, 0.5);
+        s.setPhase(0);
+        const QString said = QStringLiteral("sx %1 Pa, p %2 Pa, at 90° sx %3 Pa and sy %4 Pa; σ0 cos kx / cos kL / (1 + jη) %5%6j Pa")
+                                 .arg(sx).arg(p).arg(sx90).arg(sy90).arg(want.real()).arg(want.imag(), 0, 'g', 6, QLatin1Char('+'));
+        QVERIFY2(std::abs(sx - want.real()) < 1e-3 * std::abs(want) && std::abs(p + want.real() / 3) < 1e-3 * std::abs(want), qPrintable(said));
+        QVERIFY2(std::abs(sx90 + want.imag()) < 1e-3 * std::abs(want) && std::abs(sy90) < 1e-3 * std::abs(want), qPrintable(said));
+        info(said);
+    }
+
+    // A piezoelectric response's stress at its phase: the block of
+    // piezoelectricBlock() given a density, at 1 kHz - far below its
+    // resonance it grows as at rest, -e33 V / C33, and its stress is
+    // nought at the phase 0 and a quarter cycle on (its piezoelectric
+    // stress, the drive, turned with the displacement: taken whole from the
+    // real part at every phase, it read -e33 V/h there).
+    void harmonicPiezoelectricStressAtItsPhase()
+    {
+        const double e33 = 15, C33 = 100e9, V = 10, h = 1e-3;
+        Model m = model3d(0.5);
+        addBox(m, QStringLiteral("pzt"), 0, 0, 0, 1, 1, 1);
+        Node es = m.make(QStringLiteral("electrostatics"));
+        es.props.insert(QStringLiteral("order"), QStringLiteral("1"));
+        const QString et = es.tag;
+        m.add(m.component().tag, es);
+        for (Node& c : m.find(et)->children)
+            if (c.type == QLatin1String("electrostatics/charge")) {
+                c.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+                c.props.insert(QStringLiteral("epsilonr"), QStringLiteral("1000"));
+            }
+        addFeature(m, et, QStringLiteral("electrostatics/ground"), ofSide(QStringLiteral("pzt"), QStringLiteral("bottom")));
+        addFeature(m, et, QStringLiteral("electrostatics/terminal"), ofSide(QStringLiteral("pzt"), QStringLiteral("top")),
+                   {{QStringLiteral("name"), QStringLiteral("top")}, {QStringLiteral("V0"), QStringLiteral("10[V]")}});
+        const QString solid = addSolid(m, 1, {{QStringLiteral("E"), QStringLiteral("100[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0")},
+                                              {QStringLiteral("rho"), QStringLiteral("7500[kg/m^3]")}});
+        for (const char* side : {"left", "front", "bottom"})
+            addFeature(m, solid, QStringLiteral("solid/roller"), ofSide(QStringLiteral("pzt"), QString::fromLatin1(side)));
+        addFeature(m, solid, QStringLiteral("solid/piezo"), rule(R"({"all": true})"),
+                   {{QStringLiteral("es"), QJsonArray{et}}, {QStringLiteral("source"), QStringLiteral("user")}, {QStringLiteral("e"), QStringLiteral("e33=15[C/m^2]")}});
+        for (Node& st : m.root.children)
+            if (st.type == QLatin1String("study")) {
+                for (Node& step : st.children)
+                    if (step.type != QLatin1String("stationary")) step.enabled = false;
+                Node fr = m.make(QStringLiteral("frequency"));
+                fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("1[kHz]"));
+                st.children.push_back(fr);
+            }
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+        Solution3& s = sv.s();
+        const double wantW = -e33 * V / C33, drive = e33 * V / h;
+        const double w = valueAt(s, QStringLiteral("solid.w"), 0.5, 0.5, 1), sz = valueAt(s, QStringLiteral("solid.sz"), 0.5, 0.5, 0.5);
+        s.setPhase(M_PI / 2);
+        const double sz90 = valueAt(s, QStringLiteral("solid.sz"), 0.5, 0.5, 0.5), mises90 = valueAt(s, QStringLiteral("solid.mises"), 0.5, 0.5, 0.5);
+        s.setPhase(0);
+        const QString said = QStringLiteral("top w %1 m (-e33 V / C33 %2 m), sz %3 Pa, at 90° sz %4 Pa and von Mises %5 Pa; e33 V/h %6 Pa")
+                                 .arg(w).arg(wantW).arg(sz).arg(sz90).arg(mises90).arg(drive);
+        QVERIFY2(std::abs(w - wantW) < 1e-4 * std::abs(wantW), qPrintable(said));
+        QVERIFY2(std::abs(sz) < 1e-3 * drive && std::abs(sz90) < 1e-3 * drive && mises90 < 1e-3 * drive, qPrintable(said));
+        info(said);
+    }
+
     // Prestress in the eigenfrequencies: a beam 20 mm long, 1 mm square, E
     // 200 GPa, ν 0, clamped at both ends and its right end pulled (or pushed)
     // 2 µm - σ0 = ±20 MPa along it, a hundredth of its buckling stress. Its

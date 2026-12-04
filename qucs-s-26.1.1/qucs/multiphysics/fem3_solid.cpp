@@ -2394,12 +2394,26 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
             return false;
         }
         x = ldlt.solve(b);
-        // (A resonance undamped: the factors' solve not finite, or not the
-        // system's.)
+        // The solve judged by its backward error |r| / (|A| |x| + |b|): a
+        // stable factorization's residual is rounding's of |A| |x|, and at a
+        // resonance, lightly damped, |x| is large by design - its residual
+        // against |b| alone refused one. With a
+        // damping in each of its domains the system is never singular
+        // (Im xᴴAx = η xᴴKx + ωα xᴴMx > 0); where a domain has none, a
+        // residual not small against |b| is a resonance with no damping.
         const double rb = (A * x - b).norm(), nb = b.norm();
-        if (!x.allFinite() || !(rb <= 1e-6 * std::max(nb, 1e-300))) {
-            *error = tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)")
-                         .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)));
+        const double backward = rb / std::max(A.norm() * x.norm() + nb, 1e-300);
+        bool undamped = false;
+        for (std::size_t d = 0; d < f.domains.size(); ++d)
+            if (f.domains[d] && !(d < D && (kScale[d] > 0 || mScale[d] > 0))) undamped = true;
+        const QString at = formatQuantity(o.frequency, Dim::of(0, 0, -1));
+        if (!x.allFinite() || (undamped && !(rb <= 1e-6 * std::max(nb, 1e-300)))) {
+            *error = undamped ? tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)").arg(name, at)
+                              : tr("%1: its harmonic system at %2 could not be solved (its solve not finite)").arg(name, at);
+            return false;
+        }
+        if (!(backward <= 1e-10)) {
+            *error = tr("%1: its harmonic system at %2 was not solved to rounding (a backward error of %3)").arg(name, at).arg(backward, 0, 'g', 2);
             return false;
         }
         a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(q.neq).arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), ldlt.name());
@@ -2670,8 +2684,19 @@ bool solidStateAt(PointEvaluator3& ev, int f, SolidState& out, bool imaginary)
     if (!m.valid) return false;
     double C6[6][6], S0[6], SP[6];
     m.eval(&ev, C6, S0, SP);
-    if (imaginary)
+    // A harmonic response: no thermal strain in either part (its load left
+    // it out: a static strain, no amplitude); a piezoelectric stress the
+    // drive's amplitude, in phase - at the phase φ shown its real part
+    // SP cos φ, its imaginary part SP sin φ, as the displacement's turn.
+    if (harmonicLayout(s.fields()[std::size_t(f)])) {
+        const double phi = s.phase(), w = imaginary ? std::sin(phi) : std::cos(phi);
+        for (int I = 0; I < 6; ++I) {
+            S0[I] = 0;
+            SP[I] *= w;
+        }
+    } else if (imaginary) {
         for (int I = 0; I < 6; ++I) S0[I] = SP[I] = 0;
+    }
     // Large deformation: the Green-Lagrange strain (engineering shears), its
     // energy ½ E·C E a volume at rest, and the Cauchy stress (1/J) F S Fᵀ.
     if (const auto it = coef.named.find(QStringLiteral("large")); it != coef.named.end() && d >= 0 && d < int(it->second.size()) && it->second[std::size_t(d)].isValid()) {
