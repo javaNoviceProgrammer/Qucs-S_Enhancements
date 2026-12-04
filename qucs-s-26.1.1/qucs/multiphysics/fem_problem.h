@@ -161,6 +161,10 @@ struct SolveOptions {
     /// A mode analysis's: its perfectly matched layers' own modes kept too,
     /// as an eigenmode expansion wants them (its radiation's), not left out.
     bool keepLayers = false;
+    /// A solid's modes: about its stress as solved at rest (the field as it
+    /// is), its geometric stiffness added - a tension raises them, a
+    /// compression lowers them.
+    bool prestress = false;
     /// A mode analysis's mode chosen of those kept (the one shown, evaluated
     /// and lit by default): 0 the first (the highest effective index), 1
     /// the most in the domains tracked, 2 the most TE, 3 the most TM.
