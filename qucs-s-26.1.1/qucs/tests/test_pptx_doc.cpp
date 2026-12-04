@@ -709,6 +709,64 @@ private slots:
         QCOMPARE(ofTheDeck(deck->slide(0).notShown), QStringList{"pictures in EMF, not drawn (a box in their place)"});
     }
 
+    // A picture's Color and Transparency settings, kept as its blip's
+    // effects: its transparency, greyscale, black and white, washout,
+    // duotone, one colour made transparent - on a picture, on a shape
+    // filled with one, on a tiled one and on an SVG.
+    void picturesRecolouredAsPowerPointDoes()
+    {
+        Deck d;
+        QImage red(20, 20, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        d.extra << zip::Entry{QStringLiteral("ppt/media/image1.png"), png(red)};
+        d.extra << zip::Entry{QStringLiteral("ppt/media/image2.svg"),
+                              "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#00ff00\"/></svg>"};
+        const auto pic = [](int id, const QByteArray& rel, const QByteArray& effects, double x, double y) {
+            return "<p:pic><p:nvPicPr><p:cNvPr id=\"" + QByteArray::number(id) + "\" name=\"p\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"" + rel
+                   + "\">" + effects + "</a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>" + xfrm(x, y, 80, 80)
+                   + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>";
+        };
+        Deck::SlideSpec s;
+        s.tree = pic(2, "rP", QByteArray(), 20, 20)
+                 + pic(3, "rP", "<a:alphaModFix amt=\"50000\"/>", 120, 20)
+                 + pic(4, "rP", "<a:grayscl/>", 220, 20)
+                 + pic(5, "rP", "<a:biLevel thresh=\"50000\"/>", 320, 20)
+                 + pic(6, "rP", "<a:lum bright=\"70000\" contrast=\"-70000\"/>", 420, 20)   // Washout
+                 + pic(7, "rP", "<a:duotone><a:prstClr val=\"black\"/><a:srgbClr val=\"00FF00\"/></a:duotone>", 520, 20)
+                 + pic(8, "rP", "<a:clrChange><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"FF0000\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 620, 20)
+                 // In their order: grey, then half transparent.
+                 + pic(9, "rP", "<a:grayscl/><a:alphaModFix amt=\"50000\"/>", 720, 20)
+                 + pic(10, "rS", "<a:grayscl/>", 20, 220)
+                 + pic(11, "rS", "<a:alphaModFix amt=\"25000\"/>", 120, 220)
+                 + shape(12, xfrm(220, 220, 80, 80) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed=\"rP\"><a:alphaModFix amt=\"50000\"/>"
+                                 "</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>")
+                 + shape(13, xfrm(320, 220, 80, 80) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed=\"rP\"><a:grayscl/>"
+                                 "</a:blip><a:tile/></a:blipFill>");
+        s.rels = "<Relationship Id=\"rP\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image1.png\"/>"
+                 "<Relationship Id=\"rS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image2.svg\"/>";
+        d.slides << s;
+        const auto deck = readDeck(d);
+        QVERIFY(deck != nullptr);
+        const QImage image = deck->render(0, 1);
+        const int g = qGray(qRgb(255, 0, 0));   // red's grey: 87
+        const QList<std::pair<QPointF, QColor>> expected{
+            {{60, 60}, QColor(255, 0, 0)},
+            {{160, 60}, QColor(255, 128, 128)},   // half of it, over the white slide
+            {{260, 60}, QColor(g, g, g)},
+            {{360, 60}, QColor(0, 0, 0)},           // darker than the threshold
+            {{460, 60}, QColor(219, 143, 143)},     // (v + 0.7 - 0.5) * 0.3 + 0.5
+            {{560, 60}, QColor(0, g, 0)},           // black to green by its grey
+            {{660, 60}, QColor(255, 255, 255)},     // its red made transparent
+            {{760, 60}, QColor((g + 255) / 2, (g + 255) / 2, (g + 255) / 2)},
+            {{60, 260}, QColor(qGray(qRgb(0, 255, 0)), qGray(qRgb(0, 255, 0)), qGray(qRgb(0, 255, 0)))},
+            {{160, 260}, QColor(191, 255, 191)},
+            {{260, 260}, QColor(255, 128, 128)},
+            {{360, 260}, QColor(g, g, g)},
+        };
+        for (const auto& [where, colour] : expected)
+            QVERIFY2(near(at(image, where), colour, 4), qPrintable(QStringLiteral("at %1, %2: %3, not %4").arg(where.x()).arg(where.y()).arg(str(at(image, where)), str(colour))));
+    }
+
     // What a slide does not draw as PowerPoint does is of two kinds: what
     // the deck holds and Qucs-S cannot draw (an EMF picture), and what this
     // machine has not got (a font). They go in one list, the font's first
@@ -3778,6 +3836,96 @@ private slots:
         QCOMPARE(deck->render(2, 1.0), want);
         QCOMPARE(deck->render(3, 1.0), want);
         QCOMPARE(deck->find(QStringLiteral("β")).size(), 4);
+    }
+
+    /// Outlined letters of many scripts in one run - Arabic, Latin, Hebrew,
+    /// an emoji -, after other text in those scripts: Qt's own text outline
+    /// dereferenced a fallback font it had not loaded (a crash, found by
+    /// random decks). Their outline is still drawn, round the letters.
+    void outlinedLettersOfManyScripts()
+    {
+        Deck d;
+        d.minorFont = "Helvetica";
+        Deck::SlideSpec s;
+        // (As the random deck that found it had them, reduced.)
+        s.tree = QByteArray(
+                     "<p:sp><p:nvSpPr><p:cNvPr/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off/><a:ext/></a:xfrm><a:prstGeom><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:normAutofit fontScale=\"17308140\"/></a:bodyPr><a:lstStyle/><a:p><a:br><a:rPr></a:rPr></a:br><a:r><a:rPr sz=\"inf\"><a:ln><a:solidFill><a:srgbClr/></a:solidFill></a:ln></a:rPr><a:t>اAם😀</a:t></a:r><a:fld><a:rPr i=\"1\"></a:rPr><a:t>1</a:t></a:fld><a:r><a:rPr><a:latin typeface=\"Calibri\"/></a:rPr><a:t></a:t></a:r></a:p></p:txBody></p:sp>"
+                     "<p:sp><p:nvSpPr><p:cNvPr/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off/><a:ext/></a:xfrm><a:prstGeom><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr></a:bodyPr><a:lstStyle/><a:p><a:pPr><a:buFont typeface=\"Wingdings\"/><a:buChar char=\"Ø\"/><a:buSzPct/></a:pPr><a:r><a:rPr></a:rPr><a:t>ם</a:t></a:r></a:p><a:p><a:r><a:rPr></a:rPr><a:t>ا</a:t></a:r></a:p><a:p><a:r><a:rPr baseline=\"14242349\"></a:rPr><a:t>😀</a:t></a:r><a:r><a:rPr sz=\"0\"></a:rPr><a:t></a:t></a:r></a:p></p:txBody></p:sp>"
+                     "<p:sp><p:nvSpPr><p:cNvPr/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off/><a:ext/></a:xfrm><a:prstGeom><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr i=\"1\"></a:rPr><a:t></a:t></a:r></a:p></p:txBody></p:sp>"
+                 )
+                 // And a plain one, to see its outline drawn.
+                 + shape(5, xfrm(100, 300, 600, 200) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run("HIM", "<a:rPr lang=\"en-US\" sz=\"9600\" b=\"1\"><a:ln w=\"38100\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>"
+                                                "<a:noFill/></a:rPr>"))))
+                 // An outlined superscript: its outline raised with it.
+                 + shape(6, xfrm(100, 30, 600, 200) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run("x", "<a:rPr lang=\"en-US\" sz=\"9600\"><a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill></a:rPr>")
+                                   + run("2", "<a:rPr lang=\"en-US\" sz=\"9600\" baseline=\"30000\"><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln>"
+                                              "<a:noFill/></a:rPr>"))));
+        d.slides << s;
+        const auto deck = readDeck(d);
+        QVERIFY(deck != nullptr);
+        const QImage image = deck->render(0, 1);
+        QVERIFY(!image.isNull());
+        const QSize big = deck->pixels(8);
+        QVERIFY(!deck->render(0, 8, QRect(big.width() / 2 - 128, big.height() / 2 - 128, 256, 256)).isNull());
+        // The plain one: red round its letters, the paper inside them.
+        int red = 0, dark = 0;
+        for (int y = 300; y < 500; ++y)
+            for (int x = 100; x < 700; ++x) {
+                const QColor c = image.pixelColor(x, y);
+                red += c.red() > 200 && c.green() < 80 && c.blue() < 80;
+                dark += c.lightness() < 60;
+            }
+        QVERIFY2(red > 1500, qPrintable(QString::number(red)));
+        QCOMPARE(dark, 0);
+        // The superscript's lowest red well above the x's lowest blue.
+        int redBottom = -1, blueBottom = -1;
+        for (int y = 30; y < 230; ++y)
+            for (int x = 100; x < 700; ++x) {
+                const QColor c = image.pixelColor(x, y);
+                if (c.red() > 200 && c.green() < 80 && c.blue() < 80) redBottom = y;
+                if (c.blue() > 200 && c.red() < 80 && c.green() < 80) blueBottom = y;
+            }
+        QVERIFY2(redBottom > 0 && blueBottom > 0 && redBottom < blueBottom - 20, qPrintable(QStringLiteral("%1 %2").arg(redBottom).arg(blueBottom)));
+    }
+
+    /// A colour emoji at PowerPoint's largest size, 4000 points, seen at
+    /// 800 %: Qt draws such a glyph from a picture of it as large as it
+    /// lands, 32,000 pixels square - 4 GB (random decks took 25 to 40 GB).
+    /// Drawn smaller and stretched, it takes little. An autofit's scale past
+    /// 100 % (17,000 % in a random deck) enlarges nothing.
+    void aHugeEmojiTakesLittleMemory()
+    {
+        Deck d;
+        Deck::SlideSpec s;
+        s.tree = shape(2, xfrm(100, 50, 700, 400) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                       text(para(run(QStringLiteral("😀"), "<a:rPr lang=\"en-US\" sz=\"400000\"/>"))
+                            + para(run("WWWW", "<a:rPr lang=\"en-US\" spc=\"-99999999999\"/>"))
+                            + para(run("WWWW", "<a:rPr lang=\"en-US\" spc=\"99999999999\"/>")),
+                            "<a:bodyPr><a:normAutofit fontScale=\"17308140\"/></a:bodyPr>"));
+        d.slides << s;
+        const auto deck = readDeck(d);
+        QVERIFY(deck != nullptr);
+        const long before = residentMB();
+        const QSize big = deck->pixels(8);
+        for (int y = 0; y < big.height(); y += big.height() / 4)
+            QVERIFY(!deck->render(0, 8, QRect(big.width() / 4, y, 512, 512)).isNull());
+        QVERIFY(!deck->render(0, 1).isNull());
+        const long grown = residentMB() - before;
+        QVERIFY2(grown < 1000, qPrintable(QString::number(grown)));
+
+        // An autofit's scale is a shrink: past 100 %, the text as it is.
+        Deck e;
+        for (const QByteArray& fit : {QByteArray("<a:normAutofit fontScale=\"200000\"/>"), QByteArray()}) {
+            Deck::SlideSpec t;
+            t.tree = shape(2, xfrm(100, 50, 700, 400) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                           text(para(run("Hi", "<a:rPr lang=\"en-US\" sz=\"4000\"/>")), "<a:bodyPr>" + fit + "</a:bodyPr>"));
+            e.slides << t;
+        }
+        const auto two = readDeck(e);
+        QVERIFY(two != nullptr);
+        QCOMPARE(two->render(0, 1), two->render(1, 1));
     }
 
     /// Text placed and coloured as PowerPoint places and colours it: tab
