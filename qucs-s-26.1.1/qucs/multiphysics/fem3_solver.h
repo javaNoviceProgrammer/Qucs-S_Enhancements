@@ -121,8 +121,10 @@ public:
     void select(int i);
     /// The fields and globals as they are now, kept as a snapshot at time()
     /// (\a frequencyDomain: a Frequency Domain step's, at frequency()).
-    /// (\a mode: an Eigenfrequency step's mode, its number lowest 1; 0 none.)
-    void addSnapshot(bool frequencyDomain = false, int mode = 0);
+    /// (\a mode: an Eigenfrequency step's mode, its number lowest 1; 0 none.
+    /// \a atRest: a step at rest's after a step not in time - not an output
+    /// time.)
+    void addSnapshot(bool frequencyDomain = false, int mode = 0, bool atRest = false);
     /// The last snapshot made again of the fields as they are now (a step at
     /// rest after one in time).
     void replaceLastSnapshot();
@@ -157,6 +159,18 @@ public:
     /// snapshot as the step keeps it, whatever later steps solve.
     bool snapshotMode(int i) const { return snapshotModeNumber(i) > 0; }
     int snapshotModeNumber(int i) const { return i >= 0 && i < int(a_snapshots.size()) ? a_snapshots[std::size_t(i)].mode : 0; }
+    /// Whether snapshot \a i is a step at rest's kept of its own (after a
+    /// mode or a Frequency Domain step's - not an output time).
+    bool snapshotAtRest(int i) const { return i >= 0 && i < int(a_snapshots.size()) && a_snapshots[std::size_t(i)].atRest; }
+    /// Its output times: the snapshots neither a mode, a Frequency Domain
+    /// step's nor a step at rest's of its own.
+    std::vector<int> outputTimes() const
+    {
+        std::vector<int> out;
+        for (int i = 0; i < int(a_snapshots.size()); ++i)
+            if (const Snapshot& s = a_snapshots[std::size_t(i)]; s.mode == 0 && !s.frequencyDomain && !s.atRest) out.push_back(i);
+        return out;
+    }
     /// The snapshot a study shows at its end: its last, or where that is a
     /// mode, the lowest of its step's (-1: none).
     int endSnapshot() const
@@ -297,6 +311,7 @@ private:
         double frequency = 0;
         bool frequencyDomain = false;                             // a Frequency Domain step's
         int mode = 0;                                             // an Eigenfrequency step's mode's number (0: none)
+        bool atRest = false;                                      // a step at rest's of its own, not an output time
         std::vector<std::vector<double>> values;                  // by field
         std::vector<std::vector<Field3::Terminal>> terminals;     // by field
         std::vector<std::vector<std::vector<double>>> matrices;   // by field

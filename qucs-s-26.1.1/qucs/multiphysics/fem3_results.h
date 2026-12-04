@@ -148,9 +148,15 @@ struct Instance3 {
 using Solutions3 = std::vector<std::shared_ptr<Solution3>>;
 /// Every instance of \a set - each point of its sweep, each output time -
 /// or (\a all false) the one asked: point \a point (from 1; 0 the last),
-/// output time \a time (empty: the last; else the nearest). A time that does
-/// not read: none, and why in \a error.
+/// output time \a time (empty: the snapshot the study ends on; else the
+/// nearest output time). A time that does not read: none, and why in
+/// \a error.
 std::vector<Instance3> instances3(const Solutions3& set, bool all, int point = 0, const QString& time = {}, QString* error = nullptr);
+
+/// Where a study in time's solution \a s ends when that is not its last
+/// output time - a mode, a Frequency Domain step's frequency, a step at
+/// rest's -, said; empty where it is.
+QString studyEnd3(const Solution3& s);
 /// The solution of \a at, its output time selected (null: none).
 Solution3* select3(const Solutions3& set, const Instance3& at);
 
