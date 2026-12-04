@@ -2898,10 +2898,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     // rest.
     // (An Eigenfrequency step's, the study's last: its lowest mode; a step
     // after one, its own.)
-    if (s->snapshotCount() > 0) {
-        const int last = s->snapshotCount() - 1;
-        s->select(last - std::max(s->snapshotModeNumber(last) - 1, 0));
-    }
+    if (s->snapshotCount() > 0) s->select(s->endSnapshot());
     else
         for (auto& p : problems)
             if (p->field().solved) p->setGlobals();

@@ -4386,6 +4386,23 @@ int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
     return k;
 }
 
+/// 3D solution \a s's last frequency's snapshot (-1: none).
+int lastInFrequency3(const Solution3& s)
+{
+    for (int i = s.snapshotCount() - 1; i >= 0; --i)
+        if (snapshotInFrequency3(s, i)) return i;
+    return -1;
+}
+
+/// 3D solution \a s's last snapshot in time - neither a mode nor a
+/// Frequency Domain step's -, or its last where none is.
+int lastInTime3(const Solution3& s)
+{
+    for (int i = s.snapshotCount() - 1; i >= 0; --i)
+        if (!s.snapshotMode(i) && !s.snapshotFrequencyDomain(i)) return i;
+    return s.snapshotCount() - 1;
+}
+
 /// Mode \a mode (from 1) of 3D solution \a s's last Eigenfrequency step:
 /// its snapshot, or -1 with \a why.
 int snapshotOfMode3(const Solution3& s, int mode, QString* why)
@@ -4413,8 +4430,19 @@ int snapshotOfMode3(const Solution3& s, int mode, QString* why)
 QString timeRefused3(const Solution3& s)
 {
     if (s.snapshotCount() == 0 || s.timeDependent) return {};
-    if (hasModes3(s)) return QCoreApplication::translate("QucsControl", "'time': the study solved is an Eigenfrequency study's - its modes are 'mode'");
-    return QCoreApplication::translate("QucsControl", "'time': the study solved is in frequency, not in time - its frequencies are 'frequency'");
+    int modes = 0, frequencies = 0;
+    for (int i = 0; i < s.snapshotCount(); ++i) {
+        modes += s.snapshotMode(i) ? 1 : 0;
+        frequencies += snapshotInFrequency3(s, i) ? 1 : 0;
+    }
+    if (modes == s.snapshotCount())
+        return QCoreApplication::translate("QucsControl", "'time': the study solved is an Eigenfrequency study's - its modes are 'mode'");
+    if (frequencies == s.snapshotCount() || modes == 0)
+        return QCoreApplication::translate("QucsControl", "'time': the study solved is in frequency, not in time - its frequencies are 'frequency'");
+    // (Steps of more than one kind, none in time.)
+    return frequencies > 0
+               ? QCoreApplication::translate("QucsControl", "'time': the study solved has no step in time - its modes are 'mode', its frequencies 'frequency'")
+               : QCoreApplication::translate("QucsControl", "'time': the study solved has no step in time - its modes are 'mode'");
 }
 
 } // namespace
@@ -4468,8 +4496,10 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
         std::vector<Instance3> each;
         for (Instance3 in : at) {
             if (!each.empty() && each.back().point == in.point) continue;
-            QString whyNot;
-            in.snapshot = snapshotAtFrequency3(*set[std::size_t(in.point)], time, &whyNot);
+            // (None given: its last frequency's.)
+            QString whyNot = tr("the solution has no frequency's snapshot");
+            const Solution3& sp = *set[std::size_t(in.point)];
+            in.snapshot = time.trimmed().isEmpty() ? lastInFrequency3(sp) : snapshotAtFrequency3(sp, time, &whyNot);
             if (in.snapshot < 0) return errorResult(tr("'frequency' %1: %2").arg(time, whyNot));
             if (all) {
                 const QString f = formatQuantity(set[std::size_t(in.point)]->snapshotFrequency(in.snapshot), Dim::of(0, 0, -1));
@@ -4479,6 +4509,10 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
         }
         at = std::move(each);
     }
+    // ('time' given empty, not all: the last output time at each point -
+    // not a mode nor a Frequency Domain step's after it.)
+    if (!all && !hasMode && args.contains(QLatin1String("time")) && !args.contains(QLatin1String("frequency")) && time.trimmed().isEmpty())
+        for (Instance3& in : at) in.snapshot = lastInTime3(*set[std::size_t(in.point)]);
     if (hasMode) {
         // (That mode alone, at each point.)
         std::vector<Instance3> each;
@@ -4683,11 +4717,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         const QString text = v.isDouble() ? formatNumber(v.toDouble(), 15) : v.toString();
         QString why;
         // (None given: its last frequency's.)
-        int k = -1;
-        if (!text.trimmed().isEmpty()) k = snapshotAtFrequency3(*s, text, &why);
-        else
-            for (int i = 0; i < s->snapshotCount(); ++i)
-                if (snapshotInFrequency3(*s, i)) k = i;
+        const int k = text.trimmed().isEmpty() ? lastInFrequency3(*s) : snapshotAtFrequency3(*s, text, &why);
         if (k < 0) return errorResult(tr("'frequency' %1: %2").arg(text, why));
         doc->setShownTime(k);
     }
@@ -4696,7 +4726,9 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
     if (args.contains(QLatin1String("time")) && doc->solution() && doc->solution()->snapshotCount() > 0) {
         const QJsonValue v = args.value(QLatin1String("time"));
         const QString text = v.isDouble() ? formatNumber(v.toDouble(), 15) : v.toString();
-        if (text.trimmed().isEmpty()) doc->setShownTime(doc->solution()->snapshotCount() - 1);
+        // (Empty: the last output time - not a mode nor a Frequency Domain
+        // step's after it.)
+        if (text.trimmed().isEmpty()) doc->setShownTime(lastInTime3(*doc->solution()));
         else {
             QString why;
             const std::optional<double> t = evaluateConstant(text, doc->parameters()->scope, Dim::of(0, 0, 1), &why);
