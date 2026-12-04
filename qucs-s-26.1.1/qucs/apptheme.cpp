@@ -515,8 +515,12 @@ QString menuButtonRules(const QString& selector)
     // its own - the button's, hovered or pressed, is round all of it: a
     // style's frame of the part (Fusion's, macOS's) would show at rest. The
     // arrow as small as Fusion draws it: the macOS style fills the rect.
+    // Three pixels on the left: the icon then as far from the border there
+    // as from the arrow's part (the style keeps a pixel more on that side,
+    // two on this); with the toolbars' own padding (none on macOS's main
+    // window) it sat three pixels left of the middle.
     constexpr int part = 14, arrow = 8;
-    return QStringLiteral("%1[popupMode=\"1\"] { padding-right: %2px; }"
+    return QStringLiteral("%1[popupMode=\"1\"] { padding-left: 3px; padding-right: %2px; }"
                           "%1[popupMode=\"1\"]::menu-button { width: %3px; border: none; }"
                           "%1[popupMode=\"1\"]::menu-arrow { width: %4px; height: %4px; }")
         .arg(selector)
