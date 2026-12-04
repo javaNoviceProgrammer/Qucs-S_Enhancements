@@ -3803,10 +3803,9 @@ QList<NodeKind> makeKinds()
                        Spaces::TwoD),
               expr(QStringLiteral("fshift"), tr("Search about (solid)"), QStringLiteral("Hz"), QStringLiteral("0[Hz]"),
                    tr("A solid's: a frequency, the modes nearest it (0: the lowest)")),
-              inSpaces(flag(QStringLiteral("prestress"), tr("Prestressed"), false,
-                            tr("The solid solved at rest first, its loads' stress stiffening it - K + Kσ, a string's tension: "
-                               "a tension raises its frequencies, a compression lowers them (to nought where it buckles)")),
-                       Spaces::ThreeD),
+              flag(QStringLiteral("prestress"), tr("Prestressed"), false,
+                   tr("A solid's: solved at rest first, its loads' stress stiffening it - K + Kσ, a string's tension: "
+                      "a tension raises its frequencies, a compression lowers them (to nought where it buckles)")),
               inSpaces(integer(QStringLiteral("keep"), tr("Mode kept for the steps after"), 0,
                                tr("The mode a laser's step after it lases in: its number of those found (0: the one of highest Q)")),
                        Spaces::TwoD),

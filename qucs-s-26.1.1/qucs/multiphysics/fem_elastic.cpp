@@ -106,6 +106,11 @@ private:
     /// where a domain has no density.
     bool elementMasses(QString* error);
     bool solveHarmonic(const SolveOptions& o, QString* error);
+    /// The geometric stiffness of the stress as solved (the field as it
+    /// is), by element and one component's: ∫ ∇Niᵀ σ0 ∇Nj in the plane's
+    /// stresses, about the axis its hoop stress's σθθ Ni Nj / r² too
+    /// (the radial component's alone).
+    void geometricStiffness(std::vector<double>& Kg, std::vector<double>& Khoop) const;
     /// The strain energy ∫ Ws of the field as it is.
     void strainEnergy();
     bool buildEquations(QString* error);
@@ -1132,6 +1137,16 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     if (!a_patternReady && !buildEquations(error)) return -1;
     elementMatrices(false);
     if (!elementMasses(error)) return -1;
+    // Prestressed: its geometric stiffness, of the stress as solved at rest
+    // (before its modes take the field).
+    std::vector<double> Kg, Khoop;
+    if (o.prestress) {
+        if (!fld.solved || fld.values.size() < std::size_t(2 * nn) || (!fld.extra.empty() && fld.extra.front() != 0)) {
+            *error = tr("%1: prestressed, but not solved at rest first").arg(name);
+            return -1;
+        }
+        geometricStiffness(Kg, Khoop);
+    }
     // Its stiffness (what holds it: those dofs nought; an oblique roller's
     // springs) and its consistent mass, each component's own.
     using T = Eigen::Triplet<double>;
@@ -1141,6 +1156,8 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
         const double* K = &a_K[std::size_t(t) * std::size_t(m * m)];
         const double* M = &a_M[std::size_t(t) * std::size_t(per * per)];
+        const double* G = Kg.empty() ? nullptr : &Kg[std::size_t(t) * std::size_t(per * per)];
+        const double* H = Khoop.empty() ? nullptr : &Khoop[std::size_t(t) * std::size_t(per * per)];
         const int* dofs = sp.dofs(t);
         for (int a = 0; a < m; ++a) {
             const int qa = a_eq[std::size_t((a % 2) * nn + dofs[a / 2])];
@@ -1148,8 +1165,14 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
             for (int b = 0; b < m; ++b) {
                 const int qb = a_eq[std::size_t((b % 2) * nn + dofs[b / 2])];
                 if (qb < 0) continue;
-                tk.emplace_back(qa, qb, K[a * m + b]);
-                if (a % 2 == b % 2) tm.emplace_back(qa, qb, M[(a / 2) * per + b / 2]);
+                double k = K[a * m + b];
+                if (a % 2 == b % 2) {
+                    const int ij = (a / 2) * per + b / 2;
+                    tm.emplace_back(qa, qb, M[ij]);
+                    if (G) k += G[ij];
+                    if (H && a % 2 == 0) k += H[ij];
+                }
+                tk.emplace_back(qa, qb, k);
             }
         }
     }
@@ -1233,13 +1256,64 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     return int(a_modes.size());
 }
 
+void ElasticProblem::geometricStiffness(std::vector<double>& Kg, std::vector<double>& Khoop) const
+{
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const int per = sp.perElement();
+    const int nt = sp.elements();
+    const bool axi = a_s.axisymmetric();
+    // (Its stresses as its variables have them: thermal and piezoelectric
+    // ones in, as solved.)
+    const QString p = fld.tag + QLatin1Char('.');
+    const Expression sxx = Expression::compile(p + (axi ? QStringLiteral("sr") : QStringLiteral("sx")), a_s.pointScope());
+    const Expression syy = Expression::compile(p + (axi ? QStringLiteral("sz") : QStringLiteral("sy")), a_s.pointScope());
+    const Expression sxy = Expression::compile(p + (axi ? QStringLiteral("srz") : QStringLiteral("sxy")), a_s.pointScope());
+    const Expression shoop = axi ? Expression::compile(p + QStringLiteral("sphi"), a_s.pointScope()) : Expression();
+    Kg.assign(std::size_t(nt) * std::size_t(per * per), 0.0);
+    if (axi) Khoop.assign(Kg.size(), 0.0);
+    else Khoop.clear();
+    parallelFor(nt, [&](int begin, int end) {
+        PointEvaluator ev(a_s);
+        Shape s;
+        double gx[6], gy[6];
+        for (int t = begin; t < end; ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+            double* G = &Kg[std::size_t(t) * std::size_t(per * per)];
+            double* H = axi ? &Khoop[std::size_t(t) * std::size_t(per * per)] : nullptr;
+            for (const auto& q : triangleRule(sp.curved(t) || axi ? 5 : sp.order() == 1 ? 2 : 4).points) {
+                shapeAt(sp.order(), q[0], q[1], s);
+                const Space::Map map = sp.map(t, q[0], q[1]);
+                ev.moveTo(t, q[0], q[1]);
+                const double a = ev.eval(sxx), b = ev.eval(syy), c = ev.eval(sxy);
+                if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) continue;
+                const double w = q[2] * std::abs(map.det) * a_s.weight(map.x);
+                for (int i = 0; i < per; ++i) Space::gradient(map, s.dxi[i], s.deta[i], gx[i], gy[i]);
+                for (int i = 0; i < per; ++i) {
+                    const double sgx = a * gx[i] + c * gy[i], sgy = c * gx[i] + b * gy[i];
+                    for (int j = 0; j < per; ++j) G[i * per + j] += w * (sgx * gx[j] + sgy * gy[j]);
+                }
+                if (H) {
+                    const double r = map.x.x(), h = ev.eval(shoop);
+                    if (!(r > 0) || !std::isfinite(h)) continue;
+                    for (int i = 0; i < per; ++i)
+                        for (int j = 0; j < per; ++j) H[i * per + j] += w * h * s.n[i] * s.n[j] / (r * r);
+                }
+            }
+        }
+    });
+}
+
 void ElasticProblem::selectMode(int k)
 {
     if (k < 0 || k >= int(a_modes.size())) return;
     Field& fld = field();
     fld.values = a_modes[std::size_t(k)];
-    // (A mode's strain alone: no free strain in its stress.)
-    fld.extra.assign(1, 1.0);
+    // (A mode's strain alone: no free strain in its stress. Its frequency
+    // after, signed: below 0 ω² below 0.)
+    fld.extra = {1.0, a_modeFrequencies[std::size_t(k)]};
     fld.solved = true;
     a_s.setMode(k + 1);
     a_s.setFrequency(std::max(a_modeFrequencies[std::size_t(k)], 0.0));

@@ -6,8 +6,10 @@
  *                        mechanics (a cantilever, Lamé's thick cylinder
  *                        about its axis, thermal expansion free and held;
  *                        natural frequencies of a cantilever, a free beam
- *                        and a rod about its axis; a bar's harmonic
- *                        response, damped three ways),
+ *                        and a rod about its axis, prestressed - a beam
+ *                        pulled, pushed and buckled, a rod stretched, a
+ *                        ring under pressure; a bar's harmonic response,
+ *                        damped three ways),
  *                        a spherical capacitor about its axis, sweeps that
  *                        mesh again or not, cut lines, DXF and SVG drawings
  *
@@ -133,6 +135,7 @@ private slots:
     void radiation();
     void cantilever();
     void solidEigenfrequencies();
+    void solidPrestress();
     void solidHarmonic();
     void solidMassNeeded();
     void thickCylinder();
@@ -448,6 +451,169 @@ void TestFemPhysics::solidEigenfrequencies()
     }
     // The steps after see the lowest.
     QVERIFY(r.solution->snapshotChosen(0));
+}
+
+void TestFemPhysics::solidPrestress()
+{
+    // A beam 20 mm long, 1 mm deep, in plane stress, ν 0, clamped at both
+    // ends and its right end pulled (or pushed) 2 µm - σ0 = ±20 MPa along
+    // it. Each bending mode's ω² moves by σ0/ρ ∫φ'²/∫φ², φ the clamped
+    // beam's mode (Euler-Bernoulli): the half-difference of the tension's
+    // and the compression's (its second order gone) to 1 %, the tension's
+    // up and the compression's down. Not prestressed, the same pull leaves
+    // its frequencies as they are. Turned 30° and pulled along itself, its
+    // stress in the model's axes has a shear - the same shift. Pushed past
+    // its buckling (2 GPa, its Euler stress 1.6 GPa) its first mode's ω² is
+    // below 0: at 0 Hz, said.
+    const double L = 20e-3, E = 200e9, rho = 7850, s0 = 20e6;
+    double shift[2];
+    for (int k = 0; k < 2; ++k) {
+        const double bL = k == 0 ? 4.730040744862704 : 7.853204624095838, b = bL / L;
+        const double sg = (std::cosh(bL) - std::cos(bL)) / (std::sinh(bL) - std::sin(bL));
+        auto phi = [&](double x) { return std::cosh(b * x) - std::cos(b * x) - sg * (std::sinh(b * x) - std::sin(b * x)); };
+        auto dphi = [&](double x) { return b * (std::sinh(b * x) + std::sin(b * x) - sg * (std::cosh(b * x) - std::cos(b * x))); };
+        double i1 = 0, i0 = 0;
+        const int N = 2000;
+        for (int j = 0; j <= N; ++j) {
+            const double x = L * j / N, w = (j == 0 || j == N) ? 1 : (j % 2 ? 4 : 2);
+            i1 += w * dphi(x) * dphi(x);
+            i0 += w * phi(x) * phi(x);
+        }
+        shift[k] = s0 / rho * i1 / i0;
+    }
+    struct Modes {
+        std::vector<double> w2;
+        QStringList warnings;
+        double omega2 = NAN, freq = NAN;
+    };
+    auto beam = [&](double u0, bool prestress, double turned = 0) {
+        const double c = std::cos(turned * M_PI / 180), sn = std::sin(turned * M_PI / 180);
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+            {"type": "rectangle", "name": "beam", "size": ["20", "1"], "rotation": "%3"}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [
+              {"type": "fixed", "selection": {"of": ["beam"], "side": "left"}},
+              {"type": "displacement", "x": true, "y": true, "u0": "%1[um]", "v0": "%4[um]", "selection": {"of": ["beam"], "side": "right"}}]}],
+            "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 2, "prestress": %2}]}]})json")
+                                    .arg(c * u0 * 1e6, 0, 'g', 17)
+                                    .arg(prestress ? QStringLiteral("true") : QStringLiteral("false"))
+                                    .arg(turned, 0, 'g', 17)
+                                    .arg(sn * u0 * 1e6, 0, 'g', 17)
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        Modes out;
+        if (!r.error.isEmpty()) {
+            qWarning("%s", qPrintable(r.error));
+            return out;
+        }
+        for (int k = 0; k < r.solution->snapshotCount(); ++k) {
+            r.solution->select(k);
+            if (k == 0) {
+                out.omega2 = global(r, QStringLiteral("solid.omega2"));
+                out.freq = global(r, QStringLiteral("solid.freq"));
+            }
+            out.w2.push_back(global(r, QStringLiteral("solid.omega2")));
+        }
+        out.warnings = r.study.warnings;
+        return out;
+    };
+    const double u0 = s0 * L / E;
+    const Modes rest = beam(0, true), pulled = beam(u0, true), pushed = beam(-u0, true), plain = beam(u0, false);
+    QVERIFY(rest.w2.size() == 2 && pulled.w2.size() == 2 && pushed.w2.size() == 2 && plain.w2.size() == 2);
+    for (int k = 0; k < 2; ++k) {
+        const double up = pulled.w2[std::size_t(k)] - rest.w2[std::size_t(k)], down = pushed.w2[std::size_t(k)] - rest.w2[std::size_t(k)];
+        const double first = 0.5 * (up - down);
+        const QString said = QStringLiteral("mode %1: ω² %2 at rest, %3 pulled, %4 pushed; first order %5 against %6 (%7)")
+                                 .arg(k + 1).arg(rest.w2[std::size_t(k)]).arg(pulled.w2[std::size_t(k)]).arg(pushed.w2[std::size_t(k)]).arg(first)
+                                 .arg(shift[k]).arg(first / shift[k] - 1);
+        qInfo("%s", qPrintable(said));
+        QVERIFY2(up > 0 && down < 0 && std::abs(first - shift[k]) < 1e-2 * shift[k], qPrintable(said));
+        QVERIFY2(std::abs(plain.w2[std::size_t(k)] - rest.w2[std::size_t(k)]) < 1e-8 * rest.w2[std::size_t(k)], qPrintable(said));
+    }
+    {
+        const Modes still = beam(0, true, 30), along = beam(u0, true, 30), against = beam(-u0, true, 30);
+        QVERIFY(still.w2.size() == 2 && along.w2.size() == 2 && against.w2.size() == 2);
+        const double first = 0.5 * (along.w2[0] - against.w2[0]);
+        const QString said = QStringLiteral("turned 30°: ω² %1 at rest (unturned %2), first order %3 against %4 (%5)")
+                                 .arg(still.w2[0]).arg(rest.w2[0]).arg(first).arg(shift[0]).arg(first / shift[0] - 1);
+        qInfo("%s", qPrintable(said));
+        QVERIFY2(std::abs(still.w2[0] - rest.w2[0]) < 1e-2 * rest.w2[0] && std::abs(first - shift[0]) < 1e-2 * shift[0], qPrintable(said));
+    }
+    const Modes buckled = beam(-2e9 * L / E, true);
+    QVERIFY(!buckled.w2.empty());
+    QVERIFY2(buckled.omega2 < 0 && buckled.freq == 0, qPrintable(QStringLiteral("ω² %1, f %2").arg(buckled.omega2).arg(buckled.freq)));
+    QVERIFY2(buckled.warnings.join(QLatin1Char('\n')).contains(QLatin1String("buckled")), qPrintable(buckled.warnings.join(QLatin1Char('\n'))));
+
+    // About the axis, a rod (ν 0) held at z = 0 and its top stretched by a
+    // tenth: σ0 = E/10 along it, its longitudinal modes (top and bottom held)
+    // √(1 + σ0/E) times those at rest - exactly, on any mesh.
+    auto rod = [&](double stretch) {
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
+            {"type": "rectangle", "name": "rod", "size": ["1", "100"]}],
+            "materials": [{"label": "m", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "features": [
+              {"type": "fixed", "selection": {"of": ["rod"], "side": "bottom"}},
+              {"type": "displacement", "x": false, "y": true, "v0": "%1[mm]", "selection": {"of": ["rod"], "side": "top"}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "1"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 2, "prestress": true}]}]})json")
+                                    .arg(stretch * 100, 0, 'g', 17)
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        std::vector<double> f;
+        if (!r.error.isEmpty()) qWarning("%s", qPrintable(r.error));
+        else
+            for (int k = 0; k < r.solution->snapshotCount(); ++k) f.push_back(r.solution->snapshotFrequency(k));
+        return f;
+    };
+    const std::vector<double> still = rod(0), stretched = rod(0.1);
+    QVERIFY(still.size() == 2 && stretched.size() == 2);
+    for (int k = 0; k < 2; ++k)
+        QVERIFY2(std::abs(stretched[std::size_t(k)] / still[std::size_t(k)] - std::sqrt(1.1)) < 1e-6,
+                 qPrintable(QStringLiteral("mode %1: %2 Hz stretched, %3 Hz at rest").arg(k + 1).arg(stretched[std::size_t(k)]).arg(still[std::size_t(k)])));
+
+    // About the axis, a ring 10 to 10.5 mm, 1 mm tall, ν 0, under ±100 MPa
+    // inside: its breathing mode's ω² moves by its hoop stress's ∫σθ/r² r dr
+    // over ρ ∫r dr - Lamé's σθ = p a²/(b² - a²) (1 + b²/r²) -, its radial
+    // motion nearly the same across its wall: the hoop term σθ (u/r)² of
+    // the strain's second order. The half-difference to 1 %.
+    const double a = 0.01, b = 0.0105, pin = 100e6;
+    double num = 0, den = 0;
+    {
+        const int N = 2000;
+        for (int j = 0; j <= N; ++j) {
+            const double r = a + (b - a) * j / N, w = (j == 0 || j == N) ? 1 : (j % 2 ? 4 : 2);
+            const double hoop = pin * a * a / (b * b - a * a) * (1 + b * b / (r * r));
+            num += w * hoop / r;
+            den += w * rho * r;
+        }
+    }
+    const double ringShift = num / den;
+    auto ring = [&](double p) {
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
+            {"type": "rectangle", "name": "ring", "position": ["10", "0"], "size": ["0.5", "1"]}],
+            "materials": [{"label": "m", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "features": [
+              {"type": "roller", "selection": {"of": ["ring"], "side": "bottom"}},
+              {"type": "load", "kind": "pressure", "p": "%1[MPa]", "selection": {"of": ["ring"], "side": "left"}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.1"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 1, "prestress": true}]}]})json")
+                                    .arg(p / 1e6, 0, 'g', 17)
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        if (!r.error.isEmpty()) {
+            qWarning("%s", qPrintable(r.error));
+            return double(NAN);
+        }
+        return std::pow(2 * M_PI * r.solution->snapshotFrequency(0), 2);
+    };
+    const double w0 = ring(0), wp = ring(pin), wm = ring(-pin);
+    const double firstRing = 0.5 * (wp - wm);
+    const QString said = QStringLiteral("ring: ω² %1 at rest (%2 Hz, E/ρR² %3 Hz), first order %4 against %5 (%6)")
+                             .arg(w0).arg(std::sqrt(w0) / (2 * M_PI)).arg(std::sqrt(E / rho) / (2 * M_PI * 0.01025)).arg(firstRing).arg(ringShift)
+                             .arg(firstRing / ringShift - 1);
+    qInfo("%s", qPrintable(said));
+    QVERIFY2(wp > w0 && wm < w0 && std::abs(firstRing - ringShift) < 1e-2 * ringShift, qPrintable(said));
 }
 
 void TestFemPhysics::solidHarmonic()

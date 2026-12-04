@@ -3305,30 +3305,50 @@ bool solidModes(Step& st, const std::vector<int>& solids, const std::vector<int>
         *error = tr("cancelled");
         return false;
     }
-    if (!others.empty() && !solveTogether(st, others, [&](int) { return st.options; }, false, error)) return false;
-    if (!solvedBefore(st, others, error)) return false;
+    // Prestressed: the solid solved at rest first too (with what it reads),
+    // its stress the geometric stiffness's.
+    const bool prestress = node.flag(QStringLiteral("prestress"));
+    std::vector<int> atRest = others;
+    if (prestress) atRest.push_back(solids.front());
+    if (!atRest.empty() && !solveTogether(st, atRest, [&](int) { return st.options; }, false, error)) return false;
+    if (!solvedBefore(st, atRest, error)) return false;
     s.frequencyDomain = true;
     s.modeAnalysis = true;
     s.eigenfrequencies = true;
     detail::Problem& e = *st.problems[std::size_t(solids.front())];
-    const int found = e.solveModes(st.options, count, shift, error);
+    SolveOptions mo = st.options;
+    mo.prestress = prestress;
+    if (prestress) s.log << tr("%1: prestressed - %2 solved at rest first, its stress stiffening its modes").arg(node.name(), e.field().tag);
+    const int found = e.solveModes(mo, count, shift, error);
     if (found < 0) return false;
     if (found == 0) *warnings << tr("%1: no eigenfrequency found").arg(node.name());
     const QString tag = e.field().tag + QLatin1Char('.');
+    // (A frequency below 0: ω² below 0, buckled - its prestress past a
+    // critical load; its frequency 0, said, ω² kept.)
     const auto globals = [&](int k) {
         e.selectMode(k);
         for (auto& p : st.problems) p->setGlobals();
-        const double fk = s.frequency();
-        s.setGlobal(tag + QStringLiteral("freq"), fk, Dim::of(0, 0, -1), tr("eigenfrequency"));
-        s.setGlobal(tag + QStringLiteral("omega"), 2 * M_PI * fk, Dim::of(0, 0, -1), tr("angular eigenfrequency"));
-        s.setGlobal(tag + QStringLiteral("omega2"), std::pow(2 * M_PI * fk, 2), Dim::of(0, 0, -2), tr("its eigenvalue ω²"));
+        const std::vector<double>& extra = e.field().extra;
+        const double fk = extra.size() > 1 ? extra[1] : s.frequency(), shown = std::max(fk, 0.0);
+        const double w2 = (fk < 0 ? -1.0 : 1.0) * std::pow(2 * M_PI * fk, 2);
+        s.setGlobal(tag + QStringLiteral("freq"), shown, Dim::of(0, 0, -1), tr("eigenfrequency"));
+        s.setGlobal(tag + QStringLiteral("omega"), 2 * M_PI * shown, Dim::of(0, 0, -1), tr("angular eigenfrequency"));
+        s.setGlobal(tag + QStringLiteral("omega2"), w2, Dim::of(0, 0, -2), tr("its eigenvalue ω² (below 0: buckled)"));
         s.setGlobal(tag + QStringLiteral("mode"), double(k + 1), Dim(), tr("the mode's number, lowest first"));
         return fk;
     };
     for (int k = 0; k < found; ++k) {
         const double fk = globals(k);
         s.addSnapshot();
-        s.log << tr("%1: mode %2 at %3").arg(node.name()).arg(k + 1).arg(formatQuantity(fk, Dim::of(0, 0, -1), 6));
+        if (fk < 0) {
+            const QString said = tr("%1: mode %2 has ω² = %3 below 0 - buckled, its prestress past a critical load (shown at 0 Hz)")
+                                     .arg(node.name())
+                                     .arg(k + 1)
+                                     .arg(formatQuantity(-std::pow(2 * M_PI * fk, 2), Dim::of(0, 0, -2), 4));
+            s.log << said;
+            *warnings << said;
+        } else
+            s.log << tr("%1: mode %2 at %3").arg(node.name()).arg(k + 1).arg(formatQuantity(fk, Dim::of(0, 0, -1), 6));
     }
     // (The lowest the one the steps after see, and its globals said.)
     if (found > 0) {
