@@ -1626,22 +1626,24 @@ void Multiphysics3DDoc::fillTimeChoices()
     // (An RF solve's spectral snapshots in Hz.)
     const bool hertz = spectral && a_solution->inHertz;
     // (Steps of more than one kind: each item saying its own.)
-    const bool mixed = !spectral && modes < n && frequencies < n && modes + frequencies + rests > 0;
-    a_timeLabel->setText(hertz              ? tr("Frequency:")
+    // (A spectrum's with a step at rest's after it: mixed too.)
+    const bool mixed = rests > 0 || (!spectral && modes < n && frequencies < n && modes + frequencies > 0);
+    a_timeLabel->setText(mixed              ? tr("Solution:")
+                         : hertz            ? tr("Frequency:")
                          : spectral         ? tr("Wavelength:")
                          : modes == n       ? tr("Eigenfrequency:")
                          : frequencies == n ? tr("Frequency:")
-                         : mixed            ? tr("Solution:")
                                             : tr("Time:"));
     for (int i = 0; i < n; ++i) {
         const QString f = formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1));
         // (A step at rest's among modes or frequencies, not in time: said so,
         // not "0 s".)
-        a_timeBox->addItem(hertz      ? f
+        a_timeBox->addItem(a_solution->snapshotAtRest(i) ? tr("at rest")
+                           : hertz                       ? f
                            : spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
                            : a_solution->snapshotMode(i) ? (mixed ? tr("mode %1: %2") : tr("%1: %2")).arg(a_solution->snapshotModeNumber(i)).arg(f)
                            : a_solution->snapshotFrequencyDomain(i) ? f
-                           : a_solution->timeDependent && !a_solution->snapshotAtRest(i) ? formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1))
+                           : a_solution->timeDependent ? formatQuantity(a_solution->snapshotTime(i), Dim::of(0, 0, 1))
                                                        : tr("at rest"));
     }
     a_timeBox->setCurrentIndex(a_solution->selected());

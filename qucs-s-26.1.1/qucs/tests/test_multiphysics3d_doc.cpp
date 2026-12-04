@@ -2479,12 +2479,23 @@ private slots:
         // rest, a Frequency Domain step's 1 kHz - far below its first mode -
         // and modes again, those nearest 1 MHz; or in time. Or no modes: a
         // Frequency Domain step's 1 kHz, a step in time, 2 kHz; or 1 kHz,
-        // then at rest. Or in time first, then modes - and at rest.)
-        enum Then { AtRest, AtRestFrequencyModes, InTime, FrequenciesAroundTime, TimeThenModes, TimeModesRest, FrequencyThenRest };
+        // then at rest. Or in time first, then modes - and at rest; or swept
+        // over E.)
+        enum Then { AtRest, AtRestFrequencyModes, InTime, FrequenciesAroundTime, TimeThenModes, TimeModesRest, FrequencyThenRest, SweptTimeThenModes };
         QJsonObject solved;   // (fem_solve's answer, the last made's)
         auto made = [this, &solved](const QString& name, Then then) -> Multiphysics3DDoc* {
             std::optional<Model> m = Model::fromJson(QJsonDocument(loadedBeam()).toJson());
             if (!m) return nullptr;
+            if (then == SweptTimeThenModes) {
+                Model::Parameter e0;
+                e0.name = QStringLiteral("E0");
+                e0.expression = QStringLiteral("200[GPa]");
+                m->setParameters({e0});
+                for (FNode& c : m->component().children)
+                    if (c.type == QLatin1String("solid"))
+                        for (FNode& e : c.children)
+                            if (e.type == QLatin1String("solid/elastic")) e.props.insert(QStringLiteral("E"), QStringLiteral("E0"));
+            }
             for (FNode& st : m->root.children)
                 if (st.type == QLatin1String("study")) {
                     for (FNode& step : st.children) step.enabled = then == AtRest || then == AtRestFrequencyModes || then == FrequencyThenRest;
@@ -2512,7 +2523,14 @@ private slots:
                     }
                     FNode e = m->make(QStringLiteral("eigenfrequency"));
                     e.props.insert(QStringLiteral("count"), 2);
-                    if (then == TimeThenModes || then == TimeModesRest) {
+                    if (then == SweptTimeThenModes) {
+                        FNode sweep = m->make(QStringLiteral("sweep"));
+                        QJsonArray rows;
+                        rows.append(QJsonArray{QStringLiteral("E0"), QStringLiteral("200, 210"), QStringLiteral("GPa")});
+                        sweep.props.insert(QStringLiteral("parameters"), rows);
+                        st.children.push_back(sweep);
+                    }
+                    if (then == TimeThenModes || then == TimeModesRest || then == SweptTimeThenModes) {
                         st.children.push_back(inTime());
                         st.children.push_back(e);
                         if (then == TimeModesRest) st.children.push_back(m->make(QStringLiteral("stationary")));
@@ -2558,6 +2576,26 @@ private slots:
             for (const View3D::Triangle& t : doc->view()->scene().triangles)
                 for (const Vec3& v : t.p) out += v.x + v.y + v.z;
             return out;
+        };
+        // (A VTU export of every solution, written: its data sets' timestep
+        // @ part, in turn.)
+        auto exportedSteps = [this](Multiphysics3DDoc* doc, const QString& file, const QString& expression) {
+            QStringList steps;
+            QJsonObject r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "exports"}, {"type", "vtu"},
+                                                              {"props", QJsonObject{{"expressions", expression}, {"solutions", "all"}}}});
+            if (failed(r)) return QStringList{text(r)};
+            QString vtu;
+            for (const FNode& c : doc->model().results().child(QStringLiteral("exports"))->children)
+                if (c.type == QLatin1String("vtu")) vtu = c.tag;
+            r = call(QStringLiteral("fem_export"), {{"path", file}, {"export", vtu}});
+            QFile pvd(json(r).value(QStringLiteral("written")).toString());
+            if (failed(r) || !pvd.fileName().endsWith(QStringLiteral(".pvd")) || !pvd.open(QIODevice::ReadOnly)) return QStringList{text(r)};
+            const QRegularExpression set(QStringLiteral("timestep=\"([^\"]*)\" group=\"\" part=\"(\\d+)\""));
+            for (auto it = set.globalMatch(QString::fromUtf8(pvd.readAll())); it.hasNext();) {
+                const QRegularExpressionMatch one = it.next();
+                steps << one.captured(1) + QLatin1Char('@') + one.captured(2);
+            }
+            return steps;
         };
         auto deformationOf = [](Multiphysics3DDoc* doc) {
             for (const FNode& c : doc->model().results().children)
@@ -2606,6 +2644,13 @@ private slots:
             }
             r = freq(file, {{"mode", 3}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("2 modes")), qPrintable(text(r)));
+            // (Exported, a study not in time: its snapshots a series by their
+            // order, stepped through - not parts at one step, drawn over one
+            // another.)
+            {
+                const QStringList steps = exportedSteps(doc, file, sm + QStringLiteral(".w"));
+                QVERIFY2(steps == (QStringList{QStringLiteral("0@0"), QStringLiteral("1@0"), QStringLiteral("2@0")}), qPrintable(steps.join(QStringLiteral(", "))));
+            }
             // (The step at rest's shown again: said at rest - no mode, no
             // time.)
             doc->setShownTime(2);
@@ -2802,6 +2847,12 @@ private slots:
             QVERIFY2(!failed(r) && std::abs(first(json(r)) - 2e3) < 1e-9, qPrintable(text(r)));
             r = at({{"frequency", ""}});
             QVERIFY2(!failed(r) && std::abs(first(json(r)) - 2e3) < 1e-9, qPrintable(text(r)));
+            // (Exported: the output times a series, each Frequency Domain
+            // step's a part of its own.)
+            const QStringList steps = exportedSteps(doc, file, sm + QStringLiteral(".w"));
+            QVERIFY2(steps
+                         == (QStringList{QStringLiteral("0@1"), QStringLiteral("0@0"), QStringLiteral("0.001@0"), QStringLiteral("0.002@0"), QStringLiteral("0.002@2")}),
+                     qPrintable(steps.join(QStringLiteral(", "))));
         }
         // In time, then modes: 'time' empty the last output time, not the
         // modes after it; the solve's answer counting its output times
@@ -2858,26 +2909,40 @@ private slots:
             // A VTU export of them all: its output times a series in one
             // part, the modes and the step at rest's each a part of its own -
             // not three more steps at 2 ms.
-            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "exports"}, {"type", "vtu"},
-                                                  {"props", QJsonObject{{"expressions", sm + ".w"}, {"solutions", "all"}}}});
-            QVERIFY2(!failed(r), qPrintable(text(r)));
-            QString vtu;
-            for (const FNode& c : doc->model().results().child(QStringLiteral("exports"))->children)
-                if (c.type == QLatin1String("vtu")) vtu = c.tag;
-            QVERIFY(!vtu.isEmpty());
-            r = call(QStringLiteral("fem_export"), {{"path", file}, {"export", vtu}});
-            QVERIFY2(!failed(r), qPrintable(text(r)));
-            QFile pvd(json(r).value(QStringLiteral("written")).toString());
-            QVERIFY2(pvd.fileName().endsWith(QStringLiteral(".pvd")) && pvd.open(QIODevice::ReadOnly), qPrintable(text(r)));
-            QStringList steps;
-            const QRegularExpression set(QStringLiteral("timestep=\"([^\"]*)\" group=\"\" part=\"(\\d+)\""));
-            for (auto it = set.globalMatch(QString::fromUtf8(pvd.readAll())); it.hasNext();) {
-                const QRegularExpressionMatch one = it.next();
-                steps << one.captured(1) + QLatin1Char('@') + one.captured(2);
-            }
+            const QStringList steps = exportedSteps(doc, file, sm + QStringLiteral(".w"));
             QVERIFY2(steps.size() == 6 && steps.mid(0, 3) == (QStringList{QStringLiteral("0@0"), QStringLiteral("0.001@0"), QStringLiteral("0.002@0")})
                          && steps[3].endsWith(QStringLiteral("@1")) && steps[4].endsWith(QStringLiteral("@2")) && steps[5].endsWith(QStringLiteral("@3")),
                      qPrintable(steps.join(QStringLiteral(", "))));
+        }
+        // Swept over E, in time then modes: exported, each point's output
+        // times a series in its own part, each mode a part past them all;
+        // after an Export and a Derived Value, the point not shown put back
+        // at the study's end - its lowest mode -, not its last snapshot.
+        {
+            Multiphysics3DDoc* doc = made(QStringLiteral("beam3dsweptmodes"), SweptTimeThenModes);
+            QVERIFY(doc);
+            const QString file = path(QStringLiteral("beam3dsweptmodes.qfem3d"));
+            QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+            QCOMPARE(int(doc->solutions().size()), 2);
+            QCOMPARE(doc->solution()->snapshotCount(), 5);
+            Solution3& other = *doc->solutions().front();
+            QCOMPARE(other.selected(), 3);
+            other.select(0);
+            const QStringList steps = exportedSteps(doc, file, sm + QStringLiteral(".w"));
+            QVERIFY2(steps
+                         == (QStringList{QStringLiteral("0@0"), QStringLiteral("0.001@0"), QStringLiteral("0.002@0"), QStringLiteral("0.002@2"), QStringLiteral("0.002@3"),
+                                         QStringLiteral("0@1"), QStringLiteral("0.001@1"), QStringLiteral("0.002@1"), QStringLiteral("0.002@4"), QStringLiteral("0.002@5")}),
+                     qPrintable(steps.join(QStringLiteral(", "))));
+            QCOMPARE(other.selected(), 3);
+            QJsonObject r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "derived"}, {"type", "global"},
+                                                              {"props", QJsonObject{{"expression", sm + QStringLiteral(".freq")}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const QString global = json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("tag")).toString();
+            QVERIFY(!global.isEmpty());
+            other.select(0);
+            const DerivedResult values = doc->evaluate(global);
+            QVERIFY2(values.error.isEmpty() && !values.values.isEmpty(), qPrintable(values.error));
+            QCOMPARE(other.selected(), 3);
         }
         // A Frequency Domain step, then at rest: 'time' refused as a study
         // in frequency's, no modes named.
@@ -2890,6 +2955,63 @@ private slots:
             const QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "1[ms]"}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("in frequency")) && !text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
         }
+    }
+
+    /// A spectrum, then a step at rest of another physics: the step at
+    /// rest's snapshot said at rest - in the time box, by fem_plot and by
+    /// 'all' -, not at the 0 Hz the step leaves its frequency at.
+    void aSpectrumThenAtRest()
+    {
+        std::optional<Model> m = Model::fromJson(QJsonDocument(straightWire()).toJson());
+        QVERIFY(m);
+        FNode heat = m->make(QStringLiteral("heat"));
+        heat.props.insert(QStringLiteral("order"), QStringLiteral("1"));
+        const QString ht = heat.tag;
+        m->add(m->component().tag, heat);
+        for (FNode& c : m->find(ht)->children)
+            if (c.type == QLatin1String("heat/solid")) {
+                c.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+                c.props.insert(QStringLiteral("k"), QStringLiteral("1[W/(m*K)]"));
+            }
+        FNode bottom = m->make(QStringLiteral("heat/temperature"));
+        bottom.props.insert(QStringLiteral("selection"),
+                            QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("oxide")}}, {QStringLiteral("side"), QStringLiteral("bottom")}});
+        bottom.props.insert(QStringLiteral("T0"), QStringLiteral("300[K]"));
+        m->add(ht, bottom);
+        for (FNode& st : m->root.children)
+            if (st.type == QLatin1String("study")) {
+                FNode rest = m->make(QStringLiteral("stationary"));
+                rest.props.insert(QStringLiteral("physics"), QJsonArray{ht});
+                st.children.push_back(rest);
+            }
+        const QString file = path(QStringLiteral("wire_eme_rest.qfem3d"));
+        QFile::remove(file);
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m->toJson()).object()}, {"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Multiphysics3DDoc* doc = front();
+        QVERIFY(doc);
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+        const auto sol = doc->solution();
+        QVERIFY(sol->spectral);
+        QCOMPARE(sol->snapshotCount(), 4);
+        QVERIFY(sol->snapshotAtRest(3) && !sol->snapshotAtRest(2));
+        QStringList got;
+        auto* box = doc->findChild<QComboBox*>(QStringLiteral("mp3Time"));
+        for (int i = 0; box && i < box->count(); ++i) got << box->itemText(i);
+        const auto* label = doc->findChild<QLabel*>(QStringLiteral("mp3TimeLabel"));
+        QVERIFY2(got.size() == 4 && got[0].endsWith(QStringLiteral("m")) && got[3] == QStringLiteral("at rest") && label && label->text() == QStringLiteral("Solution:"),
+                 qPrintable((label ? label->text() : QString()) + QLatin1Char(' ') + got.join(QStringLiteral(" | "))));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"show", "solution"}});
+        QVERIFY2(!failed(r) && json(r).value(QStringLiteral("at rest")).toBool() && !json(r).contains(QStringLiteral("wavelength"))
+                     && !json(r).contains(QStringLiteral("frequency")),
+                 qPrintable(text(r)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"all", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QJsonArray each = json(r).value(QStringLiteral("values")).toArray();
+        QVERIFY2(!each.isEmpty() && each.last().toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest")),
+                 qPrintable(text(r)));
     }
 
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z

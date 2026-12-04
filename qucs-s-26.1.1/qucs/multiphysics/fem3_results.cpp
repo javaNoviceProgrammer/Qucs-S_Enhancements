@@ -650,9 +650,9 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
             const bool harmonic = snapshot >= 0 && !mode && !s.spectral && s.snapshotFrequencyDomain(snapshot);
             const bool rest = snapshot >= 0 && s.snapshotAtRest(snapshot);
             if (snapshot >= 0 && s.timeDependent && !mode && !harmonic && !rest) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
-            if ((snapshot >= 0 && s.spectral && s.inHertz) || harmonic)
+            if ((snapshot >= 0 && !rest && s.spectral && s.inHertz) || harmonic)
                 label << QStringLiteral("f = %1").arg(formatQuantity(s.snapshotFrequency(snapshot), Dim::of(0, 0, -1)));
-            else if (snapshot >= 0 && s.spectral)
+            else if (snapshot >= 0 && !rest && s.spectral)
                 label << QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / s.snapshotFrequency(snapshot), Dim::length()));
             // (A step at rest's among modes or frequencies: said so.)
             if (rest) label << QCoreApplication::translate("Results3", "at rest");
