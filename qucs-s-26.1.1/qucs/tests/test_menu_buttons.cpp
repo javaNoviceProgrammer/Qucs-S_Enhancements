@@ -46,6 +46,8 @@
 #include "imagedoc.h"
 #include "sheetdoc.h"
 #include "zipdoc.h"
+#include "multiphysicsdoc.h"
+#include "multiphysics3ddoc.h"
 #include "markup.h"
 #include "extsimkernels/spicecompat.h"
 #include "isolated_settings.h"
@@ -248,6 +250,15 @@ QString lookAt(QToolButton* b, qreal ratio, bool icon, const QSize& iconSize, bo
                 .arg(alone.box.width()).arg(alone.box.height());
         if (const int on = onBox(shown.box)) return QStringLiteral("the arrow on the icon: %1 pixels").arg(on);
         if (part.intersects(shown.box)) return QStringLiteral("the arrow's part on the icon");
+        // A viewer's pen: in the middle of what is left of the arrow's part,
+        // a pixel either way at most (an odd room's).
+        if (!withText && qobject_cast<qucs_s::markup::PenButton*>(b) != nullptr) {
+            const int left = shown.box.left(), right = (part.isValid() ? part.left() : size.width()) - 1 - shown.box.right();
+            const int top = shown.box.top(), bottom = size.height() - 1 - shown.box.bottom();
+            if (std::abs(left - right) > ratio || std::abs(top - bottom) > ratio)
+                return QStringLiteral("the icon off the middle: %1 left, %2 right, %3 above, %4 below")
+                    .arg(left).arg(right).arg(top).arg(bottom);
+        }
     }
     if (withText) {
         if (const int on = onBox(text.box)) return QStringLiteral("the arrow on the text: %1 pixels").arg(on);
@@ -280,13 +291,16 @@ class TestMenuButtons : public QObject
     QList<QToolButton*> buttonsOf(const QList<QWidget*>& roots)
     {
         QList<QToolButton*> all;
-        for (QWidget* root : roots)
-            for (QToolButton* b : root->findChildren<QToolButton*>()) {
+        for (QWidget* root : roots) {
+            QList<QToolButton*> found = root->findChildren<QToolButton*>();
+            if (auto* b = qobject_cast<QToolButton*>(root)) found.prepend(b);   // (a button on its own)
+            for (QToolButton* b : found) {
                 // (Qt's own - a menu bar's extension - are not ours.)
                 if (!hasMenu(b) || all.contains(b) || b->objectName().startsWith("qt_")) continue;
                 b->ensurePolished();
                 all << b;
             }
+        }
         return all;
     }
 
@@ -364,13 +378,19 @@ private slots:
         ImageDoc image(&app, dir.filePath("none.png"));
         SheetDoc sheet(&app, dir.filePath("none.xlsx"));
         ZipDoc zip(&app, dir.filePath("none.zip"));
-        QList<QWidget*> roots{&app, &layout, &deck, &pdf, &image, &sheet, &zip};
+        MultiphysicsDoc model(&app, dir.filePath("none.qfem"));
+        Multiphysics3DDoc model3(&app, dir.filePath("none.qfem3d"));
+        QList<QWidget*> roots{&app, &layout, &deck, &pdf, &image, &sheet, &zip, &model, &model3};
         for (QWidget* w : roots) {
             w->setAttribute(Qt::WA_DontShowOnScreen);
             w->resize(1200, 800);
             w->show();
         }
         QTest::qWait(50);   // (the viewers' restyle, a palette change later)
+        // (The 3D tab's words with a menu are drawn by the platform's style,
+        //  which off the screen draws no text under Qt's macOS one: its pen.)
+        roots.removeOne(&model3);
+        roots << model3.penButton();
         const QStringList wrong = check(roots, native.isEmpty() ? name(theme) : native);
         QVERIFY2(wrong.isEmpty(), qPrintable("\n" + wrong.join('\n')));
     }

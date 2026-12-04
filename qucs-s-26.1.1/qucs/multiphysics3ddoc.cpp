@@ -17,6 +17,7 @@
 #include "fem3_export.h"
 #include "fem3_results.h"
 #include "ink.h"
+#include "layoutdoc.h"
 #include "misc.h"
 #include "multiphysicsview.h"
 #include "qucs.h"
@@ -597,7 +598,9 @@ void Multiphysics3DDoc::buildUi()
     a_penButton = new qucs_s::markup::PenButton(tr("Model"), viewBar);
     a_penButton->setObjectName(QStringLiteral("mp3Pen"));
     a_penButton->setAutoRaise(true);
+    a_penButton->setProperty("layoutTool", true);
     row->addWidget(a_penButton);
+    restylePen();
     a_stage->hide();
     a_progress->hide();
     a_cancel->hide();
@@ -651,6 +654,18 @@ void Multiphysics3DDoc::changeEvent(QEvent* event)
 {
     QFrame::changeEvent(event);
     if (event->type() == QEvent::PaletteChange) updateScene();
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+        QTimer::singleShot(0, this, &Multiphysics3DDoc::restylePen);   // (once the palette has settled)
+}
+
+void Multiphysics3DDoc::restylePen()
+{
+    // The 2D tab's pen as it is drawn, padded evenly and room kept for its
+    // arrow: without a sheet of its own the platform's style laid it out,
+    // its icon off the middle (and Qt's macOS style drew it unlike every
+    // other viewer's pen).
+    const QString sheet = LayoutDoc::toolButtonRules(palette());
+    if (a_penButton != nullptr && a_penButton->styleSheet() != sheet) a_penButton->setStyleSheet(sheet);
 }
 
 // ------------------------------------------------------------------ QucsDoc

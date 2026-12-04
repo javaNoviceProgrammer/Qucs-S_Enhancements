@@ -336,6 +336,7 @@ protected:
 private:
     struct Job;
     void buildUi();
+    void restylePen();
     void applyModel(const qucs_s::fem::Model& model, bool read = false);
     void say(const QString& text, bool error = false);
     void startJob(bool mesh, bool solve = false);
