@@ -1166,6 +1166,75 @@ private slots:
         }
     }
 
+    // A step after an Eigenfrequency step is not a mode's: a bar 10 mm by 1
+    // mm square held at both ends, ν 0, warmed 100 K (α 1e-5). Its modes,
+    // then at rest: σx -E α ΔT (-200 MPa) there, its mode's stress its
+    // shape's again once that snapshot is selected. Its modes, then its
+    // modes prestressed: the second's lowest that of a prestressed step
+    // alone, below the unstressed (the thermal stress compressing it). A
+    // study's flag that it had found modes once took both for modes' - no
+    // thermal stress at rest, none in the prestress.
+    void stepsAfterAnEigenfrequencyStep()
+    {
+        auto model = [](const QList<QPair<QString, bool>>& steps, bool warmed) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("bar"), 0, 0, 0, 10, 1, 1);
+            zDivisions(m, QStringLiteral("bar"), 2);
+            QJsonObject props{{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0")},
+                              {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}};
+            if (warmed) {
+                props.insert(QStringLiteral("thermal"), true);
+                props.insert(QStringLiteral("alpha"), QStringLiteral("1e-5[1/K]"));
+                props.insert(QStringLiteral("T"), QStringLiteral("393.15[K]"));
+                props.insert(QStringLiteral("Tref"), QStringLiteral("293.15[K]"));
+            }
+            const QString solid = addSolid(m, 2, props);
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("bar"), QStringLiteral("left")));
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("bar"), QStringLiteral("right")));
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) {
+                    c.children.clear();
+                    for (const auto& [type, prestress] : steps) {
+                        Node e = m.make(type);
+                        if (type == QLatin1String("eigenfrequency")) {
+                            e.props.insert(QStringLiteral("count"), 1);
+                            if (prestress) e.props.insert(QStringLiteral("prestress"), true);
+                        }
+                        c.children.push_back(e);
+                    }
+                }
+            return m;
+        };
+        const QString eigen = QStringLiteral("eigenfrequency"), rest = QStringLiteral("stationary");
+        {
+            const Solved sv = solve(model({{eigen, false}, {rest, false}}, true));
+            QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+            Solution3& s = sv.s();
+            QCOMPARE(s.snapshotCount(), 2);
+            const Solved alone = solve(model({{eigen, false}}, true));
+            QVERIFY2(alone.error.isEmpty(), qPrintable(why(alone)));
+            const double modeSx = valueAt(alone.s(), QStringLiteral("solid.sx"), 2, 0.5, 0.9);
+            s.select(1);
+            const double sx = valueAt(s, QStringLiteral("solid.sx"), 5, 0.5, 0.5), want = -200e9 * 1e-5 * 100;
+            s.select(0);
+            const double back = valueAt(s, QStringLiteral("solid.sx"), 2, 0.5, 0.9);
+            const QString said = QStringLiteral("at rest after its modes σx %1 Pa (-E α ΔT %2); its mode's σx %3 Pa again, alone %4 Pa")
+                                     .arg(sx).arg(want).arg(back).arg(modeSx);
+            QVERIFY2(std::abs(sx - want) < 1e-6 * std::abs(want), qPrintable(said));
+            QVERIFY2(std::abs(back - modeSx) <= 1e-9 * std::abs(modeSx), qPrintable(said));
+            info(said);
+        }
+        {
+            const Solved twice = solve(model({{eigen, false}, {eigen, true}}, true)), once = solve(model({{eigen, true}}, true));
+            QVERIFY2(twice.error.isEmpty() && once.error.isEmpty(), qPrintable(why(twice) + why(once)));
+            QCOMPARE(twice.s().snapshotCount(), 2);
+            const double plain = twice.s().snapshotFrequency(0), after = twice.s().snapshotFrequency(1), alone = once.s().snapshotFrequency(0);
+            const QString said = QStringLiteral("f1 %1 Hz; prestressed after it %2 Hz, alone %3 Hz").arg(plain, 0, 'g', 9).arg(after, 0, 'g', 9).arg(alone, 0, 'g', 9);
+            QVERIFY2(std::abs(after - alone) <= 1e-9 * alone && alone < (1 - 5e-3) * plain, qPrintable(said));
+            info(said);
+        }
+    }
+
     // Prestress in the eigenfrequencies: a beam 20 mm long, 1 mm square, E
     // 200 GPa, ν 0, clamped at both ends and its right end pulled (or pushed)
     // 2 µm - σ0 = ±20 MPa along it, a hundredth of its buckling stress. Its

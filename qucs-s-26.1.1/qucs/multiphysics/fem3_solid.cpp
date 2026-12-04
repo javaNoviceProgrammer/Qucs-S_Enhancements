@@ -2691,7 +2691,7 @@ bool solidStateAt(PointEvaluator3& ev, int f, SolidState& out, bool imaginary)
     // An eigenmode: a shape, scaled to 1, its stress C ε alone - the static
     // thermal, piezoelectric and plastic strains of its solid at rest are
     // none of its own.
-    const bool harmonic = harmonicLayout(s.fields()[std::size_t(f)]), mode = s.eigen && !harmonic;
+    const bool harmonic = harmonicLayout(s.fields()[std::size_t(f)]), mode = s.fields()[std::size_t(f)].mode && !harmonic;
     if (harmonic) {
         const double phi = s.phase(), w = imaginary ? std::sin(phi) : std::cos(phi);
         for (int I = 0; I < 6; ++I) {
