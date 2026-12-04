@@ -773,9 +773,12 @@ private slots:
                  + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>"
                  // useA as Office has it: true unless it says otherwise -
                  // a half-transparent red not the opaque one asked, kept;
-                 // useA="0", the colour changed and its alpha kept.
+                 // useA="0", the colour changed and its alpha kept - an opaque
+                 // red, and a half-transparent one matched by its colour
+                 // alone.
                  + pic(22, "rH", "<a:clrChange><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"0000FF\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 420, 400)
-                 + pic(23, "rP", "<a:clrChange useA=\"0\"><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"0000FF\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 520, 400);
+                 + pic(23, "rP", "<a:clrChange useA=\"0\"><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"0000FF\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 520, 400)
+                 + pic(24, "rH", "<a:clrChange useA=\"0\"><a:clrFrom><a:srgbClr val=\"FF0000\"/></a:clrFrom><a:clrTo><a:srgbClr val=\"0000FF\"><a:alpha val=\"0\"/></a:srgbClr></a:clrTo></a:clrChange>", 620, 400);
         s.rels = "<Relationship Id=\"rP\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image1.png\"/>"
                  "<Relationship Id=\"rS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image2.svg\"/>"
                  "<Relationship Id=\"rD\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image3.png\"/>"
@@ -810,6 +813,7 @@ private slots:
             {{340, 440}, QColor(0, 0, 255)},                        // cropped to the right half: blue all over
             {{460, 440}, QColor(255, 127, 127)},                    // half-transparent red, kept
             {{560, 440}, QColor(0, 0, 255)},                        // blue, still opaque
+            {{660, 440}, QColor(127, 127, 255)},                    // blue, still half transparent
         };
         for (const auto& [where, colour] : expected)
             QVERIFY2(near(at(image, where), colour, 4), qPrintable(QStringLiteral("at %1, %2: %3, not %4").arg(where.x()).arg(where.y()).arg(str(at(image, where)), str(colour))));
@@ -4001,7 +4005,15 @@ private slots:
                  // Emoji outside the ranges first looked in: a watch, an
                  // alarm clock, a small square - in a frame of their own.
                  + shape(3, xfrm(100, 50, 700, 400) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
-                         text(para(run(QStringLiteral("⏰⌚◾"), "<a:rPr lang=\"en-US\" sz=\"400000\"/>"))));
+                         text(para(run(QStringLiteral("⏰⌚◾"), "<a:rPr lang=\"en-US\" sz=\"400000\"/>"))))
+                 // An emoji as a bullet, as large as its text: in the text
+                 // (no indent), and hanging before it.
+                 + shape(4, xfrm(100, 50, 700, 400) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run("A", "<a:rPr lang=\"en-US\" sz=\"400000\"/>"),
+                                   "<a:pPr marL=\"0\" indent=\"0\"><a:buFont typeface=\"Arial\"/><a:buChar char=\"" + QStringLiteral("😀").toUtf8() + "\"/></a:pPr>")))
+                 + shape(5, xfrm(100, 50, 700, 400) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                         text(para(run("A", "<a:rPr lang=\"en-US\" sz=\"400000\"/>"),
+                                   "<a:pPr marL=\"914400\" indent=\"-914400\"><a:buFont typeface=\"Arial\"/><a:buChar char=\"" + QStringLiteral("⏰").toUtf8() + "\"/></a:pPr>")));
         d.slides << s;
         const auto deck = readDeck(d);
         QVERIFY(deck != nullptr);
@@ -4091,8 +4103,26 @@ private slots:
         const auto monoDeck = readDeck(h);
         QVERIFY(monoDeck != nullptr);
         const qreal monoApart = inked(monoDeck->render(0, 2), 2).right() - inked(monoDeck->render(1, 2), 2).right();
-        if (!mono.isEmpty())   // (a host with a monospaced font)
+        if (mono.isEmpty())
+            qInfo("No monospaced font on this host: letter spacing in one not checked");
+        else
             QVERIFY2(std::abs(monoApart - 30) <= 1.5, qPrintable(QString::fromUtf8(mono) + QLatin1String(": ") + QString::number(monoApart)));
+        // In a proportional font a run as long as with the spacing after
+        // each letter: six narrow letters 10 points apart put the run after
+        // them 60 points further right (not 60 times an i over the font's
+        // average letter, 25 or so).
+        Deck n;
+        for (const char* spc : {"1000", "0"}) {
+            Deck::SlideSpec v;
+            v.tree = shape(2, xfrm(100, 100, 600, 100) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
+                           text(para(run("iiiiii", "<a:rPr lang=\"en-US\" sz=\"4000\" spc=\"" + QByteArray(spc) + "\"/>") + run("X", "<a:rPr lang=\"en-US\" sz=\"4000\"/>")),
+                                "<a:bodyPr wrap=\"none\"/>"));
+            n.slides << v;
+        }
+        const auto narrow = readDeck(n);
+        QVERIFY(narrow != nullptr);
+        const qreal runApart = inked(narrow->render(0, 2), 2).right() - inked(narrow->render(1, 2), 2).right();
+        QVERIFY2(std::abs(runApart - 60) <= 2, qPrintable(QString::number(runApart)));
 
         // Text beside a large emoji at 800 %, drawn smaller and stretched
         // only past 2048 pixels: a little soft, not half (0.5 grey pixels a

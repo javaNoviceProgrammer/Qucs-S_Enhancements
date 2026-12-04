@@ -43,6 +43,7 @@
 #include <QSet>
 #include <QSvgRenderer>
 #include <QTextBlock>
+#include <QTextBoundaryFinder>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
@@ -809,12 +810,15 @@ struct TextFrame {
         // its text a little soft, at a size where an emoji is 2048 pixels.
         static thread_local bool smaller = false;
         const QTransform world = p.worldTransform();
-        const qreal pixels = smaller ? 0 : emojiPoints() * std::sqrt(std::abs(world.determinant()));
+        // (The width its text is laid out in below, turned with vertical
+        // text.)
+        const qreal width = (vertical != 0 ? frame.height() : frame.width()) - l - r;
+        const qreal pixels = smaller ? 0 : emojiPoints(width) * std::sqrt(std::abs(world.determinant()));
         if (pixels > kMaxEmojiPixels && p.device() != nullptr) {
             const qreal k = kMaxEmojiPixels / pixels;
             // As far round the frame as its text can reach: a line not
             // wrapped, a box too small for its text.
-            const QTextDocument* doc = document((vertical != 0 ? frame.height() : frame.width()) - l - r);
+            const QTextDocument* doc = document(width);
             const qreal reach = std::max({frame.width(), frame.height(), doc->idealWidth(), doc->size().width(), doc->size().height()});
             const QRectF around = frame.adjusted(-reach, -reach, reach, reach);
             const QRect device = world.mapRect(around).toAlignedRect() & QRect(0, 0, p.device()->width(), p.device()->height());
@@ -991,13 +995,13 @@ struct TextFrame {
     static constexpr qreal kMaxEmojiPixels = 2048;   // (16 MB a glyph)
 
     /// The size of its largest run with a colour emoji in it (points; 0:
-    /// none): a glyph drawn from a colour emoji font, among the characters
-    /// emoji are (Unicode's ranges of them, and the Emoji_Presentation
-    /// characters outside them: watch, hourglass, alarm clock, media
-    /// buttons, small squares). A symbol among them that Qt draws from
-    /// an outline (a check mark, a star from a symbol font) is no bitmap
-    /// and does not count.
-    qreal emojiPoints() const
+    /// none), laid out \a width wide: a glyph drawn from a picture, among
+    /// the characters emoji are (Unicode's ranges of them, and the
+    /// Emoji_Presentation characters outside them: watch, hourglass, alarm
+    /// clock, media buttons, small squares). A symbol among them that Qt
+    /// draws from an outline (a check mark, a star from a symbol font) is
+    /// no bitmap and does not count.
+    qreal emojiPoints(qreal width) const
     {
         if (a_emojiPoints) return *a_emojiPoints;
         const auto mayBeEmoji = [](const QString& text) {
@@ -1007,10 +1011,17 @@ struct TextFrame {
                     return true;
             return false;
         };
-        // (Apple Color Emoji, Noto Color Emoji, Segoe UI Emoji ...)
+        // A glyph Qt draws from a picture has a box but no outline (Apple
+        // Color Emoji, Noto Color Emoji's bitmaps, any colour font however
+        // named); a colour font's layered glyphs may keep their outlines
+        // (Segoe UI Emoji), so a font named as an emoji font counts too.
         const auto colour = [](const QList<QGlyphRun>& runs) {
-            for (const QGlyphRun& run : runs)
-                if (run.rawFont().familyName().contains(QLatin1String("emoji"), Qt::CaseInsensitive)) return true;
+            for (const QGlyphRun& run : runs) {
+                const QRawFont font = run.rawFont();
+                if (font.familyName().contains(QLatin1String("emoji"), Qt::CaseInsensitive)) return true;
+                for (const quint32 glyph : run.glyphIndexes())
+                    if (font.pathForGlyph(glyph).isEmpty() && !font.boundingRect(glyph).isEmpty()) return true;
+            }
             return false;
         };
         qreal most = 0;
@@ -1023,8 +1034,8 @@ struct TextFrame {
             a_emojiPoints = 0;
             return 0;
         }
-        // Laid out at any width: which font draws a glyph is the same.
-        QTextDocument* doc = a_doc != nullptr ? a_doc.get() : document(-1);
+        // (Paint's own layout: the document is kept for its width.)
+        QTextDocument* doc = document(width);
         (void)doc->size();
         for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
             const QTextLayout* layout = b.layout();
@@ -1036,8 +1047,9 @@ struct TextFrame {
                     most = std::max(most, fragment.charFormat().fontPointSize());
             }
         }
+        // Hanging bullets, drawn apart from the text (the others are in it).
         for (const TextPara& para : paras) {
-            if (!mayBeEmoji(para.bullet)) continue;
+            if (!para.hanging || !mayBeEmoji(para.bullet)) continue;
             QTextLayout bullet(para.bullet, para.bulletFormat.font(), pointDevice());
             bullet.beginLayout();
             (void)bullet.createLine();
@@ -2689,7 +2701,9 @@ QString autoNumber(const QString& scheme, int n)
     return body + QLatin1Char('.');
 }
 
-QTextCharFormat charFormat(const RunSpec& r, qreal scale, const Ctx& c)
+/// A run's look; \a text is its text, if it has any (its letter spacing
+/// off the Mac).
+QTextCharFormat charFormat(const RunSpec& r, qreal scale, const Ctx& c, const QString& text = QString())
 {
     QTextCharFormat f;
     const FontChoice choice = fontOf(r.face.value_or(QString()), c);
@@ -2707,12 +2721,22 @@ QTextCharFormat charFormat(const RunSpec& r, qreal scale, const Ctx& c)
         // Qt multiplies an absolute letter spacing by the device's dots an
         // inch over the platform's, in whole numbers (qtextengine.cpp): on
         // the 72-dpi point device, 72 / 96 - offscreen, Linux, Windows - is
-        // 0, and every run's spacing was lost. There, a percentage of the
-        // font's average letter, which Qt does not scale.
+        // 0, and every run's spacing was lost. There, a percentage of each
+        // letter's advance, which Qt does not scale: as much as the run's
+        // letters take on average, so that the run is as long as with the
+        // spacing after each (a wide letter gets more, a narrow one less).
         if (pointDevice()->logicalDpiY() >= qt_defaultDpiY()) {
             font.setLetterSpacing(QFont::AbsoluteSpacing, *r.spacing);
-        } else if (const qreal average = QFontMetricsF(font, pointDevice()).averageCharWidth(); average > 0) {
-            font.setLetterSpacing(QFont::PercentageSpacing, std::max(1.0, 100 * (1 + *r.spacing / average)));
+        } else {
+            const QFontMetricsF metrics(font, pointDevice());
+            qreal average = metrics.averageCharWidth();
+            if (!text.isEmpty()) {
+                int letters = 0;
+                QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, text);
+                while (graphemes.toNextBoundary() > 0) ++letters;
+                if (const qreal advance = metrics.horizontalAdvance(text); letters > 0 && advance > 0) average = advance / letters;
+            }
+            if (average > 0) font.setLetterSpacing(QFont::PercentageSpacing, std::max(1.0, 100 * (1 + *r.spacing / average)));
         }
     }
     f.setFont(font, QTextCharFormat::FontPropertiesAll);
@@ -2814,7 +2838,7 @@ std::shared_ptr<TextFrame> buildText(const Node* txBody, const TextChain& chain,
                         if (piece.font->isEmpty()) pr.face.reset();
                         else pr.face = *piece.font;
                     }
-                    para.runs << TextRun{piece.drawn, charFormat(pr, fontScale, c), false};
+                    para.runs << TextRun{piece.drawn, charFormat(pr, fontScale, c, piece.drawn), false};
                     said += piece.meaning;
                 }
             } else if (k->name == QLatin1String("br")) {
