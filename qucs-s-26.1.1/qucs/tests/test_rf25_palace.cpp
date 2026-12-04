@@ -503,8 +503,9 @@ private slots:
     // An edge port returning through the terminals it names, on the grounds'
     // faces on its edge's line: a lumped port of an element to each, across
     // the gap on that line from its face's end to the terminal's face, as
-    // deep as the gap is long, in the metal's plane, from the signal towards
-    // that ground. It was not written ("an edge port that does is not written
+    // deep as the gap is long (here; no deeper than half the signal behind
+    // it, nor than the room clear of conductors), in the metal's plane, from
+    // the signal towards that ground. It was not written ("an edge port that does is not written
     // yet"). A terminal past another conductor on the line - a line's other
     // signal between - is not written and said, as are a terminal facing
     // another way, one off the edge's line, and a lumped element returning
@@ -888,6 +889,100 @@ private slots:
         }
     }
 
+    // A gap element as deep as the room clear of the port's own conductor
+    // and its return's, not dropped: a ground whose edge comes 10 µm nearer
+    // 10 µm behind the port's line, and a signal widening 10 µm a side
+    // between 10 and 20 µm behind its face - each side's element 10 µm
+    // deep, said so, where both were dropped as "past another signal" with
+    // no other signal there. Through terminals alike. Room of less than a
+    // tenth of the gap: that side not written, said by what is in the way.
+    void aGapElementIsAsDeepAsTheRoomClearOfItsConductors()
+    {
+        PalaceOptions options;
+        options.margin = 200e-6;
+        options.air = 300e-6;
+        options.sheets = true;
+        const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")), QStringLiteral(
+            R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "0", "facing": "-x", "return": "beside"}})"));
+        const auto polygon = [](const QList<QPointF>& points) {
+            Conductor c;
+            c.layer = QStringLiteral("M1");
+            c.outline = QPolygonF(points);
+            return c;
+        };
+        const Conductor signal = box(QStringLiteral("M1"), 0, -23, 1000, 23), upper = box(QStringLiteral("M1"), 0, 50, 1000, 110);
+        const auto depthsOf = [](const PalaceExport& e) {
+            QList<double> depths;
+            const Msh m = readMsh(e.mesh);
+            const QJsonObject p =
+                configOf(e.config).value(QStringLiteral("Boundaries")).toObject().value(QStringLiteral("LumpedPort")).toArray().at(0).toObject();
+            QJsonArray attributes;
+            if (p.contains(QStringLiteral("Elements")))
+                for (const QJsonValue& el : p.value(QStringLiteral("Elements")).toArray())
+                    attributes.append(el.toObject().value(QStringLiteral("Attributes")).toArray().at(0));
+            else
+                attributes.append(p.value(QStringLiteral("Attributes")).toArray().at(0));
+            for (const QJsonValue& a : attributes) depths << m.areaOf(a.toInt()) / 27;
+            std::sort(depths.begin(), depths.end());
+            return depths;
+        };
+        const auto near = [](const QList<double>& a, const QList<double>& b) {
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); ++i)
+                if (std::abs(a.at(i) - b.at(i)) > 1e-9) return false;
+            return true;
+        };
+        {
+            // The lower ground an L: 27 µm from the signal for x 0..10, 17 on.
+            const Conductor lower = polygon({{0, -110}, {1000, -110}, {1000, -40}, {10, -40}, {10, -50}, {0, -50}});
+            const PalaceExport e = palaceExportOf(model, {signal, upper, lower}, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            const QString notes = e.notes.join(QLatin1Char(' '));
+            QVERIFY2(notes.contains(QStringLiteral("P1: its element across the 27 µm gap is 10 µm deep, not 27 - the conductor it returns "
+                                                   "to is in the way behind its line.")),
+                     qPrintable(notes));
+            QVERIFY2(!notes.contains(QStringLiteral("past another signal")), qPrintable(notes));
+            QVERIFY2(near(depthsOf(e), {10, 27}), qPrintable(QString::number(depthsOf(e).value(0))));
+            QCOMPARE(bareFaces(readMsh(e.mesh)), 0);
+        }
+        // The signal 10 µm wider a side for x 10..20.
+        const Conductor widening = polygon({{0, -23}, {10, -23}, {10, -33}, {20, -33}, {20, -23}, {1000, -23}, {1000, 23}, {20, 23},
+                                            {20, 33}, {10, 33}, {10, 23}, {0, 23}});
+        const Conductor lower = box(QStringLiteral("M1"), 0, -110, 1000, -50);
+        {
+            const PalaceExport e = palaceExportOf(model, {widening, upper, lower}, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("10 µm deep, not 27 - its own conductor is in the way")),
+                     qPrintable(e.notes.join(QLatin1Char(' '))));
+            QVERIFY(near(depthsOf(e), {10, 10}));
+            QCOMPARE(bareFaces(readMsh(e.mesh)), 0);
+        }
+        // Through terminals on the grounds' faces.
+        {
+            const Model terminals = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")), QStringLiteral(
+                R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "0", "facing": "-x", "return": "terminals", "returns": ["A1", "B1"]}},
+                   {"type": "rf_terminal", "tag": "a1", "label": "A1", "properties": {"metal": "M1", "x": "0", "y": "80[um]", "face": "-x"}},
+                   {"type": "rf_terminal", "tag": "b1", "label": "B1", "properties": {"metal": "M1", "x": "0", "y": "-80[um]", "face": "-x"}})"));
+            const PalaceExport e = palaceExportOf(terminals, {widening, upper, lower}, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' ')) + e.notes.join(QLatin1Char(' '))));
+            QVERIFY2(e.portSaid.join(QLatin1Char(' ')).contains(QStringLiteral("across the 27 µm gap to A1, 10 µm deep - its own conductor in "
+                                                                               "the way behind its line")),
+                     qPrintable(e.portSaid.join(QLatin1Char(' '))));
+            QVERIFY(near(depthsOf(e), {10, 10}));
+        }
+        // Widening 1 µm behind its face on one side: under a tenth of the
+        // 27 µm gap - that side not written, said; the other side is.
+        {
+            const Conductor early = polygon({{0, -23}, {1, -23}, {1, -33}, {20, -33}, {20, -23}, {1000, -23}, {1000, 23}, {0, 23}});
+            const PalaceExport e = palaceExportOf(model, {early, upper, lower}, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("P1: no element on one side - its own conductor comes within 1 µm "
+                                                                            "of its line across the 27 µm gap")),
+                     qPrintable(e.notes.join(QLatin1Char(' '))));
+            QVERIFY(near(depthsOf(e), {27}));
+        }
+    }
+
     // Two ports whose elements lie over each other in the plan, on metals
     // at different heights: no gap shared, written.
     void besidePortsOnTwoMetalsShareNoGap()
@@ -912,6 +1007,37 @@ private slots:
         const PalaceExport e = palaceExportOf(modelOf(stack, ports), shapes, options);
         QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
         QCOMPARE(e.ports, 2);
+        // A coplanar line on M2 over a plane on M1, under its gaps: another
+        // metal's conductor is in no gap of M2's - both elements written,
+        // 27 µm square, in M2's plane.
+        const QString one = QStringLiteral(
+            R"({"type": "rf_edge_port", "tag": "p2", "label": "P2", "properties": {"conductor": "M2", "x": "0", "y": "0", "facing": "-x", "return": "beside"}})");
+        const PalaceExport over =
+            palaceExportOf(modelOf(stack, one),
+                           {box(QStringLiteral("M1"), 0, -200, 500, 200), box(QStringLiteral("M2"), 0, -23, 500, 23),
+                            box(QStringLiteral("M2"), 0, -110, 500, -50), box(QStringLiteral("M2"), 0, 50, 500, 110)},
+                           options);
+        QVERIFY2(over.ok(), qPrintable(over.problems.join(QLatin1Char(' '))));
+        QVERIFY2(!over.notes.join(QLatin1Char(' ')).contains(QStringLiteral("P2:")), qPrintable(over.notes.join(QLatin1Char(' '))));
+        const Msh m = readMsh(over.mesh);
+        QVERIFY2(m.error.isEmpty(), qPrintable(m.error));
+        const QJsonArray elements = configOf(over.config)
+                                        .value(QStringLiteral("Boundaries"))
+                                        .toObject()
+                                        .value(QStringLiteral("LumpedPort"))
+                                        .toArray()
+                                        .at(0)
+                                        .toObject()
+                                        .value(QStringLiteral("Elements"))
+                                        .toArray();
+        QCOMPARE(elements.size(), 2);
+        for (const QJsonValue& el : elements) {
+            const int a = el.toObject().value(QStringLiteral("Attributes")).toArray().at(0).toInt();
+            QVERIFY2(std::abs(m.areaOf(a) - 27 * 27) < 1e-9, qPrintable(QString::number(m.areaOf(a))));
+            for (const auto& [t, g] : m.tris)
+                if (g == a)
+                    for (const int n : t) QVERIFY(std::abs(m.nodes.at(n)[2] - 112) < 1e-9);
+        }
     }
 
     // An internal port from the ground up to a pad, and a lumped element

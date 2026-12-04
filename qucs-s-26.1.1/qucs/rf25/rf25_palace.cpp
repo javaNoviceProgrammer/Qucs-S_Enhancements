@@ -176,6 +176,16 @@ void append(std::string& out, long long v)
     out.append(buf, std::size_t(n > 0 ? n : 0));
 }
 
+/// What gapElement() made of a port's gap: whether its element is written,
+/// how deep, against how deep it would have been, and what is in the way.
+struct GapFit {
+    enum Blocker { None, Own, Return, Other };
+    bool written = false;
+    double depth = 0, full = 0;
+    double clear = 0;          ///< µm in from the face's line to what is in the way
+    Blocker blocker = None;
+};
+
 } // namespace
 
 PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, const PalaceOptions& options, const QString& name,
@@ -356,48 +366,89 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         return l == nullptr ? std::numeric_limits<double>::quiet_NaN() : upper ? topOf(*l) : l->z0 * toUm;
     };
     // An element across the gap on a face's line, from \a from (the end of
-    // the face of \a own, on \a layer, facing \a outward) to \a to, in the
-    // metal's plane at \a z: as deep in as the gap is long, and no deeper
-    // than half the conductor behind the face - two ports at the ends of a
-    // short line each drove the same gap, refused. False where the rectangle
-    // would cover a conductor of the layer: a signal between, whether in
-    // line with the face or set back from it, wider or narrower than any
-    // spacing (sampled along the face's line, a signal 10 µm back and one
-    // 1.4 µm wide between samples were written over).
+    // the face of the port's conductor, on \a layer, facing \a outward) to
+    // \a to (the edge of the conductor it returns to), in the metal's plane
+    // at \a z: as deep in as the gap is long, and no deeper than half the
+    // conductor behind the face - two ports at the ends of a short line
+    // each drove the same gap, refused. Where the rectangle would cover a
+    // conductor of the layer, tested by the area they share (sampled along
+    // the face's line, a signal 10 µm back and one 1.4 µm wide between
+    // samples were written over): another conductor - a signal between,
+    // in line with the face or set back - and it is not written, a return
+    // past a signal; the port's own conductor widening behind its face, or
+    // the return's edge coming nearer, and it is as deep as the room clear
+    // of them, a tenth of the gap at least (dropped whole, such a side was
+    // said to be past another signal where there was none).
     const auto gapElement = [&](QPointF from, QPointF to, QPointF outward, const QLineF& face, const QString& layer, double z,
                                 PortElement* e) {
+        GapFit fit;
         const double gap = QLineF(from, to).length();
-        double behind = 0;
-        {
-            const QPointF inside = (face.p1() + face.p2()) / 2 - outward * std::max(tol, 1e-6 * face.length());
-            for (const Shape& sh : std::as_const(shapes)) {
-                if (stack.layers.at(sh.layer).name != layer || !sh.outline.containsPoint(inside, Qt::OddEvenFill)) continue;
-                for (const QPointF& v : sh.outline) behind = std::max(behind, QPointF::dotProduct(face.p1() - v, outward));
-                break;
-            }
-        }
-        const double depth = behind > 0 ? std::min(gap, behind / 2) : gap;
-        e->vertical = false;
-        e->z = z;
-        e->quad = QPolygonF({from, to, to - outward * depth, from - outward * depth});
-        if (signedArea(e->quad) < 0) std::reverse(e->quad.begin(), e->quad.end());
         const QPointF d = (to - from) / gap;
-        e->direction = {{d.x(), d.y(), 0}};
-        e->area = gap * depth;
+        const double eps = std::max(tol, 1e-6 * gap);
+        const QPointF inside = (face.p1() + face.p2()) / 2 - outward * std::max(tol, 1e-6 * face.length());
+        const QPointF beyond = to + d * eps - outward * eps;   // (in the conductor returned to)
+        int ownShape = -1, returnShape = -1;
+        for (int k = 0; k < shapes.size(); ++k) {
+            const Shape& sh = shapes.at(k);
+            if (stack.layers.at(sh.layer).name != layer) continue;
+            if (ownShape < 0 && sh.outline.containsPoint(inside, Qt::OddEvenFill)) ownShape = k;
+            if (returnShape < 0 && sh.outline.containsPoint(beyond, Qt::OddEvenFill)) returnShape = k;
+        }
+        double behind = 0;
+        if (ownShape >= 0)
+            for (const QPointF& v : shapes.at(ownShape).outline) behind = std::max(behind, QPointF::dotProduct(face.p1() - v, outward));
+        fit.full = behind > 0 ? std::min(gap, behind / 2) : gap;
+        const auto make = [&](double depth) {
+            e->vertical = false;
+            e->z = z;
+            e->quad = QPolygonF({from, to, to - outward * depth, from - outward * depth});
+            if (signedArea(e->quad) < 0) std::reverse(e->quad.begin(), e->quad.end());
+            e->direction = {{d.x(), d.y(), 0}};
+            e->area = gap * depth;
+            fit.depth = depth;
+        };
+        make(fit.full);
+        // What the rectangle covers, and how far in from the face's line
+        // each begins (a piece's least depth is at one of its corners).
         QPainterPath element;
         element.addPolygon(e->quad);
         element.closeSubpath();
         const QRectF box = e->quad.boundingRect();
-        for (const Shape& sh : std::as_const(shapes)) {
+        double clear = kInfinity;
+        for (int k = 0; k < shapes.size(); ++k) {
+            const Shape& sh = shapes.at(k);
             if (stack.layers.at(sh.layer).name != layer || !sh.outline.boundingRect().intersects(box)) continue;
             QPainterPath shape;
             shape.addPolygon(sh.outline);
             shape.closeSubpath();
-            double covered = 0;
-            for (const QPolygonF& piece : element.intersected(shape).toFillPolygons()) covered += std::abs(signedArea(piece));
-            if (covered > 1e-6 * e->area) return false;
+            double covered = 0, starts = kInfinity;
+            for (const QPolygonF& piece : element.intersected(shape).toFillPolygons()) {
+                covered += std::abs(signedArea(piece));
+                for (const QPointF& v : piece) starts = std::min(starts, QPointF::dotProduct(from - v, outward));
+            }
+            if (!(covered > 1e-6 * e->area)) continue;
+            if (k != ownShape && k != returnShape) {
+                fit.blocker = GapFit::Other;
+                fit.clear = std::max(0.0, starts);
+                return fit;
+            }
+            if (starts < clear) {
+                clear = std::max(0.0, starts);
+                fit.blocker = k == ownShape ? GapFit::Own : GapFit::Return;
+            }
         }
-        return true;
+        fit.clear = clear;
+        if (!std::isfinite(clear)) {
+            fit.written = true;
+            return fit;
+        }
+        if (clear < gap / 10) return fit;
+        make(clear);
+        fit.written = true;
+        return fit;
+    };
+    const auto inTheWay = [](GapFit::Blocker b) {
+        return b == GapFit::Own ? tr("its own conductor") : b == GapFit::Return ? tr("the conductor it returns to") : tr("another conductor");
     };
     QList<PortWritten> ports;
     int nextAttribute = 1;
@@ -633,6 +684,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 const double len = face.length();
                 const QPointF u = (face.p2() - face.p1()) / len;
                 int passed = 0;
+                QStringList blocked;   // (a side not written for its own conductor or its return's)
                 for (const QLineF& s : beside) {
                     if (s.isNull()) continue;
                     const double s1 = QPointF::dotProduct(s.p1() - face.p1(), u), s2 = QPointF::dotProduct(s.p2() - face.p1(), u);
@@ -646,35 +698,52 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     } else {
                         continue;
                     }
-                    if (!(QLineF(from, to).length() > tol)) continue;
+                    const double gap = QLineF(from, to).length();
+                    if (!(gap > tol)) continue;
                     // (A return past a signal: no rectangle across to it
                     //  but would cross that signal.)
                     PortElement e;
-                    if (!gapElement(from, to, outward, face, onLayer, zMetal, &e)) {
-                        ++passed;
+                    const GapFit fit = gapElement(from, to, outward, face, onLayer, zMetal, &e);
+                    if (!fit.written) {
+                        if (fit.blocker == GapFit::Other) ++passed;
+                        else blocked << tr("%1 comes within %2 µm of its line across the %3 µm gap").arg(inTheWay(fit.blocker), um(fit.clear), um(gap));
                         continue;
                     }
+                    if (fit.depth < fit.full)
+                        out.notes << tr("%1: its element across the %2 µm gap is %3 µm deep, not %4 - %5 is in the way behind its line.")
+                                         .arg(own, um(gap), um(fit.depth), um(fit.full), inTheWay(fit.blocker));
                     w.elements << e;
                 }
                 if (w.elements.isEmpty()) {
-                    skip(passed > 0 ? tr("%1 returns through the conductors beside it, and each return is past another signal: no "
-                                         "rectangle across to it but would cross that signal - it is not written.").arg(own)
-                                    : tr("%1 returns through the conductors beside it, and there are none on the line of its edge: it is not "
-                                         "written.").arg(own));
+                    if (passed > 0 && blocked.isEmpty())
+                        skip(tr("%1 returns through the conductors beside it, and each return is past another signal: no rectangle "
+                                "across to it but would cross that signal - it is not written.").arg(own));
+                    else if (!blocked.isEmpty())
+                        skip(tr("%1 returns through the conductors beside it, and is not written: %2.")
+                                 .arg(own, (blocked + (passed > 0 ? QStringList{tr("its return on the other side is past another signal")}
+                                                                   : QStringList{}))
+                                               .join(QStringLiteral("; "))));
+                    else
+                        skip(tr("%1 returns through the conductors beside it, and there are none on the line of its edge: it is not "
+                                "written.").arg(own));
                     continue;
                 }
                 if (passed > 0)
                     out.notes << tr("%1: its return on one side is past another signal, which RF 2.5D's port passes over - here no "
                                     "element to it, which would cross that signal: its port drives the gap to the return on the other "
                                     "side alone.").arg(own);
+                for (const QString& b : std::as_const(blocked))
+                    out.notes << tr("%1: no element on one side - %2, less than a tenth of the gap: its port drives the other side alone.")
+                                     .arg(own, b);
                 out.portSaid << tr("%1: lumped port %2 of %3 elements across its gaps to the conductors beside it, in the plane of %4")
                                     .arg(own).arg(measuring + 1).arg(w.elements.size()).arg(metal);
             } else if (returnKind == QLatin1String("terminals")) {
                 // An element to each terminal it names, driven alike: across
                 // the gap on its edge's line from its face's end to the
                 // terminal's face - which must be on that line, facing its
-                // way, on its metal, as the solve asks -, as deep as the gap
-                // is long, from its conductor (plus) to the terminal's.
+                // way, on its metal, as the solve asks -, as deep as
+                // gapElement() makes it, from its conductor (plus) to the
+                // terminal's.
                 const double len = face.length();
                 const QPointF u = (face.p2() - face.p1()) / len;
                 const QPointF normal(-u.y(), u.x());
@@ -727,12 +796,18 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     // (No conductor between: a line's other signal, between
                     //  it and the ground past it, is not driven across.)
                     PortElement e;
-                    if (!gapElement(from, to, outward, face, onLayer, zMetal, &e)) {
-                        why << tr("%1 is past another conductor on %2's line").arg(name, own);
+                    const GapFit fit = gapElement(from, to, outward, face, onLayer, zMetal, &e);
+                    if (!fit.written) {
+                        why << (fit.blocker == GapFit::Other
+                                    ? tr("%1 is past another conductor on %2's line").arg(name, own)
+                                    : tr("toward %1, %2 comes within %3 µm of %4's line across the %5 µm gap")
+                                          .arg(name, inTheWay(fit.blocker), um(fit.clear), own, um(gap)));
                         continue;
                     }
                     w.elements << e;
-                    said << tr("across the %1 µm gap to %2").arg(um(gap), name);
+                    said << (fit.depth < fit.full ? tr("across the %1 µm gap to %2, %3 µm deep - %4 in the way behind its line")
+                                                        .arg(um(gap), name, um(fit.depth), inTheWay(fit.blocker))
+                                                  : tr("across the %1 µm gap to %2").arg(um(gap), name));
                 }
                 if (!why.isEmpty() || w.elements.isEmpty()) {
                     skip(tr("%1 returns through the terminals it names, and is not written: %2.")
