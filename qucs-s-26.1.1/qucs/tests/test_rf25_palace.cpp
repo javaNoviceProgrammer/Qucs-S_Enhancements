@@ -829,17 +829,25 @@ private slots:
         const Conductor s1 = box(QStringLiteral("M1"), 0, -73, 1000, -27), g1 = box(QStringLiteral("M1"), 0, -160, 1000, -100),
                         g2 = box(QStringLiteral("M1"), 0, 100, 1000, 160);
         // The other signal 10 µm back from the port's line: no element of
-        // 127 µm over it - one, the 27 µm square to the ground below. Of
-        // thick metals too, where the rectangle over it was refused after
-        // meshing, "came out of the mesh 10747 µm² of 16129".
+        // 127 µm over it, under a tenth of its gap in front of it, said where
+        // - one, the 27 µm square to the ground below. Of thick metals too,
+        // where the rectangle over it was refused after meshing, "came out
+        // of the mesh 10747 µm² of 16129". The strip on the line: the return
+        // past it.
+        const QString setBackSaid = QStringLiteral("P1: no element on one side - another conductor comes within 10 µm of its line across "
+                                                   "the 127 µm gap, less than a tenth of it: its port drives the other side alone.");
+        const QString passedSaid = QStringLiteral("P1: its return on one side is past another signal");
         const QList<Conductor> setBack{s1, box(QStringLiteral("M1"), 10, 27, 1000, 73), g1, g2};
-        for (const auto& [shapes, returns, sheets] : {std::tuple{setBack, QList<bool>{}, true}, std::tuple{setBack, QList<bool>{}, false},
-                                                      std::tuple{QList<Conductor>{s1, box(QStringLiteral("M1"), 0, 40, 1000, 41.4), g1, g2},
-                                                                 QList<bool>{false, false, true, true}, true}}) {
+        for (const auto& [shapes, returns, sheets, said] :
+             {std::tuple{setBack, QList<bool>{}, true, setBackSaid}, std::tuple{setBack, QList<bool>{}, false, setBackSaid},
+              std::tuple{QList<Conductor>{s1, box(QStringLiteral("M1"), 0, 40, 1000, 41.4), g1, g2}, QList<bool>{false, false, true, true},
+                         true, passedSaid}}) {
             const PalaceExport e = export_(one, shapes, returns, sheets);
             QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
-            QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("P1: its return on one side is past another signal")),
-                     qPrintable(e.notes.join(QLatin1Char(' '))));
+            const QString notes = e.notes.join(QLatin1Char(' '));
+            QVERIFY2(notes.contains(said), qPrintable(notes));
+            QVERIFY2(!notes.contains(said == passedSaid ? QStringLiteral("comes within") : QStringLiteral("past another signal")),
+                     qPrintable(notes));
             const QJsonArray lumped = lumpedOf(e);
             QCOMPARE(lumped.size(), 1);
             const QJsonObject p = lumped.at(0).toObject();
@@ -965,6 +973,21 @@ private slots:
             QVERIFY(near(depthsOf(e), {10, 10}));
             QCOMPARE(bareFaces(readMsh(e.mesh)), 0);
         }
+        // Widening from 10 µm behind above, 15 below: each side said.
+        {
+            const Conductor unlike = polygon({{0, -23}, {15, -23}, {15, -33}, {25, -33}, {25, -23}, {1000, -23}, {1000, 23}, {20, 23},
+                                              {20, 33}, {10, 33}, {10, 23}, {0, 23}});
+            const PalaceExport e = palaceExportOf(model, {unlike, upper, lower}, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            const QString notes = e.notes.join(QLatin1Char(' '));
+            for (const char* depth : {"10", "15"})
+                QVERIFY2(notes.contains(QStringLiteral("P1: its element across the 27 µm gap is %1 µm deep, not 27 - its own conductor is in "
+                                                       "the way behind its line.").arg(QLatin1String(depth))),
+                         qPrintable(notes));
+            QVERIFY2(!notes.contains(QStringLiteral("on each side")), qPrintable(notes));
+            QVERIFY(near(depthsOf(e), {10, 15}));
+            QCOMPARE(bareFaces(readMsh(e.mesh)), 0);
+        }
         // A 4 µm strip in the lower gap from 15 µm behind the line: the
         // element in front of it, 15 µm deep, said; with the signal widening
         // from 10 µm behind, 10 µm deep, its own conductor said.
@@ -996,6 +1019,24 @@ private slots:
                                                                                "the way behind its line), across")),
                      qPrintable(e.portSaid.join(QLatin1Char(' '))));
             QVERIFY(near(depthsOf(e), {10, 10}));
+            // Widening 1 µm behind on B1's side, or a strip 2 µm behind in
+            // that gap: under a tenth of it - refused, said where.
+            const Conductor early = polygon({{0, -23}, {1, -23}, {1, -33}, {20, -33}, {20, -23}, {1000, -23}, {1000, 23}, {0, 23}});
+            const Conductor strip = box(QStringLiteral("M1"), 2, -40, 1000, -36);
+            for (const auto& [shapes, said] :
+                 {std::pair{QList<Conductor>{early, upper, lower},
+                            QStringLiteral("toward B1, its own conductor comes within 1 µm of P1's line across the 27 µm gap, less than a "
+                                           "tenth of it")},
+                  std::pair{QList<Conductor>{signal, upper, lower, strip},
+                            QStringLiteral("toward B1, another conductor comes within 2 µm of P1's line across the 27 µm gap, less than a "
+                                           "tenth of it")}}) {
+                const PalaceExport refused = palaceExportOf(terminals, shapes, options);
+                QVERIFY(!refused.ok());
+                const QString all = refused.problems.join(QLatin1Char(' '));
+                QVERIFY2(all.contains(QStringLiteral("P1 returns through the terminals it names, and is not written: ") + said + u'.'),
+                         qPrintable(all));
+                QVERIFY2(!all.contains(QStringLiteral("past another conductor")), qPrintable(all));
+            }
         }
         // Widening 1 µm behind its face on one side: under a tenth of the
         // 27 µm gap - that side not written, said; the other side is.
@@ -1009,7 +1050,7 @@ private slots:
                      qPrintable(e.notes.join(QLatin1Char(' '))));
             QVERIFY(near(depthsOf(e), {27}));
         }
-        // Both grounds 2 µm nearer from 2 µm behind the line: no room
+        // Both grounds 10 µm nearer from 2 µm behind the line: no room
         // either side - refused, the reason once, on each side.
         {
             const Conductor up = polygon({{0, 50}, {2, 50}, {2, 40}, {1000, 40}, {1000, 110}, {0, 110}});

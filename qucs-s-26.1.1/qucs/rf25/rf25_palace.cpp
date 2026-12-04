@@ -701,8 +701,10 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     //  but would cross that signal.)
                     PortElement e;
                     const GapFit fit = gapElement(from, to, outward, face, onLayer, zMetal, &e);
+                    // (Another conductor on the line, a return past it; set
+                    //  back from it, where it is said.)
                     if (!fit.written) {
-                        if (fit.blocker == GapFit::Other) ++passed;
+                        if (fit.blocker == GapFit::Other && !(fit.clear > tol)) ++passed;
                         else
                             blocked << tr("%1 comes within %2 µm of its line across the %3 µm gap, less than a tenth of it")
                                            .arg(inTheWay(fit.blocker), um(fit.clear), um(gap));
@@ -803,7 +805,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     PortElement e;
                     const GapFit fit = gapElement(from, to, outward, face, onLayer, zMetal, &e);
                     if (!fit.written) {
-                        why << (fit.blocker == GapFit::Other
+                        why << (fit.blocker == GapFit::Other && !(fit.clear > tol)
                                     ? tr("%1 is past another conductor on %2's line").arg(name, own)
                                     : tr("toward %1, %2 comes within %3 µm of %4's line across the %5 µm gap, less than a tenth of it")
                                           .arg(name, inTheWay(fit.blocker), um(fit.clear), own, um(gap)));
