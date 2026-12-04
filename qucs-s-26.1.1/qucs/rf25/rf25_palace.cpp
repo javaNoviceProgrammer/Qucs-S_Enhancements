@@ -333,7 +333,10 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
     QList<Conductor> outlines;   // (µm, for faceEdge and besideEdges)
     QList<bool> outlineReturns;
     for (const Shape& s : std::as_const(shapes)) {
-        outlines << Conductor{stack.layers.at(s.layer).name, s.outline, false};
+        Conductor c;   // (the rest as a plain shape has them)
+        c.layer = stack.layers.at(s.layer).name;
+        c.outline = s.outline;
+        outlines << c;
         outlineReturns << s.returns;
     }
     const auto containing = [&](const QString& layer, QPointF p) {
@@ -680,7 +683,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 const double len = face.length();
                 const QPointF u = (face.p2() - face.p1()) / len;
                 int passed = 0;
-                QStringList blocked;   // (a side not written for its own conductor or its return's)
+                QStringList blocked;   // (a side not written for what is in the way short of a tenth of its gap)
                 QStringList shrunk;    // (a side written shallower, and why)
                 for (const QLineF& s : beside) {
                     if (s.isNull()) continue;
