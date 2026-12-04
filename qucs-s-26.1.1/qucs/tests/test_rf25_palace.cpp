@@ -894,14 +894,19 @@ private slots:
     // 10 µm behind the port's line, and a signal widening 10 µm a side
     // between 10 and 20 µm behind its face - each side's element 10 µm
     // deep, said so, where both were dropped as "past another signal" with
-    // no other signal there. Through terminals alike. Room of less than a
-    // tenth of the gap: that side not written, said by what is in the way.
+    // no other signal there - both sides alike said once. Through terminals
+    // alike. Another signal set back behind the line, the element in front
+    // of it as RF 2.5D's port passes in front. Room of less than a tenth of
+    // the gap: that side not written, said by what is in the way, and with
+    // none on either side, the port refused, said once.
     void aGapElementIsAsDeepAsTheRoomClearOfItsConductors()
     {
         PalaceOptions options;
         options.margin = 200e-6;
         options.air = 300e-6;
         options.sheets = true;
+        options.edges = 10e-6;   // (not a quarter of the 4 µm strip)
+        options.largest = 100e-6;
         const Model model = modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")), QStringLiteral(
             R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "0", "facing": "-x", "return": "beside"}})"));
         const auto polygon = [](const QList<QPointF>& points) {
@@ -952,10 +957,32 @@ private slots:
         {
             const PalaceExport e = palaceExportOf(model, {widening, upper, lower}, options);
             QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
-            QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("10 µm deep, not 27 - its own conductor is in the way")),
-                     qPrintable(e.notes.join(QLatin1Char(' '))));
+            const QString notes = e.notes.join(QLatin1Char(' '));
+            QVERIFY2(notes.contains(QStringLiteral("P1: on each side, its element across the 27 µm gap is 10 µm deep, not 27 - its own "
+                                                   "conductor is in the way behind its line.")),
+                     qPrintable(notes));
+            QCOMPARE(notes.count(QStringLiteral("10 µm deep")), 1);
             QVERIFY(near(depthsOf(e), {10, 10}));
             QCOMPARE(bareFaces(readMsh(e.mesh)), 0);
+        }
+        // A 4 µm strip in the lower gap from 15 µm behind the line: the
+        // element in front of it, 15 µm deep, said; with the signal widening
+        // from 10 µm behind, 10 µm deep, its own conductor said.
+        {
+            const Conductor strip = box(QStringLiteral("M1"), 15, -40, 1000, -36);
+            const PalaceExport e = palaceExportOf(model, {signal, upper, lower, strip}, options);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            const QString notes = e.notes.join(QLatin1Char(' '));
+            QVERIFY2(notes.contains(QStringLiteral("P1: its element across the 27 µm gap is 15 µm deep, not 27 - another conductor is in the "
+                                                   "way behind its line.")),
+                     qPrintable(notes));
+            QVERIFY2(!notes.contains(QStringLiteral("past another signal")), qPrintable(notes));
+            QVERIFY(near(depthsOf(e), {15, 27}));
+            QCOMPARE(bareFaces(readMsh(e.mesh)), 0);
+            const PalaceExport both = palaceExportOf(model, {widening, upper, lower, strip}, options);
+            QVERIFY2(both.ok(), qPrintable(both.problems.join(QLatin1Char(' '))));
+            QVERIFY(near(depthsOf(both), {10, 10}));
+            QVERIFY(!both.notes.join(QLatin1Char(' ')).contains(QStringLiteral("another conductor")));
         }
         // Through terminals on the grounds' faces.
         {
@@ -965,8 +992,8 @@ private slots:
                    {"type": "rf_terminal", "tag": "b1", "label": "B1", "properties": {"metal": "M1", "x": "0", "y": "-80[um]", "face": "-x"}})"));
             const PalaceExport e = palaceExportOf(terminals, {widening, upper, lower}, options);
             QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' ')) + e.notes.join(QLatin1Char(' '))));
-            QVERIFY2(e.portSaid.join(QLatin1Char(' ')).contains(QStringLiteral("across the 27 µm gap to A1, 10 µm deep - its own conductor in "
-                                                                               "the way behind its line")),
+            QVERIFY2(e.portSaid.join(QLatin1Char(' ')).contains(QStringLiteral("across the 27 µm gap to A1 (10 µm deep: its own conductor is in "
+                                                                               "the way behind its line), across")),
                      qPrintable(e.portSaid.join(QLatin1Char(' '))));
             QVERIFY(near(depthsOf(e), {10, 10}));
         }
@@ -977,9 +1004,23 @@ private slots:
             const PalaceExport e = palaceExportOf(model, {early, upper, lower}, options);
             QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
             QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("P1: no element on one side - its own conductor comes within 1 µm "
-                                                                            "of its line across the 27 µm gap")),
+                                                                            "of its line across the 27 µm gap, less than a tenth of it: its "
+                                                                            "port drives the other side alone.")),
                      qPrintable(e.notes.join(QLatin1Char(' '))));
             QVERIFY(near(depthsOf(e), {27}));
+        }
+        // Both grounds 2 µm nearer from 2 µm behind the line: no room
+        // either side - refused, the reason once, on each side.
+        {
+            const Conductor up = polygon({{0, 50}, {2, 50}, {2, 40}, {1000, 40}, {1000, 110}, {0, 110}});
+            const Conductor down = polygon({{0, -110}, {1000, -110}, {1000, -40}, {2, -40}, {2, -50}, {0, -50}});
+            const PalaceExport e = palaceExportOf(model, {signal, up, down}, options);
+            QVERIFY(!e.ok());
+            const QString all = e.problems.join(QLatin1Char(' '));
+            QVERIFY2(all.contains(QStringLiteral("P1 returns through the conductors beside it, and is not written: on each side, the conductor "
+                                                 "it returns to comes within 2 µm of its line across the 27 µm gap, less than a tenth of it.")),
+                     qPrintable(all));
+            QCOMPARE(all.count(QStringLiteral("comes within")), 1);
         }
     }
 

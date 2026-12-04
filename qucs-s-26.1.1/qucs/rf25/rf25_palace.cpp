@@ -373,12 +373,13 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
     // each drove the same gap, refused. Where the rectangle would cover a
     // conductor of the layer, tested by the area they share (sampled along
     // the face's line, a signal 10 µm back and one 1.4 µm wide between
-    // samples were written over): another conductor - a signal between,
-    // in line with the face or set back - and it is not written, a return
-    // past a signal; the port's own conductor widening behind its face, or
-    // the return's edge coming nearer, and it is as deep as the room clear
-    // of them, a tenth of the gap at least (dropped whole, such a side was
-    // said to be past another signal where there was none).
+    // samples were written over), it is as deep as the room clear of them,
+    // a tenth of the gap at least, else not written: the port's own
+    // conductor widening behind its face, the return's edge coming nearer,
+    // or another conductor - a signal between, set back from the line, the
+    // port passes in front of as RF 2.5D's does; in line with the face, no
+    // room, a return past that signal. (Dropped whole, a side was said to be
+    // past another signal where there was none.)
     const auto gapElement = [&](QPointF from, QPointF to, QPointF outward, const QLineF& face, const QString& layer, double z,
                                 PortElement* e) {
         GapFit fit;
@@ -427,14 +428,9 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 for (const QPointF& v : piece) starts = std::min(starts, QPointF::dotProduct(from - v, outward));
             }
             if (!(covered > 1e-6 * e->area)) continue;
-            if (k != ownShape && k != returnShape) {
-                fit.blocker = GapFit::Other;
-                fit.clear = std::max(0.0, starts);
-                return fit;
-            }
             if (starts < clear) {
                 clear = std::max(0.0, starts);
-                fit.blocker = k == ownShape ? GapFit::Own : GapFit::Return;
+                fit.blocker = k == ownShape ? GapFit::Own : k == returnShape ? GapFit::Return : GapFit::Other;
             }
         }
         fit.clear = clear;
@@ -685,6 +681,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                 const QPointF u = (face.p2() - face.p1()) / len;
                 int passed = 0;
                 QStringList blocked;   // (a side not written for its own conductor or its return's)
+                QStringList shrunk;    // (a side written shallower, and why)
                 for (const QLineF& s : beside) {
                     if (s.isNull()) continue;
                     const double s1 = QPointF::dotProduct(s.p1() - face.p1(), u), s2 = QPointF::dotProduct(s.p2() - face.p1(), u);
@@ -706,14 +703,23 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     const GapFit fit = gapElement(from, to, outward, face, onLayer, zMetal, &e);
                     if (!fit.written) {
                         if (fit.blocker == GapFit::Other) ++passed;
-                        else blocked << tr("%1 comes within %2 µm of its line across the %3 µm gap").arg(inTheWay(fit.blocker), um(fit.clear), um(gap));
+                        else
+                            blocked << tr("%1 comes within %2 µm of its line across the %3 µm gap, less than a tenth of it")
+                                           .arg(inTheWay(fit.blocker), um(fit.clear), um(gap));
                         continue;
                     }
                     if (fit.depth < fit.full)
-                        out.notes << tr("%1: its element across the %2 µm gap is %3 µm deep, not %4 - %5 is in the way behind its line.")
-                                         .arg(own, um(gap), um(fit.depth), um(fit.full), inTheWay(fit.blocker));
+                        shrunk << tr("its element across the %1 µm gap is %2 µm deep, not %3 - %4 is in the way behind its line")
+                                      .arg(um(gap), um(fit.depth), um(fit.full), inTheWay(fit.blocker));
                     w.elements << e;
                 }
+                // (Both sides alike, said once.)
+                const auto onEach = [](const QStringList& said) {
+                    if (said.size() == 2 && said.first() == said.last()) return QStringList{tr("on each side, %1").arg(said.first())};
+                    return said;
+                };
+                blocked = onEach(blocked);
+                for (const QString& t : onEach(shrunk)) out.notes << tr("%1: %2.").arg(own, t);
                 if (w.elements.isEmpty()) {
                     if (passed > 0 && blocked.isEmpty())
                         skip(tr("%1 returns through the conductors beside it, and each return is past another signal: no rectangle "
@@ -733,8 +739,7 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                                     "element to it, which would cross that signal: its port drives the gap to the return on the other "
                                     "side alone.").arg(own);
                 for (const QString& b : std::as_const(blocked))
-                    out.notes << tr("%1: no element on one side - %2, less than a tenth of the gap: its port drives the other side alone.")
-                                     .arg(own, b);
+                    out.notes << tr("%1: no element on one side - %2: its port drives the other side alone.").arg(own, b);
                 out.portSaid << tr("%1: lumped port %2 of %3 elements across its gaps to the conductors beside it, in the plane of %4")
                                     .arg(own).arg(measuring + 1).arg(w.elements.size()).arg(metal);
             } else if (returnKind == QLatin1String("terminals")) {
@@ -800,12 +805,12 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     if (!fit.written) {
                         why << (fit.blocker == GapFit::Other
                                     ? tr("%1 is past another conductor on %2's line").arg(name, own)
-                                    : tr("toward %1, %2 comes within %3 µm of %4's line across the %5 µm gap")
+                                    : tr("toward %1, %2 comes within %3 µm of %4's line across the %5 µm gap, less than a tenth of it")
                                           .arg(name, inTheWay(fit.blocker), um(fit.clear), own, um(gap)));
                         continue;
                     }
                     w.elements << e;
-                    said << (fit.depth < fit.full ? tr("across the %1 µm gap to %2, %3 µm deep - %4 in the way behind its line")
+                    said << (fit.depth < fit.full ? tr("across the %1 µm gap to %2 (%3 µm deep: %4 is in the way behind its line)")
                                                         .arg(um(gap), name, um(fit.depth), inTheWay(fit.blocker))
                                                   : tr("across the %1 µm gap to %2").arg(um(gap), name));
                 }
