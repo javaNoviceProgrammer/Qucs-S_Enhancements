@@ -26,6 +26,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainterPath>
 #include <QSaveFile>
 #include <QSet>
 
@@ -354,6 +355,50 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
         const Layer* l = stack.named(metal);
         return l == nullptr ? std::numeric_limits<double>::quiet_NaN() : upper ? topOf(*l) : l->z0 * toUm;
     };
+    // An element across the gap on a face's line, from \a from (the end of
+    // the face of \a own, on \a layer, facing \a outward) to \a to, in the
+    // metal's plane at \a z: as deep in as the gap is long, and no deeper
+    // than half the conductor behind the face - two ports at the ends of a
+    // short line each drove the same gap, refused. False where the rectangle
+    // would cover a conductor of the layer: a signal between, whether in
+    // line with the face or set back from it, wider or narrower than any
+    // spacing (sampled along the face's line, a signal 10 µm back and one
+    // 1.4 µm wide between samples were written over).
+    const auto gapElement = [&](QPointF from, QPointF to, QPointF outward, const QLineF& face, const QString& layer, double z,
+                                PortElement* e) {
+        const double gap = QLineF(from, to).length();
+        double behind = 0;
+        {
+            const QPointF inside = (face.p1() + face.p2()) / 2 - outward * std::max(tol, 1e-6 * face.length());
+            for (const Shape& sh : std::as_const(shapes)) {
+                if (stack.layers.at(sh.layer).name != layer || !sh.outline.containsPoint(inside, Qt::OddEvenFill)) continue;
+                for (const QPointF& v : sh.outline) behind = std::max(behind, QPointF::dotProduct(face.p1() - v, outward));
+                break;
+            }
+        }
+        const double depth = behind > 0 ? std::min(gap, behind / 2) : gap;
+        e->vertical = false;
+        e->z = z;
+        e->quad = QPolygonF({from, to, to - outward * depth, from - outward * depth});
+        if (signedArea(e->quad) < 0) std::reverse(e->quad.begin(), e->quad.end());
+        const QPointF d = (to - from) / gap;
+        e->direction = {{d.x(), d.y(), 0}};
+        e->area = gap * depth;
+        QPainterPath element;
+        element.addPolygon(e->quad);
+        element.closeSubpath();
+        const QRectF box = e->quad.boundingRect();
+        for (const Shape& sh : std::as_const(shapes)) {
+            if (stack.layers.at(sh.layer).name != layer || !sh.outline.boundingRect().intersects(box)) continue;
+            QPainterPath shape;
+            shape.addPolygon(sh.outline);
+            shape.closeSubpath();
+            double covered = 0;
+            for (const QPolygonF& piece : element.intersected(shape).toFillPolygons()) covered += std::abs(signedArea(piece));
+            if (covered > 1e-6 * e->area) return false;
+        }
+        return true;
+    };
     QList<PortWritten> ports;
     int nextAttribute = 1;
     QList<BoundaryGroup> groups;
@@ -601,26 +646,14 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     } else {
                         continue;
                     }
-                    const double gap = QLineF(from, to).length();
-                    if (!(gap > tol)) continue;
+                    if (!(QLineF(from, to).length() > tol)) continue;
                     // (A return past a signal: no rectangle across to it
                     //  but would cross that signal.)
-                    const QPointF in = -outward * std::min(gap, len) * 1e-3;
-                    bool between = false;
-                    for (int k = 1; k < 64 && !between; ++k) between = containing(onLayer, from + (to - from) * (k / 64.0) + in);
-                    if (between) {
+                    PortElement e;
+                    if (!gapElement(from, to, outward, face, onLayer, zMetal, &e)) {
                         ++passed;
                         continue;
                     }
-                    const double depth = gap;
-                    PortElement e;
-                    e.vertical = false;
-                    e.z = zMetal;
-                    e.quad = QPolygonF({from, to, to - outward * depth, from - outward * depth});
-                    if (signedArea(e.quad) < 0) std::reverse(e.quad.begin(), e.quad.end());
-                    const QPointF d = (to - from) / gap;
-                    e.direction = {{d.x(), d.y(), 0}};
-                    e.area = gap * depth;
                     w.elements << e;
                 }
                 if (w.elements.isEmpty()) {
@@ -693,22 +726,11 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     }
                     // (No conductor between: a line's other signal, between
                     //  it and the ground past it, is not driven across.)
-                    const QPointF in = -outward * std::min(gap, len) * 1e-3;
-                    bool between = false;
-                    for (int k = 1; k < 64 && !between; ++k)
-                        between = containing(metal, from + (to - from) * (k / 64.0) + in);
-                    if (between) {
+                    PortElement e;
+                    if (!gapElement(from, to, outward, face, onLayer, zMetal, &e)) {
                         why << tr("%1 is past another conductor on %2's line").arg(name, own);
                         continue;
                     }
-                    PortElement e;
-                    e.vertical = false;
-                    e.z = zMetal;
-                    e.quad = QPolygonF({from, to, to - outward * gap, from - outward * gap});
-                    if (signedArea(e.quad) < 0) std::reverse(e.quad.begin(), e.quad.end());
-                    const QPointF d = (to - from) / gap;
-                    e.direction = {{d.x(), d.y(), 0}};
-                    e.area = gap * gap;
                     w.elements << e;
                     said << tr("across the %1 µm gap to %2").arg(um(gap), name);
                 }
@@ -836,8 +858,8 @@ PalaceExport palaceExportOf(const Model& model, const QList<Conductor>& given, c
                     const double shared = std::abs(signedArea(ea.quad.intersected(eb.quad)));   // (both convex: one piece)
                     if (!(shared > 1e-6 * std::min(ea.area, eb.area))) continue;
                     out.problems << tr("%1 and %2 each drive the same %3 µm² between their conductors, which one rectangle of the mesh "
-                                       "cannot be for both: mark the line's returns (a Return Conductor), so that each returns past the "
-                                       "other, or return them to the ground.")
+                                       "cannot be for both: mark the line's returns (a Return Conductor), so that neither drives across "
+                                       "to the other's conductor, or return them to the ground.")
                                         .arg(ports.at(a).name, ports.at(b).name, um(shared));
                     return out;
                 }

@@ -31,6 +31,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <tuple>
 
 using namespace qucs_s::rf25;
 
@@ -798,6 +799,119 @@ private slots:
                                  qPrintable(QString::number(y)));
                     }
         }
+    }
+
+    // A port returning beside drives no rectangle over a conductor: not over
+    // a signal set back from its edge's line (not told the returns), nor
+    // over a strip narrower than anything sampled along that line (told
+    // them) - each that side not written, said. Told the only return either
+    // side is past another signal, the port is not written, said so. And
+    // its rectangles reach no further in than half its conductor: a short
+    // line's ports at both ends each drive their own half of the gaps.
+    void aBesidePortsElementsCoverNoConductor()
+    {
+        const auto export_ = [](const QString& ports, const QList<Conductor>& shapes, const QList<bool>& returns, bool sheets = true) {
+            PalaceOptions options;
+            options.margin = 200e-6;
+            options.air = 300e-6;
+            options.sheets = sheets;
+            options.edges = 10e-6;   // (not a quarter of the narrow strip's 1.4 µm)
+            options.largest = 100e-6;
+            return palaceExportOf(modelOf(microstrip(QStringLiteral(R"("thickness": "2[um]")")), ports), shapes, options, {}, {},
+                                  returns);
+        };
+        const auto lumpedOf = [](const PalaceExport& e) {
+            return configOf(e.config).value(QStringLiteral("Boundaries")).toObject().value(QStringLiteral("LumpedPort")).toArray();
+        };
+        const QString one = QStringLiteral(
+            R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "-50[um]", "facing": "-x", "return": "beside"}})");
+        const Conductor s1 = box(QStringLiteral("M1"), 0, -73, 1000, -27), g1 = box(QStringLiteral("M1"), 0, -160, 1000, -100),
+                        g2 = box(QStringLiteral("M1"), 0, 100, 1000, 160);
+        // The other signal 10 µm back from the port's line: no element of
+        // 127 µm over it - one, the 27 µm square to the ground below. Of
+        // thick metals too, where the rectangle over it was refused after
+        // meshing, "came out of the mesh 10747 µm² of 16129".
+        const QList<Conductor> setBack{s1, box(QStringLiteral("M1"), 10, 27, 1000, 73), g1, g2};
+        for (const auto& [shapes, returns, sheets] : {std::tuple{setBack, QList<bool>{}, true}, std::tuple{setBack, QList<bool>{}, false},
+                                                      std::tuple{QList<Conductor>{s1, box(QStringLiteral("M1"), 0, 40, 1000, 41.4), g1, g2},
+                                                                 QList<bool>{false, false, true, true}, true}}) {
+            const PalaceExport e = export_(one, shapes, returns, sheets);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("P1: its return on one side is past another signal")),
+                     qPrintable(e.notes.join(QLatin1Char(' '))));
+            const QJsonArray lumped = lumpedOf(e);
+            QCOMPARE(lumped.size(), 1);
+            const QJsonObject p = lumped.at(0).toObject();
+            QVERIFY2(!p.contains(QStringLiteral("Elements")), qPrintable(QJsonDocument(p).toJson()));
+            QCOMPARE(p.value(QStringLiteral("Direction")).toString(), QStringLiteral("-Y"));
+            const Msh m = readMsh(e.mesh);
+            QVERIFY2(m.error.isEmpty(), qPrintable(m.error));
+            const int a = p.value(QStringLiteral("Attributes")).toArray().at(0).toInt();
+            QVERIFY2(std::abs(m.areaOf(a) - 27 * 27) < 1e-9, qPrintable(QString::number(m.areaOf(a))));
+            QCOMPARE(bareFaces(m), 0);
+        }
+        // Told the ground below is the only return: P2's is past P1's signal,
+        // and nothing above it - not written, said; P1 is.
+        {
+            const QString two = one + QStringLiteral(
+                R"(, {"type": "rf_edge_port", "tag": "p2", "label": "P2", "properties": {"conductor": "M1", "x": "0", "y": "50[um]", "facing": "-x", "return": "beside"}})");
+            const PalaceExport e = export_(two, {g1, s1, box(QStringLiteral("M1"), 0, 27, 1000, 73)}, {true, false, false});
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            QCOMPARE(e.ports, 1);
+            QVERIFY2(e.notes.join(QLatin1Char(' ')).contains(QStringLiteral("P2 returns through the conductors beside it, and each return is "
+                                                                            "past another signal")),
+                     qPrintable(e.notes.join(QLatin1Char(' '))));
+            QCOMPARE(lumpedOf(e).size(), 1);
+        }
+        // A 40 µm line, 27 µm gaps, a port at each end: each port's two
+        // elements 20 µm in, half the line, told the returns or not.
+        const QString ends = QStringLiteral(
+            R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "0", "facing": "-x", "return": "beside"}},
+               {"type": "rf_edge_port", "tag": "p2", "label": "P2", "properties": {"conductor": "M1", "x": "40[um]", "y": "0", "facing": "+x", "return": "beside"}})");
+        const QList<Conductor> shortLine{box(QStringLiteral("M1"), 0, -23, 40, 23), box(QStringLiteral("M1"), 0, -110, 40, -50),
+                                         box(QStringLiteral("M1"), 0, 50, 40, 110)};
+        for (const QList<bool>& returns : {QList<bool>{}, QList<bool>{false, true, true}}) {
+            const PalaceExport e = export_(ends, shortLine, returns);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+            QCOMPARE(e.ports, 2);
+            const Msh m = readMsh(e.mesh);
+            QVERIFY2(m.error.isEmpty(), qPrintable(m.error));
+            QCOMPARE(bareFaces(m), 0);
+            for (const QJsonValue& v : lumpedOf(e)) {
+                const QJsonArray elements = v.toObject().value(QStringLiteral("Elements")).toArray();
+                QCOMPARE(elements.size(), 2);
+                for (const QJsonValue& el : elements) {
+                    const int a = el.toObject().value(QStringLiteral("Attributes")).toArray().at(0).toInt();
+                    QVERIFY2(std::abs(m.areaOf(a) - 27 * 20) < 1e-9, qPrintable(QString::number(m.areaOf(a))));
+                }
+            }
+        }
+    }
+
+    // Two ports whose elements lie over each other in the plan, on metals
+    // at different heights: no gap shared, written.
+    void besidePortsOnTwoMetalsShareNoGap()
+    {
+        const QString stack = QStringLiteral(R"({"type": "rf_stack", "tag": "stack", "children": [
+            {"type": "rf_ground", "tag": "g", "label": "GND", "properties": {"kind": "perfect"}},
+            {"type": "rf_substrate", "tag": "s", "label": "Sub", "properties": {"thickness": "100[um]", "epsr": "4"}},
+            {"type": "rf_metal", "tag": "m1", "label": "M1", "properties": {"thickness": "2[um]", "sigma": "5.8e7"}},
+            {"type": "rf_dielectric", "tag": "d", "label": "ILD", "properties": {"thickness": "10[um]", "epsr": "3.9"}},
+            {"type": "rf_metal", "tag": "m2", "label": "M2", "properties": {"thickness": "2[um]", "sigma": "5.8e7"}},
+            {"type": "rf_cover", "tag": "c", "label": "Air", "properties": {"height": "200[um]"}}]})");
+        const QString ports = QStringLiteral(
+            R"({"type": "rf_edge_port", "tag": "p1", "label": "P1", "properties": {"conductor": "M1", "x": "0", "y": "0", "facing": "-x", "return": "beside"}},
+               {"type": "rf_edge_port", "tag": "p2", "label": "P2", "properties": {"conductor": "M2", "x": "0", "y": "0", "facing": "-x", "return": "beside"}})");
+        QList<Conductor> shapes;
+        for (const QString& metal : {QStringLiteral("M1"), QStringLiteral("M2")})
+            shapes << box(metal, 0, -23, 500, 23) << box(metal, 0, -110, 500, -50) << box(metal, 0, 50, 500, 110);
+        PalaceOptions options;
+        options.margin = 200e-6;
+        options.air = 200e-6;
+        options.sheets = true;
+        const PalaceExport e = palaceExportOf(modelOf(stack, ports), shapes, options);
+        QVERIFY2(e.ok(), qPrintable(e.problems.join(QLatin1Char(' '))));
+        QCOMPARE(e.ports, 2);
     }
 
     // An internal port from the ground up to a pad, and a lumped element

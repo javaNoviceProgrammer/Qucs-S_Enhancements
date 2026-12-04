@@ -2460,6 +2460,38 @@ private slots:
         RF25Doc::ExportRequest what;
         QVERIFY(doc->exportRequest(doc->model().root.child(QStringLiteral("rf_exports"))->children.front().tag, &what));
         QVERIFY(what.mixed);
+        // The Palace export has the marks too: S1's port drives the gap to
+        // G1 alone - not the gap to S2, which it would take as the conductor
+        // beside it - and says why.
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            rf::PalaceOptions how;
+            how.sheets = true;
+            how.margin = 200e-6;
+            how.air = 300e-6;
+            QStringList said;
+            QString why;
+            const QStringList files = doc->writePalace(dir.filePath(QStringLiteral("gssg.json")), how, &said, &why);
+            QVERIFY2(!files.isEmpty(), qPrintable(why));
+            QVERIFY2(said.join(QLatin1Char(' ')).contains(QStringLiteral("P1: its return on one side is past another signal")),
+                     qPrintable(said.join(QLatin1Char(' '))));
+            QFile config(files.first());
+            QVERIFY(config.open(QIODevice::ReadOnly));
+            QByteArray body;   // (its comments, "//" lines, out)
+            for (const QByteArray& l : config.readAll().split('\n'))
+                if (!l.trimmed().startsWith("//")) body += l + '\n';
+            const QJsonArray lumped = QJsonDocument::fromJson(body)
+                                          .object()
+                                          .value(QStringLiteral("Boundaries"))
+                                          .toObject()
+                                          .value(QStringLiteral("LumpedPort"))
+                                          .toArray();
+            QCOMPARE(lumped.size(), 2);
+            for (const QJsonValue& v : lumped)
+                if (v.toObject().value(QStringLiteral("Index")).toInt() == 1)
+                    QVERIFY2(!v.toObject().contains(QStringLiteral("Elements")), qPrintable(QJsonDocument(v.toObject()).toJson()));
+        }
         // And the solve has the marks: S1's port returns through the grounds
         // past S2 - over the ground plane nothing else makes them returns.
         RF25Doc::SolveRequest one;
