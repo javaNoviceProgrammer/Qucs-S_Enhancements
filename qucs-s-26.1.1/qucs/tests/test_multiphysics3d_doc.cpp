@@ -3001,6 +3001,30 @@ private slots:
             QDir(left).removeRecursively();
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"show", "geometry"}, {"animation", "left_3d/b/beam.png"}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("Nothing to animate")) && !QFileInfo::exists(left), qPrintable(text(r)));
+            // (In a folder it may not write in - the folder itself, or one
+            // to be made in it -: refused with nothing moved or made, each
+            // said as it is. Where a read-only folder is written in all the
+            // same - as root, or on Windows -, not asked: not skipped, the
+            // rest of this test still to run.)
+            const QString ro = QDir(QFileInfo(file).absolutePath()).filePath(QStringLiteral("ro_3d"));
+            QDir(ro).removeRecursively();
+            QVERIFY(QDir().mkpath(ro));
+            QFile::setPermissions(ro, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+            const bool readOnly = !QFileInfo(ro).isWritable();
+            const int pointNow = doc->shownPoint(), timeNow = doc->shownTime();
+            const QFileDevice::Permissions all = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+            if (readOnly) {
+                for (const auto& [name, said] : {std::pair{QStringLiteral("ro_3d/x.png"), QStringLiteral("ro_3d is not a folder it may write in")},
+                                                 std::pair{QStringLiteral("ro_3d/sub/x.png"), QStringLiteral("cannot be made: ")}}) {
+                    r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 1}, {"animation", name}});
+                    const bool kept = failed(r) && text(r).contains(said) && !text(r).contains(QStringLiteral("ro_3d cannot be made"))
+                                      && doc->shownPoint() == pointNow && doc->shownTime() == timeNow && QDir(ro).isEmpty();
+                    if (!kept) QFile::setPermissions(ro, all);
+                    QVERIFY2(kept, qPrintable(QStringLiteral("%1: %2, %3 shown: %4").arg(name).arg(doc->shownPoint()).arg(doc->shownTime()).arg(text(r))));
+                }
+            }
+            QFile::setPermissions(ro, all);
+            QDir(ro).removeRecursively();
         }
         // A Frequency Domain step, then at rest: 'time' refused as a study
         // in frequency's, no modes named.

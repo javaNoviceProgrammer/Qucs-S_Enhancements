@@ -4852,8 +4852,9 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
             QString there = folder;
             while (!QFileInfo::exists(there) && QFileInfo(there).absolutePath() != there) there = QFileInfo(there).absolutePath();
             if (!QFileInfo(there).isDir() || !QFileInfo(there).isWritable())
-                return errorResult(tr("The folder %1 cannot be made: %2 is not a folder it may write in - the animation is not written.")
-                                       .arg(QDir::toNativeSeparators(folder), QDir::toNativeSeparators(there)));
+                return errorResult(there == folder ? tr("%1 is not a folder it may write in - the animation is not written.").arg(QDir::toNativeSeparators(folder))
+                                                   : tr("The folder %1 cannot be made: %2 is not a folder it may write in - the animation is not written.")
+                                                         .arg(QDir::toNativeSeparators(folder), QDir::toNativeSeparators(there)));
         }
     }
     if (pointTo >= 0) doc->setShownPoint(pointTo);
