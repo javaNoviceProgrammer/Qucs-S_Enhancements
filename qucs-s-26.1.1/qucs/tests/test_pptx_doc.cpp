@@ -4070,8 +4070,9 @@ private slots:
         // emoji made one by its variation selector (©, not a candidate)
         // counts after letters with the same selector and the same
         // character after it - two, so that the character before each
-        // selector is a letter, not the selector before; so does a symbol drawn as an emoji after the
-        // same symbol drawn as text (VS15), a space before each.
+        // selector is a letter, not the selector before; so does a symbol
+        // drawn as an emoji after the same symbol drawn as text (VS15), a
+        // space before each.
         const auto softness = [](const QImage& image) {
             int black = 0, grey = 0;
             for (int y = 0; y < 400; ++y)
