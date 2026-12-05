@@ -988,6 +988,31 @@ private slots:
         QCOMPARE(ts::fiveNumberLine(path("rc.s2p")), 0);
         QVERIFY(write(path("rc_split_noblank.s2p"), "# Hz S RI R 50\n1e6 1 0 0 0\n0 0 1 0\n"));
         QCOMPARE(ts::fiveNumberLine(path("rc_split_noblank.s2p")), 2);
+        // Frames of four and five: the five a frame's second line.
+        QString fourFive, lastFourFive;
+        rowsSeen = 0;
+        for (const QString& line : rcTouchstone1().split('\n', Qt::SkipEmptyParts)) {
+            const QStringList w = line.split(' ', Qt::SkipEmptyParts);
+            if (w.size() != 9 || line.startsWith('!') || line.startsWith('#')) {
+                fourFive += line + "\n";
+                lastFourFive += line + "\n";
+                continue;
+            }
+            const QString split = w.mid(0, 4).join(' ') + "\n" + w.mid(4).join(' ') + "\n";
+            fourFive += split;
+            lastFourFive += ++rowsSeen == 31 ? split : line + "\n";
+        }
+        QVERIFY(write(path("rc_four_five.s2p"), fourFive));
+        QCOMPARE(ts::fiveNumberLine(path("rc_four_five.s2p")), 4);
+        QVERIFY(write(path("rc_four_five_last.s2p"), lastFourFive));
+        QCOMPARE(ts::fiveNumberLine(path("rc_four_five_last.s2p")), 34);
+        // A noise row above the last frequency, off the specification: xfer
+        // reads every frame before it, and loses nothing.
+        QVERIFY(write(path("rc_noise_above.s2p"), rcTouchstone1() + "2e8 2.5 0.3 60 0.5\n3e8 2.6 0.3 61 0.5\n"));
+        QCOMPARE(ts::fiveNumberLine(path("rc_noise_above.s2p")), 0);
+        // ... but with network data after it, the data is lost.
+        QVERIFY(write(path("rc_five_then_data.s2p"), rcTouchstone1() + "2e8 2.5 0.3 60 0.5\n3e8 0 0 1 0 1 0 0 0\n"));
+        QCOMPARE(ts::fiveNumberLine(path("rc_five_then_data.s2p")), 34);
 
         const QByteArray saved = qgetenv("SPICE_LIB_DIR");
         qunsetenv("SPICE_LIB_DIR");
@@ -1098,6 +1123,9 @@ private slots:
         QVERIFY(refused("split.s3p", "line 4 of split.s3p is blank inside one frequency's rows"));
         QVERIFY(refused("rc_five.s2p", "line 3 of rc_five.s2p holds five numbers: ngspice's xfer takes a two-port's line"));
         QVERIFY(refused("rc_split_noblank.s2p", "line 2 of rc_split_noblank.s2p holds five numbers"));
+        QVERIFY(refused("rc_four_five.s2p", "line 4 of rc_four_five.s2p holds five numbers"));
+        set("File", "rc_noise_above.s2p");
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "rc_noise_rows.s2p");
         QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "gap.s3p");
