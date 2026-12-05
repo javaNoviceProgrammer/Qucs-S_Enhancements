@@ -107,6 +107,13 @@ public:
     /// netlist saved for the user (Save netlist, -n), not one written to
     /// be read and thrown away.
     void setTouchstoneCopiesBeside(bool on) { a_copiesBeside = on; }
+    /// Whether the run was stopped (killThemAll()); cleared when the next
+    /// run starts.
+    bool wasStopped() const { return a_stopped; }
+    /// Why a run's Touchstone exports are not copied - stopped, ended by a
+    /// crash, or ended with an exit code other than 0 - or nothing for a
+    /// whole run.
+    static QString unfinished(bool stopped, QProcess::ExitStatus status, int exitCode);
 
 protected:
     void createNetlist(

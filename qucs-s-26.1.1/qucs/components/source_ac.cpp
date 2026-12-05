@@ -18,6 +18,7 @@
 #include "source_ac.h"
 #include "node.h"
 #include "extsimkernels/spicecompat.h"
+#include "misc.h"
 
 #include <cmath>
 
@@ -106,7 +107,20 @@ QString Source_ac::ngspice_netlist()
     }
 
     // Get source parameters
-    double z0 = spicecompat::normalize_value(getProperty("Z")->Value).toDouble();
+    // Z with its scale (50 Ohm, 0.05 kOhm, 1k) by its value - normalize_value()
+    // gives "0.05k", which toDouble() reads as 0, and ngspice aborts the
+    // S-parameter analysis with z0 0 -; a parameter by its name, for
+    // ngspice to evaluate.
+    const QString zText = getProperty("Z")->Value.trimmed();
+    const bool zNumber = !zText.isEmpty() && (zText.at(0).isDigit() || zText.at(0) == QLatin1Char('.'));
+    double z0 = 0;
+    if (zNumber) {
+        double number = 0, factor = 1;
+        QString unit;
+        misc::str2num(zText, number, unit, factor);
+        z0 = number * factor;
+    }
+    const QString z0Value = zNumber ? QString::number(z0, 'g', 12) : QStringLiteral("{%1}").arg(zText);
     QString pVal = getProperty("P")->Value.trimmed();
     QString f = spicecompat::normalize_value(getProperty("f")->Value);
 
@@ -130,7 +144,7 @@ QString Source_ac::ngspice_netlist()
     if (isTermination) {
       // Terminated port: set Vamp to 0
       s += QStringLiteral(" dc 0 ac 0");
-    } else if (isNumeric) {
+    } else if (isNumeric && zNumber) {
       // Original behaviour: pre-compute amplitude
       double p = spicecompat::normalize_value(pVal).toDouble();
       double vrms = sqrt(z0/1000.0) * pow(10, p/20.0);
@@ -139,10 +153,11 @@ QString Source_ac::ngspice_netlist()
       if (en_tran)
         s += QStringLiteral(" SIN(0 %1 %2)").arg(vamp).arg(f);
     } else {
-      // P is a parameter name — emit a .PARAM expression and reference it
+      // P or Z is a parameter name — emit a .PARAM expression and reference it
       // vamp = 2*sqrt(2) * sqrt(z0/1000) * 10^(P/20)
       vamp = QStringLiteral("'2*sqrt(2)*sqrt(%1/1000)*pow(10,(%2)/20)'")
-                 .arg(z0).arg(pVal);
+                 .arg(zNumber ? z0Value : QStringLiteral("(%1)").arg(zText),
+                      isNumeric ? spicecompat::normalize_value(pVal) : pVal);
       s += QStringLiteral(" dc 0 ac %1").arg(vamp);
       if (en_tran){
         s += QStringLiteral(" SIN(0 %1 %2 0 0)").arg(vamp, f);
@@ -150,7 +165,7 @@ QString Source_ac::ngspice_netlist()
     }
 
     s += QStringLiteral(" portnum %1").arg(getProperty("Num")->Value);
-    s += QStringLiteral(" z0 %1").arg(z0);
+    s += QStringLiteral(" z0 %1").arg(z0Value);
     s += "\n";
     return s;
 }

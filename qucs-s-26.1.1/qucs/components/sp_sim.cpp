@@ -270,6 +270,7 @@ QString SP_Sim::portImpedanceMismatch() const
 {
     if (containingSchematic == nullptr) return QString();
     QStringList values, shown;
+    bool parameter = false;   // a Z given by a name, whose value is not known here
     for (Component* c : containingSchematic->a_DocComps) {
         if (c->Model != QLatin1String("Pac") || c->isActive != COMP_IS_ACTIVE) continue;
         const Property* z = c->getProperty(QStringLiteral("Z"));
@@ -283,15 +284,21 @@ QString SP_Sim::portImpedanceMismatch() const
             QString unit;
             misc::str2num(text, number, unit, factor);
             value = QString::number(number * factor, 'g', 12);
+        } else if (!text.isEmpty()) {
+            parameter = true;
         }
         if (!values.contains(value)) values << value;
         shown << QStringLiteral("%1 %2").arg(c->Name, text);
     }
     if (values.size() < 2) return QString();
-    return QObject::tr("the power sources' impedances differ (%1): ngspice's S-parameters are each port's own, "
-                       "and a Touchstone file has one reference - write Y or Z (TsParameter y or z), or give the "
-                       "ports one impedance")
-        .arg(shown.join(QStringLiteral(", ")));
+    QString why = QObject::tr("the power sources' impedances differ (%1): ngspice's S-parameters are each port's own, "
+                              "and a Touchstone file has one reference - write Y or Z (TsParameter y or z), or give the "
+                              "ports one impedance")
+                      .arg(shown.join(QStringLiteral(", ")));
+    if (parameter)
+        why += QObject::tr(" (a parameter is compared by its name, its value not known here: give every port the "
+                           "one parameter, or numbers)");
+    return why;
 }
 
 QString SP_Sim::ngspice_netlist()

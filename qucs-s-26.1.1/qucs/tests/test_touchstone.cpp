@@ -22,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QTableWidget>
 #include <QProcess>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
@@ -43,6 +44,7 @@
 #include "components/touchstone_nport.h"
 #include "components/touchstone_xfer.h"
 #include "components/touchstone_data.h"
+#include "components/sp_sim.h"
 #include "extsimkernels/ngspice.h"
 #include "extsimkernels/spicecompat.h"
 #include "extsimkernels/touchstone.h"
@@ -1349,8 +1351,41 @@ private slots:
         QVERIFY(errorsOf("SP1: ").isEmpty());
         find(doc.get(), "SP1")->getProperty("TsParameter")->Value = "s";
         find(doc.get(), "P2")->getProperty("Z")->Value = "0.05 kOhm";
-        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
+        net = netlistOf(doc.get());
+        QVERIFY(ts::refusals(net).isEmpty());
         QVERIFY(errorsOf("SP1: ").isEmpty());
+        // ... and written for ngspice by its value: 0.05 kOhm is z0 50, not
+        // z0 0 (with which ngspice aborts the S-parameter analysis).
+        QVERIFY2(net.contains(" portnum 2 z0 50\n") && net.contains(" portnum 1 z0 50\n"), qPrintable(net));
+        find(doc.get(), "P2")->getProperty("Z")->Value = "1k";
+        QVERIFY2(netlistOf(doc.get()).contains(" portnum 2 z0 1000\n"), qPrintable(netlistOf(doc.get())));
+        // A parameter: by its name, for ngspice to evaluate - in z0 and in
+        // the amplitude -; compared by its name, which the refusal says.
+        find(doc.get(), "P2")->getProperty("Z")->Value = "Zport";
+        net = netlistOf(doc.get());
+        QVERIFY2(net.contains(" portnum 2 z0 {Zport}\n") && net.contains("'2*sqrt(2)*sqrt((Zport)/1000)*pow(10,(0)/20)'"), qPrintable(net));
+        QVERIFY2(ts::refusals(net).size() == 1 && ts::refusals(net).first().contains("(P1 50 Ohm, P2 Zport)")
+                     && ts::refusals(net).first().endsWith("(a parameter is compared by its name, its value not known here: "
+                                                           "give every port the one parameter, or numbers)"),
+                 qPrintable(net));
+        find(doc.get(), "P1")->getProperty("Z")->Value = "Zport";
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
+        find(doc.get(), "P1")->getProperty("Z")->Value = "50 Ohm";
+        // A source not active is not a port: its Z is not compared.
+        find(doc.get(), "P2")->getProperty("Z")->Value = "75 Ohm";
+        find(doc.get(), "P2")->isActive = COMP_IS_OPEN;
+        QVERIFY(errorsOf("SP1: the power sources").isEmpty());
+        QVERIFY(dynamic_cast<SP_Sim*>(find(doc.get(), "SP1"))->portImpedanceMismatch().isEmpty());
+        find(doc.get(), "P2")->isActive = COMP_IS_ACTIVE;
+        QVERIFY(!dynamic_cast<SP_Sim*>(find(doc.get(), "SP1"))->portImpedanceMismatch().isEmpty());
+        find(doc.get(), "P2")->getProperty("Z")->Value = "50 Ohm";
+
+        // What keeps a run's exports from being copied, and what it says.
+        QCOMPARE(Ngspice::unfinished(false, QProcess::NormalExit, 0), QString());
+        QCOMPARE(Ngspice::unfinished(true, QProcess::NormalExit, 0), QString("the run was stopped"));
+        QCOMPARE(Ngspice::unfinished(true, QProcess::CrashExit, 0), QString("the run was stopped"));
+        QCOMPARE(Ngspice::unfinished(false, QProcess::CrashExit, 0), QString("ngspice crashed"));
+        QCOMPARE(Ngspice::unfinished(false, QProcess::NormalExit, 3), QString("ngspice ended with an error"));
 
         // Two simulations writing one file: warned of.
         sheet.add("<.SP SP2 1 300 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"5\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
@@ -1359,6 +1394,12 @@ private slots:
         QVERIFY(doc != nullptr);
         const QStringList twice = errorsOf("SP1 and SP2 both write the Touchstone file ");
         QVERIFY2(twice.size() == 1 && twice.first().startsWith("W "), qPrintable(twice.join('\n')));
+        // The one file spelt two ways: the same.
+        find(doc.get(), "SP2")->getProperty("Touchstone")->Value = "out/sub/../rc sp.s2p";
+        const QStringList spelt = errorsOf("SP1 and SP2 both write the Touchstone file ");
+        QVERIFY2(spelt.size() == 1 && spelt.first().startsWith("W "), qPrintable(spelt.join('\n')));
+        find(doc.get(), "SP2")->getProperty("Touchstone")->Value = "out/other.s2p";
+        QVERIFY(errorsOf("SP1 and SP2 both write").isEmpty());
     }
 
     // With the fork's ngspice: the S-parameter simulation of the circuit
@@ -1408,6 +1449,30 @@ private slots:
             ++rows;
         }
         QCOMPARE(rows, 10);
+
+        // A power source's impedance with a scale (0.05 kOhm): the same
+        // circuit, the same file.
+        Sheet scaled;
+        scaled.twoPin("<Pac P1 1 0 0 18 -26 0 0 \"1\" 1 \"0.05 kOhm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 0, 0, "a", "gnd");
+        scaled.rcTwoPort("1", 300, 0, "a", "b");
+        scaled.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
+        scaled.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                   "\"scaled.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+        QString scaledLog;
+        QVERIFY2(!run("spscaled", scaled, &scaledLog).isEmpty(), qPrintable(scaledLog));
+        QVERIFY2(scaledLog.contains("Touchstone file written: "), qPrintable(scaledLog));
+        int scaledRows = 0;
+        for (const QString& line : read(path("scaled.s2p")).split('\n')) {
+            const QString t = line.section('!', 0, 0).trimmed();
+            if (t.isEmpty() || t.startsWith('#')) continue;
+            const QStringList v = t.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+            QCOMPARE(v.size(), 9);
+            cplx s11, s21, s12, s22;
+            rcS(v.at(0).toDouble(), &s11, &s21, &s12, &s22);
+            QVERIFY2(std::abs(cplx(v.at(3).toDouble(), v.at(4).toDouble()) - s21) < 1e-5, qPrintable(t));
+            ++scaledRows;
+        }
+        QCOMPARE(scaledRows, 10);
     }
 
     // With the fork's ngspice, what keeps a Touchstone export from being
@@ -1497,6 +1562,49 @@ private slots:
                      qPrintable(said));
             QVERIFY(!said.contains("Touchstone file written"));
             QCOMPARE(read(path("stopped.s2p")), QString("before\n"));
+        }
+#ifndef Q_OS_WIN
+        // ngspice ending with an exit code other than 0 (a wrapper that
+        // runs it whole and then exits 3): not copied either.
+        {
+            Sheet failing = sheet;
+            failing.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                        "\"failing.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+            const QString file = path("failing.sch");
+            QVERIFY(write(file, failing.text(file)));
+            const QString wrapper = path("exit3/ngspice");
+            QVERIFY(QDir().mkpath(path("exit3")));
+            QVERIFY(write(wrapper, QStringLiteral("#!/bin/sh\n\"%1\" \"$@\"\nexit 3\n").arg(ngspice)));
+            QVERIFY(QFile::setPermissions(wrapper, QFile::permissions(wrapper) | QFileDevice::ExeOwner));
+            QucsSettings.NgspiceExecutable = wrapper;
+            QucsApp app(false);
+            MainGuard guard(&app);
+            QVERIFY(simulate(app, file) != nullptr);
+            QucsSettings.NgspiceExecutable = ngspice;
+            const QString said = status(app);
+            QVERIFY2(said.contains(QRegularExpression("The Touchstone file [^\n]*failing.s2p was not written: ngspice ended with an error")),
+                     qPrintable(said));
+            QVERIFY(!QFile::exists(path("failing.s2p")));
+        }
+#endif
+        // A kernel stopped, then run again (as the optimizer's workers
+        // are): the stop is the first run's alone.
+        {
+            Sheet again = sheet;
+            again.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                      "\"again.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+            auto doc = load("again", again);
+            QVERIFY(doc != nullptr);
+            Ngspice kernel(doc.get());
+            kernel.setWorkdir(misc::scratchDirFor(path("again.sch")));
+            kernel.killThemAll();
+            QVERIFY(kernel.wasStopped());
+            QSignalSpy finished(&kernel, &AbstractSpiceKernel::finished);
+            kernel.slotSimulate();
+            QVERIFY(finished.count() > 0 || finished.wait(120000));
+            QVERIFY(!kernel.wasStopped());
+            QVERIFY2(kernel.getOutput().contains("Touchstone file written: "), qPrintable(kernel.getOutput().right(3000)));
+            QVERIFY(QFile::exists(path("again.s2p")));
         }
     }
 
