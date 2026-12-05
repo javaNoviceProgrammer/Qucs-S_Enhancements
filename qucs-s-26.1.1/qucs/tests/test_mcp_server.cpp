@@ -454,9 +454,14 @@ private slots:
         for (const QString& t : schematics) QVERIFY2(loaded(all.value(t)), qPrintable(t));
         for (const QString& t : wiring) QVERIFY2(!loaded(all.value(t)), qPrintable(t));
         QVERIFY2(said().contains("a schematic's") && !said().contains("the wiring"), qPrintable(said()));
-        // And the instructions name both, to load together.
-        QVERIFY(control->instructions().contains("a schematic's get_schematic"));
-        QVERIFY(control->instructions().contains("its wiring connect, add_wire"));
+        // And the instructions name both, to load together: each of them
+        // (a select: of those named loaded 12 of the 16).
+        const QString instructions = control->instructions();
+        const qsizetype from = instructions.indexOf("load a task's together");
+        const QString together = instructions.mid(from, instructions.indexOf("[truncated]", from) - from);
+        QVERIFY(from >= 0 && together.contains("a schematic's get_schematic") && together.contains("its wiring connect"));
+        for (const QString& t : schematics + wiring)
+            QVERIFY2(together.contains(QRegularExpression("\\b" + t + "\\b")), qPrintable(t));
         closeAll();
     }
 
