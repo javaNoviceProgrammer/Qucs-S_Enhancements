@@ -2993,8 +2993,14 @@ private slots:
             // written in it.)
             const QString folder = QDir(QFileInfo(file).absolutePath()).filePath(QStringLiteral("made_3d"));
             QDir(folder).removeRecursively();
-            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 2}, {"animation", "made_3d/beam.png"}});
-            QVERIFY2(!failed(r) && QFileInfo(QDir(folder).filePath(QStringLiteral("beam.png"))).size() > 0, qPrintable(text(r)));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 2}, {"animation", "made_3d/a/beam.png"}});
+            QVERIFY2(!failed(r) && QFileInfo(QDir(folder).filePath(QStringLiteral("a/beam.png"))).size() > 0, qPrintable(text(r)));
+            // (Refused by the animation itself - the geometry shown, nothing
+            // to animate -: no folder left behind.)
+            const QString left = QDir(QFileInfo(file).absolutePath()).filePath(QStringLiteral("left_3d"));
+            QDir(left).removeRecursively();
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"show", "geometry"}, {"animation", "left_3d/b/beam.png"}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("Nothing to animate")) && !QFileInfo::exists(left), qPrintable(text(r)));
         }
         // A Frequency Domain step, then at rest: 'time' refused as a study
         // in frequency's, no modes named.
@@ -3452,6 +3458,16 @@ private slots:
             r = call(QStringLiteral("fem_solve"), {{"path", file}});
             QVERIFY2(failed(r) && text(r).contains(title + QStringLiteral(" steps are not solved in 3D yet")) && !text(r).contains(QStringLiteral("a spectrum and"))
                          && !text(r).contains(QStringLiteral("a Eigenvalue")),
+                     qPrintable(text(r)));
+            // (A step in time as well, refused beside a spectrum: the kind
+            // not solved in 3D said first, as no study splits it off.)
+            QString study;
+            for (const FNode& st : front()->model().root.children)
+                if (st.type == QLatin1String("study")) study = st.tag;
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", study}, {"type", "transient"}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_solve"), {{"path", file}});
+            QVERIFY2(failed(r) && text(r).contains(title + QStringLiteral(" steps are not solved in 3D yet")) && !text(r).contains(QStringLiteral("a spectrum and")),
                      qPrintable(text(r)));
         }
     }

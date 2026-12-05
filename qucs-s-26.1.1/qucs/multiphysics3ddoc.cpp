@@ -2920,6 +2920,9 @@ QString Multiphysics3DDoc::exportAnimation(const QString& path, int frames)
     QString why;
     const QByteArray data = apngOf(pictures, delay, &why);
     if (data.isEmpty()) return tr("The animation could not be made: %1").arg(why);
+    // (Its folder made if it is not there - only now, the animation made.)
+    if (const QString folder = QFileInfo(path).absolutePath(); !QFileInfo(folder).isDir() && !QDir().mkpath(folder))
+        return tr("%1 could not be written: the folder %2 cannot be made").arg(QDir::toNativeSeparators(path), QDir::toNativeSeparators(folder));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
         return tr("%1 could not be written: %2").arg(QDir::toNativeSeparators(path), file.errorString());
