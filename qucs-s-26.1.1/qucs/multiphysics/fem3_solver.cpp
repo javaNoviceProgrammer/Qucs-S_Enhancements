@@ -2735,26 +2735,34 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     const int stepCount = int(std::count_if(study->children.begin(), study->children.end(),
                                             [](const Node& n) { return n.enabled && n.type != QLatin1String("sweep"); }));
     // A spectrum - a Wavelength Domain step's, an RF Frequency Domain
-    // step's - and a step in time: refused in one study. Its time snapshots
-    // were taken among the spectrum's at 0 Hz ("inf m" over wavelengths),
-    // and its spectrum's among the output times.
+    // step's - and a step in time or an Eigenfrequency step: refused in one
+    // study. Their snapshots were taken among the spectrum's - output times
+    // at 0 Hz ("inf m" over wavelengths), modes as wavelengths of metres -,
+    // each counted in its message. (A Frequency Domain step of other physics
+    // is kept: a photodiode lit at one wavelength, then its small signal -
+    // its snapshots marked as that step's.)
     {
         const Node* spectrum = nullptr;
-        const Node* timed = nullptr;
+        const Node* other = nullptr;
         for (const Node& step : study->children) {
-            if (!step.enabled) continue;
-            if (step.type == QLatin1String("transient") && !timed) timed = &step;
+            if (!step.enabled || step.type == QLatin1String("sweep") || step.type == QLatin1String("stationary")) continue;
             bool rf = false;
             if (step.type == QLatin1String("frequency")) {
                 const QStringList chosen = step.list(QStringLiteral("physics"));
                 for (const Node* p : s->model().physics())
                     rf = rf || (p->enabled && p->type == QLatin1String("rf3") && (chosen.isEmpty() || chosen.contains(p->tag)));
             }
-            if ((step.type == QLatin1String("wavelength") || rf) && !spectrum) spectrum = &step;
+            if (step.type == QLatin1String("wavelength") || rf) {
+                if (!spectrum) spectrum = &step;
+            } else if (!other && step.type != QLatin1String("frequency"))
+                other = &step;
         }
-        if (spectrum && timed) {
-            out.error = tr("%1 and %2: a spectrum and a step in time in one study - give each a study of its own")
-                            .arg(spectrum->name(), timed->name());
+        if (spectrum && other) {
+            const QString kind = other->type == QLatin1String("transient")        ? tr("a step in time")
+                                 : other->type == QLatin1String("eigenfrequency") ? tr("an Eigenfrequency step")
+                                                                                  : tr("a %1 step").arg(other->type);
+            out.error = tr("%1 and %2: a spectrum and %3 in one study - beside a spectrum a study takes Stationary and Frequency Domain steps alone; give each a study of its own")
+                            .arg(spectrum->name(), other->name(), kind);
             out.log = s->log;
             return out;
         }
