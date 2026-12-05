@@ -12,6 +12,7 @@
 #include "touchstone.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -190,6 +191,10 @@ bool copyInto(const QString& source, const QString& copy, const QString& workdir
         return false;
     }
     QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner | QFileDevice::ReadOwner);
+    // Dated now, not with the source's time a copy may keep: pruneCopies()
+    // goes by it, and must not take a copy a run has just made.
+    QFile made(target);
+    if (made.open(QIODevice::ReadWrite)) made.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
     return true;
 }
 
@@ -217,6 +222,24 @@ bool copyFiles(const QString& netlist, const QString& folder, QStringList* error
         }
     }
     return all;
+}
+
+int pruneCopies(const QString& folder, const QString& netlist, qint64 ageSeconds)
+{
+    QSet<QString> kept;   // the copies' base names, ts_<hash>
+    for (const QString& raw : netlist.split(QLatin1Char('\n'))) {
+        if (!raw.startsWith(kCopy)) continue;
+        const QString copy = raw.mid(kCopy.size()).section(QStringLiteral(" <- "), 0, 0).trimmed();
+        kept.insert(QFileInfo(copy).completeBaseName());
+    }
+    const QDir dir(QDir(folder).filePath(QStringLiteral("touchstone")));
+    const QDateTime before = QDateTime::currentDateTime().addSecs(-ageSeconds);
+    int removed = 0;
+    for (const QFileInfo& f : dir.entryInfoList({QStringLiteral("ts_*")}, QDir::Files)) {
+        if (kept.contains(f.completeBaseName()) || f.lastModified() > before) continue;
+        if (QFile::remove(f.absoluteFilePath())) ++removed;
+    }
+    return removed;
 }
 
 namespace {
@@ -378,7 +401,8 @@ int blankLineInsideFrame(const QString& file, int span)
     QString text;
     int number = 0;
     qint64 count = 0;
-    bool data = false;   // past the option line
+    double frequency = 0;   // the last frame's
+    bool data = false;      // past the option line
     while (in.readLineInto(&text)) {
         ++number;
         if (!data) {
@@ -393,8 +417,14 @@ int blankLineInsideFrame(const QString& file, int span)
         if (bang >= 0) text.truncate(bang);
         for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
             bool ok = false;
-            word.toDouble(&ok);
+            const double v = word.toDouble(&ok);
             if (!ok) break;
+            // A frame's frequency at the last one or below: the noise rows,
+            // which xfer does not read - nothing after them counts.
+            if (count % span == 0) {
+                if (count > 0 && v <= frequency) return 0;
+                frequency = v;
+            }
             ++count;
         }
     }

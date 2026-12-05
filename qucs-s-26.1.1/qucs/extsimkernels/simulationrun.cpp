@@ -836,7 +836,10 @@ void SimulationRun::saveNetlist()
     {
         case spicecompat::simNgspice:
         case spicecompat::simSpiceOpus:
+            // (the Touchstone copies beside it, for ngspice to run it there)
+            a_ngspice->setTouchstoneCopiesBeside(true);
             a_ngspice->SaveNetlist(filename, a_netlist2Console);
+            a_ngspice->setTouchstoneCopiesBeside(false);
             break;
         case spicecompat::simXyce:
             a_xyce->SaveNetlist(filename, a_netlist2Console);

@@ -257,6 +257,7 @@ int doNgspiceNetlist(QString schematicFileName, QString netlistFileName, bool ne
     }
 
     QScopedPointer<Ngspice> ngspice(new Ngspice(schematic.get()));
+    ngspice->setTouchstoneCopiesBeside(true);   // (for ngspice to run it where it is)
     ngspice->SaveNetlist(netlistFileName, netlist2Console);
 
     if (!netlist2Console && !QFile::exists(netlistFileName))
