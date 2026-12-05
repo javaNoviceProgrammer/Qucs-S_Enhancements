@@ -19,6 +19,7 @@
 #include "wirelabel.h"
 #include "components/component.h"
 #include "components/libcomp.h"
+#include "components/sp_sim.h"
 #include "components/touchstone_xfer.h"
 #include "components/touchstone_data.h"
 #include "components/touchstone_nport.h"
@@ -2748,6 +2749,29 @@ QList<Issue> check(Schematic* doc, bool run)
                 nameIssues(doc, warnings);
                 shadowIssues(doc, warnings);
             }
+        }
+    }
+
+    // The S-parameter simulations that write a Touchstone file (ngspice's
+    // wrsnp): options it cannot be given, S of ports of different
+    // impedances, and one file named by two (the second's replaces the
+    // first's).
+    if (QucsSettings.DefaultSimulator == spicecompat::simNgspice) {
+        QHash<QString, QString> writers;   // file -> the simulation that writes it
+        for (Component* c : doc->a_DocComps) {
+            auto* sp = dynamic_cast<SP_Sim*>(c);
+            if (sp == nullptr || !inCircuit(c) || sp->touchstoneExport().isEmpty()) continue;
+            QString why;
+            if (sp->wrsnpOptions(&why).isEmpty())
+                errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
+            const QString file = QDir::cleanPath(sp->touchstoneExport());
+            if (const auto other = writers.constFind(file); other != writers.constEnd())
+                warnings << Issue{Severity::Warning,
+                                  tr("%1 and %2 both write the Touchstone file %3: the one run last replaces the other's")
+                                      .arg(other.value(), c->Name, QDir::toNativeSeparators(file)),
+                                  QPoint(c->cx, c->cy), c->Name};
+            else
+                writers.insert(file, c->Name);
         }
     }
 

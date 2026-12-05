@@ -50,6 +50,10 @@ public:
   /// The wrsnp options of the properties ("ri s hz"), or empty with \a why
   /// when one of them is not a word wrsnp takes.
   QString wrsnpOptions(QString* why = nullptr) const;
+  /// Why the power sources' impedances keep S from one Touchstone file
+  /// ("P1 50 Ohm, P2 75 Ohm": ngspice's S-parameters are each port's own,
+  /// the file has one reference); empty when they are alike.
+  QString portImpedanceMismatch() const;
 };
 
 #endif

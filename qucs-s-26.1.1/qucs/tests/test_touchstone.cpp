@@ -1232,6 +1232,49 @@ private slots:
         doc = std::make_unique<Schematic>(nullptr, path("spexport.sch"));
         QVERIFY(doc->loadDocument());
         QVERIFY(netlistOf(doc.get()).contains("\nwrsnp spice4qucs.sp1.touchstone ma s ghz\n"));
+
+        // One kernel, two netlists: the second's exports alone.
+        {
+            Ngspice kernel(doc.get());
+            kernel.setWorkdir(path("work"));
+            kernel.SaveNetlist(path("work/net.cir"), false);
+            QCOMPARE(kernel.touchstoneExports().size(), 1);
+            find(doc.get(), "SP1")->getProperty("Touchstone")->Value.clear();
+            kernel.SaveNetlist(path("work/net.cir"), false);
+            QVERIFY(kernel.touchstoneExports().isEmpty());
+            find(doc.get(), "SP1")->getProperty("Touchstone")->Value = "out/rc sp.s2p";
+        }
+
+        // Power sources of different impedances: S is each port's own, the
+        // file has one reference - refused, here and by Check Schematic;
+        // Y and Z are not. The same impedance written otherwise is alike.
+        const auto errorsOf = [&](const QString& start) {
+            QStringList said;
+            for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+                if (i.message.startsWith(start)) said << QString(i.severity == qucs_s::erc::Severity::Error ? "E " : "W ") + i.message;
+            return said;
+        };
+        find(doc.get(), "P2")->getProperty("Z")->Value = "75 Ohm";
+        const QString differ = "SP1: the power sources' impedances differ (P1 50 Ohm, P2 75 Ohm): ngspice's S-parameters are each port's own";
+        net = netlistOf(doc.get());
+        QVERIFY2(ts::refusals(net).size() == 1 && ts::refusals(net).first().startsWith(differ), qPrintable(net));
+        QVERIFY(!net.contains("wrsnp"));
+        QVERIFY2(errorsOf("SP1: ").size() == 1 && errorsOf("SP1: ").first().startsWith("E " + differ), qPrintable(errorsOf("SP1").join('\n')));
+        find(doc.get(), "SP1")->getProperty("TsParameter")->Value = "z";
+        QVERIFY(netlistOf(doc.get()).contains("\nwrsnp spice4qucs.sp1.touchstone ma z ghz\n"));
+        QVERIFY(errorsOf("SP1: ").isEmpty());
+        find(doc.get(), "SP1")->getProperty("TsParameter")->Value = "s";
+        find(doc.get(), "P2")->getProperty("Z")->Value = "0.05 kOhm";
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
+        QVERIFY(errorsOf("SP1: ").isEmpty());
+
+        // Two simulations writing one file: warned of.
+        sheet.add("<.SP SP2 1 300 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"5\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                  "\"out/rc sp.s2p\" 0 \"ma\" 0 \"s\" 0 \"mhz\" 0>");
+        doc = load("sptwice", sheet);
+        QVERIFY(doc != nullptr);
+        const QStringList twice = errorsOf("SP1 and SP2 both write the Touchstone file ");
+        QVERIFY2(twice.size() == 1 && twice.first().startsWith("W "), qPrintable(twice.join('\n')));
     }
 
     // With the fork's ngspice: the S-parameter simulation of the circuit
@@ -1281,6 +1324,96 @@ private slots:
             ++rows;
         }
         QCOMPARE(rows, 10);
+    }
+
+    // With the fork's ngspice, what keeps a Touchstone export from being
+    // copied: wrsnp writing nothing (a file of an earlier run in the work
+    // folder not taken for this one's), a target that cannot be written
+    // (a folder of its name), and a run stopped - whatever wrsnp left is
+    // part of a result, and the file there stays.
+    void anExportThatCannotBeCopied()
+    {
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        const auto status = [](QucsApp& app) {
+            QStringList lines;
+            const QListWidget* log = app.simulationConsole()->statusLog();
+            for (int i = 0; i < log->count(); ++i) lines << log->item(i)->text();
+            return lines.join('\n') + "\n" + app.simulationConsole()->console()->toPlainText();
+        };
+        // No ports: wrsnp writes nothing; an earlier run's file is there.
+        {
+            Sheet sheet;
+            sheet.add("<Vdc V1 1 0 0 18 -26 0 0 \"1 V\" 1>");
+            sheet.net(30, 0, "a");
+            sheet.net(-30, 0, "gnd");
+            sheet.resistor("R1", "50", 300, 0, "a", "gnd");
+            sheet.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                      "\"noports.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+            const QString file = path("noports.sch");
+            QVERIFY(write(file, sheet.text(file)));
+            QVERIFY(write(QDir(misc::scratchDirFor(file)).filePath("spice4qucs.sp1.touchstone"), rcTouchstone1()));
+            QucsApp app(false);
+            MainGuard guard(&app);
+            QVERIFY(simulate(app, file) != nullptr);
+            const QString said = status(app);
+            QVERIFY2(said.contains(QRegularExpression("Error: the Touchstone file [^\n]*noports.s2p was not written \\(wrsnp wrote nothing\\)")),
+                     qPrintable(said));
+            QVERIFY(!QFile::exists(path("noports.s2p")));
+        }
+        Sheet sheet;
+        sheet.twoPin("<Pac P1 1 0 0 18 -26 0 0 \"1\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 0, 0, "a", "gnd");
+        sheet.rcTwoPort("1", 300, 0, "a", "b");
+        sheet.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
+        // A folder where the file goes: the run's error, no .part left.
+        {
+            Sheet folder = sheet;
+            folder.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                       "\"taken.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+            const QString file = path("taken.sch");
+            QVERIFY(write(file, folder.text(file)));
+            QVERIFY(QDir().mkpath(path("taken.s2p")));
+            QucsApp app(false);
+            MainGuard guard(&app);
+            QVERIFY(simulate(app, file) != nullptr);
+            const QString said = status(app);
+            QVERIFY2(said.contains(QRegularExpression("Error: the Touchstone file [^\n]*taken.s2p could not be written there")), qPrintable(said));
+            QVERIFY(QFileInfo(path("taken.s2p")).isDir());
+            QVERIFY(!QFile::exists(path("taken.s2p.part")));
+        }
+        // A run stopped: a long transient after the SP analysis; the file
+        // wrsnp wrote, or one put in its place, is not copied.
+        {
+            Sheet stopped = sheet;
+            stopped.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                        "\"stopped.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+            // (a step of at most 1 ns over 10 s: running for hours)
+            stopped.add("<.TR TR1 1 300 300 0 75 0 0 \"lin\" 1 \"0\" 1 \"10 s\" 1 \"1001\" 0 \"Trapezoidal\" 0 \"2\" 0 "
+                        "\"1 ns\" 0 \"1e-16\" 0 \"150\" 0 \"0.001\" 0 \"1 pA\" 0 \"1 uV\" 0 \"26.85\" 0 \"1e-3\" 0 \"1e-6\" 0 "
+                        "\"1\" 0 \"CroutLU\" 0 \"no\" 0 \"yes\" 0 \"1 ns\" 0>");
+            const QString file = path("stopped.sch");
+            QVERIFY(write(file, stopped.text(file)));
+            QVERIFY(write(path("stopped.s2p"), "before\n"));
+            QucsApp app(false);
+            MainGuard guard(&app);
+            QVERIFY(app.gotoPage(file));
+            QVERIFY(QMetaObject::invokeMethod(&app, "slotSimulate"));
+            QElapsedTimer t;
+            t.start();
+            while (!app.simulationConsole()->isRunning() && t.elapsed() < 10000) QTest::qWait(20);
+            QTest::qWait(1500);
+            QVERIFY2(app.simulationConsole()->isRunning(), qPrintable(status(app)));
+            const QString work = QDir(misc::scratchDirFor(file)).filePath("spice4qucs.sp1.touchstone");
+            if (!QFile::exists(work)) QVERIFY(write(work, rcTouchstone1()));
+            QVERIFY(QMetaObject::invokeMethod(app.simulationConsole(), "slotStop"));
+            t.restart();
+            while (app.simulationConsole()->isRunning() && t.elapsed() < 30000) QTest::qWait(50);
+            const QString said = status(app);
+            QVERIFY2(said.contains(QRegularExpression("The Touchstone file [^\n]*stopped.s2p was not written: the run was stopped")),
+                     qPrintable(said));
+            QVERIFY(!said.contains("Touchstone file written"));
+            QCOMPARE(read(path("stopped.s2p")), QString("before\n"));
+        }
     }
 
     // The netlist tools: get_netlist writes nothing into the work folder

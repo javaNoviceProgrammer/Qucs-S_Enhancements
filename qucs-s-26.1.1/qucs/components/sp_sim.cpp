@@ -61,7 +61,8 @@ SP_Sim::SP_Sim()
   // Appended, so a schematic saved without them loads with none.
   Props.append(new Property("Touchstone", "", false,
     QObject::tr("write the S-parameters to this Touchstone file (ngspice's wrsnp; "
-                "Touchstone 1), relative to the schematic; empty: none"),
+                "Touchstone 1), relative to the schematic; empty: none. In a parameter sweep "
+                "it holds the last step; in an optimization, the last candidate run"),
     Property::Type::Value, spicecompat::simNgspice));
   Props.append(new Property("TsFormat", "ri", false,
     QObject::tr("the Touchstone file's numbers: real and imaginary, magnitude and angle, or dB and angle")+
@@ -256,7 +257,41 @@ QString SP_Sim::wrsnpOptions(QString* why) const
         }
         options << word;
     }
+    if (options.at(1) == QLatin1String("s")) {
+        if (const QString differ = portImpedanceMismatch(); !differ.isEmpty()) {
+            if (why != nullptr) *why = differ;
+            return QString();
+        }
+    }
     return options.join(QLatin1Char(' '));
+}
+
+QString SP_Sim::portImpedanceMismatch() const
+{
+    if (containingSchematic == nullptr) return QString();
+    QStringList values, shown;
+    for (Component* c : containingSchematic->a_DocComps) {
+        if (c->Model != QLatin1String("Pac") || c->isActive != COMP_IS_ACTIVE) continue;
+        const Property* z = c->getProperty(QStringLiteral("Z"));
+        if (z == nullptr) continue;
+        const QString text = z->Value.trimmed();
+        // A number with its scale (50 Ohm, 0.05k) by its value; anything
+        // else (a parameter) by its text.
+        QString value = text.toLower();
+        if (!text.isEmpty() && (text.at(0).isDigit() || text.at(0) == QLatin1Char('.'))) {
+            double number = 0, factor = 1;
+            QString unit;
+            misc::str2num(text, number, unit, factor);
+            value = QString::number(number * factor, 'g', 12);
+        }
+        if (!values.contains(value)) values << value;
+        shown << QStringLiteral("%1 %2").arg(c->Name, text);
+    }
+    if (values.size() < 2) return QString();
+    return QObject::tr("the power sources' impedances differ (%1): ngspice's S-parameters are each port's own, "
+                       "and a Touchstone file has one reference - write Y or Z (TsParameter y or z), or give the "
+                       "ports one impedance")
+        .arg(shown.join(QStringLiteral(", ")));
 }
 
 QString SP_Sim::ngspice_netlist()
