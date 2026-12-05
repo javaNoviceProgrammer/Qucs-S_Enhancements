@@ -4374,8 +4374,8 @@ bool snapshotsInFrequency3(const Solution3& s)
 
 /// Its frequency's snapshot nearest the frequency \a text (Hz, or with a
 /// unit; over wavelengths also a wavelength, by its unit - a plain number
-/// in the study's own): -1 with \a why where it does not read, or where it
-/// has none.
+/// as frequencyAsked3 judges it, against the spectrum solved): -1 with \a
+/// why where it does not read, or where it has none.
 int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
 {
     std::optional<double> f;
@@ -4384,8 +4384,7 @@ int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
         // (A Frequency Domain step's: a frequency alone - a unit of another
         // kind refused, not read as Hz with a warning dropped: 1 V and
         // 1550 nm were each 1 kHz.)
-        QString warning;
-        f = evaluateConstant(text, s.parameters().scope, Dim::of(0, 0, -1), why, &warning);
+        f = evaluateConstant(text, s.parameters().scope, Dim::of(0, 0, -1), why);
         if (const Expression e = Expression::compile(text, s.parameters().scope); f && !e.dim().isNone() && !(e.dim() == Dim::of(0, 0, -1))) {
             *why = QCoreApplication::translate("QucsControl", "its unit is %1, not a frequency's").arg(dimName(e.dim()));
             f.reset();
@@ -4736,7 +4735,11 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                                                                    "mode's index")
                                                                     .arg(QFileInfo(dat).completeBaseName().chopped(QStringLiteral("_spectrum").size()))}});
     }
-    // The time, point and mode shown: those asked.
+    // The time, point and mode shown: those asked - each checked before any
+    // is shown, the view left as it was where one is refused ('mode' showed
+    // its mode, then 'frequency' or 'time' was refused).
+    int pointTo = -1, shownTo = -1;
+    std::shared_ptr<const Solution3> target = doc->solution();
     if (args.contains(QLatin1String("point"))) {
         const int point = args.value(QLatin1String("point")).toInt();
         // (One past the last refused - with no sweep, any past 1: not taken
@@ -4746,51 +4749,55 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
                                    ? tr("'point' %1: the study is not swept - it has one solution%2").arg(point).arg(
                                          doc->solution() && hasModes3(*doc->solution()) ? tr(" (its modes are 'mode')") : QString())
                                    : tr("'point' %1: the sweep has %2 points (from 1)").arg(point).arg(doc->solutions().size()));
-        if (doc->solutions().size() > 1) doc->setShownPoint(point <= 0 ? int(doc->solutions().size()) - 1 : point - 1);
+        if (doc->solutions().size() > 1) {
+            pointTo = point <= 0 ? int(doc->solutions().size()) - 1 : point - 1;
+            target = doc->solutions()[std::size_t(pointTo)];
+        }
     }
     if (args.contains(QLatin1String("mode"))) {
-        const auto s = doc->solution();
-        if (!s || !hasModes3(*s)) return errorResult(tr("'mode' is an Eigenfrequency study's: the mode shown, from 1 - the study solved has none."));
+        if (!target || !hasModes3(*target)) return errorResult(tr("'mode' is an Eigenfrequency study's: the mode shown, from 1 - the study solved has none."));
         const int mode = args.value(QLatin1String("mode")).toInt();
         QString why;
-        const int k = snapshotOfMode3(*s, mode, &why);
-        if (k < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(why));
-        doc->setShownTime(k);
+        shownTo = snapshotOfMode3(*target, mode, &why);
+        if (shownTo < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(why));
     }
     // (A step at rest's after steps not in time: its snapshot - neither a
     // frequency nor a time, nor reached by them.)
-    if (args.value(QLatin1String("rest")).toBool()) doc->setShownTime(lastAtRest3(*doc->solution()));
+    if (args.value(QLatin1String("rest")).toBool()) {
+        shownTo = target ? lastAtRest3(*target) : -1;
+        if (shownTo < 0) return errorResult(restRefused3(target.get(), args));
+    }
     // (A study in frequency's snapshot: the one nearest the frequency asked -
     // over wavelengths, a wavelength too.)
     if (args.contains(QLatin1String("frequency"))) {
-        const auto s = doc->solution();
-        if (!s || !snapshotsInFrequency3(*s))
+        if (!target || !snapshotsInFrequency3(*target))
             return errorResult(tr("'frequency' picks a study in frequency's solution shown (a Frequency Domain step's, an eigenmode expansion's "
                                   "wavelengths): the study solved has none%1.")
-                                   .arg(s && hasModes3(*s) ? tr(" - its modes are 'mode'") : QString()));
+                                   .arg(target && hasModes3(*target) ? tr(" - its modes are 'mode'") : QString()));
         const QJsonValue v = args.value(QLatin1String("frequency"));
         const QString text = v.isDouble() ? formatNumber(v.toDouble(), 15) : v.toString();
         QString why;
         // (None given: its last frequency's.)
-        const int k = text.trimmed().isEmpty() ? lastInFrequency3(*s) : snapshotAtFrequency3(*s, text, &why);
-        if (k < 0) return errorResult(tr("'frequency' %1: %2").arg(text, why));
-        doc->setShownTime(k);
+        shownTo = text.trimmed().isEmpty() ? lastInFrequency3(*target) : snapshotAtFrequency3(*target, text, &why);
+        if (shownTo < 0) return errorResult(tr("'frequency' %1: %2").arg(text, why));
     }
-    if (args.contains(QLatin1String("time")) && doc->solution())
-        if (const QString why = timeRefused3(*doc->solution()); !why.isEmpty()) return errorResult(why);
-    if (args.contains(QLatin1String("time")) && doc->solution() && doc->solution()->snapshotCount() > 0) {
+    if (args.contains(QLatin1String("time")) && target)
+        if (const QString why = timeRefused3(*target); !why.isEmpty()) return errorResult(why);
+    if (args.contains(QLatin1String("time")) && target && target->snapshotCount() > 0) {
         const QJsonValue v = args.value(QLatin1String("time"));
         const QString text = v.isDouble() ? formatNumber(v.toDouble(), 15) : v.toString();
         // (Empty: the last output time - not a mode nor a Frequency Domain
         // step's after it.)
-        if (text.trimmed().isEmpty()) doc->setShownTime(lastInTime3(*doc->solution()));
+        if (text.trimmed().isEmpty()) shownTo = lastInTime3(*target);
         else {
             QString why;
             const std::optional<double> t = evaluateConstant(text, doc->parameters()->scope, Dim::of(0, 0, 1), &why);
             if (!t) return errorResult(tr("'time' %1: %2").arg(text, why));
-            doc->setShownTime(doc->solution()->snapshotAt(*t));
+            shownTo = target->snapshotAt(*t);
         }
     }
+    if (pointTo >= 0) doc->setShownPoint(pointTo);
+    if (shownTo >= 0) doc->setShownTime(shownTo);
     QString shownWhat;
     bool reused3 = false;
     const QString show = args.value(QLatin1String("show")).toString();
