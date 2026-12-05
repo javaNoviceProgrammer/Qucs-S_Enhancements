@@ -49,6 +49,7 @@
 #include "qucscontrol.h"
 #include "rf25/rf25_model.h"
 #include "schematic.h"
+#include "zipfile.h"
 #include "extsimkernels/spicecompat.h"
 
 #ifndef Q_OS_WIN
@@ -374,6 +375,89 @@ private slots:
         lens.close();
         QVERIFY(loaded().contains("fem_solve"));
         QVERIFY(lens.remove());
+    }
+
+    // A PDF, a presentation or a layout alone - each a kind other than a
+    // schematic: neither a schematic's tools nor the wiring in every turn,
+    // each found by words of its own (they had none: "qucs-s schematic" and
+    // the name). A saved schematic without parts beside one: its tools, not
+    // the wiring (that is where one has parts).
+    void anotherKindAloneLeavesASchematicsToTheSearch()
+    {
+        const QStringList schematics{"get_schematic", "set_schematic", "add_component", "edit_component", "simulate",
+                                     "get_dataset", "check_schematic", "get_netlist", "describe_component_type", "list_component_types"};
+        const QStringList wiring{"connect", "add_wire", "set_label", "move", "delete", "undo"};
+        const auto tools = [this] {
+            QHash<QString, QJsonObject> out;
+            for (const QJsonValue& v : request("tools/list").value("result").toObject().value("tools").toArray())
+                out.insert(v.toObject().value("name").toString(), v.toObject());
+            return out;
+        };
+        const auto loaded = [](const QJsonObject& t) { return t.value("_meta").toObject().value("anthropic/alwaysLoad").toBool(); };
+        const auto said = [this] { return structured(callTool("get_state")).value("tools in every turn").toString(); };
+        const auto closeAll = [this] {
+            for (const QJsonValue& d : structured(callTool("get_state")).value("documents").toArray())
+                callTool("close_document", {{"path", d.toObject().value("title").toString()}, {"unsaved", "discard"}});
+        };
+        closeAll();
+        // Nothing open (the window's empty untitled one): all of them.
+        QHash<QString, QJsonObject> all = tools();
+        for (const QString& t : schematics + wiring) QVERIFY2(loaded(all.value(t)), qPrintable(t));
+
+        {
+            QPdfWriter pdf(dir.filePath("alone.pdf"));
+            QPainter painter(&pdf);
+            painter.drawText(100, 100, "a page");
+        }
+        {
+            const QByteArray rels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
+            const QByteArray ns = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
+                                  "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
+                                  "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
+            const QByteArray deck = qucs_s::zip::write(QList<qucs_s::zip::Entry>{
+                {"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                                        "<Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument."
+                                        "presentationml.presentation.main+xml\"/></Types>"},
+                {"_rels/.rels", rels + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+                                       "officeDocument\" Target=\"ppt/presentation.xml\"/></Relationships>"},
+                {"ppt/presentation.xml", "<?xml version=\"1.0\"?><p:presentation " + ns + "><p:sldIdLst><p:sldId id=\"256\" r:id=\"rIdS1\"/>"
+                                         "</p:sldIdLst><p:sldSz cx=\"12192000\" cy=\"6858000\"/></p:presentation>"},
+                {"ppt/_rels/presentation.xml.rels", rels + "<Relationship Id=\"rIdS1\" Type=\"http://schemas.openxmlformats.org/officeDocument/"
+                                                           "2006/relationships/slide\" Target=\"slides/slide1.xml\"/></Relationships>"},
+                {"ppt/slides/slide1.xml", "<?xml version=\"1.0\"?><p:sld " + ns + "><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/>"
+                                          "<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>"}});
+            QFile f(dir.filePath("alone.pptx"));
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(deck) == deck.size());
+        }
+        QFile::remove(dir.filePath("alone.oas"));
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_TEST_DATA "/klayout_sample.oas"), dir.filePath("alone.oas")));
+        const QList<QPair<QString, const char*>> kinds{{"alone.pdf", "read_pdf"}, {"alone.pptx", "read_pptx"}, {"alone.oas", nullptr}};
+        for (const auto& [file, own] : kinds) {
+            const QJsonObject opened = callTool("open_document", {{"path", dir.filePath(file)}});
+            QVERIFY2(!opened.value("isError").toBool(), qPrintable(QJsonDocument(opened).toJson()));
+            QCOMPARE(structured(callTool("get_state")).value("documents").toArray().size(), 1);
+            all = tools();
+            if (own != nullptr) QVERIFY2(loaded(all.value(own)), own);
+            for (const QString& t : schematics + wiring) {
+                QVERIFY2(!loaded(all.value(t)), qPrintable(file + ": " + t));
+                const QString hint = all.value(t).value("_meta").toObject().value("anthropic/searchHint").toString();
+                QVERIFY2(hint.contains("schematic") && !hint.startsWith("qucs-s schematic"), qPrintable(t + ": " + hint));
+            }
+            QVERIFY2(!said().contains("a schematic's") && !said().contains("the wiring"), qPrintable(file + ": " + said()));
+            if (file != "alone.oas") closeAll();
+        }
+        // The layout still open: a schematic saved without parts.
+        const QString empty = write("no_parts.sch", "<Qucs Schematic " PACKAGE_VERSION ">\n<Properties>\n</Properties>\n<Symbol>\n</Symbol>\n"
+                                                    "<Components>\n</Components>\n<Wires>\n</Wires>\n<Diagrams>\n</Diagrams>\n<Paintings>\n</Paintings>\n");
+        QVERIFY(!callTool("open_document", {{"path", empty}}).value("isError").toBool());
+        all = tools();
+        for (const QString& t : schematics) QVERIFY2(loaded(all.value(t)), qPrintable(t));
+        for (const QString& t : wiring) QVERIFY2(!loaded(all.value(t)), qPrintable(t));
+        QVERIFY2(said().contains("a schematic's") && !said().contains("the wiring"), qPrintable(said()));
+        // And the instructions name both, to load together.
+        QVERIFY(control->instructions().contains("a schematic's get_schematic"));
+        QVERIFY(control->instructions().contains("its wiring connect, add_wire"));
+        closeAll();
     }
 
     void anEditNotLoadedIsTold()
@@ -1750,6 +1834,23 @@ private slots:
             QVERIFY(jobs.open(QIODevice::WriteOnly));
             jobs.write(windowsJobs);
         }
+        // (And conversations the window keeps open: not drawn here - no
+        // window shows them, and drawing them held the first answers - nor
+        // the list of open ones written over: the window keeps it, and one
+        // drawn here (c3 has nothing to draw) wrote it shorter.)
+        const QByteArray windowsConversation = "{\"title\":\"Kept\",\"entries\":[{\"kind\":0,\"text\":\"Hi\",\"session\":\"s-1\"},"
+                                               "{\"kind\":1,\"text\":\"Hello.\"}]}";
+        const QByteArray windowsIndex = "{\"conversations\":[{\"id\":\"c1\",\"title\":\"Kept\"},{\"id\":\"c2\",\"title\":\"Kept\"}],"
+                                        "\"open\":[\"c1\",\"c2\",\"c3\"],\"current\":\"c2\"}";
+        const auto put = [&home](const char* name, const QByteArray& bytes) {
+            QFile f(home.filePath(QStringLiteral("history/") + QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto got = [&home](const char* name) {
+            QFile f(home.filePath(QStringLiteral("history/") + QLatin1String(name)));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QVERIFY(put("c1.json", windowsConversation) && put("c2.json", windowsConversation) && put("index.json", windowsIndex));
 #ifndef Q_OS_WIN
         QDir().mkpath(home.filePath("bin"));
         QFile ngspice(home.filePath("bin/ngspice"));
@@ -1864,6 +1965,9 @@ private slots:
         }
         QVERIFY(answers.contains(12));
         QVERIFY2(stray.isEmpty(), stray.join().constData());
+        // (The dock keeps its list 0.7 s after a tab changes - drawing the
+        // conversations did: a run this short ended before.)
+        QTest::qWait(1000);
         t.restart();
         p.closeWriteChannel();   // (the server ends with its input)
         QVERIFY(p.waitForFinished(30000));
@@ -1877,6 +1981,9 @@ private slots:
         QVERIFY2(!answers.contains(11), qPrintable(QJsonDocument(answers.value(11)).toJson()));
         QVERIFY2(stray.isEmpty(), stray.join().constData());   // (the wait's end, written as an empty answer)
         QCOMPARE(p.exitCode(), 0);
+        QCOMPARE(got("index.json"), windowsIndex);
+        QCOMPARE(got("c1.json"), windowsConversation);
+        QCOMPARE(got("c2.json"), windowsConversation);
         QVERIFY(answers.value(1).value("result").toObject().value("capabilities").toObject().contains("resources"));
         QVERIFY(answers.value(2).value("result").toObject().value("tools").toArray().size() >= 60);
         QVERIFY(!answers.value(4).value("result").toObject().value("isError").toBool());

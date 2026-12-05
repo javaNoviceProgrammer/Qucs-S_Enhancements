@@ -616,7 +616,9 @@ endif()
 qucs_add_test(test_quiet_start)
 qucs_add_test(test_mcp_server)
 # (Its last case runs the program itself: qucs-s --mcp-server.)
-target_compile_definitions(test_mcp_server PRIVATE QUCS_BINARY="$<TARGET_FILE:${QUCS_NAME}>")
+# (And a layout of the test data to open.)
+target_compile_definitions(test_mcp_server PRIVATE QUCS_BINARY="$<TARGET_FILE:${QUCS_NAME}>"
+                                                   QUCS_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 add_dependencies(test_mcp_server ${QUCS_NAME})
 
 # Every argument a Claude tool reads is in its schema, and the other way
