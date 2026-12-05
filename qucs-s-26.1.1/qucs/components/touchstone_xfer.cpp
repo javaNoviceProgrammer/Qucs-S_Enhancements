@@ -96,7 +96,8 @@ TouchstoneXfer::TouchstoneXfer()
                                   " [vd, id]"));
     Props.append(new Property("Output", "vd", false,
                               QObject::tr("the output: a voltage across its pins, or a current from + to - "
-                                          "through the circuit") +
+                                          "through the block, as a SPICE current source's (a load from + to - "
+                                          "sees minus H times the input)") +
                                   " [vd, id]"));
     // must be the last property
     Props.append(new Property("Ports", "2", false,
@@ -147,6 +148,10 @@ bool TouchstoneXfer::setup(Setup* s, QString* why) const
                                 "Touchstone n-port")
                         .arg(named, unit, h.optionLine ? QString() : QObject::tr(" (no option line: the default)")));
     }
+    if (h.optionIndented)
+        return fail(QObject::tr("the option line of %1 starts after blanks: ngspice's xfer looks for # at the start "
+                                "of a line alone, and finding none it reads nothing - start the line with #")
+                        .arg(named));
     int ports = h.ports;
     if (ports < 1) {
         bool ok = false;
@@ -187,6 +192,14 @@ bool TouchstoneXfer::setup(Setup* s, QString* why) const
                         .arg(named)
                         .arg(widest)
                         .arg(kNumbersPerLine));
+
+    // A blank line inside one frequency's rows: xfer counts it as a number
+    // less, and the rows after it shift.
+    if (const int blank = ts::blankLineInsideFrame(file, 1 + 2 * ports * ports); blank > 0)
+        return fail(QObject::tr("line %1 of %2 is blank inside one frequency's rows: ngspice's xfer would shift the "
+                                "rows after it - remove it (blank lines between frequencies are harmless)")
+                        .arg(blank)
+                        .arg(named));
 
     // Touchstone 1: a two-port's 11 21 12 22, any other file's row by row.
     const int element = ports == 2 ? (column - 1) * 2 + (row - 1) : (row - 1) * ports + (column - 1);

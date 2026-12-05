@@ -33,6 +33,7 @@
 #include "module.h"
 #include "optimization.h"
 #include "qucs.h"
+#include "qucscontrol.h"
 #include "schematic.h"
 #include "simulationconsole.h"
 #include "components/component.h"
@@ -93,6 +94,36 @@ QVector<double> rcFrequencies()
 QString num(double v) { return QString::number(v, 'e', 10); }
 
 // The two-port as a Touchstone 1 file: # Hz S RI R 50.
+// The complex values of \a name in the text of a Qucs dataset (with or
+// without an analysis prefix): "<re>+j<im>" or a real number a line.
+QVector<std::complex<double>> complexOf(const QString& dataset, const QString& name)
+{
+    QVector<std::complex<double>> out;
+    bool in = false;
+    for (const QString& raw : dataset.split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith("<dep ") || line.startsWith("<indep ")) {
+            const QString n = line.section(' ', 1, 1);
+            in = n == name || n.endsWith("." + name);
+            continue;
+        }
+        if (line.startsWith("</")) {
+            if (in && !out.isEmpty()) return out;
+            in = false;
+            continue;
+        }
+        if (!in || line.isEmpty()) continue;
+        const qsizetype j = line.indexOf('j');
+        if (j < 1) {
+            out << std::complex<double>(line.toDouble(), 0);
+            continue;
+        }
+        const double im = line.mid(j + 1).toDouble() * (line.at(j - 1) == '-' ? -1 : 1);
+        out << std::complex<double>(line.left(j - 1).toDouble(), im);
+    }
+    return out;
+}
+
 QString rcTouchstone1()
 {
     QString s = "! RC two-port: 100 ohm, 1 nF to ground, 100 ohm\n# Hz S RI R 50\n";
@@ -378,6 +409,17 @@ private slots:
         QCOMPARE(h.unit, QString("khz"));
         QVERIFY(!ts::readHeader(path("missing.s2p")).readable);
         QCOMPARE(ts::readHeader(path("missing.s2p")).ports, 2);
+        // Two option lines: the first counts, as for ngspice.
+        QVERIFY(write(path("twice.s2p"), "# Hz S RI R 50\n# GHz Y MA R 75\n1e6 1 0 0 0 0 0 1 0\n"));
+        h = ts::readHeader(path("twice.s2p"));
+        QCOMPARE(h.unit, QString("hz"));
+        QCOMPARE(h.parameter, QChar('s'));
+        QCOMPARE(h.format, QString("ri"));
+        QCOMPARE(h.reference, 50.0);
+        QVERIFY(!h.optionIndented);
+        QVERIFY(write(path("indented.s2p"), "  # Hz S RI R 50\n1e6 1 0 0 0 0 0 1 0\n"));
+        h = ts::readHeader(path("indented.s2p"));
+        QVERIFY(h.optionLine && h.optionIndented && h.unit == "hz");
     }
 
     // The copy's name: lower case, in touchstone/, one per file and salt;
@@ -405,13 +447,40 @@ private slots:
                               + ts::marker("echo hello") + ".ends\n"
                               + ts::marker("pre_snp -native 'touchstone/x.s2p'", "touchstone/x.s2p", path("missing.s2p"));
         QStringList errors;
-        const QString lines = ts::controlLines(netlist, work, &errors);
-        QCOMPARE(lines, QStringLiteral("pre_snp -native '%1'\necho hello\n* qucs-s refused: cannot read the Touchstone file %2\n")
-                            .arg(copy, QDir::toNativeSeparators(path("missing.s2p"))));
+        const QString lines = ts::controlLines(netlist, &errors);
+        QCOMPARE(lines, QStringLiteral("* qucs-s copy: %1 <- %3\npre_snp -native '%1'\necho hello\n"
+                                       "* qucs-s refused: cannot read the Touchstone file %2\n")
+                            .arg(copy, QDir::toNativeSeparators(path("missing.s2p")), QDir::toNativeSeparators(path("rc.s2p"))));
         QCOMPARE(errors.size(), 1);
         QCOMPARE(ts::refusals("x\n" + lines), QStringList{"cannot read the Touchstone file " + QDir::toNativeSeparators(path("missing.s2p"))});
+        // Writing the lines touches no folder; the run's copyFiles() copies,
+        // the last fit removed.
+        QVERIFY(!QFile::exists(work + "/" + copy));
+        QVERIFY(QFile::exists(work + "/" + ts::withSuffix(copy, "nport")));
+        errors.clear();
+        QVERIFY(ts::copyFiles(lines, work, &errors));
+        QVERIFY(errors.isEmpty());
         QCOMPARE(read(work + "/" + copy), rcTouchstone1());
         QVERIFY(!QFile::exists(work + "/" + ts::withSuffix(copy, "nport")));
+        QVERIFY(!ts::copyFiles(ts::copyMarker("touchstone/y.s2p", path("missing.s2p")), work, &errors));
+        QCOMPARE(errors, QStringList{"cannot read the Touchstone file " + QDir::toNativeSeparators(path("missing.s2p"))});
+
+        // The copy is named by the content: an edited file is another copy,
+        // two files alike one.
+        QVERIFY(QFile::copy(path("rc.s2p"), path("rc_twin.s2p")));
+        QCOMPARE(ts::copyName(path("rc_twin.s2p"), "x"), copy);
+        QVERIFY(ts::copyName(path("rc_twin.s2p"), "y") != copy);
+        QVERIFY(write(path("rc_twin.s2p"), rcTouchstone1() + "! edited\n"));
+        QVERIFY(ts::copyName(path("rc_twin.s2p"), "x") != copy);
+
+        // A read-only source: its copy can be written, and copied over
+        // (on Windows a read-only file cannot be removed).
+        QVERIFY(write(path("ro.s2p"), rcTouchstone1()));
+        QVERIFY(QFile::setPermissions(path("ro.s2p"), QFileDevice::ReadOwner | QFileDevice::ReadUser));
+        QVERIFY(ts::copyInto(path("ro.s2p"), "touchstone/ro.s2p", work));
+        QVERIFY(QFileInfo(work + "/touchstone/ro.s2p").isWritable());
+        QVERIFY(ts::copyInto(path("ro.s2p"), "touchstone/ro.s2p", work));
+        QFile::setPermissions(path("ro.s2p"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     }
 
     // The component: ngspice only, in the file components; its options.
@@ -460,29 +529,62 @@ private slots:
         QVERIFY(listed);
     }
 
-    // The symbol has the file's ports and a reference pin: an .s3p
-    // gives four pins, a v2 file its [Number of Ports], a file without
-    // either the Ports property.
-    void theSymbolFollowsTheFile()
+    // The symbol follows Ports as saved, not the file: a file whose port
+    // count is not the symbol's moves no pin when the schematic loads,
+    // and is refused at netlist and check time, saying how to take the
+    // file's count; a file picked brings its count (takePortsFromFile()).
+    void theSymbolKeepsItsPorts()
     {
         QVERIFY(write(path("three.s3p"), "# Hz S RI R 50\n"));
         QVERIFY(write(path("four.ts"), "[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 4\n[Network Data]\n"));
         Sheet sheet;
         sheet.add("<SnpNport N1 1 100 100 -26 -60 0 0 \"three.s3p\" 1 \"native\" 0 \"0.1\" 0 \"no\" 0 \"80\" 0 \"\" 0 \"2\" 0>");
-        sheet.add("<SnpNport N2 1 400 100 -26 -60 0 0 \"four.ts\" 1 \"native\" 0 \"0.1\" 0 \"no\" 0 \"80\" 0 \"\" 0 \"2\" 0>");
+        sheet.add("<SnpNport N2 1 400 100 -26 -60 0 0 \"four.ts\" 1 \"native\" 0 \"0.1\" 0 \"no\" 0 \"80\" 0 \"\" 0 \"4\" 0>");
         sheet.add("<SnpNport N3 1 700 100 -26 -60 0 0 \"nothing.ts\" 1 \"native\" 0 \"0.1\" 0 \"no\" 0 \"80\" 0 \"\" 0 \"5\" 0>");
         auto doc = load("symbols", sheet);
         QVERIFY(doc != nullptr);
-        QCOMPARE(find(doc.get(), "N1")->Ports.size(), 4);
-        QCOMPARE(find(doc.get(), "N1")->Props.back()->Value, QString("3"));
-        QCOMPARE(find(doc.get(), "N2")->Ports.size(), 5);
-        QCOMPARE(find(doc.get(), "N3")->Ports.size(), 6);
-        // Saved and loaded: the same line.
+        auto* n1 = dynamic_cast<TouchstoneNport*>(find(doc.get(), "N1"));
+        auto* n2 = dynamic_cast<TouchstoneNport*>(find(doc.get(), "N2"));
+        auto* n3 = dynamic_cast<TouchstoneNport*>(find(doc.get(), "N3"));
+        QVERIFY(n1 != nullptr && n2 != nullptr && n3 != nullptr);
+        QCOMPARE(n1->Ports.size(), 3);   // two ports and Ref, as saved
+        QCOMPARE(n1->Props.back()->Value, QString("2"));
+        QCOMPARE(n2->Ports.size(), 5);
+        QCOMPARE(n3->Ports.size(), 6);
+        QCOMPARE(n1->portsOfFile(), 3);
+        QCOMPARE(n2->portsOfFile(), 4);
+        QCOMPARE(n3->portsOfFile(), -1);
+        const QString why = "three.s3p has 3 ports, the symbol 2: set Ports to 3 (or pick the file again) for the file's count";
+        QVERIFY(n1->portMismatch().startsWith(why));
+        QVERIFY(n2->portMismatch().isEmpty() && n3->portMismatch().isEmpty());
+        const QString net = netlistOf(doc.get());
+        QVERIFY2(net.contains("\n* qucs-s refused: N1: " + why), qPrintable(net));
+        bool erc = false;
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+            erc |= i.severity == qucs_s::erc::Severity::Error && i.message.startsWith("N1: " + why);
+        QVERIFY(erc);
+
+        // Saved and loaded: the same.
         QVERIFY(doc->save() >= 0);
         auto again = std::make_unique<Schematic>(nullptr, path("symbols.sch"));
         QVERIFY(again->loadDocument());
-        QCOMPARE(find(again.get(), "N1")->Props.back()->Value, QString("3"));
+        QCOMPARE(find(again.get(), "N1")->Props.back()->Value, QString("2"));
+        QCOMPARE(find(again.get(), "N1")->Ports.size(), 3);
         QCOMPARE(find(again.get(), "N3")->Props.back()->Value, QString("5"));
+
+        // A file picked: its count, the pins with it.
+        QVERIFY(n1->takePortsFromFile());
+        doc->recreateComponent(n1);
+        QCOMPARE(n1->Props.back()->Value, QString("3"));
+        QCOMPARE(n1->Ports.size(), 4);
+        QVERIFY(n1->portMismatch().isEmpty());
+        QVERIFY(!n3->takePortsFromFile());
+        QCOMPARE(n3->Props.back()->Value, QString("5"));
+        // A Touchstone 2 file growing from 4 ports to 5: N2 keeps its pins.
+        QVERIFY(write(path("four.ts"), "[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 5\n[Network Data]\n"));
+        auto grown = std::make_unique<Schematic>(nullptr, path("symbols.sch"));
+        QVERIFY(grown->loadDocument());
+        QCOMPARE(find(grown.get(), "N2")->Ports.size(), 5);
     }
 
     // The netlist: the instance with its reference, the model of the fit
@@ -508,7 +610,20 @@ private slots:
         const qsizetype control = net.indexOf("\n.control\n");
         const qsizetype pre = net.indexOf(QStringLiteral("\npre_snp -native '%1'\n").arg(copy));
         QVERIFY2(control > 0 && pre > control && pre < net.indexOf("\nac "), qPrintable(net));
-        QCOMPARE(read(path("work/" + copy)), rcTouchstone1());
+        // Written, the netlist names its copy; the run makes it, not the
+        // netlister (a preview or get_netlist leaves the work folder alone).
+        QVERIFY2(net.contains(QStringLiteral("\n* qucs-s copy: %1 <- %2\n").arg(copy, QDir::toNativeSeparators(QFileInfo(path("rc.s2p")).canonicalFilePath()))),
+                 qPrintable(net));
+        QVERIFY(!QFile::exists(path("work/" + copy)));
+        // A netlist saved elsewhere gets the copies beside it.
+        {
+            Ngspice kernel(doc.get());
+            kernel.setWorkdir(path("work"));
+            QVERIFY(QDir().mkpath(path("export")));
+            kernel.SaveNetlist(path("export/net.cir"), false);
+            QCOMPARE(read(path("export/" + copy)), rcTouchstone1());
+            QVERIFY(!QFile::exists(path("work/" + copy)));
+        }
 
         Component* n1 = find(doc.get(), "N1");
         n1->getProperty("Backend")->Value = "osdi";
@@ -743,6 +858,17 @@ private slots:
         QCOMPARE(ts::widestDataLine(path("wide.s3p"), &line), 19);
         QCOMPARE(line, 3);
         QCOMPARE(ts::widestDataLine(path("nowhere.s2p")), 0);
+        // The numbers before a word alone, as a C reader scans them.
+        QVERIFY(write(path("word.s2p"), "# Hz S RI R 50\n1e6 1 0 x 0 0 0 1 0 0 0 0 0\n"));
+        QCOMPARE(ts::widestDataLine(path("word.s2p"), &line), 3);
+        // A blank line inside one frequency's rows (span 19 for three
+        // ports), not one between frequencies.
+        const QString row3 = "1e6 1 0 0 0 0 0\n 0 0 1 0 0 0\n 0 0 0 0 1 0\n";
+        QVERIFY(write(path("gap.s3p"), "# Hz S RI R 50\n" + row3 + "\n" + QString(row3).replace("1e6", "2e6")));
+        QCOMPARE(ts::blankLineInsideFrame(path("gap.s3p"), 19), 0);
+        QVERIFY(write(path("split.s3p"), "# Hz S RI R 50\n1e6 1 0 0 0 0 0\n 0 0 1 0 0 0\n\n 0 0 0 0 1 0\n"));
+        QCOMPARE(ts::blankLineInsideFrame(path("split.s3p"), 19), 4);
+        QCOMPARE(ts::blankLineInsideFrame(path("nowhere.s3p"), 19), 0);
 
         const QByteArray saved = qgetenv("SPICE_LIB_DIR");
         qunsetenv("SPICE_LIB_DIR");
@@ -755,6 +881,13 @@ private slots:
         QCOMPARE(ts::analogCodeModel(path("cm2/bin/ngspice")), QDir::cleanPath(path("cm2/lib/ngspice/analog.cm")));
         QVERIFY(touch(path("cm3/bin/ngspice")));
         QVERIFY(ts::analogCodeModel(path("cm3/bin/ngspice")).isEmpty());
+#ifndef Q_OS_WIN
+        // a link to the executable: where it is (a ~/bin link to a build)
+        QVERIFY(QDir().mkpath(path("cm4/bin")));
+        QVERIFY(QFile::link(path("cm1/bin/ngspice"), path("cm4/bin/ngspice")));
+        QCOMPARE(QFileInfo(ts::analogCodeModel(path("cm4/bin/ngspice"))).canonicalFilePath(),
+                 QFileInfo(path("cm1/bin/codemodels/analog.cm")).canonicalFilePath());
+#endif
         // $SPICE_LIB_DIR first
         qputenv("SPICE_LIB_DIR", path("cm2/lib/ngspice/..").toUtf8());
         QVERIFY(touch(path("cm2/lib/codemodels/analog.cm")));
@@ -765,6 +898,9 @@ private slots:
         QCOMPARE(ts::spiceinitLines("x\n" + ts::codeModelMarker() + "y\n", path("cm2/bin/ngspice")),
                  QStringLiteral("codemodel '%1'\n").arg(QDir::cleanPath(path("cm2/lib/ngspice/analog.cm"))));
         QVERIFY(ts::spiceinitLines(ts::codeModelMarker(), path("cm3/bin/ngspice")).isEmpty());
+        QCOMPARE(ts::codeModelLine(path("cm2/bin/ngspice")),
+                 QStringLiteral("codemodel '%1'").arg(QDir::cleanPath(path("cm2/lib/ngspice/analog.cm"))));
+        QVERIFY(ts::codeModelLine(path("cm3/bin/ngspice")).isEmpty());
         if (!saved.isNull()) qputenv("SPICE_LIB_DIR", saved);
     }
 
@@ -839,8 +975,115 @@ private slots:
         set("Format", "auto");
         QVERIFY(write(path("noline.s2p"), "1e6 1 0 0 0 0 0 1 0\n"));
         QVERIFY(refused("noline.s2p", "in GHz (no option line: the default)"));
+        QVERIFY(refused("indented.s2p", "the option line of indented.s2p starts after blanks"));
+        QVERIFY(refused("split.s3p", "line 4 of split.s3p is blank inside one frequency's rows"));
+        set("File", "gap.s3p");
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "rc.s2p");
         for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get())) QVERIFY2(!i.message.startsWith("XF1"), qPrintable(i.message));
+    }
+
+    // Check Schematic: a transfer beside a transient analysis is warned of
+    // (xfer is a flat gain there); with the check of commands on, the line
+    // Qucs-S writes into the work folder's .spiceinit for the transfer is
+    // not taken for one of the user's.
+    void theXferWarningsAndTheSpiceinit()
+    {
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        sheet.xfer("XF1", "rc.s2p", 300, 0, {"in", "gnd", "out", "gnd"});
+        sheet.resistor("RL", "1k", 600, 0, "out", "gnd");
+        sheet.add("<.AC AC1 1 0 300 0 45 0 0 \"log\" 1 \"1 MHz\" 1 \"10 MHz\" 1 \"2\" 1 \"no\" 0>");
+        auto doc = load("xferwarn", sheet);
+        QVERIFY(doc != nullptr);
+        const auto warned = [&] {
+            for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+                if (i.severity == qucs_s::erc::Severity::Warning && i.message.startsWith("XF1: ngspice's xfer has no transient model"))
+                    return true;
+            return false;
+        };
+        QVERIFY(!warned());
+        sheet.add("<.TR TR1 1 0 500 0 45 0 0 \"lin\" 1 \"0\" 1 \"1 us\" 1 \"11\" 0 \"no\" 0>");
+        doc = load("xferwarn", sheet);
+        QVERIFY(doc != nullptr);
+        QVERIFY(warned());
+
+        // The work folder's .spiceinit as a run with the transfer leaves it.
+        const QString cm = path("cmrun/bin/codemodels/analog.cm");
+        QVERIFY(QDir().mkpath(QFileInfo(cm).absolutePath()) && write(cm, "x") && write(path("cmrun/bin/ngspice"), "x"));
+        const QString savedExe = QucsSettings.NgspiceExecutable;
+        const bool savedCheck = QucsSettings.CheckCommands;
+        QucsSettings.NgspiceExecutable = path("cmrun/bin/ngspice");
+        const QString init = QDir(misc::scratchDirFor(doc->getDocName())).filePath(".spiceinit");
+        QVERIFY(write(init, "\n" + ts::codeModelLine(QucsSettings.NgspiceExecutable) + "\n\n"));
+        QVERIFY2(qucs_s::erc::commandsRun(doc.get()).isEmpty(), qPrintable(qucs_s::erc::commandsRun(doc.get()).join('\n')));
+        // another codemodel line is the user's, and said
+        QVERIFY(write(init, "codemodel '/elsewhere/mine.cm'\n"));
+        QCOMPARE(qucs_s::erc::commandsRun(doc.get()).size(), 1);
+        QFile::remove(init);
+        QucsSettings.NgspiceExecutable = savedExe;
+        QucsSettings.CheckCommands = savedCheck;
+    }
+
+    // With the fork's ngspice: a file whose elements all differ (not
+    // reciprocal), a two-port and a three-port written over several lines,
+    // each element given by its own transfer, as a complex number.
+    void anXferGivesEachElementInPhase()
+    {
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        const auto element = [](int i, int j) { return cplx(0.1 * i + 0.03 * j, 0.05 * i - 0.07 * j); };
+        // (the same at each frequency: whatever xfer interpolates)
+        const auto file = [&](int n) {
+            QString text = "! every element its own\n# Hz S RI R 50\n";
+            for (const char* f : {"1e5", "1e6", "1e7"}) {
+                QStringList values;
+                const auto add = [&](int i, int j) { values << QString::number(element(i, j).real()) << QString::number(element(i, j).imag()); };
+                if (n == 2) {
+                    add(1, 1); add(2, 1); add(1, 2); add(2, 2);
+                    text += QString(f) + " " + values.join(' ') + "\n";
+                } else {
+                    for (int i = 1; i <= n; ++i) {
+                        values.clear();
+                        for (int j = 1; j <= n; ++j) add(i, j);
+                        text += (i == 1 ? QString(f) : QString(" ")) + " " + values.join(' ') + "\n";
+                    }
+                }
+            }
+            return text;
+        };
+        QVERIFY(write(path("skew.s2p"), file(2)));
+        QVERIFY(write(path("skew.s3p"), file(3)));
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        QStringList names;
+        int y = 0;
+        for (int n : {2, 3})
+            for (int i = 1; i <= n; ++i)
+                for (int j = 1; j <= n; ++j) {
+                    const QString name = QStringLiteral("x%1p%2%3").arg(n).arg(i).arg(j);
+                    y += 200;
+                    sheet.xfer("XF" + name, QStringLiteral("skew.s%1p").arg(n), 300, y, {"in", "gnd", name, "gnd"},
+                               QString::number(i), QString::number(j));
+                    sheet.resistor("R" + name, "1k", 600, y, name, "gnd");
+                    names << name;
+                }
+        sheet.add("<.AC AC1 1 0 900 0 45 0 0 \"log\" 1 \"100 kHz\" 1 \"10 MHz\" 1 \"5\" 1 \"no\" 0>");
+        QString log;
+        const auto table = run("xferphase", sheet, &log);
+        const QString dat = read(path("xferphase.dat.ngspice"));
+        for (const QString& name : std::as_const(names)) {
+            const int i = name.mid(3, 1).toInt(), j = name.mid(4, 1).toInt();
+            const QVector<cplx> v = complexOf(dat, "v(" + name + ")");
+            QVERIFY2(v.size() == 5, qPrintable(name + "\n" + log));
+            for (const cplx& z : v)
+                QVERIFY2(std::abs(z - element(i, j)) < 1e-9,
+                         qPrintable(QString("%1: %2%3j%4, not S%5%6").arg(name).arg(z.real()).arg(z.imag() < 0 ? "" : "+").arg(z.imag()).arg(i).arg(j)));
+        }
     }
 
     // With the fork's ngspice: the transfer's output is the file's element
@@ -1040,6 +1283,61 @@ private slots:
         QCOMPARE(rows, 10);
     }
 
+    // The netlist tools: get_netlist writes nothing into the work folder
+    // (no copy made, no fit removed); export_netlist puts the copies the
+    // netlist reads beside it, and ngspice runs it there.
+    void theNetlistToolsAndTheCopies()
+    {
+        QVERIFY(write(path("rc_tools.s2p"), rcTouchstone1() + "! for the tools\n"));
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        sheet.nport("N1", "rc_tools.s2p", 300, 0, "in", "out");
+        sheet.resistor("RL", "50", 600, 0, "out", "gnd");
+        sheet.add("<.AC AC1 1 0 300 0 45 0 0 \"log\" 1 \"1 MHz\" 1 \"10 MHz\" 1 \"2\" 1 \"no\" 0>");
+        const QString file = path("tools.sch");
+        QVERIFY(write(file, sheet.text(file)));
+        const QString copy = ts::copyName(path("rc_tools.s2p"), "-native");
+        QucsSettings.NgspiceExecutable = ngspice.isEmpty() ? QStandardPaths::findExecutable("sh") : ngspice;
+        QucsApp app(false);
+        MainGuard guard(&app);
+        auto* control = app.findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        QVERIFY(app.gotoPage(file));
+        const QString work = misc::scratchDirFor(file);
+        const QJsonObject got = control->callNow("get_netlist", {{"path", file}});
+        QVERIFY2(QucsControl::textOf(got).contains(QStringLiteral("pre_snp -native '%1'").arg(copy)), qPrintable(QucsControl::textOf(got)));
+        QVERIFY(!QFile::exists(QDir(work).filePath(copy)));
+        QVERIFY(QDir().mkpath(path("exported")));
+        const QJsonObject exported = control->callNow("export_netlist", {{"path", file}, {"save_as", path("exported/tools.cir")}});
+        QVERIFY2(!exported.value("isError").toBool(), qPrintable(QucsControl::textOf(exported)));
+        QCOMPARE(read(path("exported/" + copy)), read(path("rc_tools.s2p")));
+        QVERIFY(!QFile::exists(QDir(work).filePath(copy)));
+        // edit_component giving a file: its port count comes with it,
+        // unless Ports is given too.
+        QVERIFY(write(path("three_ports.s3p"), "# Hz S RI R 50\n"));
+        Schematic* doc = app.currentSchematic();
+        QVERIFY(doc != nullptr);
+        QJsonObject edited = control->callNow("edit_component", {{"path", file}, {"name", "N1"}, {"properties", QJsonObject{{"File", "three_ports.s3p"}}}});
+        QVERIFY2(!edited.value("isError").toBool(), qPrintable(QucsControl::textOf(edited)));
+        QCOMPARE(doc->getComponentByName("N1")->Props.back()->Value, QString("3"));
+        QCOMPARE(doc->getComponentByName("N1")->Ports.size(), 4);
+        edited = control->callNow("edit_component", {{"path", file}, {"name", "N1"},
+                                                     {"properties", QJsonObject{{"File", "rc_tools.s2p"}, {"Ports", "3"}}}});
+        QVERIFY2(!edited.value("isError").toBool(), qPrintable(QucsControl::textOf(edited)));
+        QCOMPARE(doc->getComponentByName("N1")->Props.back()->Value, QString("3"));
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QProcess run;
+        run.setWorkingDirectory(path("exported"));
+        run.setProcessChannelMode(QProcess::MergedChannels);
+        run.start(ngspice, {"-b", "tools.cir"});
+        QVERIFY(run.waitForFinished(120000));
+        const QString said = QString::fromUtf8(run.readAll());
+        QVERIFY2(run.exitCode() == 0 && !said.contains("cannot open"), qPrintable(said));
+        QVERIFY(QFile::exists(path("exported/" + ts::withSuffix(copy, "nport"))));
+    }
+
     // The shipped example of the export: its netlist has wrsnp, and with
     // the fork's ngspice the file is written beside it, the S-parameters
     // of rctwoport.s2p.
@@ -1116,7 +1414,10 @@ private slots:
         QVERIFY2(net.contains(QStringLiteral("\ndestroy all\nrdsnp '%1'\nunlet rbase\nunlet zref\nwrite spice4qucs.ts1.plot\ndestroy all\n")
                                   .arg(copyOf("rc.s2p"))),
                  qPrintable(net));
-        QCOMPARE(read(path("work/" + copyOf("rc.s2p"))), rcTouchstone1());
+        QVERIFY(!QFile::exists(path("work/" + copyOf("rc.s2p"))));
+        QVERIFY2(net.contains(QStringLiteral("\n* qucs-s copy: %1 <- %2\ndestroy all\nrdsnp ")
+                                  .arg(copyOf("rc.s2p"), QDir::toNativeSeparators(QFileInfo(path("rc.s2p")).canonicalFilePath()))),
+                 qPrintable(net));
         for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
             QVERIFY2(i.severity != qucs_s::erc::Severity::Error, qPrintable(i.message));
 
@@ -1243,8 +1544,15 @@ private slots:
         sheet.rcTwoPort("2", 600, 300, "a2", "b2");
         sheet.resistor("RL2", "50", 1300, 300, "b2", "gnd");
         sheet.add("<.AC AC1 1 0 600 0 45 0 0 \"log\" 1 \"100 kHz\" 1 \"100 MHz\" 1 \"7\" 1 \"no\" 0>");
+        // ngspice finds OpenVAF through OPENVAF, which Qucs-S sets from its
+        // settings: a PATH without openvaf-r, no OPENVAF of the user's.
+        const QByteArray savedPath = qgetenv("PATH"), savedOpenVAF = qgetenv("OPENVAF");
+        qputenv("PATH", "/usr/bin:/bin");
+        qunsetenv("OPENVAF");
         QString log;
         const auto table = run("osdirun", sheet, &log);
+        qputenv("PATH", savedPath);
+        if (!savedOpenVAF.isNull()) qputenv("OPENVAF", savedOpenVAF);
         const QVector<double> b = table.value("v(b)").isEmpty() ? table.value("ac.v(b)") : table.value("v(b)");
         const QVector<double> b2 = table.value("v(b2)").isEmpty() ? table.value("ac.v(b2)") : table.value("v(b2)");
         QVERIFY2(b.size() >= 7 && b.size() == b2.size(), qPrintable(log));

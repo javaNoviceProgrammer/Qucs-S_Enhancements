@@ -14,6 +14,7 @@
 
 #include "components/component.h"
 #include "components/libcomp.h"
+#include "components/touchstone_nport.h"
 #include "diagrams/diagram.h"
 #include "diagrams/graph.h"
 #include "extsimkernels/spicecompat.h"
@@ -2130,6 +2131,11 @@ bool setProperties(Component* c, const QJsonObject& properties, QString* error, 
             else if (it.value().isArray()) setRepeated(c, it.key(), it.value().toArray());
             else if (Property* p = c->getProperty(it.key())) p->Value = propertyValue(it.value());
         }
+        // A Touchstone n-port given a file: its port count, unless Ports is
+        // given too (the symbol follows Ports alone).
+        if (auto* nport = dynamic_cast<TouchstoneNport*>(c);
+            nport != nullptr && properties.contains(QLatin1String("File")) && !properties.contains(QLatin1String("Ports")))
+            nport->takePortsFromFile();
     };
     QStringList unknown = unknownOf();
     if (!unknown.isEmpty() && fresh) {

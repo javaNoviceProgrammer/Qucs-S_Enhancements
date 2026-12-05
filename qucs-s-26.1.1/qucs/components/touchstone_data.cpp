@@ -4,6 +4,7 @@
  *
  * The block of a two-port file with noise data, stability asked for:
  *
+ *   * qucs-s copy: touchstone/ts_<hash>.s2p <- <file>
  *   destroy all
  *   rdsnp 'touchstone/ts_<hash>.s2p'
  *   set qucs_net = $curplot
@@ -22,8 +23,9 @@
  * one (its frequencies are its own): with every plot destroyed first, they
  * are sp1 and sp2. rfstab makes a plot of its own, whose vectors are
  * copied into the network's, so that one plot - one frequency - holds
- * them all. The file is a copy in the work folder (touchstone::copyInto()):
- * a path in a .control line loses its case.
+ * them all. The file is a copy in the work folder, made when the run
+ * starts (touchstone::copyFiles()): a path in a .control line loses its
+ * case.
  *
  * rdsnp is given a port count only when the file does not say it (a
  * Touchstone 1 file whose name is not .sNp): one given that is not the
@@ -123,16 +125,15 @@ bool TouchstoneData::reading(Reading* r, QString* why) const
     return true;
 }
 
-QString TouchstoneData::controlBlock(const QString& name, const QString& workdir, QStringList* outputs, QString* noiseOutput) const
+QString TouchstoneData::controlBlock(const QString& name, QStringList* outputs, QString* noiseOutput) const
 {
     namespace ts = qucs_s::touchstone;
     Reading r;
     QString why;
     if (!reading(&r, &why)) return ts::refusal(QStringLiteral("%1: %2").arg(Name, why));
     const QString copy = ts::copyName(r.file);
-    if (!ts::copyInto(r.file, copy, workdir, &why)) return ts::refusal(QStringLiteral("%1: %2").arg(Name, why));
 
-    QString s = QStringLiteral("destroy all\nrdsnp %1%2\n").arg(ts::quoted(copy), r.portsGiven > 0 ? QStringLiteral(" %1").arg(r.portsGiven) : QString());
+    QString s = ts::copyMarker(copy, r.file) + QStringLiteral("destroy all\nrdsnp %1%2\n").arg(ts::quoted(copy), r.portsGiven > 0 ? QStringLiteral(" %1").arg(r.portsGiven) : QString());
     if (r.stability) {
         s += QStringLiteral("set qucs_net = $curplot\nrfstab\nset qucs_stab = $curplot\nsetplot $qucs_net\n");
         for (const char* v : {"k", "magdelta", "mu", "mu_src", "gmax", "msg", "stable"})

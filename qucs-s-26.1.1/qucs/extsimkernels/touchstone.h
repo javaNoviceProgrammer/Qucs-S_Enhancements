@@ -13,10 +13,13 @@
  *
  * The blocks write a marker comment into the netlist for each line the
  * .control block must run; Ngspice::createNetlist() lifts them out of the
- * whole netlist, subcircuits included (controlLines()), copies the files
- * and writes the lines. A marker is a comment, so ngspice ignores it
- * where it stays. What a block cannot give ngspice it says in a refusal()
- * comment, and the run is refused with its reason.
+ * whole netlist, subcircuits included (controlLines()), and writes the
+ * lines, each copy they read named in a copyMarker() comment. Writing a
+ * netlist touches no folder: the run copies the files into the work
+ * folder (copyFiles(), Ngspice::slotSimulate()), and a netlist saved
+ * elsewhere gets them beside it. A marker is a comment, so ngspice
+ * ignores it where it stays. What a block cannot give ngspice it says in
+ * a refusal() comment, and the run is refused with its reason.
  *
  * This file is part of Qucs-S.
  *
@@ -42,6 +45,7 @@ struct Header {
     int version = 1;         ///< 1, or 2 with a [Version] keyword
     int ports = -1;          ///< [Number of Ports], else the name's .sNp, else -1
     bool optionLine = false; ///< a # line was found
+    bool optionIndented = false; ///< the first # line starts after blanks
     QString unit;            ///< hz, khz, mhz or ghz (lower case; ghz without an option line)
     QChar parameter;         ///< s, y or z (lower case)
     QString format;          ///< ri, ma or db (lower case)
@@ -57,8 +61,10 @@ Header readHeader(const QString& file);
 
 /// The name, relative to the work folder, of the copy of \a source that
 /// ngspice reads: touchstone/ts_<hash>.<suffix>, all in lower case, the
-/// hash of the file's real path and \a salt (what else makes two
-/// copies different: the fit's options).
+/// hash of the file's content and \a salt (what else makes two copies
+/// different: the fit's options). A file edited is another copy, never
+/// one fitted before; two files alike, with the same options, are one
+/// (of a file that cannot be read: the hash of its path).
 QString copyName(const QString& source, const QString& salt = QString());
 
 /// \a name (a copyName()) with its suffix replaced by \a suffix.
@@ -76,15 +82,25 @@ QString marker(const QString& line);
 /// \a why when it cannot be read or written there.
 bool copyInto(const QString& source, const QString& copy, const QString& workdir, QString* why = nullptr);
 
+/// The comment that names a copy the netlist reads and its source:
+/// "* qucs-s copy: <copy> <- <source>" (copyFiles() makes them).
+QString copyMarker(const QString& copy, const QString& source);
+
+/// Copies each file a copyMarker() of \a netlist names into \a folder
+/// (copyInto()), each once; false, with what failed in \a errors, when
+/// one could not be.
+bool copyFiles(const QString& netlist, const QString& folder, QStringList* errors = nullptr);
+
 /// Whether \a file has noise parameters after its network data: a
 /// Touchstone 2 [Noise Data] block, or the rows of a Touchstone 1 two-port
 /// file whose frequency falls back below the last network frequency.
 bool hasNoiseData(const QString& file);
 
 /// The .control lines of the markers of \a netlist, each once and in the
-/// order met, the files they read copied into \a workdir. A file that
-/// cannot be copied becomes a refusal() comment, in \a errors too.
-QString controlLines(const QString& netlist, const QString& workdir, QStringList* errors = nullptr);
+/// order met, a copyMarker() before the first that reads each copy. A
+/// file that cannot be read becomes a refusal() comment, in \a errors
+/// too. Nothing is copied.
+QString controlLines(const QString& netlist, QStringList* errors = nullptr);
 
 /// The comment a block writes into the netlist instead of what it cannot
 /// give ngspice (a file xfer would read wrong, an option pre_snp does not
@@ -104,6 +120,11 @@ QString quoted(const QString& path);
 /// \a line that line's number; 0 for a file that cannot be read.
 int widestDataLine(const QString& file, int* line = nullptr);
 
+/// The number of the first blank line of \a file that falls inside one
+/// frequency's rows - after a count of data numbers that is not a
+/// multiple of \a span (1 + 2 N^2) - or 0 when there is none.
+int blankLineInsideFrame(const QString& file, int span);
+
 /// The marker a block writes when it needs XSPICE's analog code models
 /// (analog.cm: xfer) loaded before the circuit is read.
 QString codeModelMarker();
@@ -113,6 +134,11 @@ QString codeModelMarker();
 /// a build that is not installed keeps them), ../lib/ngspice from it (an
 /// installed one); empty when none of them holds it.
 QString analogCodeModel(const QString& ngspice);
+
+/// The line Qucs-S writes into the work folder's .spiceinit to load
+/// analog.cm (analogCodeModel()): "codemodel '<path>'", empty when there
+/// is none. Its own line, which the check of commands leaves out.
+QString codeModelLine(const QString& ngspice);
 
 /// The .spiceinit lines \a netlist asks for: a codemodel line for
 /// analog.cm when a block wrote codeModelMarker() and the library is found

@@ -26,6 +26,7 @@ namespace {
 
 const QString kMarker = QStringLiteral("* qucs-s touchstone: ");
 const QString kRefusal = QStringLiteral("* qucs-s refused: ");
+const QString kCopy = QStringLiteral("* qucs-s copy: ");
 
 // A keyword line's name, lower case, inner blanks collapsed: "[Number  of
 // Ports] 2" -> "number of ports", and the rest of the line after "]".
@@ -84,6 +85,7 @@ Header readHeader(const QString& file)
         if (t.startsWith(QLatin1Char('#'))) {
             if (h.optionLine) continue;   // (the first counts, as for ngspice)
             h.optionLine = true;
+            h.optionIndented = !line.startsWith(QLatin1Char('#'));
             const QStringList words = t.mid(1).toLower().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
             for (qsizetype i = 0; i < words.size(); ++i) {
                 const QString& w = words.at(i);
@@ -112,10 +114,17 @@ Header readHeader(const QString& file)
 QString copyName(const QString& source, const QString& salt)
 {
     const QFileInfo info(source);
-    // (One name however the path is written: through a link, /var or /private/var.)
-    const QString where = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
-    const QByteArray key = (where + QLatin1Char('\n') + salt).toUtf8();
-    const QString hash = QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex().left(12));
+    QCryptographicHash sha(QCryptographicHash::Sha1);
+    QFile file(source);
+    if (info.isFile() && file.open(QIODevice::ReadOnly)) {
+        sha.addData(&file);
+    } else {
+        // (refused in any case: one name however the path is written)
+        const QString where = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+        sha.addData(QByteArrayLiteral("path\n") + where.toUtf8());
+    }
+    sha.addData(QByteArrayLiteral("\n") + salt.toUtf8());
+    const QString hash = QString::fromLatin1(sha.result().toHex().left(12));
     QString suffix = info.suffix().toLower();
     static const QRegularExpression plain(QStringLiteral("^[a-z0-9]+$"));
     if (!plain.match(suffix).hasMatch()) suffix = QStringLiteral("ts");
@@ -178,6 +187,32 @@ bool copyInto(const QString& source, const QString& copy, const QString& workdir
     return true;
 }
 
+QString copyMarker(const QString& copy, const QString& source)
+{
+    return kCopy + copy + QStringLiteral(" <- ") + QDir::toNativeSeparators(source) + QLatin1Char('\n');
+}
+
+bool copyFiles(const QString& netlist, const QString& folder, QStringList* errors)
+{
+    bool all = true;
+    QSet<QString> copied;
+    for (const QString& raw : netlist.split(QLatin1Char('\n'))) {
+        if (!raw.startsWith(kCopy)) continue;
+        const QString body = raw.mid(kCopy.size());
+        const qsizetype arrow = body.indexOf(QStringLiteral(" <- "));
+        if (arrow < 0) continue;
+        const QString copy = body.left(arrow).trimmed();
+        if (copy.isEmpty() || copied.contains(copy)) continue;
+        copied.insert(copy);
+        QString why;
+        if (!copyInto(QDir::fromNativeSeparators(body.mid(arrow + 4).trimmed()), copy, folder, &why)) {
+            all = false;
+            if (errors != nullptr) *errors << why;
+        }
+    }
+    return all;
+}
+
 bool hasNoiseData(const QString& file)
 {
     const Header h = readHeader(file);
@@ -215,7 +250,7 @@ bool hasNoiseData(const QString& file)
     return false;
 }
 
-QString controlLines(const QString& netlist, const QString& workdir, QStringList* errors)
+QString controlLines(const QString& netlist, QStringList* errors)
 {
     QString out;
     QSet<QString> seen, copied;
@@ -237,12 +272,14 @@ QString controlLines(const QString& netlist, const QString& workdir, QStringList
         seen.insert(line);
         if (!copy.isEmpty() && !copied.contains(copy)) {
             copied.insert(copy);
-            QString why;
-            if (!copyInto(QDir::fromNativeSeparators(source), copy, workdir, &why)) {
+            const QFileInfo file(QDir::fromNativeSeparators(source));
+            if (!file.isFile() || !file.isReadable()) {
+                const QString why = QStringLiteral("cannot read the Touchstone file %1").arg(QDir::toNativeSeparators(source));
                 if (errors != nullptr) *errors << why;
                 out += refusal(why);
                 continue;
             }
+            out += copyMarker(copy, source);
         }
         out += line + QLatin1Char('\n');
     }
@@ -282,6 +319,37 @@ int widestDataLine(const QString& file, int* line)
     return widest;
 }
 
+int blankLineInsideFrame(const QString& file, int span)
+{
+    QFile f(file);
+    if (span < 1 || !f.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
+    QTextStream in(&f);
+    QString text;
+    int number = 0;
+    qint64 count = 0;
+    bool data = false;   // past the option line
+    while (in.readLineInto(&text)) {
+        ++number;
+        if (!data) {
+            data = text.section(QLatin1Char('!'), 0, 0).trimmed().startsWith(QLatin1Char('#'));
+            continue;
+        }
+        if (text.trimmed().isEmpty()) {
+            if (count % span != 0) return number;
+            continue;
+        }
+        const qsizetype bang = text.indexOf(QLatin1Char('!'));
+        if (bang >= 0) text.truncate(bang);
+        for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            word.toDouble(&ok);
+            if (!ok) break;
+            ++count;
+        }
+    }
+    return 0;
+}
+
 QString codeModelMarker()
 {
     return QStringLiteral("* qucs-s codemodel: analog.cm\n");
@@ -308,11 +376,17 @@ QString analogCodeModel(const QString& ngspice)
     return QString();
 }
 
+QString codeModelLine(const QString& ngspice)
+{
+    const QString cm = analogCodeModel(ngspice);
+    return cm.isEmpty() ? QString() : QStringLiteral("codemodel %1").arg(quoted(cm));
+}
+
 QString spiceinitLines(const QString& netlist, const QString& ngspice)
 {
     if (!netlist.contains(codeModelMarker())) return QString();
-    const QString cm = analogCodeModel(ngspice);
-    return cm.isEmpty() ? QString() : QStringLiteral("codemodel %1\n").arg(quoted(cm));
+    const QString line = codeModelLine(ngspice);
+    return line.isEmpty() ? QString() : line + QLatin1Char('\n');
 }
 
 } // namespace qucs_s::touchstone

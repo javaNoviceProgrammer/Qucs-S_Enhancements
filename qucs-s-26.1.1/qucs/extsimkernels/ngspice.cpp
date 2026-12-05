@@ -366,7 +366,7 @@ void Ngspice::createNetlist(
     // The lines the Touchstone blocks ask for (pre_snp, rdsnp, ...), their
     // files copied into the work folder, ahead of the OSDI loads: pre_snp
     // runs before every pre_osdi in any case.
-    const QString osdi = qucs_s::touchstone::controlLines(body, a_workdir) + osdiLoads(libraries + body);
+    const QString osdi = qucs_s::touchstone::controlLines(body) + osdiLoads(libraries + body);
 
     if (a_DC_OP_only) {
         stream<<".control\n"  // Execute only DC OP analysis
@@ -617,7 +617,7 @@ void Ngspice::createNetlist(
             if (data == nullptr) continue;
             QString noise;
             QStringList written;
-            spiceNetlist.append(data->controlBlock(sim_name, a_workdir, &written, &noise));
+            spiceNetlist.append(data->controlBlock(sim_name, &written, &noise));
             if (!written.isEmpty()) {
                 freqSims++;
                 kindOf.insert(sim_name, 1);
@@ -924,10 +924,15 @@ void Ngspice::slotSimulate()
         QFile file(tmp_path);
         if (file.open(QIODevice::ReadOnly | QIODevice::Text)) written = QString::fromUtf8(file.readAll());
     }
+    // The Touchstone files the netlist reads, copied into the work folder
+    // now: the run's alone, so that no netlist written meanwhile (a
+    // preview, get_netlist) removes this run's copies or fits.
+    QStringList refused = qucs_s::touchstone::refusals(written);
+    if (refused.isEmpty()) qucs_s::touchstone::copyFiles(written, a_workdir, &refused);
     // What a Touchstone block could not give ngspice (a file xfer would
     // read wrong, an option pre_snp does not take, a file not read): the
     // run refused with the reason, which ngspice would not say.
-    if (const QStringList refused = qucs_s::touchstone::refusals(written); !refused.isEmpty()) {
+    if (!refused.isEmpty()) {
         const qsizetype said = a_output.size();
         a_output.append("The netlist cannot be simulated as it is:\n");
         for (const QString& why : refused) a_output.append(why + "\n");
@@ -1151,6 +1156,22 @@ void Ngspice::SaveNetlist(QString filename, bool netlist2Console)
     if (netlist2Console)
     {
         std::cout << netlistString->toUtf8().constData() << std::endl;
+    }
+    else
+    {
+        // A netlist saved outside the work folder (Save netlist, the
+        // command line's -n) gets the Touchstone copies it reads beside
+        // it, so ngspice can run it there. The run's own netlist gets them
+        // from slotSimulate(), when the run starts: writing a netlist
+        // never touches the work folder.
+        netlistStream->flush();
+        netlistFile->close();
+        const QString folder = QFileInfo(filename).absolutePath();
+        const QString work = QFileInfo(a_workdir).canonicalFilePath();
+        if (work.isEmpty() || QFileInfo(folder).canonicalFilePath() != work) {
+            if (netlistFile->open(QIODevice::ReadOnly | QIODevice::Text))
+                qucs_s::touchstone::copyFiles(QString::fromUtf8(netlistFile->readAll()), folder);
+        }
     }
 }
 
