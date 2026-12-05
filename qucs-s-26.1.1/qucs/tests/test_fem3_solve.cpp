@@ -2108,6 +2108,29 @@ private slots:
         m.component().children.push_back(pde);   // (as a file could have it: add() refuses it)
         why = refused(m, QStringLiteral("not solved in 3D yet"));
         QVERIFY2(why.isEmpty(), qPrintable(why));
+        // A step of a kind not solved in 3D after a Stationary one: refused
+        // before that one solves, not once it has.
+        m = base();
+        const QString ht5 = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
+        addFeature(m, ht5, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"));
+        const QString first = stationary(m).name();
+        QVERIFY(!first.isEmpty());
+        for (Node& c : m.root.children)
+            if (c.type == QLatin1String("study")) c.children.push_back(m.make(QStringLiteral("mode")));
+        {
+            const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+            QVERIFY(mb.mesh);
+            QStringList told;
+            const StudyResult3 r = solveStudy3(m, ps, mb.mesh, {}, [&told](double, const QString& what) {
+                told << what;
+                return true;
+            });
+            QVERIFY2(r.error.contains(QStringLiteral("Mode Analysis steps are not solved in 3D yet")) && !told.contains(first),
+                     qPrintable(r.error + QStringLiteral(" | told: ") + told.join(QStringLiteral(", "))));
+        }
     }
 
     // Two thin plates in a grounded box, both at 1 V: the field's energy is

@@ -2978,13 +2978,23 @@ private slots:
                                             QJsonObject{{"point", 1}, {"mode", 2}, {"plot", "pg3d99"}},
                                             QJsonObject{{"point", 1}, {"show", "solution"}, {"plot", "pg3d99"}},
                                             QJsonObject{{"point", 1}, {"camera", "below"}}, QJsonObject{{"point", 1}, {"zoom", 0}},
-                                            QJsonObject{{"point", 1}, {"animation", ""}}, QJsonObject{{"point", 1}, {"mode", 1}, {"animation", " "}}}) {
+                                            QJsonObject{{"point", 1}, {"animation", ""}}, QJsonObject{{"point", 1}, {"mode", 1}, {"animation", " "}},
+                                            // (A folder, and a file in a folder that cannot be made -
+                                            // the model's file is where it would be.)
+                                            QJsonObject{{"point", 1}, {"mode", 2}, {"animation", "."}},
+                                            QJsonObject{{"point", 1}, {"mode", 1}, {"animation", QFileInfo(file).fileName() + QStringLiteral("/beam.png")}}}) {
                 QJsonObject args{{"path", file}};
                 for (auto it = more.begin(); it != more.end(); ++it) args.insert(it.key(), it.value());
                 r = call(QStringLiteral("fem_plot"), args);
                 QVERIFY2(failed(r) && doc->shownPoint() == point && doc->shownTime() == time,
                          qPrintable(QStringLiteral("%1, %2 shown: %3").arg(doc->shownPoint()).arg(doc->shownTime()).arg(text(r))));
             }
+            // (A folder not there made, as a model's is: the animation
+            // written in it.)
+            const QString folder = QDir(QFileInfo(file).absolutePath()).filePath(QStringLiteral("made_3d"));
+            QDir(folder).removeRecursively();
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 2}, {"animation", "made_3d/beam.png"}});
+            QVERIFY2(!failed(r) && QFileInfo(QDir(folder).filePath(QStringLiteral("beam.png"))).size() > 0, qPrintable(text(r)));
         }
         // A Frequency Domain step, then at rest: 'time' refused as a study
         // in frequency's, no modes named.
@@ -3124,6 +3134,10 @@ private slots:
                                                 {QStringLiteral("0.4[GHz]"), 0},
                                                 {QStringLiteral("3e9"), 4},
                                                 {QStringLiteral("1.4[GHz]"), 1},
+                                                // (Within the spectrum the nearest in hertz: 1.23 GHz
+                                                // nearer 1.5 GHz by ratio, 2.74 GHz nearer 3 GHz.)
+                                                {QStringLiteral("1.23[GHz]"), 0},
+                                                {QStringLiteral("2.74[GHz]"), 3},
                                                 {QStringLiteral("0.1"), 4},
                                                 {QStringLiteral("0.3"), 0},
                                                 {QStringLiteral("100"), 0}}
@@ -3345,9 +3359,14 @@ private slots:
                                                     // (Nearer the solid's by ratio, yet a plain number and a
                                                     // wavelength: the spectrum's.)
                                                     {QStringLiteral("2e6"), 0},
-                                                    {QStringLiteral("140[m]"), 0}}
+                                                    {QStringLiteral("140[m]"), 0},
+                                                    // (The solid's by ratio, then within its own the
+                                                    // nearest in hertz - 2.45 kHz nearer 3 kHz by ratio.)
+                                                    {QStringLiteral("1[MHz]"), 4},
+                                                    {QStringLiteral("2.45[kHz]"), 3}}
                    : QList<std::pair<QString, int>>{{QStringLiteral("1e-3"), 0}, {QStringLiteral("6[um]"), 0}, {QStringLiteral("50[THz]"), 0},
-                                                    {QStringLiteral("100[kHz]"), 4}, {QStringLiteral("2[kHz]"), 3}};
+                                                    {QStringLiteral("100[kHz]"), 4}, {QStringLiteral("2[kHz]"), 3},
+                                                    {QStringLiteral("1[MHz]"), 4}, {QStringLiteral("2.45[kHz]"), 3}};
             for (const auto& [f, expected] : nearest) {
                 r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", f}});
                 QVERIFY2(!failed(r) && doc->shownTime() == expected, qPrintable(QStringLiteral("'%1': %2 shown: %3").arg(f).arg(doc->shownTime()).arg(text(r))));

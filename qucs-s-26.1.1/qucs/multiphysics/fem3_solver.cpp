@@ -2741,6 +2741,20 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     // each counted in its message. (A Frequency Domain step of other physics
     // is kept: a photodiode lit at one wavelength, then its small signal -
     // its snapshots marked as that step's.)
+    // A step of a kind not solved in 3D: refused before any step solves,
+    // not once the steps before it have.
+    for (const Node& step : study->children) {
+        if (!step.enabled || step.type == QLatin1String("sweep")) continue;
+        if (!QStringList{QStringLiteral("stationary"), QStringLiteral("transient"), QStringLiteral("eigenfrequency"), QStringLiteral("frequency"),
+                         QStringLiteral("wavelength")}
+                 .contains(step.type)) {
+            out.error = tr("%1: %2 steps are not solved in 3D yet - Stationary, Time Dependent, Eigenfrequency, Frequency Domain and Wavelength "
+                           "Domain ones are")
+                            .arg(step.name(), step.kind() ? step.kind()->title : step.type);
+            out.log = s->log;
+            return out;
+        }
+    }
     {
         const Node* spectrum = nullptr;
         const Node* other = nullptr;
@@ -2758,7 +2772,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                 other = &step;
         }
         if (spectrum && other) {
-            // (A kind not solved in 3D at all left to the steps' own refusal.)
+            // (A kind not solved in 3D at all refused above.)
             const QString kind = other->type == QLatin1String("transient") ? tr("a step in time") : tr("an Eigenfrequency step");
             out.error = tr("%1 and %2: a spectrum and %3 in one study - beside a spectrum a study takes Stationary and Frequency Domain steps alone; give each a study of its own")
                             .arg(spectrum->name(), other->name(), kind);
@@ -2828,13 +2842,6 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         }
         const bool modal = step.type == QLatin1String("eigenfrequency");
         const bool small = step.type == QLatin1String("frequency");
-        if (step.type != QLatin1String("stationary") && !inTime && !modal && !small) {
-            out.error = tr("%1: %2 steps are not solved in 3D yet - Stationary, Time Dependent, Eigenfrequency, Frequency Domain and Wavelength "
-                           "Domain ones are")
-                            .arg(step.name(), step.kind() ? step.kind()->title : step.type);
-            out.log = s->log;
-            return out;
-        }
         if (s->fields().empty()) {
             out.error = tr("%1: the model's physics are light's (an eigenmode expansion or a full-wave solve), which a Wavelength Domain step "
                            "solves (not a %2 step)")
