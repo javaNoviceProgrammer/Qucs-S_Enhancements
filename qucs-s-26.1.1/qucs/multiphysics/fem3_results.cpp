@@ -689,13 +689,33 @@ std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, Q
 
 int spectralSnapshotNear3(const Solution3& s, double f, bool withHarmonics)
 {
-    // (Nearest in absolute hertz, 3 kHz was nearer 400 MHz than 1 GHz.)
+    // The kind by ratio - the spectrum's or the Frequency Domain step's (in
+    // absolute hertz the solid's 3 kHz was nearer 400 MHz than 1 GHz) -,
+    // then within it the nearest in hertz, as over a spectrum alone (by
+    // ratio 1.45 GHz went to 2 GHz of 1, 2 and 3).
+    int nearest[2] = {-1, -1};
+    double ratio[2] = {0, 0};
+    auto kindOf = [&s, withHarmonics](int i) {
+        if (s.snapshotAtRest(i) || s.snapshotMode(i) || !(s.snapshotFrequency(i) > 0)) return -1;
+        if (s.snapshotFrequencyDomain(i)) return withHarmonics ? 1 : -1;
+        return 0;
+    };
+    for (int i = 0; i < s.snapshotCount(); ++i) {
+        const int g = kindOf(i);
+        if (g < 0) continue;
+        const double d = std::abs(std::log(s.snapshotFrequency(i) / f));
+        if (nearest[g] < 0 || d < ratio[g]) {
+            nearest[g] = i;
+            ratio[g] = d;
+        }
+    }
+    const int g = nearest[1] >= 0 && (nearest[0] < 0 || ratio[1] < ratio[0]) ? 1 : 0;
+    if (nearest[g] < 0) return -1;
     int k = -1;
     double best = 0;
     for (int i = 0; i < s.snapshotCount(); ++i) {
-        if (s.snapshotAtRest(i) || s.snapshotMode(i) || !(s.snapshotFrequency(i) > 0)) continue;
-        if (!withHarmonics && s.snapshotFrequencyDomain(i)) continue;
-        const double d = std::abs(std::log(s.snapshotFrequency(i) / f));
+        if (kindOf(i) != g) continue;
+        const double d = std::abs(s.snapshotFrequency(i) - f);
         if (k < 0 || d < best) {
             k = i;
             best = d;
