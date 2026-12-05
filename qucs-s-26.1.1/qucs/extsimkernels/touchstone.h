@@ -79,7 +79,8 @@ QString marker(const QString& line);
 
 /// Copies \a source to \a copy (a copyName()) in \a workdir, what an
 /// earlier run fitted from it (.nport, .va, .osdi) removed; false with
-/// \a why when it cannot be read or written there.
+/// \a why ("cannot read the Touchstone file ...", "cannot copy ... to
+/// ...") when it cannot be read or written there.
 bool copyInto(const QString& source, const QString& copy, const QString& workdir, QString* why = nullptr);
 
 /// The comment that names a copy the netlist reads and its source:
@@ -93,8 +94,17 @@ bool copyFiles(const QString& netlist, const QString& folder, QStringList* error
 
 /// Whether \a file has noise parameters after its network data: a
 /// Touchstone 2 [Noise Data] block, or the rows of a Touchstone 1 two-port
-/// file whose frequency falls back below the last network frequency.
-bool hasNoiseData(const QString& file);
+/// file whose frequency falls back to the last network frequency or
+/// below, as rdsnp reads them. \a ports: the port count of a Touchstone 1
+/// file whose name does not say it (-1: the header's).
+bool hasNoiseData(const QString& file, int ports = -1);
+
+/// Whether the data of the Touchstone 1 file \a file reads as a \a ports
+/// port file: its numbers split into frames of 1 + 2 N^2 whose frequencies
+/// rise, the rest (a two-port's) noise rows of 5 numbers starting at the
+/// last frequency or below. A count that is not the file's is read by
+/// rdsnp without a word: as a frequency or two and noise data.
+bool readsAsPorts(const QString& file, int ports);
 
 /// The .control lines of the markers of \a netlist, each once and in the
 /// order met, a copyMarker() before the first that reads each copy. A

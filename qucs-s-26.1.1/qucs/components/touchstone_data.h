@@ -48,6 +48,10 @@ public:
 
     QString netlist() override;
 
+    /// Why the parameter sweep \a sweep cannot run the block \a block: a
+    /// file read does not change with a parameter.
+    static QString sweptBy(const QString& sweep, const QString& block);
+
 protected:
     QString spice_netlist(spicecompat::SpiceDialect dialect = spicecompat::SPICEDefault) override;
 };

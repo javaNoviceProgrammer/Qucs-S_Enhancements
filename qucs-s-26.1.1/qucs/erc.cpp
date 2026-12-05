@@ -2534,12 +2534,17 @@ QList<Issue> check(Schematic* doc, bool run)
                     if (const QString why = nport->portMismatch(); !why.isEmpty())
                         errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
                 }
-                // A Touchstone data block rdsnp cannot be given as it is.
+                // A Touchstone data block rdsnp cannot be given as it is, or
+                // one a parameter sweep runs.
                 else if (auto* data = dynamic_cast<TouchstoneData*>(c); data != nullptr) {
                     TouchstoneData::Reading reading;
                     QString why;
                     if (!data->reading(&reading, &why))
                         errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
+                    for (const Component* sw : doc->a_DocComps)
+                        if (inCircuit(sw) && sw->Model == QLatin1String(".SW") && !sw->Props.isEmpty()
+                            && sw->Props.at(0)->Value.trimmed().compare(c->Name, Qt::CaseInsensitive) == 0)
+                            errors << Issue{Severity::Error, TouchstoneData::sweptBy(sw->Name, c->Name), QPoint(sw->cx, sw->cy), sw->Name};
                 }
             }
         }

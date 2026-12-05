@@ -28,8 +28,9 @@
  * case.
  *
  * rdsnp is given a port count only when the file does not say it (a
- * Touchstone 1 file whose name is not .sNp): one given that is not the
- * file's is read without a word, as so many frequencies and noise points.
+ * Touchstone 1 file whose name is not .sNp), and only one its numbers
+ * read as (touchstone::readsAsPorts()): one that is not the file's rdsnp
+ * reads without a word - the first frequency, the rest as noise data.
  *
  * This file is part of Qucs-S.
  *
@@ -113,6 +114,13 @@ bool TouchstoneData::reading(Reading* r, QString* why) const
                                     "must, from 1 to %3")
                             .arg(Props.at(1)->Value, named)
                             .arg(ts::MaxPorts));
+        // (A count that is not the file's rdsnp reads without a word.)
+        if (!ts::readsAsPorts(r->file, n))
+            return fail(QObject::tr("Ports is \"%1\": the numbers of %2 do not read as a %1-port file's - frames of "
+                                    "1 + 2 N^2 with rising frequencies, a two-port's noise rows after them - so rdsnp "
+                                    "would read it wrong: give the file's port count")
+                            .arg(n)
+                            .arg(named));
         r->ports = r->portsGiven = n;
     }
     const QString stability = Props.at(2)->Value.trimmed().toLower();
@@ -121,7 +129,7 @@ bool TouchstoneData::reading(Reading* r, QString* why) const
     r->stability = stability == QLatin1String("yes");
     if (r->stability && r->ports != 2)
         return fail(QObject::tr("%1 has %2 ports: the stability factors (rfstab) are a two-port's").arg(named).arg(r->ports));
-    r->noise = ts::hasNoiseData(r->file);
+    r->noise = ts::hasNoiseData(r->file, r->ports);
     return true;
 }
 
@@ -152,6 +160,13 @@ QString TouchstoneData::controlBlock(const QString& name, QStringList* outputs, 
         if (noiseOutput != nullptr) *noiseOutput = name + QStringLiteral("_noise");
     }
     return s;
+}
+
+QString TouchstoneData::sweptBy(const QString& sweep, const QString& block)
+{
+    return QObject::tr("%1 sweeps %2, the Touchstone data: a file read does not change with a parameter - sweep the "
+                       "S-parameter simulation, or read the file once")
+        .arg(sweep, block);
 }
 
 QString TouchstoneData::netlist()
