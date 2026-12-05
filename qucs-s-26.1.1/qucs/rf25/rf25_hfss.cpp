@@ -1857,7 +1857,14 @@ SCompared compareWithTouchstone(const FullWave& solved, const QString& path, con
         }
         out.frequencies << f;
         out.theirs << theirs;
-        out.ours << scatteringOf(solved.z.at(k), references);
+        // (Where Z has an infinite term - at 0 Hz, a port open there - the
+        //  solve's S itself renormalized.)
+        const QList<QList<Complex>>& z = solved.z.at(k);
+        const bool zFinite = std::all_of(z.cbegin(), z.cend(), [](const QList<Complex>& row) {
+            return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(std::abs(v)); });
+        });
+        out.ours << (zFinite || k >= solved.s.size() ? scatteringOf(z, references)
+                                                     : scatteringRenormalized(solved.s.at(k), solved.references, references));
     }
     if (out.frequencies.isEmpty()) {
         out.problem = unreadable > 0 ? tr("%1 holds values that are no finite number at every frequency of the solve's it reaches.")

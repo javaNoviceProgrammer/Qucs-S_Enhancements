@@ -219,8 +219,11 @@ void checkReciprocityAndPassivity(FullWave& wave)
                 zm(r, c) = z.at(r).value(c);
                 sm(r, c) = k < wave.s.size() ? wave.s.at(k).value(r).value(c) : C(0, 0);
             }
-        const double largest = n > 0 ? zm.cwiseAbs().maxCoeff() : 0;
-        if (largest > 0) wave.asymmetry = std::max(wave.asymmetry, (zm - zm.transpose()).cwiseAbs().maxCoeff() / largest);
+        // (Where Z has an infinite term - at 0 Hz, a port open there - S's
+        //  asymmetry, as fullWaveOf() takes it.)
+        const Eigen::MatrixXcd& m = zm.allFinite() ? zm : sm;
+        const double largest = n > 0 ? m.cwiseAbs().maxCoeff() : 0;
+        if (largest > 0) wave.asymmetry = std::max(wave.asymmetry, (m - m.transpose()).cwiseAbs().maxCoeff() / largest);
         const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> eig(sm.adjoint() * sm);
         if (n > 0 && eig.info() == Eigen::Success && eig.eigenvalues().maxCoeff() - 1 > wave.gain) {
             wave.gain = eig.eigenvalues().maxCoeff() - 1;
@@ -240,6 +243,32 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
     Adapted out;
     const int n = int(sweep.size());
     if (n == 0) return out;
+    if (n > 1 && !(sweep.first() > 0)) {
+        // At 0 Hz Z is infinite between ports with no metal path to the
+        // ground - no fit goes through it: solved on its own, the rest
+        // adapted, and it put in front.
+        out = adaptiveSweep(sweep.mid(1), solve, how, stopped);
+        if (!out.wave.ok() || !out.wave.problems.isEmpty()) return out;
+        if (stopped && stopped()) return out;
+        const FullWave dc = solve(QList<double>{sweep.first()});
+        ++out.rounds;
+        if (!dc.ok()) {
+            out.wave = dc;
+            return out;
+        }
+        if (dc.frequencies.size() != 1) return out;
+        FullWave& wave = out.wave;
+        wave.frequencies.prepend(dc.frequencies.first());
+        wave.z.prepend(dc.z.first());
+        wave.s.prepend(dc.s.first());
+        wave.currents.prepend(dc.currents.value(0));
+        out.solved.prepend(sweep.first());
+        wave.solvedFrequencies = out.solved;
+        checkReciprocityAndPassivity(wave);
+        for (const QString& line : std::as_const(dc.lines))
+            if (line.startsWith(QStringLiteral("At 0 Hz"))) wave.lines.prepend(line);
+        return out;
+    }
     if (n <= std::max(how.fewest, how.first)) {
         out.wave = solve(sweep);
         out.solved = sweep;

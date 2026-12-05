@@ -317,6 +317,10 @@ AntennaFigures antennaFiguresOf(const FullWave& wave, const Stack& stack, int k,
         out.problems << tr("No such port or frequency of the solve.");
         return out;
     }
+    if (!(wave.frequencies.at(k) > 0)) {
+        out.problems << tr("At 0 Hz nothing radiates: the far field is of a frequency above it.");
+        return out;
+    }
     if (wave.currents.at(k).isEmpty()) {
         const int near = wave.nearestKept(k);
         out.problems << (near < 0 ? tr("The solve kept no currents, which the far field is of.")

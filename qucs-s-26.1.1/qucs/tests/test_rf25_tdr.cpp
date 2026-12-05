@@ -259,10 +259,11 @@ private slots:
     // nanosecond and 75 after it. From 1 GHz the lowest three's quadratic gave
     // -3.51, from 5 GHz -92.9, and Z(t) nought throughout, said as fine.
     // And a sweep whose phase carried
-    // to nought lands off the real axis: said.
+    // to nought lands off the real axis: said. A sweep solved at nought - the
+    // full wave's DC - takes S there as solved (it was refused).
     void aSweepFromHighHasItsLevel()
     {
-        for (const double start : {25e6, 0.3e9, 1e9, 2e9, 5e9}) {
+        for (const double start : {0.0, 25e6, 0.3e9, 1e9, 2e9, 5e9}) {
             QList<double> fs;
             QList<Complex> s11;
             for (double f = start; f <= 10e9 + 1; f += 50e6) {
@@ -290,6 +291,7 @@ private slots:
                      qPrintable(QStringLiteral("from %1 GHz: %2, %3 | %4").arg(start / 1e9).arg(before).arg(after).arg(r.lines.join(" | "))));
             QVERIFY2(r.lines.join(' ').contains(QRegularExpression(QStringLiteral("S at nought 0\\.(2|200\\d|199\\d),"))),
                      qPrintable(r.lines.join(" | ")));
+            QCOMPARE(r.lines.join(' ').contains(QStringLiteral("S at nought 0.2, as solved there")), start == 0);
         }
         // A shunt pad of 0.2 pF and a series bond wire of 1 nH on a matched
         // 50 Ohm line, half a nanosecond along, swept every 50 MHz to 10 GHz
@@ -397,12 +399,13 @@ private slots:
     }
 
     // What it refuses: too few points, frequencies not ascending, a sweep
-    // from nought.
+    // from below nought - from nought it takes, S there as solved.
     void whatItRefuses()
     {
         QVERIFY(!rf::timeDomainOf({1e9, 2e9}, {0.1, 0.1}, true).ok());
         QVERIFY(!rf::timeDomainOf({1e9, 3e9, 2e9, 4e9}, {0.1, 0.1, 0.1, 0.1}, true).ok());
-        QVERIFY(!rf::timeDomainOf({0, 1e9, 2e9, 3e9}, {0.1, 0.1, 0.1, 0.1}, true).ok());
+        QVERIFY(!rf::timeDomainOf({-1e9, 1e9, 2e9, 3e9}, {0.1, 0.1, 0.1, 0.1}, true).ok());
+        QVERIFY(rf::timeDomainOf({0, 1e9, 2e9, 3e9}, {0.1, 0.1, 0.1, 0.1}, true).ok());
         // Kaiser's beta past kMostBeta: past some 710 Bessel's I0 overflowed,
         // and beta 1000 made every point NaN, said as fine (the review of
         // 5d395cad).

@@ -1146,6 +1146,211 @@ private slots:
         }
     }
 
+    // At 0 Hz (DC) the full wave is solved as the metals' resistance alone,
+    // each port ended by its reference: a microstrip 1000 by 20 µm of 3 µm
+    // copper, as one sheet and as its two faces, is 50 squares of
+    // 1/(sigma t) - S21 = 100 / (100 + R), R to a part in 1e5 -; its series
+    // resistance at 1 kHz within 1e-4 of that, so that a sweep carries on
+    // from it; its Z infinite, a thru's, no current back but through the
+    // other port; reciprocal and passive; its currents real.
+    void aSolveAtNoughtIsTheMetalsResistance()
+    {
+        const double sigma = 5.8e7, t = 3e-6, want = 50 / (sigma * t);
+        for (const bool two : {false, true}) {
+            rf::Stack stack = grounded(4.1, 100e-6, 0, t, sigma);
+            stack.layers.last().twoSheets = two;
+            const rf::Conductor line = strip(0, 0, 1000, 20);
+            const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 10), QString(), QPointF(-1, 0)),
+                                                edgePort(QPointF(1000, 10), QString(), QPointF(1, 0))};
+            rf::MeshSettings how;
+            how.cellsAcross = 6;
+            const rf::Mesh mesh = rf::meshOf({line}, how, stack, 1e9);
+            const rf::FullWave w = rf::fullWaveOf(mesh, {line}, stack, ports, {0, 1e3});
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            QCOMPARE(w.frequencies, (QList<double>{0, 1e3}));
+            QVERIFY2(says(w.lines, "At 0 Hz (DC) solved as the metals' resistance alone"), qPrintable(w.lines.join(" | ")));
+            const auto& s = w.s.at(0);
+            const double r = 100 * (1 - s[1][0].real()) / s[1][0].real();
+            const auto& z = w.z.at(1);
+            const Complex series = (z[0][0] * z[1][1] - z[0][1] * z[1][0]) / z[0][1];
+            const QString said = QStringLiteral("%1: R %2 at 0 Hz, %3 at 1 kHz; 50/(sigma t) %4")
+                                     .arg(two ? QStringLiteral("two faces") : QStringLiteral("a sheet"))
+                                     .arg(r, 0, 'g', 9)
+                                     .arg(series.real(), 0, 'g', 9)
+                                     .arg(want, 0, 'g', 9);
+            QVERIFY2(std::abs(r / want - 1) < 1e-5, qPrintable(said));
+            QVERIFY2(std::abs(series.real() / r - 1) < 1e-4, qPrintable(said));
+            QVERIFY2(std::abs(s[0][0] - s[1][1]) < 1e-9 && std::abs(s[0][1] - s[1][0]) < 1e-12, qPrintable(said));
+            for (const auto& row : s)
+                for (const Complex& v : row) QVERIFY2(std::abs(v.imag()) < 1e-15, qPrintable(said));
+            for (const auto& row : w.z.at(0))
+                for (const Complex& v : row) QVERIFY2(std::isinf(v.real()), qPrintable(said));
+            QVERIFY2(w.gain <= 1e-9 && w.asymmetry < 1e-9, qPrintable(QStringLiteral("%1 %2").arg(w.gain).arg(w.asymmetry)));
+            // (Its currents a wave's of a watt: 2 50^1/2 / (100 + R) along
+            //  the line, none larger, every one real.)
+            const double along = 2 * std::sqrt(50.0) / (100 + r);
+            double most = 0;
+            for (const Complex& i : w.currents.at(0).at(0)) {
+                QVERIFY(std::abs(i.imag()) < 1e-15);
+                most = std::max(most, std::abs(i));
+            }
+            QVERIFY2(most > 0 && most < along * (1 + 1e-9), qPrintable(QStringLiteral("%1 %2").arg(most).arg(along)));
+            QVERIFY(!rf::currentDensity(w, 0, 0).isEmpty());
+            // (Its Touchstone file in another reference: S renormalized, Z
+            //  having none - every number finite.)
+            const QString file = rf::touchstoneOf(w, 25);
+            QVERIFY2(!file.isEmpty() && !file.contains(QStringLiteral("nan"), Qt::CaseInsensitive)
+                         && !file.contains(QStringLiteral("inf"), Qt::CaseInsensitive),
+                     qPrintable(file.left(400)));
+        }
+    }
+
+    // S renormalized from one set of references to another, with no Z
+    // between: what S of the same Z in the new references is, to rounding;
+    // and Z of S again, the opens' terms infinite where 1 - S has no
+    // inverse.
+    void sIsRenormalizedWithoutZ()
+    {
+        const QList<QList<Complex>> z{{Complex(30, 5), Complex(12, -3), Complex(4, 1)},
+                                      {Complex(12, -3), Complex(80, 20), Complex(-6, 2)},
+                                      {Complex(4, 1), Complex(-6, 2), Complex(55, -10)}};
+        const QList<double> from{50, 25, 75}, to{10, 50, 100};
+        const QList<QList<Complex>> want = rf::scatteringOf(z, to);
+        const QList<QList<Complex>> got = rf::scatteringRenormalized(rf::scatteringOf(z, from), from, to);
+        const QList<QList<Complex>> back = rf::impedanceOfScattering(rf::scatteringOf(z, from), from);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                QVERIFY2(std::abs(got.at(i).at(j) - want.at(i).at(j)) < 1e-12, qPrintable(QStringLiteral("S%1%2").arg(i + 1).arg(j + 1)));
+                QVERIFY2(std::abs(back.at(i).at(j) - z.at(i).at(j)) < 1e-9, qPrintable(QStringLiteral("Z%1%2").arg(i + 1).arg(j + 1)));
+            }
+        const QList<QList<Complex>> thru = rf::impedanceOfScattering({{0, 1}, {1, 0}}, {50, 50});
+        for (const auto& row : thru)
+            for (const Complex& v : row) QVERIFY(std::isinf(v.real()));
+    }
+
+    // A line ended by a via to the ground has a Z at 0 Hz: its resistance,
+    // real, what 1 kHz's tends to; its S of that Z.
+    void aLineShortedToTheGroundHasItsResistanceAtNought()
+    {
+        const rf::Stack stack = withVia(grounded(4.1, 100e-6, 0, 3e-6, 5.8e7), QStringLiteral("V0"), QStringLiteral("GND"),
+                                        QStringLiteral("M1"));
+        const QList<rf::Conductor> parts{strip(0, 0, 1000, 20), on(QStringLiteral("V0"), 980, 0, 20, 20)};
+        rf::MeshSettings how;
+        how.cellsAcross = 4;
+        const rf::Mesh mesh = rf::meshOf(parts, how, stack, 1e9);
+        const rf::FullWave w = rf::fullWaveOf(mesh, parts, stack, {edgePort(QPointF(0, 10), QString(), QPointF(-1, 0))}, {0, 1e3});
+        QVERIFY2(w.ok(), qPrintable(why(w)));
+        const Complex z0 = w.z.at(0).at(0).at(0), z1 = w.z.at(1).at(0).at(0);
+        const QString said = QStringLiteral("Z %1%2j at 0 Hz, %3%4j at 1 kHz")
+                                 .arg(z0.real(), 0, 'g', 9).arg(z0.imag(), 0, 'g', 3).arg(z1.real(), 0, 'g', 9).arg(z1.imag(), 0, 'g', 3);
+        QVERIFY2(std::isfinite(z0.real()) && z0.imag() == 0, qPrintable(said));
+        // (49 squares of the line to the via, 0.28 Ohm, and the port's own.)
+        QVERIFY2(z0.real() > 0.2 && z0.real() < 0.4, qPrintable(said));
+        QVERIFY2(std::abs(z1.real() / z0.real() - 1) < 1e-3, qPrintable(said));
+        QVERIFY2(std::abs(w.s.at(0).at(0).at(0) - (z0 - 50.0) / (z0 + 50.0)) < 1e-12, qPrintable(said));
+    }
+
+    // Lumped elements at 0 Hz, folded in as their DC is: a series L and C
+    // open, a parallel L and C a short, a parallel R itself - a line loaded
+    // at its middle through each, S21 through, nought and 2/3.
+    void lumpedElementsAtNoughtAreOpensShortsAndResistances()
+    {
+        const rf::Stack st = grounded(9.8, 100e-6);
+        const QList<rf::Conductor> line{strip(0, 0, 1000, 100)};
+        const rf::FullWavePort p1 = edgePort(QPointF(0, 50), QStringLiteral("M1"), QPointF(-1, 0));
+        const rf::FullWavePort p2 = edgePort(QPointF(1000, 50), QStringLiteral("M1"), QPointF(1, 0));
+        const auto element = [](double r, double l, double c, bool parallel) {
+            rf::FullWavePort p = internalPort(QPointF(500, 50), QStringLiteral("M1"));
+            p.name = QStringLiteral("E1");
+            p.size = QSizeF(20, 100);
+            p.lumped.on = true;
+            p.lumped.r = r;
+            p.lumped.l = l;
+            p.lumped.c = c;
+            p.lumped.parallel = parallel;
+            return p;
+        };
+        const rf::Mesh mesh = meshed(line, 4, 50e-6);
+        const struct {
+            rf::FullWavePort e;
+            double s21, within;
+        } cases[] = {{element(0, 2e-9, 1e-12, false), 1, 1e-6},
+                     {element(0, 2e-9, 1e-12, true), 0, 1e-3},
+                     {element(50, 0, 0, true), 2.0 / 3, 1e-3}};
+        for (const auto& [e, s21, within] : cases) {
+            const rf::FullWave w = rf::fullWaveOf(mesh, line, st, {p1, p2, e}, {0, 1e8});
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            QCOMPARE(w.portNames.size(), 2);
+            const double got = std::abs(w.s.at(0).at(1).at(0));
+            QVERIFY2(std::abs(got - s21) < within,
+                     qPrintable(QStringLiteral("R %1, L %2, C %3%4: |S21| %5 at 0 Hz, want %6")
+                                    .arg(e.lumped.r).arg(e.lumped.l).arg(e.lumped.c)
+                                    .arg(e.lumped.parallel ? QStringLiteral(" in parallel") : QString())
+                                    .arg(got, 0, 'g', 9).arg(s21)));
+            QVERIFY(w.gain < 1e-9);
+            for (const auto& row : w.s.at(0))
+                for (const Complex& v : row) QVERIFY(std::isfinite(std::abs(v)));
+        }
+    }
+
+    // A sweep of 0 Hz alone is solved as the metals' resistance whatever the
+    // mesh's size: past the dense limit it is neither refused nor
+    // compressed; a symmetric half, on a magnetic wall, solves to the
+    // whole's S; and held compressed, a sweep's 0 Hz is the dense one's.
+    void aSolveAtNoughtAloneIsTakenAtAnySize()
+    {
+        const auto automatic = qScopeGuard([] { rf::setDenseLimit(0); });
+        const rf::Stack stack = grounded(4.1, 100e-6, 0, 3e-6, 5.8e7);
+        const QList<rf::Conductor> whole{strip(0, -10, 2000, 20)}, half{strip(0, 0, 2000, 10)};
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 0), QString(), QPointF(-1, 0)),
+                                            edgePort(QPointF(2000, 0), QString(), QPointF(1, 0))};
+        rf::MeshSettings how;
+        how.cellsAcross = 4;
+        const rf::Mesh a = rf::meshOf(whole, how, stack, 1e9);
+        how.symmetryAxis = 2;
+        how.symmetryAt = 0;
+        const rf::Mesh b = rf::meshOf(half, how, stack, 1e9);
+        const rf::FullWave dense = rf::fullWaveOf(a, whole, stack, ports, {0, 1e9});
+        QVERIFY2(dense.ok(), qPrintable(why(dense)));
+        rf::setDenseLimit(50);
+        const rf::FullWave alone = rf::fullWaveOf(a, whole, stack, ports, {0});
+        QVERIFY2(alone.ok(), qPrintable(why(alone)));
+        QVERIFY2(!alone.compressed, qPrintable(alone.lines.join(" | ")));
+        rf::FullWaveControl compress;
+        compress.matrix = rf::FullWaveControl::Matrix::Compressed;
+        const rf::FullWave held = rf::fullWaveOf(a, whole, stack, ports, {0, 1e9}, 1e-6, &compress);
+        rf::setDenseLimit(0);
+        QVERIFY2(held.ok() && held.compressed, qPrintable(why(held)));
+        rf::FullWaveControl wall;
+        wall.symmetry.axis = 2;
+        wall.symmetry.at = 0;
+        wall.symmetry.magnetic = true;
+        const rf::FullWave halved = rf::fullWaveOf(b, half, stack, ports, {0}, 1e-6, &wall);
+        QVERIFY2(halved.ok(), qPrintable(why(halved)));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) {
+                const Complex want = dense.s.at(0).at(i).at(j);
+                QVERIFY2(std::abs(alone.s.at(0).at(i).at(j) - want) < 1e-12, qPrintable(QStringLiteral("S%1%2 alone").arg(i + 1).arg(j + 1)));
+                QVERIFY2(std::abs(held.s.at(0).at(i).at(j) - want) < 1e-12, qPrintable(QStringLiteral("S%1%2 held compressed").arg(i + 1).arg(j + 1)));
+                QVERIFY2(std::abs(halved.s.at(0).at(i).at(j) - want) < 1e-9,
+                         qPrintable(QStringLiteral("S%1%2 of the half %3, of the whole %4")
+                                        .arg(i + 1).arg(j + 1).arg(std::abs(halved.s.at(0).at(i).at(j)), 0, 'g', 12).arg(std::abs(want), 0, 'g', 12)));
+            }
+    }
+
+    // A frequency below nought is refused, nought is not.
+    void aFrequencyBelowNoughtIsRefused()
+    {
+        const rf::Stack stack = grounded(4.1, 100e-6);
+        const QList<rf::Conductor> line{strip(0, 0, 500, 20)};
+        const rf::Mesh mesh = meshed(line, 2, 100e-6);
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 10), QString(), QPointF(-1, 0))};
+        const rf::FullWave below = rf::fullWaveOf(mesh, line, stack, ports, {-1, 1e9});
+        QVERIFY(!below.ok());
+        QVERIFY2(below.problems.join(' ').contains(QStringLiteral("nought or above")), qPrintable(why(below)));
+        QVERIFY2(rf::fullWaveOf(mesh, line, stack, ports, {0}).ok(), "0 Hz alone");
+    }
+
     // A metal solved as its two faces, fed from below, rises with frequency
     // as its cross-section does: what an internal port drives into its
     // bottom face reaches the top through the walls, which were bars a tenth
@@ -5446,9 +5651,14 @@ private slots:
         // (In its own words, before anything is solved: the retarded Green's
         //  functions refuse it too, but only once the static parts are filled
         //  and every frequency before it solved.)
-        QVERIFY(refused(rf::fullWaveOf(mesh, one, stack, ports, {1e9, 0}), "the quasi-static extraction answers"));
-        QVERIFY(refused(rf::fullWaveOf(mesh, one, stack, ports, {-1e9}), "the quasi-static extraction answers"));
-        QVERIFY(refused(rf::fullWaveOf(mesh, one, stack, ports, {std::nan("")}), "the quasi-static extraction answers"));
+        // (Nought is solved, as the metals' resistance alone: out of order
+        //  too.)
+        {
+            const rf::FullWave both = rf::fullWaveOf(mesh, one, stack, ports, {1e9, 0});
+            QVERIFY2(both.ok() && both.z.size() == 2, qPrintable(why(both)));
+        }
+        QVERIFY(refused(rf::fullWaveOf(mesh, one, stack, ports, {-1e9}), "needs nought or above"));
+        QVERIFY(refused(rf::fullWaveOf(mesh, one, stack, ports, {std::nan("")}), "needs nought or above"));
         QVERIFY(refused(rf::fullWaveOf(mesh, one, stack, ports, {1e9}, 0), "reference"));
         // No ground plane for the ports to return through: their current
         // comes back through the conductors or not at all.

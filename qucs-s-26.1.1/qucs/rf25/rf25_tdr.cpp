@@ -95,10 +95,14 @@ TimeDomain timeDomainOf(const QList<double>& frequencies, const QList<Complex>& 
             out.problems << tr("The sweep's frequencies are not ascending.");
             return out;
         }
-    if (!(frequencies.first() > 0)) {
-        out.problems << tr("The sweep starts at nought: a low-pass response takes S at nought from the sweep's lowest points.");
+    if (frequencies.first() < 0) {
+        out.problems << tr("The sweep starts below nought, at %1 Hz.").arg(frequencies.first());
         return out;
     }
+    // (A sweep solved at nought - the full wave's DC -: S there as solved,
+    //  its real part, and between it and the first point above as between
+    //  any two.)
+    const bool solvedAtNought = frequencies.first() == 0;
     for (const Complex& v : s)
         if (!std::isfinite(v.real()) || !std::isfinite(v.imag())) {
             out.problems << tr("The sweep's S is not finite at every frequency.");
@@ -139,11 +143,13 @@ TimeDomain timeDomainOf(const QList<double>& frequencies, const QList<Complex>& 
     // review of 5d395cad. The real part is continuous through 90 degrees.)
     const double f0 = frequencies.at(0), f1 = frequencies.at(1), f2 = frequencies.at(2);
     const double r0 = s.at(0).real(), r1 = s.at(1).real(), r2 = s.at(2).real();
-    const double quadratic = r0 * (f1 * f2) / ((f0 - f1) * (f0 - f2)) + r1 * (f0 * f2) / ((f1 - f0) * (f1 - f2)) + r2 * (f0 * f1) / ((f2 - f0) * (f2 - f1));
+    const double quadratic = solvedAtNought ? r0
+                                            : r0 * (f1 * f2) / ((f0 - f1) * (f0 - f2)) + r1 * (f0 * f2) / ((f1 - f0) * (f1 - f2))
+                                                  + r2 * (f0 * f1) / ((f2 - f0) * (f2 - f1));
     // (The phase's slope from the lowest three, unwrapped between them; where
     //  S is nothing there, no slope.)
     double slope = 0;
-    if (std::abs(s.at(0)) > 0 && std::abs(s.at(1)) > 0 && std::abs(s.at(2)) > 0)
+    if (!solvedAtNought && std::abs(s.at(0)) > 0 && std::abs(s.at(1)) > 0 && std::abs(s.at(2)) > 0)
         slope = (std::arg(s.at(1) / s.at(0)) + std::arg(s.at(2) / s.at(1))) / (f2 - f0);
     const double turnBelow = std::abs(slope) * f0;
     double atZero = quadratic, offReal = 0, turnUp = 0;
@@ -171,7 +177,7 @@ TimeDomain timeDomainOf(const QList<double>& frequencies, const QList<Complex>& 
     }
     const auto sAt = [&](double f) -> Complex {
         if (f <= 0) return atZero;
-        if (f <= f0) {
+        if (!solvedAtNought && f <= f0) {
             if (!carried) return Complex(atZero, 0) + (s.at(0) - Complex(atZero, 0)) * (f / f0);
             const double u = f / f0;
             return std::polar(std::abs(atZero) * (1 - u) + std::abs(s.at(0)) * u, (atZero < 0 ? M_PI : 0.0) + turnUp * u);
@@ -268,7 +274,8 @@ TimeDomain timeDomainOf(const QList<double>& frequencies, const QList<Complex>& 
     out.lines << tr("A low-pass response: %1 points to %2 GHz, every %3 MHz; S at nought %4, %5; Kaiser's window of beta "
                     "%6; the time every %7 ps to %8 ns.")
                      .arg(m).arg(top / 1e9, 0, 'g', 4).arg(df / 1e6, 0, 'g', 4).arg(atZero, 0, 'g', 4)
-                     .arg(carried ? tr("the real part of the lowest point carried down to nought along its phase (it turns "
+                     .arg(solvedAtNought ? tr("as solved there")
+                          : carried ? tr("the real part of the lowest point carried down to nought along its phase (it turns "
                                        "%1 degrees below the first point)")
                                         .arg(turnBelow * 180 / M_PI, 0, 'f', 0)
                                   : tr("the real part of the lowest three's quadratic"))

@@ -140,6 +140,13 @@ constexpr int kMostWallSlices = 8;
 /// (Kernels::tieWalls()): its layers' permittivity frozen at the solve's, so
 /// that the tie is of the near field alone.
 constexpr double kStillFrequency = 1e3;
+/// The frequency, Hz, a solve at nought (solveDirect()) takes the metals'
+/// own impedances at: where their reactance is nothing beside their
+/// resistance and their skin depth kilometres - the same formulas the
+/// sweep's other frequencies take, at their limit, so that its DC point
+/// carries on from them and does not jump. At nought itself they give
+/// nothing, a perfect metal's: each is written for a skin.
+constexpr double kDirectFrequency = 1e-9;
 constexpr double kWallBytes = 512e6;
 constexpr int kMostCompressed = 2000000;
 /// GMRES short of kResidual: the residual below which its answer still
@@ -1539,6 +1546,12 @@ struct AtFrequency {
     int iterations = 0;
     double residual = 0;
     double nearTerms = 0;            ///< Compressed: the terms of the near field's P between the cells
+    /// At nought (solveDirect()): solved as the metals' resistance alone,
+    /// and at the ports - not at the columns - already: z and current ports
+    /// x ports and runs x ports, S beside them in the ports' references, and
+    /// each column's share of its port's current, columns x ports.
+    bool direct = false;
+    MatrixC s, into;
     /// What makes its answer doubtful: GMRES short of its residual, or near
     /// its limit.
     QStringList warnings;
@@ -1622,7 +1635,18 @@ void faceImpedances(double sigma, double thickness, double frequency, Complex* o
     const Complex gamma = Complex(1, 1) / delta, zs = gamma / sigma;
     // (coth = (1 + e^2)/(1 - e^2) and csch = 2e/(1 - e^2), e = exp(-gamma t),
     //  which neither overflows nor loses the thin metal's 1/(sigma t).)
-    const Complex e = std::exp(-gamma * thickness);
+    // (Far thinner than its skin depth, coth and csch as their series: of
+    //  e, 1 - e^2 is gamma t's own rounding over it - a part in 1e10 of
+    //  1/(sigma t) at a millihertz, and nothing at the nanohertz a solve
+    //  at nought takes them at, solveDirect().)
+    const Complex x = gamma * thickness;
+    if (std::abs(x) < 1e-2) {
+        const Complex x2 = x * x;
+        *own = zs * (1.0 / x + x * (1.0 / 3 + x2 * (-1.0 / 45 + x2 * (2.0 / 945))));
+        *across = zs * (1.0 / x + x * (-1.0 / 6 + x2 * (7.0 / 360 - x2 * (31.0 / 15120))));
+        return;
+    }
+    const Complex e = std::exp(-x);
     *own = zs * (1.0 + e * e) / (1.0 - e * e);
     *across = zs * 2.0 * e / (1.0 - e * e);
 }
@@ -3618,6 +3642,199 @@ AtFrequency solveAt(const Context& c, double f, int threads, bool symmetric, dou
 }
 
 /*!
+ * Z of \a s, its ports' waves each into its reference \a references (Ohm):
+ * R^1/2 (1 - S)^-1 (1 + S) R^1/2 where 1 - S has an inverse. Where it has
+ * none - at nought, a port whose current has no way back -, the terms
+ * between the ports of its null space infinite, an open's, and the rest
+ * of its least squares.
+ */
+MatrixC impedanceOfScattering(const MatrixC& s, const QList<double>& references)
+{
+    const int np = int(s.rows());
+    const MatrixC one = MatrixC::Identity(np, np);
+    const Eigen::JacobiSVD<MatrixC> svd(one - s, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    const Eigen::VectorXd sigma = svd.singularValues();
+    std::vector<bool> open(static_cast<std::size_t>(np), false);
+    MatrixC inverse = MatrixC::Zero(np, np);
+    for (int j = 0; j < np; ++j) {
+        if (sigma(j) > 1e-12) {
+            inverse += svd.matrixV().col(j) * (1.0 / sigma(j)) * svd.matrixU().col(j).adjoint();
+            continue;
+        }
+        for (int p = 0; p < np; ++p)
+            if (std::abs(svd.matrixV()(p, j)) > 1e-6) open[std::size_t(p)] = true;
+    }
+    Eigen::VectorXd root(np);
+    for (int p = 0; p < np; ++p) root(p) = std::sqrt(references.value(p, 50.0));
+    MatrixC z = root.cast<Complex>().asDiagonal() * inverse * (one + s) * root.cast<Complex>().asDiagonal();
+    const double infinite = std::numeric_limits<double>::infinity();
+    for (int p = 0; p < np; ++p)
+        for (int q = 0; q < np; ++q)
+            if (open[std::size_t(p)] && open[std::size_t(q)]) z(p, q) = Complex(infinite, 0);
+    return z;
+}
+
+/*!
+ * The solve at nought - direct current - of the ports \a np of \a c, each
+ * into its reference \a references (Ohm; on a magnetic wall of symmetry,
+ * each the half's of twice its own: Context::halved). There is no field
+ * and no charge's term: each run's drop its resistance's - the metals' own
+ * impedances at kDirectFrequency, their real part, so that the sweep's DC
+ * point carries on from its other frequencies -, and the current that
+ * leaves a cell by its runs what the ports put into it:
+ *
+ *     R I - A^T phi = 0      A I - J i = 0      J^T phi + Rs i = V
+ *
+ * i each column's current, V its port's voltage (a port's columns side by
+ * side, as the sweep's are tied), Rs the stubs from the faces to the
+ * cells' centres (addPortStubs()). Each port is ended by its reference and
+ * driven in turn by a wave of a watt, V + r I = 2 sqrt(r) e - with every
+ * port open, as the sweep's ports are, a port whose current has no way
+ * back at nought (a line's, through the ground) has no answer: its Z is
+ * the capacitance's 1/jw. Ended, every port has one, and S is that of
+ * the waves: (V - r I) / 2 sqrt(r). Z is of S where it has one: the
+ * terms between ports a current cannot pass between at nought infinite,
+ * an open's (Z's of the rest the resistances', with no capacitance's
+ * share). The currents are of that drive, a wave of a watt into each port
+ * in turn with the others ended - not an ampere with the others open -,
+ * which a circuit at nought sends.
+ *
+ * A system of real numbers, sparse: the runs, the cells, the columns and
+ * the ports. Each run's resistance raised by a part in 1e9 of its own - a
+ * perfect metal's by that of the least of the rest -, so that a loop of
+ * runs that lose nothing (a perfect metal, or a metal's two faces, at
+ * nought the one metal) is no singular system; and each conductor that
+ * reaches neither the ground nor a port that does - by its runs, or across
+ * a port - tied to the ground at one cell, which carries nothing (its
+ * ports' currents balance in it), so that its potential, which nothing at
+ * nought sets, is one.
+ */
+AtFrequency solveDirect(const Context& c, int np, const QList<double>& references)
+{
+    AtFrequency out;
+    out.direct = true;
+    const int nr = c.nr, nc = c.nc, nk = c.np;
+    const int n = nr + nc + nk + np;
+    std::vector<Eigen::Triplet<double>> t;
+    std::vector<double> diagonal(static_cast<std::size_t>(nr), 0.0);
+    const auto add = [&t, &diagonal](int a, int b, Complex v) {
+        if (v.real() == 0) return;
+        t.emplace_back(a, b, v.real());
+        if (a == b) diagonal[std::size_t(a)] += v.real();
+    };
+    ownImpedances(c, kDirectFrequency, add);
+    groundImpedances(c, kDirectFrequency, add);
+    double least = std::numeric_limits<double>::infinity();
+    for (const double r : diagonal)
+        if (r > 0) least = std::min(least, r);
+    const bool lossy = std::isfinite(least);
+    for (int a = 0; a < nr; ++a) {
+        const double r = diagonal[std::size_t(a)];
+        t.emplace_back(a, a, 1e-9 * (r > 0 ? r : lossy ? least : 1e-3));
+    }
+    // (The drops along the runs, phi's at their ends: a via's tail on the
+    //  ground, at nought.)
+    for (int a = 0; a < nr; ++a) {
+        if (c.tail.at(a) >= 0) {
+            t.emplace_back(a, nr + c.tail.at(a), -1.0);
+            t.emplace_back(nr + c.tail.at(a), a, 1.0);
+        }
+        if (c.head.at(a) >= 0) {
+            t.emplace_back(a, nr + c.head.at(a), 1.0);
+            t.emplace_back(nr + c.head.at(a), a, -1.0);
+        }
+    }
+    // The conductors, by the runs and across the ports, and which reach the
+    // ground: nc is the ground.
+    std::vector<int> joined(static_cast<std::size_t>(nc + 1));
+    std::iota(joined.begin(), joined.end(), 0);
+    const auto find = [&joined](int x) {
+        while (joined[std::size_t(x)] != x) x = joined[std::size_t(x)] = joined[std::size_t(joined[std::size_t(x)])];
+        return x;
+    };
+    const auto join = [&](int a, int b) { joined[std::size_t(find(a))] = find(b); };
+    for (int a = 0; a < nr; ++a) join(c.tail.at(a) >= 0 ? c.tail.at(a) : nc, c.head.at(a) >= 0 ? c.head.at(a) : nc);
+    for (int k = 0; k < nk; ++k) {
+        int first = -1;
+        double sum = 0, size = 0;
+        for (int i = 0; i < nc; ++i) {
+            const double d = c.drive(i, k).real();
+            if (d == 0) continue;
+            sum += d;
+            size += std::abs(d);
+            if (first < 0) first = i;
+            else join(first, i);
+        }
+        if (first >= 0 && std::abs(sum) > 1e-9 * size) join(first, nc);
+    }
+    const double tie = lossy ? 1 / least : 1.0;
+    {
+        QSet<int> tied;
+        for (int i = 0; i < nc; ++i) {
+            const int root = find(i);
+            if (root == find(nc) || tied.contains(root)) continue;
+            tied.insert(root);
+            t.emplace_back(nr + i, nr + i, tie);
+        }
+    }
+    // The columns: what each puts into its cells, and its voltage.
+    MatrixC stubs = MatrixC::Zero(nk, nk);
+    addPortStubs(c, kDirectFrequency, stubs);
+    for (int k = 0; k < nk; ++k) {
+        for (int i = 0; i < nc; ++i) {
+            const double d = c.drive(i, k).real();
+            if (d == 0) continue;
+            t.emplace_back(nr + i, nr + nc + k, -d);
+            t.emplace_back(nr + nc + k, nr + i, d);
+        }
+        for (int l = 0; l < nk; ++l)
+            if (stubs(k, l).real() != 0) t.emplace_back(nr + nc + k, nr + nc + l, stubs(k, l).real());
+        t.emplace_back(nr + nc + k, nr + nc + nk + c.portOf.at(k), -1.0);
+    }
+    // The ports, each ended by its reference: V + r I = E.
+    const double half = c.halved ? 2.0 : 1.0;
+    for (int p = 0; p < np; ++p) t.emplace_back(nr + nc + nk + p, nr + nc + nk + p, 1.0);
+    for (int k = 0; k < nk; ++k) {
+        const int p = c.portOf.at(k);
+        t.emplace_back(nr + nc + nk + p, nr + nc + k, half * references.at(p));
+    }
+    Eigen::SparseMatrix<double> m(n, n);
+    m.setFromTriplets(t.begin(), t.end());
+    t.clear();
+    fem::SparseLu<double> lu;
+    lu.compute(m);
+    if (lu.info() != Eigen::Success) {
+        out.problems << tr("The solve at 0 Hz, of the metals' resistance alone, came out singular: %1.")
+                            .arg(QString::fromStdString(lu.lastErrorMessage()));
+        return out;
+    }
+    Eigen::MatrixXd e = Eigen::MatrixXd::Zero(n, np);
+    for (int q = 0; q < np; ++q) e(nr + nc + nk + q, q) = 2 * std::sqrt(references.at(q));
+    const Eigen::MatrixXd x = lu.solveMany(e);
+    if (!x.allFinite()) {
+        out.problems << tr("The solve at 0 Hz, of the metals' resistance alone, came to nothing finite.");
+        return out;
+    }
+    // Each port's current (of the whole, on a magnetic wall) and S.
+    Eigen::MatrixXd current = Eigen::MatrixXd::Zero(np, np);
+    for (int k = 0; k < nk; ++k) current.row(c.portOf.at(k)) += half * x.row(nr + nc + k);
+    out.s = MatrixC::Zero(np, np);
+    for (int p = 0; p < np; ++p)
+        for (int q = 0; q < np; ++q) {
+            const double r = references.at(p);
+            out.s(p, q) = (x(nr + nc + nk + p, q) - r * current(p, q)) / (2 * std::sqrt(r));
+        }
+    out.current = x.topRows(nr).cast<Complex>();
+    out.into = MatrixC::Zero(nk, np);
+    for (int k = 0; k < nk; ++k) {
+        const int p = c.portOf.at(k);
+        if (current(p, p) != 0) out.into(k, p) = half * x(nr + nc + k, p) / current(p, p);
+    }
+    out.z = impedanceOfScattering(out.s, references);
+    return out;
+}
+
+/*!
  * What a compressed solve is made of that is the same at every frequency:
  * the cluster trees and the shapes of the matrices over them, and the
  * pairs near enough to precondition with. L is held as two kernels, of
@@ -4732,6 +4949,35 @@ QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, const QList<d
     return rowsOf(s);
 }
 
+QList<QList<Complex>> impedanceOfScattering(const QList<QList<Complex>>& s, const QList<double>& references)
+{
+    if (references.size() != s.size()) return {};
+    return rowsOf(impedanceOfScattering(matrixOf(s), references));
+}
+
+QList<QList<Complex>> scatteringRenormalized(const QList<QList<Complex>>& s, const QList<double>& from,
+                                             const QList<double>& to)
+{
+    const int n = int(s.size());
+    if (from.size() != n || to.size() != n) return {};
+    // S' = A^-1 (S - G)(1 - G S)^-1 A, G each port's reflection of its old
+    // reference in its new, A 2 (r r')^1/2 / (r + r'): power waves, real
+    // references.
+    const MatrixC m = matrixOf(s);
+    Eigen::VectorXcd g(n), a(n);
+    for (int i = 0; i < n; ++i) {
+        const double r = from.at(i), rn = to.at(i);
+        g(i) = (rn - r) / (rn + r);
+        a(i) = 2 * std::sqrt(r * rn) / (r + rn);
+    }
+    MatrixC shifted = m;
+    shifted.diagonal() -= g;
+    MatrixC grown = MatrixC::Identity(n, n) - g.asDiagonal() * m;
+    // ((S - G)(1 - G S)^-1, the inverse on the right, as (B^T \ A^T)^T.)
+    const MatrixC x = Eigen::PartialPivLU<MatrixC>(grown.transpose()).solve(shifted.transpose()).transpose();
+    return rowsOf(a.cwiseInverse().asDiagonal() * x * a.asDiagonal());
+}
+
 FullWave fullWaveOf(const Mesh& mesh, const QList<Conductor>& conductors, const Stack& stack, const QList<QPointF>& ports,
                     const QList<double>& frequencies, double reference, double micrometre)
 {
@@ -4859,7 +5105,62 @@ FullWave foldLumped(const FullWave& wave, const QList<FullWavePort>& ports, cons
     out.currents.clear();
     out.references = pick(wave.references);
     out.gain = 0;
+    // At nought, Z has infinite terms where a port is open (solveDirect()):
+    // folded in waves instead - each element's reflection G = (Z - r)/(Z +
+    // r) into its port's reference, an open's 1 and a short's -1 -: with a
+    // wave of a watt into a measuring port, the others ended, what comes
+    // back into the elements' ports, a = (1 - G S_ll)^-1 G S_lp, and
+    //     S' = S_pp + S_pl a,
+    // the currents each port's own and the elements' ports' a times theirs.
+    const auto foldDirect = [&](int k, MatrixC* currents) {
+        const MatrixC s = matrixOf(wave.s.at(k));
+        MatrixC spp(np, np), spl(np, nl), slp(nl, np), sll(nl, nl);
+        for (int i = 0; i < np; ++i) {
+            for (int j = 0; j < np; ++j) spp(i, j) = s(keep.at(i), keep.at(j));
+            for (int j = 0; j < nl; ++j) spl(i, j) = s(keep.at(i), lumped.at(j));
+        }
+        for (int i = 0; i < nl; ++i) {
+            for (int j = 0; j < np; ++j) slp(i, j) = s(lumped.at(i), keep.at(j));
+            for (int j = 0; j < nl; ++j) sll(i, j) = s(lumped.at(i), lumped.at(j));
+        }
+        MatrixC g = MatrixC::Zero(nl, nl);
+        for (int e = 0; e < nl; ++e) {
+            const FullWavePort::Lumped& el = ports.at(lumped.at(e)).lumped;
+            const double r = wave.references.value(lumped.at(e), 50.0);
+            // (Series: an open where it has a C, else its R. Parallel: a
+            //  short where it has an L, else its R, else an open.)
+            const bool open = el.parallel ? !(el.l > 0) && !(el.r > 0) : el.c > 0;
+            const bool shorted = el.parallel ? el.l > 0 || el.r == 0 : !(el.c > 0) && el.r == 0;
+            const double z = el.r;
+            g(e, e) = open ? 1.0 : shorted ? -1.0 : (z - r) / (z + r);
+        }
+        const MatrixC sent = Eigen::PartialPivLU<MatrixC>(MatrixC(MatrixC::Identity(nl, nl) - g * sll)).solve(MatrixC(g * slp));
+        if (currents != nullptr) *currents = sent;
+        return MatrixC(spp + spl * sent);
+    };
     for (int k = 0; k < wave.frequencies.size(); ++k) {
+        if (!(wave.frequencies.at(k) > 0)) {
+            MatrixC sent;
+            const MatrixC s = foldDirect(k, &sent);
+            out.s << rowsOf(s);
+            out.z << rowsOf(impedanceOfScattering(s, out.references));
+            if (k < wave.currents.size()) {
+                QList<QList<Complex>> perPort;
+                for (int i = 0; i < np && !wave.currents.at(k).isEmpty(); ++i) {
+                    QList<Complex> column = wave.currents.at(k).at(keep.at(i));
+                    for (int e = 0; e < nl; ++e)
+                        for (int r = 0; r < column.size(); ++r) column[r] += wave.currents.at(k).at(lumped.at(e)).at(r) * sent(e, i);
+                    perPort << column;
+                }
+                out.currents << perPort;
+            }
+            const Eigen::SelfAdjointEigenSolver<MatrixC> eig(s.adjoint() * s);
+            if (eig.info() == Eigen::Success && eig.eigenvalues().maxCoeff() - 1 > out.gain) {
+                out.gain = eig.eigenvalues().maxCoeff() - 1;
+                out.gainAt = wave.frequencies.at(k);
+            }
+            continue;
+        }
         MatrixC il;
         const QList<QList<Complex>> z = fold(wave.z.at(k), wave.frequencies.at(k), &il);
         out.z << z;
@@ -5014,13 +5315,16 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         out.problems << tr("No frequency to solve at.");
         return out;
     }
+    // (Nought is direct current, solved as the metals' resistance alone:
+    //  solveDirect().)
     for (const double f : frequencies)
-        if (!(f > 0) || !std::isfinite(f)) {
-            out.problems << tr("A frequency of %1 Hz cannot be solved at: the full-wave solve needs one above nought "
-                               "(at nought the quasi-static extraction answers).")
-                                .arg(f);
+        if (!(f >= 0) || !std::isfinite(f)) {
+            out.problems << tr("A frequency of %1 Hz cannot be solved at: the full-wave solve needs nought or above.").arg(f);
             return out;
         }
+    // (Every frequency nought: no wave to set up, its dense or compressed
+    //  matrices nor what they would take.)
+    const bool waves = std::any_of(frequencies.begin(), frequencies.end(), [](double f) { return f > 0; });
     for (int p = 0; p < ports.size(); ++p) {
         out.portNames << (ports.at(p).name.isEmpty() ? QStringLiteral("P%1").arg(p + 1) : ports.at(p).name);
         out.references << ports.at(p).impedance;
@@ -5489,7 +5793,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     //  whole application, and set back after.)
     const bool beyond = !compress && nr + nc > most && asked == FullWaveControl::Matrix::Dense && control != nullptr
                         && control->denseBeyondLimit;
-    if (beyond) {
+    if (beyond && waves) {
         const double bytes = denseBytesOf(nr, nc), budget = denseBudgetOf(control);
         if (bytes > budget) {
             out.tooLarge = true;
@@ -5510,7 +5814,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                          .arg(nr + nc)
                          .arg(bytes / 1e9, 0, 'g', 3);
     }
-    if (!compress && !beyond && nr + nc > most) {
+    if (waves && !compress && !beyond && nr + nc > most) {
         out.tooLarge = true;
         out.problems << (denseAlone ? tr("%1 runs of current over %2 cells is more than a dense complex matrix is set up for (%3 in "
                                          "all), and a solve in %4 is held dense alone. Mesh the layout more coarsely: fewer "
@@ -5527,7 +5831,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     }
     if (denseAlone && asked == FullWaveControl::Matrix::Compressed)
         out.lines << tr("Asked to hold its matrix compressed, a solve in %1 is held dense: compressed it is not solved yet.").arg(why);
-    if (nr + nc > kMostCompressed) {
+    if (waves && nr + nc > kMostCompressed) {
         out.tooLarge = true;
         out.problems << tr("%1 runs of current over %2 cells is more than this build sets up even compressed (%3 in "
                            "all). Mesh the layout more coarsely: fewer cells across a conductor, or a larger largest "
@@ -6812,7 +7116,9 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     int side = 1;   // frequencies at a time
     bool symmetricLu = false;
     int machineAtOnce = 1;   // frequencies the machine would solve at once (what chooses L D L^T)
-    if (!compress) {
+    if (!waves) {
+        // (Nought alone: solveDirect(), a sparse system.)
+    } else if (!compress) {
         makeStatics(c, threads);
         // The frequencies side by side: each its own Green's functions and
         // its own system, the static parts shared. As many at a time as the
@@ -6887,8 +7193,9 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     //  the charges' term it fell short at, solveCompressed().)
     std::vector<NearBlocks> kept(static_cast<std::size_t>(side));
     std::vector<double> shortAt(static_cast<std::size_t>(side), std::numeric_limits<double>::infinity());
-    const auto work = [&c, &z, &frequencies, &solved, &next, &failed, &order, &shortAt, &kept, &keepCurrents, control, nf, compress,
-                       inner, side, symmetricLu](int thread) {
+    const QList<double> references = out.references;
+    const auto work = [&c, &z, &frequencies, &solved, &next, &failed, &order, &shortAt, &kept, &keepCurrents, &references, control,
+                       nf, np, compress, inner, side, symmetricLu](int thread) {
         const std::atomic_bool* stop = control != nullptr ? control->stop : nullptr;
         // (Compressed, each thread's frequencies dealt to it in turn - the
         //  highest to the first, the next to the second, and round -, not
@@ -6901,7 +7208,8 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             const int k = order[std::size_t(n)];
             if (failed || (stop != nullptr && stop->load())) return;
             if (!allowedOne(control)) return;
-            solved[std::size_t(k)] = compress ? solveCompressed(c, z, frequencies.at(k), inner, control, &shortAt[std::size_t(thread)], &kept[std::size_t(thread)])
+            solved[std::size_t(k)] = !(frequencies.at(k) > 0) ? solveDirect(c, np, references)
+                                     : compress ? solveCompressed(c, z, frequencies.at(k), inner, control, &shortAt[std::size_t(thread)], &kept[std::size_t(thread)])
                                                 : solveAt(c, frequencies.at(k), inner, symmetricLu, control != nullptr ? control->augmentedFrom : 0.0);
             if (!keepCurrents.at(k)) solved[std::size_t(k)].current.resize(0, 0);
             if (!solved[std::size_t(k)].problems.isEmpty()) failed = true;
@@ -6929,7 +7237,14 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                      .arg(*std::min_element(frequencies.begin(), frequencies.end()) / 1e9, 0, 'g', 4)
                      .arg(*std::max_element(frequencies.begin(), frequencies.end()) / 1e9, 0, 'g', 4)
                      .arg(side);
-    if (compress) {
+    if (std::count(frequencies.begin(), frequencies.end(), 0.0) > 0)
+        out.lines << tr("At 0 Hz (DC) solved as the metals' resistance alone - no field, no charge - each port ended by its "
+                        "reference and driven by a wave of a watt in turn: S as the waves have it; Z of S, its terms "
+                        "between ports a current cannot pass between at DC infinite (an open's, a capacitance's 1/jw); "
+                        "the currents of that drive, the other ports ended, not of an ampere with them open.");
+    if (!waves) {
+        // (Nought alone: no matrix of the waves held.)
+    } else if (compress) {
         // What the compressed matrices held, of the frequency that held the
         // most, and how GMRES did over every frequency and port.
         out.compressed = true;
@@ -7159,6 +7474,32 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     double clearAt = 0, clearX = 0, clearFloor = 0;
     for (int k = 0; k < nf; ++k) {
         AtFrequency a = std::move(solved[std::size_t(k)]);
+        if (a.direct) {
+            // (At nought, at the ports already, and of the whole on a
+            //  magnetic wall: solveDirect(). Its asymmetry S's - Z has
+            //  infinite terms where a port is open -, its gain S's as at
+            //  every frequency.)
+            if (k == topAt) shareOut(a.into);
+            out.frequencies << frequencies.at(k);
+            out.z << rowsOf(a.z);
+            out.s << rowsOf(a.s);
+            QList<QList<Complex>> perPort;
+            for (int q = 0; q < np && a.current.size() > 0; ++q) {
+                QList<Complex> column;
+                column.reserve(nr);
+                for (int r = 0; r < nr; ++r) column << a.current(r, q);
+                perPort << column;
+            }
+            out.currents << perPort;
+            const double largest = a.s.cwiseAbs().maxCoeff();
+            if (largest > 0) out.asymmetry = std::max(out.asymmetry, (a.s - a.s.transpose()).cwiseAbs().maxCoeff() / largest);
+            const Eigen::SelfAdjointEigenSolver<MatrixC> eig(a.s.adjoint() * a.s);
+            if (eig.info() == Eigen::Success && eig.eigenvalues().maxCoeff() - 1 > out.gain) {
+                out.gain = eig.eigenvalues().maxCoeff() - 1;
+                out.gainAt = frequencies.at(k);
+            }
+            continue;
+        }
         if (c.basis.size() > 0) {
             // In the columns solved for (Context::basis): each port's first,
             // then the differences, which carry no port's current. Tied, the
@@ -7566,7 +7907,12 @@ QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool 
     const QList<QList<QList<Complex>>>& zAt = solved.zSolved.isEmpty() ? solved.z : solved.zSolved;
     const int np = int(each.size());
     QList<Complex> drive(np, Complex(0, 0));
-    if (!terminated) {
+    // (At nought the currents are already of a wave of a watt into the
+    //  port, the others ended - solveDirect(): with them open its ampere
+    //  may have no way back.)
+    if (k < solved.frequencies.size() && !(solved.frequencies.at(k) > 0)) {
+        drive[port] = 1.0;
+    } else if (!terminated) {
         drive[port] = 1.0;
     } else {
         if (k >= zAt.size() || solved.references.size() != np) return out;
@@ -7669,7 +8015,17 @@ QString touchstoneOf(const FullWave& solved, double reference, const QStringList
 {
     if (!solved.ok() || !(reference > 0)) return {};
     QList<QList<QList<Complex>>> s;
-    for (const QList<QList<Complex>>& z : solved.z) s << scatteringOf(z, reference);
+    for (int k = 0; k < solved.z.size(); ++k) {
+        // (Where Z has an infinite term - at 0 Hz, a port open there - S
+        //  itself renormalized.)
+        const QList<QList<Complex>>& z = solved.z.at(k);
+        const bool finite = std::all_of(z.cbegin(), z.cend(), [](const QList<Complex>& row) {
+            return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(std::abs(v)); });
+        });
+        s << (finite || k >= solved.s.size()
+                  ? scatteringOf(z, reference)
+                  : scatteringRenormalized(solved.s.at(k), solved.references, QList<double>(z.size(), reference)));
+    }
     return touchstoneText(solved, s, comments, QStringLiteral("# Hz S RI R %1\n").arg(num(reference)), QString());
 }
 

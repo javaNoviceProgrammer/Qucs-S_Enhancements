@@ -11,6 +11,7 @@
 #include <Eigen/Dense>
 
 #include <cmath>
+#include <limits>
 
 namespace rf = qucs_s::rf25;
 
@@ -56,7 +57,8 @@ QList<QList<cd>> currentsOf(const QList<QList<cd>>& z)
     return {{z[0][0], z[1][0], z[0][0] + cd(0, 1) * z[1][0]}, {z[0][1], z[1][1], 2.0 * z[1][1]}};
 }
 
-// A stand-in for fullWaveOf: \a zOf at each frequency asked, in that order.
+// A stand-in for fullWaveOf: \a zOf at each frequency asked, in that order
+// - at 0 Hz, as fullWaveOf() has a thru there, Z infinite and S through.
 struct Solver {
     std::function<QList<QList<cd>>(double)> zOf;
     int asked = 0, rounds = 0;
@@ -76,6 +78,15 @@ struct Solver {
             return w;
         }
         for (const double x : f) {
+            if (!(x > 0)) {
+                const double open = std::numeric_limits<double>::infinity();
+                w.frequencies << x;
+                w.z << QList<QList<cd>>{{open, open}, {open, open}};
+                w.s << QList<QList<cd>>{{0, 1}, {1, 0}};
+                w.currents << QList<QList<cd>>{{1, 1, 1}, {-1, -1, -1}};
+                w.lines << QStringLiteral("At 0 Hz (DC) solved as the metals' resistance alone.");
+                continue;
+            }
             const QList<QList<cd>> z = zOf(x);
             w.frequencies << x;
             w.z << z;
@@ -111,6 +122,7 @@ private slots:
     void aStoppedOrFailedSweepSaysSo();
     void aCalibrationIsReadBetweenItsFrequencies();
     void reciprocityAndPassivityAreTakenOverEveryFrequency();
+    void aSweepFromNoughtSolvesItAlone();
     void aValueConvergingIsExtrapolated();
     void theModelsOwnMeshIsSaidAgainstTheLimit();
     void aValueNotConvergingIsSaid();
@@ -397,6 +409,45 @@ void TestRf25Adaptive::reciprocityAndPassivityAreTakenOverEveryFrequency()
     QVERIFY(w.gain > 0.1);
     QCOMPARE(w.gainAt, 1e9);
     QCOMPARE(w.solvedGain, w.gain);
+}
+
+// A sweep from 0 Hz: its Z infinite there, as a thru's at DC, which no
+// rational fit goes through - 0 Hz solved alone, in a round of its own,
+// the rest adapted as before and 0 Hz put in front; its asymmetry S's
+// there, finite.
+void TestRf25Adaptive::aSweepFromNoughtSolvesItAlone()
+{
+    Solver solver{resonatorZ};
+    const QList<double> sweep = sweepOf(0, 40e9, 201);
+    const rf::Adapted a = rf::adaptiveSweep(sweep, std::ref(solver));
+    QVERIFY2(a.wave.ok(), qPrintable(a.wave.problems.join(" | ")));
+    QVERIFY(a.converged);
+    QCOMPARE(a.wave.frequencies, sweep);
+    QCOMPARE(a.solved.first(), 0.0);
+    QCOMPARE(a.solved.at(1), sweep.at(1));
+    QCOMPARE(a.wave.solvedFrequencies, a.solved);
+    QCOMPARE(solver.asked, int(a.solved.size()));
+    QCOMPARE(solver.rounds, a.rounds);
+    QCOMPARE(a.wave.s.first(), (QList<QList<cd>>{{0, 1}, {1, 0}}));
+    QVERIFY(std::isinf(a.wave.z.first().at(0).at(0).real()));
+    QCOMPARE(a.wave.currents.first().at(0).at(0), cd(1, 0));
+    QVERIFY2(std::isfinite(a.wave.asymmetry) && a.wave.asymmetry < 1e-9, qPrintable(QString::number(a.wave.asymmetry)));
+    QVERIFY2(a.wave.lines.first().startsWith(QStringLiteral("At 0 Hz (DC)")), qPrintable(a.wave.lines.join(" | ")));
+    // (The rest as a sweep from its first frequency above nought.)
+    Solver rest{resonatorZ};
+    const rf::Adapted b = rf::adaptiveSweep(sweep.mid(1), std::ref(rest));
+    QCOMPARE(a.solved.mid(1), b.solved);
+    for (int k = 1; k < sweep.size(); ++k) QVERIFY(largest(a.wave.s.at(k), b.wave.s.at(k - 1)) == 0);
+    // (Z's asymmetry at an infinite term is NaN, which a running largest
+    //  drops unsaid: S's, there, is what is taken - a tenth here.)
+    rf::FullWave dc;
+    dc.references = {50, 50};
+    const double open = std::numeric_limits<double>::infinity();
+    dc.frequencies << 0;
+    dc.z << QList<QList<cd>>{{open, open}, {open, open}};
+    dc.s << QList<QList<cd>>{{0, 1}, {0.9, 0}};
+    rf::checkReciprocityAndPassivity(dc);
+    QVERIFY2(std::abs(dc.asymmetry - 0.1) < 1e-12, qPrintable(QString::number(dc.asymmetry)));
 }
 
 void TestRf25Adaptive::aValueConvergingIsExtrapolated()
