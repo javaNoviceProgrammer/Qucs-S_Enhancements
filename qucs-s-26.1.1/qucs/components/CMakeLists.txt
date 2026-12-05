@@ -19,6 +19,7 @@ source_ac.cpp
 ampere_noise.cpp	equation.cpp		mosfet.cpp		sp_sim.cpp
 amplifier.cpp		etr_sim.cpp
 			fa1b.cpp		mosfet_sub.cpp		sparamfile.cpp
+touchstone_nport.cpp
 andor4x2.cpp		fa2b.cpp		mscorner.cpp		spicedialog.cpp
 andor4x3.cpp		gatedDlatch.cpp		mscoupled.cpp
 andor4x4.cpp		greytobinary4bit.cpp	mscross.cpp		spicefile.cpp
@@ -213,6 +214,7 @@ simulation.h
 source_ac.h
 sp_sim.h
 sparamfile.h
+touchstone_nport.h
 spicedialog.h
 spicefile.h
 subcircuit.h

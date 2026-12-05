@@ -13,6 +13,7 @@ abstractspicekernel.h
 ngspice.h
 xyce.h
 qucs2spice.h
+touchstone.h
 spicecompat.h
 customsimdialog.h
 simsettingsdialog.h
@@ -31,6 +32,7 @@ abstractspicekernel.cpp
 ngspice.cpp
 xyce.cpp
 qucs2spice.cpp
+touchstone.cpp
 spicecompat.cpp
 customsimdialog.cpp
 simsettingsdialog.cpp

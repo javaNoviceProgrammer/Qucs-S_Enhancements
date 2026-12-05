@@ -23,6 +23,7 @@
 #include <functional>
 #include <QStandardPaths>
 #include "osdiselection.h"
+#include "touchstone.h"
 #include "projectlibraries.h"
 #include "ngoptimize.h"
 #include "ngstatistics.h"
@@ -360,7 +361,10 @@ void Ngspice::createNetlist(
     }
     stream<<body;
     if (!prepared) return; // Unable to perform spice simulation
-    const QString osdi = osdiLoads(libraries + body);
+    // The lines the Touchstone blocks ask for (pre_snp, rdsnp, ...), their
+    // files copied into the work folder, ahead of the OSDI loads: pre_snp
+    // runs before every pre_osdi in any case.
+    const QString osdi = qucs_s::touchstone::controlLines(body, a_workdir) + osdiLoads(libraries + body);
 
     if (a_DC_OP_only) {
         stream<<".control\n"  // Execute only DC OP analysis
@@ -889,6 +893,18 @@ void Ngspice::slotSimulate()
 
     //startNgSpice(tmp_path);
     a_simProcess->setWorkingDirectory(a_workdir);
+    // pre_snp -osdi compiles with OpenVAF, which ngspice finds through
+    // OPENVAF (or its own variable, PATH): the one set in Qucs-S, unless
+    // the environment names one already.
+    {
+        QProcessEnvironment env = a_simProcess->processEnvironment();
+        if (env.isEmpty()) env = QProcessEnvironment::systemEnvironment();
+        const QString openVAF = QucsSettings.OpenVAFExecutable.trimmed();
+        if (!env.contains(QStringLiteral("OPENVAF")) && !openVAF.isEmpty() && QFileInfo(openVAF).isExecutable()) {
+            env.insert(QStringLiteral("OPENVAF"), QFileInfo(openVAF).absoluteFilePath());
+            a_simProcess->setProcessEnvironment(env);
+        }
+    }
     qDebug()<<a_workdir;
     QString cmd = QStringLiteral("\"%1\" %2 %3").arg(a_simulator_cmd,a_simulator_parameters,netfile);
     QStringList cmd_args = misc::parseCmdArgs(cmd);
