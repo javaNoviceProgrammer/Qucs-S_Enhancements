@@ -15,9 +15,13 @@
  *                                                                         *
  ***************************************************************************/
 #include "sp_sim.h"
+
+#include <QDir>
+#include <QFileInfo>
 #include "misc.h"
 #include "schematic.h"
 #include "settings.h"
+#include "extsimkernels/touchstone.h"
 #include "main.h"
 
 
@@ -53,6 +57,21 @@ SP_Sim::SP_Sim()
   Props.append(new Property("saveAll", "no", false,
     QObject::tr("save subcircuit characteristic values into dataset")+
     " [yes, no]", Property::Type::Value, spicecompat::simQucsator));
+  // ngspice only: the S-parameters written to a Touchstone file (wrsnp).
+  // Appended, so a schematic saved without them loads with none.
+  Props.append(new Property("Touchstone", "", false,
+    QObject::tr("write the S-parameters to this Touchstone file (ngspice's wrsnp; "
+                "Touchstone 1), relative to the schematic; empty: none"),
+    Property::Type::Value, spicecompat::simNgspice));
+  Props.append(new Property("TsFormat", "ri", false,
+    QObject::tr("the Touchstone file's numbers: real and imaginary, magnitude and angle, or dB and angle")+
+    " [ri, ma, db]", Property::Type::Value, spicecompat::simNgspice));
+  Props.append(new Property("TsParameter", "s", false,
+    QObject::tr("the Touchstone file's parameters (Y and Z normalized to the reference)")+
+    " [s, y, z]", Property::Type::Value, spicecompat::simNgspice));
+  Props.append(new Property("TsUnit", "hz", false,
+    QObject::tr("the Touchstone file's frequency unit")+
+    " [hz, khz, mhz, ghz]", Property::Type::Value, spicecompat::simNgspice));
 }
 
 SP_Sim::~SP_Sim()
@@ -183,12 +202,79 @@ QString SP_Sim::getSweepString()
     return s;
 }
 
+namespace {
+const Property* propertyOf(const QList<Property*>& props, const char* name)
+{
+    for (const Property* p : props)
+        if (p->Name == QLatin1String(name)) return p;
+    return nullptr;
+}
+} // namespace
+
+QString SP_Sim::touchstoneExport() const
+{
+    const Property* p = propertyOf(Props, "Touchstone");
+    const QString named = p != nullptr ? p->Value.trimmed() : QString();
+    if (named.isEmpty()) return QString();
+    // A file to write: beside the schematic, not looked for where one of
+    // its name may be (properAbsFileName() would find the workspace's).
+    const QFileInfo given(named);
+    if (given.isAbsolute() || containingSchematic == nullptr) return QDir::cleanPath(given.absoluteFilePath());
+    return QDir::cleanPath(containingSchematic->getFileInfo().dir().filePath(named));
+}
+
+QString SP_Sim::netlist()
+{
+    QString s = Model + ":" + Name;
+    for (const Property* p : Props)
+        if ((p->simulators & spicecompat::simQucsator) != 0 && p->Name != QLatin1String("Symbol"))
+            s += " " + p->Name + "=\"" + p->Value + "\"";
+    return s + '\n';
+}
+
+QString SP_Sim::touchstoneWorkFile() const
+{
+    return QStringLiteral("spice4qucs.%1.touchstone").arg(Name.toLower());
+}
+
+QString SP_Sim::wrsnpOptions(QString* why) const
+{
+    QStringList options;
+    const struct { const char* name; QStringList words; } fields[] = {
+        {"TsFormat", {"ri", "ma", "db"}},
+        {"TsParameter", {"s", "y", "z"}},
+        {"TsUnit", {"hz", "khz", "mhz", "ghz"}},
+    };
+    for (const auto& field : fields) {
+        const Property* p = propertyOf(Props, field.name);
+        const QString word = p != nullptr ? p->Value.trimmed().toLower() : QString();
+        if (!field.words.contains(word)) {
+            if (why != nullptr)
+                *why = QObject::tr("%1 is \"%2\": %3").arg(QString::fromLatin1(field.name), p != nullptr ? p->Value : QString(),
+                                                         field.words.join(QStringLiteral(", ")));
+            return QString();
+        }
+        options << word;
+    }
+    return options.join(QLatin1Char(' '));
+}
+
 QString SP_Sim::ngspice_netlist()
 {
     QString s = "SP ";
     s += getSweepString();
     if (getProperty("Noise")->Value == "yes") s += " 1";
     s += "\n";
+    // The S-parameters to a Touchstone file: wrsnp writes the sp plot into
+    // the work folder, and Ngspice copies the file where it is wanted.
+    if (!touchstoneExport().isEmpty()) {
+        QString why;
+        const QString options = wrsnpOptions(&why);
+        if (options.isEmpty())
+            s += qucs_s::touchstone::refusal(QStringLiteral("%1: %2").arg(Name, why));
+        else
+            s += QStringLiteral("wrsnp %1 %2\n").arg(touchstoneWorkFile(), options);
+    }
     return s;
 }
 

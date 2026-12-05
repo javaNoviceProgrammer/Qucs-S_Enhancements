@@ -933,6 +933,139 @@ private slots:
         for (int i = 0; i < a1.size(); ++i) QVERIFY(std::abs(a1.at(i) - a2.at(i)) <= 1e-6 * a2.at(i));
     }
 
+    // The S-parameter simulation's Touchstone export (ngspice only): wrsnp
+    // after sp, into the work folder, with the options; none without a
+    // file; a schematic saved before the properties netlists as before.
+    void theSpExportNetlist()
+    {
+        const QString sp = "<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0";
+        Sheet sheet;
+        sheet.twoPin("<Pac P1 1 0 0 18 -26 0 0 \"1\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 0, 0, "a", "gnd");
+        sheet.rcTwoPort("1", 300, 0, "a", "b");
+        sheet.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
+        Sheet old = sheet;
+        old.add(sp + ">");
+        auto doc = load("spold", old);
+        QVERIFY(doc != nullptr);
+        Component* sp1 = find(doc.get(), "SP1");
+        QVERIFY(sp1 != nullptr);
+        QCOMPARE(sp1->getProperty("Touchstone")->Value, QString());
+        QCOMPARE(sp1->getProperty("TsFormat")->Value, QString("ri"));
+        QString net = netlistOf(doc.get());
+        QVERIFY2(net.contains("\nSP LIN 10 1e6 91e6\n") || net.contains("\nSP LIN 10 "), qPrintable(net));
+        QVERIFY(!net.contains("wrsnp"));
+
+        sheet.add(sp + " \"out/rc sp.s2p\" 0 \"ma\" 0 \"s\" 0 \"mhz\" 0>");
+        doc = load("spexport", sheet);
+        QVERIFY(doc != nullptr);
+        net = netlistOf(doc.get());
+        const qsizetype at = net.indexOf("\nSP LIN 10 ");
+        const qsizetype w = net.indexOf("\nwrsnp spice4qucs.sp1.touchstone ma s mhz\n");
+        QVERIFY2(at > 0 && w > at && w < net.indexOf("\nwrite ", at), qPrintable(net));
+        sp1 = find(doc.get(), "SP1");
+        // qucsator's netlist: without the ngspice properties, which it would refuse
+        const QString qucsator = sp1->getNetlist();
+        QVERIFY2(qucsator.startsWith(".SP:SP1 Type=\"lin\"") && qucsator.contains("saveAll=\"no\"") && !qucsator.contains("Touchstone")
+                     && !qucsator.contains("TsUnit"),
+                 qPrintable(qucsator));
+        sp1->getProperty("TsUnit")->Value = "thz";
+        net = netlistOf(doc.get());
+        QVERIFY2(ts::refusals(net) == QStringList{"SP1: TsUnit is \"thz\": hz, khz, mhz, ghz"}, qPrintable(net));
+        QVERIFY(!net.contains("wrsnp"));
+        // saved and loaded again: the properties kept
+        sp1->getProperty("TsUnit")->Value = "ghz";
+        QVERIFY(doc->save() >= 0);
+        doc = std::make_unique<Schematic>(nullptr, path("spexport.sch"));
+        QVERIFY(doc->loadDocument());
+        QVERIFY(netlistOf(doc.get()).contains("\nwrsnp spice4qucs.sp1.touchstone ma s ghz\n"));
+    }
+
+    // With the fork's ngspice: the S-parameter simulation of the circuit
+    // writes a Touchstone file where it was asked to, in the format and
+    // unit asked for, whose S-parameters are the closed form's - and a
+    // second run puts the new file in the old one's place.
+    void anSpWritesATouchstoneFile()
+    {
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        Sheet sheet;
+        sheet.twoPin("<Pac P1 1 0 0 18 -26 0 0 \"1\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 0, 0, "a", "gnd");
+        sheet.rcTwoPort("1", 300, 0, "a", "b");
+        sheet.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
+        sheet.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                  "\"Out Dir/RC SP.s2p\" 0 \"ma\" 0 \"s\" 0 \"mhz\" 0>");
+        const QString target = path("Out Dir/RC SP.s2p");
+        QVERIFY(QDir().mkpath(path("Out Dir")));
+        QVERIFY(write(target, "old\n"));
+        QString log;
+        const auto table = run("spwrite", sheet, &log);
+        QVERIFY2(!table.isEmpty(), qPrintable(log));
+        // (the path as the schematic's, /var or /private/var)
+        QVERIFY2(log.contains(QRegularExpression("Touchstone file written: [^\n]*" + QRegularExpression::escape(
+                                                     QDir::toNativeSeparators("/Out Dir/RC SP.s2p")) + "\n")),
+                 qPrintable(log));
+        QVERIFY(read(target) != "old\n");
+        QVERIFY(!QFile::exists(target + ".part"));
+        const ts::Header h = ts::readHeader(target);
+        QVERIFY2(h.optionLine && h.unit == "mhz" && h.format == "ma" && h.parameter == QChar('s') && h.ports == 2, qPrintable(read(target)));
+        QCOMPARE(h.reference, 50.0);
+        int rows = 0;
+        for (const QString& line : read(target).split('\n')) {
+            const QString t = line.section('!', 0, 0).trimmed();
+            if (t.isEmpty() || t.startsWith('#')) continue;
+            const QStringList v = t.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+            QCOMPARE(v.size(), 9);
+            const double f = v.at(0).toDouble() * 1e6;
+            cplx s11, s21, s12, s22;
+            rcS(f, &s11, &s21, &s12, &s22);
+            const cplx expected[] = {s11, s21, s12, s22};   // Touchstone 1: 11 21 12 22
+            for (int k = 0; k < 4; ++k) {
+                const double mag = v.at(1 + 2 * k).toDouble(), deg = v.at(2 + 2 * k).toDouble();
+                QVERIFY2(std::abs(mag - std::abs(expected[k])) < 1e-5, qPrintable(t));
+                QVERIFY2(std::abs(deg - std::arg(expected[k]) * 180 / M_PI) < 1e-3, qPrintable(t));
+            }
+            ++rows;
+        }
+        QCOMPARE(rows, 10);
+    }
+
+    // The shipped example of the export: its netlist has wrsnp, and with
+    // the fork's ngspice the file is written beside it, the S-parameters
+    // of rctwoport.s2p.
+    void theExportExample()
+    {
+        const QString copyDir = path("exportexample");
+        QVERIFY(QDir().mkpath(copyDir));
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/NGspice features/RC_touchstone_export.sch"),
+                            copyDir + "/RC_touchstone_export.sch"));
+        Module::registerModules();
+        auto doc = std::make_unique<Schematic>(nullptr, copyDir + "/RC_touchstone_export.sch");
+        QVERIFY(doc->loadDocument());
+        QVERIFY(netlistOf(doc.get()).contains("\nwrsnp spice4qucs.sp1.touchstone ri s hz\n"));
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(simulate(app, copyDir + "/RC_touchstone_export.sch") != nullptr);
+        const auto table = qucs_s::optimization::readDataset(copyDir + "/RC_touchstone_export.dat.ngspice");
+        QCOMPARE(table.value("ac.s_2_1").size(), 31);
+        const ts::Header h = ts::readHeader(copyDir + "/rcexport.s2p");
+        QVERIFY(h.readable && h.unit == "hz" && h.format == "ri" && h.ports == 2);
+        // Its first data line: that of rctwoport.s2p, to the digits wrsnp writes.
+        const auto firstRow = [](const QString& file) {
+            for (const QString& line : read(file).split('\n')) {
+                const QString t = line.section('!', 0, 0).trimmed();
+                if (!t.isEmpty() && !t.startsWith('#')) return t.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+            }
+            return QStringList();
+        };
+        const QStringList a = firstRow(copyDir + "/rcexport.s2p");
+        const QStringList b = firstRow(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/NGspice features/rctwoport.s2p"));
+        QCOMPARE(a.size(), 9);
+        QCOMPARE(b.size(), 9);
+        for (int k = 0; k < 9; ++k) QVERIFY2(std::abs(a.at(k).toDouble() - b.at(k).toDouble()) <= 1e-6 * std::abs(b.at(k).toDouble()), qPrintable(a.join(' ')));
+    }
+
     // The osdi backend, where OpenVAF is there: the ac pair again.
     void theOsdiBackendMatchesTheCircuit()
     {

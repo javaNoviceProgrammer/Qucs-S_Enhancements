@@ -38,6 +38,18 @@ public:
   void recreate();
   QString spice_netlist(spicecompat::SpiceDialect dialect = spicecompat::SPICEDefault);
   QStringList getExtraVariables();
+  /// The qucsator netlist, without the properties for ngspice alone.
+  QString netlist() override;
+
+  /// The file ngspice's wrsnp writes the S-parameters to (ngspice only):
+  /// the Touchstone property's, relative to the schematic; empty for none.
+  QString touchstoneExport() const;
+  /// Its name in the work folder, where wrsnp writes it (a .control line
+  /// lowers a path's case; Ngspice copies the file after the run).
+  QString touchstoneWorkFile() const;
+  /// The wrsnp options of the properties ("ri s hz"), or empty with \a why
+  /// when one of them is not a word wrsnp takes.
+  QString wrsnpOptions(QString* why = nullptr) const;
 };
 
 #endif

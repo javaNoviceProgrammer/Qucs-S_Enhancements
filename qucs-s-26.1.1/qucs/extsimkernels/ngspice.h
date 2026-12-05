@@ -44,6 +44,9 @@ private:
     QStringList a_optimizations;
     QStringList a_statistics;
     QStringList a_sweeps;
+    // The Touchstone files the SP simulations write (wrsnp): the name in
+    // the work folder, where it goes after the run.
+    QList<QPair<QString, QString>> a_touchstoneExports;
 
     bool checkNodeNames(QStringList &incompat);
     QString getParentSWPscript(Component *pc_swp, QString sim, bool before, bool &hasDblSWP);
@@ -92,6 +95,9 @@ public:
     const QStringList& statistics() const { return a_statistics; }
     /// The NgSweep components the last netlist runs.
     const QStringList& sweeps() const { return a_sweeps; }
+    /// The Touchstone files the last netlist's SP simulations write: the
+    /// name in the work folder, and where it is copied after the run.
+    const QList<QPair<QString, QString>>& touchstoneExports() const { return a_touchstoneExports; }
 
 protected:
     void createNetlist(
@@ -105,6 +111,7 @@ public slots:
 
 protected slots:
     void slotProcessOutput();
+    void slotFinished() override;
 };
 
 #endif // NGSPICE_H
