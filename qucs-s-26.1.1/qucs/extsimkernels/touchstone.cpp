@@ -474,6 +474,7 @@ int fiveNumberLine(const QString& file)
     double frequency = 0;   // the last frame's
     bool data = false;      // past the option line
     int five = 0;           // a five-number line at a frame's start, rows after it to be seen
+    double noise = 0;       // the first number of the last row of five after it
     while (in.readLineInto(&text)) {
         ++number;
         if (!data) {
@@ -484,10 +485,12 @@ int fiveNumberLine(const QString& file)
         if (bang >= 0) text.truncate(bang);
         const qint64 before = count;
         int onLine = 0;
+        double first = 0;
         for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
             bool ok = false;
             const double v = word.toDouble(&ok);
             if (!ok) break;
+            if (onLine == 0) first = v;
             // A frame's frequency at the last one or below: the noise rows,
             // where xfer is right to stop.
             if (five == 0 && count % 9 == 0) {
@@ -499,15 +502,19 @@ int fiveNumberLine(const QString& file)
         }
         if (onLine == 0) continue;
         if (five > 0) {
-            // After a five-number line at a frame's start: rows of five alone
-            // (noise rows, if above the last frequency) lose xfer nothing;
-            // anything else is network data it does not read.
-            if (onLine != 5) return five;
+            // After a five-number line at a frame's start: rows of five whose
+            // frequencies rise (noise rows, if above the last frequency)
+            // lose xfer nothing; anything else - a frame written five
+            // numbers to every line among them - is network data it does
+            // not read.
+            if (onLine != 5 || first <= noise) return five;
+            noise = first;
             continue;
         }
         if (onLine == 5) {
             if (before % 9 != 0) return number;   // inside a frame: its rest lost
             five = number;
+            noise = first;
         }
     }
     return 0;
