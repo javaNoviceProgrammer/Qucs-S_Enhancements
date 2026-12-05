@@ -15,6 +15,7 @@
  *                                                                         *
  ***************************************************************************/
 #include "sp_sim.h"
+#include "source_ac.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -277,14 +278,14 @@ QString SP_Sim::portImpedanceMismatch() const
         if (z == nullptr) continue;
         const QString text = z->Value.trimmed();
         // A number with its scale (50 Ohm, 0.05k) by its value; anything
-        // else (a parameter) by its text.
-        QString value = text.toLower();
-        if (!text.isEmpty() && (text.at(0).isDigit() || text.at(0) == QLatin1Char('.'))) {
-            double number = 0, factor = 1;
-            QString unit;
-            misc::str2num(text, number, unit, factor);
-            value = QString::number(number * factor, 'g', 12);
-        } else if (!text.isEmpty()) {
+        // else (a parameter, an expression, in braces or not) by its text.
+        double ohm = 0;
+        QString expression;
+        QString value;
+        if (Source_ac::impedanceOf(text, &ohm, &expression)) {
+            value = QString::number(ohm, 'g', 12);
+        } else {
+            value = expression.toLower().remove(QLatin1Char(' '));
             parameter = true;
         }
         if (!values.contains(value)) values << value;

@@ -1383,6 +1383,7 @@ private slots:
         const QString differ = "SP1: the power sources' impedances differ (P1 50 Ohm, P2 75 Ohm): ngspice's S-parameters are each port's own";
         net = netlistOf(doc.get());
         QVERIFY2(ts::refusals(net).size() == 1 && ts::refusals(net).first().startsWith(differ), qPrintable(net));
+        QVERIFY2(!ts::refusals(net).first().contains("a parameter"), qPrintable(net));   // (numbers both)
         QVERIFY(!net.contains("wrsnp"));
         QVERIFY2(errorsOf("SP1: ").size() == 1 && errorsOf("SP1: ").first().startsWith("E " + differ), qPrintable(errorsOf("SP1").join('\n')));
         find(doc.get(), "SP1")->getProperty("TsParameter")->Value = "z";
@@ -1408,6 +1409,22 @@ private slots:
                                                            "give every port the one parameter, or numbers)"),
                  qPrintable(net));
         find(doc.get(), "P1")->getProperty("Z")->Value = "Zport";
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
+        // In braces, as SPICE writes it: once in braces, and alike to the
+        // name without them.
+        find(doc.get(), "P2")->getProperty("Z")->Value = "{Zport}";
+        net = netlistOf(doc.get());
+        QVERIFY2(net.contains(" portnum 2 z0 {Zport}\n") && !net.contains("{{") && net.contains("sqrt((Zport)/1000)"), qPrintable(net));
+        QVERIFY(ts::refusals(net).isEmpty());
+        // An expression starting with a digit: an expression, not its 2.
+        find(doc.get(), "P1")->getProperty("Z")->Value = "50 Ohm";
+        find(doc.get(), "P2")->getProperty("Z")->Value = "2*Zref";
+        net = netlistOf(doc.get());
+        QVERIFY2(net.contains(" portnum 2 z0 {2*Zref}\n") && net.contains("sqrt((2*Zref)/1000)"), qPrintable(net));
+        QVERIFY2(ts::refusals(net).size() == 1 && ts::refusals(net).first().contains("(P1 50 Ohm, P2 2*Zref)")
+                     && ts::refusals(net).first().contains("(a parameter is compared by its name"),
+                 qPrintable(net));
+        find(doc.get(), "P1")->getProperty("Z")->Value = "{2 * Zref}";
         QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         find(doc.get(), "P1")->getProperty("Z")->Value = "50 Ohm";
         // A source not active is not a port: its Z is not compared.
@@ -1512,6 +1529,33 @@ private slots:
             ++scaledRows;
         }
         QCOMPARE(scaledRows, 10);
+
+        // The ports' impedance an expression of a parameter (2*Zref, Zref
+        // 25 Ohm): evaluated by ngspice, the file's reference 50 Ohm.
+        Sheet byParameter;
+        byParameter.add("<SpicePar SpicePar1 1 60 330 -28 16 0 0 \"Zref=25\" 1>");
+        byParameter.twoPin("<Pac P1 1 0 0 18 -26 0 0 \"1\" 1 \"2*Zref\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 0, 0, "a", "gnd");
+        byParameter.rcTwoPort("1", 300, 0, "a", "b");
+        byParameter.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"{2*Zref}\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
+        byParameter.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
+                        "\"byparam.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
+        QString paramLog;
+        QVERIFY2(!run("spbyparam", byParameter, &paramLog).isEmpty(), qPrintable(paramLog));
+        QVERIFY2(paramLog.contains("Touchstone file written: "), qPrintable(paramLog));
+        QCOMPARE(ts::readHeader(path("byparam.s2p")).reference, 50.0);
+        int paramRows = 0;
+        for (const QString& line : read(path("byparam.s2p")).split('\n')) {
+            const QString t = line.section('!', 0, 0).trimmed();
+            if (t.isEmpty() || t.startsWith('#')) continue;
+            const QStringList v = t.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+            QCOMPARE(v.size(), 9);
+            cplx s11, s21, s12, s22;
+            rcS(v.at(0).toDouble(), &s11, &s21, &s12, &s22);
+            QVERIFY2(std::abs(cplx(v.at(3).toDouble(), v.at(4).toDouble()) - s21) < 1e-5, qPrintable(t));
+            QVERIFY2(std::abs(cplx(v.at(1).toDouble(), v.at(2).toDouble()) - s11) < 1e-5, qPrintable(t));
+            ++paramRows;
+        }
+        QCOMPARE(paramRows, 10);
     }
 
     // With the fork's ngspice, what keeps a Touchstone export from being
