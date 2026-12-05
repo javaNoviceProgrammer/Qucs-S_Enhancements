@@ -4066,7 +4066,11 @@ private slots:
         // black one at 1024). A check mark Qt draws from an outline - no
         // bitmap - leaves its text as sharp as alone, with a no-break space
         // after it (no outline and, in some fonts, a box: not a candidate,
-        // not asked; a plain space would not do, the line wraps there).
+        // not asked; a plain space would not do, the line wraps there). An
+        // emoji made one by its variation selector (©, not a candidate)
+        // counts after a letter with the same selector and the same
+        // character after it; so does a symbol drawn as an emoji after the
+        // same symbol drawn as text (VS15), a space before each.
         const auto softness = [](const QImage& image) {
             int black = 0, grey = 0;
             for (int y = 0; y < 400; ++y)
@@ -4078,7 +4082,8 @@ private slots:
             return black > 0 ? qreal(grey) / black : 0.0;
         };
         Deck k;
-        for (const QString& beside : {QStringLiteral("😀"), QStringLiteral("✓"), QString(), QStringLiteral("✓\u00A0word")}) {
+        for (const QString& beside : {QStringLiteral("😀"), QStringLiteral("✓"), QString(), QStringLiteral("✓\u00A0word"),
+                                      QStringLiteral("A\uFE0F x \u00A9\uFE0F x"), QStringLiteral("x \u26A1\uFE0E x \u26A1 x")}) {
             Deck::SlideSpec v;
             v.tree = shape(2, xfrm(10, 10, 866, 472) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>",
                            text(para(run("The quick brown fox jumps", "<a:rPr lang=\"en-US\" sz=\"1800\"/>"))
@@ -4093,6 +4098,11 @@ private slots:
         QVERIFY2(withEmoji < 0.3, qPrintable(QStringLiteral("%1 against %2 alone").arg(withEmoji).arg(alone)));
         QVERIFY2(std::abs(withCheck - alone) < 0.01, qPrintable(QStringLiteral("%1 against %2 alone").arg(withCheck).arg(alone)));
         QVERIFY2(std::abs(withSpace - alone) < 0.01, qPrintable(QStringLiteral("%1 against %2 alone").arg(withSpace).arg(alone)));
+        for (const int slide : {5, 4}) {
+            const qreal clamped = softness(top(slide));
+            QVERIFY2(std::abs(clamped - withEmoji) < 0.02,
+                     qPrintable(QStringLiteral("slide %1: %2 against %3 beside an emoji, %4 alone").arg(slide).arg(clamped).arg(withEmoji).arg(alone)));
+        }
     }
 
     /// Letters spaced (spc) as PowerPoint spaces them: the spacing after
