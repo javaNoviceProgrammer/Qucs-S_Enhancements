@@ -1654,6 +1654,24 @@ const struct {
     {"import_library", "import add install bring library lib file vendor colleague spice subckt copy user_lib"},
     {"describe_part", "library part pins order names supply model macromodel transistor tested bench roles input output"},
     {"read_pdf", "datasheet pdf text read"},
+    // (A schematic's and its wiring: left to the search where only a model,
+    // an RF 2.5D model, a layout, a PDF or a presentation is open.)
+    {"get_schematic", "schematic read circuit components parts pins positions nets wires labels sch text"},
+    {"set_schematic", "schematic write circuit whole sections components wires labels json sch text at once replace"},
+    {"add_component", "schematic place add part component resistor capacitor inductor source transistor opamp ground subcircuit"},
+    {"edit_component", "schematic change part component value property name rotate mirror position"},
+    {"simulate", "schematic simulate run simulation ngspice xyce qucsator analysis results errors"},
+    {"get_dataset", "schematic simulation results dataset values variables voltages currents data points read"},
+    {"check_schematic", "schematic check erc problems unconnected pins floating nets errors before simulating"},
+    {"get_netlist", "schematic netlist spice text read what the simulator gets lines"},
+    {"describe_component_type", "schematic component type part properties defaults pins describe"},
+    {"list_component_types", "schematic component types parts list available catalogue categories"},
+    {"connect", "schematic wiring connect wire pin to pin net ground"},
+    {"add_wire", "schematic wiring wire draw points route"},
+    {"set_label", "schematic wiring net label name node wire"},
+    {"move", "schematic move parts wires drag position shift"},
+    {"delete", "schematic delete remove parts wires labels"},
+    {"undo", "schematic undo last change step revert"},
     // (RF 2.5D's and probe had none: the search matched them on "qucs-s
     // schematic" and their names alone.)
     {"probe", "cross-probe probe pin net node voltage current put into diagram trace simulation result"},
@@ -4575,7 +4593,9 @@ QString QucsControl::instructions() const
         "description of any tool (what it returns, its fields, common mistakes). The other tools are found by the tool "
         "search when a task needs them and come with their full description: load a task's together, in one search "
         "(select: and each name) - a model's fem_describe, fem_model, fem_edit, fem_solve, fem_evaluate, fem_plot, "
-        "fem_export; a plot's add_diagram, edit_diagram, add_trace, edit_trace, add_marker, edit_marker; the window's "
+        "fem_export; a schematic's get_schematic, add_component, edit_component, simulate, get_dataset, check_schematic, "
+        "get_netlist and its wiring connect, add_wire, set_label, move, delete; a plot's add_diagram, edit_diagram, "
+        "add_trace, edit_trace, add_marker, edit_marker; the window's "
         "list_actions, trigger_action, get_dialog, set_dialog, get_ui, set_ui, context_menu; files' new_project, "
         "open_project, show_document, trash_file, rename_file. If these instructions end in "
         "\"[truncated]\", the client cut them: the resource qucs://instructions holds them whole (Claude Code keeps "
