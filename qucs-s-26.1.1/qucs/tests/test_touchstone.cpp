@@ -1427,6 +1427,17 @@ private slots:
         QVERIFY2(net.contains(" portnum 2 z0 50\n") && net.contains(" portnum 1 z0 50\n"), qPrintable(net));
         find(doc.get(), "P2")->getProperty("Z")->Value = "1k";
         QVERIFY2(netlistOf(doc.get()).contains(" portnum 2 z0 1000\n"), qPrintable(netlistOf(doc.get())));
+        // Units spelt otherwise, read as the netlist writes values for SPICE:
+        // numbers, not expressions ngspice would refuse ([ohms] undefined).
+        const QList<QPair<QString, QString>> units{{"50 Ohms", "50"}, {"50 OHM", "50"}, {"1 KOhm", "1000"},
+                                                   {"1 MOhm", "1000000"}, {"5 mOhm", "0.005"}, {QStringLiteral("50 \u03A9"), "50"}};
+        for (const auto& [z, written] : units) {
+            find(doc.get(), "P2")->getProperty("Z")->Value = z;
+            net = netlistOf(doc.get());
+            QVERIFY2(net.contains(" portnum 2 z0 " + written + "\n"), qPrintable(z + ":\n" + net));
+        }
+        find(doc.get(), "P2")->getProperty("Z")->Value = "50 Ohms";
+        QVERIFY2(ts::refusals(netlistOf(doc.get())).isEmpty(), qPrintable(netlistOf(doc.get())));   // 50 alike to 50 Ohm
         // A parameter: by its name, for ngspice to evaluate - in z0 and in
         // the amplitude -; compared by its name, which the refusal says.
         find(doc.get(), "P2")->getProperty("Z")->Value = "Zport";
@@ -1444,6 +1455,9 @@ private slots:
         net = netlistOf(doc.get());
         QVERIFY2(net.contains(" portnum 2 z0 {Zport}\n") && !net.contains("{{") && net.contains("sqrt((Zport)/1000)"), qPrintable(net));
         QVERIFY(ts::refusals(net).isEmpty());
+        // A name in another case: the same (SPICE's names know no case).
+        find(doc.get(), "P2")->getProperty("Z")->Value = "{ZPORT}";
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         // An expression starting with a digit: an expression, not its 2.
         find(doc.get(), "P1")->getProperty("Z")->Value = "50 Ohm";
         find(doc.get(), "P2")->getProperty("Z")->Value = "2*Zref";
@@ -1534,12 +1548,12 @@ private slots:
         }
         QCOMPARE(rows, 10);
 
-        // A power source's impedance with a scale (0.05 kOhm): the same
-        // circuit, the same file.
+        // A power source's impedance with a scale (0.05 kOhm), another with
+        // its unit spelt otherwise (50 Ohms): the same circuit, the same file.
         Sheet scaled;
         scaled.twoPin("<Pac P1 1 0 0 18 -26 0 0 \"1\" 1 \"0.05 kOhm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 0, 0, "a", "gnd");
         scaled.rcTwoPort("1", 300, 0, "a", "b");
-        scaled.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"50 Ohm\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
+        scaled.twoPin("<Pac P2 1 900 0 18 -26 0 0 \"2\" 1 \"50 Ohms\" 1 \"0 dBm\" 0 \"1 GHz\" 0 \"26.85\" 0>", 900, 0, "b", "gnd");
         scaled.add("<.SP SP1 1 0 300 0 79 0 0 \"lin\" 1 \"1 MHz\" 1 \"91 MHz\" 1 \"10\" 1 \"no\" 0 \"1\" 0 \"2\" 0 \"no\" 0 \"no\" 0 "
                    "\"scaled.s2p\" 0 \"ri\" 0 \"s\" 0 \"hz\" 0>");
         QString scaledLog;
