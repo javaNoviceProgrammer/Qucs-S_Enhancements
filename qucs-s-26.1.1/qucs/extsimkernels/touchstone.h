@@ -151,9 +151,10 @@ int blankLineInsideFrame(const QString& file, int span);
 /// that holds five numbers where xfer loses network data by it, or 0 when
 /// there is none. ngspice's xfer takes a two-port's line of five numbers
 /// for its first noise row and reads no further: a frame written five and
-/// four numbers to a line, or four and five, ends the table there. Lines
-/// of five from a frame's start to the end - noise rows, even ones above
-/// the last frequency - lose nothing.
+/// four numbers to a line, or four and five, or five to every line, ends
+/// the table there. Lines of five from a frame's start to the end whose
+/// frequencies rise - noise rows, even ones above the last frequency -
+/// lose nothing.
 int fiveNumberLine(const QString& file);
 
 /// The marker a block writes when it needs XSPICE's analog code models

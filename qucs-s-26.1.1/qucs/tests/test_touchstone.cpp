@@ -1010,6 +1010,22 @@ private slots:
         // reads every frame before it, and loses nothing.
         QVERIFY(write(path("rc_noise_above.s2p"), rcTouchstone1() + "2e8 2.5 0.3 60 0.5\n3e8 2.6 0.3 61 0.5\n"));
         QCOMPARE(ts::fiveNumberLine(path("rc_noise_above.s2p")), 0);
+        // A two-port written five numbers to every line, 30 frames (54
+        // lines of five): no rows of rising frequencies - xfer reads no
+        // frame at all.
+        {
+            QString numbers;
+            for (const QString& line : rcTouchstone1().split('\n', Qt::SkipEmptyParts))
+                if (!line.startsWith('!') && !line.startsWith('#')) numbers += line + ' ';
+            QStringList all = numbers.split(' ', Qt::SkipEmptyParts).mid(0, 30 * 9);
+            QString fives = "# Hz S RI R 50\n";
+            for (qsizetype i = 0; i < all.size(); i += 5) fives += all.mid(i, 5).join(' ') + "\n";
+            QVERIFY(write(path("rc_fives.s2p"), fives));
+            QCOMPARE(ts::fiveNumberLine(path("rc_fives.s2p")), 2);
+        }
+        // Noise rows above the last frequency that do not rise: refused.
+        QVERIFY(write(path("rc_noise_above_falling.s2p"), rcTouchstone1() + "2e8 2.5 0.3 60 0.5\n1e6 2.6 0.3 61 0.5\n"));
+        QCOMPARE(ts::fiveNumberLine(path("rc_noise_above_falling.s2p")), 34);
         // ... but with network data after it, the data is lost.
         QVERIFY(write(path("rc_five_then_data.s2p"), rcTouchstone1() + "2e8 2.5 0.3 60 0.5\n3e8 0 0 1 0 1 0 0 0\n"));
         QCOMPARE(ts::fiveNumberLine(path("rc_five_then_data.s2p")), 34);
@@ -1124,6 +1140,8 @@ private slots:
         QVERIFY(refused("rc_five.s2p", "line 3 of rc_five.s2p holds five numbers: ngspice's xfer takes a two-port's line"));
         QVERIFY(refused("rc_split_noblank.s2p", "line 2 of rc_split_noblank.s2p holds five numbers"));
         QVERIFY(refused("rc_four_five.s2p", "line 4 of rc_four_five.s2p holds five numbers"));
+        QVERIFY(refused("rc_fives.s2p", "line 2 of rc_fives.s2p holds five numbers"));
+        QVERIFY(refused("rc_noise_above_falling.s2p", "and noise rows from the last frequency or below, rising"));
         set("File", "rc_noise_above.s2p");
         QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "rc_noise_rows.s2p");
