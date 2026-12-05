@@ -2754,13 +2754,12 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             }
             if (step.type == QLatin1String("wavelength") || rf) {
                 if (!spectrum) spectrum = &step;
-            } else if (!other && step.type != QLatin1String("frequency"))
+            } else if (!other && (step.type == QLatin1String("transient") || step.type == QLatin1String("eigenfrequency")))
                 other = &step;
         }
         if (spectrum && other) {
-            const QString kind = other->type == QLatin1String("transient")        ? tr("a step in time")
-                                 : other->type == QLatin1String("eigenfrequency") ? tr("an Eigenfrequency step")
-                                                                                  : tr("a %1 step").arg(other->type);
+            // (A kind not solved in 3D at all left to the steps' own refusal.)
+            const QString kind = other->type == QLatin1String("transient") ? tr("a step in time") : tr("an Eigenfrequency step");
             out.error = tr("%1 and %2: a spectrum and %3 in one study - beside a spectrum a study takes Stationary and Frequency Domain steps alone; give each a study of its own")
                             .arg(spectrum->name(), other->name(), kind);
             out.log = s->log;
@@ -2830,7 +2829,8 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         const bool modal = step.type == QLatin1String("eigenfrequency");
         const bool small = step.type == QLatin1String("frequency");
         if (step.type != QLatin1String("stationary") && !inTime && !modal && !small) {
-            out.error = tr("%1: a %2 step is not solved in 3D yet - a Stationary, a Time Dependent, an Eigenfrequency or a Wavelength Domain one is")
+            out.error = tr("%1: %2 steps are not solved in 3D yet - Stationary, Time Dependent, Eigenfrequency, Frequency Domain and Wavelength "
+                           "Domain ones are")
                             .arg(step.name(), step.kind() ? step.kind()->title : step.type);
             out.log = s->log;
             return out;

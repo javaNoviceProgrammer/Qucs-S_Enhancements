@@ -630,9 +630,10 @@ QString studyEnd3(const Solution3& s)
     return {};
 }
 
-std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, QString* why)
+std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, QString* why, bool* hertz)
 {
-    const Dim hertz = Dim::of(0, 0, -1);
+    if (hertz) *hertz = false;
+    const Dim hertz3 = Dim::of(0, 0, -1);
     const Scope& scope = s.parameters().scope;
     const bool wavelengths = s.spectral && !s.inHertz;
     auto fail = [why](const QString& said) {
@@ -642,10 +643,10 @@ std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, Q
     const Expression e = Expression::compile(text, scope);
     // (A unit of neither: refused, not read as one with a warning - 1 V was
     // taken as 1 m.)
-    if (e.isValid() && !e.dim().isNone() && !(e.dim() == Dim::length()) && !(e.dim() == hertz))
+    if (e.isValid() && !e.dim().isNone() && !(e.dim() == Dim::length()) && !(e.dim() == hertz3))
         return fail(QCoreApplication::translate("Results3", "its unit is %1, not a wavelength's nor a frequency's").arg(dimName(e.dim())));
-    auto read = [&text, &scope, hertz](bool length, QString* whyNot) -> std::optional<double> {
-        const std::optional<double> v = evaluateConstant(text, scope, length ? Dim::length() : hertz, whyNot);
+    auto read = [&text, &scope, hertz3](bool length, QString* whyNot) -> std::optional<double> {
+        const std::optional<double> v = evaluateConstant(text, scope, length ? Dim::length() : hertz3, whyNot);
         if (v && !(*v > 0)) {
             *whyNot = QCoreApplication::translate("Results3", "it must be more than 0");
             return std::nullopt;
@@ -655,6 +656,7 @@ std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, Q
     };
     QString whyNot;
     if (e.isValid() && !e.dim().isNone()) {
+        if (hertz) *hertz = e.dim() == hertz3;
         const std::optional<double> f = read(e.dim() == Dim::length(), &whyNot);
         return f ? f : fail(whyNot);
     }
@@ -678,11 +680,28 @@ std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, Q
     if (const std::optional<double> other = read(!wavelengths, &whyOther); other && near(*other)) return other;
     const QString range = wavelengths ? QCoreApplication::translate("Results3", "%1 to %2")
                                             .arg(formatQuantity(299792458.0 / highest, Dim::length()), formatQuantity(299792458.0 / lowest, Dim::length()))
-                                      : QCoreApplication::translate("Results3", "%1 to %2").arg(formatQuantity(lowest, hertz), formatQuantity(highest, hertz));
+                                      : QCoreApplication::translate("Results3", "%1 to %2").arg(formatQuantity(lowest, hertz3), formatQuantity(highest, hertz3));
     return fail(QCoreApplication::translate("Results3", "a number with no unit, as a wavelength (%1) or a frequency (%2) far from those solved (%3): "
                                                         "write its unit, as %4")
-                    .arg(formatQuantity(e.constant(), Dim::length()), formatQuantity(e.constant(), hertz), range,
+                    .arg(formatQuantity(e.constant(), Dim::length()), formatQuantity(e.constant(), hertz3), range,
                          wavelengths ? QStringLiteral("1550[nm]") : QStringLiteral("2[GHz]")));
+}
+
+int spectralSnapshotNear3(const Solution3& s, double f, bool withHarmonics)
+{
+    // (Nearest in absolute hertz, 3 kHz was nearer 400 MHz than 1 GHz.)
+    int k = -1;
+    double best = 0;
+    for (int i = 0; i < s.snapshotCount(); ++i) {
+        if (s.snapshotAtRest(i) || s.snapshotMode(i) || !(s.snapshotFrequency(i) > 0)) continue;
+        if (!withHarmonics && s.snapshotFrequencyDomain(i)) continue;
+        const double d = std::abs(std::log(s.snapshotFrequency(i) / f));
+        if (k < 0 || d < best) {
+            k = i;
+            best = d;
+        }
+    }
+    return k;
 }
 
 int lastAtRest3(const Solution3& s)
@@ -743,16 +762,15 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
         // its unit - a plain number an RF solve's frequency -; a step at
         // rest's after them is none, its 0 Hz not a frequency asked.)
         QString why;
-        const std::optional<double> f = frequencyAsked3(time, s, &why);
+        bool hertz = false;
+        const std::optional<double> f = frequencyAsked3(time, s, &why, &hertz);
         if (!f) {
             if (error)
                 *error = s.inHertz ? QCoreApplication::translate("Results3", "the frequency %1: %2").arg(time, why)
                                    : QCoreApplication::translate("Results3", "the wavelength %1: %2").arg(time, why);
             return out;
         }
-        snapshot = -1;
-        for (int i = 0; i < s.snapshotCount(); ++i)
-            if (!s.snapshotAtRest(i) && (snapshot < 0 || std::abs(s.snapshotFrequency(i) - *f) < std::abs(s.snapshotFrequency(snapshot) - *f))) snapshot = i;
+        snapshot = spectralSnapshotNear3(s, *f, hertz);
         add(p, snapshot);
         return out;
     }

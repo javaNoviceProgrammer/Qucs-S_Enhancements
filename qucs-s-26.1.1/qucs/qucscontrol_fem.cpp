@@ -4379,8 +4379,17 @@ bool snapshotsInFrequency3(const Solution3& s)
 int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
 {
     std::optional<double> f;
-    if (s.spectral) f = frequencyAsked3(text, s, why);
-    else {
+    if (s.spectral) {
+        // (Over a spectrum: by ratio, a value in Hz among a Frequency Domain
+        // step's of other physics too, a wavelength or a plain number among
+        // the spectrum's alone.)
+        bool hertz = false;
+        f = frequencyAsked3(text, s, why, &hertz);
+        if (!f) return -1;
+        const int k = spectralSnapshotNear3(s, *f, hertz);
+        if (k < 0) *why = QCoreApplication::translate("QucsControl", "the solution has no frequency's snapshot");
+        return k;
+    } else {
         // (A Frequency Domain step's: a frequency alone - a unit of another
         // kind refused, not read as Hz with a warning dropped: 1 V and
         // 1550 nm were each 1 kHz.)
@@ -4825,6 +4834,15 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
             return errorResult(tr("'camera' is top, front, side or iso"));
         if (args.contains(QLatin1String("zoom")) && !(args.value(QLatin1String("zoom")).toDouble(1) > 0))
             return errorResult(tr("'zoom' is a factor more than 0 (2: twice as near)"));
+        // (The animation's file: named, and one it may write - what it shows
+        // is checked as it is written.)
+        if (args.contains(QLatin1String("animation"))) {
+            const QString given = args.value(QLatin1String("animation")).toString().trimmed();
+            if (given.isEmpty()) return errorResult(tr("'animation' is the file the animation is written to (an animated PNG: name.png)"));
+            const QString beside = doc->getDocName().isEmpty() ? QucsSettings.QucsWorkDir.absolutePath() : QFileInfo(doc->getDocName()).absolutePath();
+            const QString file = QFileInfo(given).isAbsolute() ? QDir::cleanPath(given) : QDir::cleanPath(QDir(beside).filePath(given));
+            if (const QString why = unaskedWrite(file); !why.isEmpty()) return errorResult(why);
+        }
     }
     if (pointTo >= 0) doc->setShownPoint(pointTo);
     if (shownTo >= 0) doc->setShownTime(shownTo);
