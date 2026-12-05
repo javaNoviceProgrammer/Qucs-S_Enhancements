@@ -21,6 +21,7 @@
 #include "misc.h"
 
 #include <cmath>
+#include <QRegularExpression>
 
 Source_ac::Source_ac()
 {
@@ -109,18 +110,12 @@ QString Source_ac::ngspice_netlist()
     // Get source parameters
     // Z with its scale (50 Ohm, 0.05 kOhm, 1k) by its value - normalize_value()
     // gives "0.05k", which toDouble() reads as 0, and ngspice aborts the
-    // S-parameter analysis with z0 0 -; a parameter by its name, for
-    // ngspice to evaluate.
-    const QString zText = getProperty("Z")->Value.trimmed();
-    const bool zNumber = !zText.isEmpty() && (zText.at(0).isDigit() || zText.at(0) == QLatin1Char('.'));
+    // S-parameter analysis with z0 0 -; a parameter or an expression in
+    // braces, for ngspice to evaluate.
     double z0 = 0;
-    if (zNumber) {
-        double number = 0, factor = 1;
-        QString unit;
-        misc::str2num(zText, number, unit, factor);
-        z0 = number * factor;
-    }
-    const QString z0Value = zNumber ? QString::number(z0, 'g', 12) : QStringLiteral("{%1}").arg(zText);
+    QString zExpression;
+    const bool zNumber = impedanceOf(getProperty("Z")->Value, &z0, &zExpression);
+    const QString z0Value = zNumber ? QString::number(z0, 'g', 12) : QStringLiteral("{%1}").arg(zExpression);
     QString pVal = getProperty("P")->Value.trimmed();
     QString f = spicecompat::normalize_value(getProperty("f")->Value);
 
@@ -156,7 +151,7 @@ QString Source_ac::ngspice_netlist()
       // P or Z is a parameter name — emit a .PARAM expression and reference it
       // vamp = 2*sqrt(2) * sqrt(z0/1000) * 10^(P/20)
       vamp = QStringLiteral("'2*sqrt(2)*sqrt(%1/1000)*pow(10,(%2)/20)'")
-                 .arg(zNumber ? z0Value : QStringLiteral("(%1)").arg(zText),
+                 .arg(zNumber ? z0Value : QStringLiteral("(%1)").arg(zExpression),
                       isNumeric ? spicecompat::normalize_value(pVal) : pVal);
       s += QStringLiteral(" dc 0 ac %1").arg(vamp);
       if (en_tran){
@@ -168,6 +163,25 @@ QString Source_ac::ngspice_netlist()
     s += QStringLiteral(" z0 %1").arg(z0Value);
     s += "\n";
     return s;
+}
+
+bool Source_ac::impedanceOf(const QString& z, double* ohm, QString* expression)
+{
+    const QString text = z.trimmed();
+    // All of it a number, a scale and Ohm: what misc::str2num() reads whole.
+    static const QRegularExpression number(
+        QStringLiteral("^[+-]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*[TGMkcmunpf]?\\s*(?:Ohm|ohm)?$"));
+    if (text.isEmpty() || number.match(text).hasMatch()) {
+        double value = 0, factor = 1;
+        QString unit;
+        if (!text.isEmpty()) misc::str2num(text, value, unit, factor);
+        *ohm = value * factor;
+        expression->clear();
+        return true;
+    }
+    *ohm = 0;
+    *expression = text.startsWith(QLatin1Char('{')) && text.endsWith(QLatin1Char('}')) ? text.mid(1, text.size() - 2).trimmed() : text;
+    return false;
 }
 
 QString Source_ac::xyce_netlist()
