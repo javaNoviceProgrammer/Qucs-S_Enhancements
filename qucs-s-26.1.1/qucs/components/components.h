@@ -37,6 +37,7 @@
 #include "subcircuit.h"
 #include "sparamfile.h"
 #include "touchstone_nport.h"
+#include "touchstone_xfer.h"
 #include "equation.h"
 #include "attenuator.h"
 #include "amplifier.h"

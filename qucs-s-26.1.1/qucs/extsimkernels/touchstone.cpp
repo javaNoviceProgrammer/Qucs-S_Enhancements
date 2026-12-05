@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
+#include <QStandardPaths>
 #include <QTextStream>
 
 namespace qucs_s::touchstone {
@@ -24,6 +25,7 @@ namespace qucs_s::touchstone {
 namespace {
 
 const QString kMarker = QStringLiteral("* qucs-s touchstone: ");
+const QString kRefusal = QStringLiteral("* qucs-s refused: ");
 
 // A keyword line's name, lower case, inner blanks collapsed: "[Number  of
 // Ports] 2" -> "number of ports", and the rest of the line after "]".
@@ -137,6 +139,21 @@ QString marker(const QString& line)
     return kMarker + QStringLiteral("| ") + line + QLatin1Char('\n');
 }
 
+QString refusal(const QString& why)
+{
+    QString line = why;
+    line.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    return kRefusal + line + QLatin1Char('\n');
+}
+
+QStringList refusals(const QString& netlist)
+{
+    QStringList out;
+    for (const QString& line : netlist.split(QLatin1Char('\n')))
+        if (line.startsWith(kRefusal)) out << line.mid(kRefusal.size()).trimmed();
+    return out;
+}
+
 QString quoted(const QString& path)
 {
     QString p = path;
@@ -177,9 +194,7 @@ QString controlLines(const QString& netlist, const QString& workdir, QStringList
             if (!QFile::copy(QDir::fromNativeSeparators(source), target)) {
                 const QString why = QStringLiteral("cannot read the Touchstone file %1").arg(source);
                 if (errors != nullptr) *errors << why;
-                QString said = why;
-                said.replace(QLatin1Char('"'), QLatin1Char('\''));
-                out += QStringLiteral("echo \"Error: %1\"\n").arg(said);
+                out += refusal(why);
                 continue;
             }
             QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner | QFileDevice::ReadOwner);
@@ -187,6 +202,72 @@ QString controlLines(const QString& netlist, const QString& workdir, QStringList
         out += line + QLatin1Char('\n');
     }
     return out;
+}
+
+int widestDataLine(const QString& file, int* line)
+{
+    if (line != nullptr) *line = 0;
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
+    QTextStream in(&f);
+    QString text;
+    int number = 0, widest = 0;
+    bool data = false;   // past the option line
+    while (in.readLineInto(&text)) {
+        ++number;
+        const qsizetype bang = text.indexOf(QLatin1Char('!'));
+        if (bang >= 0) text.truncate(bang);
+        const QString t = text.trimmed();
+        if (!data) {
+            data = t.startsWith(QLatin1Char('#'));
+            continue;
+        }
+        int count = 0;
+        for (const QString& word : t.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            word.toDouble(&ok);
+            if (!ok) break;
+            ++count;
+        }
+        if (count > widest) {
+            widest = count;
+            if (line != nullptr) *line = number;
+        }
+    }
+    return widest;
+}
+
+QString codeModelMarker()
+{
+    return QStringLiteral("* qucs-s codemodel: analog.cm\n");
+}
+
+QString analogCodeModel(const QString& ngspice)
+{
+    QStringList folders;
+    const QString lib = qEnvironmentVariable("SPICE_LIB_DIR");
+    if (!lib.isEmpty()) folders << lib + QStringLiteral("/codemodels");
+    QString exe = ngspice.trimmed();
+    if (!exe.isEmpty() && !QFileInfo(exe).isAbsolute() && !exe.contains(QLatin1Char('/')) && !exe.contains(QLatin1Char('\\')))
+        exe = QStandardPaths::findExecutable(exe);
+    if (!exe.isEmpty()) {
+        QStringList bins{QFileInfo(exe).absolutePath()};
+        const QString real = QFileInfo(exe).canonicalFilePath();   // (a link to it: where it is)
+        if (!real.isEmpty() && QFileInfo(real).absolutePath() != bins.first()) bins << QFileInfo(real).absolutePath();
+        for (const QString& bin : bins) folders << bin + QStringLiteral("/codemodels") << bin + QStringLiteral("/../lib/ngspice");
+    }
+    for (const QString& folder : folders) {
+        const QFileInfo cm(QDir(folder).filePath(QStringLiteral("analog.cm")));
+        if (cm.isFile()) return QDir::cleanPath(cm.absoluteFilePath());
+    }
+    return QString();
+}
+
+QString spiceinitLines(const QString& netlist, const QString& ngspice)
+{
+    if (!netlist.contains(codeModelMarker())) return QString();
+    const QString cm = analogCodeModel(ngspice);
+    return cm.isEmpty() ? QString() : QStringLiteral("codemodel %1\n").arg(quoted(cm));
 }
 
 } // namespace qucs_s::touchstone

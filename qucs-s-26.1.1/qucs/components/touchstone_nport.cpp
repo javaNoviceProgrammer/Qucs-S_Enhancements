@@ -150,8 +150,7 @@ QString TouchstoneNport::spice_netlist(spicecompat::SpiceDialect dialect)
     const QString module = QFileInfo(copy).completeBaseName();
     const bool osdi = options.startsWith(QLatin1String("-osdi"));
     if (options.isEmpty()) {
-        why.replace(QLatin1Char('"'), QLatin1Char('\''));
-        s += ts::marker(QStringLiteral("echo \"Error: %1: %2\"").arg(Name, why));
+        s += ts::refusal(QStringLiteral("%1: %2").arg(Name, why));
     } else {
         s += ts::marker(QStringLiteral("pre_snp %1 %2%3").arg(options, ts::quoted(copy), osdi ? QLatin1Char(' ') + module : QString()),
                         copy, file);
