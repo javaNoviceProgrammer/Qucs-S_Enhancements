@@ -2995,29 +2995,29 @@ private slots:
             QDir(folder).removeRecursively();
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 2}, {"animation", "made_3d/a/beam.png"}});
             QVERIFY2(!failed(r) && QFileInfo(QDir(folder).filePath(QStringLiteral("a/beam.png"))).size() > 0, qPrintable(text(r)));
-            // (Refused by the animation itself - the geometry shown, nothing
-            // to animate -: no folder left behind.)
-            const QString left = QDir(QFileInfo(file).absolutePath()).filePath(QStringLiteral("left_3d"));
-            QDir(left).removeRecursively();
-            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"show", "geometry"}, {"animation", "left_3d/b/beam.png"}});
-            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("Nothing to animate")) && !QFileInfo::exists(left), qPrintable(text(r)));
             // (In a folder it may not write in - the folder itself, or one
             // to be made in it -: refused with nothing moved or made, each
-            // said as it is. Where a read-only folder is written in all the
-            // same - as root, or on Windows -, not asked: not skipped, the
-            // rest of this test still to run.)
-            const QString ro = QDir(QFileInfo(file).absolutePath()).filePath(QStringLiteral("ro_3d"));
+            // said as it is, the read-only folder named. Asked while what is
+            // shown animates, so that past the check the file would be
+            // written. Where a read-only folder is written in all the same -
+            // as root -, not asked: not skipped, the rest of this test still
+            // to run.)
+            const QString beside = QFileInfo(file).absolutePath();
+            const QString ro = QDir(beside).filePath(QStringLiteral("ro_3d"));
             QDir(ro).removeRecursively();
             QVERIFY(QDir().mkpath(ro));
             QFile::setPermissions(ro, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
             const bool readOnly = !QFileInfo(ro).isWritable();
             const int pointNow = doc->shownPoint(), timeNow = doc->shownTime();
             const QFileDevice::Permissions all = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+            const QString notWritten = QDir::toNativeSeparators(ro) + QStringLiteral(" is not a folder it may write in - the animation is not written.");
             if (readOnly) {
-                for (const auto& [name, said] : {std::pair{QStringLiteral("ro_3d/x.png"), QStringLiteral("ro_3d is not a folder it may write in")},
-                                                 std::pair{QStringLiteral("ro_3d/sub/x.png"), QStringLiteral("cannot be made: ")}}) {
+                for (const auto& [name, said] :
+                     {std::pair{QStringLiteral("ro_3d/x.png"), notWritten},
+                      std::pair{QStringLiteral("ro_3d/sub/x.png"),
+                                QStringLiteral("The folder %1 cannot be made: %2").arg(QDir::toNativeSeparators(QDir(ro).filePath(QStringLiteral("sub"))), notWritten)}}) {
                     r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 1}, {"animation", name}});
-                    const bool kept = failed(r) && text(r).contains(said) && !text(r).contains(QStringLiteral("ro_3d cannot be made"))
+                    const bool kept = failed(r) && text(r).contains(said) && (name.contains(QStringLiteral("sub")) || !text(r).contains(QStringLiteral("cannot be made")))
                                       && doc->shownPoint() == pointNow && doc->shownTime() == timeNow && QDir(ro).isEmpty();
                     if (!kept) QFile::setPermissions(ro, all);
                     QVERIFY2(kept, qPrintable(QStringLiteral("%1: %2, %3 shown: %4").arg(name).arg(doc->shownPoint()).arg(doc->shownTime()).arg(text(r))));
@@ -3025,6 +3025,27 @@ private slots:
             }
             QFile::setPermissions(ro, all);
             QDir(ro).removeRecursively();
+            // (A link to nothing as its folder: refused as one it may not
+            // write in, before the view moves - not passed for the folder
+            // above it. Where no such link is made, not asked.)
+            const QString dangle = QDir(beside).filePath(QStringLiteral("dangle_3d"));
+            const QString nowhere = QDir(beside).filePath(QStringLiteral("nowhere_3d"));
+            QFile::remove(dangle);
+            QDir(nowhere).removeRecursively();
+            if (QFile::link(nowhere, dangle) && QFileInfo(dangle).isSymLink()) {
+                r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"mode", 1}, {"animation", "dangle_3d/z.png"}});
+                const bool kept = failed(r) && text(r).contains(QDir::toNativeSeparators(dangle) + QStringLiteral(" is not a folder it may write in"))
+                                  && doc->shownPoint() == pointNow && doc->shownTime() == timeNow && !QFileInfo::exists(nowhere);
+                QFile::remove(dangle);
+                QDir(nowhere).removeRecursively();
+                QVERIFY2(kept, qPrintable(QStringLiteral("%1, %2 shown: %3").arg(doc->shownPoint()).arg(doc->shownTime()).arg(text(r))));
+            }
+            // (Refused by the animation itself - the geometry shown, nothing
+            // to animate -: no folder left behind.)
+            const QString left = QDir(beside).filePath(QStringLiteral("left_3d"));
+            QDir(left).removeRecursively();
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"point", 1}, {"show", "geometry"}, {"animation", "left_3d/b/beam.png"}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("Nothing to animate")) && !QFileInfo::exists(left), qPrintable(text(r)));
         }
         // A Frequency Domain step, then at rest: 'time' refused as a study
         // in frequency's, no modes named.
