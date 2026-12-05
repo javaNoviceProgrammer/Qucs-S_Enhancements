@@ -92,6 +92,13 @@ QString copyMarker(const QString& copy, const QString& source);
 /// one could not be.
 bool copyFiles(const QString& netlist, const QString& folder, QStringList* errors = nullptr);
 
+/// Removes from \a folder's touchstone/ the copies and fits (ts_<hash>.*)
+/// \a netlist does not read that have not changed for \a ageSeconds - an
+/// edited file's old copies, which would pile up there; the recent ones
+/// may be another schematic's, in a run going on in the same folder.
+/// The number of files removed.
+int pruneCopies(const QString& folder, const QString& netlist, qint64 ageSeconds = 24 * 3600);
+
 /// Whether \a file has noise parameters after its network data: a
 /// Touchstone 2 [Noise Data] block, or the rows of a Touchstone 1 two-port
 /// file whose frequency falls back to the last network frequency or
@@ -132,7 +139,9 @@ int widestDataLine(const QString& file, int* line = nullptr);
 
 /// The number of the first blank line of \a file that falls inside one
 /// frequency's rows - after a count of data numbers that is not a
-/// multiple of \a span (1 + 2 N^2) - or 0 when there is none.
+/// multiple of \a span (1 + 2 N^2) - or 0 when there is none. The
+/// network data alone: a two-port's noise rows (a frequency at the last
+/// one or below), which xfer does not read, end the search.
 int blankLineInsideFrame(const QString& file, int span);
 
 /// The marker a block writes when it needs XSPICE's analog code models

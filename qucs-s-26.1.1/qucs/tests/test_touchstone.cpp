@@ -17,8 +17,10 @@
  * (at your option) any later version.
  */
 #include <QtTest>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QTableWidget>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -37,6 +39,7 @@
 #include "schematic.h"
 #include "simulationconsole.h"
 #include "components/component.h"
+#include "components/componentdialog.h"
 #include "components/touchstone_nport.h"
 #include "components/touchstone_xfer.h"
 #include "components/touchstone_data.h"
@@ -481,6 +484,34 @@ private slots:
         QVERIFY(QFileInfo(work + "/touchstone/ro.s2p").isWritable());
         QVERIFY(ts::copyInto(path("ro.s2p"), "touchstone/ro.s2p", work));
         QFile::setPermissions(path("ro.s2p"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+        // Old copies and fits the netlist does not read go; the ones it
+        // reads, and recent ones (another schematic's run), stay.
+        const QString prune = path("prune");
+        QVERIFY(QDir().mkpath(prune + "/touchstone"));
+        const QDateTime old = QDateTime::currentDateTime().addDays(-2);
+        for (const char* f : {"ts_aaaaaaaaaaaa.s2p", "ts_aaaaaaaaaaaa.nport", "ts_bbbbbbbbbbbb.s2p", "ts_cccccccccccc.s2p", "other.txt"}) {
+            const QString name = prune + "/touchstone/" + QLatin1String(f);
+            QVERIFY(write(name, "x"));
+            if (QLatin1String(f) != QLatin1String("ts_cccccccccccc.s2p")) {
+                QFile touched(name);
+                QVERIFY(touched.open(QIODevice::ReadWrite) && touched.setFileTime(old, QFileDevice::FileModificationTime));
+            }
+        }
+        // A copy of a file untouched for days is itself dated now.
+        QVERIFY(write(prune + "/old_source.s2p", rcTouchstone1()));
+        {
+            QFile source(prune + "/old_source.s2p");
+            QVERIFY(source.open(QIODevice::ReadWrite) && source.setFileTime(old, QFileDevice::FileModificationTime));
+        }
+        QVERIFY(ts::copyInto(prune + "/old_source.s2p", "touchstone/ts_dddddddddddd.s2p", prune));
+        QVERIFY(QFileInfo(prune + "/touchstone/ts_dddddddddddd.s2p").lastModified() > QDateTime::currentDateTime().addSecs(-3600));
+        QCOMPARE(ts::pruneCopies(prune, ts::copyMarker("touchstone/ts_bbbbbbbbbbbb.s2p", path("rc.s2p"))), 2);
+        QVERIFY(QFile::exists(prune + "/touchstone/ts_dddddddddddd.s2p"));
+        QVERIFY(!QFile::exists(prune + "/touchstone/ts_aaaaaaaaaaaa.s2p") && !QFile::exists(prune + "/touchstone/ts_aaaaaaaaaaaa.nport"));
+        QVERIFY(QFile::exists(prune + "/touchstone/ts_bbbbbbbbbbbb.s2p"));
+        QVERIFY(QFile::exists(prune + "/touchstone/ts_cccccccccccc.s2p"));
+        QVERIFY(QFile::exists(prune + "/touchstone/other.txt"));
     }
 
     // The component: ngspice only, in the file components; its options.
@@ -572,6 +603,43 @@ private slots:
         QCOMPARE(find(again.get(), "N1")->Ports.size(), 3);
         QCOMPARE(find(again.get(), "N3")->Props.back()->Value, QString("5"));
 
+        // Picked in the component dialog: the file's count, unless Ports
+        // is changed too.
+        {
+            auto* n2d = n2;
+            QVERIFY(write(path("six.s6p"), "# Hz S RI R 50\n"));
+            ComponentDialog dialog(n2d, doc.get());
+            QLineEdit* fileEdit = nullptr;
+            for (QLineEdit* e : dialog.findChildren<QLineEdit*>())
+                if (e->text() == "four.ts") fileEdit = e;
+            QVERIFY(fileEdit != nullptr);
+            fileEdit->setText("six.s6p");
+            QVERIFY(QMetaObject::invokeMethod(&dialog, "slotApplyButton"));
+            n2d = dynamic_cast<TouchstoneNport*>(find(doc.get(), "N2"));
+            QVERIFY(n2d != nullptr);
+            QCOMPARE(n2d->Props.back()->Value, QString("6"));
+            QCOMPARE(n2d->Ports.size(), 7);
+            ComponentDialog again(n2d, doc.get());
+            QLineEdit* fileAgain = nullptr;
+            for (QLineEdit* e : again.findChildren<QLineEdit*>())
+                if (e->text() == "six.s6p") fileAgain = e;
+            QTableWidgetItem* portsAgain = nullptr;   // a plain cell of the table
+            for (QTableWidget* table : again.findChildren<QTableWidget*>())
+                for (int row = 0; row < table->rowCount(); ++row)
+                    if (table->item(row, 0) != nullptr && table->item(row, 0)->text() == "Ports")
+                        portsAgain = table->item(row, 1);
+            QVERIFY(fileAgain != nullptr && portsAgain != nullptr);
+            QCOMPARE(portsAgain->text(), QString("6"));
+            fileAgain->setText("four.ts");
+            portsAgain->setText("5");
+            QVERIFY(QMetaObject::invokeMethod(&again, "slotApplyButton"));
+            n2d = dynamic_cast<TouchstoneNport*>(find(doc.get(), "N2"));
+            QCOMPARE(n2d->Props.back()->Value, QString("5"));
+            n2d->Props.back()->Value = "4";
+            doc->recreateComponent(n2d);
+            n2 = n2d;
+        }
+
         // A file picked: its count, the pins with it.
         QVERIFY(n1->takePortsFromFile());
         doc->recreateComponent(n1);
@@ -615,11 +683,16 @@ private slots:
         QVERIFY2(net.contains(QStringLiteral("\n* qucs-s copy: %1 <- %2\n").arg(copy, QDir::toNativeSeparators(QFileInfo(path("rc.s2p")).canonicalFilePath()))),
                  qPrintable(net));
         QVERIFY(!QFile::exists(path("work/" + copy)));
-        // A netlist saved elsewhere gets the copies beside it.
+        // A netlist saved for the user (Save netlist, -n) gets the copies
+        // beside it; one written to be read (get_netlist's, a probe's)
+        // does not.
         {
             Ngspice kernel(doc.get());
             kernel.setWorkdir(path("work"));
-            QVERIFY(QDir().mkpath(path("export")));
+            QVERIFY(QDir().mkpath(path("export")) && QDir().mkpath(path("scratchnet")));
+            kernel.SaveNetlist(path("scratchnet/net.cir"), false);
+            QVERIFY(!QFile::exists(path("scratchnet/" + copy)));
+            kernel.setTouchstoneCopiesBeside(true);
             kernel.SaveNetlist(path("export/net.cir"), false);
             QCOMPARE(read(path("export/" + copy)), rcTouchstone1());
             QVERIFY(!QFile::exists(path("work/" + copy)));
@@ -869,6 +942,15 @@ private slots:
         QVERIFY(write(path("split.s3p"), "# Hz S RI R 50\n1e6 1 0 0 0 0 0\n 0 0 1 0 0 0\n\n 0 0 0 0 1 0\n"));
         QCOMPARE(ts::blankLineInsideFrame(path("split.s3p"), 19), 4);
         QCOMPARE(ts::blankLineInsideFrame(path("nowhere.s3p"), 19), 0);
+        // A two-port's noise rows, which xfer does not read: a blank line
+        // after them (5 k numbers, no multiple of 9) or among them is no
+        // blank line inside a frequency's rows.
+        QVERIFY(write(path("rc_noise_blank.s2p"), rcTouchstone1() + kNoiseRows + "\n"));
+        QCOMPARE(ts::blankLineInsideFrame(path("rc_noise_blank.s2p"), 9), 0);
+        QVERIFY(write(path("rc_noise_gap.s2p"), rcTouchstone1() + "1e5 1.5 0.2 30 0.4\n\n1e6 1.8 0.25 45 0.45\n"));
+        QCOMPARE(ts::blankLineInsideFrame(path("rc_noise_gap.s2p"), 9), 0);
+        QVERIFY(write(path("rc_split.s2p"), "# Hz S RI R 50\n1e6 1 0 0 0\n\n0 0 1 0\n"));
+        QCOMPARE(ts::blankLineInsideFrame(path("rc_split.s2p"), 9), 3);
 
         const QByteArray saved = qgetenv("SPICE_LIB_DIR");
         qunsetenv("SPICE_LIB_DIR");
@@ -978,6 +1060,8 @@ private slots:
         QVERIFY(refused("indented.s2p", "the option line of indented.s2p starts after blanks"));
         QVERIFY(refused("split.s3p", "line 4 of split.s3p is blank inside one frequency's rows"));
         set("File", "gap.s3p");
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
+        set("File", "rc_noise_blank.s2p");
         QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "rc.s2p");
         for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get())) QVERIFY2(!i.message.startsWith("XF1"), qPrintable(i.message));
@@ -1447,6 +1531,13 @@ private slots:
         QVERIFY2(!exported.value("isError").toBool(), qPrintable(QucsControl::textOf(exported)));
         QCOMPARE(read(path("exported/" + copy)), read(path("rc_tools.s2p")));
         QVERIFY(!QFile::exists(QDir(work).filePath(copy)));
+        QVERIFY(!QucsControl::textOf(exported).contains("not copied"));
+        // A copy that cannot be made there (a file named touchstone): said.
+        QVERIFY(QDir().mkpath(path("exported2")) && write(path("exported2/touchstone"), "a file"));
+        const QJsonObject blocked = control->callNow("export_netlist", {{"path", file}, {"save_as", path("exported2/tools.cir")}});
+        QVERIFY2(!blocked.value("isError").toBool() && QucsControl::textOf(blocked).contains("not copied")
+                     && QucsControl::textOf(blocked).contains("cannot copy the Touchstone file "),
+                 qPrintable(QucsControl::textOf(blocked)));
         // edit_component giving a file: its port count comes with it,
         // unless Ports is given too.
         QVERIFY(write(path("three_ports.s3p"), "# Hz S RI R 50\n"));

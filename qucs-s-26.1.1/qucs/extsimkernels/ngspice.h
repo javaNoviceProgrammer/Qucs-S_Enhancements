@@ -49,6 +49,8 @@ private:
     QList<QPair<QString, QString>> a_touchstoneExports;
     /// The run was stopped (killThemAll()): its exports are not copied.
     bool a_stopped = false;
+    /// SaveNetlist() puts the Touchstone copies beside the netlist.
+    bool a_copiesBeside = false;
 
     bool checkNodeNames(QStringList &incompat);
     QString getParentSWPscript(Component *pc_swp, QString sim, bool before, bool &hasDblSWP);
@@ -100,6 +102,11 @@ public:
     /// The Touchstone files the last netlist's SP simulations write: the
     /// name in the work folder, and where it is copied after the run.
     const QList<QPair<QString, QString>>& touchstoneExports() const { return a_touchstoneExports; }
+    /// Whether SaveNetlist() puts the Touchstone copies the netlist reads
+    /// beside it (touchstone/ts_<hash>.*), so ngspice can run it there: a
+    /// netlist saved for the user (Save netlist, -n), not one written to
+    /// be read and thrown away.
+    void setTouchstoneCopiesBeside(bool on) { a_copiesBeside = on; }
 
 protected:
     void createNetlist(
