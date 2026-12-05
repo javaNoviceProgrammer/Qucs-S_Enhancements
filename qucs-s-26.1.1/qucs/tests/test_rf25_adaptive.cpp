@@ -390,6 +390,35 @@ void TestRf25Adaptive::aCalibrationIsReadBetweenItsFrequencies()
     // A calibration of every frequency already: as it is.
     const rf::Calibration again = rf::calibrationAt(all, sweep);
     QCOMPARE(again.gamma, all.gamma);
+    // Solved at 0 Hz too, as calibrate() solves it - the line's impedance
+    // infinite there, its resistance a metre in series -: 0 Hz kept as it
+    // was, out of the fit, which reads the rest as before.
+    rf::Calibration dc;
+    dc.frequencies << 0;
+    dc.gamma << cd(0, 0);
+    dc.impedance << cd(std::numeric_limits<double>::infinity(), 0);
+    dc.discontinuity << std::array<cd, 4>{cd(1, 0), cd(0.01, 0), cd(0, 0), cd(1, 0)};
+    dc.series << 57.5;
+    dc.residual << 0;
+    dc.stripAt << 600;
+    for (int k = 0; k < c.frequencies.size(); ++k) {
+        dc.frequencies << c.frequencies[k];
+        dc.gamma << c.gamma[k];
+        dc.impedance << c.impedance[k];
+        dc.discontinuity << c.discontinuity[k];
+        dc.series << 0.0;
+        dc.residual << c.residual[k];
+        dc.stripAt << c.stripAt[k];
+    }
+    const rf::Calibration withDc = rf::calibrationAt(dc, QList<double>{0} + sweep);
+    QCOMPARE(withDc.series.size(), sweep.size() + 1);
+    QCOMPARE(withDc.series.first(), 57.5);
+    QVERIFY(std::isinf(withDc.impedance.first().real()));
+    QCOMPARE(withDc.discontinuity.first()[1], cd(0.01, 0));
+    for (int k = 0; k < sweep.size(); ++k) {
+        QCOMPARE(withDc.series.at(k + 1), 0.0);
+        QVERIFY2(std::abs(withDc.gamma.at(k + 1) - all.gamma.at(k)) <= 1e-9 * std::abs(all.gamma.at(k)), qPrintable(QString::number(k)));
+    }
 }
 
 void TestRf25Adaptive::reciprocityAndPassivityAreTakenOverEveryFrequency()
@@ -433,6 +462,13 @@ void TestRf25Adaptive::aSweepFromNoughtSolvesItAlone()
     QCOMPARE(a.wave.currents.first().at(0).at(0), cd(1, 0));
     QVERIFY2(std::isfinite(a.wave.asymmetry) && a.wave.asymmetry < 1e-9, qPrintable(QString::number(a.wave.asymmetry)));
     QVERIFY2(a.wave.lines.first().startsWith(QStringLiteral("At 0 Hz (DC)")), qPrintable(a.wave.lines.join(" | ")));
+    // (Said with 0 Hz counted: of the sweep's 201, in every round, and
+    //  among the frequencies solved.)
+    const QString said = a.wave.lines.join(QStringLiteral(" | "));
+    QVERIFY2(said.contains(QStringLiteral("%1 of the study's 201 frequencies solved, in %2 rounds; the other %3")
+                               .arg(a.solved.size()).arg(a.rounds).arg(201 - a.solved.size())),
+             qPrintable(said));
+    QVERIFY2(said.contains(QStringLiteral("Solved at 0, ")), qPrintable(said));
     // (The rest as a sweep from its first frequency above nought.)
     Solver rest{resonatorZ};
     const rf::Adapted b = rf::adaptiveSweep(sweep.mid(1), std::ref(rest));

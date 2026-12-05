@@ -3198,6 +3198,18 @@ private slots:
             const QJsonObject solved = call("rf25_solve", {{"path", ws + "/rf/gsg_idle.qrf25"}, {"solver", "full_wave"}, {"frequency", "10[GHz]"}}, 300000);
             QVERIFY2(!failed(solved) && text(solved).contains(QStringLiteral("T9 is named by no port's returns")), qPrintable(text(solved).left(3000)));
         }
+        // At 0 Hz (DC), asked of the full wave: solved, the metals'
+        // resistance alone - the quasi-static solve refuses it -; and the
+        // far field of that solve refused as of 0 Hz, not as no currents.
+        {
+            const QString gsg = ws + "/rf/gsg.qrf25";
+            const QJsonObject dc = call("rf25_solve", {{"path", gsg}, {"solver", "full_wave"}, {"frequency", "0"}}, 300000);
+            QVERIFY2(!failed(dc) && text(dc).contains(QStringLiteral("At 0 Hz (DC)")), qPrintable(text(dc).left(3000)));
+            const QJsonObject quasi = call("rf25_solve", {{"path", gsg}, {"solver", "quasi_static"}, {"frequency", "0"}}, 60000);
+            QVERIFY2(failed(quasi) && text(quasi).contains(QStringLiteral("above zero")), qPrintable(text(quasi)));
+            const QJsonObject far = call("rf25_farfield", {{"path", gsg}}, 60000);
+            QVERIFY2(failed(far) && text(far).contains(QStringLiteral("At 0 Hz nothing radiates")), qPrintable(text(far)));
+        }
         // fem_describe's format of an RF 2.5D model: by 'space', or of one named.
         for (const QJsonObject& asked : {QJsonObject{{"what", "format"}, {"space", "RF 2.5D"}},
                                          QJsonObject{{"what", "format"}, {"path", ws + "/rf/gsg.qrf25"}}}) {

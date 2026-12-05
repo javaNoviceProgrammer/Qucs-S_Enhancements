@@ -51,8 +51,8 @@ namespace {
 
 /// \a text as a number, the model's own parameters in scope, so that
 /// "800[um]" and a parameter's name both work. Nothing where it is no
-/// constant above zero.
-std::optional<double> positiveNumber(const QString& text, const RF25Doc& model)
+/// constant above zero - or, \a orNought, zero or above.
+std::optional<double> positiveNumber(const QString& text, const RF25Doc& model, bool orNought = false)
 {
     fem::Scope scope(&fem::Scope::builtins());
     for (const fem::Model::Parameter& param : model.model().parameters()) {
@@ -63,7 +63,8 @@ std::optional<double> positiveNumber(const QString& text, const RF25Doc& model)
     // (Finite too: "1/0" passed as above nought - the model's own readers
     //  refused it, this one, the tools' frequencies, lengths and impedances,
     //  did not; the review of 2ab0fd68.)
-    if (!given.isValid() || !given.isConstant() || !(given.constant() > 0) || !std::isfinite(given.constant())) return std::nullopt;
+    if (!given.isValid() || !given.isConstant() || !std::isfinite(given.constant())) return std::nullopt;
+    if (!(given.constant() > 0) && !(orNought && given.constant() == 0)) return std::nullopt;
     return given.constant();
 }
 
@@ -507,22 +508,27 @@ QJsonObject QucsControl::rf25Solve(const QJsonObject& args)
     }
     // The frequency asked after: of the losses for the quasi-static solve,
     // and for the full-wave one the one frequency solved.
+    // (The full wave's at 0 Hz too, DC: the metals' resistance alone.)
     double asked = 0;
+    bool frequencyGiven = false;
     if (args.contains(QLatin1String("frequency"))) {
-        const std::optional<double> given = positiveNumber(args.value(QLatin1String("frequency")).toString().trimmed(), *model);
-        if (!given) return errorResult(tr("'frequency' is a frequency above zero (\"10[GHz]\")."));
-        asked = *given;
+        const std::optional<double> f = positiveNumber(args.value(QLatin1String("frequency")).toString().trimmed(), *model, fullWave);
+        if (!f)
+            return errorResult(fullWave ? tr("'frequency' is a frequency, nought or above (\"10[GHz]\"; 0 for DC).")
+                                        : tr("'frequency' is a frequency above zero (\"10[GHz]\")."));
+        asked = *f;
+        frequencyGiven = true;
     }
     // (A quasi-static solve's too, where a dielectric is dispersive: taken
     //  there, not at the study's highest. Elsewhere it changes nothing, and
     //  a solve asked so still joins one going on.)
-    if (asked > 0 && (fullWave || model->model().stack().dispersive())) request.frequencies = {asked};
+    if (frequencyGiven && (fullWave || model->model().stack().dispersive())) request.frequencies = {asked};
     // A sweep's points added where its answer changes, or not, for this
     // solve alone: the study's "Add points where it changes" otherwise.
     if (args.contains(QLatin1String("adaptive"))) {
         if (!fullWave) return errorResult(tr("'adaptive' is the full-wave sweep's: the quasi-static solve reads every frequency from one solve."));
         request.adaptive = args.value(QLatin1String("adaptive")).toBool() ? 1 : 0;
-        if (request.adaptive > 0 && asked > 0)
+        if (request.adaptive > 0 && frequencyGiven)
             return errorResult(tr("'adaptive' adds points to the study's sweep; with 'frequency' there is one point to solve."));
     }
 
@@ -2231,6 +2237,11 @@ QJsonObject QucsControl::rf25FarField(const QJsonObject& args)
             && (k < 0 || (asked > 0 ? std::abs(wave->frequencies.at(i) - asked) < std::abs(wave->frequencies.at(k) - asked)
                                     : wave->frequencies.at(i) < wave->frequencies.at(k))))
             k = i;
+    // (A solve of 0 Hz alone kept its currents there: said as
+    //  antennaFiguresOf() says it, not as none kept.)
+    if (k < 0 && wave->nearestKept(0) >= 0)
+        return errorResult(tr("At 0 Hz nothing radiates: the far field is of a frequency above it, and this solve is of 0 Hz "
+                              "alone."));
     if (k < 0) return errorResult(tr("Its solve kept no currents, which the far field is of."));
     const Stack stack = model->model().solveStack();
     const QString others = args.value(QLatin1String("others")).toString().trimmed();

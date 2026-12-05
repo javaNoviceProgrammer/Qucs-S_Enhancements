@@ -119,8 +119,10 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
  * \a calibration, solved at some of \a sweep's frequencies, at every one of
  * them: its discontinuity, the line's propagation constant and impedance
  * each fitted rationally and read there; a strip's residual and length at a
- * frequency not solved the nearest solved one's. As it was where it already
- * has every frequency, or is not ok.
+ * frequency not solved the nearest solved one's. Its 0 Hz, where solved,
+ * is no part of the fit - the line's impedance is infinite there - and is
+ * kept as solved, with its line's resistance (Calibration::series). As it
+ * was where it already has every frequency, or is not ok.
  */
 Calibration calibrationAt(const Calibration& calibration, const QList<double>& sweep);
 

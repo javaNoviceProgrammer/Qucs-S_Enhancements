@@ -539,6 +539,11 @@ QString setUpSolve(SolveJob& job, const Model& model, const Processed& processed
             const int measuring = int(std::count_if(job.ports.cbegin(), job.ports.cend(), [](const FullWavePort& p) { return !p.lumped.on; }));
             if (measuring != 2)
                 return said(tr("A TRL calibration is of a two-port, and the model has %n port(s).", nullptr, measuring));
+            // (Refused before anything is solved: trlOn() refuses it after
+            //  the structure's whole sweep.)
+            if (std::any_of(job.frequencies.cbegin(), job.frequencies.cend(), [](double f) { return !(f > 0); }))
+                return said(tr("A TRL calibration reads its lines by their phase, and at 0 Hz they have none: take 0 Hz out "
+                               "of the sweep, or solve it without the calibration."));
             // (Its standards at every frequency: the study's adaptive sweep,
             //  on for a new study, set aside and said; asked of this solve
             //  alone, refused.)
