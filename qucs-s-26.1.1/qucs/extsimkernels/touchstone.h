@@ -146,6 +146,13 @@ int widestDataLine(const QString& file, int* line = nullptr);
 /// one or below), which xfer does not read, end the search.
 int blankLineInsideFrame(const QString& file, int span);
 
+/// The number of the first line of the two-port Touchstone 1 file \a file
+/// that holds five numbers before its noise rows, or 0 when there is none.
+/// ngspice's xfer takes a two-port's line of five numbers for its first
+/// noise row and reads no further: a frame written five and four numbers
+/// to a line ends the table there.
+int fiveNumberLine(const QString& file);
+
 /// The marker a block writes when it needs XSPICE's analog code models
 /// (analog.cm: xfer) loaded before the circuit is read.
 QString codeModelMarker();

@@ -464,6 +464,43 @@ int blankLineInsideFrame(const QString& file, int span)
     return 0;
 }
 
+int fiveNumberLine(const QString& file)
+{
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
+    QTextStream in(&f);
+    QString text;
+    int number = 0;
+    qint64 count = 0;
+    double frequency = 0;   // the last frame's
+    bool data = false;      // past the option line
+    while (in.readLineInto(&text)) {
+        ++number;
+        if (!data) {
+            data = text.section(QLatin1Char('!'), 0, 0).trimmed().startsWith(QLatin1Char('#'));
+            continue;
+        }
+        const qsizetype bang = text.indexOf(QLatin1Char('!'));
+        if (bang >= 0) text.truncate(bang);
+        int onLine = 0;
+        for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const double v = word.toDouble(&ok);
+            if (!ok) break;
+            // A frame's frequency at the last one or below: the noise rows,
+            // where xfer is right to stop.
+            if (count % 9 == 0) {
+                if (count > 0 && v <= frequency) return 0;
+                frequency = v;
+            }
+            ++count;
+            ++onLine;
+        }
+        if (onLine == 5) return number;
+    }
+    return 0;
+}
+
 QString codeModelMarker()
 {
     return QStringLiteral("* qucs-s codemodel: analog.cm\n");
