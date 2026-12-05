@@ -161,11 +161,64 @@ QString quoted(const QString& path)
     return QLatin1Char('\'') + p + QLatin1Char('\'');
 }
 
+bool copyInto(const QString& source, const QString& copy, const QString& workdir, QString* why)
+{
+    const QString target = QDir(workdir).filePath(copy);
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    // What an earlier run fitted from it goes too: a fit refused this time
+    // must not leave the last one to be simulated.
+    for (const QString& suffix : {QStringLiteral("nport"), QStringLiteral("va"), QStringLiteral("osdi")})
+        QFile::remove(withSuffix(target, suffix));
+    QFile::remove(target);
+    if (!QFile::copy(source, target)) {
+        if (why != nullptr) *why = QStringLiteral("cannot read the Touchstone file %1").arg(QDir::toNativeSeparators(source));
+        return false;
+    }
+    QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner | QFileDevice::ReadOwner);
+    return true;
+}
+
+bool hasNoiseData(const QString& file)
+{
+    const Header h = readHeader(file);
+    QFile f(file);
+    if (!h.readable || !f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+    QTextStream in(&f);
+    QString line;
+    if (h.version == 2) {
+        while (in.readLineInto(&line)) {
+            QString name, rest;
+            if (keyword(line.section(QLatin1Char('!'), 0, 0), &name, &rest) && name == QLatin1String("noise data")) return true;
+        }
+        return false;
+    }
+    if (h.ports != 2) return false;   // (Touchstone 1 has noise data for two-ports alone)
+    // The numbers after the option line, a frame of 9 a frequency: a
+    // frequency below the one before starts the noise rows.
+    QList<double> numbers;
+    bool data = false;
+    while (in.readLineInto(&line)) {
+        const QString t = line.section(QLatin1Char('!'), 0, 0).trimmed();
+        if (!data) {
+            data = t.startsWith(QLatin1Char('#'));
+            continue;
+        }
+        for (const QString& word : t.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const double v = word.toDouble(&ok);
+            if (!ok) break;
+            numbers << v;
+        }
+    }
+    for (qsizetype i = 9; i < numbers.size(); i += 9)
+        if (numbers.at(i) < numbers.at(i - 9)) return true;
+    return false;
+}
+
 QString controlLines(const QString& netlist, const QString& workdir, QStringList* errors)
 {
     QString out;
     QSet<QString> seen, copied;
-    const QDir work(workdir);
     for (const QString& raw : netlist.split(QLatin1Char('\n'))) {
         if (!raw.startsWith(kMarker)) continue;
         const QString body = raw.mid(kMarker.size());
@@ -184,20 +237,12 @@ QString controlLines(const QString& netlist, const QString& workdir, QStringList
         seen.insert(line);
         if (!copy.isEmpty() && !copied.contains(copy)) {
             copied.insert(copy);
-            const QString target = work.filePath(copy);
-            QDir().mkpath(QFileInfo(target).absolutePath());
-            // What an earlier run fitted from it goes too: a fit refused
-            // this time must not leave the last one to be simulated.
-            for (const QString& suffix : {QStringLiteral("nport"), QStringLiteral("va"), QStringLiteral("osdi")})
-                QFile::remove(withSuffix(target, suffix));
-            QFile::remove(target);
-            if (!QFile::copy(QDir::fromNativeSeparators(source), target)) {
-                const QString why = QStringLiteral("cannot read the Touchstone file %1").arg(source);
+            QString why;
+            if (!copyInto(QDir::fromNativeSeparators(source), copy, workdir, &why)) {
                 if (errors != nullptr) *errors << why;
                 out += refusal(why);
                 continue;
             }
-            QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner | QFileDevice::ReadOwner);
         }
         out += line + QLatin1Char('\n');
     }

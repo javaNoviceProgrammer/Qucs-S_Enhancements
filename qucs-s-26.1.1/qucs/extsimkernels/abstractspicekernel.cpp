@@ -168,6 +168,15 @@ bool AbstractSpiceKernel::checkGround()
     // A ground symbol that is not active (off or shorted) names no node
     // gnd in the netlist: it is no ground.
     if (!QucsSettings.RequireGround) return true;
+    // No circuit at all - a Touchstone data block reading a file, alone -:
+    // nothing to ground.
+    const bool circuit = std::ranges::any_of(a_schematic->a_DocComps, [](auto* c) {
+        return !c->isSimulation && !c->Ports.isEmpty() && c->isActive == COMP_IS_ACTIVE;
+    });
+    const bool data = std::ranges::any_of(a_schematic->a_DocComps, [](auto* c) {
+        return c->Model == QLatin1String(".SNP") && c->isActive == COMP_IS_ACTIVE;
+    });
+    if (!circuit && data) return true;
     return std::ranges::any_of(
         a_schematic->a_DocComps,
         [](auto* c) { return c->Model == "GND" && c->isActive == COMP_IS_ACTIVE; });

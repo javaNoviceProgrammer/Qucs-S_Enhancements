@@ -38,6 +38,7 @@
 #include "sparamfile.h"
 #include "touchstone_nport.h"
 #include "touchstone_xfer.h"
+#include "touchstone_data.h"
 #include "equation.h"
 #include "attenuator.h"
 #include "amplifier.h"

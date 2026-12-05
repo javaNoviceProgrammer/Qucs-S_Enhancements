@@ -20,6 +20,7 @@
 #include "components/component.h"
 #include "components/libcomp.h"
 #include "components/touchstone_xfer.h"
+#include "components/touchstone_data.h"
 #include "main.h"
 #include "extsimkernels/spicecompat.h"
 #include "optimization.h"
@@ -2477,10 +2478,11 @@ QList<Issue> check(Schematic* doc, bool run)
         // these said nothing at all - and for an SPfile it costs the whole
         // netlist, which came out empty with 0 errors and 0 warnings.
         if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport") || c->Model == QLatin1String("SnpXfer")
-            || c->Model == QLatin1String("SPICE") || c->Model == QLatin1String("Ifile")
+            || c->Model == QLatin1String(".SNP") || c->Model == QLatin1String("SPICE") || c->Model == QLatin1String("Ifile")
             || c->Model == QLatin1String("Vfile") || c->Model == QLatin1String("Verilog")) {
             const auto what = [&c]() -> QString {
-                if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport") || c->Model == QLatin1String("SnpXfer"))
+                if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport") || c->Model == QLatin1String("SnpXfer")
+                    || c->Model == QLatin1String(".SNP"))
                     return tr("S parameter file");
                 if (c->Model == QLatin1String("SPICE")) return tr("SPICE netlist");
                 if (c->Model == QLatin1String("Verilog")) return tr("Verilog file");
@@ -2508,6 +2510,13 @@ QList<Issue> check(Schematic* doc, bool run)
                     TouchstoneXfer::Setup setup;
                     QString why;
                     if (!xfer->setup(&setup, &why))
+                        errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
+                }
+                // A Touchstone data block rdsnp cannot be given as it is.
+                else if (auto* data = dynamic_cast<TouchstoneData*>(c); data != nullptr) {
+                    TouchstoneData::Reading reading;
+                    QString why;
+                    if (!data->reading(&reading, &why))
                         errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
                 }
             }
@@ -2732,7 +2741,13 @@ QList<Issue> check(Schematic* doc, bool run)
     if (!port && !doc->a_DocComps.empty()) {
         const Component* first = *doc->a_DocComps.begin();
         const QPoint where(first->cx, first->cy);
-        if (!ground && QucsSettings.RequireGround)
+        // (A Touchstone data block alone, no circuit: nothing to ground.)
+        const bool dataAlone = std::none_of(doc->a_DocComps.begin(), doc->a_DocComps.end(), [](const Component* c) {
+            return !c->isSimulation && !c->Ports.isEmpty() && c->isActive == COMP_IS_ACTIVE;
+        }) && std::any_of(doc->a_DocComps.begin(), doc->a_DocComps.end(), [](const Component* c) {
+            return c->Model == QLatin1String(".SNP") && c->isActive == COMP_IS_ACTIVE;
+        });
+        if (!ground && QucsSettings.RequireGround && !dataAlone)
             errors << Issue{Severity::Error,
                             groundByName ? tr("no ground symbol: the Simulators Settings require one (a net named 0 or gnd "
                                               "does not count)")
