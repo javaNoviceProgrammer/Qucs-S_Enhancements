@@ -1749,6 +1749,53 @@ private slots:
         QVERIFY(ts::readsAsPorts(path("gap.s3p"), 3));
         QVERIFY(!ts::readsAsPorts(path("gap.s3p"), 2));
         QVERIFY(!ts::readsAsPorts(path("nowhere.s2p"), 2));
+        // Two noise rows from the last network frequency: a two-port still.
+        QVERIFY(write(path("rc_noise_last2.txt"), rcTouchstone1() + "1e8 2.5 0.3 60 0.5\n2e8 2.6 0.3 61 0.5\n"));
+        QVERIFY(ts::readsAsPorts(path("rc_noise_last2.txt"), 2));
+        QVERIFY(ts::hasNoiseData(path("rc_noise_last2.txt"), 2));
+        // A count whose frames are whole frames of the file's - a one-port
+        // of 30 frequencies as a two-port, every third frequency rising; a
+        // two-port of 33 as a 7-port - is not the file's: its frames hold
+        // lines with a frequency in them.
+        QString onePort = "# Hz S RI R 50\n";   // a 100 Ohm resistor to ground
+        for (int i = 0; i < 30; ++i) onePort += QStringLiteral("%1 %2 0\n").arg(num(1e5 * std::pow(10.0, i / 10.0)), num(1.0 / 3));
+        QVERIFY(write(path("r_30.txt"), onePort));
+        QVERIFY(ts::readsAsPorts(path("r_30.txt"), 1));
+        QVERIFY(!ts::readsAsPorts(path("r_30.txt"), 2));
+        QVERIFY(!ts::readsAsPorts(path("r_30.txt"), 4));
+        QString two33 = "# Hz S RI R 50\n";
+        for (int i = 0; i < 33; ++i) {
+            const double f = 1e5 * std::pow(10.0, i / 10.0);
+            cplx s11, s21, s12, s22;
+            rcS(f, &s11, &s21, &s12, &s22);
+            two33 += QStringLiteral("%1 %2 %3 %4 %5 %6 %7 %8 %9\n")
+                         .arg(num(f), num(s11.real()), num(s11.imag()), num(s21.real()), num(s21.imag()), num(s12.real()),
+                              num(s12.imag()), num(s22.real()), num(s22.imag()));
+        }
+        QVERIFY(write(path("rc_33.txt"), two33));
+        QVERIFY(ts::readsAsPorts(path("rc_33.txt"), 2));
+        QVERIFY(!ts::readsAsPorts(path("rc_33.txt"), 7));
+        // A two-port's frame over two lines, the frequency and a pair on
+        // the first: still a two-port's.
+        QString wrapped;
+        for (const QString& line : rcTouchstone1().split('\n')) {
+            const QStringList w = line.split(' ', Qt::SkipEmptyParts);
+            if (w.size() == 9 && !line.startsWith('!') && !line.startsWith('#'))
+                wrapped += w.mid(0, 3).join(' ') + "\n  " + w.mid(3).join(' ') + "\n";
+            else
+                wrapped += line + "\n";
+        }
+        QVERIFY(write(path("rc_wrapped.txt"), wrapped));
+        QVERIFY(ts::readsAsPorts(path("rc_wrapped.txt"), 2));
+        QVERIFY(!ts::readsAsPorts(path("rc_wrapped.txt"), 1));
+        // No option line: read as rdsnp reads it (the specification's
+        // default), its noise rows found.
+        QString bare = rcTouchstone1();
+        bare.remove("# Hz S RI R 50\n");
+        QVERIFY(write(path("rc_bare.txt"), bare));
+        QVERIFY(ts::readsAsPorts(path("rc_bare.txt"), 2));
+        QVERIFY(write(path("rc_bare_noise.s2p"), bare + kNoiseRows));
+        QVERIFY(ts::hasNoiseData(path("rc_bare_noise.s2p")));
     }
 
     // The Touchstone data block's lines: rdsnp of the work folder's copy
@@ -1852,6 +1899,11 @@ private slots:
         for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
             erc |= i.severity == qucs_s::erc::Severity::Error && i.message.startsWith(why);
         QVERIFY(erc);
+        // A sweep that is not active runs nothing: nothing said.
+        find(doc.get(), "SW1")->isActive = COMP_IS_OPEN;
+        net = netlistOf(doc.get());
+        QVERIFY2(ts::refusals(net).isEmpty(), qPrintable(net));
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get())) QVERIFY2(!i.message.startsWith(why), qPrintable(i.message));
     }
 
     // A copy the run cannot make (a folder where it goes): the run refused,
