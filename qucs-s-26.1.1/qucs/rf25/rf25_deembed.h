@@ -96,6 +96,10 @@ struct Calibration {
     QList<std::array<Complex, 4>> discontinuity;
     QList<Complex> gamma;          ///< the line's propagation constant, 1/m
     QList<Complex> impedance;      ///< its impedance in the port's voltage and current, Ohm
+    /// Ohm/m: at 0 Hz, where the line is its metal's resistance alone - its
+    /// gamma nought and its impedance infinite -, that resistance a metre;
+    /// nought at every other frequency.
+    QList<double> series;
     double third = 0;              ///< the third strip's line, the layout's units, which checks the other two
     /// At each frequency asked, how far the strips taken there are from one
     /// line between two ends alike (the largest term of the difference over

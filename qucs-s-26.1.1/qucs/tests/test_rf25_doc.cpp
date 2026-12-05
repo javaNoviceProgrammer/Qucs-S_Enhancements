@@ -3219,18 +3219,29 @@ private slots:
             QVERIFY2(m.wave->warnings.filter(QStringLiteral("across instead")).size() == 1,
                      qPrintable(m.wave->warnings.join(" | ") + QStringLiteral(" || ") + m.mesh->lines.join(" | ")));
         }
-        // A sweep from nought, linear to 5 GHz in three points: its nought
-        // left out and said, solved at 2.5 and 5 GHz - it was refused as
-        // asking for no frequencies.
-        {
+        // A sweep from nought, linear to 5 GHz in three points: solved at
+        // nought too, as the metals' resistance alone - it was left out, and
+        // before that refused as asking for no frequencies. Its feeds
+        // calibrated there too, the strips' line its resistance alone.
+        for (const bool calibrate : {false, true}) {
             rf::Model zero = doc->model();
             zero.root.child(QStringLiteral("rf_study"))->props.insert(QStringLiteral("from"), QStringLiteral("0"));
-            for (rf::Node& port : zero.ports().children) port.props.insert(QStringLiteral("calibrate"), false);
+            for (rf::Node& port : zero.ports().children) port.props.insert(QStringLiteral("calibrate"), calibrate);
             rf::SolveJob job;
             const rf::ModelSolution m = rf::solveModel(job, zero, *read, QStringLiteral("strip.gds"), folder, wave);
             QVERIFY2(m.ok() && m.wave != nullptr, qPrintable(m.problem));
-            QCOMPARE(m.wave->frequencies, (QList<double>{2.5e9, 5e9}));
-            QVERIFY2(m.notes.join(' ').contains(QStringLiteral("nought, is left out")), qPrintable(m.notes.join(" | ")));
+            QCOMPARE(m.wave->frequencies, (QList<double>{0, 2.5e9, 5e9}));
+            QVERIFY2(m.wave->lines.join(' ').contains(QStringLiteral("At 0 Hz (DC) solved as the metals' resistance alone")),
+                     qPrintable(m.wave->lines.join(" | ")));
+            if (calibrate)
+                QVERIFY2(!m.wave->zSolved.isEmpty() && m.wave->lines.join(' ').contains(QStringLiteral("P1 de-embedded")),
+                         qPrintable(m.wave->lines.join(" | ")));
+            for (const QList<std::complex<double>>& row : m.wave->s.first())
+                for (const std::complex<double>& v : row) QVERIFY2(std::isfinite(std::abs(v)), qPrintable(m.wave->lines.join(" | ")));
+            // (A thru: through at 0 Hz all but whole, its Z open.)
+            QVERIFY2(std::abs(m.wave->s.first().at(1).at(0)) > 0.9, qPrintable(QString::number(std::abs(m.wave->s.first().at(1).at(0)))));
+            QVERIFY(std::isinf(m.wave->z.first().at(0).at(0).real()));
+            QVERIFY2(m.wave->gain <= 1e-6, qPrintable(QString::number(m.wave->gain)));
         }
         RF25Doc::SolveRequest quasi;
         quasi.solver = QStringLiteral("quasi_static");

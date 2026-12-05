@@ -81,6 +81,26 @@ Chain chainOf(const QList<QList<Complex>>& z)
     return {z11 / z21, (z11 * z22 - z12 * z21) / z21, 1.0 / z21, z22 / z21};
 }
 
+/// The same from its S, each port's waves into its own of \a r (Ohm, real):
+/// a thru at 0 Hz, whose Z is infinite.
+Chain chainOfScattering(const QList<QList<Complex>>& s, const QList<double>& r)
+{
+    const Complex s11 = s[0][0], s12 = s[0][1], s21 = s[1][0], s22 = s[1][1];
+    const double r1 = r.value(0, 50.0), r2 = r.value(1, 50.0), den = 2 * std::sqrt(r1 * r2);
+    return {r1 * ((1.0 + s11) * (1.0 - s22) + s12 * s21) / (den * s21),
+            r1 * r2 * ((1.0 + s11) * (1.0 + s22) - s12 * s21) / (den * s21),
+            ((1.0 - s11) * (1.0 - s22) - s12 * s21) / (den * s21),
+            r2 * ((1.0 - s11) * (1.0 + s22) + s12 * s21) / (den * s21)};
+}
+
+/// Whether every term of \a m is finite.
+bool finite(const QList<QList<Complex>>& m)
+{
+    return std::all_of(m.cbegin(), m.cend(), [](const QList<Complex>& row) {
+        return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(std::abs(v)); });
+    });
+}
+
 MatrixC matrixOf(const QList<QList<Complex>>& rows)
 {
     const int n = int(rows.size());
@@ -133,6 +153,7 @@ struct Strips {
     bool anchored = false;
     QList<Chain> error;            ///< the port's own discontinuity at each of them
     QList<Complex> gamma, impedance;
+    QList<double> series;          ///< Ohm/m, at 0 Hz: Calibration::series
     QList<double> residual;
     QList<double> halfWaves, gains;   ///< Hz
     QString problem;
@@ -196,8 +217,11 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
     out.at = frequencies;
     std::sort(out.at.begin(), out.at.end());
     out.at.erase(std::unique(out.at.begin(), out.at.end()), out.at.end());
-    out.anchored = out.anchor < out.at.first();
-    if (out.anchored) out.at.prepend(out.anchor);
+    // (Above 0 Hz: there the line has no phase - its metal's resistance
+    //  alone - and nothing is followed up from it.)
+    const auto above = std::upper_bound(out.at.begin(), out.at.end(), 0.0);
+    out.anchored = above != out.at.end() && out.anchor < *above;
+    if (out.anchored) out.at.insert(above, out.anchor);
 
     // The strips, a port at each end facing out, meshed as the structure
     // was so that the cells at a port are the cells at its own: a coplanar
@@ -276,7 +300,10 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
                               .arg(fw.problems.join(QLatin1Char(' ')));
             return out;
         }
-        for (const QList<QList<Complex>>& z : fw.z) chains[i] << chainOf(z);
+        // (From S where Z has an infinite term: at 0 Hz, where the strip is
+        //  a thru, no current back but along it.)
+        for (int k = 0; k < fw.z.size(); ++k)
+            chains[i] << (finite(fw.z.at(k)) || k >= fw.s.size() ? chainOf(fw.z.at(k)) : chainOfScattering(fw.s.at(k), fw.references));
         // (What makes a strip's answer doubtful is the calibration's too:
         //  a strip's GMRES short of its residual was taken as solved, unsaid.)
         for (const QString& w : fw.warnings) out.warnings << tr("A calibration strip %1 µm long: %2").arg(micronsText(l), w);
@@ -306,6 +333,24 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
         const Chain m = times(times(t[0], inverse(t[1])), t[0]);
         const Complex m11 = 0.5 * (m[0] + m[3]);
         const Chain e = {(m11 + 1.0) / 2.0, m[1] / (m11 + 1.0), m[2] / 2.0, Complex(1, 0)};
+        if (!(out.at.at(k) > 0)) {
+            // At 0 Hz the line is its metal's resistance alone - no field,
+            // no charge: no propagation constant and no impedance to it
+            // (gamma nought, Z infinite, their product its resistance a
+            // metre). That from the shorter strip, the third held to it.
+            const Chain l1 = times(times(inverse(e), t[0]), inverse(reversed(e)));
+            const Chain l3 = times(times(inverse(e), t[2]), inverse(reversed(e)));
+            const double r = l1[1].real() / length;
+            const Complex scale(r * length > 0 ? r * length : 1.0, 0);
+            out.residual << std::max(apart(l1, Chain{Complex(1, 0), Complex(r * length, 0), Complex(0, 0), Complex(1, 0)}, scale),
+                                     apart(l3, Chain{Complex(1, 0), Complex(r * third, 0), Complex(0, 0), Complex(1, 0)}, scale));
+            out.error << (offset > 0 ? times(e, Chain{Complex(1, 0), Complex(-r * offset * micrometre, 0), Complex(0, 0), Complex(1, 0)})
+                                     : e);
+            out.gamma << Complex(0, 0);
+            out.impedance << Complex(std::numeric_limits<double>::infinity(), 0);
+            out.series << r;
+            continue;
+        }
         const Chain l1 = times(times(inverse(e), t[0]), inverse(reversed(e)));
         const Chain l3 = times(times(inverse(e), t[2]), inverse(reversed(e)));
         const auto impedanceOf = [](const Chain& line) {
@@ -315,7 +360,7 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
         const Complex z1 = impedanceOf(l1), z3 = impedanceOf(l3);
         const Complex c = 0.5 * (l1[0] + l1[3]), s = 0.5 * (l1[2] * z1 + l1[1] / z1);
         Complex wave = std::log(c + s);   // gamma l
-        if (k > 0) {
+        if (previous > 0) {
             const double predicted = beta * out.at.at(k) / previous;
             wave += Complex(0, 2 * M_PI * std::round((predicted - wave.imag()) / (2 * M_PI)));
         }
@@ -364,6 +409,7 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
         out.error << (offset > 0 ? times(eLossless, lineOf(lossless, z, -offset * micrometre)) : eLossless);
         out.gamma << gamma;
         out.impedance << z;
+        out.series << 0.0;
     }
     return out;
 }
@@ -570,11 +616,13 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
             out.discontinuity << e;
             out.gamma << mix(s.gamma.at(k), o.gamma.at(j));
             out.impedance << mix(s.impedance.at(k), o.impedance.at(j));
+            out.series << (1 - weight) * s.series.at(k) + weight * o.series.at(j);
             ++blended;
         } else {
             out.discontinuity << s.error.at(k);
             out.gamma << s.gamma.at(k);
             out.impedance << s.impedance.at(k);
+            out.series << s.series.at(k);
         }
         out.residual << s.residual.at(k);
         out.stripAt << s.strip;
@@ -787,6 +835,14 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                             "the line its rows make begins; the line taken back from there to the face.")
                              .arg(offset, 0, 'g', 4);
     }
+    if (!(w > 0))
+        out.lines << tr("At 0 Hz: the line its metal's resistance alone, %1 Ohm/m; the port's own discontinuity %2 Ohm in "
+                        "series at the port%3.")
+                         .arg(figuresText(out.series.at(last), 4))
+                         .arg(figuresText(out.discontinuity.at(last)[1].real(), 3))
+                         .arg(out.residual.at(last) > kStripsAgree ? tr(" - neither to be trusted: the strips do not agree on one line there")
+                                                                   : QString());
+    else
     out.lines << tr("At %1 GHz: the line %2 Ohm, eps_eff %3, %4 dB/m; the port's own discontinuity %5 fF at its face and "
                     "%6 pH at the port%7.")
                      .arg(frequencies.at(last) / 1e9, 0, 'g', 4)
@@ -903,6 +959,7 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
             const bool given = each.impedance > 0 && each.eps > 0;
             Chain e = {Complex(1, 0), Complex(0, 0), Complex(0, 0), Complex(1, 0)};
             Complex gamma(0, w * std::sqrt(std::max(each.eps, 0.0)) / c0), impedance(each.impedance, 0);
+            double series = -1;   // Ohm/m: at 0 Hz, the feed's line's resistance; else none
             int i = -1;
             if (calibrated) {
                 i = each.calibration->indexOf(f);
@@ -911,7 +968,11 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                     return out;
                 }
                 e = each.calibration->discontinuity.at(i);
-                if (!given) {
+                if (!given && !(f > 0)) {
+                    // (At 0 Hz the line its metal's resistance alone:
+                    //  Calibration::series.)
+                    series = each.calibration->series.value(i);
+                } else if (!given) {
                     gamma = each.calibration->gamma.at(i);
                     impedance = each.calibration->impedance.at(i);
                     // A line gives nothing back: where the strips read it as
@@ -925,7 +986,9 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                     }
                 }
             }
-            const Chain total = each.shift != 0 ? times(e, lineOf(gamma, impedance, each.shift)) : e;
+            const Chain line = series >= 0 ? Chain{Complex(1, 0), Complex(series * each.shift, 0), Complex(0, 0), Complex(1, 0)}
+                                           : lineOf(gamma, impedance, each.shift);
+            const Chain total = each.shift != 0 ? times(e, line) : e;
             a(p) = total[0];
             b(p) = total[1];
             c(p) = total[2];
@@ -940,11 +1003,15 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                 said.longer = calibrated ? each.calibration->strip + each.calibration->length : 0;
                 said.coplanar = calibrated && each.calibration->feed.coplanar;
                 said.firstVia = calibrated ? each.calibration->feed.offset() : 0;
-                said.impedance = impedance;
-                said.epsEff = std::pow(gamma.imag() * c0 / w, 2);
+                said.impedance = series >= 0 ? Complex(std::numeric_limits<double>::infinity(), 0) : impedance;
+                // (At 0 Hz - the sweep that is of it alone - no phase, no
+                //  reactance: nought, and its resistances said.)
+                said.epsEff = w > 0 ? std::pow(gamma.imag() * c0 / w, 2) : given ? each.eps : 0.0;
                 said.alpha = gamma.real();
-                said.shuntC = e[2].imag() / w;
-                said.seriesL = e[1].imag() / w;
+                said.shuntC = w > 0 ? e[2].imag() / w : 0.0;
+                said.seriesL = w > 0 ? e[1].imag() / w : 0.0;
+                said.seriesR = e[1].real();
+                said.lineR = std::max(series, 0.0);
                 said.feedLength = solved.feeds.value(p).length;
                 if (calibrated) {
                     const Calibration& cal = *each.calibration;
@@ -990,14 +1057,19 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
         }
         out.s << rowsOf(s);
         // Z from it, R^1/2 (1 - S)^-1 (1 + S) R^1/2: none worth the name for
-        // a thru, whose S stands.
-        Eigen::VectorXd root(np);
-        for (int p = 0; p < np; ++p) root(p) = std::sqrt(out.references.at(p));
-        MatrixC minus = -s, plus = s;
-        minus.diagonal().array() += 1.0;
-        plus.diagonal().array() += 1.0;
-        const auto scale = root.cast<Complex>().asDiagonal();
-        out.z << rowsOf(scale * Eigen::PartialPivLU<MatrixC>(minus).solve(plus) * scale);
+        // a thru, whose S stands. (At 0 Hz with infinite terms between ports
+        // open there: impedanceOfScattering().)
+        if (!(f > 0)) {
+            out.z << impedanceOfScattering(rowsOf(s), out.references);
+        } else {
+            Eigen::VectorXd root(np);
+            for (int p = 0; p < np; ++p) root(p) = std::sqrt(out.references.at(p));
+            MatrixC minus = -s, plus = s;
+            minus.diagonal().array() += 1.0;
+            plus.diagonal().array() += 1.0;
+            const auto scale = root.cast<Complex>().asDiagonal();
+            out.z << rowsOf(scale * Eigen::PartialPivLU<MatrixC>(minus).solve(plus) * scale);
+        }
         const double largest = s.cwiseAbs().maxCoeff();
         if (largest > 0) out.asymmetry = std::max(out.asymmetry, (s - s.transpose()).cwiseAbs().maxCoeff() / largest);
         const Eigen::SelfAdjointEigenSolver<MatrixC> eig(s.adjoint() * s);
@@ -1016,10 +1088,15 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
         const QString plane = said.shift == 0 ? tr("at its face")
                                               : tr("moved %1 µm %2 from its face").arg(std::abs(said.shift) * 1e6, 0, 'g', 4)
                                                     .arg(said.shift > 0 ? tr("in") : tr("out"));
-        const QString line = tr("%1 a line of %2 Ohm, eps_eff %3")
-                                 .arg(said.givenLine ? tr("along a given line,") : tr("along"))
-                                 .arg(said.impedance.real(), 0, 'g', 4)
-                                 .arg(said.epsEff, 0, 'g', 4);
+        // (A sweep of 0 Hz alone: its feed's line its metal's resistance,
+        //  its own discontinuity a series resistance.)
+        const bool dc = !(solved.frequencies.at(top) > 0);
+        const QString line = dc && said.calibrated && !said.givenLine
+                                 ? tr("along its feed's line, its metal's resistance alone, %1 Ohm/m").arg(said.lineR, 0, 'g', 4)
+                                 : tr("%1 a line of %2 Ohm, eps_eff %3")
+                                       .arg(said.givenLine ? tr("along a given line,") : tr("along"))
+                                       .arg(said.impedance.real(), 0, 'g', 4)
+                                       .arg(said.epsEff, 0, 'g', 4);
         const QString gaining = gave.at(p) < 0 && said.shift != 0 ? tr(" - which its strips read as giving back up to %1 dB/m, their own ends "
                                                     "coupling past it, and which is moved along as losing nothing")
                                                      .arg(-20 / std::log(10.0) * gave.at(p), 0, 'g', 3)
@@ -1031,7 +1108,17 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                                             .arg(solved.frequencies.at(top) / 1e9, 0, 'g', 4)
                                             .arg(said.offFrom / 1e9, 0, 'g', 4)
                                       : QString();
-        if (said.calibrated)
+        if (said.calibrated && dc)
+            out.lines << tr("%1 de-embedded: its own discontinuity, %2 Ohm in series at the port at 0 Hz, taken out by two "
+                            "strips of its %3feed, %4 and %5 µm long; its reference plane %6%7%8.")
+                             .arg(solved.portNames.at(p))
+                             .arg(said.seriesR, 0, 'g', 3)
+                             .arg(said.coplanar ? tr("coplanar ") : QString())
+                             .arg(micronsText(said.length))
+                             .arg(micronsText(said.longer))
+                             .arg(plane, said.shift == 0 ? QString() : QStringLiteral(" ") + line)
+                             .arg(untrusted);
+        else if (said.calibrated)
             out.lines << tr("%1 de-embedded: its own discontinuity, %2 fF at its face and %3 pH at the port at %4 GHz, taken "
                             "out by two strips of its %5feed, %6 and %7 µm long; its reference plane %8%9%10%11.")
                              .arg(solved.portNames.at(p))

@@ -3077,7 +3077,15 @@ QStringList RF25Doc::fullWaveSummary() const
                                       ? tr(" - not to be trusted there: its strips do not agree on one line from %1 GHz")
                                             .arg(d.offFrom / 1e9, 0, 'g', 4)
                                       : QString();
-        if (d.calibrated && !d.givenLine)
+        if (d.calibrated && !d.givenLine && !std::isfinite(d.impedance.real()))
+            out << tr("%1 de-embedded: its own discontinuity taken out, %2 Ohm in series at 0 Hz, its reference plane %3; "
+                      "its feed's line its metal's resistance alone, %4 Ohm/m%5.")
+                       .arg(w.portNames.at(p))
+                       .arg(d.seriesR, 0, 'g', 3)
+                       .arg(plane)
+                       .arg(d.lineR, 0, 'g', 4)
+                       .arg(untrusted);
+        else if (d.calibrated && !d.givenLine)
             out << tr("%1 de-embedded: its own discontinuity taken out, its reference plane %2; its feed a line of %3 Ohm, "
                       "eps_eff %4 at %5 GHz%6.")
                        .arg(w.portNames.at(p), plane)
@@ -3387,6 +3395,8 @@ std::optional<EquivalentCircuit> RF25Doc::equivalentCircuit(QString* error, doub
     QList<QList<QList<std::complex<double>>>> s;
     for (int k = 0; k < a_fullWave->frequencies.size(); ++k) {
         const double f = a_fullWave->frequencies.at(k);
+        // (A sweep's 0 Hz left out: a circuit is fitted above it.)
+        if (!(f > 0)) continue;
         if (std::isfinite(from) && f < from * (1 - 1e-9)) continue;
         if (std::isfinite(to) && f > to * (1 + 1e-9)) continue;
         fs << f;

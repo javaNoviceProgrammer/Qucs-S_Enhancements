@@ -500,18 +500,13 @@ QString setUpSolve(SolveJob& job, const Model& model, const Processed& processed
         job.frequencies = !request.frequencies.isEmpty() ? request.frequencies
                            : job.levels.isEmpty()        ? studySweep(model, &why)
                                                           : QList<double>{topFrequency(model)};
-        // (A sweep from nought - linear, 0 to 10 GHz -: its nought left out
-        //  and said, as the full wave solves above it; it was refused as asking
-        //  for no frequencies.)
-        if (job.frequencies.size() > 1 && job.frequencies.first() == 0 && job.frequencies.at(1) > 0) {
-            job.frequencies.removeFirst();
-            job.notes << tr("The sweep's first frequency, nought, is left out: the full wave solves above it, here from %1 GHz.")
-                             .arg(job.frequencies.first() / 1e9, 0, 'g', 4);
-        }
-        if (job.frequencies.isEmpty() || !(job.frequencies.first() > 0))
+        // (A sweep from nought - linear, 0 to 10 GHz - solved at nought too:
+        //  fullWaveOf() takes 0 Hz as the metals' resistance alone.)
+        if (job.frequencies.isEmpty() || !(job.frequencies.first() >= 0))
             return said(why.isEmpty() ? (job.frequencies.isEmpty() ? tr("The study asks for no frequencies to solve at.")
-                                                                   : tr("The full wave solves above nought, and the study asks "
-                                                                        "for nought alone."))
+                                                                   : tr("The full wave solves at nought and above, and the "
+                                                                        "study asks for %1 Hz.")
+                                                                         .arg(job.frequencies.first()))
                                       : why);
         job.matrix = request.matrix.isEmpty() ? studyMatrix(model)
                       : request.matrix == QLatin1String("dense")    ? FullWaveControl::Matrix::Dense
@@ -823,6 +818,11 @@ std::shared_ptr<FullWave> trlOn(SolveJob& job, const FullWave& wave)
     control.matrix = job.matrix;
     control.denseBeyondLimit = job.matrix == FullWaveControl::Matrix::Dense;
     const QList<double>& f = wave.frequencies;
+    // (TRL tells its lines from its thru by their phase, of which they have
+    //  none at 0 Hz.)
+    if (std::any_of(f.cbegin(), f.cend(), [](double each) { return !(each > 0); }))
+        return failed(tr("A TRL calibration reads its lines by their phase, and at 0 Hz they have none: take 0 Hz out of "
+                         "the sweep, or solve it without the calibration."));
     // Each standard as it is, at the structure's frequencies.
     TrlStandards st;
     st.frequencies = f;

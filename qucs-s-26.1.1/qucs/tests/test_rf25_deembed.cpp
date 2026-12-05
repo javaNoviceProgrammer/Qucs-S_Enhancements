@@ -10,8 +10,10 @@
  * Kirschning, Jansen and Koster give in closed form.
  */
 #include <QtTest>
+#include <QTemporaryDir>
 
 #include "rf25/rf25_deembed.h"
+#include "rf25/rf25_kept.h"
 #include "rf25/rf25_static.h"
 
 #include <cmath>
@@ -496,6 +498,77 @@ private slots:
         QCOMPARE(thru.deembedding.value(0).length, 1000.0);
         QVERIFY2(thru.lines.join(' ').contains(QStringLiteral("P1 de-embedded")), qPrintable(thru.lines.join(" | ")));
         QVERIFY2(cal.lines.join(' ').contains(QStringLiteral("Three strips of the feed")), qPrintable(cal.lines.join(" | ")));
+    }
+
+    // At 0 Hz the feed's line is its metal's resistance alone - no
+    // propagation constant, no impedance (gamma nought, Z infinite), its
+    // resistance a metre 1/(sigma t w) - and its strips' chains are read
+    // from S, Z being infinite. A copper line 3 mm by 100 µm, 3 µm thick,
+    // de-embedded half way from each end is a thru at 0 Hz as at 1 GHz;
+    // moved 0.5 mm in, the 2 mm between are 20 squares of 1/(sigma t). A
+    // sweep of 0 Hz alone says its discontinuity as a resistance.
+    void aLineDeembeddedAtNoughtIsItsResistance()
+    {
+        const double sigma = 5.8e7, t = 3e-6, w = 100, l = 3000;
+        rf::Stack stack = grounded(9.8, 100e-6);
+        stack.layers.last().thickness = t;
+        stack.layers.last().sigma = sigma;
+        const rf::MeshSettings how = meshing(4, 50);
+        const QList<double> fs = {0, 1e9};
+        const rf::Calibration cal = rf::calibrate(stack, how, 0, QStringLiteral("M1"), w, fs);
+        QVERIFY2(cal.ok(), qPrintable(cal.problems.join(" | ")));
+        QCOMPARE(cal.series.size(), fs.size());
+        const double perMetre = 1 / (sigma * t * w * 1e-6);
+        QVERIFY2(std::abs(cal.series.at(0) / perMetre - 1) < 1e-3,
+                 qPrintable(QStringLiteral("%1 Ohm/m, 1/(sigma t w) %2").arg(cal.series.at(0)).arg(perMetre)));
+        QCOMPARE(cal.series.at(1), 0.0);
+        QCOMPARE(cal.gamma.at(0), Complex(0, 0));
+        QVERIFY(std::isinf(cal.impedance.at(0).real()));
+        QVERIFY2(cal.residual.at(0) < 1e-6, qPrintable(QString::number(cal.residual.at(0))));
+        const QList<rf::Conductor> line = {strip(0, 0, l, w)};
+        const rf::FullWave raw = rf::fullWaveOf(rf::meshOf(line, how, stack, 0), line, stack,
+                                                {edgePort(QPointF(0, w / 2), QPointF(-1, 0)), edgePort(QPointF(l, w / 2), QPointF(1, 0))}, fs);
+        QVERIFY2(raw.ok(), qPrintable(why(raw)));
+        const rf::FullWave thru = rf::deembedded(raw, {{&cal, 1500e-6}, {&cal, 1500e-6}});
+        QVERIFY2(thru.ok(), qPrintable(why(thru)));
+        const Complex s21 = thru.s.at(0).at(1).at(0), s11 = thru.s.at(0).at(0).at(0);
+        QVERIFY2(std::abs(s21 - 1.0) < 1e-6 && std::abs(s11) < 1e-6,
+                 qPrintable(QStringLiteral("S21 %1%2j, |S11| %3").arg(s21.real(), 0, 'g', 9).arg(s21.imag()).arg(std::abs(s11))));
+        QVERIFY(std::isinf(thru.z.at(0).at(0).at(0).real()));
+        QVERIFY(thru.gain < 1e-9);
+        const rf::FullWave part = rf::deembedded(raw, {{&cal, 500e-6}, {&cal, 500e-6}});
+        QVERIFY2(part.ok(), qPrintable(why(part)));
+        const double r = 20 / (sigma * t), want = 100 / (100 + r);
+        QVERIFY2(std::abs(part.s.at(0).at(1).at(0) - want) < 1e-6,
+                 qPrintable(QStringLiteral("S21 %1, the 2 mm's %2").arg(part.s.at(0).at(1).at(0).real(), 0, 'g', 9).arg(want, 0, 'g', 9)));
+        // A sweep of 0 Hz alone.
+        const rf::Calibration dc = rf::calibrate(stack, how, 0, QStringLiteral("M1"), w, {0});
+        QVERIFY2(dc.ok() && dc.lines.join(' ').contains(QStringLiteral("At 0 Hz: the line its metal's resistance alone")),
+                 qPrintable((dc.problems + dc.lines).join(" | ")));
+        const rf::FullWave rawDc = rf::fullWaveOf(rf::meshOf(line, how, stack, 0), line, stack,
+                                                  {edgePort(QPointF(0, w / 2), QPointF(-1, 0)), edgePort(QPointF(l, w / 2), QPointF(1, 0))}, {0});
+        const rf::FullWave alone = rf::deembedded(rawDc, {{&dc, 500e-6}, {&dc, 500e-6}});
+        QVERIFY2(alone.ok() && alone.lines.join(' ').contains(QStringLiteral("Ohm in series at the port at 0 Hz")),
+                 qPrintable((alone.problems + alone.lines).join(" | ")));
+        QVERIFY2(alone.lines.join(' ').contains(QStringLiteral("its metal's resistance alone")), qPrintable(alone.lines.join(" | ")));
+        QVERIFY2(std::abs(alone.s.at(0).at(1).at(0) - want) < 1e-6, qPrintable(QString::number(alone.s.at(0).at(1).at(0).real(), 'g', 9)));
+        const rf::PortDeembedding d = alone.deembedding.value(0);
+        // (An edge port across the strip's whole width feeds it as the line
+        //  carries it: at 0 Hz its own discontinuity is nothing, -7e-13 Ohm.)
+        QVERIFY2(std::abs(d.lineR / perMetre - 1) < 1e-3 && std::abs(d.seriesR) < 1e-6 && std::isinf(d.impedance.real()),
+                 qPrintable(QStringLiteral("%1 Ohm/m, %2 Ohm").arg(d.lineR).arg(d.seriesR)));
+        // (Kept in a solution and read back: format 7.)
+        QTemporaryDir dir;
+        rf::KeptSolution kept;
+        kept.fullWave = std::make_shared<rf::FullWave>(alone);
+        kept.solvedAt = QDateTime::currentDateTimeUtc();
+        QString said;
+        QVERIFY2(rf::writeSolution(dir.filePath(QStringLiteral("dc.solution")), kept, &said), qPrintable(said));
+        const std::optional<rf::KeptSolution> back = rf::readSolution(dir.filePath(QStringLiteral("dc.solution")), &said);
+        QVERIFY2(back && back->fullWave, qPrintable(said));
+        QCOMPARE(back->fullWave->deembedding.value(0).lineR, d.lineR);
+        QCOMPARE(back->fullWave->deembedding.value(0).seriesR, d.seriesR);
+        QVERIFY(std::isinf(back->fullWave->z.at(0).at(0).at(0).real()));
     }
 
     // The feed's line is the line: its impedance and effective permittivity

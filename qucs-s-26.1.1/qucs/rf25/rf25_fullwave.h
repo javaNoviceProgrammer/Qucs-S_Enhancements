@@ -290,6 +290,10 @@ struct PortDeembedding {
     double alpha = 0;          ///< its attenuation, Np/m
     double shuntC = 0;         ///< the port's own discontinuity: F at its face,
     double seriesL = 0;        ///< and H at the port
+    /// At 0 Hz - a sweep of it alone -: the port's own discontinuity's
+    /// series resistance at the port, Ohm, and its feed line's resistance,
+    /// Ohm/m (its impedance infinite, its eps_eff and alpha nought).
+    double seriesR = 0, lineR = 0;
     /// How far its strips agree on one line between two ends alike: up to
     /// \a agreedTo, Hz, within a percent at every frequency; at most they
     /// differ by \a worst, at \a worstAt (Hz). Nought where not calibrated.
@@ -721,6 +725,16 @@ QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, double refere
 /// The same, each port into its own of \a references (real, above nought):
 /// Kurokawa's power waves, R^-1/2 (Z - R)(Z + R)^-1 R^1/2.
 QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, const QList<double>& references);
+/// S parameters made Z parameters, each port into its own of \a references:
+/// R^1/2 (1 - S)^-1 (1 + S) R^1/2 - and where 1 - S has no inverse (at
+/// 0 Hz, ports with no metal path back between them), the terms between
+/// those ports infinite, an open's.
+QList<QList<Complex>> impedanceOfScattering(const QList<QList<Complex>>& s, const QList<double>& references);
+/// S parameters in the references \a from made the same in \a to (real,
+/// above nought), as power waves - with no Z between, which at 0 Hz may
+/// have none.
+QList<QList<Complex>> scatteringRenormalized(const QList<QList<Complex>>& s, const QList<double>& from,
+                                             const QList<double>& to);
 
 /// How each port of \a solved with more than one return shares its current
 /// out between them at the top frequency (FullWave::returnsOf), a line a

@@ -43,9 +43,12 @@ QString tr(const char* text) { return QCoreApplication::translate("RF25Kept", te
 // 1 to 4 is read without them. Format 6 adds, after a quasi-static answer's
 // nodules, its line's fit over a layer that conducts
 // (Extraction::PerMetre::conducting); a file of 1 to 5 is read without it,
-// its line's C and G of no frequency.
+// its line's C and G of no frequency. Format 7 adds, after a full-wave
+// answer's ports' paths, each port's de-embedding at 0 Hz - a sweep of it
+// alone - (PortDeembedding::seriesR, lineR); a file of 1 to 6 is read
+// without them, as nought.
 const QByteArray kMagic = QByteArrayLiteral("QRF25SOL");
-constexpr quint32 kFormat = 6;
+constexpr quint32 kFormat = 7;
 // A list longer than this is a damaged file's, not a solve's.
 constexpr qint64 kMostItems = qint64(1) << 28;
 
@@ -485,6 +488,8 @@ bool writeSolution(const QString& path, const KeptSolution& kept, QString* error
             put(s, kept.fullWave->solvedFrequencies);
             s << qint32(kept.fullWave->portPaths.size());
             for (const FullWave::PortPathLeg& leg : kept.fullWave->portPaths) s << qint32(leg.port) << leg.at << leg.z0 << leg.z1 << leg.current;
+            s << qint32(kept.fullWave->deembedding.size());
+            for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.seriesR << d.lineR;
         } else {
             put(s, *kept.extraction);
             put(s, bool(kept.inductance));
@@ -556,6 +561,13 @@ std::optional<KeptSolution> readSolution(const QString& path, QString* why)
                 leg.port = port;
                 wave->portPaths << leg;
             }
+            if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
+        }
+        if (format >= 7) {
+            qint32 ports = 0;
+            b >> ports;
+            if (b.status() != QDataStream::Ok || ports != wave->deembedding.size()) return none(tr("%1 is damaged.").arg(path));
+            for (PortDeembedding& d : wave->deembedding) b >> d.seriesR >> d.lineR;
             if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
         }
         kept.fullWave = wave;

@@ -132,6 +132,13 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
             de.insert(QStringLiteral("moved along"), d.givenLine ? QStringLiteral("a given line") : QStringLiteral("its feed"));
             de.insert(QStringLiteral("line impedance"), d.impedance.real());
             de.insert(QStringLiteral("line eps_eff"), d.epsEff);
+            // (A sweep of 0 Hz alone: its feed's line its metal's resistance,
+            //  its impedance infinite - null -, and its discontinuity a
+            //  series resistance.)
+            if (d.calibrated && !d.givenLine && !std::isfinite(d.impedance.real())) {
+                de.insert(QStringLiteral("line Ohm/m"), d.lineR);
+                de.insert(QStringLiteral("series R"), d.seriesR);
+            }
             if (d.calibrated) {
                 de.insert(QStringLiteral("line dB/m"), 20 / std::log(10.0) * d.alpha);
                 // (Where its strips read it as gaining - their own ends
@@ -244,8 +251,15 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
     if (!w.zSolved.isEmpty()) {
         checks.insert(QStringLiteral("passive as solved"), w.solvedGain <= 1e-6);
         QList<QList<QList<Complex>>> solvedS;
-        for (const QList<QList<Complex>>& z : w.zSolved)
-            solvedS << (w.references.size() == z.size() ? scatteringOf(z, w.references) : scatteringOf(z, 50.0));
+        // (Not where Z as solved has an infinite term - at 0 Hz, a port
+        //  open there: no S comes of it, and the solve there is of a
+        //  symmetric system.)
+        for (const QList<QList<Complex>>& z : w.zSolved) {
+            const bool finite = std::all_of(z.cbegin(), z.cend(), [](const QList<Complex>& row) {
+                return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(std::abs(v)); });
+            });
+            if (finite) solvedS << (w.references.size() == z.size() ? scatteringOf(z, w.references) : scatteringOf(z, 50.0));
+        }
         checks.insert(QStringLiteral("reciprocal as solved"), sAsymmetryOf(solvedS) <= 1e-9);
     }
     // What makes it, or part of it, not to be trusted - the brief answer
@@ -2208,12 +2222,15 @@ QJsonObject QucsControl::rf25FarField(const QJsonObject& args)
     // (The nearest frequency whose currents were kept: a long sweep keeps
     //  them at some alone - keptCurrentsOf().)
     int k = wave->nearestKept(0);
+    // (Not at 0 Hz, where nothing radiates: the kept frequency above it
+    //  nearest the one asked, or the lowest.)
+    if (k >= 0 && !(wave->frequencies.at(k) > 0)) k = -1;
     const double asked = args.value(QLatin1String("frequency")).toDouble(0);
-    if (asked > 0)
-        for (int i = 0; i < wave->frequencies.size(); ++i)
-            if (i < wave->currents.size() && !wave->currents.at(i).isEmpty()
-                && (k < 0 || std::abs(wave->frequencies.at(i) - asked) < std::abs(wave->frequencies.at(k) - asked)))
-                k = i;
+    for (int i = 0; i < wave->frequencies.size(); ++i)
+        if (i < wave->currents.size() && !wave->currents.at(i).isEmpty() && wave->frequencies.at(i) > 0
+            && (k < 0 || (asked > 0 ? std::abs(wave->frequencies.at(i) - asked) < std::abs(wave->frequencies.at(k) - asked)
+                                    : wave->frequencies.at(i) < wave->frequencies.at(k))))
+            k = i;
     if (k < 0) return errorResult(tr("Its solve kept no currents, which the far field is of."));
     const Stack stack = model->model().solveStack();
     const QString others = args.value(QLatin1String("others")).toString().trimmed();

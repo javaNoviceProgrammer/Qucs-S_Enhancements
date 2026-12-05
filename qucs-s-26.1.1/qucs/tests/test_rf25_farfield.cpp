@@ -185,6 +185,14 @@ private slots:
             if (a.radiated > a.accepted)
                 QVERIFY2(a.efficiency == 1 && a.notes.join(' ').contains(QStringLiteral("more than it takes")), qPrintable(a.notes.join(" | ")));
         }
+        // At 0 Hz - the full wave's DC, solved - nothing radiates: refused.
+        {
+            const rf::FullWave dc = rf::fullWaveOf(mesh, {patch}, stack, {port}, {0});
+            QVERIFY2(dc.ok(), qPrintable(dc.problems.join(" | ")));
+            const rf::AntennaFigures none = rf::antennaFiguresOf(dc, stack, 0, 0);
+            QVERIFY2(!none.ok() && none.problems.join(' ').contains(QStringLiteral("At 0 Hz nothing radiates")),
+                     qPrintable(none.problems.join(" | ")));
+        }
         // Realized gain: over what the source offers, the port's mismatch in
         // it - the gain times 1 - |S11|^2, to 1e-9.
         const rf::AntennaFigures one = rf::antennaFiguresOf(wave, stack, 0, 0);
