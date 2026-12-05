@@ -630,29 +630,57 @@ QString studyEnd3(const Solution3& s)
     return {};
 }
 
-std::optional<double> frequencyAsked3(const QString& text, const Scope& scope, bool wavelengths, QString* why)
+std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, QString* why)
 {
     const Dim hertz = Dim::of(0, 0, -1);
+    const Scope& scope = s.parameters().scope;
+    const bool wavelengths = s.spectral && !s.inHertz;
+    auto fail = [why](const QString& said) {
+        if (why) *why = said;
+        return std::nullopt;
+    };
     const Expression e = Expression::compile(text, scope);
     // (A unit of neither: refused, not read as one with a warning - 1 V was
     // taken as 1 m.)
-    if (e.isValid() && !e.dim().isNone() && !(e.dim() == Dim::length()) && !(e.dim() == hertz)) {
-        if (why) *why = QCoreApplication::translate("Results3", "its unit is %1, not a wavelength's nor a frequency's").arg(dimName(e.dim()));
-        return std::nullopt;
+    if (e.isValid() && !e.dim().isNone() && !(e.dim() == Dim::length()) && !(e.dim() == hertz))
+        return fail(QCoreApplication::translate("Results3", "its unit is %1, not a wavelength's nor a frequency's").arg(dimName(e.dim())));
+    auto read = [&text, &scope, hertz](bool length, QString* whyNot) -> std::optional<double> {
+        const std::optional<double> v = evaluateConstant(text, scope, length ? Dim::length() : hertz, whyNot);
+        if (v && !(*v > 0)) {
+            *whyNot = QCoreApplication::translate("Results3", "it must be more than 0");
+            return std::nullopt;
+        }
+        if (!v) return std::nullopt;
+        return length ? 299792458.0 / *v : *v;
+    };
+    QString whyNot;
+    if (e.isValid() && !e.dim().isNone()) {
+        const std::optional<double> f = read(e.dim() == Dim::length(), &whyNot);
+        return f ? f : fail(whyNot);
     }
-    std::vector<bool> asLength;
-    if (e.isValid() && e.dim() == Dim::length()) asLength = {true};
-    else if (e.isValid() && e.dim() == hertz) asLength = {false};
-    else asLength = {wavelengths, !wavelengths};
-    QString first;
-    for (const bool length : asLength) {
-        QString whyNot;
-        const std::optional<double> v = evaluateConstant(text, scope, length ? Dim::length() : hertz, &whyNot);
-        if (v && *v > 0) return length ? 299792458.0 / *v : *v;
-        if (first.isEmpty()) first = v ? QCoreApplication::translate("Results3", "it must be more than 0") : whyNot;
-    }
-    if (why) *why = first;
-    return std::nullopt;
+    // A plain number: in the study's own kind where it comes near what it
+    // solved, else in the other where that does - not the nearest of the
+    // spectrum taken without a word for a number a billion times off it.
+    const std::optional<double> own = read(wavelengths, &whyNot);
+    if (!own) return fail(whyNot);
+    double lowest = 0, highest = 0;
+    for (int i = 0; i < s.snapshotCount(); ++i)
+        if (!s.snapshotAtRest(i) && !s.snapshotMode(i) && s.snapshotFrequency(i) > 0) {
+            const double f = s.snapshotFrequency(i);
+            lowest = lowest > 0 ? std::min(lowest, f) : f;
+            highest = std::max(highest, f);
+        }
+    auto near = [lowest, highest](double f) { return lowest <= 0 || (f >= lowest / 1000 && f <= highest * 1000); };
+    if (near(*own)) return own;
+    QString whyOther;
+    if (const std::optional<double> other = read(!wavelengths, &whyOther); other && near(*other)) return other;
+    const QString range = wavelengths ? QCoreApplication::translate("Results3", "%1 to %2")
+                                            .arg(formatQuantity(299792458.0 / highest, Dim::length()), formatQuantity(299792458.0 / lowest, Dim::length()))
+                                      : QCoreApplication::translate("Results3", "%1 to %2").arg(formatQuantity(lowest, hertz), formatQuantity(highest, hertz));
+    return fail(QCoreApplication::translate("Results3", "a number with no unit, as a wavelength (%1) or a frequency (%2) far from those solved (%3): "
+                                                        "write its unit, as %4")
+                    .arg(formatQuantity(e.constant(), Dim::length()), formatQuantity(e.constant(), hertz), range,
+                         wavelengths ? QStringLiteral("1550[nm]") : QStringLiteral("2[GHz]")));
 }
 
 int lastAtRest3(const Solution3& s)
@@ -711,7 +739,7 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
         // its unit - a plain number an RF solve's frequency -; a step at
         // rest's after them is none, its 0 Hz not a frequency asked.)
         QString why;
-        const std::optional<double> f = frequencyAsked3(time, s.parameters().scope, !s.inHertz, &why);
+        const std::optional<double> f = frequencyAsked3(time, s, &why);
         if (!f) {
             if (error)
                 *error = s.inHertz ? QCoreApplication::translate("Results3", "the frequency %1: %2").arg(time, why)
