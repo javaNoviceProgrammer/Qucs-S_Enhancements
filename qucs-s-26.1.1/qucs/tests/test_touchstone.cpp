@@ -1527,6 +1527,29 @@ private slots:
         QCOMPARE(read(work + "/touchstone/a.s2p"), rcTouchstone1());
         QVERIFY(!ts::copyInto(path("nowhere.s2p"), "touchstone/b.s2p", work, &why));
         QCOMPARE(why, "cannot read the Touchstone file " + QDir::toNativeSeparators(path("nowhere.s2p")));
+        // a copy that cannot be written (a folder of its name): said as such
+        QVERIFY(QDir().mkpath(work + "/touchstone/c.s2p"));
+        QVERIFY(!ts::copyInto(path("rc.s2p"), "touchstone/c.s2p", work, &why));
+        QVERIFY2(why.startsWith("cannot copy the Touchstone file " + QDir::toNativeSeparators(path("rc.s2p")) + " to "), qPrintable(why));
+
+        // Noise rows as rdsnp finds them: from the last network frequency
+        // or below; a Touchstone 1 two-port named otherwise by the count
+        // given.
+        QVERIFY(write(path("rc_noise_last.s2p"), rcTouchstone1() + "1e8 2.5 0.3 60 0.5\n"));
+        QVERIFY(ts::hasNoiseData(path("rc_noise_last.s2p")));
+        QVERIFY(QFile::copy(path("rc_noise.s2p"), path("rc_noise.txt")));
+        QVERIFY(!ts::hasNoiseData(path("rc_noise.txt")));
+        QVERIFY(ts::hasNoiseData(path("rc_noise.txt"), 2));
+        QVERIFY(!ts::hasNoiseData(path("rc_noise.txt"), 3));
+        // The count a file's numbers read as.
+        QVERIFY(ts::readsAsPorts(path("rc.s2p"), 2));
+        QVERIFY(ts::readsAsPorts(path("rc_noise.txt"), 2));
+        QVERIFY(!ts::readsAsPorts(path("rc.s2p"), 3));
+        QVERIFY(!ts::readsAsPorts(path("rc.s2p"), 1));
+        QVERIFY(!ts::readsAsPorts(path("rc_noise.txt"), 3));
+        QVERIFY(ts::readsAsPorts(path("gap.s3p"), 3));
+        QVERIFY(!ts::readsAsPorts(path("gap.s3p"), 2));
+        QVERIFY(!ts::readsAsPorts(path("nowhere.s2p"), 2));
     }
 
     // The Touchstone data block's lines: rdsnp of the work folder's copy
@@ -1591,6 +1614,70 @@ private slots:
         QVERIFY(refused("three.s3p has 3 ports: the stability factors (rfstab) are a two-port's"));
         set("Stability", "maybe");
         QVERIFY(refused("Stability is \"maybe\": yes or no"));
+        set("Stability", "no");
+        // A count the file's numbers do not read as (rdsnp would take one
+        // frequency and the rest for noise data).
+        set("File", "rc_s.txt");
+        set("Ports", "3");
+        QVERIFY(refused("Ports is \"3\": the numbers of rc_s.txt do not read as a 3-port file's"));
+        // A two-port named otherwise with noise rows: its noise plot written.
+        set("File", "rc_noise.txt");
+        set("Ports", "2");
+        net = netlistOf(doc.get());
+        QVERIFY2(net.contains(QStringLiteral("\nrdsnp '%1' 2\n").arg(copyOf("rc_noise.txt"))) && net.contains("\nsetplot sp2\nwrite spice4qucs.ts1_noise.plot\n"),
+                 qPrintable(net));
+#ifndef Q_OS_WIN
+        // A file there that cannot be read: said as such.
+        QVERIFY(write(path("rc_locked.s2p"), rcTouchstone1()));
+        QVERIFY(QFile::setPermissions(path("rc_locked.s2p"), QFileDevice::Permissions()));
+        if (!QFileInfo(path("rc_locked.s2p")).isReadable()) {
+            set("File", "rc_locked.s2p");
+            QVERIFY(refused("cannot read the Touchstone file rc_locked.s2p"));
+        }
+        QFile::setPermissions(path("rc_locked.s2p"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+
+        // A parameter sweep running the block: refused (its loop would stay
+        // open, and a file does not change with a parameter).
+        Sheet swept;
+        swept.data("TS1", "rc.s2p");
+        swept.resistor("R1", "50", 300, 0, "a", "gnd");
+        swept.add("<.SW SW1 1 260 340 0 61 0 0 \"TS1\" 1 \"lin\" 1 \"R1\" 1 \"1k\" 1 \"3k\" 1 \"3\" 1>");
+        doc = load("dataswept", swept);
+        QVERIFY(doc != nullptr);
+        const QString why = "SW1 sweeps TS1, the Touchstone data: a file read does not change with a parameter";
+        net = netlistOf(doc.get());
+        QVERIFY2(ts::refusals(net).size() == 1 && ts::refusals(net).first().startsWith(why), qPrintable(net));
+        QVERIFY(!net.contains("foreach"));
+        bool erc = false;
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+            erc |= i.severity == qucs_s::erc::Severity::Error && i.message.startsWith(why);
+        QVERIFY(erc);
+    }
+
+    // A copy the run cannot make (a folder where it goes): the run refused,
+    // saying so, before ngspice starts.
+    void aCopyThatFailsRefusesTheRun()
+    {
+        QVERIFY(write(path("rc_blocked.s2p"), rcTouchstone1() + "! blocked\n"));
+        Sheet sheet;
+        sheet.data("TS1", "rc_blocked.s2p");
+        const QString file = path("blocked.sch");
+        QVERIFY(write(file, sheet.text(file)));
+        const QString copy = ts::copyName(QFileInfo(path("rc_blocked.s2p")).canonicalFilePath());
+        QVERIFY(QDir().mkpath(QDir(misc::scratchDirFor(file)).filePath(copy)));
+        QucsSettings.NgspiceExecutable = ngspice.isEmpty() ? QStandardPaths::findExecutable("sh") : ngspice;
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(simulate(app, file) != nullptr);
+        QStringList lines;
+        const QListWidget* log = app.simulationConsole()->statusLog();
+        for (int i = 0; i < log->count(); ++i) lines << log->item(i)->text();
+        const QString said = lines.join('\n') + "\n" + app.simulationConsole()->console()->toPlainText();
+        QVERIFY2(said.contains("The netlist cannot be simulated as it is:") && said.contains("cannot copy the Touchstone file "),
+                 qPrintable(said));
+        QVERIFY(!said.contains("Ngspice started"));
+        QDir(QDir(misc::scratchDirFor(file)).filePath(copy)).removeRecursively();
     }
 
     // With the fork's ngspice: a schematic that is the block alone reads
@@ -1623,6 +1710,23 @@ private slots:
         QCOMPARE(nf.at(0), 1.5);
         QCOMPARE(nf.at(2), 2.5);
         QVERIFY(std::abs(rn.at(1) - 0.45 * 50) < 1e-9);   // Touchstone 1: normalized to R
+        // As complex numbers: S21 and S11 the closed form's, SOpt the file's
+        // magnitude and angle.
+        const QString dat = read(path("datarun.dat.ngspice"));
+        const QVector<cplx> c21 = complexOf(dat, "ts1.ac.s_2_1").isEmpty() ? complexOf(dat, "ac.s_2_1") : complexOf(dat, "ts1.ac.s_2_1");
+        const QVector<cplx> c11 = complexOf(dat, "ts1.ac.s_1_1").isEmpty() ? complexOf(dat, "ac.s_1_1") : complexOf(dat, "ts1.ac.s_1_1");
+        QVERIFY(c21.size() == 31 && c11.size() == 31);
+        for (int i = 0; i < 31; ++i) {
+            cplx e11, e21, e12, e22;
+            rcS(rcFrequencies().at(i), &e11, &e21, &e12, &e22);
+            QVERIFY2(std::abs(c21.at(i) - e21) < 1e-8 && std::abs(c11.at(i) - e11) < 1e-8, qPrintable(QString::number(i)));
+        }
+        const QVector<cplx> sopt = complexOf(dat, "ts1_noise.ac.sopt");
+        QVERIFY2(sopt.size() == 3, qPrintable(QStringList(names).join(' ')));
+        const double mags[] = {0.2, 0.25, 0.3}, degs[] = {30, 45, 60};
+        for (int i = 0; i < 3; ++i)
+            QVERIFY2(std::abs(sopt.at(i) - std::polar(mags[i], degs[i] * M_PI / 180)) < 1e-9,
+                     qPrintable(QString("%1: %2%3j%4").arg(i).arg(sopt.at(i).real()).arg(sopt.at(i).imag() < 0 ? "" : "+").arg(sopt.at(i).imag())));
     }
 
     // The shipped example of the data block: rdsnp in its netlist, and

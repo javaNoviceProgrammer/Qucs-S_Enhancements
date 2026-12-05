@@ -180,7 +180,13 @@ bool copyInto(const QString& source, const QString& copy, const QString& workdir
         QFile::remove(withSuffix(target, suffix));
     QFile::remove(target);
     if (!QFile::copy(source, target)) {
-        if (why != nullptr) *why = QStringLiteral("cannot read the Touchstone file %1").arg(QDir::toNativeSeparators(source));
+        if (why != nullptr) {
+            const QFileInfo from(source);
+            *why = !from.isFile() || !from.isReadable()
+                       ? QStringLiteral("cannot read the Touchstone file %1").arg(QDir::toNativeSeparators(source))
+                       : QStringLiteral("cannot copy the Touchstone file %1 to %2")
+                             .arg(QDir::toNativeSeparators(source), QDir::toNativeSeparators(target));
+        }
         return false;
     }
     QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner | QFileDevice::ReadOwner);
@@ -213,24 +219,17 @@ bool copyFiles(const QString& netlist, const QString& folder, QStringList* error
     return all;
 }
 
-bool hasNoiseData(const QString& file)
+namespace {
+
+// The numbers of a Touchstone 1 file's data, after its option line: each
+// line's leading numbers, up to a comment or a word.
+QList<double> dataNumbers(const QString& file)
 {
-    const Header h = readHeader(file);
+    QList<double> numbers;
     QFile f(file);
-    if (!h.readable || !f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return numbers;
     QTextStream in(&f);
     QString line;
-    if (h.version == 2) {
-        while (in.readLineInto(&line)) {
-            QString name, rest;
-            if (keyword(line.section(QLatin1Char('!'), 0, 0), &name, &rest) && name == QLatin1String("noise data")) return true;
-        }
-        return false;
-    }
-    if (h.ports != 2) return false;   // (Touchstone 1 has noise data for two-ports alone)
-    // The numbers after the option line, a frame of 9 a frequency: a
-    // frequency below the one before starts the noise rows.
-    QList<double> numbers;
     bool data = false;
     while (in.readLineInto(&line)) {
         const QString t = line.section(QLatin1Char('!'), 0, 0).trimmed();
@@ -245,9 +244,61 @@ bool hasNoiseData(const QString& file)
             numbers << v;
         }
     }
-    for (qsizetype i = 9; i < numbers.size(); i += 9)
-        if (numbers.at(i) < numbers.at(i - 9)) return true;
-    return false;
+    return numbers;
+}
+
+// The frames of rising frequencies \a numbers begin with, each 1 + 2 N^2
+// numbers, and in \a used how many numbers they take.
+int risingFrames(const QList<double>& numbers, int ports, qsizetype* used)
+{
+    const qsizetype span = 1 + 2 * qsizetype(ports) * ports;
+    qsizetype i = 0;
+    int frames = 0;
+    while (i + span <= numbers.size()) {
+        if (frames > 0 && numbers.at(i) <= numbers.at(i - span)) break;   // (rdsnp: the noise rows)
+        ++frames;
+        i += span;
+    }
+    *used = i;
+    return frames;
+}
+
+} // namespace
+
+bool hasNoiseData(const QString& file, int ports)
+{
+    const Header h = readHeader(file);
+    if (!h.readable) return false;
+    if (h.version == 2) {
+        QFile f(file);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+        QTextStream in(&f);
+        QString line;
+        while (in.readLineInto(&line)) {
+            QString name, rest;
+            if (keyword(line.section(QLatin1Char('!'), 0, 0), &name, &rest) && name == QLatin1String("noise data")) return true;
+        }
+        return false;
+    }
+    const int n = h.ports > 0 ? h.ports : ports;
+    if (n != 2) return false;   // (Touchstone 1 has noise data for two-ports alone)
+    // A frequency at the one before or below it after the network frames
+    // starts the noise rows.
+    const QList<double> numbers = dataNumbers(file);
+    qsizetype used = 0;
+    risingFrames(numbers, 2, &used);
+    return used > 0 && used < numbers.size();
+}
+
+bool readsAsPorts(const QString& file, int ports)
+{
+    if (ports < 1 || ports > MaxPorts) return false;
+    const QList<double> numbers = dataNumbers(file);
+    qsizetype used = 0;
+    if (risingFrames(numbers, ports, &used) < 1) return false;
+    const qsizetype rest = numbers.size() - used;
+    if (rest == 0) return true;
+    return ports == 2 && rest % 5 == 0 && numbers.at(used) <= numbers.at(used - 9);
 }
 
 QString controlLines(const QString& netlist, QStringList* errors)

@@ -488,6 +488,12 @@ void Ngspice::createNetlist(
             QString sim_typ = pc1->Model;
             if ( sim_typ == ".SW" ) {
                 QString SwpSim = pc1->Props.at(0)->Value.toLower();
+                if ( SwpSim == sim_name && pc->Model == ".SNP" ) {
+                    // A file read does not change with a parameter, and the
+                    // block's lines would leave the sweep's loop open.
+                    spiceNetlist.append(qucs_s::touchstone::refusal(TouchstoneData::sweptBy(pc1->Name, pc->Name)));
+                    continue;
+                }
                 if ( SwpSim == sim_name ) {
                     cnt_var = (reinterpret_cast<Param_Sweep *>(pc1))->getCounterVar();
                     if ( !sim_name.startsWith("dc") ) {
