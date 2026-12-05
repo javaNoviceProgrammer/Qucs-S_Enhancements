@@ -18,7 +18,6 @@
 #include "source_ac.h"
 #include "node.h"
 #include "extsimkernels/spicecompat.h"
-#include "misc.h"
 
 #include <cmath>
 #include <QRegularExpression>
@@ -168,18 +167,37 @@ QString Source_ac::ngspice_netlist()
 bool Source_ac::impedanceOf(const QString& z, double* ohm, QString* expression)
 {
     const QString text = z.trimmed();
-    // All of it a number, a scale and Ohm: what misc::str2num() reads whole.
-    static const QRegularExpression number(
-        QStringLiteral("^[+-]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*[TGMkcmunpf]?\\s*(?:Ohm|ohm)?$"));
-    if (text.isEmpty() || number.match(text).hasMatch()) {
-        double value = 0, factor = 1;
-        QString unit;
-        if (!text.isEmpty()) misc::str2num(text, value, unit, factor);
-        *ohm = value * factor;
-        expression->clear();
+    expression->clear();
+    *ohm = 0;
+    if (text.isEmpty()) return true;
+    // As the netlist writes values for SPICE (normalize_value(): blanks
+    // out, the unit dropped, M as Meg - "50 Ohms" 50OHM, "1 KOhm" 1K), and
+    // read as SPICE reads a number: its scale from the letters after it,
+    // the rest of them ignored.
+    static const QRegularExpression spiceNumber(
+        QStringLiteral("^([+-]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(\\p{L}*)$"));
+    const QRegularExpressionMatch m = spiceNumber.match(spicecompat::normalize_value(text));
+    if (m.hasMatch()) {
+        const QString letters = m.captured(2).toUpper();
+        double scale = 1;
+        if (letters.startsWith(QLatin1String("MEG"))) scale = 1e6;
+        else if (!letters.isEmpty()) {
+            switch (letters.at(0).toLatin1()) {
+            case 'T': scale = 1e12; break;
+            case 'G': scale = 1e9; break;
+            case 'K': scale = 1e3; break;
+            case 'M': scale = 1e-3; break;
+            case 'U': scale = 1e-6; break;
+            case 'N': scale = 1e-9; break;
+            case 'P': scale = 1e-12; break;
+            case 'F': scale = 1e-15; break;
+            default: break;
+            }
+        }
+        *ohm = m.captured(1).toDouble() * scale;
         return true;
     }
-    *ohm = 0;
+    // A parameter or an expression: the user's own text, without braces.
     *expression = text.startsWith(QLatin1Char('{')) && text.endsWith(QLatin1Char('}')) ? text.mid(1, text.size() - 2).trimmed() : text;
     return false;
 }

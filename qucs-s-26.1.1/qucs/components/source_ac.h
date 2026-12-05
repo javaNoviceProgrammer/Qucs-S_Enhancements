@@ -29,11 +29,11 @@ public:
   ~Source_ac();
   Component* newOne();
   static Element* info(QString&, char* &, bool getNewOne=false);
-  /// A power source's impedance \a z read: a number with its scale and
-  /// an Ohm or none (50 Ohm, 0.05 kOhm, 1k; empty: 0), its value in \a ohm
-  /// and true; anything else - a parameter, an expression (2*Zref), in
-  /// braces or not - false, \a expression its text without the braces,
-  /// for ngspice to evaluate.
+  /// A power source's impedance \a z read: a number, as the netlist writes
+  /// it for SPICE and SPICE reads it (50 Ohm, 50 Ohms, 0.05 kOhm, 1k, 1 KOhm;
+  /// empty: 0), its value in \a ohm and true; anything else - a parameter,
+  /// an expression (2*Zref), in braces or not - false, \a expression its
+  /// text without the braces, for ngspice to evaluate.
   static bool impedanceOf(const QString& z, double* ohm, QString* expression);
 protected:
   QString spice_netlist(spicecompat::SpiceDialect dialect = spicecompat::SPICEDefault);
