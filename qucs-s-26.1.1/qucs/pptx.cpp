@@ -1050,18 +1050,23 @@ struct TextFrame {
                 // milliseconds), and a letter beside a check mark drawn
                 // from a bitmap font is no emoji. Each candidate asked once
                 // in a fragment (a run of one symbol), by itself and the
-                // character after it: a variation selector changes its font.
+                // characters either side: a variation selector after it
+                // changes its font, and a variation selector's glyphs are
+                // those of the character before it.
                 const QString text = fragment.text();
                 const auto at = [&](qsizetype i, bool* pair) -> char32_t {
                     *pair = text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate();
                     return *pair ? QChar::surrogateToUcs4(text.at(i), text.at(i + 1)) : text.at(i).unicode();
                 };
                 QSet<quint64> asked;
+                char32_t before = 0;
                 for (qsizetype i = 0; i < text.size(); ++i) {
                     bool pair = false, nextPair = false;
                     const char32_t u = at(i, &pair);
                     const qsizetype n = i + (pair ? 2 : 1);
-                    const quint64 key = candidate(u) ? quint64(u) << 32 | (n < text.size() ? at(n, &nextPair) : 0) : 0;
+                    // (Three code points of 21 bits.)
+                    const quint64 key = candidate(u) ? quint64(before) << 42 | quint64(u) << 21 | (n < text.size() ? at(n, &nextPair) : 0) : 0;
+                    before = u;
                     if (key != 0 && !asked.contains(key)) {
                         asked.insert(key);
                         if (colour(layout->glyphRuns(fragment.position() - b.position() + int(i), pair ? 2 : 1))) {
