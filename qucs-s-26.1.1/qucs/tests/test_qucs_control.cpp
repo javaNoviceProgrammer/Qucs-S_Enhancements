@@ -3209,6 +3209,9 @@ private slots:
             QVERIFY2(failed(quasi) && text(quasi).contains(QStringLiteral("above zero")), qPrintable(text(quasi)));
             const QJsonObject far = call("rf25_farfield", {{"path", gsg}}, 60000);
             QVERIFY2(failed(far) && text(far).contains(QStringLiteral("At 0 Hz nothing radiates")), qPrintable(text(far)));
+            // (0 Hz is one point too: no points to add to it.)
+            const QJsonObject adapted = call("rf25_solve", {{"path", gsg}, {"solver", "full_wave"}, {"frequency", "0"}, {"adaptive", true}}, 60000);
+            QVERIFY2(failed(adapted) && text(adapted).contains(QStringLiteral("there is one point to solve")), qPrintable(text(adapted)));
         }
         // fem_describe's format of an RF 2.5D model: by 'space', or of one named.
         for (const QJsonObject& asked : {QJsonObject{{"what", "format"}, {"space", "RF 2.5D"}},
@@ -3522,6 +3525,9 @@ private slots:
 
         const bool nativeBefore = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+        // (Put back however the test ends: a check that fails returns early,
+        //  and the tests after it would find Qt's dialogs still forced.)
+        const auto nativeBack = qScopeGuard([nativeBefore] { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeBefore); });
         QString chosen, filter;
         QStringList suggested, boxes;
         QTimer answers;
@@ -3601,7 +3607,6 @@ private slots:
         QVERIFY2(boxes.first().contains(QLatin1String("junk.proc")), qPrintable(boxes.first()));
         QCOMPARE(stackOf(), now);
         answers.stop();
-        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeBefore);
         QVERIFY(!failed(call("close_document", {{"path", model}, {"unsaved", "discard"}})));
     }
 
@@ -3617,6 +3622,9 @@ private slots:
 
         const bool nativeBefore = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+        // (Put back however the test ends: a check that fails returns early,
+        //  and the tests after it would find Qt's dialogs still forced.)
+        const auto nativeBack = qScopeGuard([nativeBefore] { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeBefore); });
         QString chosen;
         QStringList suggested, boxes;
         bool yes = false;
@@ -3723,7 +3731,6 @@ private slots:
         QVERIFY(press(QStringLiteral("Compare With Touchstone…")));
         QCOMPARE(boxes.size(), 1);
         answers.stop();
-        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeBefore);
         QVERIFY(!failed(call("close_document", {{"path", model}, {"unsaved", "discard"}})));
         QVERIFY(QApplication::activeModalWidget() == nullptr);
     }
