@@ -32,6 +32,7 @@
 #include <QColor>
 #include <QPointer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -4848,9 +4849,16 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
             // behind empty when the animation then refused.)
             if (QFileInfo(file).isDir())
                 return errorResult(tr("%1 is a folder: 'animation' is the file the animation is written to (name.png)").arg(QDir::toNativeSeparators(file)));
+            // (A link to nothing stops the walk too - exists() follows links,
+            // and the folder above passed for it.)
             const QString folder = QFileInfo(file).absolutePath();
             QString there = folder;
-            while (!QFileInfo::exists(there) && QFileInfo(there).absolutePath() != there) there = QFileInfo(there).absolutePath();
+            while (!QFileInfo::exists(there) && !QFileInfo(there).isSymLink() && QFileInfo(there).absolutePath() != there) there = QFileInfo(there).absolutePath();
+#if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+            // (On Windows a folder's isWritable() otherwise says only that it
+            // is there: its ACL asked instead.)
+            const QNtfsPermissionCheckGuard acl;
+#endif
             if (!QFileInfo(there).isDir() || !QFileInfo(there).isWritable())
                 return errorResult(there == folder ? tr("%1 is not a folder it may write in - the animation is not written.").arg(QDir::toNativeSeparators(folder))
                                                    : tr("The folder %1 cannot be made: %2 is not a folder it may write in - the animation is not written.")
