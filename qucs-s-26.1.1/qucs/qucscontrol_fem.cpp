@@ -4357,10 +4357,11 @@ bool hasModes3(const Solution3& s)
 
 /// Whether 3D solution \a s's snapshot \a i is a frequency's (a Frequency
 /// Domain step's, a small signal's, an eigenmode expansion's wavelength) -
-/// not a mode, which 'mode' picks.
+/// not a mode, which 'mode' picks, nor a step at rest's after them, which
+/// 'rest' does (its 0 Hz no frequency asked).
 bool snapshotInFrequency3(const Solution3& s, int i)
 {
-    return !s.snapshotMode(i) && (s.spectral || s.snapshotFrequencyDomain(i));
+    return !s.snapshotMode(i) && !s.snapshotAtRest(i) && (s.spectral || s.snapshotFrequencyDomain(i));
 }
 
 /// Whether any of 3D solution \a s's snapshots is a frequency's.
@@ -4372,19 +4373,21 @@ bool snapshotsInFrequency3(const Solution3& s)
 }
 
 /// Its frequency's snapshot nearest the frequency \a text (Hz, or with a
-/// unit; over wavelengths also a wavelength): -1 with \a why where it does
-/// not read, or where it has none.
+/// unit; over wavelengths also a wavelength, by its unit - a plain number
+/// in the study's own): -1 with \a why where it does not read, or where it
+/// has none.
 int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
 {
-    QString whyHz, whyLambda;
-    std::optional<double> f = evaluateConstant(text, s.parameters().scope, Dim::of(0, 0, -1), &whyHz);
-    if (!f && s.spectral)
-        if (const std::optional<double> lambda = evaluateConstant(text, s.parameters().scope, Dim::length(), &whyLambda); lambda && *lambda > 0)
-            f = 299792458.0 / *lambda;
-    if (!f || !(*f > 0)) {
-        *why = f ? QCoreApplication::translate("QucsControl", "it must be more than 0") : whyHz;
-        return -1;
+    std::optional<double> f;
+    if (s.spectral) f = frequencyAsked3(text, s.parameters().scope, !s.inHertz, why);
+    else {
+        f = evaluateConstant(text, s.parameters().scope, Dim::of(0, 0, -1), why);
+        if (f && !(*f > 0)) {
+            *why = QCoreApplication::translate("QucsControl", "it must be more than 0");
+            f.reset();
+        }
     }
+    if (!f) return -1;
     int k = -1;
     for (int i = 0; i < s.snapshotCount(); ++i)
         if (snapshotInFrequency3(s, i) && (k < 0 || std::abs(s.snapshotFrequency(i) - *f) < std::abs(s.snapshotFrequency(k) - *f))) k = i;
@@ -4450,6 +4453,22 @@ QString timeRefused3(const Solution3& s)
                : QCoreApplication::translate("QucsControl", "'time': the study solved has no step in time - its modes are 'mode'");
 }
 
+/// Why 'rest' is refused for 3D solution \a s with \a args (empty where it
+/// is not): with a pick of another kind, or where it has no step at rest
+/// after steps not in time.
+QString restRefused3(const Solution3* s, const QJsonObject& args)
+{
+    for (const char* key : {"time", "frequency", "mode"})
+        if (args.contains(QLatin1String(key)))
+            return QCoreApplication::translate("QucsControl", "'rest' picks a snapshot of its own: not with '%1'").arg(QLatin1String(key));
+    if (!s || lastAtRest3(*s) < 0)
+        return QCoreApplication::translate("QucsControl", "'rest' picks a study's step at rest after steps not in time (modes, frequencies, "
+                                                          "wavelengths): the study solved has none%1")
+            .arg(s && s->timeDependent && s->snapshotCount() > 0 ? QCoreApplication::translate("QucsControl", " - a step at rest after one in time is its last output time")
+                                                                 : QString());
+    return {};
+}
+
 } // namespace
 
 QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject& args)
@@ -4475,6 +4494,10 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
     if (const QString study = args.value(QLatin1String("study")).toString(); !study.isEmpty() && study != doc->solution()->studyTag)
         return errorResult(tr("The study solved is %1: fem_solve study=%2 first.").arg(doc->solution()->studyTag, study));
     const bool all = args.value(QLatin1String("all")).toBool();
+    // (A step at rest's after steps not in time: its snapshot.)
+    const bool atRest = args.value(QLatin1String("rest")).toBool();
+    if (atRest)
+        if (const QString why = restRefused3(doc->solution().get(), args); !why.isEmpty()) return errorResult(why);
     QString why;
     const QJsonValue timeArg = args.contains(QLatin1String("frequency")) ? args.value(QLatin1String("frequency")) : args.value(QLatin1String("time"));
     const QString time = timeArg.isDouble() ? formatNumber(timeArg.toDouble(), 15) : timeArg.toString();
@@ -4514,6 +4537,10 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
         }
         at = std::move(each);
     }
+    // (Over wavelengths, 'frequency' given empty, not all: the last at each
+    // point - not a step at rest's after them, which the study ends on.)
+    if (!all && spectral && args.contains(QLatin1String("frequency")) && time.trimmed().isEmpty())
+        for (Instance3& in : at) in.snapshot = lastInFrequency3(*set[std::size_t(in.point)]);
     // ('time' given empty, not all: the last output time at each point -
     // not a mode nor a Frequency Domain step's after it.)
     if (!all && !hasMode && args.contains(QLatin1String("time")) && !args.contains(QLatin1String("frequency")) && time.trimmed().isEmpty())
@@ -4527,6 +4554,18 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
             in.snapshot = snapshotOfMode3(*set[std::size_t(in.point)], mode, &whyNot);
             if (in.snapshot < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(whyNot));
             if (all) in.label = set.size() > 1 ? tr("%1, mode %2").arg(set[std::size_t(in.point)]->label).arg(mode) : tr("mode %1").arg(mode);
+            each.push_back(in);
+        }
+        at = std::move(each);
+    }
+    if (atRest) {
+        // (Its step at rest's alone, at each point.)
+        std::vector<Instance3> each;
+        for (Instance3 in : at) {
+            if (!each.empty() && each.back().point == in.point) continue;
+            in.snapshot = lastAtRest3(*set[std::size_t(in.point)]);
+            if (in.snapshot < 0) return errorResult(restRefused3(set[std::size_t(in.point)].get(), args));
+            if (all) in.label = set.size() > 1 ? tr("%1, at rest").arg(set[std::size_t(in.point)]->label) : tr("at rest");
             each.push_back(in);
         }
         at = std::move(each);
@@ -4710,6 +4749,12 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         if (k < 0) return errorResult(tr("'mode' %1: %2").arg(mode).arg(why));
         doc->setShownTime(k);
     }
+    // (A step at rest's after steps not in time: its snapshot - neither a
+    // frequency nor a time, nor reached by them.)
+    if (args.value(QLatin1String("rest")).toBool()) {
+        if (const QString why = restRefused3(doc->solution().get(), args); !why.isEmpty()) return errorResult(why);
+        doc->setShownTime(lastAtRest3(*doc->solution()));
+    }
     // (A study in frequency's snapshot: the one nearest the frequency asked -
     // over wavelengths, a wavelength too.)
     if (args.contains(QLatin1String("frequency"))) {
@@ -4860,7 +4905,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
     if (shownWhat.isEmpty()) {
         if (camera.isEmpty() && !args.contains(QLatin1String("azimuth")) && !args.contains(QLatin1String("elevation")) && !args.contains(QLatin1String("zoom"))
             && !args.contains(QLatin1String("perspective")) && !args.contains(QLatin1String("animation")) && !args.contains(QLatin1String("time")) && !args.contains(QLatin1String("point"))
-            && !args.contains(QLatin1String("mode")) && !args.contains(QLatin1String("frequency"))) {
+            && !args.contains(QLatin1String("mode")) && !args.contains(QLatin1String("frequency")) && !args.contains(QLatin1String("rest"))) {
             QStringList groups;
             for (const FNode& c : doc->model().results().children)
                 if (c.type == QLatin1String("plotgroup3d")) groups << QStringLiteral("%1 (%2)").arg(c.tag, c.name());
