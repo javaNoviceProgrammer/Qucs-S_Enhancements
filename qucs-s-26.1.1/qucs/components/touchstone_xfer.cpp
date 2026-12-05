@@ -201,6 +201,16 @@ bool TouchstoneXfer::setup(Setup* s, QString* why) const
                         .arg(blank)
                         .arg(named));
 
+    // A two-port's line of five numbers: xfer's first noise row, the end.
+    if (ports == 2) {
+        if (const int five = ts::fiveNumberLine(file); five > 0)
+            return fail(QObject::tr("line %1 of %2 holds five numbers: ngspice's xfer takes a two-port's line of five "
+                                    "numbers for its first noise row and reads no further - write each frequency's "
+                                    "nine numbers on one line, or use the Touchstone n-port")
+                            .arg(five)
+                            .arg(named));
+    }
+
     // Touchstone 1: a two-port's 11 21 12 22, any other file's row by row.
     const int element = ports == 2 ? (column - 1) * 2 + (row - 1) : (row - 1) * ports + (column - 1);
     s->ports = ports;

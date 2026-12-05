@@ -18,6 +18,10 @@
  */
 #include <QtTest>
 #include <QLineEdit>
+#include <QDateTime>
+#include <QTimer>
+#include <QMessageBox>
+#include <QFileDialog>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QTableWidget>
@@ -953,6 +957,37 @@ private slots:
         QCOMPARE(ts::blankLineInsideFrame(path("rc_noise_gap.s2p"), 9), 0);
         QVERIFY(write(path("rc_split.s2p"), "# Hz S RI R 50\n1e6 1 0 0 0\n\n0 0 1 0\n"));
         QCOMPARE(ts::blankLineInsideFrame(path("rc_split.s2p"), 9), 3);
+        // A noise row at the last network frequency starts the noise rows
+        // too: a blank line after it is none of the network's.
+        QVERIFY(write(path("rc_noise_last_blank.s2p"), rcTouchstone1() + "1e8 2.5 0.3 60 0.5\n\n"));
+        QCOMPARE(ts::blankLineInsideFrame(path("rc_noise_last_blank.s2p"), 9), 0);
+
+        // A two-port's line of five numbers before its noise rows, which
+        // xfer takes for the first noise row: frames written five and four
+        // to a line, or one such frame partway.
+        QString fiveFour, onePartway;
+        int rowsSeen = 0;
+        for (const QString& line : rcTouchstone1().split('\n', Qt::SkipEmptyParts)) {
+            const QStringList w = line.split(' ', Qt::SkipEmptyParts);
+            if (w.size() != 9 || line.startsWith('!') || line.startsWith('#')) {
+                fiveFour += line + "\n";
+                onePartway += line + "\n";
+                continue;
+            }
+            const QString split = w.mid(0, 5).join(' ') + "\n" + w.mid(5).join(' ') + "\n";
+            fiveFour += split;
+            onePartway += ++rowsSeen == 11 ? split : line + "\n";
+        }
+        QVERIFY(write(path("rc_five.s2p"), fiveFour));
+        QCOMPARE(ts::fiveNumberLine(path("rc_five.s2p")), 3);
+        QVERIFY(write(path("rc_five_partway.s2p"), onePartway));
+        QCOMPARE(ts::fiveNumberLine(path("rc_five_partway.s2p")), 13);
+        QVERIFY(write(path("rc_noise_rows.s2p"), rcTouchstone1() + kNoiseRows));
+        QCOMPARE(ts::fiveNumberLine(path("rc_noise_rows.s2p")), 0);
+        QCOMPARE(ts::fiveNumberLine(path("rc_noise_last_blank.s2p")), 0);
+        QCOMPARE(ts::fiveNumberLine(path("rc.s2p")), 0);
+        QVERIFY(write(path("rc_split_noblank.s2p"), "# Hz S RI R 50\n1e6 1 0 0 0\n0 0 1 0\n"));
+        QCOMPARE(ts::fiveNumberLine(path("rc_split_noblank.s2p")), 2);
 
         const QByteArray saved = qgetenv("SPICE_LIB_DIR");
         qunsetenv("SPICE_LIB_DIR");
@@ -1061,6 +1096,10 @@ private slots:
         QVERIFY(refused("noline.s2p", "in GHz (no option line: the default)"));
         QVERIFY(refused("indented.s2p", "the option line of indented.s2p starts after blanks"));
         QVERIFY(refused("split.s3p", "line 4 of split.s3p is blank inside one frequency's rows"));
+        QVERIFY(refused("rc_five.s2p", "line 3 of rc_five.s2p holds five numbers: ngspice's xfer takes a two-port's line"));
+        QVERIFY(refused("rc_split_noblank.s2p", "line 2 of rc_split_noblank.s2p holds five numbers"));
+        set("File", "rc_noise_rows.s2p");
+        QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "gap.s3p");
         QVERIFY(ts::refusals(netlistOf(doc.get())).isEmpty());
         set("File", "rc_noise_blank.s2p");
@@ -1606,6 +1645,92 @@ private slots:
             QVERIFY2(kernel.getOutput().contains("Touchstone file written: "), qPrintable(kernel.getOutput().right(3000)));
             QVERIFY(QFile::exists(path("again.s2p")));
         }
+    }
+
+    // The real paths: Save netlist (its file dialog answered) and the
+    // command line's -n put the copies beside the netlist; a run prunes
+    // the work folder's old copies, its own made now.
+    void theSavedNetlistsAndTheRunCopyAndPrune()
+    {
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        sheet.nport("N1", "rc.s2p", 300, 0, "in", "out");
+        sheet.resistor("RL", "50", 600, 0, "out", "gnd");
+        sheet.add("<.AC AC1 1 0 300 0 45 0 0 \"log\" 1 \"1 MHz\" 1 \"10 MHz\" 1 \"2\" 1 \"no\" 0>");
+        const QString file = path("realpaths.sch");
+        QVERIFY(write(file, sheet.text(file)));
+        const QString copy = ts::copyName(path("rc.s2p"), "-native");
+
+        // Save netlist, from the menu's slot.
+        QucsSettings.NgspiceExecutable = QStandardPaths::findExecutable("sh");
+        {
+            QucsApp app(false);
+            MainGuard guard(&app);
+            QVERIFY(app.gotoPage(file));
+            const bool nativeBefore = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+            QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+            const QString saved = path("menusave/net.cir");
+            QVERIFY(QDir().mkpath(path("menusave")));
+            int answered = 0;
+            QTimer answers;
+            answers.setInterval(50);
+            connect(&answers, &QTimer::timeout, this, [&] {
+                if (auto* d = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    d->setDirectory(QFileInfo(saved).absolutePath());
+                    d->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"))->setText(QFileInfo(saved).fileName());
+                    static_cast<QDialog*>(d)->accept();
+                    ++answered;
+                } else if (auto* b = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    b->accept();
+                }
+            });
+            answers.start();
+            QVERIFY(QMetaObject::invokeMethod(&app, "slotSaveNetlist"));
+            answers.stop();
+            QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeBefore);
+            QCOMPARE(answered, 1);
+            QVERIFY(QFile::exists(saved));
+            QCOMPARE(read(path("menusave/" + copy)), rcTouchstone1());
+
+            // A run: the copy made in the work folder, dated now; an old
+            // copy the netlist does not read removed, a recent one kept.
+            const QString work = misc::scratchDirFor(file);
+            QVERIFY(QDir().mkpath(work + "/touchstone"));
+            const QString stale = work + "/touchstone/ts_000000000000.s2p";
+            const QString recent = work + "/touchstone/ts_111111111111.s2p";
+            QVERIFY(write(stale, "x") && write(recent, "x"));
+            {
+                QFile old(stale);
+                QVERIFY(old.open(QIODevice::ReadWrite) && old.setFileTime(QDateTime::currentDateTime().addDays(-2), QFileDevice::FileModificationTime));
+            }
+            QVERIFY(simulate(app, file) != nullptr);
+            QVERIFY(!QFile::exists(stale));
+            QVERIFY(QFile::exists(recent));
+            QCOMPARE(read(work + "/" + copy), rcTouchstone1());
+        }
+
+#ifdef QUCS_BINARY
+        // The command line's -n.
+        const QString program = QStringLiteral(QUCS_BINARY);
+        if (!QFileInfo(program).isExecutable()) QSKIP("qucs-s is not built next to the tests");
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("QUCS_CLAUDE", "/nonexistent/claude");
+        env.insert("QUCS_NO_SHELL_ENV", "1");
+        env.insert("QUCS_SETTINGS_DIR", home.filePath("settings"));
+        env.insert("HOME", home.path());
+        QVERIFY(QDir().mkpath(path("cli")));
+        QProcess p;
+        p.setProcessEnvironment(env);
+        p.start(program, {"-n", "--ngspice", "-i", file, "-o", path("cli/net.cir")});
+        QVERIFY(p.waitForFinished(60000));
+        QVERIFY2(p.exitCode() == 0 && QFile::exists(path("cli/net.cir")), qPrintable(QString::fromUtf8(p.readAllStandardError())));
+        QCOMPARE(read(path("cli/" + copy)), rcTouchstone1());
+#endif
     }
 
     // The netlist tools: get_netlist writes nothing into the work folder
