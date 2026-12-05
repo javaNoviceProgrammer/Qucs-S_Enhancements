@@ -231,13 +231,14 @@ bool ClaudeCodeTabs::closeConversation(ClaudeCodePanel* panel, bool ask)
 void ClaudeCodeTabs::saveConversation(ClaudeCodePanel* panel)
 {
     a_unsaved.remove(panel);
-    if (!panel->hasConversation()) return;
+    if (!a_keeps || !panel->hasConversation()) return;
     if (panel->conversationId().isEmpty()) panel->setConversationId(QUuid::createUuid().toString(QUuid::WithoutBraces));
     qucs_s::claude::history::save(panel->conversationId(), panel->conversationJson());
 }
 
 void ClaudeCodeTabs::saveOpen()
 {
+    if (!a_keeps) return;
     QStringList ids;
     for (ClaudeCodePanel* panel : panels())
         if (!panel->conversationId().isEmpty() && panel->hasConversation()) ids << panel->conversationId();
@@ -255,7 +256,7 @@ void ClaudeCodeTabs::saveConversations()
 
 bool ClaudeCodeTabs::restoreConversations()
 {
-    if (!qucs_s::claude::history::reopenAtStart()) return false;
+    if (!a_keeps || !qucs_s::claude::history::reopenAtStart()) return false;
     QString front;
     const QStringList ids = qucs_s::claude::history::open(&front);
     ClaudeCodePanel* shown = nullptr;
