@@ -46,6 +46,7 @@
 #include "schematic.h"
 #include "settings.h"
 #include "spicecomponents/sp_libraryexport.h"
+#include "extsimkernels/touchstone.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -4796,10 +4797,16 @@ QJsonObject QucsControl::getNetlist(const QJsonObject& args)
             return errorResult(tr("%1 cannot be written: %2").arg(QDir::toNativeSeparators(target), out.errorString()));
         out.write(text.toUtf8());
         out.close();
+        // The Touchstone copies the netlist reads (touchstone/ts_<hash>.*),
+        // beside it as in the work folder, so ngspice can run it there.
+        QStringList notCopied;
+        qucs_s::touchstone::copyFiles(text, QFileInfo(target).absolutePath(), &notCopied);
         a_app->projectView()->refresh();
-        return jsonResult(QJsonObject{{QStringLiteral("written"), QDir::toNativeSeparators(target)},
-                                      {QStringLiteral("format"), format},
-                                      {QStringLiteral("lines"), int(text.count(QLatin1Char('\n')))}});
+        QJsonObject result{{QStringLiteral("written"), QDir::toNativeSeparators(target)},
+                           {QStringLiteral("format"), format},
+                           {QStringLiteral("lines"), int(text.count(QLatin1Char('\n')))}};
+        if (!notCopied.isEmpty()) result.insert(QStringLiteral("not copied"), QJsonArray::fromStringList(notCopied));
+        return jsonResult(result);
     };
     if (format == QLatin1String("cdl")) {
         QString text;

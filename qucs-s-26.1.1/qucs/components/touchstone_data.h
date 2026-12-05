@@ -39,12 +39,12 @@ public:
     };
     bool reading(Reading* r, QString* why) const;
 
-    /// The .control lines of the block, \a name its simulation's name: its
-    /// file copied into \a workdir, rdsnp, rfstab, the plots written; the
-    /// files written in \a outputs, the one whose frequencies are the noise
-    /// data's in \a noiseOutput. A refusal (touchstone::refusal()) when
-    /// reading() is false or the file cannot be copied.
-    QString controlBlock(const QString& name, const QString& workdir, QStringList* outputs, QString* noiseOutput) const;
+    /// The .control lines of the block, \a name its simulation's name: the
+    /// copy of its file it reads (touchstone::copyMarker()), rdsnp,
+    /// rfstab, the plots written; the files written in \a outputs, the one
+    /// whose frequencies are the noise data's in \a noiseOutput. A refusal
+    /// (touchstone::refusal()) when reading() is false.
+    QString controlBlock(const QString& name, QStringList* outputs, QString* noiseOutput) const;
 
     QString netlist() override;
 

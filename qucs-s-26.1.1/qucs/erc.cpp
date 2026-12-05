@@ -21,8 +21,10 @@
 #include "components/libcomp.h"
 #include "components/touchstone_xfer.h"
 #include "components/touchstone_data.h"
+#include "components/touchstone_nport.h"
 #include "main.h"
 #include "extsimkernels/spicecompat.h"
+#include "extsimkernels/touchstone.h"
 #include "optimization.h"
 #include "ngoptimize.h"
 #include "ngstatistics.h"
@@ -1903,9 +1905,13 @@ QList<std::pair<QString, const Component*>> commandsOf(Schematic* doc)
     if (const QFileInfo init(QDir(misc::scratchDirFor(doc->getDocName())).filePath(QStringLiteral(".spiceinit")));
         !initPart && init.isFile() && init.size() < 1024 * 1024) {
         QStringList lines;
+        // (Leaving out the line Qucs-S writes itself: the analog code models
+        // a Touchstone transfer needs.)
+        const QString own = qucs_s::touchstone::codeModelLine(QucsSettings.NgspiceExecutable);
         if (QFile f(init.absoluteFilePath()); f.open(QIODevice::ReadOnly))
             for (const QString& l : QString::fromUtf8(f.readAll()).split(QLatin1Char('\n')))
-                if (runs.match(l).hasMatch() || codeLoaded().match(l).hasMatch() || runsByAnotherName().match(l).hasMatch())
+                if ((runs.match(l).hasMatch() || codeLoaded().match(l).hasMatch() || runsByAnotherName().match(l).hasMatch())
+                    && (own.isEmpty() || l.trimmed() != own))
                     lines << l.trimmed();
         if (!lines.isEmpty())
             list.append({tr("ngspice reads %1, in the folder it runs in, which runs a command in a shell, or a file's commands or code: %2")
@@ -2510,6 +2516,21 @@ QList<Issue> check(Schematic* doc, bool run)
                     TouchstoneXfer::Setup setup;
                     QString why;
                     if (!xfer->setup(&setup, &why))
+                        errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
+                    // xfer has no transient model: there it is a flat gain,
+                    // and ngspice says so once, in its log alone.
+                    else if (std::any_of(doc->a_DocComps.begin(), doc->a_DocComps.end(),
+                                         [](const Component* t) { return inCircuit(t) && t->Model == QLatin1String(".TR"); }))
+                        warnings << Issue{Severity::Warning,
+                                          tr("%1: ngspice's xfer has no transient model: in the transient analysis it is a "
+                                             "flat gain, the real part of the element at the file's first frequency")
+                                              .arg(c->Name),
+                                          QPoint(c->cx, c->cy), c->Name};
+                }
+                // A Touchstone n-port whose file has another port count than
+                // its symbol (the file changed since it was picked).
+                else if (auto* nport = dynamic_cast<TouchstoneNport*>(c); nport != nullptr) {
+                    if (const QString why = nport->portMismatch(); !why.isEmpty())
                         errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
                 }
                 // A Touchstone data block rdsnp cannot be given as it is.

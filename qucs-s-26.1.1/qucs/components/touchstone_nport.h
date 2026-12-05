@@ -31,6 +31,20 @@ public:
     /// empty with \a why when one of them is not a value ngspice takes.
     QString preSnpOptions(QString* why = nullptr) const;
 
+    /// The port count the file gives ([Number of Ports], else its .sNp
+    /// name), -1 when it gives none or cannot be read.
+    int portsOfFile() const;
+
+    /// Sets Ports to the file's count, for a file just picked (the
+    /// component dialog, a tool setting File): true when it gives one.
+    /// The symbol follows Ports alone, so a file that is missing or has
+    /// changed when the schematic loads moves no pin.
+    bool takePortsFromFile();
+
+    /// Why the file and the symbol disagree ("<file> has 3 ports, the
+    /// symbol 2: ..."), empty when they do not.
+    QString portMismatch() const;
+
 protected:
     QString netlist() override;
     QString spice_netlist(spicecompat::SpiceDialect dialect = spicecompat::SPICEDefault) override;

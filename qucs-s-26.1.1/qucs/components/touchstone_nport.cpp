@@ -62,8 +62,8 @@ TouchstoneNport::TouchstoneNport()
                               QObject::tr("pole count to fit with, instead of climbing; empty: climb (pre_snp -order)")));
     // must be the last property
     Props.append(new Property("Ports", "2", false,
-                              QObject::tr("number of ports, when the file does not say (an .sNp name or "
-                                          "[Number of Ports] decides otherwise)")));
+                              QObject::tr("number of ports of the symbol: the file's, taken when the file is picked; "
+                                          "a file that says otherwise is refused")));
 
     createSymbol();
 }
@@ -87,6 +87,39 @@ Element* TouchstoneNport::info(QString& Name, char*& BitmapFile, bool getNewOne)
 QString TouchstoneNport::getSubcircuitFile()
 {
     return misc::properAbsFileName(Props.front()->Value, containingSchematic);
+}
+
+int TouchstoneNport::portsOfFile() const
+{
+    namespace ts = qucs_s::touchstone;
+    const QString named = Props.front()->Value.trimmed();
+    if (named.isEmpty()) return -1;
+    if (containingSchematic != nullptr || QFileInfo(named).isAbsolute()) {
+        const QString file = misc::properAbsFileName(named, containingSchematic);
+        const ts::Header h = ts::readHeader(file);
+        if (h.readable) return h.ports;
+    }
+    return ts::portsOfName(named);
+}
+
+bool TouchstoneNport::takePortsFromFile()
+{
+    const int n = portsOfFile();
+    if (n < 1 || n > qucs_s::touchstone::MaxPorts) return false;
+    Props.back()->Value = QString::number(n);
+    return true;
+}
+
+QString TouchstoneNport::portMismatch() const
+{
+    const int file = portsOfFile();
+    const int symbol = Props.back()->Value.trimmed().toInt();
+    if (file < 1 || file == symbol) return QString();
+    return QObject::tr("%1 has %2 ports, the symbol %3: set Ports to %2 (or pick the file again) for the file's count, "
+                       "then wire the pins again")
+        .arg(Props.front()->Value.trimmed())
+        .arg(file)
+        .arg(symbol);
 }
 
 QString TouchstoneNport::preSnpOptions(QString* why) const
@@ -149,8 +182,9 @@ QString TouchstoneNport::spice_netlist(spicecompat::SpiceDialect dialect)
     const QString copy = ts::copyName(file, options);
     const QString module = QFileInfo(copy).completeBaseName();
     const bool osdi = options.startsWith(QLatin1String("-osdi"));
-    if (options.isEmpty()) {
-        s += ts::refusal(QStringLiteral("%1: %2").arg(Name, why));
+    const QString mismatch = portMismatch();
+    if (options.isEmpty() || !mismatch.isEmpty()) {
+        s += ts::refusal(QStringLiteral("%1: %2").arg(Name, options.isEmpty() ? why : mismatch));
     } else {
         s += ts::marker(QStringLiteral("pre_snp %1 %2%3").arg(options, ts::quoted(copy), osdi ? QLatin1Char(' ') + module : QString()),
                         copy, file);
@@ -168,12 +202,13 @@ QString TouchstoneNport::spice_netlist(spicecompat::SpiceDialect dialect)
 
 void TouchstoneNport::createSymbol()
 {
-    // The port count the file gives, else the property's.
-    int num = -1;
-    if (containingSchematic != nullptr || QFileInfo(Props.front()->Value).isAbsolute())
-        num = qucs_s::touchstone::readHeader(getSubcircuitFile()).ports;
-    if (num < 1) num = qucs_s::touchstone::portsOfName(Props.front()->Value);
-    if (num < 1) num = Props.back()->Value.toInt();
+    // The port count saved (Ports), not the file's: a file missing or
+    // changed when the schematic loads must not move the pins under their
+    // wires. A file picked sets Ports (takePortsFromFile()); a file that
+    // disagrees is refused at netlist and check time (portMismatch()).
+    bool ok = false;
+    int num = Props.back()->Value.trimmed().toInt(&ok);
+    if (!ok) num = 2;
     num = std::clamp(num, 1, qucs_s::touchstone::MaxPorts);
     Props.back()->Value = QString::number(num);
 

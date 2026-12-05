@@ -36,6 +36,7 @@
 #include "misc.h"
 #include "fillfromspicedialog.h"
 #include "selfromlibdialog.h"
+#include "touchstone_nport.h"
 
 #include <cmath>
 
@@ -956,6 +957,11 @@ void ComponentDialog::slotApplyButton()
   else
   {
     int row = 0;
+    // A Touchstone n-port's File and Ports before: a file picked brings
+    // its port count, unless Ports was changed too.
+    auto* nport = dynamic_cast<TouchstoneNport*>(component);
+    const QString fileBefore = nport != nullptr ? nport->Props.front()->Value : QString();
+    const QString portsBefore = nport != nullptr ? nport->Props.back()->Value : QString();
 
     // Update the components sweep properties if it has them.
     if (hasSweep)
@@ -1024,6 +1030,8 @@ void ComponentDialog::slotApplyButton()
         row++;
       }
     }
+    if (nport != nullptr && nport->Props.front()->Value != fileBefore && nport->Props.back()->Value == portsBefore)
+      nport->takePortsFromFile();
   }
   document->recreateComponent(component);
   document->viewport()->repaint();
