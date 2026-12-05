@@ -1089,26 +1089,32 @@ void Ngspice::slotProcessOutput()
     }
 }
 
-/*!
- * \brief Ngspice::slotFinished Copies the Touchstone files the SP
- *        simulations wrote (wrsnp, in the work folder) where they go, and
- *        says so; then the run is finished.
- */
 void Ngspice::killThemAll()
 {
     a_stopped = true;
     AbstractSpiceKernel::killThemAll();
 }
 
+QString Ngspice::unfinished(bool stopped, QProcess::ExitStatus status, int exitCode)
+{
+    if (stopped) return QStringLiteral("the run was stopped");
+    if (status != QProcess::NormalExit) return QStringLiteral("ngspice crashed");
+    if (exitCode != 0) return QStringLiteral("ngspice ended with an error");
+    return QString();
+}
+
+/*!
+ * \brief Ngspice::slotFinished Copies the Touchstone files the SP
+ *        simulations wrote (wrsnp, in the work folder) where they go, and
+ *        says so; then the run is finished.
+ */
 void Ngspice::slotFinished()
 {
     QString said = a_simProcess->readAllStandardOutput();
-    // A run stopped, ended by a crash or by an error: what wrsnp may have
+    // A run stopped, ended by a crash or with an error: what wrsnp may have
     // written is a part of the result (a sweep's first steps), not to be
     // put over the file there.
-    QString notWhole;
-    if (a_stopped || a_simProcess->exitStatus() != QProcess::NormalExit) notWhole = QStringLiteral("the run was stopped");
-    else if (a_simProcess->exitCode() != 0) notWhole = QStringLiteral("ngspice ended with an error");
+    const QString notWhole = unfinished(a_stopped, a_simProcess->exitStatus(), a_simProcess->exitCode());
     for (const auto& [name, target] : a_touchstoneExports) {
         const QString written = QDir(a_workdir).filePath(name);
         const QString shown = QDir::toNativeSeparators(target);
