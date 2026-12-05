@@ -83,7 +83,9 @@ std::vector<Instance3> instancesOf(const Solutions3& set, const Node& node, QStr
     QString asked;
     std::vector<Instance3> at = one ? instances3(set, false, node.integer(QStringLiteral("point")), node.text(QStringLiteral("time")), &asked)
                                     : instances3(set, true);
-    if (at.empty() && error) *error = asked.isEmpty() ? tr("no solution to export") : tr("its %1").arg(asked);
+    // (instances3's own words say which: "the wavelength 1550: ...", not
+    // "its the wavelength".)
+    if (at.empty() && error) *error = asked.isEmpty() ? tr("no solution to export") : asked;
     return at;
 }
 

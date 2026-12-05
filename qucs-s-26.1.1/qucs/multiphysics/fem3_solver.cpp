@@ -2734,6 +2734,31 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     // (A Parametric Sweep is the run's, not a step: runStudy3.)
     const int stepCount = int(std::count_if(study->children.begin(), study->children.end(),
                                             [](const Node& n) { return n.enabled && n.type != QLatin1String("sweep"); }));
+    // A spectrum - a Wavelength Domain step's, an RF Frequency Domain
+    // step's - and a step in time: refused in one study. Its time snapshots
+    // were taken among the spectrum's at 0 Hz ("inf m" over wavelengths),
+    // and its spectrum's among the output times.
+    {
+        const Node* spectrum = nullptr;
+        const Node* timed = nullptr;
+        for (const Node& step : study->children) {
+            if (!step.enabled) continue;
+            if (step.type == QLatin1String("transient") && !timed) timed = &step;
+            bool rf = false;
+            if (step.type == QLatin1String("frequency")) {
+                const QStringList chosen = step.list(QStringLiteral("physics"));
+                for (const Node* p : s->model().physics())
+                    rf = rf || (p->enabled && p->type == QLatin1String("rf3") && (chosen.isEmpty() || chosen.contains(p->tag)));
+            }
+            if ((step.type == QLatin1String("wavelength") || rf) && !spectrum) spectrum = &step;
+        }
+        if (spectrum && timed) {
+            out.error = tr("%1 and %2: a spectrum and a step in time in one study - give each a study of its own")
+                            .arg(spectrum->name(), timed->name());
+            out.log = s->log;
+            return out;
+        }
+    }
     for (const Node& step : study->children) {
         if (!step.enabled || step.type == QLatin1String("sweep")) continue;
         const bool inTime = step.type == QLatin1String("transient");
