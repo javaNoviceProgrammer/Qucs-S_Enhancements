@@ -160,8 +160,15 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point = 0
 /// comes within a thousand times its spectrum (193.4e12 over wavelengths:
 /// Hz); one neither brings within that is refused (1550 over wavelengths:
 /// its unit asked for). None, and why in \a why, where it does not read,
-/// is of a unit of neither kind or is not more than 0.
-std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, QString* why = nullptr);
+/// is of a unit of neither kind or is not more than 0. \a hertz: whether
+/// it was written in Hz (its unit a frequency's).
+std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, QString* why = nullptr, bool* hertz = nullptr);
+/// Spectral 3D solution \a s's snapshot nearest the frequency \a f (Hz),
+/// by ratio (|log f/fi|): the spectrum's alone, or (\a withHarmonics) a
+/// Frequency Domain step's of other physics beside it as well - a value in
+/// Hz reaches those, a wavelength or a plain number the spectrum alone. -1:
+/// none.
+int spectralSnapshotNear3(const Solution3& s, double f, bool withHarmonics);
 /// 3D solution \a s's last step at rest's snapshot after steps not in
 /// time (-1: none).
 int lastAtRest3(const Solution3& s);

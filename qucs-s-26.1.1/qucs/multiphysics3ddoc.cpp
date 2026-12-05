@@ -1862,7 +1862,13 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
                 ++spectra;
                 last = i;
             }
-        const QString end = a_solution->snapshotAtRest(a_solution->endSnapshot()) ? tr(" - the study ends on its step at rest") : QString();
+        // (Where it ends past them - at rest, on a Frequency Domain step's of
+        // other physics, the one shown -: said.)
+        const int ending = a_solution->endSnapshot();
+        const QString end = a_solution->snapshotAtRest(ending) ? tr(" - the study ends on its step at rest")
+                            : a_solution->snapshotFrequencyDomain(ending)
+                                ? tr(" - the study ends on its Frequency Domain step's %1").arg(formatQuantity(a_solution->snapshotFrequency(ending), Dim::of(0, 0, -1)))
+                                : QString();
         const double f = last >= 0 ? a_solution->snapshotFrequency(last) : a_solution->frequency();
         // (One alone: not "the last of 1".)
         const QString at = a_solution->inHertz ? formatQuantity(f, Dim::of(0, 0, -1)) : formatQuantity(299792458.0 / f, Dim::length());
