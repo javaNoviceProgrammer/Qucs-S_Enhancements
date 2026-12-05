@@ -473,6 +473,7 @@ int fiveNumberLine(const QString& file)
     qint64 count = 0;
     double frequency = 0;   // the last frame's
     bool data = false;      // past the option line
+    int five = 0;           // a five-number line at a frame's start, rows after it to be seen
     while (in.readLineInto(&text)) {
         ++number;
         if (!data) {
@@ -481,6 +482,7 @@ int fiveNumberLine(const QString& file)
         }
         const qsizetype bang = text.indexOf(QLatin1Char('!'));
         if (bang >= 0) text.truncate(bang);
+        const qint64 before = count;
         int onLine = 0;
         for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
             bool ok = false;
@@ -488,14 +490,25 @@ int fiveNumberLine(const QString& file)
             if (!ok) break;
             // A frame's frequency at the last one or below: the noise rows,
             // where xfer is right to stop.
-            if (count % 9 == 0) {
+            if (five == 0 && count % 9 == 0) {
                 if (count > 0 && v <= frequency) return 0;
                 frequency = v;
             }
             ++count;
             ++onLine;
         }
-        if (onLine == 5) return number;
+        if (onLine == 0) continue;
+        if (five > 0) {
+            // After a five-number line at a frame's start: rows of five alone
+            // (noise rows, if above the last frequency) lose xfer nothing;
+            // anything else is network data it does not read.
+            if (onLine != 5) return five;
+            continue;
+        }
+        if (onLine == 5) {
+            if (before % 9 != 0) return number;   // inside a frame: its rest lost
+            five = number;
+        }
     }
     return 0;
 }
