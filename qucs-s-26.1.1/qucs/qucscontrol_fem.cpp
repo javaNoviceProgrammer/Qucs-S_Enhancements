@@ -29,6 +29,7 @@
 #include "rf25/rf25_model.h"
 #include "rf25doc.h"
 
+#include <optional>
 #include <QColor>
 #include <QPointer>
 #include <QDir>
@@ -4856,8 +4857,13 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
             while (!QFileInfo::exists(there) && !QFileInfo(there).isSymLink() && QFileInfo(there).absolutePath() != there) there = QFileInfo(there).absolutePath();
 #if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
             // (On Windows a folder's isWritable() otherwise says only that it
-            // is there: its ACL asked instead.)
-            const QNtfsPermissionCheckGuard acl;
+            // is there: its ACL asked instead - where the animation's own
+            // folder is there alone. The ACL is asked whether files may be
+            // made in it, not folders: a drive's root lets a user make
+            // folders, not files, so a folder to be made under it was
+            // refused though it would be made and written in.)
+            std::optional<QNtfsPermissionCheckGuard> acl;
+            if (there == folder) acl.emplace();
 #endif
             if (!QFileInfo(there).isDir() || !QFileInfo(there).isWritable())
                 return errorResult(there == folder ? tr("%1 is not a folder it may write in - the animation is not written.").arg(QDir::toNativeSeparators(folder))
