@@ -2775,7 +2775,9 @@ private slots:
             QVERIFY2(said.contains(QStringLiteral("At t = 2 ms, the last of 3 output times:")), qPrintable(said));
             // (No step at rest of its own: 'rest' refused, said why.)
             const QJsonObject none = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
-            QVERIFY2(failed(none) && text(none).contains(QStringLiteral("has none")) && doc->shownTime() == 4, qPrintable(text(none)));
+            QVERIFY2(failed(none) && text(none).contains(QStringLiteral("has none")) && text(none).contains(QStringLiteral("is its last output time"))
+                         && doc->shownTime() == 4,
+                     qPrintable(text(none)));
             QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "0[s]"}});
             QVERIFY2(!failed(r), qPrintable(text(r)));
             QCOMPARE(doc->shownTime(), 2);
@@ -2910,6 +2912,10 @@ private slots:
                      qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}, {"time", "1[ms]"}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'time'")) && doc->shownTime() == 5, qPrintable(text(r)));
+            // (Refused before its mode is shown: the view kept.)
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}, {"mode", 2}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'mode'")) && doc->shownTime() == 5,
+                     qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
             r = freq(file, {{"rest", true}, {"all", true}});
             QVERIFY2(!failed(r) && json(r).value(QStringLiteral("values")).toArray().size() == 1
                          && json(r).value(QStringLiteral("values")).toArray()[0].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest")),
@@ -2976,6 +2982,16 @@ private slots:
             }
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
             QVERIFY2(!failed(r) && doc->shownTime() == 1, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            // (A Frequency Domain step's frequency alone: a unit of another
+            // kind refused, not read as Hz - nor 0 or less.)
+            for (const auto& [f, said] : {std::pair{QStringLiteral("1[V]"), QStringLiteral("not a frequency's")},
+                                          std::pair{QStringLiteral("1550[nm]"), QStringLiteral("not a frequency's")},
+                                          std::pair{QStringLiteral("0[Hz]"), QStringLiteral("more than 0")}}) {
+                r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", f}});
+                QVERIFY2(failed(r) && text(r).contains(said) && doc->shownTime() == 1, qPrintable(f + QStringLiteral(": ") + text(r)));
+                r = freq(file, {{"frequency", f}});
+                QVERIFY2(failed(r) && text(r).contains(said), qPrintable(f + QStringLiteral(": ") + text(r)));
+            }
         }
     }
 
@@ -3075,20 +3091,39 @@ private slots:
         };
         // (By wavelength the first is the highest frequency: 1500 nm.)
         const QList<std::pair<QString, int>> asked =
-            rf ? QList<std::pair<QString, int>>{{QString(), 4}, {QStringLiteral("0.4[GHz]"), 0}, {QStringLiteral("3e9"), 4}, {QStringLiteral("1.4[GHz]"), 1}}
+            rf ? QList<std::pair<QString, int>>{{QString(), 4},
+                                                {QStringLiteral("0.4[GHz]"), 0},
+                                                {QStringLiteral("3e9"), 4},
+                                                {QStringLiteral("1.4[GHz]"), 1},
+                                                {QStringLiteral("0.1"), 4},
+                                                {QStringLiteral("0.3"), 0}}
                : QList<std::pair<QString, int>>{{QString(), 2},
                                                 {QStringLiteral("1500[nm]"), 0},
                                                 {QStringLiteral("10[um]"), 2},
                                                 {QStringLiteral("200[THz]"), 0},
                                                 {QStringLiteral("1.55[um]"), 1},
                                                 {QStringLiteral("1.6e-6"), 2},
-                                                {QStringLiteral("193.4[THz]"), 1}};
+                                                {QStringLiteral("193.4[THz]"), 1},
+                                                {QStringLiteral("200e12"), 0},
+                                                {QStringLiteral("193.4e12"), 1}};
         for (const auto& [f, expected] : asked) {
             const QString why = shows(f, expected);
             QVERIFY2(why.isEmpty(), qPrintable(why));
         }
-        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", "1[V]"}});
-        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("not a wavelength's nor a frequency's")), qPrintable(text(r)));
+        // (Refused, the view kept: a unit of neither kind; 0 or less; a plain
+        // number far from the spectrum either way - its unit asked for, not
+        // the nearest taken without a word.)
+        const int before = doc->shownTime();
+        for (const auto& [f, said] : {std::pair{QStringLiteral("1[V]"), QStringLiteral("not a wavelength's nor a frequency's")},
+                                      std::pair{rf ? QStringLiteral("0[GHz]") : QStringLiteral("0[nm]"), QStringLiteral("more than 0")},
+                                      std::pair{rf ? QStringLiteral("-2[GHz]") : QStringLiteral("-1550[nm]"), QStringLiteral("more than 0")},
+                                      std::pair{QStringLiteral("0"), QStringLiteral("more than 0")},
+                                      std::pair{rf ? QStringLiteral("1.55e-6") : QStringLiteral("1550"), QStringLiteral("write its unit")}}) {
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", f}});
+            QVERIFY2(failed(r) && text(r).contains(said) && doc->shownTime() == before, qPrintable(f + QStringLiteral(": ") + text(r)));
+            r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"frequency", f}});
+            QVERIFY2(failed(r) && text(r).contains(said), qPrintable(f + QStringLiteral(": ") + text(r)));
+        }
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
         QVERIFY2(!failed(r) && doc->shownTime() == spectra && json(r).value(QStringLiteral("at rest")).toBool(),
                  qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
@@ -3130,6 +3165,33 @@ private slots:
                  qPrintable(text(r)));
         r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"rest", true}, {"frequency", ""}});
         QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency'")), qPrintable(text(r)));
+        // With 'all', 'frequency' the one asked alone - not every snapshot,
+        // the step at rest's among them -, said by its own kind.
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", global}, {"all", true}, {"frequency", rf ? "2[GHz]" : "1550[nm]"}});
+        const QJsonArray one = json(r).value(QStringLiteral("values")).toArray();
+        QVERIFY2(!failed(r) && one.size() == 1
+                     && one[0].toObject().value(QStringLiteral("name")).toString().startsWith(rf ? QStringLiteral("f = 2 GHz") : QStringLiteral("λ = 1.55 µm"))
+                     && near(one[0].toObject().value(QStringLiteral("SI")).toDouble(), rf ? 2e9 : 1.55e-6),
+                 qPrintable(text(r)));
+        // One frequency or wavelength alone, then the step at rest: said as
+        // its one, not "the last of 1".
+        QString step;
+        for (const FNode& st : doc->model().root.children)
+            if (st.type == QLatin1String("study"))
+                for (const FNode& c : st.children)
+                    if (c.type == QLatin1String(rf ? "frequency" : "wavelength")) step = c.tag;
+        QVERIFY(!step.isEmpty());
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", step},
+                                               {"props", QJsonObject{{rf ? QStringLiteral("frequencies") : QStringLiteral("wavelengths"),
+                                                                      rf ? QStringLiteral("2[GHz]") : QStringLiteral("1550[nm]")}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale() && doc->solution()->snapshotCount() == 2);
+        const QString again = doc->messages().join(QLatin1Char('\n'));
+        QVERIFY2(again.contains(rf ? QStringLiteral("At 2 GHz, its one frequency - the study ends on its step at rest:")
+                                   : QStringLiteral("At λ = 1.55 µm, its one wavelength - the study ends on its step at rest:")),
+                 qPrintable(again));
     }
 
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z

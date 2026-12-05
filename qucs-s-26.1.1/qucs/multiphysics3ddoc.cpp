@@ -1860,10 +1860,10 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
             }
         const QString end = a_solution->snapshotAtRest(a_solution->endSnapshot()) ? tr(" - the study ends on its step at rest") : QString();
         const double f = last >= 0 ? a_solution->snapshotFrequency(last) : a_solution->frequency();
-        if (a_solution->inHertz)
-            say(tr("At %1, the last of %2 frequencies%3:").arg(formatQuantity(f, Dim::of(0, 0, -1))).arg(spectra).arg(end));
-        else
-            say(tr("At λ = %1, the last of %2 wavelengths%3:").arg(formatQuantity(299792458.0 / f, Dim::length())).arg(spectra).arg(end));
+        // (One alone: not "the last of 1".)
+        const QString at = a_solution->inHertz ? formatQuantity(f, Dim::of(0, 0, -1)) : formatQuantity(299792458.0 / f, Dim::length());
+        if (spectra == 1) say((a_solution->inHertz ? tr("At %1, its one frequency%2:") : tr("At λ = %1, its one wavelength%2:")).arg(at, end));
+        else say((a_solution->inHertz ? tr("At %1, the last of %2 frequencies%3:") : tr("At λ = %1, the last of %2 wavelengths%3:")).arg(at).arg(spectra).arg(end));
         for (const Solution3::Optics& o : a_solution->optics) {
             if (o.results.empty()) continue;
             const EmeResult& r = o.results.back();

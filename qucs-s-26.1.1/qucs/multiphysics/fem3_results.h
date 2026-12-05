@@ -153,13 +153,15 @@ using Solutions3 = std::vector<std::shared_ptr<Solution3>>;
 /// \a error.
 std::vector<Instance3> instances3(const Solutions3& set, bool all, int point = 0, const QString& time = {}, QString* error = nullptr);
 
-/// The frequency (Hz) \a text asks of a study over wavelengths or in
-/// frequency: a wavelength where its unit is a length (c over it), a
-/// frequency where it is Hz; a plain number in the study's own - a
-/// wavelength where \a wavelengths -, else in the other where that refuses
-/// it. None, and why in \a why, where it does not read or is not more
-/// than 0.
-std::optional<double> frequencyAsked3(const QString& text, const Scope& scope, bool wavelengths, QString* why = nullptr);
+/// The frequency (Hz) \a text asks of 3D solution \a s, over wavelengths
+/// or in frequency: a wavelength where its unit is a length (c over it), a
+/// frequency where it is Hz; a plain number in the study's own kind - a
+/// wavelength over wavelengths, in m -, or in the other where only that one
+/// comes within a thousand times its spectrum (193.4e12 over wavelengths:
+/// Hz); one neither brings within that is refused (1550 over wavelengths:
+/// its unit asked for). None, and why in \a why, where it does not read,
+/// is of a unit of neither kind or is not more than 0.
+std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, QString* why = nullptr);
 /// 3D solution \a s's last step at rest's snapshot after steps not in
 /// time (-1: none).
 int lastAtRest3(const Solution3& s);
