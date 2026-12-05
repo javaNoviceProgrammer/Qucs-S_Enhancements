@@ -244,30 +244,61 @@ int pruneCopies(const QString& folder, const QString& netlist, qint64 ageSeconds
 
 namespace {
 
-// The numbers of a Touchstone 1 file's data, after its option line: each
-// line's leading numbers, up to a comment or a word.
-QList<double> dataNumbers(const QString& file)
-{
+// The numbers of a Touchstone 1 file's data, each line's leading numbers up
+// to a comment or a word, and the line each is on. Every line counts but
+// the option line, comments and keywords - as for rdsnp, which reads a
+// file with no option line too.
+struct DataNumbers {
     QList<double> numbers;
+    QList<int> line;
+};
+
+DataNumbers dataNumbers(const QString& file)
+{
+    DataNumbers data;
     QFile f(file);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return numbers;
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return data;
     QTextStream in(&f);
-    QString line;
-    bool data = false;
-    while (in.readLineInto(&line)) {
-        const QString t = line.section(QLatin1Char('!'), 0, 0).trimmed();
-        if (!data) {
-            data = t.startsWith(QLatin1Char('#'));
-            continue;
-        }
+    QString text;
+    int number = 0;
+    while (in.readLineInto(&text)) {
+        ++number;
+        const QString t = text.section(QLatin1Char('!'), 0, 0).trimmed();
+        if (t.isEmpty() || t.startsWith(QLatin1Char('#')) || t.startsWith(QLatin1Char('['))) continue;
         for (const QString& word : t.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
             bool ok = false;
             const double v = word.toDouble(&ok);
             if (!ok) break;
-            numbers << v;
+            data.numbers << v;
+            data.line << number;
         }
     }
-    return numbers;
+    return data;
+}
+
+// Whether the first \a used numbers' frames of \a span follow the lines as
+// Touchstone 1 writes them: each frame begins a line and ends one, its
+// first line the frequency and pairs (an odd count), any other line pairs
+// alone (an even count). A one-port's lines of 3 read as a two-port's
+// frames of 9 rise (every third frequency), but a frame then holds lines
+// with a frequency in them.
+bool framesFollowLines(const DataNumbers& data, qsizetype span, qsizetype used)
+{
+    const QList<int>& line = data.line;
+    for (qsizetype start = 0; start + span <= used; start += span) {
+        const qsizetype end = start + span;
+        if (start > 0 && line.at(start) == line.at(start - 1)) return false;
+        if (end < line.size() && line.at(end) == line.at(end - 1)) return false;
+        bool first = true;
+        for (qsizetype i = start; i < end;) {
+            qsizetype j = i;
+            while (j < end && line.at(j) == line.at(i)) ++j;
+            if (((j - i) % 2 == 1) != first) return false;
+            first = false;
+            i = j;
+        }
+    }
+    return true;
 }
 
 // The frames of rising frequencies \a numbers begin with, each 1 + 2 N^2
@@ -307,7 +338,7 @@ bool hasNoiseData(const QString& file, int ports)
     if (n != 2) return false;   // (Touchstone 1 has noise data for two-ports alone)
     // A frequency at the one before or below it after the network frames
     // starts the noise rows.
-    const QList<double> numbers = dataNumbers(file);
+    const QList<double> numbers = dataNumbers(file).numbers;
     qsizetype used = 0;
     risingFrames(numbers, 2, &used);
     return used > 0 && used < numbers.size();
@@ -316,9 +347,11 @@ bool hasNoiseData(const QString& file, int ports)
 bool readsAsPorts(const QString& file, int ports)
 {
     if (ports < 1 || ports > MaxPorts) return false;
-    const QList<double> numbers = dataNumbers(file);
+    const DataNumbers data = dataNumbers(file);
+    const QList<double>& numbers = data.numbers;
     qsizetype used = 0;
     if (risingFrames(numbers, ports, &used) < 1) return false;
+    if (!framesFollowLines(data, 1 + 2 * qsizetype(ports) * ports, used)) return false;
     const qsizetype rest = numbers.size() - used;
     if (rest == 0) return true;
     return ports == 2 && rest % 5 == 0 && numbers.at(used) <= numbers.at(used - 9);

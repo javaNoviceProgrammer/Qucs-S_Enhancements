@@ -108,9 +108,11 @@ bool hasNoiseData(const QString& file, int ports = -1);
 
 /// Whether the data of the Touchstone 1 file \a file reads as a \a ports
 /// port file: its numbers split into frames of 1 + 2 N^2 whose frequencies
-/// rise, the rest (a two-port's) noise rows of 5 numbers starting at the
-/// last frequency or below. A count that is not the file's is read by
-/// rdsnp without a word: as a frequency or two and noise data.
+/// rise, each frame on lines of its own - the frequency and pairs on the
+/// first, pairs alone on the others -, the rest (a two-port's) noise rows
+/// of 5 numbers starting at the last frequency or below. A count that is
+/// not the file's is read by rdsnp without a word: as a frequency or two
+/// and noise data, or as every third frequency.
 bool readsAsPorts(const QString& file, int ports);
 
 /// The .control lines of the markers of \a netlist, each once and in the

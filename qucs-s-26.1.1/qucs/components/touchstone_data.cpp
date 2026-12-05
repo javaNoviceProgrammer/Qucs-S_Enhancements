@@ -30,7 +30,8 @@
  * rdsnp is given a port count only when the file does not say it (a
  * Touchstone 1 file whose name is not .sNp), and only one its numbers
  * read as (touchstone::readsAsPorts()): one that is not the file's rdsnp
- * reads without a word - the first frequency, the rest as noise data.
+ * reads without a word - the first frequency, the rest as noise data, or
+ * every third frequency of a one-port read as a two-port.
  *
  * This file is part of Qucs-S.
  *
@@ -117,7 +118,7 @@ bool TouchstoneData::reading(Reading* r, QString* why) const
         // (A count that is not the file's rdsnp reads without a word.)
         if (!ts::readsAsPorts(r->file, n))
             return fail(QObject::tr("Ports is \"%1\": the numbers of %2 do not read as a %1-port file's - frames of "
-                                    "1 + 2 N^2 with rising frequencies, a two-port's noise rows after them - so rdsnp "
+                                    "1 + 2 N^2 with rising frequencies, each on lines of its own, a two-port's noise rows after them - so rdsnp "
                                     "would read it wrong: give the file's port count")
                             .arg(n)
                             .arg(named));
