@@ -38,6 +38,7 @@
 #include "components/component.h"
 #include "components/touchstone_nport.h"
 #include "components/touchstone_xfer.h"
+#include "components/touchstone_data.h"
 #include "extsimkernels/ngspice.h"
 #include "extsimkernels/spicecompat.h"
 #include "extsimkernels/touchstone.h"
@@ -142,6 +143,10 @@ QString rcTouchstone1As(const QString& option)
     return s;
 }
 
+// Noise parameters after a two-port's network data (Touchstone 1): the
+// frequency falls back. f, NFmin (dB), |SOpt|, angle, Rn / R.
+const char* const kNoiseRows = "! noise parameters\n1e5 1.5 0.2 30 0.4\n1e6 1.8 0.25 45 0.45\n1e7 2.5 0.3 60 0.5\n";
+
 // A schematic: its components, and the wires that give their pins nets.
 // Every component is horizontal; a pin's stub goes up 10 to a label, or
 // a ground sits on it.
@@ -200,6 +205,11 @@ struct Sheet {
         net(x - 30, y + 20, pins.at(1));
         net(x + 30, y - 20, pins.at(2));
         net(x + 30, y + 20, pins.at(3));
+    }
+    // The Touchstone data block.
+    void data(const QString& name, const QString& file, const QString& ports = "", const QString& stability = "no")
+    {
+        add(QStringLiteral("<.SNP %1 1 0 400 0 79 0 0 \"%2\" 1 \"%3\" 0 \"%4\" 0>").arg(name, file, ports, stability));
     }
     // The two-port itself, from p1 to p2 (its middle node m<tag>).
     void rcTwoPort(const QString& tag, int x, int y, const QString& p1, const QString& p2)
@@ -320,6 +330,7 @@ private slots:
         QVERIFY(write(path("rc_ma.s2p"), rcTouchstone1As("# hz s ma r 50")));
         QVERIFY(write(path("rc_db.s2p"), rcTouchstone1As("# HZ S DB R 50")));
         QVERIFY(write(path("rc_mhz.s2p"), rcTouchstone1As("# MHz S RI R 50")));
+        QVERIFY(write(path("rc_noise.s2p"), rcTouchstone1() + kNoiseRows));
         ngspice = touchstoneNgspice(dir.path());
     }
 
@@ -1064,6 +1075,153 @@ private slots:
         QCOMPARE(a.size(), 9);
         QCOMPARE(b.size(), 9);
         for (int k = 0; k < 9; ++k) QVERIFY2(std::abs(a.at(k).toDouble() - b.at(k).toDouble()) <= 1e-6 * std::abs(b.at(k).toDouble()), qPrintable(a.join(' ')));
+    }
+
+    // Noise data in a file (Touchstone 1 two-port rows, Touchstone 2
+    // [Noise Data]); the copy into the work folder, and one that fails.
+    void theNoiseDataAndTheCopy()
+    {
+        QVERIFY(!ts::hasNoiseData(path("rc.s2p")));
+        QVERIFY(ts::hasNoiseData(path("rc_noise.s2p")));
+        QVERIFY(!ts::hasNoiseData(path("rc_v2.ts")));
+        QString v2 = rcTouchstone2();
+        v2.replace("[End]\n", "[Noise Data]\n1 1.5 0.2 30 0.4\n[End]\n");
+        QVERIFY(write(path("rc_v2_noise.ts"), v2));
+        QVERIFY(ts::hasNoiseData(path("rc_v2_noise.ts")));
+        QVERIFY(!ts::hasNoiseData(path("nowhere.s2p")));
+
+        const QString work = path("copywork");
+        QString why;
+        QVERIFY(ts::copyInto(path("rc.s2p"), "touchstone/a.s2p", work, &why));
+        QCOMPARE(read(work + "/touchstone/a.s2p"), rcTouchstone1());
+        QVERIFY(!ts::copyInto(path("nowhere.s2p"), "touchstone/b.s2p", work, &why));
+        QCOMPARE(why, "cannot read the Touchstone file " + QDir::toNativeSeparators(path("nowhere.s2p")));
+    }
+
+    // The Touchstone data block's lines: rdsnp of the work folder's copy
+    // (a port count only where the file does not say it), rfstab's
+    // vectors into the network plot, the noise plot written apart; what
+    // rdsnp cannot be given refused, here and by Check Schematic, which
+    // asks no ground of a schematic that is the block alone.
+    void theDataBlockNetlist()
+    {
+        Sheet sheet;
+        sheet.data("TS1", "rc.s2p");
+        auto doc = load("datanet", sheet);
+        QVERIFY(doc != nullptr);
+        Component* ts1 = find(doc.get(), "TS1");
+        QVERIFY(ts1 != nullptr && ts1->isSimulation);
+        const auto copyOf = [&](const QString& f) { return ts::copyName(misc::properAbsFileName(f, doc.get())); };
+        QString net = netlistOf(doc.get());
+        QVERIFY2(net.contains(QStringLiteral("\ndestroy all\nrdsnp '%1'\nunlet rbase\nunlet zref\nwrite spice4qucs.ts1.plot\ndestroy all\n")
+                                  .arg(copyOf("rc.s2p"))),
+                 qPrintable(net));
+        QCOMPARE(read(path("work/" + copyOf("rc.s2p"))), rcTouchstone1());
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+            QVERIFY2(i.severity != qucs_s::erc::Severity::Error, qPrintable(i.message));
+
+        const auto set = [&](const QString& prop, const QString& value) { ts1->getProperty(prop)->Value = value; };
+        set("Stability", "yes");
+        set("File", "rc_noise.s2p");
+        net = netlistOf(doc.get());
+        QVERIFY2(net.contains(QStringLiteral("\nrdsnp '%1'\nset qucs_net = $curplot\nrfstab\nset qucs_stab = $curplot\nsetplot $qucs_net\n"
+                                             "let k = {$qucs_stab}.k\nlet magdelta = {$qucs_stab}.magdelta\n")
+                                  .arg(copyOf("rc_noise.s2p"))),
+                 qPrintable(net));
+        QVERIFY(net.contains("\nlet stable = {$qucs_stab}.stable\nunlet rbase\nunlet zref\nwrite spice4qucs.ts1.plot\n"
+                             "setplot sp2\nwrite spice4qucs.ts1_noise.plot\ndestroy all\n"));
+        // a Touchstone 1 file named otherwise: the count given
+        QVERIFY(QFile::copy(path("rc.s2p"), path("rc_s.txt")));
+        set("Stability", "no");
+        set("File", "rc_s.txt");
+        set("Ports", "2");
+        QVERIFY2(netlistOf(doc.get()).contains(QStringLiteral("\nrdsnp '%1' 2\n").arg(copyOf("rc_s.txt"))), qPrintable(net));
+        set("File", "rc_v2.ts");   // Touchstone 2 says it: none given, whatever Ports says
+        QVERIFY(netlistOf(doc.get()).contains(QStringLiteral("\nrdsnp '%1'\n").arg(copyOf("rc_v2.ts"))));
+
+        const auto refused = [&](const QString& said) {
+            const QString n = netlistOf(doc.get());
+            bool erc = false;
+            for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+                erc |= i.severity == qucs_s::erc::Severity::Error && i.message.startsWith("TS1: ") && i.message.contains(said);
+            const QStringList why = ts::refusals(n);
+            return why.size() == 1 && why.first().startsWith("TS1: ") && why.first().contains(said) && !n.contains("\nrdsnp ") && erc;
+        };
+        set("File", "rc_s.txt");
+        set("Ports", "");
+        QVERIFY(refused("Ports is \"\": the name of rc_s.txt does not give its port count"));
+        set("Ports", "2");
+        set("File", "three.s3p");
+        QVERIFY(write(path("three.s3p"), "# Hz Y RI R 50\n1e6 1 0 2 0 3 0\n 4 0 5 0 6 0\n 7 0 8 0 9 0\n"));
+        set("Stability", "yes");
+        QVERIFY(refused("three.s3p has 3 ports: the stability factors (rfstab) are a two-port's"));
+        set("Stability", "maybe");
+        QVERIFY(refused("Stability is \"maybe\": yes or no"));
+    }
+
+    // With the fork's ngspice: a schematic that is the block alone reads
+    // the file into the dataset - its S-parameters the closed form's, the
+    // stability factors of a passive two-port, the noise parameters as
+    // the file gives them.
+    void aDataBlockReadsTheFile()
+    {
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        Sheet sheet;
+        sheet.data("TS1", "rc_noise.s2p", "", "yes");
+        QString log;
+        const auto table = run("datarun", sheet, &log);
+        const QStringList names = table.keys();
+        const QVector<double> f = table.value("ac.frequency").isEmpty() ? table.value("frequency") : table.value("ac.frequency");
+        const QVector<double> s21 = table.value("ac.s_2_1"), s11 = table.value("ac.s_1_1");
+        const QVector<double> k = table.value("ac.k"), stable = table.value("ac.stable"), mu = table.value("ac.mu");
+        QVERIFY2(s21.size() == 31 && s11.size() == 31 && k.size() == 31 && stable.size() == 31 && mu.size() == 31,
+                 qPrintable(QStringList(names).join(' ') + "\n" + log));
+        QVERIFY(!names.contains("ac.rbase"));
+        for (int i = 0; i < 31; ++i) {
+            cplx e11, e21, e12, e22;
+            rcS(rcFrequencies().at(i), &e11, &e21, &e12, &e22);
+            QVERIFY2(std::abs(s21.at(i) - std::abs(e21)) < 1e-8 && std::abs(s11.at(i) - std::abs(e11)) < 1e-8, qPrintable(QString::number(i)));
+            QVERIFY(k.at(i) > 1 && mu.at(i) > 1 && stable.at(i) == 1);
+        }
+        const QVector<double> nf = table.value("ts1_noise.ac.nfmin"), rn = table.value("ts1_noise.ac.rn");
+        QVERIFY2(nf.size() == 3 && rn.size() == 3, qPrintable(QStringList(names).join(' ')));
+        QCOMPARE(nf.at(0), 1.5);
+        QCOMPARE(nf.at(2), 2.5);
+        QVERIFY(std::abs(rn.at(1) - 0.45 * 50) < 1e-9);   // Touchstone 1: normalized to R
+    }
+
+    // The shipped example of the data block: rdsnp in its netlist, and
+    // with the fork's ngspice the file's S-parameters on those SP1
+    // simulates, under each simulation's name, with the stability factors.
+    void theDataExample()
+    {
+        const QString copyDir = path("dataexample");
+        QVERIFY(QDir().mkpath(copyDir));
+        for (const char* f : {"RC_touchstone_data.sch", "rctwoport.s2p"})
+            QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/NGspice features/") + QLatin1String(f),
+                                copyDir + "/" + QLatin1String(f)));
+        Module::registerModules();
+        auto doc = std::make_unique<Schematic>(nullptr, copyDir + "/RC_touchstone_data.sch");
+        QVERIFY(doc->loadDocument());
+        const QString net = netlistOf(doc.get());
+        QVERIFY2(net.contains("\nrdsnp '") && net.contains("\nrfstab\n") && net.contains("\nwrite spice4qucs.ts1.plot\n"),
+                 qPrintable(net));
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+            QVERIFY2(i.severity != qucs_s::erc::Severity::Error, qPrintable(i.message));
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(simulate(app, copyDir + "/RC_touchstone_data.sch") != nullptr);
+        const auto table = qucs_s::optimization::readDataset(copyDir + "/RC_touchstone_data.dat.ngspice");
+        const QVector<double> file = table.value("ts1.ac.s_2_1"), circuit = table.value("sp1.ac.s_2_1");
+        const QVector<double> k = table.value("ts1.ac.k");
+        QVERIFY2(file.size() == 31 && circuit.size() == 31 && k.size() == 31, qPrintable(QStringList(table.keys()).join(' ')));
+        for (int i = 0; i < 31; ++i) {
+            QVERIFY2(std::abs(file.at(i) - circuit.at(i)) <= 1e-6 * circuit.at(i), qPrintable(QString::number(i)));
+            QVERIFY(k.at(i) > 1);
+        }
     }
 
     // The osdi backend, where OpenVAF is there: the ac pair again.

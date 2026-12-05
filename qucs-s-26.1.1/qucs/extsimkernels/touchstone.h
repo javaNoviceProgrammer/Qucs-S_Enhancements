@@ -71,6 +71,16 @@ QString marker(const QString& line, const QString& copy, const QString& source);
 /// The marker of a .control line that reads no file.
 QString marker(const QString& line);
 
+/// Copies \a source to \a copy (a copyName()) in \a workdir, what an
+/// earlier run fitted from it (.nport, .va, .osdi) removed; false with
+/// \a why when it cannot be read or written there.
+bool copyInto(const QString& source, const QString& copy, const QString& workdir, QString* why = nullptr);
+
+/// Whether \a file has noise parameters after its network data: a
+/// Touchstone 2 [Noise Data] block, or the rows of a Touchstone 1 two-port
+/// file whose frequency falls back below the last network frequency.
+bool hasNoiseData(const QString& file);
+
 /// The .control lines of the markers of \a netlist, each once and in the
 /// order met, the files they read copied into \a workdir. A file that
 /// cannot be copied becomes a refusal() comment, in \a errors too.

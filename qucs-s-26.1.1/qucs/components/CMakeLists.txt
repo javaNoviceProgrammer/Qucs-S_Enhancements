@@ -21,6 +21,7 @@ amplifier.cpp		etr_sim.cpp
 			fa1b.cpp		mosfet_sub.cpp		sparamfile.cpp
 touchstone_nport.cpp
 touchstone_xfer.cpp
+touchstone_data.cpp
 andor4x2.cpp		fa2b.cpp		mscorner.cpp		spicedialog.cpp
 andor4x3.cpp		gatedDlatch.cpp		mscoupled.cpp
 andor4x4.cpp		greytobinary4bit.cpp	mscross.cpp		spicefile.cpp
@@ -217,6 +218,7 @@ sp_sim.h
 sparamfile.h
 touchstone_nport.h
 touchstone_xfer.h
+touchstone_data.h
 spicedialog.h
 spicefile.h
 subcircuit.h

@@ -565,6 +565,7 @@ void Module::registerModules (void) {
       REGISTER_SIMULATION_1 (NgMonteCarlo_Sim);   // ngspice's own montecarlo (ngspice only)
       REGISTER_SIMULATION_1 (NgCorners_Sim);      // ngspice's own corners (ngspice only)
       REGISTER_SIMULATION_1 (NgSweep_Sim);        // ngspice's own sweep (ngspice only)
+      REGISTER_SIMULATION_1 (TouchstoneData);     // ngspice's rdsnp and rfstab (ngspice only)
   //if (QucsSettings.DefaultSimulator != spicecompat::simQucsator) {
       REGISTER_SIMULATION_1 (SpiceFourier);
       REGISTER_SIMULATION_1 (SpiceNoise);

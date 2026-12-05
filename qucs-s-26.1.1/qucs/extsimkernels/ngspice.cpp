@@ -34,6 +34,7 @@
 #include "components/param_sweep.h"
 #include "components/subcircuit.h"
 #include "components/sp_sim.h"
+#include "components/touchstone_data.h"
 #include "spicecomponents/sp_spiceinit.h"
 #include "spicecomponents/xsp_cmlib.h"
 #include "main.h"
@@ -434,6 +435,9 @@ void Ngspice::createNetlist(
     // pole-zero; -1 a custom one's, of any), by its name: the vectors of a
     // kind two of them write are prefixed with their simulation's name.
     QHash<QString, int> kindOf;
+    // Outputs whose vectors are prefixed in any case (a Touchstone data
+    // block's noise plot: a frequency of its own beside its network's).
+    QSet<QString> alwaysPrefixed;
 
     outputs.clear();
     for (Component* pc : a_schematic->a_DocComps) {
@@ -605,6 +609,27 @@ void Ngspice::createNetlist(
             }
             nods.clear();
             nods.append(' ' + pc->getExtraVariables().join(' '));
+        } else if ( sim_typ == ".SNP" ) {
+            // A Touchstone file read into the dataset: its own lines, its
+            // own plots written (no node of the circuit is in them). The
+            // noise data's plot, its frequencies its own, always prefixed.
+            const auto* data = dynamic_cast<const TouchstoneData*>(pc);
+            if (data == nullptr) continue;
+            QString noise;
+            QStringList written;
+            spiceNetlist.append(data->controlBlock(sim_name, a_workdir, &written, &noise));
+            if (!written.isEmpty()) {
+                freqSims++;
+                kindOf.insert(sim_name, 1);
+                outputs.append(written);
+                if (!noise.isEmpty()) alwaysPrefixed.insert(noise);
+            }
+            spiceNetlist.append("destroy all\n");
+            spiceNetlist.append("reset\n");
+            spiceNetlist.append(reapply);
+            spiceNetlist.append("\n");
+            stream << spiceNetlist;
+            continue;
         } else if ( sim_typ == ".FFT" ) {
             freqSims++;
             kindOf.insert(sim_name, 1);
@@ -772,6 +797,7 @@ void Ngspice::createNetlist(
     a_prefixedSims.clear();
     for (auto it = kindOf.cbegin(); it != kindOf.cend(); ++it)
         if (it.value() < 0 ? anyShared : counts[it.value()] > 1) a_prefixedSims.insert(it.key());
+    a_prefixedSims.unite(alwaysPrefixed);
 
     qDebug() << '\n'
              << "Simulations:\n"
