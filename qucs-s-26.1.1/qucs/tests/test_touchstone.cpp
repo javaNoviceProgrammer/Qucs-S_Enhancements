@@ -1957,6 +1957,23 @@ private slots:
         QVERIFY(write(path("rc_wrapped.txt"), wrapped));
         QVERIFY(ts::readsAsPorts(path("rc_wrapped.txt"), 2));
         QVERIFY(!ts::readsAsPorts(path("rc_wrapped.txt"), 1));
+        // Two frequencies to a line, off Touchstone 1's layout but read
+        // right by rdsnp (it counts numbers): the file's count passes.
+        QString onePair, twoPair;
+        {
+            const QStringList one = onePort.split('\n', Qt::SkipEmptyParts);
+            onePair = one.first() + "\n";
+            for (int i = 1; i + 1 < one.size(); i += 2) onePair += one.at(i) + "  " + one.at(i + 1) + "\n";
+            const QStringList two = two33.split('\n', Qt::SkipEmptyParts);
+            twoPair = two.first() + "\n";
+            for (int i = 1; i < two.size(); i += 2) twoPair += two.at(i) + (i + 1 < two.size() ? "  " + two.at(i + 1) : QString()) + "\n";
+        }
+        QVERIFY(write(path("r_30_pairs.txt"), onePair));
+        QVERIFY(ts::readsAsPorts(path("r_30_pairs.txt"), 1));
+        QVERIFY(!ts::readsAsPorts(path("r_30_pairs.txt"), 2));
+        QVERIFY(write(path("rc_33_pairs.txt"), twoPair));
+        QVERIFY(ts::readsAsPorts(path("rc_33_pairs.txt"), 2));
+        QVERIFY(!ts::readsAsPorts(path("rc_33_pairs.txt"), 7));
         // No option line: read as rdsnp reads it (the specification's
         // default), its noise rows found.
         QString bare = rcTouchstone1();

@@ -118,8 +118,9 @@ bool TouchstoneData::reading(Reading* r, QString* why) const
         // (A count that is not the file's rdsnp reads without a word.)
         if (!ts::readsAsPorts(r->file, n))
             return fail(QObject::tr("Ports is \"%1\": the numbers of %2 do not read as a %1-port file's - frames of "
-                                    "1 + 2 N^2 with rising frequencies, each on lines of its own, a two-port's noise rows after them - so rdsnp "
-                                    "would read it wrong: give the file's port count")
+                                    "1 + 2 N^2 with rising frequencies and no line inside one starting with a "
+                                    "frequency, a two-port's noise rows after them - so rdsnp would read it wrong: "
+                                    "give the file's port count")
                             .arg(n)
                             .arg(named));
         r->ports = r->portsGiven = n;

@@ -276,19 +276,18 @@ DataNumbers dataNumbers(const QString& file)
     return data;
 }
 
-// Whether the first \a used numbers' frames of \a span follow the lines as
-// Touchstone 1 writes them: each frame begins a line and ends one, its
-// first line the frequency and pairs (an odd count), any other line pairs
-// alone (an even count). A one-port's lines of 3 read as a two-port's
-// frames of 9 rise (every third frequency), but a frame then holds lines
-// with a frequency in them.
+// Whether the first \a used numbers' frames of \a span follow the lines:
+// in each frame, the numbers on its first line are the frequency and pairs
+// (an odd count), those on any line after it pairs alone (an even count).
+// A one-port's lines of 3 read as a two-port's frames of 9 rise (every
+// third frequency), but a frame then holds lines with a frequency in them.
+// Frequencies sharing a line, off Touchstone 1's layout, rdsnp still reads
+// right (it counts numbers): a frame need not begin or end a line.
 bool framesFollowLines(const DataNumbers& data, qsizetype span, qsizetype used)
 {
     const QList<int>& line = data.line;
     for (qsizetype start = 0; start + span <= used; start += span) {
         const qsizetype end = start + span;
-        if (start > 0 && line.at(start) == line.at(start - 1)) return false;
-        if (end < line.size() && line.at(end) == line.at(end - 1)) return false;
         bool first = true;
         for (qsizetype i = start; i < end;) {
             qsizetype j = i;
