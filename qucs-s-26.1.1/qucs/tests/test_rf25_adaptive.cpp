@@ -399,8 +399,8 @@ void TestRf25Adaptive::aCalibrationIsReadBetweenItsFrequencies()
     dc.impedance << cd(std::numeric_limits<double>::infinity(), 0);
     dc.discontinuity << std::array<cd, 4>{cd(1, 0), cd(0.01, 0), cd(0, 0), cd(1, 0)};
     dc.series << 57.5;
-    dc.residual << 0;
-    dc.stripAt << 600;
+    dc.residual << 0.5;
+    dc.stripAt << 999;
     for (int k = 0; k < c.frequencies.size(); ++k) {
         dc.frequencies << c.frequencies[k];
         dc.gamma << c.gamma[k];
@@ -419,6 +419,27 @@ void TestRf25Adaptive::aCalibrationIsReadBetweenItsFrequencies()
         QCOMPARE(withDc.series.at(k + 1), 0.0);
         QVERIFY2(std::abs(withDc.gamma.at(k + 1) - all.gamma.at(k)) <= 1e-9 * std::abs(all.gamma.at(k)), qPrintable(QString::number(k)));
     }
+    QCOMPARE(withDc.residual.first(), 0.5);
+    QCOMPARE(withDc.stripAt.first(), 999.0);
+    // (Read just above 0 Hz, nearer it than the first solved above it: the
+    //  residual and strip of that one, which the fit is of, not 0 Hz's.)
+    const rf::Calibration low = rf::calibrationAt(dc, QList<double>{0, 0.2e9} + sweep);
+    QCOMPARE(low.residual.at(1), c.residual.first());
+    QCOMPARE(low.stripAt.at(1), c.stripAt.first());
+    QCOMPARE(low.series.at(1), 0.0);
+    // (Solved at 0 Hz alone: nothing to fit, kept as it is.)
+    rf::Calibration lone;
+    lone.frequencies << 0;
+    lone.gamma << dc.gamma.first();
+    lone.impedance << dc.impedance.first();
+    lone.discontinuity << dc.discontinuity.first();
+    lone.series << 57.5;
+    lone.residual << 0.5;
+    lone.stripAt << 999;
+    QVERIFY(lone.ok());
+    const rf::Calibration still = rf::calibrationAt(lone, QList<double>{0, 1e9, 2e9});
+    QCOMPARE(still.frequencies, QList<double>{0});
+    QCOMPARE(still.series, QList<double>{57.5});
 }
 
 void TestRf25Adaptive::reciprocityAndPassivityAreTakenOverEveryFrequency()
@@ -469,6 +490,28 @@ void TestRf25Adaptive::aSweepFromNoughtSolvesItAlone()
                                .arg(a.solved.size()).arg(a.rounds).arg(201 - a.solved.size())),
              qPrintable(said));
     QVERIFY2(said.contains(QStringLiteral("Solved at 0, ")), qPrintable(said));
+    // (Every frequency's currents kept, 0 Hz's among them: no line says
+    //  fewer were.)
+    QCOMPARE(int(a.wave.currents.size()), 201);
+    for (const auto& c : a.wave.currents) QVERIFY(!c.isEmpty());
+    QVERIFY2(!said.contains(QStringLiteral("current kept at")), qPrintable(said));
+    // (Stopped before anything: nothing solved, 0 Hz neither; stopped
+    //  after 0 Hz - seen once the first round of the rest is solved too -
+    //  0 Hz counted among those solved.)
+    {
+        Solver none{resonatorZ};
+        const rf::Adapted stopped = rf::adaptiveSweep(sweep, std::ref(none), {}, [] { return true; });
+        QVERIFY(!stopped.wave.ok());
+        QVERIFY2(stopped.wave.problems.contains(QStringLiteral("Stopped, 0 frequencies solved.")),
+                 qPrintable(stopped.wave.problems.join(" | ")));
+        QCOMPARE(none.asked, 0);
+        Solver one{resonatorZ};
+        int asked = 0;
+        const rf::Adapted after = rf::adaptiveSweep(sweep, std::ref(one), {}, [&asked] { return ++asked > 1; });
+        QVERIFY(one.asked > 1 && one.rounds == 2);
+        const QString stoppedAfter = after.wave.problems.join(" | ");
+        QVERIFY2(stoppedAfter.contains(QStringLiteral("Stopped, %1 frequencies solved.").arg(one.asked)), qPrintable(stoppedAfter));
+    }
     // (The rest as a sweep from its first frequency above nought.)
     Solver rest{resonatorZ};
     const rf::Adapted b = rf::adaptiveSweep(sweep.mid(1), std::ref(rest));

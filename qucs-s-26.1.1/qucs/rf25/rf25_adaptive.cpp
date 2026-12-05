@@ -309,7 +309,8 @@ Adapted adaptedSweep(const QList<double>& sweep, const std::function<FullWave(co
     const auto stop = [&]() {
         if (stopped && stopped()) {
             out.wave = FullWave();
-            out.wave.problems << tr("Stopped, %1 frequencies solved.").arg(zAt.size());
+            // (0 Hz among them where it was solved before the rest.)
+            out.wave.problems << tr("Stopped, %1 frequencies solved.").arg(zAt.size() + (nought ? 1 : 0));
             return true;
         }
         return false;
@@ -592,6 +593,9 @@ Calibration calibrationAt(const Calibration& calibration, const QList<double>& s
         above << calibration.frequencies.at(k);
         values << QList<C>{e[0], e[1], e[2], e[3], calibration.gamma.value(k), calibration.impedance.value(k)};
     }
+    // (A calibration of 0 Hz alone has nothing to read between: kept as
+    //  it is, as one of every frequency asked is.)
+    if (above.isEmpty()) return calibration;
     const Rational fit = fitRational(above, values, 1e-9);
     out.frequencies = sweep;
     out.discontinuity.clear();
@@ -616,9 +620,14 @@ Calibration calibrationAt(const Calibration& calibration, const QList<double>& s
         out.gamma << v.at(4);
         out.impedance << v.at(5);
         out.series << 0.0;
-        int nearest = 0;
-        for (int j = 1; j < calibration.frequencies.size(); ++j)
-            if (std::abs(calibration.frequencies.at(j) - f) < std::abs(calibration.frequencies.at(nearest) - f)) nearest = j;
+        // (Its residual and strip the nearest solved above 0 Hz's: read from
+        //  the fit, it is of what was fitted.)
+        int nearest = -1;
+        for (int j = 0; j < calibration.frequencies.size(); ++j)
+            if (calibration.frequencies.at(j) > 0
+                && (nearest < 0
+                    || std::abs(calibration.frequencies.at(j) - f) < std::abs(calibration.frequencies.at(nearest) - f)))
+                nearest = j;
         out.residual << calibration.residual.value(nearest);
         out.stripAt << calibration.stripAt.value(nearest);
     }
