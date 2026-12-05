@@ -47,6 +47,8 @@ private:
     // The Touchstone files the SP simulations write (wrsnp): the name in
     // the work folder, where it goes after the run.
     QList<QPair<QString, QString>> a_touchstoneExports;
+    /// The run was stopped (killThemAll()): its exports are not copied.
+    bool a_stopped = false;
 
     bool checkNodeNames(QStringList &incompat);
     QString getParentSWPscript(Component *pc_swp, QString sim, bool before, bool &hasDblSWP);
@@ -108,6 +110,9 @@ protected:
 
 public slots:
     void slotSimulate();
+    /// Stops the run: what it was to write (a Touchstone export) is not
+    /// copied as its result.
+    void killThemAll() override;
 
 protected slots:
     void slotProcessOutput();

@@ -846,6 +846,7 @@ void Ngspice::slotSimulate()
 {
     a_output.clear();
     a_refusal.clear();
+    a_stopped = false;
 
     QString mathf_inc; // drain
     if (QucsSettings.NgspiceMathFuncs && !findMathFuncInc(mathf_inc)) {
@@ -1085,12 +1086,28 @@ void Ngspice::slotProcessOutput()
  *        simulations wrote (wrsnp, in the work folder) where they go, and
  *        says so; then the run is finished.
  */
+void Ngspice::killThemAll()
+{
+    a_stopped = true;
+    AbstractSpiceKernel::killThemAll();
+}
+
 void Ngspice::slotFinished()
 {
     QString said = a_simProcess->readAllStandardOutput();
+    // A run stopped, ended by a crash or by an error: what wrsnp may have
+    // written is a part of the result (a sweep's first steps), not to be
+    // put over the file there.
+    QString notWhole;
+    if (a_stopped || a_simProcess->exitStatus() != QProcess::NormalExit) notWhole = QStringLiteral("the run was stopped");
+    else if (a_simProcess->exitCode() != 0) notWhole = QStringLiteral("ngspice ended with an error");
     for (const auto& [name, target] : a_touchstoneExports) {
         const QString written = QDir(a_workdir).filePath(name);
         const QString shown = QDir::toNativeSeparators(target);
+        if (!notWhole.isEmpty()) {
+            said += QStringLiteral("The Touchstone file %1 was not written: %2\n").arg(shown, notWhole);
+            continue;
+        }
         if (!QFile::exists(written)) {
             said += QStringLiteral("Error: the Touchstone file %1 was not written (wrsnp wrote nothing)\n").arg(shown);
             continue;
