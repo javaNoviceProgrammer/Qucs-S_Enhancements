@@ -2475,10 +2475,11 @@ QList<Issue> check(Schematic* doc, bool run)
         // there. A missing file was reported for Sub and SpLib alone, while
         // these said nothing at all - and for an SPfile it costs the whole
         // netlist, which came out empty with 0 errors and 0 warnings.
-        if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SPICE") || c->Model == QLatin1String("Ifile")
+        if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport")
+            || c->Model == QLatin1String("SPICE") || c->Model == QLatin1String("Ifile")
             || c->Model == QLatin1String("Vfile") || c->Model == QLatin1String("Verilog")) {
             const auto what = [&c]() -> QString {
-                if (c->Model == QLatin1String("SPfile")) return tr("S parameter file");
+                if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport")) return tr("S parameter file");
                 if (c->Model == QLatin1String("SPICE")) return tr("SPICE netlist");
                 if (c->Model == QLatin1String("Verilog")) return tr("Verilog file");
                 return tr("data file");

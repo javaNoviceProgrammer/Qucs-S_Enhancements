@@ -1,0 +1,192 @@
+/*
+ * touchstone.cpp - Touchstone files for the ngspice blocks: the header,
+ * the work folder's copy, the .control lines (touchstone.h).
+ *
+ * This file is part of Qucs-S.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+#include "touchstone.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
+#include <QTextStream>
+
+namespace qucs_s::touchstone {
+
+namespace {
+
+const QString kMarker = QStringLiteral("* qucs-s touchstone: ");
+
+// A keyword line's name, lower case, inner blanks collapsed: "[Number  of
+// Ports] 2" -> "number of ports", and the rest of the line after "]".
+bool keyword(const QString& line, QString* name, QString* rest)
+{
+    const QString t = line.trimmed();
+    if (!t.startsWith(QLatin1Char('['))) return false;
+    const qsizetype close = t.indexOf(QLatin1Char(']'));
+    if (close < 0) return false;
+    *name = t.mid(1, close - 1).simplified().toLower();
+    *rest = t.mid(close + 1).trimmed();
+    return true;
+}
+
+} // namespace
+
+int portsOfName(const QString& file)
+{
+    static const QRegularExpression rx(QStringLiteral("^[syz](\\d+)p$"), QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = rx.match(QFileInfo(file).suffix());
+    if (!m.hasMatch()) return -1;
+    bool ok = false;
+    const int n = m.captured(1).toInt(&ok);
+    return ok && n >= 1 && n <= MaxPorts ? n : -1;
+}
+
+Header readHeader(const QString& file)
+{
+    Header h;
+    h.ports = portsOfName(file);
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return h;
+    h.readable = true;
+    // The specification's defaults, for a file with no option line.
+    h.unit = QStringLiteral("ghz");
+    h.parameter = QLatin1Char('s');
+    h.format = QStringLiteral("ma");
+    QTextStream in(&f);
+    QString line;
+    int namedPorts = -1;
+    while (in.readLineInto(&line)) {
+        const qsizetype bang = line.indexOf(QLatin1Char('!'));
+        if (bang >= 0) line.truncate(bang);
+        const QString t = line.trimmed();
+        if (t.isEmpty()) continue;
+        QString name, rest;
+        if (keyword(t, &name, &rest)) {
+            if (name == QLatin1String("version")) h.version = 2;
+            else if (name == QLatin1String("number of ports")) {
+                bool ok = false;
+                const int n = rest.section(QLatin1Char(' '), 0, 0).toInt(&ok);
+                if (ok && n >= 1 && n <= MaxPorts) namedPorts = n;
+            } else if (name == QLatin1String("network data")) break;
+            continue;
+        }
+        if (t.startsWith(QLatin1Char('#'))) {
+            if (h.optionLine) continue;   // (the first counts, as for ngspice)
+            h.optionLine = true;
+            const QStringList words = t.mid(1).toLower().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+            for (qsizetype i = 0; i < words.size(); ++i) {
+                const QString& w = words.at(i);
+                if (w == QLatin1String("hz") || w == QLatin1String("khz") || w == QLatin1String("mhz") || w == QLatin1String("ghz"))
+                    h.unit = w;
+                else if (w == QLatin1String("s") || w == QLatin1String("y") || w == QLatin1String("z")
+                         || w == QLatin1String("g") || w == QLatin1String("h"))
+                    h.parameter = w.at(0);
+                else if (w == QLatin1String("ri") || w == QLatin1String("ma") || w == QLatin1String("db"))
+                    h.format = w;
+                else if (w == QLatin1String("r") && i + 1 < words.size()) {
+                    bool ok = false;
+                    const double r = words.at(i + 1).toDouble(&ok);
+                    if (ok && r > 0) h.reference = r;
+                    ++i;
+                }
+            }
+            continue;
+        }
+        if (h.version == 1) break;   // the first number of the network data
+    }
+    if (namedPorts > 0) h.ports = namedPorts;
+    return h;
+}
+
+QString copyName(const QString& source, const QString& salt)
+{
+    const QFileInfo info(source);
+    // (One name however the path is written: through a link, /var or /private/var.)
+    const QString where = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+    const QByteArray key = (where + QLatin1Char('\n') + salt).toUtf8();
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex().left(12));
+    QString suffix = info.suffix().toLower();
+    static const QRegularExpression plain(QStringLiteral("^[a-z0-9]+$"));
+    if (!plain.match(suffix).hasMatch()) suffix = QStringLiteral("ts");
+    return QStringLiteral("touchstone/ts_%1.%2").arg(hash, suffix);
+}
+
+QString withSuffix(const QString& name, const QString& suffix)
+{
+    const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+    const qsizetype slash = name.lastIndexOf(QLatin1Char('/'));
+    return (dot > slash ? name.left(dot) : name) + QLatin1Char('.') + suffix;
+}
+
+QString marker(const QString& line, const QString& copy, const QString& source)
+{
+    return kMarker + copy + QStringLiteral(" | ") + line + QStringLiteral(" <- ") + QDir::toNativeSeparators(source) + QLatin1Char('\n');
+}
+
+QString marker(const QString& line)
+{
+    return kMarker + QStringLiteral("| ") + line + QLatin1Char('\n');
+}
+
+QString quoted(const QString& path)
+{
+    QString p = path;
+    p.replace(QLatin1Char('\''), QStringLiteral("_"));
+    return QLatin1Char('\'') + p + QLatin1Char('\'');
+}
+
+QString controlLines(const QString& netlist, const QString& workdir, QStringList* errors)
+{
+    QString out;
+    QSet<QString> seen, copied;
+    const QDir work(workdir);
+    for (const QString& raw : netlist.split(QLatin1Char('\n'))) {
+        if (!raw.startsWith(kMarker)) continue;
+        const QString body = raw.mid(kMarker.size());
+        const qsizetype bar = body.indexOf(QStringLiteral("| "));
+        if (bar < 0) continue;
+        const QString copy = body.left(bar).trimmed();
+        QString line = body.mid(bar + 2);
+        QString source;
+        if (!copy.isEmpty()) {
+            const qsizetype arrow = line.indexOf(QStringLiteral(" <- "));
+            if (arrow < 0) continue;
+            source = line.mid(arrow + 4).trimmed();
+            line = line.left(arrow);
+        }
+        if (seen.contains(line)) continue;
+        seen.insert(line);
+        if (!copy.isEmpty() && !copied.contains(copy)) {
+            copied.insert(copy);
+            const QString target = work.filePath(copy);
+            QDir().mkpath(QFileInfo(target).absolutePath());
+            // What an earlier run fitted from it goes too: a fit refused
+            // this time must not leave the last one to be simulated.
+            for (const QString& suffix : {QStringLiteral("nport"), QStringLiteral("va"), QStringLiteral("osdi")})
+                QFile::remove(withSuffix(target, suffix));
+            QFile::remove(target);
+            if (!QFile::copy(QDir::fromNativeSeparators(source), target)) {
+                const QString why = QStringLiteral("cannot read the Touchstone file %1").arg(source);
+                if (errors != nullptr) *errors << why;
+                QString said = why;
+                said.replace(QLatin1Char('"'), QLatin1Char('\''));
+                out += QStringLiteral("echo \"Error: %1\"\n").arg(said);
+                continue;
+            }
+            QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner | QFileDevice::ReadOwner);
+        }
+        out += line + QLatin1Char('\n');
+    }
+    return out;
+}
+
+} // namespace qucs_s::touchstone
