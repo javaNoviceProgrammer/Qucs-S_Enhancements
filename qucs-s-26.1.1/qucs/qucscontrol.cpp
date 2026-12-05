@@ -1508,10 +1508,14 @@ const char* const kPreviewable[] = {"set_schematic", "add_component", "edit_comp
 // schematic's wiring where one with parts is open or no model is. The
 // others are found by its tool search when a task needs them, each with
 // words to find it by.
-const char* const kCore[] = {"get_state", "get_schematic", "set_schematic", "add_component", "edit_component", "batch",
-                             "simulate", "get_dataset", "check_schematic", "get_netlist", "screenshot", "open_document",
-                             "save_document", "close_document", "new_document", "list_actions", "describe_component_type",
-                             "list_component_types", "describe_tool"};
+const char* const kCore[] = {"get_state", "batch", "screenshot", "open_document", "save_document", "close_document",
+                             "new_document", "list_actions", "describe_tool"};
+// A schematic's, where one is open or nothing of another kind is: sessions
+// of models, RF 2.5D layouts and papers call these little (set_schematic in
+// none of some 10 000 calls of such sessions, edit_component 9 times,
+// get_dataset 19), and their 24 000 characters went in every turn of each.
+const char* const kSchematic[] = {"get_schematic", "set_schematic", "add_component", "edit_component", "simulate", "get_dataset",
+                                  "check_schematic", "get_netlist", "describe_component_type", "list_component_types"};
 const char* const kWiring[] = {"connect", "add_wire", "set_label", "move", "delete", "undo"};
 // A kind of diagram's own options (eye, bode...) as add_diagram and
 // edit_diagram publish them: their description and their fields' names,
@@ -1521,6 +1525,11 @@ const char* const kWiring[] = {"connect", "add_wire", "set_label", "move", "dele
 const char* const kFoldedOptions[] = {"eye", "bathtub", "level_histogram", "contour", "spectrogram", "tornado", "smith_circles",
                                       "spectrum", "constellation", "bode", "box_plot", "nichols", "pole_zero", "nyquist"};
 const char* const kModel[] = {"fem_describe", "fem_model", "fem_edit", "fem_solve", "fem_evaluate", "fem_plot"};
+// An RF 2.5D model's, where one is open: the tools its sessions call most
+// (rf25_solve 437 of 3114 calls, rf25_inductance 217), each searched for in
+// session after session first (rf25_edit 25 times, rf25_solve 24) - a turn of
+// its own each time.
+const char* const kRf[] = {"rf25_solve", "rf25_edit", "rf25_draw", "rf25_inductance", "rf25_export", "rf25_stop"};
 // A PDF's, where one is open: the sessions of 21 and 22 October with a paper
 // open each searched for them first (four of four).
 const char* const kPdf[] = {"read_pdf", "show_pdf", "digitize_plot"};
@@ -1645,6 +1654,26 @@ const struct {
     {"import_library", "import add install bring library lib file vendor colleague spice subckt copy user_lib"},
     {"describe_part", "library part pins order names supply model macromodel transistor tested bench roles input output"},
     {"read_pdf", "datasheet pdf text read"},
+    // (RF 2.5D's and probe had none: the search matched them on "qucs-s
+    // schematic" and their names alone.)
+    {"probe", "cross-probe probe pin net node voltage current put into diagram trace simulation result"},
+    {"rf25_solve", "rf 2.5d qrf25 solve full wave mom planar em s parameters frequencies quasi-static capacitance inductance resistance ports"},
+    {"rf25_stop", "rf 2.5d qrf25 stop cancel solve sweep optimization"},
+    {"rf25_converge", "rf 2.5d qrf25 mesh convergence refine finer levels cells check"},
+    {"rf25_inductance", "rf 2.5d qrf25 inductance loop ports peec partial ruehli l dc"},
+    {"rf25_export", "rf 2.5d qrf25 export touchstone s parameters snp s2p file write"},
+    {"rf25_draw", "rf 2.5d qrf25 draw shapes layout polygon rectangle path via delete metal"},
+    {"rf25_edit", "rf 2.5d qrf25 edit model node add set delete port stack layer material study frequencies mesh"},
+    {"rf25_sweep", "rf 2.5d qrf25 parametric sweep parameters values quantities"},
+    {"rf25_optimize", "rf 2.5d qrf25 optimization optimizer goals parameters run"},
+    {"rf25_circuit", "rf 2.5d qrf25 lumped circuit fit pi model equivalent rlc ports"},
+    {"rf25_hfss_export", "rf 2.5d qrf25 hfss 3d layout ansys export script aedt"},
+    {"rf25_hfss_import", "rf 2.5d qrf25 hfss 3d layout ansys import aedt aedb project"},
+    {"rf25_stack_export", "rf 2.5d qrf25 stack stackup layers export xml"},
+    {"rf25_stack_import", "rf 2.5d qrf25 stack stackup layers import xml emx proc process file"},
+    {"rf25_compare", "rf 2.5d qrf25 compare touchstone s parameters reference hfss measured difference"},
+    {"rf25_farfield", "rf 2.5d qrf25 far field radiation pattern antenna gain directivity ground plane"},
+    {"rf25_tdr", "rf 2.5d qrf25 tdr time domain reflectometry impedance profile step transmission"},
     {"find_plots", "pdf plot figure graph chart find digitize datasheet paper curves axes"},
     {"digitize_plot", "pdf plot figure graph chart digitize digitizer extract curve data points values read off datasheet paper scan trace markers scatter log axis calibrate csv"},
     {"get_digitized", "pdf plot digitized digitizer points kept saved read what the user marked curve data"},
@@ -4133,15 +4162,21 @@ QSet<QString> QucsControl::inEveryTurn() const
 {
     QSet<QString> out;
     for (const char* t : kCore) out << QString::fromLatin1(t);
-    bool model = false, parts = false, pdf = false, deck = false, page = false;
+    bool model = false, parts = false, pdf = false, deck = false, page = false, rf = false, schematic = false, other = false;
     for (QucsDoc* doc : a_app->allDocuments()) {
+        QWidget* w = QucsApp::documentWidget(doc);
         // (A data display, or a schematic the pen is up on or drew on.)
-        if (auto* sch = dynamic_cast<Schematic*>(doc))
+        if (auto* sch = dynamic_cast<Schematic*>(doc)) {
             page = page || sch->isDataDisplayPage() || sch->penActive() || !sch->penDrawing().isEmpty();
-        model = model || QucsApp::isMultiphysicsDocument(QucsApp::documentWidget(doc));
-        pdf = pdf || QucsApp::isPdfDocument(QucsApp::documentWidget(doc));
-        deck = deck || QucsApp::isPresentationDocument(QucsApp::documentWidget(doc));
-        if (auto* sch = dynamic_cast<Schematic*>(doc)) parts = parts || !sch->a_DocComps.empty();
+            parts = parts || !sch->a_DocComps.empty();
+            // (Not the empty untitled one the window keeps when all else is closed.)
+            schematic = schematic || !sch->a_DocComps.empty() || !sch->getDocName().isEmpty();
+        }
+        model = model || QucsApp::isMultiphysicsDocument(w);
+        pdf = pdf || QucsApp::isPdfDocument(w);
+        deck = deck || QucsApp::isPresentationDocument(w);
+        rf = rf || QucsApp::isRf25Document(w);
+        other = other || QucsApp::isLayoutDocument(w);
     }
     if (pdf)
         for (const char* t : kPdf) out << QString::fromLatin1(t);
@@ -4176,7 +4211,15 @@ QSet<QString> QucsControl::inEveryTurn() const
         model = !QDir(QucsSettings.QucsWorkDir.absolutePath()).entryList({QStringLiteral("*.qfem")}, QDir::Files).isEmpty();
     if (model)
         for (const char* t : kModel) out << QString::fromLatin1(t);
-    if (parts || !model)
+    if (rf)
+        for (const char* t : kRf) out << QString::fromLatin1(t);
+    // A schematic's tools where one is open, or where nothing of another kind
+    // is (a session's first prompt before anything is open); its wiring where
+    // one has parts, or nothing of another kind is open.
+    other = other || model || rf || pdf || deck;
+    if (schematic || !other)
+        for (const char* t : kSchematic) out << QString::fromLatin1(t);
+    if (parts || !other)
         for (const char* t : kWiring) out << QString::fromLatin1(t);
     return out;
 }
@@ -4189,8 +4232,9 @@ QJsonArray QucsControl::tools() const
     // then - with its whole description, not to need describe_tool before
     // its first use.
     const QSet<QString> every = inEveryTurn();
-    QSet<QString> model;
+    QSet<QString> model;   // (and an RF 2.5D model's: whole too)
     for (const char* t : kModel) model << QString::fromLatin1(t);
+    for (const char* t : kRf) model << QString::fromLatin1(t);
     QJsonArray out;
     for (const QJsonValue& v : a_tools) {
         QJsonObject tool = v.toObject();
@@ -6229,7 +6273,9 @@ QJsonObject QucsControl::getState(const QJsonObject& args)
     {
         const QSet<QString> every = inEveryTurn();
         QStringList tiers{tr("the core")};
+        if (every.contains(QStringLiteral("add_component"))) tiers << tr("a schematic's");
         if (every.contains(QStringLiteral("fem_solve"))) tiers << tr("a model's (fem_*)");
+        if (every.contains(QStringLiteral("rf25_solve"))) tiers << tr("an RF 2.5D model's (rf25_*)");
         if (every.contains(QStringLiteral("connect"))) tiers << tr("the wiring");
         if (every.contains(QStringLiteral("read_pdf"))) tiers << tr("a PDF's");
         if (every.contains(QStringLiteral("read_pptx"))) tiers << tr("a presentation's");

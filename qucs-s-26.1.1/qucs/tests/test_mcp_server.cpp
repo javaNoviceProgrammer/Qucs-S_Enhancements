@@ -47,6 +47,7 @@
 #include "module.h"
 #include "qucs.h"
 #include "qucscontrol.h"
+#include "rf25/rf25_model.h"
 #include "schematic.h"
 #include "extsimkernels/spicecompat.h"
 
@@ -273,12 +274,30 @@ private slots:
         QVERIFY(!every.contains("connect") && !every.contains("add_wire") && every.contains("get_state"));
         QVERIFY(!every.contains("fem_export"));
         QVERIFY2(said().contains("a model's (fem_*)") && !said().contains("the wiring"), qPrintable(said()));
+        // Nor a schematic's tools while none is open (the dock's sessions of
+        // models called them little, their schemas in every turn); the core's
+        // still, and a search finds the others.
+        QVERIFY(!every.contains("add_component") && !every.contains("get_dataset") && !every.contains("set_schematic"));
+        QVERIFY(every.contains("batch") && every.contains("open_document") && every.contains("describe_tool"));
+        QVERIFY2(!said().contains("a schematic's"), qPrintable(said()));
         // A schematic with a part: the wiring too.
         QVERIFY(!callTool("new_document", {{"kind", "schematic"}}).value("isError").toBool());
         QVERIFY(!callTool("add_component", {{"type", "R"}, {"x", 100}, {"y", 100}}).value("isError").toBool());
         every = loaded();
         QVERIFY(every.contains("connect") && every.contains("fem_solve"));
-        QVERIFY2(said().contains("a model's (fem_*), the wiring"), qPrintable(said()));
+        QVERIFY(every.contains("add_component") && every.contains("get_dataset") && every.contains("simulate"));
+        QVERIFY2(said().contains("a schematic's") && said().contains("a model's (fem_*), the wiring"), qPrintable(said()));
+        // An RF 2.5D model's tools only with one open; each found by words of
+        // its own (they had only "qucs-s schematic" and their names).
+        QVERIFY(!every.contains("rf25_solve") && !said().contains("RF 2.5D"));
+        {
+            const QJsonArray all = request("tools/list").value("result").toObject().value("tools").toArray();
+            for (const QJsonValue& v : all) {
+                const QString name = v.toObject().value("name").toString();
+                const QString hint = v.toObject().value("_meta").toObject().value("anthropic/searchHint").toString();
+                if (name.startsWith("rf25_")) QVERIFY2(hint.contains("rf 2.5d") && !hint.contains("schematic"), qPrintable(name + ": " + hint));
+            }
+        }
         QVERIFY(!every.contains("read_pdf") && !every.contains("show_pdf"));
         // A PDF open: its reading and showing (each session with a paper open
         // searched for them first); closed, not.
@@ -294,6 +313,23 @@ private slots:
         QVERIFY(!callTool("close_document", {{"path", dir.filePath("every_turn.pdf")}}).value("isError").toBool());
         every = loaded();
         QVERIFY(!every.contains("read_pdf") && !said().contains("a PDF's"));
+        // An RF 2.5D model open: its tools, whole, as a search would load them.
+        {
+            QFile f(dir.filePath("every_turn.qrf25"));
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(qucs_s::rf25::Model().toJson()) > 0);
+        }
+        QJsonObject rfOpened = callTool("open_document", {{"path", dir.filePath("every_turn.qrf25")}});
+        QVERIFY2(!rfOpened.value("isError").toBool(), qPrintable(QJsonDocument(rfOpened).toJson()));
+        every = loaded();
+        for (const char* t : {"rf25_solve", "rf25_edit", "rf25_draw", "rf25_inductance", "rf25_export", "rf25_stop"}) {
+            QVERIFY2(every.contains(t), t);
+            QCOMPARE(every.value(t).value("description").toString(),
+                     structured(callTool("describe_tool", {{"name", QString::fromLatin1(t)}})).value("description").toString());
+        }
+        QVERIFY(!every.contains("rf25_sweep") && every.contains("add_component"));
+        QVERIFY2(said().contains("an RF 2.5D model's (rf25_*)"), qPrintable(said()));
+        QVERIFY(!callTool("close_document", {{"path", dir.filePath("every_turn.qrf25")}, {"unsaved", "discard"}}).value("isError").toBool());
+        QVERIFY(!loaded().contains("rf25_solve"));
 
         // add_diagram's own options of a kind, folded: their names, the
         // whole in describe_tool, a call checked against it.

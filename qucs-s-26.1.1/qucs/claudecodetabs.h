@@ -88,6 +88,10 @@ public:
     bool restoreConversations();
     /// Keeps every conversation that changed, and which are open, now.
     void saveConversations();
+    /// Off: the dock's kept conversations neither brought back nor written
+    /// (qucs-s --mcp-server: no window shows them, and the list of those
+    /// open it wrote as it ended was the user's own window's).
+    void setKeepsConversations(bool on) { a_keeps = on; }
     /// The conversations to go on with: those the dock kept, then Claude
     /// Code's own sessions of \a folder not among them.
     QList<qucs_s::claude::history::Summary> resumable(const QString& folder) const;
@@ -177,6 +181,7 @@ private:
     ClaudeCodePanel* a_reporting = nullptr;   // whose files are loaded again
     QSet<ClaudeCodePanel*> a_unsaved;         // changed since kept
     QTimer* a_saveTimer = nullptr;            // keeps them a moment later
+    bool a_keeps = true;                      // setKeepsConversations()
     QPointer<QLineEdit> a_renameEditor;       // a rename under way
     QPointer<ClaudeCodePanel> a_renaming;     // of this one
 };

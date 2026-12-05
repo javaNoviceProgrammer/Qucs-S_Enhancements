@@ -1034,6 +1034,11 @@ void QucsApp::initView()
   claudeTabs->setToolHost(a_control);
   // The conversations open when Qucs-S last closed, each going on where it
   // was (unless ⋯ > Reopen Conversations at Start is off).
+  // (Under qucs-s --mcp-server none: no window shows them - drawing them
+  // held its client's first answers 0.6 s.)
+  if (const QStringList args = QCoreApplication::arguments();
+      args.contains(QStringLiteral("--mcp-server")) || args.contains(QStringLiteral("-mcp-server")))
+    claudeTabs->setKeepsConversations(false);
   claudeTabs->restoreConversations();
   connect(claudeTabs, &ClaudeCodeTabs::filesChanged, this, &QucsApp::reloadChangedFiles);
   // The open documents' files, changed by another program: loaded again.
