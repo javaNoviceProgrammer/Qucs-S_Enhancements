@@ -664,8 +664,10 @@ std::optional<double> frequencyAsked3(const QString& text, const Solution3& s, Q
     const std::optional<double> own = read(wavelengths, &whyNot);
     if (!own) return fail(whyNot);
     double lowest = 0, highest = 0;
+    // (The spectrum's alone where it has one: a Frequency Domain step's kHz
+    // beside it took 1550 in as 1550 m.)
     for (int i = 0; i < s.snapshotCount(); ++i)
-        if (!s.snapshotAtRest(i) && !s.snapshotMode(i) && s.snapshotFrequency(i) > 0) {
+        if (!s.snapshotAtRest(i) && !s.snapshotMode(i) && !(s.spectral && s.snapshotFrequencyDomain(i)) && s.snapshotFrequency(i) > 0) {
             const double f = s.snapshotFrequency(i);
             lowest = lowest > 0 ? std::min(lowest, f) : f;
             highest = std::max(highest, f);
@@ -707,7 +709,9 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
             // (Each snapshot by its own step's kind: a mode by its number, a
             // Frequency Domain step's by its frequency, in time by its time.)
             const bool mode = snapshot >= 0 && s.snapshotMode(snapshot);
-            const bool harmonic = snapshot >= 0 && !mode && !s.spectral && s.snapshotFrequencyDomain(snapshot);
+            // (A Frequency Domain step's beside a spectrum too: by its
+            // frequency, not as a wavelength.)
+            const bool harmonic = snapshot >= 0 && !mode && s.snapshotFrequencyDomain(snapshot);
             const bool rest = snapshot >= 0 && s.snapshotAtRest(snapshot);
             if (snapshot >= 0 && s.timeDependent && !mode && !harmonic && !rest) label << QStringLiteral("t = %1").arg(formatQuantity(in.time, Dim::of(0, 0, 1)));
             if ((snapshot >= 0 && !rest && s.spectral && s.inHertz) || harmonic)

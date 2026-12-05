@@ -1627,7 +1627,9 @@ void Multiphysics3DDoc::fillTimeChoices()
     const bool hertz = spectral && a_solution->inHertz;
     // (Steps of more than one kind: each item saying its own.)
     // (A spectrum's with a step at rest's after it: mixed too.)
-    const bool mixed = rests > 0 || (!spectral && modes < n && frequencies < n && modes + frequencies > 0);
+    // (A spectrum's with a Frequency Domain step of other physics: mixed too
+    // - that step's frequencies in Hz, not as the spectrum's.)
+    const bool mixed = rests > 0 || (spectral && frequencies > 0) || (!spectral && modes < n && frequencies < n && modes + frequencies > 0);
     a_timeLabel->setText(mixed              ? tr("Solution:")
                          : hertz            ? tr("Frequency:")
                          : spectral         ? tr("Wavelength:")
@@ -1638,8 +1640,9 @@ void Multiphysics3DDoc::fillTimeChoices()
         const QString f = formatQuantity(a_solution->snapshotFrequency(i), Dim::of(0, 0, -1));
         // (A step at rest's among modes or frequencies, not in time: said so,
         // not "0 s".)
-        a_timeBox->addItem(a_solution->snapshotAtRest(i) ? tr("at rest")
-                           : hertz                       ? f
+        a_timeBox->addItem(a_solution->snapshotAtRest(i)                   ? tr("at rest")
+                           : spectral && a_solution->snapshotFrequencyDomain(i) ? f
+                           : hertz                                            ? f
                            : spectral ? formatQuantity(299792458.0 / a_solution->snapshotFrequency(i), Dim::length())
                            : a_solution->snapshotMode(i) ? (mixed ? tr("mode %1: %2") : tr("%1: %2")).arg(a_solution->snapshotModeNumber(i)).arg(f)
                            : a_solution->snapshotFrequencyDomain(i) ? f
@@ -1850,11 +1853,12 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
         // An eigenmode expansion's or a full-wave solve's: its ports' modes
         // and |S|² in dB at the last wavelength, a row a fed port mode - not every global (five of
         // each S-parameter). (Its wavelengths alone counted: a step at
-        // rest's after them is none, its 0 Hz not the last; where the study
-        // ends on it, said.)
+        // rest's after them is none, its 0 Hz not the last, nor a Frequency
+        // Domain step's of other physics; where the study ends at rest,
+        // said.)
         int spectra = 0, last = -1;
         for (int i = 0; i < a_solution->snapshotCount(); ++i)
-            if (!a_solution->snapshotAtRest(i)) {
+            if (!a_solution->snapshotAtRest(i) && !a_solution->snapshotFrequencyDomain(i) && !a_solution->snapshotMode(i)) {
                 ++spectra;
                 last = i;
             }

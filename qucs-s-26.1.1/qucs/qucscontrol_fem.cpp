@@ -4401,9 +4401,13 @@ int snapshotAtFrequency3(const Solution3& s, const QString& text, QString* why)
     return k;
 }
 
-/// 3D solution \a s's last frequency's snapshot (-1: none).
+/// 3D solution \a s's last frequency's snapshot (-1: none) - over a
+/// spectrum, the spectrum's last, not a Frequency Domain step's of other
+/// physics after it.
 int lastInFrequency3(const Solution3& s)
 {
+    for (int i = s.snapshotCount() - 1; i >= 0; --i)
+        if (snapshotInFrequency3(s, i) && !(s.spectral && s.snapshotFrequencyDomain(i))) return i;
     for (int i = s.snapshotCount() - 1; i >= 0; --i)
         if (snapshotInFrequency3(s, i)) return i;
     return -1;
@@ -4536,7 +4540,7 @@ QJsonObject QucsControl::fem3Evaluate(Multiphysics3DDoc* doc, const QJsonObject&
             if (in.snapshot < 0) return errorResult(tr("'frequency' %1: %2").arg(time, whyNot));
             if (all) {
                 const double hz = sp.snapshotFrequency(in.snapshot);
-                const QString f = sp.spectral && !sp.inHertz ? QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / hz, Dim::length()))
+                const QString f = sp.spectral && !sp.inHertz && !sp.snapshotFrequencyDomain(in.snapshot) ? QStringLiteral("λ = %1").arg(formatQuantity(299792458.0 / hz, Dim::length()))
                                                              : QStringLiteral("f = %1").arg(formatQuantity(hz, Dim::of(0, 0, -1)));
                 in.label = set.size() > 1 ? tr("%1, %2").arg(sp.label, f) : f;
             }
@@ -4796,6 +4800,32 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
             shownTo = target->snapshotAt(*t);
         }
     }
+    // (What is shown, and how, checked as well before the view moves: a
+    // 'show', an expression, a plot group or a camera refused after the
+    // point and mode were shown left them shown.)
+    {
+        const QString show = args.value(QLatin1String("show")).toString();
+        const QString plot = args.value(QLatin1String("plot")).toString().trimmed();
+        if (!show.isEmpty() && show != QLatin1String("geometry") && show != QLatin1String("mesh") && show != QLatin1String("solution"))
+            return errorResult(tr("'show' is geometry, mesh or solution"));
+        if (show.isEmpty() && args.contains(QLatin1String("expression"))) {
+            if (!target) return errorResult(tr("Not solved yet: fem_solve first."));
+            const QString expression = args.value(QLatin1String("expression")).toString().trimmed();
+            if (const Expression e = Expression::compile(expression, target->scope()); !e.isValid()) return errorResult(tr("%1: %2").arg(expression, e.error()));
+        }
+        // (A plot group asked is shown after a 'show' too; an expression's own
+        // takes its place.)
+        if (!plot.isEmpty() && (!show.isEmpty() || !args.contains(QLatin1String("expression")))) {
+            const FNode* g = doc->model().find(plot);
+            if (!g || g->type != QLatin1String("plotgroup3d")) return errorResult(tr("there is no 3D plot group %1").arg(plot));
+            if (!target) return errorResult(tr("%1: not solved yet - Compute first").arg(g->name()));
+        }
+        if (const QString camera = args.value(QLatin1String("camera")).toString();
+            !camera.isEmpty() && !QStringList{QStringLiteral("top"), QStringLiteral("front"), QStringLiteral("side"), QStringLiteral("iso")}.contains(camera))
+            return errorResult(tr("'camera' is top, front, side or iso"));
+        if (args.contains(QLatin1String("zoom")) && !(args.value(QLatin1String("zoom")).toDouble(1) > 0))
+            return errorResult(tr("'zoom' is a factor more than 0 (2: twice as near)"));
+    }
     if (pointTo >= 0) doc->setShownPoint(pointTo);
     if (shownTo >= 0) doc->setShownTime(shownTo);
     QString shownWhat;
@@ -4962,6 +4992,7 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
         // (A step at rest's own, after modes, a Frequency Domain step's or
         // a spectrum's: no output time nor frequency, as the time box says.)
         else if (s->snapshotAtRest(k)) o.insert(QStringLiteral("at rest"), true);
+        else if (s->spectral && s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else if (s->spectral && s->inHertz) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));
         else if (s->spectral) o.insert(QStringLiteral("wavelength"), formatQuantity(299792458.0 / s->snapshotFrequency(k), Dim::length()));
         else if (s->snapshotFrequencyDomain(k)) o.insert(QStringLiteral("frequency"), formatQuantity(s->snapshotFrequency(k), Dim::of(0, 0, -1)));

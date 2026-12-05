@@ -2970,9 +2970,14 @@ private slots:
             const DerivedResult values = doc->evaluate(global);
             QVERIFY2(values.error.isEmpty() && !values.values.isEmpty(), qPrintable(values.error));
             QCOMPARE(other.selected(), 3);
-            // (A pick refused: the point not moved first.)
+            // (A pick refused - or what is shown, or how -: the point and the
+            // snapshot not moved first.)
             const int point = doc->shownPoint(), time = doc->shownTime();
-            for (const QJsonObject& more : {QJsonObject{{"point", 1}, {"time", "abc"}}, QJsonObject{{"point", 1}, {"mode", 9}}}) {
+            for (const QJsonObject& more : {QJsonObject{{"point", 1}, {"time", "abc"}}, QJsonObject{{"point", 1}, {"mode", 9}},
+                                            QJsonObject{{"point", 1}, {"show", "nonsense"}}, QJsonObject{{"point", 1}, {"mode", 1}, {"expression", "(("}},
+                                            QJsonObject{{"point", 1}, {"mode", 2}, {"plot", "pg3d99"}},
+                                            QJsonObject{{"point", 1}, {"show", "solution"}, {"plot", "pg3d99"}},
+                                            QJsonObject{{"point", 1}, {"camera", "below"}}, QJsonObject{{"point", 1}, {"zoom", 0}}}) {
                 QJsonObject args{{"path", file}};
                 for (auto it = more.begin(); it != more.end(); ++it) args.insert(it.key(), it.value());
                 r = call(QStringLiteral("fem_plot"), args);
@@ -3253,6 +3258,119 @@ private slots:
         QVERIFY2(!failed(r), qPrintable(text(r)));
         r = call(QStringLiteral("fem_solve"), {{"path", file}});
         QVERIFY2(failed(r) && text(r).contains(QStringLiteral("a spectrum and a step in time in one study")), qPrintable(text(r)));
+        QString transient;
+        for (const FNode& st : doc->model().root.children)
+            if (st.type == QLatin1String("study"))
+                for (const FNode& c : st.children)
+                    if (c.type == QLatin1String("transient")) transient = c.tag;
+        QVERIFY(!transient.isEmpty());
+        // (Disabled, it is no step: solved.)
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", transient}, {"enabled", false}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+        // An Eigenfrequency step beside the spectrum: refused as well - its
+        // modes were taken for the spectrum's.
+        for (const auto& [type, said] : {std::pair{QStringLiteral("eigenfrequency"), QStringLiteral("a spectrum and an Eigenfrequency step in one study")}}) {
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", study}, {"type", type},
+                                                   {"props", QJsonObject{{"physics", QJsonArray{ht}}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const QString added = json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("tag")).toString();
+            r = call(QStringLiteral("fem_solve"), {{"path", file}});
+            QVERIFY2(failed(r) && text(r).contains(said), qPrintable(type + QStringLiteral(": ") + text(r)));
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "delete"}, {"tag", added}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+        }
+        // A Frequency Domain step of another physics - a solid's, 1 to 3 kHz -
+        // beside the spectrum: solved (a photodiode lit, then its small
+        // signal, is one), its snapshots said by their own frequencies - in
+        // the box, by fem_plot and in 'all' -, not as the spectrum's
+        // wavelengths of kilometres; 'frequency' empty the spectrum's last; a
+        // plain number judged against the spectrum alone.
+        {
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "component"}, {"type", "solid"}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const QString sm = json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("tag")).toString();
+            QString elastic;
+            if (const FNode* solid = doc->model().find(sm))
+                for (const FNode& c : solid->children)
+                    if (c.type == QLatin1String("solid/elastic")) elastic = c.tag;
+            QVERIFY(!elastic.isEmpty());
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", elastic},
+                                                   {"props", QJsonObject{{"source", "user"}, {"E", "200[GPa]"}, {"nu", "0.3"}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const QString body = rf ? QStringLiteral("line") : QStringLiteral("oxide");
+            for (const auto& [type, which, props] : {std::tuple{QStringLiteral("fixed"), QStringLiteral("left"), QJsonObject{}},
+                                                     std::tuple{QStringLiteral("load"), QStringLiteral("right"), QJsonObject{{"Fz", "-10[MPa]"}}}}) {
+                QJsonObject all = props;
+                all.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("of"), QJsonArray{body}}, {QStringLiteral("side"), which}});
+                r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", sm}, {"type", type}, {"props", all}});
+                QVERIFY2(!failed(r), qPrintable(text(r)));
+            }
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", study}, {"type", "frequency"},
+                                                   {"props", QJsonObject{{"physics", QJsonArray{sm}}, {"frequencies", "1[kHz], 2[kHz], 3[kHz]"}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            const QString harmonic = json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("tag")).toString();
+            r = call(QStringLiteral("fem_solve"), {{"path", file}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QTRY_VERIFY(doc->solution() && !doc->solutionStale() && doc->solution()->snapshotCount() == 5);
+            const QString said = doc->messages().join(QLatin1Char('\n'));
+            QVERIFY2(said.contains(rf ? QStringLiteral("At 2 GHz, its one frequency:") : QStringLiteral("At λ = 1.55 µm, its one wavelength:")), qPrintable(said));
+            QStringList items;
+            for (int i = 0; box && i < box->count(); ++i) items << box->itemText(i);
+            QVERIFY2(items.size() == 5 && items[1] == QStringLiteral("at rest") && items[2] == QStringLiteral("1 kHz") && items[4] == QStringLiteral("3 kHz")
+                         && label->text() == QStringLiteral("Solution:"),
+                     qPrintable(label->text() + QLatin1Char(' ') + items.join(QStringLiteral(" | "))));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", ""}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 0, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", "2[kHz]"}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 3 && json(r).value(QStringLiteral("frequency")).toString() == QStringLiteral("2 kHz")
+                         && !json(r).contains(QStringLiteral("wavelength")),
+                     qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", rf ? "2000" : "1550"}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("write its unit")) && doc->shownTime() == 3, qPrintable(text(r)));
+            r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", "freq"}, {"all", true}, {"frequency", "3[kHz]"}});
+            QVERIFY2(!failed(r) && text(r).contains(QStringLiteral("f = 3 kHz")) && !text(r).contains(QStringLiteral(" km")), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"all", true}});
+            QVERIFY2(!failed(r) && text(r).contains(QStringLiteral("f = 1 kHz")) && !text(r).contains(QStringLiteral(" km")), qPrintable(text(r)));
+            // (The step at rest off: the spectrum and the solid's frequencies
+            // alone - the box's label mixed by them, not by a rest.)
+            QString stationary;
+            for (const FNode& st : doc->model().root.children)
+                if (st.type == QLatin1String("study"))
+                    for (const FNode& c : st.children)
+                        if (c.type == QLatin1String("stationary")) stationary = c.tag;
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", stationary}, {"enabled", false}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_solve"), {{"path", file}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            QTRY_VERIFY(doc->solution() && !doc->solutionStale() && doc->solution()->snapshotCount() == 4);
+            items.clear();
+            for (int i = 0; box && i < box->count(); ++i) items << box->itemText(i);
+            QVERIFY2(items.size() == 4 && items[1] == QStringLiteral("1 kHz") && label->text() == QStringLiteral("Solution:"),
+                     qPrintable(label->text() + QLatin1Char(' ') + items.join(QStringLiteral(" | "))));
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", stationary}, {"enabled", true}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "delete"}, {"tag", harmonic}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+        }
+        if (rf) {
+            // The RF step off, its physics still in the model: a Frequency
+            // Domain step of the heat and a step in time are no spectrum -
+            // not refused as one, but past that, by the Frequency Domain
+            // step's own words (a heat has no harmonic response).
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", step}, {"enabled", false}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", transient}, {"enabled", true}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", study}, {"type", "frequency"},
+                                                   {"props", QJsonObject{{"physics", QJsonArray{ht}}}}});
+            QVERIFY2(!failed(r), qPrintable(text(r)));
+            r = call(QStringLiteral("fem_solve"), {{"path", file}});
+            QVERIFY2(failed(r) && !text(r).contains(QStringLiteral("a spectrum and")) && text(r).contains(QStringLiteral("its physics have none of them")),
+                     qPrintable(text(r)));
+        }
     }
 
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z
