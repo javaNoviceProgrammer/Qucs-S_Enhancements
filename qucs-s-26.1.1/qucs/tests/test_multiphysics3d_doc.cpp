@@ -2773,6 +2773,9 @@ private slots:
             // snapshots.)
             const QString said = doc->messages().join(QLatin1Char('\n'));
             QVERIFY2(said.contains(QStringLiteral("At t = 2 ms, the last of 3 output times:")), qPrintable(said));
+            // (No step at rest of its own: 'rest' refused, said why.)
+            const QJsonObject none = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
+            QVERIFY2(failed(none) && text(none).contains(QStringLiteral("has none")) && doc->shownTime() == 4, qPrintable(text(none)));
             QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "0[s]"}});
             QVERIFY2(!failed(r), qPrintable(text(r)));
             QCOMPARE(doc->shownTime(), 2);
@@ -2900,6 +2903,17 @@ private slots:
             QVERIFY2(!failed(r) && doc->shownTime() == 2, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
             r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "2[ms]"}});
             QVERIFY2(!failed(r) && doc->shownTime() == 2, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            // (Another shown: the step at rest's reached again by 'rest' -
+            // neither 'time' nor 'mode' reaches it -, not with another pick.)
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 5 && json(r).value(QStringLiteral("at rest")).toBool(),
+                     qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}, {"time", "1[ms]"}});
+            QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'time'")) && doc->shownTime() == 5, qPrintable(text(r)));
+            r = freq(file, {{"rest", true}, {"all", true}});
+            QVERIFY2(!failed(r) && json(r).value(QStringLiteral("values")).toArray().size() == 1
+                         && json(r).value(QStringLiteral("values")).toArray()[0].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest")),
+                     qPrintable(text(r)));
             r = freq(file, {{"all", true}});
             QVERIFY2(!failed(r), qPrintable(text(r)));
             const QJsonArray each = json(r).value(QStringLiteral("values")).toArray();
@@ -2952,18 +2966,38 @@ private slots:
             const QString file = path(QStringLiteral("beam3dfreqrest.qfem3d"));
             QTRY_VERIFY(doc->solution() && !doc->solutionStale());
             QCOMPARE(items(doc), (QStringList{QStringLiteral("1 kHz"), QStringLiteral("at rest")}));
-            const QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "1[ms]"}});
+            QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"time", "1[ms]"}});
             QVERIFY2(failed(r) && text(r).contains(QStringLiteral("in frequency")) && !text(r).contains(QStringLiteral("'mode'")), qPrintable(text(r)));
+            // (Its frequency, then its step at rest's again - no frequency
+            // reaches that one.)
+            for (const QString& f : {QString(), QStringLiteral("10[Hz]")}) {
+                r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", f}});
+                QVERIFY2(!failed(r) && doc->shownTime() == 0, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+            }
+            r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
+            QVERIFY2(!failed(r) && doc->shownTime() == 1, qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
         }
     }
 
-    /// A spectrum, then a step at rest of another physics: the step at
+    /// A spectrum - an eigenmode expansion's wavelengths, an RF solve's
+    /// frequencies -, then a step at rest of another physics: the step at
     /// rest's snapshot said at rest - in the time box, by fem_plot and by
-    /// 'all' -, not at the 0 Hz the step leaves its frequency at.
+    /// 'all' -, not at the 0 Hz the step leaves its frequency at; no
+    /// frequency asked reaches it, 'rest' does; the doc's message after the
+    /// solve counts the spectrum alone and says its last. Over wavelengths a
+    /// wavelength or a frequency read by its unit, each nearest its own.
+    void aSpectrumThenAtRest_data()
+    {
+        QTest::addColumn<bool>("rf");
+        QTest::newRow("wavelengths") << false;
+        QTest::newRow("RF") << true;
+    }
     void aSpectrumThenAtRest()
     {
-        std::optional<Model> m = Model::fromJson(QJsonDocument(straightWire()).toJson());
+        QFETCH(bool, rf);
+        std::optional<Model> m = Model::fromJson(QJsonDocument(rf ? rfLine() : straightWire()).toJson());
         QVERIFY(m);
+        const int spectra = rf ? 5 : 3;
         FNode heat = m->make(QStringLiteral("heat"));
         heat.props.insert(QStringLiteral("order"), QStringLiteral("1"));
         const QString ht = heat.tag;
@@ -2974,17 +3008,27 @@ private slots:
                 c.props.insert(QStringLiteral("k"), QStringLiteral("1[W/(m*K)]"));
             }
         FNode bottom = m->make(QStringLiteral("heat/temperature"));
-        bottom.props.insert(QStringLiteral("selection"),
-                            QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("oxide")}}, {QStringLiteral("side"), QStringLiteral("bottom")}});
+        bottom.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("of"), QJsonArray{rf ? QStringLiteral("line") : QStringLiteral("oxide")}},
+                                                                     {QStringLiteral("side"), QStringLiteral("bottom")}});
         bottom.props.insert(QStringLiteral("T0"), QStringLiteral("300[K]"));
         m->add(ht, bottom);
+        FNode source = m->make(QStringLiteral("heat/source"));
+        source.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), QJsonArray{rf ? QStringLiteral("line") : QStringLiteral("core")}}});
+        source.props.insert(QStringLiteral("Q0"), rf ? QStringLiteral("1e5[W/m^3]") : QStringLiteral("1e14[W/m^3]"));
+        m->add(ht, source);
+        // (Each step its own physics: an RF solve's frequencies the line's
+        // alone.)
+        QString wave;
+        for (const FNode& c : m->component().children)
+            if (c.type == QLatin1String("rf3") || c.type == QLatin1String("eme")) wave = c.tag;
         for (FNode& st : m->root.children)
             if (st.type == QLatin1String("study")) {
+                for (FNode& step : st.children) step.props.insert(QStringLiteral("physics"), QJsonArray{wave});
                 FNode rest = m->make(QStringLiteral("stationary"));
                 rest.props.insert(QStringLiteral("physics"), QJsonArray{ht});
                 st.children.push_back(rest);
             }
-        const QString file = path(QStringLiteral("wire_eme_rest.qfem3d"));
+        const QString file = path(rf ? QStringLiteral("rf_line_rest.qfem3d") : QStringLiteral("wire_eme_rest.qfem3d"));
         QFile::remove(file);
         QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m->toJson()).object()}, {"path", file}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
@@ -2994,14 +3038,23 @@ private slots:
         QVERIFY2(!failed(r), qPrintable(text(r)));
         QTRY_VERIFY(doc->solution() && !doc->solutionStale());
         const auto sol = doc->solution();
-        QVERIFY(sol->spectral);
-        QCOMPARE(sol->snapshotCount(), 4);
-        QVERIFY(sol->snapshotAtRest(3) && !sol->snapshotAtRest(2));
+        QVERIFY(sol->spectral && sol->inHertz == rf);
+        QCOMPARE(sol->snapshotCount(), spectra + 1);
+        QVERIFY(sol->snapshotAtRest(spectra) && !sol->snapshotAtRest(spectra - 1));
+        QCOMPARE(doc->shownTime(), spectra);
+        // (The message: the spectrum's last and its count - not the step at
+        // rest's 0 Hz among them -, and the study's end said.)
+        const QString said = doc->messages().join(QLatin1Char('\n'));
+        QVERIFY2(said.contains(rf ? QStringLiteral("At 3 GHz, the last of 5 frequencies - the study ends on its step at rest:")
+                                  : QStringLiteral("the last of 3 wavelengths - the study ends on its step at rest:"))
+                     && (rf || said.contains(QStringLiteral("At λ = 1.6 µm,"))),
+                 qPrintable(said));
         QStringList got;
         auto* box = doc->findChild<QComboBox*>(QStringLiteral("mp3Time"));
         for (int i = 0; box && i < box->count(); ++i) got << box->itemText(i);
         const auto* label = doc->findChild<QLabel*>(QStringLiteral("mp3TimeLabel"));
-        QVERIFY2(got.size() == 4 && got[0].endsWith(QStringLiteral("m")) && got[3] == QStringLiteral("at rest") && label && label->text() == QStringLiteral("Solution:"),
+        QVERIFY2(got.size() == spectra + 1 && got[0].endsWith(rf ? QStringLiteral("Hz") : QStringLiteral("m")) && got[spectra] == QStringLiteral("at rest")
+                     && label && label->text() == QStringLiteral("Solution:"),
                  qPrintable((label ? label->text() : QString()) + QLatin1Char(' ') + got.join(QStringLiteral(" | "))));
         r = call(QStringLiteral("fem_plot"), {{"path", file}, {"show", "solution"}});
         QVERIFY2(!failed(r) && json(r).value(QStringLiteral("at rest")).toBool() && !json(r).contains(QStringLiteral("wavelength"))
@@ -3010,8 +3063,73 @@ private slots:
         r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"all", true}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
         const QJsonArray each = json(r).value(QStringLiteral("values")).toArray();
-        QVERIFY2(!each.isEmpty() && each.last().toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest")),
+        QVERIFY2(!each.isEmpty() && each.last().toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest"))
+                     && !text(r).contains(QStringLiteral("f = 0")) && !text(r).contains(QStringLiteral("inf")),
                  qPrintable(text(r)));
+        // fem_plot's 'frequency': the nearest of the spectrum's - never the
+        // step at rest's, whose 0 Hz is below them all -; then 'rest' shows
+        // that one again.
+        auto shows = [this, &file, doc](const QString& f, int expected) {
+            const QJsonObject r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", f}});
+            return !failed(r) && doc->shownTime() == expected ? QString() : QStringLiteral("'%1': %2 shown: %3").arg(f).arg(doc->shownTime()).arg(text(r));
+        };
+        // (By wavelength the first is the highest frequency: 1500 nm.)
+        const QList<std::pair<QString, int>> asked =
+            rf ? QList<std::pair<QString, int>>{{QString(), 4}, {QStringLiteral("0.4[GHz]"), 0}, {QStringLiteral("3e9"), 4}, {QStringLiteral("1.4[GHz]"), 1}}
+               : QList<std::pair<QString, int>>{{QString(), 2},
+                                                {QStringLiteral("1500[nm]"), 0},
+                                                {QStringLiteral("10[um]"), 2},
+                                                {QStringLiteral("200[THz]"), 0},
+                                                {QStringLiteral("1.55[um]"), 1},
+                                                {QStringLiteral("1.6e-6"), 2},
+                                                {QStringLiteral("193.4[THz]"), 1}};
+        for (const auto& [f, expected] : asked) {
+            const QString why = shows(f, expected);
+            QVERIFY2(why.isEmpty(), qPrintable(why));
+        }
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"frequency", "1[V]"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("not a wavelength's nor a frequency's")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_plot"), {{"path", file}, {"rest", true}});
+        QVERIFY2(!failed(r) && doc->shownTime() == spectra && json(r).value(QStringLiteral("at rest")).toBool(),
+                 qPrintable(QStringLiteral("%1 shown: %2").arg(doc->shownTime()).arg(text(r))));
+        // fem_evaluate the same: its frequency global at the one asked, the
+        // heat's at its step at rest by 'rest'.
+        auto at = [this, &file](const QString& expression, const QJsonObject& more) {
+            QJsonObject args{{"path", file}, {"expression", expression}};
+            for (auto it = more.begin(); it != more.end(); ++it) args.insert(it.key(), it.value());
+            const QJsonObject r = call(QStringLiteral("fem_evaluate"), args);
+            const QJsonArray v = json(r).value(QStringLiteral("values")).toArray();
+            return failed(r) || v.isEmpty() ? std::numeric_limits<double>::quiet_NaN() : v.first().toObject().value(QStringLiteral("SI")).toDouble();
+        };
+        // (A wavelength study's frequency global as its wavelength, lambda0.)
+        const QString global = wave + (rf ? QStringLiteral(".freq") : QStringLiteral(".lambda0"));
+        auto near = [](double v, double expected) { return std::abs(v - expected) < 1e-6 * expected; };
+        const QList<std::pair<QString, double>> evaluated =
+            rf ? QList<std::pair<QString, double>>{{QString(), 3e9}, {QStringLiteral("0.4[GHz]"), 1e9}, {QStringLiteral("3e9"), 3e9}}
+               : QList<std::pair<QString, double>>{{QString(), 1.6e-6},
+                                                   {QStringLiteral("10[um]"), 1.6e-6},
+                                                   {QStringLiteral("200[THz]"), 1.5e-6},
+                                                   {QStringLiteral("193.4[THz]"), 1.55e-6},
+                                                   {QStringLiteral("1500[nm]"), 1.5e-6},
+                                                   {QStringLiteral("1.55e-6"), 1.55e-6}};
+        for (const auto& [f, expected] : evaluated) {
+            const double v = at(global, {{"frequency", f}});
+            QVERIFY2(near(v, expected), qPrintable(QStringLiteral("'%1': %2").arg(f).arg(v)));
+        }
+        const double rest = at(ht + QStringLiteral(".Tmax"), {{"rest", true}});
+        QVERIFY2(rest > 300.001 && near(rest, at(ht + QStringLiteral(".Tmax"), {})), qPrintable(QString::number(rest)));
+        // (Its heat at the spectrum's last - 'frequency' empty - not the step
+        // at rest's, the study's end; with 'all', 'rest' the step at rest's
+        // alone, at its value.)
+        const double last = at(ht + QStringLiteral(".Tmax"), {{"frequency", ""}});
+        QVERIFY2(!near(last, rest), qPrintable(QStringLiteral("%1 at the last frequency, %2 at rest").arg(last).arg(rest)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"rest", true}, {"all", true}});
+        const QJsonArray restAll = json(r).value(QStringLiteral("values")).toArray();
+        QVERIFY2(!failed(r) && restAll.size() == 1 && restAll[0].toObject().value(QStringLiteral("name")).toString().startsWith(QStringLiteral("at rest"))
+                     && near(restAll[0].toObject().value(QStringLiteral("SI")).toDouble(), rest),
+                 qPrintable(text(r)));
+        r = call(QStringLiteral("fem_evaluate"), {{"path", file}, {"expression", ht + QStringLiteral(".Tmax")}, {"rest", true}, {"frequency", ""}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("'frequency'")), qPrintable(text(r)));
     }
 
     /// A 3D magnetic field through Claude's tools: a bar of 1e8 A/m² along z

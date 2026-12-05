@@ -1849,15 +1849,21 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
     if (a_solution->spectral && !a_solution->optics.empty()) {
         // An eigenmode expansion's or a full-wave solve's: its ports' modes
         // and |S|² in dB at the last wavelength, a row a fed port mode - not every global (five of
-        // each S-parameter).
+        // each S-parameter). (Its wavelengths alone counted: a step at
+        // rest's after them is none, its 0 Hz not the last; where the study
+        // ends on it, said.)
+        int spectra = 0, last = -1;
+        for (int i = 0; i < a_solution->snapshotCount(); ++i)
+            if (!a_solution->snapshotAtRest(i)) {
+                ++spectra;
+                last = i;
+            }
+        const QString end = a_solution->snapshotAtRest(a_solution->endSnapshot()) ? tr(" - the study ends on its step at rest") : QString();
+        const double f = last >= 0 ? a_solution->snapshotFrequency(last) : a_solution->frequency();
         if (a_solution->inHertz)
-            say(tr("At %1, the last of %2 frequencies:")
-                    .arg(formatQuantity(a_solution->frequency(), Dim::of(0, 0, -1)))
-                    .arg(a_solution->snapshotCount()));
+            say(tr("At %1, the last of %2 frequencies%3:").arg(formatQuantity(f, Dim::of(0, 0, -1))).arg(spectra).arg(end));
         else
-            say(tr("At λ = %1, the last of %2 wavelengths:")
-                    .arg(formatQuantity(299792458.0 / a_solution->frequency(), Dim::length()))
-                    .arg(a_solution->snapshotCount()));
+            say(tr("At λ = %1, the last of %2 wavelengths%3:").arg(formatQuantity(299792458.0 / f, Dim::length())).arg(spectra).arg(end));
         for (const Solution3::Optics& o : a_solution->optics) {
             if (o.results.empty()) continue;
             const EmeResult& r = o.results.back();
@@ -1891,7 +1897,7 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
                     .arg(a_solution->optics.front().physics));
         // Two wavelengths or more: the spectra's dataset written (shown by
         // Plot Spectrum).
-        if (a_solution->snapshotCount() > 1) showSpectrum(false);
+        if (spectra > 1) showSpectrum(false);
     } else
         for (const Variable& g : a_solution->globals())
             say(tr("%1 = %2%3").arg(g.name, a_solution->globalText(g.name),

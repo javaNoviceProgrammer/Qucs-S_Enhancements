@@ -630,6 +630,38 @@ QString studyEnd3(const Solution3& s)
     return {};
 }
 
+std::optional<double> frequencyAsked3(const QString& text, const Scope& scope, bool wavelengths, QString* why)
+{
+    const Dim hertz = Dim::of(0, 0, -1);
+    const Expression e = Expression::compile(text, scope);
+    // (A unit of neither: refused, not read as one with a warning - 1 V was
+    // taken as 1 m.)
+    if (e.isValid() && !e.dim().isNone() && !(e.dim() == Dim::length()) && !(e.dim() == hertz)) {
+        if (why) *why = QCoreApplication::translate("Results3", "its unit is %1, not a wavelength's nor a frequency's").arg(dimName(e.dim()));
+        return std::nullopt;
+    }
+    std::vector<bool> asLength;
+    if (e.isValid() && e.dim() == Dim::length()) asLength = {true};
+    else if (e.isValid() && e.dim() == hertz) asLength = {false};
+    else asLength = {wavelengths, !wavelengths};
+    QString first;
+    for (const bool length : asLength) {
+        QString whyNot;
+        const std::optional<double> v = evaluateConstant(text, scope, length ? Dim::length() : hertz, &whyNot);
+        if (v && *v > 0) return length ? 299792458.0 / *v : *v;
+        if (first.isEmpty()) first = v ? QCoreApplication::translate("Results3", "it must be more than 0") : whyNot;
+    }
+    if (why) *why = first;
+    return std::nullopt;
+}
+
+int lastAtRest3(const Solution3& s)
+{
+    for (int i = s.snapshotCount() - 1; i >= 0; --i)
+        if (s.snapshotAtRest(i)) return i;
+    return -1;
+}
+
 std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, const QString& time, QString* error)
 {
     std::vector<Instance3> out;
@@ -675,21 +707,20 @@ std::vector<Instance3> instances3(const Solutions3& set, bool all, int point, co
     // (None asked: the one the study shows at its end.)
     int snapshot = s.snapshotCount() > 0 ? s.endSnapshot() : -1;
     if (!time.trimmed().isEmpty() && s.snapshotCount() > 0 && s.spectral) {
-        // (Over wavelengths: the one nearest a wavelength, or a frequency - an
-        // RF solve's a frequency.)
-        QString why, whyHz;
-        const std::optional<double> lambda = s.inHertz ? std::nullopt : evaluateConstant(time, s.parameters().scope, Dim::length(), &why);
-        const std::optional<double> f = lambda ? std::optional<double>(299792458.0 / *lambda)
-                                               : evaluateConstant(time, s.parameters().scope, Dim::of(0, 0, -1), &whyHz);
-        if (!f || !(*f > 0)) {
+        // (Over wavelengths: the one nearest a wavelength or a frequency, by
+        // its unit - a plain number an RF solve's frequency -; a step at
+        // rest's after them is none, its 0 Hz not a frequency asked.)
+        QString why;
+        const std::optional<double> f = frequencyAsked3(time, s.parameters().scope, !s.inHertz, &why);
+        if (!f) {
             if (error)
-                *error = s.inHertz ? QCoreApplication::translate("Results3", "the frequency %1: %2").arg(time, whyHz)
+                *error = s.inHertz ? QCoreApplication::translate("Results3", "the frequency %1: %2").arg(time, why)
                                    : QCoreApplication::translate("Results3", "the wavelength %1: %2").arg(time, why);
             return out;
         }
-        snapshot = 0;
-        for (int i = 1; i < s.snapshotCount(); ++i)
-            if (std::abs(s.snapshotFrequency(i) - *f) < std::abs(s.snapshotFrequency(snapshot) - *f)) snapshot = i;
+        snapshot = -1;
+        for (int i = 0; i < s.snapshotCount(); ++i)
+            if (!s.snapshotAtRest(i) && (snapshot < 0 || std::abs(s.snapshotFrequency(i) - *f) < std::abs(s.snapshotFrequency(snapshot) - *f))) snapshot = i;
         add(p, snapshot);
         return out;
     }
