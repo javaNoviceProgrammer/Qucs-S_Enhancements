@@ -37,6 +37,7 @@
 #include "simulationconsole.h"
 #include "components/component.h"
 #include "components/touchstone_nport.h"
+#include "components/touchstone_xfer.h"
 #include "extsimkernels/ngspice.h"
 #include "extsimkernels/spicecompat.h"
 #include "extsimkernels/touchstone.h"
@@ -120,6 +121,27 @@ QString rcTouchstone2()
     return s + "[End]\n";
 }
 
+// The two-port as a Touchstone 1 file whose option line is \a option
+// ("# hz s ma r 50"): its numbers in the unit and format the line says.
+QString rcTouchstone1As(const QString& option)
+{
+    const QStringList words = option.toLower().split(' ', Qt::SkipEmptyParts);
+    const double unit = words.contains("ghz") ? 1e9 : words.contains("mhz") ? 1e6 : words.contains("khz") ? 1e3 : 1;
+    const QString format = words.contains("ri") ? "ri" : words.contains("db") ? "db" : "ma";
+    QString s = "! RC two-port\n" + option + "\n";
+    for (double f : rcFrequencies()) {
+        cplx s11, s21, s12, s22;
+        rcS(f, &s11, &s21, &s12, &s22);
+        s += num(f / unit);
+        for (const cplx& v : {s11, s21, s12, s22}) {
+            if (format == "ri") s += ' ' + num(v.real()) + ' ' + num(v.imag());
+            else s += ' ' + num(format == "db" ? 20 * std::log10(std::abs(v)) : std::abs(v)) + ' ' + num(std::arg(v) * 180 / M_PI);
+        }
+        s += '\n';
+    }
+    return s;
+}
+
 // A schematic: its components, and the wires that give their pins nets.
 // Every component is horizontal; a pin's stub goes up 10 to a label, or
 // a ground sits on it.
@@ -163,6 +185,21 @@ struct Sheet {
         net(x - 30, y, p1);
         net(x + 30, y, p2);
         net(x, y + 30, ref);
+    }
+    // The Touchstone transfer at (x, y): its input's pins at x - 30, its
+    // output's at x + 30, + 20 above y and - 20 below.
+    void xfer(const QString& name, const QString& file, int x, int y, const QStringList& pins, const QString& row = "2",
+              const QString& column = "1", const QString& format = "auto", const QString& in = "vd", const QString& out = "vd")
+    {
+        add(QStringLiteral("<SnpXfer %1 1 %2 %3 -26 40 0 0 \"%4\" 1 \"%5\" 1 \"%6\" 1 \"%7\" 0 \"%8\" 0 \"%9\" 0 \"2\" 0>")
+                .arg(name)
+                .arg(x)
+                .arg(y)
+                .arg(file, row, column, format, in, out));
+        net(x - 30, y - 20, pins.at(0));
+        net(x - 30, y + 20, pins.at(1));
+        net(x + 30, y - 20, pins.at(2));
+        net(x + 30, y + 20, pins.at(3));
     }
     // The two-port itself, from p1 to p2 (its middle node m<tag>).
     void rcTwoPort(const QString& tag, int x, int y, const QString& p1, const QString& p2)
@@ -280,6 +317,9 @@ private slots:
         Module::registerModules();
         QVERIFY(write(path("rc.s2p"), rcTouchstone1()));
         QVERIFY(write(path("rc_v2.ts"), rcTouchstone2()));
+        QVERIFY(write(path("rc_ma.s2p"), rcTouchstone1As("# hz s ma r 50")));
+        QVERIFY(write(path("rc_db.s2p"), rcTouchstone1As("# HZ S DB R 50")));
+        QVERIFY(write(path("rc_mhz.s2p"), rcTouchstone1As("# MHz S RI R 50")));
         ngspice = touchstoneNgspice(dir.path());
     }
 
@@ -355,9 +395,10 @@ private slots:
                               + ts::marker("pre_snp -native 'touchstone/x.s2p'", "touchstone/x.s2p", path("missing.s2p"));
         QStringList errors;
         const QString lines = ts::controlLines(netlist, work, &errors);
-        QCOMPARE(lines, QStringLiteral("pre_snp -native '%1'\necho hello\necho \"Error: cannot read the Touchstone file %2\"\n")
+        QCOMPARE(lines, QStringLiteral("pre_snp -native '%1'\necho hello\n* qucs-s refused: cannot read the Touchstone file %2\n")
                             .arg(copy, QDir::toNativeSeparators(path("missing.s2p"))));
         QCOMPARE(errors.size(), 1);
+        QCOMPARE(ts::refusals("x\n" + lines), QStringList{"cannot read the Touchstone file " + QDir::toNativeSeparators(path("missing.s2p"))});
         QCOMPARE(read(work + "/" + copy), rcTouchstone1());
         QVERIFY(!QFile::exists(work + "/" + ts::withSuffix(copy, "nport")));
     }
@@ -471,7 +512,7 @@ private slots:
 
         n1->getProperty("Order")->Value = "many";
         net = netlistOf(doc.get());
-        QVERIFY2(net.contains("\necho \"Error: N1: Order is 'many': a pole count from 1 to 4096\"\n"), qPrintable(net));
+        QVERIFY2(net.contains("\n* qucs-s refused: N1: Order is \"many\": a pole count from 1 to 4096\n"), qPrintable(net));
         QVERIFY(!net.contains("\npre_snp "));
     }
 
@@ -676,6 +717,220 @@ private slots:
         for (int i = 0; i < a1.size(); ++i) QVERIFY(std::abs(a1.at(i) - a2.at(i)) <= 1e-5 * a2.at(i));
         for (int i = 0; i < t1.size(); ++i) QVERIFY(std::abs(t1.at(i) - t2.at(i)) < 2e-3);
         QVERIFY(!QFile::exists(copyDir + "/rctwoport.nport"));
+    }
+
+    // The widest data line (what xfer reads of a line), and where
+    // analog.cm is for an ngspice: in $SPICE_LIB_DIR, beside the
+    // executable, in ../lib/ngspice; the .spiceinit line for it.
+    void theWidestLineAndTheCodeModel()
+    {
+        int line = 0;
+        QCOMPARE(ts::widestDataLine(path("rc.s2p"), &line), 9);
+        QCOMPARE(line, 3);
+        QVERIFY(write(path("wide.s3p"), "! three ports on one line\n# Hz S RI R 50\n"
+                                        "1e6 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0 ! a comment\n"));
+        QCOMPARE(ts::widestDataLine(path("wide.s3p"), &line), 19);
+        QCOMPARE(line, 3);
+        QCOMPARE(ts::widestDataLine(path("nowhere.s2p")), 0);
+
+        const QByteArray saved = qgetenv("SPICE_LIB_DIR");
+        qunsetenv("SPICE_LIB_DIR");
+        const auto touch = [](const QString& file) { return QDir().mkpath(QFileInfo(file).absolutePath()) && write(file, "x"); };
+        // a build that is not installed: codemodels beside the executable
+        QVERIFY(touch(path("cm1/bin/ngspice")) && touch(path("cm1/bin/codemodels/analog.cm")));
+        QCOMPARE(ts::analogCodeModel(path("cm1/bin/ngspice")), QDir::cleanPath(path("cm1/bin/codemodels/analog.cm")));
+        // an installed one: ../lib/ngspice
+        QVERIFY(touch(path("cm2/bin/ngspice")) && touch(path("cm2/lib/ngspice/analog.cm")));
+        QCOMPARE(ts::analogCodeModel(path("cm2/bin/ngspice")), QDir::cleanPath(path("cm2/lib/ngspice/analog.cm")));
+        QVERIFY(touch(path("cm3/bin/ngspice")));
+        QVERIFY(ts::analogCodeModel(path("cm3/bin/ngspice")).isEmpty());
+        // $SPICE_LIB_DIR first
+        qputenv("SPICE_LIB_DIR", path("cm2/lib/ngspice/..").toUtf8());
+        QVERIFY(touch(path("cm2/lib/codemodels/analog.cm")));
+        QCOMPARE(ts::analogCodeModel(path("cm1/bin/ngspice")), QDir::cleanPath(path("cm2/lib/codemodels/analog.cm")));
+        qunsetenv("SPICE_LIB_DIR");
+
+        QCOMPARE(ts::spiceinitLines("R1 1 0 1\n", path("cm2/bin/ngspice")), QString());
+        QCOMPARE(ts::spiceinitLines("x\n" + ts::codeModelMarker() + "y\n", path("cm2/bin/ngspice")),
+                 QStringLiteral("codemodel '%1'\n").arg(QDir::cleanPath(path("cm2/lib/ngspice/analog.cm"))));
+        QVERIFY(ts::spiceinitLines(ts::codeModelMarker(), path("cm3/bin/ngspice")).isEmpty());
+        if (!saved.isNull()) qputenv("SPICE_LIB_DIR", saved);
+    }
+
+    // The Touchstone transfer's netlist: span and offset of the element,
+    // r_i and db always given, the port types; what xfer would read wrong
+    // refused, in the netlist and by Check Schematic.
+    void theXferNetlist()
+    {
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        sheet.xfer("XF1", "rc.s2p", 300, 0, {"in", "gnd", "out", "gnd"});
+        sheet.resistor("RL", "1k", 600, 0, "out", "gnd");
+        sheet.add("<.AC AC1 1 0 300 0 45 0 0 \"log\" 1 \"1 MHz\" 1 \"10 MHz\" 1 \"2\" 1 \"no\" 0>");
+        auto doc = load("xfernet", sheet);
+        QVERIFY(doc != nullptr);
+        Component* xf = find(doc.get(), "XF1");
+        QVERIFY(xf != nullptr);
+        QCOMPARE(xf->Ports.size(), 4);
+        const auto model = [&](const QString& file, const QString& rest) {
+            return QStringLiteral("\n.model XF1_xfer xfer(file=\"%1\" %2)\n").arg(QFileInfo(path(file)).canonicalFilePath(), rest);
+        };
+        QString net = netlistOf(doc.get());
+        QVERIFY2(net.contains("\nAXF1 %vd(in 0) %vd(out 0) XF1_xfer" + model("rc.s2p", "span=9 offset=3 r_i=true db=false")),
+                 qPrintable(net));
+        QVERIFY(net.contains(ts::codeModelMarker()));
+        const auto set = [&](const QString& prop, const QString& value) { xf->getProperty(prop)->Value = value; };
+
+        set("Row", "1"); set("Column", "2");
+        QVERIFY2(netlistOf(doc.get()).contains(model("rc.s2p", "span=9 offset=5 r_i=true db=false")), qPrintable(net));
+        set("Row", "2"); set("Column", "2");
+        QVERIFY(netlistOf(doc.get()).contains(model("rc.s2p", "span=9 offset=7 r_i=true db=false")));
+        set("Format", "db");
+        QVERIFY(netlistOf(doc.get()).contains(model("rc.s2p", "span=9 offset=7 r_i=false db=true")));
+        set("Format", "auto"); set("Row", "2"); set("Column", "1");
+        set("Input", "id"); set("Output", "id");
+        QVERIFY(netlistOf(doc.get()).contains("\nAXF1 %id(in 0) %id(out 0) XF1_xfer\n"));
+        set("Input", "vd"); set("Output", "vd");
+        // the option line's words in any case: given explicitly
+        set("File", "rc_ma.s2p");
+        QVERIFY(netlistOf(doc.get()).contains(model("rc_ma.s2p", "span=9 offset=3 r_i=false db=false")));
+        set("File", "rc_db.s2p");
+        QVERIFY(netlistOf(doc.get()).contains(model("rc_db.s2p", "span=9 offset=3 r_i=false db=true")));
+        // three ports, four values to a line: row by row
+        QVERIFY(write(path("three.s3p"), "# Hz Y RI R 50\n1e6 1 0 2 0 3 0\n 4 0 5 0 6 0\n 7 0 8 0 9 0\n"));
+        set("File", "three.s3p");
+        QVERIFY(netlistOf(doc.get()).contains(model("three.s3p", "span=19 offset=7 r_i=true db=false")));
+        set("Row", "3"); set("Column", "3");
+        QVERIFY(netlistOf(doc.get()).contains(model("three.s3p", "span=19 offset=17 r_i=true db=false")));
+
+        // refused: the reason in the netlist, no model; and Check Schematic's
+        const auto refused = [&](const QString& file, const QString& said) {
+            set("File", file);
+            const QString n = netlistOf(doc.get());
+            bool erc = false;
+            for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+                erc |= i.severity == qucs_s::erc::Severity::Error && i.message.startsWith("XF1: ") && i.message.contains(said);
+            const QStringList why = ts::refusals(n);
+            return why.size() == 1 && why.first().startsWith("XF1: ") && why.first().contains(said) && !n.contains(".model XF1_xfer")
+                && erc && !n.contains(ts::codeModelMarker());
+        };
+        set("Row", "2"); set("Column", "1");
+        QVERIFY(refused("rc_mhz.s2p", "gives its frequencies in MHz: ngspice's xfer reads the unit and does not apply it"));
+        QVERIFY(refused("rc_v2.ts", "is a Touchstone 2 file"));
+        QVERIFY(refused("wide.s3p", "line 3 of wide.s3p holds 19 numbers"));
+        set("Row", "3");
+        QVERIFY(refused("rc.s2p", "Row is \"3\": a port of the file, from 1 to 2"));
+        set("Row", "2");
+        set("Format", "polar");
+        QVERIFY(refused("rc.s2p", "Format is \"polar\""));
+        set("Format", "auto");
+        QVERIFY(write(path("noline.s2p"), "1e6 1 0 0 0 0 0 1 0\n"));
+        QVERIFY(refused("noline.s2p", "in GHz (no option line: the default)"));
+        set("File", "rc.s2p");
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get())) QVERIFY2(!i.message.startsWith("XF1"), qPrintable(i.message));
+    }
+
+    // With the fork's ngspice: the transfer's output is the file's element
+    // at each of its frequencies - S21 that of the circuit itself, driven
+    // through 50 ohm into 50 ohm with twice the voltage; S11 the closed
+    // form's -, whatever the format and the case of the option line.
+    void anXferGivesTheFilesElement_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QString>("row");
+        QTest::addColumn<QString>("column");
+        QTest::newRow("RI, S21") << "rc.s2p" << "2" << "1";
+        QTest::newRow("ma in lower case, S21") << "rc_ma.s2p" << "2" << "1";
+        QTest::newRow("DB, S21") << "rc_db.s2p" << "2" << "1";
+        QTest::newRow("RI, S11") << "rc.s2p" << "1" << "1";
+    }
+    void anXferGivesTheFilesElement()
+    {
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QFETCH(QString, file);
+        QFETCH(QString, row);
+        QFETCH(QString, column);
+        QucsSettings.NgspiceExecutable = ngspice;
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        sheet.xfer("XF1", file, 300, 0, {"in", "gnd", "b", "gnd"}, row, column);
+        sheet.resistor("RL1", "1k", 600, 0, "b", "gnd");
+        sheet.add("<Vac V2 1 0 300 18 -26 0 0 \"2 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 300, "in2");
+        sheet.net(-30, 300, "gnd");
+        sheet.resistor("RS2", "50", 300, 300, "in2", "a2");
+        sheet.rcTwoPort("2", 600, 300, "a2", "b2");
+        sheet.resistor("RL2", "50", 1300, 300, "b2", "gnd");
+        // the file's own frequencies: 100 kHz .. 100 MHz, ten a decade
+        sheet.add("<.AC AC1 1 0 600 0 45 0 0 \"log\" 1 \"100 kHz\" 1 \"100 MHz\" 1 \"31\" 1 \"no\" 0>");
+        QString log;
+        const auto table = run("xferrun", sheet, &log);
+        const QVector<double> b = table.value("v(b)").isEmpty() ? table.value("ac.v(b)") : table.value("v(b)");
+        const QVector<double> b2 = table.value("v(b2)").isEmpty() ? table.value("ac.v(b2)") : table.value("v(b2)");
+        QVERIFY2(b.size() == 31 && b2.size() == 31, qPrintable(log));
+        const QVector<double> f = rcFrequencies();
+        for (int i = 0; i < b.size(); ++i) {
+            cplx s11, s21, s12, s22;
+            rcS(f.at(i), &s11, &s21, &s12, &s22);
+            const double expected = row == "1" ? std::abs(s11) : b2.at(i);
+            QVERIFY2(std::abs(b.at(i) - expected) <= 1e-6 * expected,
+                     qPrintable(QString("%1 Hz: %2, not %3\n%4").arg(f.at(i)).arg(b.at(i)).arg(expected).arg(log)));
+            if (row != "1") QVERIFY(std::abs(b2.at(i) - std::abs(s21)) <= 1e-6 * std::abs(s21));
+        }
+    }
+
+    // A file xfer would read wrong is refused: the run does not start, and
+    // says why.
+    void aRefusedXferStopsTheRun()
+    {
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        Sheet sheet;
+        sheet.add("<Vac V1 1 0 0 18 -26 0 0 \"1 V\" 1 \"1 kHz\" 0 \"0\" 0 \"0\" 0>");
+        sheet.net(30, 0, "in");
+        sheet.net(-30, 0, "gnd");
+        sheet.xfer("XF1", "rc_mhz.s2p", 300, 0, {"in", "gnd", "b", "gnd"});
+        sheet.resistor("RL1", "1k", 600, 0, "b", "gnd");
+        sheet.add("<.AC AC1 1 0 600 0 45 0 0 \"log\" 1 \"100 kHz\" 1 \"100 MHz\" 1 \"31\" 1 \"no\" 0>");
+        QString log;
+        const auto table = run("xferrefused", sheet, &log);
+        QVERIFY2(table.value("ac.v(b)").isEmpty() && table.value("v(b)").isEmpty(), qPrintable(log));
+        QVERIFY2(log.contains("The netlist cannot be simulated as it is:\nXF1: rc_mhz.s2p gives its frequencies in MHz"),
+                 qPrintable(log));
+    }
+
+    // The shipped example of the transfer: its netlist, and with the
+    // fork's ngspice the block's output on the circuit's.
+    void theXferExample()
+    {
+        const QString example = QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/NGspice features/RC_touchstone_xfer.sch");
+        QVERIFY(QFile::exists(example));
+        const QString copyDir = path("xferexample");
+        QVERIFY(QDir().mkpath(copyDir));
+        for (const QString& f : {QStringLiteral("RC_touchstone_xfer.sch"), QStringLiteral("rctwoport.s2p")})
+            QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/NGspice features/") + f, copyDir + "/" + f));
+        Module::registerModules();
+        auto doc = std::make_unique<Schematic>(nullptr, copyDir + "/RC_touchstone_xfer.sch");
+        QVERIFY(doc->loadDocument());
+        const QString net = netlistOf(doc.get());
+        QVERIFY2(net.contains(" XF1_xfer\n.model XF1_xfer xfer(file=\"") && net.contains("span=9 offset=3 r_i=true db=false)"),
+                 qPrintable(net));
+        for (const qucs_s::erc::Issue& i : qucs_s::erc::check(doc.get()))
+            QVERIFY2(i.severity != qucs_s::erc::Severity::Error, qPrintable(i.message));
+        if (ngspice.isEmpty()) QSKIP("no ngspice with pre_snp on PATH");
+        QucsSettings.NgspiceExecutable = ngspice;
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(simulate(app, copyDir + "/RC_touchstone_xfer.sch") != nullptr);
+        const auto table = qucs_s::optimization::readDataset(copyDir + "/RC_touchstone_xfer.dat.ngspice");
+        const QVector<double> a1 = table.value("ac.v(out1)"), a2 = table.value("ac.v(out2)");
+        QCOMPARE(a1.size(), 31);
+        QCOMPARE(a1.size(), a2.size());
+        for (int i = 0; i < a1.size(); ++i) QVERIFY(std::abs(a1.at(i) - a2.at(i)) <= 1e-6 * a2.at(i));
     }
 
     // The osdi backend, where OpenVAF is there: the ac pair again.

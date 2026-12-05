@@ -888,8 +888,31 @@ void Ngspice::slotSimulate()
         CMbuilder->compileCMlib(a_output);
     }
     delete CMbuilder;*/
+    QString written;
+    {
+        QFile file(tmp_path);
+        if (file.open(QIODevice::ReadOnly | QIODevice::Text)) written = QString::fromUtf8(file.readAll());
+    }
+    // What a Touchstone block could not give ngspice (a file xfer would
+    // read wrong, an option pre_snp does not take, a file not read): the
+    // run refused with the reason, which ngspice would not say.
+    if (const QStringList refused = qucs_s::touchstone::refusals(written); !refused.isEmpty()) {
+        const qsizetype said = a_output.size();
+        a_output.append("The netlist cannot be simulated as it is:\n");
+        for (const QString& why : refused) a_output.append(why + "\n");
+        a_refusal = a_output.mid(said).trimmed();
+        if (a_console != nullptr)
+            a_console->insertPlainText(a_output);
+        emit errors(QProcess::FailedToStart);
+        return;
+    }
+
     cleanSpiceinit();
-    createSpiceinit(/*initial_spiceinit=*/collectSpiceinit(a_schematic));
+    // A Touchstone transfer block (xfer) needs analog.cm before the
+    // circuit is read: the codemodel line for it, where ngspice keeps it,
+    // for an ngspice whose spinit is not found.
+    const QString codeModels = qucs_s::touchstone::spiceinitLines(written, a_simulator_cmd);
+    createSpiceinit(/*initial_spiceinit=*/codeModels + collectSpiceinit(a_schematic));
 
     //startNgSpice(tmp_path);
     a_simProcess->setWorkingDirectory(a_workdir);

@@ -19,6 +19,7 @@
 #include "wirelabel.h"
 #include "components/component.h"
 #include "components/libcomp.h"
+#include "components/touchstone_xfer.h"
 #include "main.h"
 #include "extsimkernels/spicecompat.h"
 #include "optimization.h"
@@ -2475,11 +2476,12 @@ QList<Issue> check(Schematic* doc, bool run)
         // there. A missing file was reported for Sub and SpLib alone, while
         // these said nothing at all - and for an SPfile it costs the whole
         // netlist, which came out empty with 0 errors and 0 warnings.
-        if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport")
+        if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport") || c->Model == QLatin1String("SnpXfer")
             || c->Model == QLatin1String("SPICE") || c->Model == QLatin1String("Ifile")
             || c->Model == QLatin1String("Vfile") || c->Model == QLatin1String("Verilog")) {
             const auto what = [&c]() -> QString {
-                if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport")) return tr("S parameter file");
+                if (c->Model == QLatin1String("SPfile") || c->Model == QLatin1String("SnpNport") || c->Model == QLatin1String("SnpXfer"))
+                    return tr("S parameter file");
                 if (c->Model == QLatin1String("SPICE")) return tr("SPICE netlist");
                 if (c->Model == QLatin1String("Verilog")) return tr("Verilog file");
                 return tr("data file");
@@ -2499,6 +2501,15 @@ QList<Issue> check(Schematic* doc, bool run)
                                     tr("%1: its %2 %3 is not found (beside the schematic, in the project or its user_lib): %4")
                                         .arg(c->Name, what(), named, costs()),
                                     QPoint(c->cx, c->cy), c->Name};
+                // A Touchstone transfer's file that xfer would read wrong
+                // (its unit, its version, its lines), or a property it
+                // does not take: the netlist leaves the model out.
+                else if (auto* xfer = dynamic_cast<TouchstoneXfer*>(c); xfer != nullptr) {
+                    TouchstoneXfer::Setup setup;
+                    QString why;
+                    if (!xfer->setup(&setup, &why))
+                        errors << Issue{Severity::Error, tr("%1: %2").arg(c->Name, why), QPoint(c->cx, c->cy), c->Name};
+                }
             }
         }
         // A SPICE library part whose library is nowhere (the netlist

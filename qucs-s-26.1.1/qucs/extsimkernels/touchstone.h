@@ -15,7 +15,8 @@
  * .control block must run; Ngspice::createNetlist() lifts them out of the
  * whole netlist, subcircuits included (controlLines()), copies the files
  * and writes the lines. A marker is a comment, so ngspice ignores it
- * where it stays.
+ * where it stays. What a block cannot give ngspice it says in a refusal()
+ * comment, and the run is refused with its reason.
  *
  * This file is part of Qucs-S.
  *
@@ -72,11 +73,42 @@ QString marker(const QString& line);
 
 /// The .control lines of the markers of \a netlist, each once and in the
 /// order met, the files they read copied into \a workdir. A file that
-/// cannot be copied becomes an echo of the error, in \a errors too.
+/// cannot be copied becomes a refusal() comment, in \a errors too.
 QString controlLines(const QString& netlist, const QString& workdir, QStringList* errors = nullptr);
+
+/// The comment a block writes into the netlist instead of what it cannot
+/// give ngspice (a file xfer would read wrong, an option pre_snp does not
+/// take): "* qucs-s refused: <why>". Ngspice::slotSimulate() does not run
+/// a netlist that has one, and says why; ngspice itself, given the
+/// netlist, stops at what the block left out.
+QString refusal(const QString& why);
+
+/// The reasons of the refusal() comments of \a netlist, in order.
+QStringList refusals(const QString& netlist);
 
 /// \a path as a single-quoted ngspice word.
 QString quoted(const QString& path);
+
+/// The most numbers a data line of \a file holds (counted as a C reader
+/// scans them: the leading numbers, up to a comment or a word), and in
+/// \a line that line's number; 0 for a file that cannot be read.
+int widestDataLine(const QString& file, int* line = nullptr);
+
+/// The marker a block writes when it needs XSPICE's analog code models
+/// (analog.cm: xfer) loaded before the circuit is read.
+QString codeModelMarker();
+
+/// Where analog.cm is for the ngspice \a ngspice (a path, or a name on
+/// PATH): $SPICE_LIB_DIR/codemodels, codemodels beside the executable (as
+/// a build that is not installed keeps them), ../lib/ngspice from it (an
+/// installed one); empty when none of them holds it.
+QString analogCodeModel(const QString& ngspice);
+
+/// The .spiceinit lines \a netlist asks for: a codemodel line for
+/// analog.cm when a block wrote codeModelMarker() and the library is found
+/// (ngspice reads .spiceinit before the circuit; one that loaded it from
+/// its own spinit already takes the second load in silence).
+QString spiceinitLines(const QString& netlist, const QString& ngspice);
 
 } // namespace qucs_s::touchstone
 
