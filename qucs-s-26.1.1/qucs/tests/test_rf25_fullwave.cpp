@@ -1149,7 +1149,9 @@ private slots:
     // At 0 Hz (DC) the full wave is solved as the metals' resistance alone,
     // each port ended by its reference: a microstrip 1000 by 20 µm of 3 µm
     // copper, as one sheet and as its two faces, is 50 squares of
-    // 1/(sigma t) - S21 = 100 / (100 + R), R to a part in 1e5 -; its series
+    // 1/(sigma t) - S21 = 100 / (100 + R), R to 5e-9 (the runs' own part
+    // in 1e9 added; coth and csch as exp(-gamma t) lost 2e-8 at the
+    // nanohertz the metal is taken at) -; its series
     // resistance at 1 kHz within 1e-4 of that, so that a sweep carries on
     // from it; its Z infinite, a thru's, no current back but through the
     // other port; reciprocal and passive; its currents real.
@@ -1178,7 +1180,7 @@ private slots:
                                      .arg(r, 0, 'g', 9)
                                      .arg(series.real(), 0, 'g', 9)
                                      .arg(want, 0, 'g', 9);
-            QVERIFY2(std::abs(r / want - 1) < 1e-5, qPrintable(said));
+            QVERIFY2(std::abs(r / want - 1) < 5e-9, qPrintable(said));
             QVERIFY2(std::abs(series.real() / r - 1) < 1e-4, qPrintable(said));
             QVERIFY2(std::abs(s[0][0] - s[1][1]) < 1e-9 && std::abs(s[0][1] - s[1][0]) < 1e-12, qPrintable(said));
             for (const auto& row : s)
@@ -1276,7 +1278,9 @@ private slots:
             double s21, within;
         } cases[] = {{element(0, 2e-9, 1e-12, false), 1, 1e-6},
                      {element(0, 2e-9, 1e-12, true), 0, 1e-3},
-                     {element(50, 0, 0, true), 2.0 / 3, 1e-3}};
+                     {element(50, 0, 0, true), 2.0 / 3, 1e-3},
+                     {element(0, 0, 1e-12, true), 1, 1e-6},
+                     {element(50, 0, 0, false), 2.0 / 3, 1e-3}};
         for (const auto& [e, s21, within] : cases) {
             const rf::FullWave w = rf::fullWaveOf(mesh, line, st, {p1, p2, e}, {0, 1e8});
             QVERIFY2(w.ok(), qPrintable(why(w)));
@@ -1291,6 +1295,64 @@ private slots:
             for (const auto& row : w.s.at(0))
                 for (const Complex& v : row) QVERIFY(std::isfinite(std::abs(v)));
         }
+        // The currents with the element's share: a 25 Ohm shunt, G = -1/3 in
+        // its port's reference; a wave into P1 sends a = G S31 / (1 - G
+        // S33) back into it, and the runs carry P1's own and a times its.
+        rf::FullWavePort plain = element(25, 0, 0, true);
+        plain.lumped.on = false;
+        const rf::FullWave raw = rf::fullWaveOf(mesh, line, st, {p1, p2, plain}, {0});
+        const rf::FullWave folded = rf::fullWaveOf(mesh, line, st, {p1, p2, element(25, 0, 0, true)}, {0});
+        QVERIFY2(raw.ok() && folded.ok(), qPrintable(why(raw) + why(folded)));
+        const double r3 = raw.references.at(2), g = (25 - r3) / (25 + r3);
+        const auto& sr = raw.s.at(0);
+        const Complex a = g * sr[2][0] / (1.0 - g * sr[2][2]);
+        QVERIFY2(std::abs(folded.s.at(0).at(1).at(0) - (sr[1][0] + sr[1][2] * a)) < 1e-12, "S21 folded");
+        double worst = 0, scale = 0;
+        for (int q = 0; q < folded.currents.at(0).at(0).size(); ++q) {
+            const Complex want = raw.currents.at(0).at(0).at(q) + a * raw.currents.at(0).at(2).at(q);
+            worst = std::max(worst, std::abs(folded.currents.at(0).at(0).at(q) - want));
+            scale = std::max(scale, std::abs(want));
+        }
+        QVERIFY2(scale > 0 && worst < 1e-9 * scale, qPrintable(QStringLiteral("%1 of %2").arg(worst).arg(scale)));
+        QVERIFY2(std::abs(a) > 0.01, qPrintable(QString::number(std::abs(a))));
+    }
+
+    // At 0 Hz a port with a metal path back - a strip to a via to the ground
+    // - has its Z beside ports without one, a thru's, whose terms are
+    // infinite: its own the strip's alone, to 1e-9; and a conductor that
+    // reaches neither the ground nor a port, a strip beside the line, is
+    // tied to the ground where nothing flows, the line's S as without it.
+    void aPortWithAPathBackHasItsZAtNoughtBesideOpens()
+    {
+        const rf::Stack stack = withVia(grounded(4.1, 100e-6, 0, 3e-6, 5.8e7), QStringLiteral("V0"), QStringLiteral("GND"),
+                                        QStringLiteral("M1"));
+        const QList<rf::Conductor> shorted{strip(0, 300, 500, 20), on(QStringLiteral("V0"), 480, 300, 20, 20)};
+        const QList<rf::Conductor> both = QList<rf::Conductor>{strip(0, 0, 1000, 20)} + shorted;
+        const rf::FullWavePort p1 = edgePort(QPointF(0, 10), QString(), QPointF(-1, 0)),
+                               p2 = edgePort(QPointF(1000, 10), QString(), QPointF(1, 0)),
+                               p3 = edgePort(QPointF(0, 310), QString(), QPointF(-1, 0));
+        rf::MeshSettings how;
+        how.cellsAcross = 4;
+        const rf::FullWave w = rf::fullWaveOf(rf::meshOf(both, how, stack, 1e9), both, stack, {p1, p2, p3}, {0});
+        const rf::FullWave alone = rf::fullWaveOf(rf::meshOf(shorted, how, stack, 1e9), shorted, stack, {p3}, {0});
+        QVERIFY2(w.ok() && alone.ok(), qPrintable(why(w) + why(alone)));
+        const auto& z = w.z.at(0);
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) QVERIFY2(std::isinf(z[i][j].real()), qPrintable(QStringLiteral("Z%1%2").arg(i + 1).arg(j + 1)));
+        const Complex own = alone.z.at(0).at(0).at(0);
+        QVERIFY2(std::isfinite(z[2][2].real()) && std::abs(z[2][2] - own) < 1e-9 * std::abs(own),
+                 qPrintable(QStringLiteral("Z33 %1, alone %2").arg(z[2][2].real(), 0, 'g', 12).arg(own.real(), 0, 'g', 12)));
+        // A floating strip beside the line.
+        const QList<rf::Conductor> line{strip(0, 0, 1000, 20)}, beside{strip(0, 0, 1000, 20), strip(0, 200, 1000, 20)};
+        const rf::Stack plain = grounded(4.1, 100e-6, 0, 3e-6, 5.8e7);
+        const rf::FullWave lone = rf::fullWaveOf(rf::meshOf(line, how, plain, 1e9), line, plain, {p1, p2}, {0});
+        const rf::FullWave floating = rf::fullWaveOf(rf::meshOf(beside, how, plain, 1e9), beside, plain, {p1, p2}, {0});
+        QVERIFY2(lone.ok() && floating.ok(), qPrintable(why(lone) + why(floating)));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                QVERIFY2(std::abs(floating.s.at(0).at(i).at(j) - lone.s.at(0).at(i).at(j)) < 1e-9,
+                         qPrintable(QStringLiteral("S%1%2 %3 beside a floating strip, %4 alone").arg(i + 1).arg(j + 1)
+                                        .arg(std::abs(floating.s.at(0).at(i).at(j)), 0, 'g', 12).arg(std::abs(lone.s.at(0).at(i).at(j)), 0, 'g', 12)));
     }
 
     // A sweep of 0 Hz alone is solved as the metals' resistance whatever the
@@ -3803,6 +3865,12 @@ private slots:
             rf::SolveJob trlJob;
             const QString trlSaid = rf::setUpSolve(trlJob, m, processed, rf::Mesh(), wave, QString());
             QVERIFY2(!trlSaid.contains(QStringLiteral("two-port")), qPrintable(trlSaid));
+            // (A sweep with 0 Hz refused as it is set up, before anything is
+            //  solved: TRL's lines have no phase there.)
+            wave.frequencies = {0, 1e9};
+            rf::SolveJob dcJob;
+            const QString dcSaid = rf::setUpSolve(dcJob, m, processed, rf::Mesh(), wave, QString());
+            QVERIFY2(dcSaid.contains(QStringLiteral("at 0 Hz they have none")), qPrintable(dcSaid));
         }
         // The series R across a gap.
         {

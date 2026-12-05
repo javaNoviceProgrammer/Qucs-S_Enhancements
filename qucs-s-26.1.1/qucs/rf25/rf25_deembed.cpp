@@ -1010,7 +1010,7 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                 said.alpha = gamma.real();
                 said.shuntC = w > 0 ? e[2].imag() / w : 0.0;
                 said.seriesL = w > 0 ? e[1].imag() / w : 0.0;
-                said.seriesR = e[1].real();
+                said.seriesR = w > 0 ? 0.0 : e[1].real();
                 said.lineR = std::max(series, 0.0);
                 said.feedLength = solved.feeds.value(p).length;
                 if (calibrated) {

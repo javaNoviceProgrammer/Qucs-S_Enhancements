@@ -237,49 +237,16 @@ void checkReciprocityAndPassivity(FullWave& wave)
     }
 }
 
-Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(const QList<double>&)>& solve,
-                      const AdaptiveSettings& how, const std::function<bool()>& stopped)
+namespace {
+
+/// adaptiveSweep() of \a sweep, long enough to adapt, none of it 0 Hz;
+/// \a nought, given, 0 Hz solved alone before it, put in front.
+Adapted adaptedSweep(const QList<double>& sweep, const std::function<FullWave(const QList<double>&)>& solve,
+                     const AdaptiveSettings& how, const std::function<bool()>& stopped, const FullWave* nought)
 {
     Adapted out;
+    out.rounds = nought != nullptr ? 1 : 0;
     const int n = int(sweep.size());
-    if (n == 0) return out;
-    if (n > 1 && !(sweep.first() > 0)) {
-        // At 0 Hz Z is infinite between ports with no metal path to the
-        // ground - no fit goes through it: solved on its own, the rest
-        // adapted, and it put in front.
-        out = adaptiveSweep(sweep.mid(1), solve, how, stopped);
-        if (!out.wave.ok() || !out.wave.problems.isEmpty()) return out;
-        if (stopped && stopped()) return out;
-        const FullWave dc = solve(QList<double>{sweep.first()});
-        ++out.rounds;
-        if (!dc.ok()) {
-            out.wave = dc;
-            return out;
-        }
-        if (dc.frequencies.size() != 1) return out;
-        FullWave& wave = out.wave;
-        wave.frequencies.prepend(dc.frequencies.first());
-        wave.z.prepend(dc.z.first());
-        wave.s.prepend(dc.s.first());
-        wave.currents.prepend(dc.currents.value(0));
-        out.solved.prepend(sweep.first());
-        wave.solvedFrequencies = out.solved;
-        checkReciprocityAndPassivity(wave);
-        for (const QString& line : std::as_const(dc.lines))
-            if (line.startsWith(QStringLiteral("At 0 Hz"))) wave.lines.prepend(line);
-        return out;
-    }
-    if (n <= std::max(how.fewest, how.first)) {
-        out.wave = solve(sweep);
-        out.solved = sweep;
-        out.rounds = 1;
-        out.whole = true;
-        out.converged = true;
-        out.lines << tr("The study's %1 frequencies are too few for adding points to save anything: every one is solved.")
-                         .arg(n);
-        if (out.wave.ok()) out.wave.lines = out.lines + out.wave.lines;
-        return out;
-    }
 
     // What each frequency solved gave, by its index in the sweep.
     QMap<int, QList<QList<C>>> zAt, sAt;
@@ -521,6 +488,18 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
         }
         wave.currents << perPort;
     }
+    // (0 Hz, solved alone, in front: its round and frequency counted.)
+    const int all = n + (nought != nullptr ? 1 : 0);
+    if (nought != nullptr) {
+        wave.frequencies.prepend(nought->frequencies.first());
+        wave.z.prepend(nought->z.first());
+        wave.s.prepend(nought->s.first());
+        wave.currents.prepend(nought->currents.value(0));
+        keptCount += nought->currents.value(0).isEmpty() ? 0 : 1;
+        out.solved << nought->frequencies.first();
+        for (const QString& w : std::as_const(nought->warnings))
+            if (!wave.warnings.contains(w)) wave.warnings << w;
+    }
     for (const int i : std::as_const(solved)) out.solved << sweep.at(i);
     wave.solvedFrequencies = out.solved;
     checkReciprocityAndPassivity(wave);
@@ -533,13 +512,13 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
         out.lines << tr("Adding points where the answer changes took every one of the study's %1 frequencies: at those "
                         "solved last a rational fit of the rest had said S to within %2 at best, past the tolerance of "
                         "%3, so the sweep is solved whole.")
-                         .arg(n).arg(lastError, 0, 'g', 2).arg(how.tolerance, 0, 'g', 2);
+                         .arg(all).arg(lastError, 0, 'g', 2).arg(how.tolerance, 0, 'g', 2);
     else
         out.lines << tr("Adding points where the answer changes: %1 of the study's %2 frequencies solved, in %3 "
                         "rounds; the other %4 read from a rational fit of the ports' Z through them (%5 support "
                         "points), which had said S at the %6 solved last to within %7 of what they solved to, the "
                         "tolerance %8.")
-                         .arg(out.solved.size()).arg(n).arg(out.rounds).arg(n - out.solved.size()).arg(out.degree)
+                         .arg(out.solved.size()).arg(all).arg(out.rounds).arg(all - out.solved.size()).arg(out.degree)
                          .arg(inARow).arg(lastError, 0, 'g', 2).arg(how.tolerance, 0, 'g', 2);
     if (endChecks > 0)
         out.lines << tr("At an end of the band where the gap was wider than the median, its middle was solved and held to "
@@ -548,30 +527,77 @@ Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(c
         out.lines << tr("At the low end, where the first gap spanned more than an octave, the frequency nearest its "
                         "geometric middle was solved and held to the fit before stopping: %n frequency(ies).",
                         nullptr, octaveChecks);
-    if (keptCount < n)
+    if (keptCount < all)
         out.lines << tr("Each run's current kept at %1 of the %2 frequencies, evenly spread, the highest among them: the "
                         "drawn currents and the far field are of those.")
-                         .arg(keptCount).arg(n);
+                         .arg(keptCount).arg(all);
     out.lines << tr("Solved at %1 GHz.").arg(at.join(QStringLiteral(", ")));
     wave.lines = out.lines + wave.lines;
+    if (nought != nullptr)
+        for (const QString& line : std::as_const(nought->lines))
+            if (line.startsWith(QStringLiteral("At 0 Hz"))) wave.lines.prepend(line);
     out.wave = wave;
     return out;
+}
+
+} // namespace
+
+Adapted adaptiveSweep(const QList<double>& sweep, const std::function<FullWave(const QList<double>&)>& solve,
+                      const AdaptiveSettings& how, const std::function<bool()>& stopped)
+{
+    Adapted out;
+    const int n = int(sweep.size());
+    if (n == 0) return out;
+    // (At 0 Hz Z is infinite between ports with no metal path to the
+    //  ground, which no fit goes through: solved alone, the rest adapted.)
+    const bool nought = !(sweep.first() > 0);
+    if (n - (nought ? 1 : 0) <= std::max(how.fewest, how.first)) {
+        out.wave = solve(sweep);
+        out.solved = sweep;
+        out.rounds = 1;
+        out.whole = true;
+        out.converged = true;
+        out.lines << tr("The study's %1 frequencies are too few for adding points to save anything: every one is solved.")
+                         .arg(n);
+        if (out.wave.ok()) out.wave.lines = out.lines + out.wave.lines;
+        return out;
+    }
+    if (!nought) return adaptedSweep(sweep, solve, how, stopped, nullptr);
+    if (stopped && stopped()) {
+        out.wave.problems << tr("Stopped, %1 frequencies solved.").arg(0);   // (as the rest's are said)
+        return out;
+    }
+    const FullWave dc = solve(QList<double>{sweep.first()});
+    if (!dc.ok() || dc.frequencies.size() != 1) {
+        out.wave = dc;
+        out.rounds = 1;
+        if (out.wave.problems.isEmpty()) out.wave.problems << tr("The solve at 0 Hz gave no answer.");
+        return out;
+    }
+    return adaptedSweep(sweep.mid(1), solve, how, stopped, &dc);
 }
 
 Calibration calibrationAt(const Calibration& calibration, const QList<double>& sweep)
 {
     if (!calibration.ok() || calibration.frequencies.size() >= sweep.size()) return calibration;
     Calibration out = calibration;
+    // (Its 0 Hz left out of the fit: the line's impedance infinite there,
+    //  its resistance a metre in Calibration::series - kept where it was
+    //  solved, nought elsewhere.)
+    QList<double> above;
     QList<QList<C>> values;
     for (int k = 0; k < calibration.frequencies.size(); ++k) {
+        if (!(calibration.frequencies.at(k) > 0)) continue;
         const std::array<C, 4>& e = calibration.discontinuity.at(k);
+        above << calibration.frequencies.at(k);
         values << QList<C>{e[0], e[1], e[2], e[3], calibration.gamma.value(k), calibration.impedance.value(k)};
     }
-    const Rational fit = fitRational(calibration.frequencies, values, 1e-9);
+    const Rational fit = fitRational(above, values, 1e-9);
     out.frequencies = sweep;
     out.discontinuity.clear();
     out.gamma.clear();
     out.impedance.clear();
+    out.series.clear();
     out.residual.clear();
     out.stripAt.clear();
     for (const double f : sweep) {
@@ -580,6 +606,7 @@ Calibration calibrationAt(const Calibration& calibration, const QList<double>& s
             out.discontinuity << calibration.discontinuity.at(k);
             out.gamma << calibration.gamma.value(k);
             out.impedance << calibration.impedance.value(k);
+            out.series << calibration.series.value(k);
             out.residual << calibration.residual.value(k);
             out.stripAt << calibration.stripAt.value(k);
             continue;
@@ -588,6 +615,7 @@ Calibration calibrationAt(const Calibration& calibration, const QList<double>& s
         out.discontinuity << std::array<C, 4>{v.at(0), v.at(1), v.at(2), v.at(3)};
         out.gamma << v.at(4);
         out.impedance << v.at(5);
+        out.series << 0.0;
         int nearest = 0;
         for (int j = 1; j < calibration.frequencies.size(); ++j)
             if (std::abs(calibration.frequencies.at(j) - f) < std::abs(calibration.frequencies.at(nearest) - f)) nearest = j;

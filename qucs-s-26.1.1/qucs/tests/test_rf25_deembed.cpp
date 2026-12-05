@@ -496,6 +496,7 @@ private slots:
         QVERIFY(thru.deembedding.value(0).done && thru.deembedding.value(1).done);
         QCOMPARE(thru.deembedding.value(0).shift, 1500e-6);
         QCOMPARE(thru.deembedding.value(0).length, 1000.0);
+        QCOMPARE(thru.deembedding.value(0).seriesR, 0.0);   // (said of a sweep of 0 Hz alone)
         QVERIFY2(thru.lines.join(' ').contains(QStringLiteral("P1 de-embedded")), qPrintable(thru.lines.join(" | ")));
         QVERIFY2(cal.lines.join(' ').contains(QStringLiteral("Three strips of the feed")), qPrintable(cal.lines.join(" | ")));
     }
@@ -743,6 +744,18 @@ private slots:
         for (int k = 0; k < 2; ++k)
             QVERIFY2(std::abs(cal.gamma.at(k).real()) * cal.length * 1e-6 < 5e-3, "all but lossless");
         QVERIFY2(cal.lines.join(' ').contains(QStringLiteral("to follow the phase up from")), qPrintable(cal.lines.join(" | ")));
+        // (With 0 Hz in the sweep too: the phase still followed up from the
+        //  anchor below 18 GHz - 0 Hz has no phase to follow -, the line at
+        //  18 and 20 GHz as without it.)
+        {
+            const rf::Calibration fromDc = rf::calibrate(stack, how, 0, QStringLiteral("M1"), w, {0, 18e9, 20e9}, 1e-6, nullptr, 4000);
+            QVERIFY2(fromDc.ok(), qPrintable(fromDc.problems.join(" | ")));
+            QVERIFY2(fromDc.lines.join(' ').contains(QStringLiteral("to follow the phase up from")), qPrintable(fromDc.lines.join(" | ")));
+            for (int k = 0; k < 2; ++k)
+                QVERIFY2(std::abs(fromDc.gamma.at(k + 1) - cal.gamma.at(k)) < 1e-9 * std::abs(cal.gamma.at(k)),
+                         qPrintable(QStringLiteral("%1 GHz: beta %2, without 0 Hz %3")
+                                        .arg(fs.at(k) / 1e9).arg(fromDc.gamma.at(k + 1).imag()).arg(cal.gamma.at(k).imag())));
+        }
         const QList<rf::Conductor> line = {strip(0, 0, l, w)};
         const rf::FullWave raw = rf::fullWaveOf(rf::meshOf(line, how, stack, 0), line, stack,
                                                 {edgePort(QPointF(0, w / 2), QPointF(-1, 0)), edgePort(QPointF(l, w / 2), QPointF(1, 0))}, fs);

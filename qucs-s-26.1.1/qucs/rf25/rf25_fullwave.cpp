@@ -1636,9 +1636,9 @@ void faceImpedances(double sigma, double thickness, double frequency, Complex* o
     // (coth = (1 + e^2)/(1 - e^2) and csch = 2e/(1 - e^2), e = exp(-gamma t),
     //  which neither overflows nor loses the thin metal's 1/(sigma t).)
     // (Far thinner than its skin depth, coth and csch as their series: of
-    //  e, 1 - e^2 is gamma t's own rounding over it - a part in 1e10 of
-    //  1/(sigma t) at a millihertz, and nothing at the nanohertz a solve
-    //  at nought takes them at, solveDirect().)
+    //  e, 1 - e^2 is gamma t's own rounding over it - for 3 µm of copper 4e-12
+    //  of 1/(sigma t) at a millihertz and 2e-8 at the nanohertz a solve at
+    //  nought takes them at, solveDirect(); the series none.)
     const Complex x = gamma * thickness;
     if (std::abs(x) < 1e-2) {
         const Complex x2 = x * x;

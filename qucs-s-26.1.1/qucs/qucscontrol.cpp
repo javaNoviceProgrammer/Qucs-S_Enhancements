@@ -1109,7 +1109,7 @@ const char* const kTools = R"JSON([
    "length": {"type": "string", "description": "The length of line the S parameters are of (\"800[um]\"); a uniform line's own length (else the longer side of what was solved) when not given, and coupled lines' 2N-port S only when given"},
    "solver": {"type": "string", "enum": ["quasi_static", "full_wave"], "description": "Which solver, for this solve alone - the model is left as it is; the study's own Solver when not given"},
    "matrix": {"type": "string", "enum": ["automatic", "dense", "compressed"], "description": "Full wave: how its system is held, for this solve alone - dense to the dense limit (RF 2.5D > Settings) and compressed past it (automatic: its far blocks of low rank, solved by GMRES, to some hundreds of thousands), or always the one named; the study's Matrix when not given"},
-   "frequency": {"type": "string", "description": "Quasi-static: the frequency R and G are taken at; full wave: the one frequency solved (\"10[GHz]\"). The top of the model's own sweep, or full wave its whole sweep, when not given"},
+   "frequency": {"type": "string", "description": "Quasi-static: the frequency R and G are taken at; full wave: the one frequency solved (\"10[GHz]\"; 0: DC, the metals' resistance alone). The top of the model's own sweep, or full wave its whole sweep, when not given"},
    "impedance": {"type": "string", "description": "Quasi-static: the reference impedance the S parameters are of (\"50\"); full wave: each port's own"},
    "adaptive": {"type": "boolean", "description": "Full wave: the sweep's points added where its answer changes - a few solved, the rest read from a rational fit of the ports' Z through them, the frequencies solved said in 'solved frequencies' (true) - or every point solved (false), for this solve alone; the study's Add points where it changes when not given"},
    "brief": {"type": "boolean", "description": "Quasi-static: only each net's capacitance, its line's C, C0, eps_eff, Z0, L, R, G and alpha, coupled lines' per-metre matrices and modes, the quasi-static limit's frequency and how the per-metre values were taken; full wave: only the ports, the top frequency's S in dB (a pair's mixed-mode S too) and the checks (false)"},
@@ -1233,7 +1233,7 @@ const char* const kTools = R"JSON([
  "inputSchema": {"type": "object", "properties": {
    "path": {"type": "string", "description": "The model (.qrf25), relative to the open project's folder (else the workspace), or its tab's title; the model in front when not given"},
    "port": {"type": "string", "description": "The port driven, by name; the first when not given"},
-   "frequency": {"type": "number", "description": "Hz: the solve's nearest frequency to it whose currents were kept; its first when not given"},
+   "frequency": {"type": "number", "description": "Hz: the solve's nearest frequency to it above 0 Hz whose currents were kept (nothing radiates at DC); its first above 0 Hz when not given"},
    "step": {"type": "number", "description": "Degrees between the cuts' points: 2 when not given"},
    "others": {"type": "string", "enum": ["ended", "open"], "description": "The other ports: ended by their references, as a measurement's (when not given), or open, as the solve's own currents are taken"}}}},
 {"name": "rf25_tdr",
