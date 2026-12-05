@@ -2131,6 +2131,13 @@ private slots:
             QVERIFY2(r.error.contains(QStringLiteral("Mode Analysis steps are not solved in 3D yet")) && !told.contains(first),
                      qPrintable(r.error + QStringLiteral(" | told: ") + told.join(QStringLiteral(", "))));
         }
+        // (That step off: solved - a disabled step's kind not refused.)
+        for (Node& c : m.root.children)
+            if (c.type == QLatin1String("study"))
+                for (Node& step : c.children)
+                    if (step.type == QLatin1String("mode")) step.enabled = false;
+        why = solve(m).error;
+        QVERIFY2(why.isEmpty(), qPrintable(why));
     }
 
     // Two thin plates in a grounded box, both at 1 V: the field's energy is

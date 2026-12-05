@@ -4842,12 +4842,18 @@ QJsonObject QucsControl::fem3Plot(Multiphysics3DDoc* doc, const QJsonObject& arg
             const QString beside = doc->getDocName().isEmpty() ? QucsSettings.QucsWorkDir.absolutePath() : QFileInfo(doc->getDocName()).absolutePath();
             const QString file = QFileInfo(given).isAbsolute() ? QDir::cleanPath(given) : QDir::cleanPath(QDir(beside).filePath(given));
             if (const QString why = unaskedWrite(file); !why.isEmpty()) return errorResult(why);
-            // (Its folder too, made if it is not there - as a model's is -: a
-            // missing one was refused only as the file was written.)
+            // (Its folder too: one not there made as the file is written - as
+            // a model's is -, so here only whether it can be: the nearest
+            // folder there a folder it may write in. Made now, it stayed
+            // behind empty when the animation then refused.)
             if (QFileInfo(file).isDir())
                 return errorResult(tr("%1 is a folder: 'animation' is the file the animation is written to (name.png)").arg(QDir::toNativeSeparators(file)));
-            if (const QString folder = QFileInfo(file).absolutePath(); !QFileInfo(folder).isDir() && !QDir().mkpath(folder))
-                return errorResult(tr("The folder %1 cannot be made: the animation is not written.").arg(QDir::toNativeSeparators(folder)));
+            const QString folder = QFileInfo(file).absolutePath();
+            QString there = folder;
+            while (!QFileInfo::exists(there) && QFileInfo(there).absolutePath() != there) there = QFileInfo(there).absolutePath();
+            if (!QFileInfo(there).isDir() || !QFileInfo(there).isWritable())
+                return errorResult(tr("The folder %1 cannot be made: %2 is not a folder it may write in - the animation is not written.")
+                                       .arg(QDir::toNativeSeparators(folder), QDir::toNativeSeparators(there)));
         }
     }
     if (pointTo >= 0) doc->setShownPoint(pointTo);
