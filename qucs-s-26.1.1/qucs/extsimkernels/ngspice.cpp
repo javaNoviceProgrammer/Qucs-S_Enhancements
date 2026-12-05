@@ -33,6 +33,7 @@
 #include "components/equation.h"
 #include "components/param_sweep.h"
 #include "components/subcircuit.h"
+#include "components/sp_sim.h"
 #include "spicecomponents/sp_spiceinit.h"
 #include "spicecomponents/xsp_cmlib.h"
 #include "main.h"
@@ -598,6 +599,10 @@ void Ngspice::createNetlist(
             freqSims++;
             kindOf.insert(sim_name, 1);
             spiceNetlist.append(pc->getSpiceNetlist());
+            if (const auto* sp = dynamic_cast<const SP_Sim*>(pc); sp != nullptr && !sp->touchstoneExport().isEmpty()) {
+                const QPair<QString, QString> exported(sp->touchstoneWorkFile(), sp->touchstoneExport());
+                if (!a_touchstoneExports.contains(exported)) a_touchstoneExports << exported;
+            }
             nods.clear();
             nods.append(' ' + pc->getExtraVariables().join(' '));
         } else if ( sim_typ == ".FFT" ) {
@@ -907,6 +912,10 @@ void Ngspice::slotSimulate()
         return;
     }
 
+    // The Touchstone files the SP simulations write: none left from the
+    // last run, which would be copied as this one's.
+    for (const auto& exported : a_touchstoneExports) QFile::remove(QDir(a_workdir).filePath(exported.first));
+
     cleanSpiceinit();
     // A Touchstone transfer block (xfer) needs analog.cm before the
     // circuit is read: the codemodel line for it, where ngspice keeps it,
@@ -1041,6 +1050,40 @@ void Ngspice::slotProcessOutput()
 }
 
 /*!
+ * \brief Ngspice::slotFinished Copies the Touchstone files the SP
+ *        simulations wrote (wrsnp, in the work folder) where they go, and
+ *        says so; then the run is finished.
+ */
+void Ngspice::slotFinished()
+{
+    QString said = a_simProcess->readAllStandardOutput();
+    for (const auto& [name, target] : a_touchstoneExports) {
+        const QString written = QDir(a_workdir).filePath(name);
+        const QString shown = QDir::toNativeSeparators(target);
+        if (!QFile::exists(written)) {
+            said += QStringLiteral("Error: the Touchstone file %1 was not written (wrsnp wrote nothing)\n").arg(shown);
+            continue;
+        }
+        // Copied beside it first: the file there stays until the new one is whole.
+        QDir().mkpath(QFileInfo(target).absolutePath());
+        const QString part = target + QStringLiteral(".part");
+        QFile::remove(part);
+        if (!QFile::copy(written, part) || (QFile::exists(target) && !QFile::remove(target)) || !QFile::rename(part, target)) {
+            QFile::remove(part);
+            said += QStringLiteral("Error: the Touchstone file %1 could not be written there\n").arg(shown);
+            continue;
+        }
+        said += QStringLiteral("Touchstone file written: %1\n").arg(shown);
+    }
+    a_output += said;
+    if (a_console != nullptr && !said.isEmpty()) {
+        a_console->insertPlainText(said);
+        a_console->moveCursor(QTextCursor::End);
+    }
+    AbstractSpiceKernel::slotFinished();
+}
+
+/*!
  * \brief Ngspice::SaveNetlist Create netlist and save it to file without execution
  *        of simulator.
  * \param[in] filename Absolute path to netlist
@@ -1050,6 +1093,7 @@ void Ngspice::SaveNetlist(QString filename, bool netlist2Console)
 {
     a_sims.clear();
     a_vars.clear();
+    a_touchstoneExports.clear();
 
     QScopedPointer<QString> netlistString;
     QScopedPointer<QTextStream> netlistStream;
