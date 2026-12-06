@@ -46,9 +46,11 @@ QString tr(const char* text) { return QCoreApplication::translate("RF25Kept", te
 // its line's C and G of no frequency. Format 7 adds, after a full-wave
 // answer's ports' paths, each port's de-embedding at 0 Hz - a sweep of it
 // alone - (PortDeembedding::seriesR, lineR); a file of 1 to 6 is read
-// without them, as nought.
+// without them, as nought. Format 8 adds after them how far each port's
+// line's attenuation may be off (PortDeembedding::alphaWithin); a file of
+// 1 to 7 is read without it, as nought.
 const QByteArray kMagic = QByteArrayLiteral("QRF25SOL");
-constexpr quint32 kFormat = 7;
+constexpr quint32 kFormat = 8;
 // A list longer than this is a damaged file's, not a solve's.
 constexpr qint64 kMostItems = qint64(1) << 28;
 
@@ -490,6 +492,7 @@ bool writeSolution(const QString& path, const KeptSolution& kept, QString* error
             for (const FullWave::PortPathLeg& leg : kept.fullWave->portPaths) s << qint32(leg.port) << leg.at << leg.z0 << leg.z1 << leg.current;
             s << qint32(kept.fullWave->deembedding.size());
             for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.seriesR << d.lineR;
+            for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.alphaWithin;
         } else {
             put(s, *kept.extraction);
             put(s, bool(kept.inductance));
@@ -568,6 +571,10 @@ std::optional<KeptSolution> readSolution(const QString& path, QString* why)
             b >> ports;
             if (b.status() != QDataStream::Ok || ports != wave->deembedding.size()) return none(tr("%1 is damaged.").arg(path));
             for (PortDeembedding& d : wave->deembedding) b >> d.seriesR >> d.lineR;
+            if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
+        }
+        if (format >= 8) {
+            for (PortDeembedding& d : wave->deembedding) b >> d.alphaWithin;
             if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
         }
         kept.fullWave = wave;

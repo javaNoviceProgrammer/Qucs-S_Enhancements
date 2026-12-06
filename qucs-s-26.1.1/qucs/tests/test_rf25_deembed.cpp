@@ -499,6 +499,32 @@ private slots:
         QCOMPARE(thru.deembedding.value(0).seriesR, 0.0);   // (said of a sweep of 0 Hz alone)
         QVERIFY2(thru.lines.join(' ').contains(QStringLiteral("P1 de-embedded")), qPrintable(thru.lines.join(" | ")));
         QVERIFY2(cal.lines.join(' ').contains(QStringLiteral("Three strips of the feed")), qPrintable(cal.lines.join(" | ")));
+        // The line's loss, about how far off: its strips' residual at the top
+        // over the line between the two it is read from - said, and kept in
+        // a solution (format 8).
+        {
+            const int top = cal.indexOf(*std::max_element(fs.begin(), fs.end()));
+            const double between = (cal.stripAt.at(top) - (cal.strip - cal.length)) * 1e-6;
+            const double within = cal.residual.at(top) / between;
+            const rf::PortDeembedding& d = thru.deembedding.value(0);
+            QVERIFY2(within > 0 && std::abs(d.alphaWithin / within - 1) < 1e-12,
+                     qPrintable(QStringLiteral("%1 Np/m, the residual %2 over %3 m").arg(d.alphaWithin).arg(cal.residual.at(top)).arg(between)));
+            const QString figure = QStringLiteral("within some %1").arg(rf::figuresText(20 / std::log(10.0) * within, 2));
+            QVERIFY2(cal.lines.join(' ').contains(figure), qPrintable(figure + " | " + cal.lines.join(" | ")));
+            QTemporaryDir dir;
+            rf::KeptSolution kept;
+            kept.fullWave = std::make_shared<rf::FullWave>(thru);
+            kept.solvedAt = QDateTime::currentDateTimeUtc();
+            QString said;
+            QVERIFY2(rf::writeSolution(dir.filePath(QStringLiteral("thru.solution")), kept, &said), qPrintable(said));
+            const std::optional<rf::KeptSolution> back = rf::readSolution(dir.filePath(QStringLiteral("thru.solution")), &said);
+            QVERIFY2(back && back->fullWave, qPrintable(said));
+            QCOMPARE(back->fullWave->deembedding.value(0).alphaWithin, d.alphaWithin);
+            // (A line given has no strips' residual.)
+            const rf::FullWave givenLine = rf::deembedded(raw, {{&cal, 500e-6, 50, 6.5}, {&cal, 500e-6, 50, 6.5}});
+            QVERIFY2(givenLine.ok(), qPrintable(why(givenLine)));
+            QCOMPARE(givenLine.deembedding.value(0).alphaWithin, 0.0);
+        }
     }
 
     // At 0 Hz the feed's line is its metal's resistance alone - no
@@ -1189,6 +1215,51 @@ private slots:
                      qPrintable(QStringLiteral("%1 GHz: eps_eff %2 against %3, Z %4 apart, S21 %5 apart, S11 %6 apart")
                                     .arg(fs.at(k) / 1e9).arg(eps).arg(epsLonger).arg(z).arg(std::abs(s21 - s21l))
                                     .arg(std::abs(s11 - s11l))));
+        }
+
+        // Its two ports nearer than its field reaches - half the strips'
+        // length made, 298 µm, as they are held to - meet as the strips'
+        // would: a line of 200 µm said, the 1000 µm one not. (Ten coplanar
+        // lines of 400 µm against a reach of 450, de-embedded and chained,
+        // were 0.24 dB and 2.3 degrees off the line solved whole at 88 GHz,
+        // and nothing said.)
+        QCOMPARE(cal.reach, 298.0);
+        const auto short_ = [](const QStringList& warnings) {
+            for (const QString& w : warnings)
+                if (w.contains(QStringLiteral("feed runs straight for"))) return w;
+            return QString();
+        };
+        QVERIFY2(short_(d.warnings).isEmpty(), qPrintable(d.warnings.join(" | ")));
+        {
+            const double near200 = 200;
+            const QList<rf::Conductor> stub = {strip(0, 0, near200, 50), strip(0, 56, near200, 200), strip(0, -206, near200, 200)};
+            rf::FullWavePort a = edgePort(QPointF(0, 25), QPointF(-1, 0)), b = edgePort(QPointF(near200, 25), QPointF(1, 0));
+            a.coplanar = b.coplanar = true;
+            const rf::FullWave rawShort = rf::fullWaveOf(rf::meshOf(stub, how, open, 0), stub, open, {a, b}, fs);
+            QVERIFY2(rawShort.ok(), qPrintable(why(rawShort)));
+            const rf::FullWave dShort = rf::deembedded(rawShort, {{&cal, 0}, {&cal, 0}});
+            QVERIFY2(dShort.ok(), qPrintable(why(dShort)));
+            const double measured = dShort.deembedding.value(0).feedLength;
+            QVERIFY2(std::abs(measured - near200) <= 25, qPrintable(QString::number(measured)));
+            const QString said = short_(dShort.warnings);
+            QVERIFY2(said.contains(QStringLiteral("%1 % of the some 298 µm").arg(int(std::round(100 * measured / 298))))
+                         && !said.contains(QStringLiteral("four heights")),
+                     qPrintable(dShort.warnings.join(" | ")));
+        }
+        // (Its feed looked along as far as twice that: over 20 µm with no
+        //  plane, gaps of 100 µm reach 1050 µm, past the 520 of eight
+        //  heights and twice its width looked along twice - a long line's
+        //  feed would have been taken for one of 520.)
+        {
+            rf::Stack thin = grounded(11.7, 20e-6);
+            thin.layers[0].variant = QStringLiteral("open");
+            const double length = 2400;
+            const QList<rf::Conductor> wide = {strip(0, 0, length, 50), strip(0, 150, length, 100), strip(0, -200, length, 100)};
+            rf::FullWavePort a = edgePort(QPointF(0, 25), QPointF(-1, 0)), b = edgePort(QPointF(length, 25), QPointF(1, 0));
+            a.coplanar = b.coplanar = true;
+            const rf::FullWave rawWide = rf::fullWaveOf(rf::meshOf(wide, meshing(2, 100), thin, 0), wide, thin, {a, b}, {20e9});
+            QVERIFY2(rawWide.ok(), qPrintable(why(rawWide)));
+            QVERIFY2(rawWide.feeds.value(0).length >= 1050, qPrintable(QString::number(rawWide.feeds.value(0).length)));
         }
 
         // Over a ground plane 100 µm down, the strips are eight heights and

@@ -142,6 +142,11 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
             }
             if (d.calibrated) {
                 de.insert(QStringLiteral("line dB/m"), 20 / std::log(10.0) * d.alpha);
+                // (About how far it may be off: its strips' residual over the
+                //  line between them - 0.003 over 500 µm some 50 dB/m, which
+                //  read 172 at 88 GHz against 198 from lines four and eight
+                //  times as long. Its discontinuity is taken out alike.)
+                if (d.alphaWithin > 0) de.insert(QStringLiteral("line dB/m within"), 20 / std::log(10.0) * d.alphaWithin);
                 // (Where its strips read it as gaining - their own ends
                 //  coupling past it - and its plane was moved along it as
                 //  losing nothing: the most they read.)

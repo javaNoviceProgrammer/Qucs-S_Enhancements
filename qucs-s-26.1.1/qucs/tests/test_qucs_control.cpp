@@ -4411,6 +4411,9 @@ private slots:
                      && in.value("discontinuity taken out").toBool() && in.value("moved along").toString() == QStringLiteral("its feed"),
                  qPrintable(QString::fromUtf8(QJsonDocument(de.value("ports").toArray()).toJson(QJsonDocument::Compact))));
         QVERIFY(!de.value("ports").toArray().at(1).toObject().contains("de-embedded"));
+        // (Its line's loss with about how far off it may be: its strips'
+        //  residual over the line between them.)
+        QVERIFY2(in.value("line dB/m within").toDouble() > 0, qPrintable(QString::fromUtf8(QJsonDocument(in).toJson(QJsonDocument::Compact))));
         QVERIFY(de.value("checks").toObject().contains("passive as solved"));
         // Reciprocal within what a de-embedding holds it to, said - held to a
         // dense solve's 1e-9, a de-embedded two-port read "reciprocal: false"

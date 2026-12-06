@@ -6111,8 +6111,16 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             for (std::size_t k = 0; k < 2; ++k)
                 if (!span.cells[k].isEmpty() && span.near[k] > 0) beyond = std::min(beyond, 0.5 * span.near[k]);
             const double height = std::max(0.0, metalHeight(givenStack, out.faceMetals.at(p))) / micrometre;
+            // (Looked twice as far as its strips are made: eight heights and
+            //  twice its width, or a coplanar feed's eight of its signal and
+            //  gaps and twice its width - over a thin substrate with no plane,
+            //  the further - half of which its own field reaches.)
+            double across = port.coplanar ? faceWidth : 0;   // (its signal and gaps)
+            for (std::size_t k = 0; k < 2 && port.coplanar; ++k)
+                if (!span.cells[k].isEmpty() && span.near[k] > 0) across += span.near[k];
+            const double window = 2 * (8 * std::max(height, across) + 2 * faceWidth);
             out.feeds[p].length = feedLength(givenConductors, out.faceMetals.at(p), on, unit, span.inside < 0 ? -normal : normal,
-                                             span.lo, faceWidth, 2 * (8 * height + 2 * faceWidth), beyond);
+                                             span.lo, faceWidth, window, beyond);
             out.feeds[p].frameOn = on;
             out.feeds[p].frameUnit = unit;
             out.feeds[p].frameInward = span.inside < 0 ? -normal : normal;

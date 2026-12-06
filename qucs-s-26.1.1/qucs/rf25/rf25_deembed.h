@@ -89,6 +89,7 @@ struct Calibration {
     /// twice it.
     double length = 0;
     double strip = 0;              ///< how long the shorter strip is, the layout's units
+    double unit = 1e-6;            ///< the layout's unit, metres
     QList<double> frequencies;     ///< Hz, as asked
     /// The port's own discontinuity, from the port to its face: a chain
     /// matrix [A, B, C, D] at each frequency, D one - B the series
@@ -112,9 +113,10 @@ struct Calibration {
     /// differ, and where.
     double agreedTo = 0, worst = 0, worstAt = 0;
     /// How far, the layout's units, a port's own field reaches along its
-    /// feed - four heights over the ground and its width - past which a
+    /// feed - four heights over the ground and its width; a coplanar feed's
+    /// half its strips' length made, as they are held to - past which a
     /// structure's feed must run straight for what its strips find of the
-    /// port to be what the port has there; nought for a coplanar feed.
+    /// port to be what the port has there.
     double reach = 0;
     QStringList problems;
     QStringList lines;             ///< what it did, for the panel
