@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 
 namespace qucs_s::fem::detail {
 
@@ -96,12 +97,27 @@ public:
     /// lowest) - an Eigenfrequency step's.
     int solveModes(const SolveOptions& options, int count, double guess, QString* error) override;
     void selectMode(int k) override;
+    /// A piezoelectric solid's electrostatics, and the fluid of an
+    /// Acoustic-Structure Boundary of it, solved with it as one system in
+    /// the frequency domain.
+    QStringList solvesWith() const override;
+    void coupleWith(Problem* other) override
+    {
+        if (other) a_coupled.push_back(other);
+        else a_coupled.clear();
+    }
 
 private:
-    /// Its stiffness and loads by element; \a strains false: no free strain
-    /// (thermal, piezoelectric) among the loads - the frequency domain's
-    /// and its modes', about the state at rest.
-    void elementMatrices(bool strains = true);
+    /// Its stiffness and loads by element; \a thermal false: no thermal
+    /// strain among the loads - the frequency domain's and its modes',
+    /// about the state at rest (a piezoelectric drive stays); \a piezo
+    /// false: no piezoelectric stress either (a coupled solve's, whose
+    /// system has it as its coupling).
+    void elementMatrices(bool thermal = true, bool piezo = true);
+    /// A piezoelectric solid and its electrostatics \a es as one system at
+    /// angular frequency \a w: the coupling's entries, by element (2 per x
+    /// the potential's per).
+    void couplingMatrices(const Space& es, std::vector<double>& C) const;
     /// Its mass by element, each component's own ∫ ρ Ni Nj; false and why
     /// where a domain has no density.
     bool elementMasses(QString* error);
@@ -129,8 +145,13 @@ private:
     /// axes), its thermal expansion (xx, yy, zz, yz, xz, xy) and a
     /// piezoelectric solid's stress eᵀE - each empty where it has none.
     std::vector<std::array<Expression, 36>> a_C;
-    std::vector<std::array<Expression, 6>> a_alpha, a_piezo;
+    std::vector<std::array<Expression, 6>> a_alpha, a_piezo, a_piezoIm;
     std::vector<char> a_anisotropic, a_hasPiezo;
+    /// A piezoelectric domain's constants e, the model's axes: E's x and y
+    /// rows (e[k * 6 + I]), and the electrostatics it reads.
+    std::vector<std::array<Expression, 12>> a_e;
+    QString a_esTag;
+    std::vector<Problem*> a_coupled;            // the physics it solves with (none: on its own)
 
     std::vector<int> a_eq;                      // by component * n + dof: its equation, -1 none, -3 fixed
     std::vector<int> a_constraintOf;            // by component * n + dof: the boundary that fixes it (-2: the axis)
@@ -189,15 +210,20 @@ bool ElasticProblem::setup(QString* error)
     coef.sources.assign(nd, {});
     coef.sourceScale.assign(nd, 1.0);
     coef.capacity.assign(nd, Expression());
-    for (const char* key : {"E", "nu", "alpha", "dT"}) coef.named[QString::fromLatin1(key)].assign(nd, Expression());
+    for (const char* key : {"E", "nu", "alpha", "dT", "eta", "betadK"}) coef.named[QString::fromLatin1(key)].assign(nd, Expression());
     for (int I = 1; I <= 6; ++I) {
         for (int J = 1; J <= 6; ++J) coef.named[QStringLiteral("C%1%2").arg(I).arg(J)].assign(nd, Expression());
         coef.named[QStringLiteral("alpha%1").arg(I)].assign(nd, Expression());
         coef.named[QStringLiteral("sp%1").arg(I)].assign(nd, Expression());
+        coef.named[QStringLiteral("spi%1").arg(I)].assign(nd, Expression());
     }
     a_C.assign(nd, {});
     a_alpha.assign(nd, {});
     a_piezo.assign(nd, {});
+    a_piezoIm.assign(nd, {});
+    a_e.assign(nd, {});
+    a_esTag.clear();
+    a_coupled.clear();
     a_anisotropic.assign(nd, 0);
     a_hasPiezo.assign(nd, 0);
     a_body.assign(nd, {});
@@ -236,8 +262,15 @@ bool ElasticProblem::setup(QString* error)
             } else {
                 constant(QStringLiteral("eta"), &dm.eta);
             }
+            // (Its stress's part, j (η + ωβ) of the elastic one, read where
+            // the stress is.)
             for (int d : picked)
-                if (d >= 0 && d < int(nd)) a_damping[std::size_t(d)] = dm;
+                if (d >= 0 && d < int(nd)) {
+                    a_damping[std::size_t(d)] = dm;
+                    coef.named[QStringLiteral("eta")][std::size_t(d)] = Expression::compile(QString::number(dm.eta, 'g', 17), a_s.pointScope());
+                    coef.named[QStringLiteral("betadK")][std::size_t(d)] =
+                        Expression::compile(QString::number(dm.beta, 'g', 17) + QStringLiteral("[s]"), a_s.pointScope());
+                }
         } else if (t == QLatin1String("solid/bodyload")) {
             const Expression fx = compile(feature.text(QStringLiteral("fx")), feature, QStringLiteral("fx"));
             const Expression fy = compile(feature.text(QStringLiteral("fy")), feature, QStringLiteral("fy"));
@@ -396,14 +429,28 @@ bool ElasticProblem::setup(QString* error)
             }
             const QStringList tags = pz->list(QStringLiteral("es"));
             const QString es = tags.isEmpty() ? QStringLiteral("es") : tags.first();
+            if (!a_esTag.isEmpty() && a_esTag != es)
+                problem(tr("%1: its piezoelectric domains read two electrostatics, %2 and %3 - one is solved with it").arg(a_node->name(), a_esTag, es));
+            a_esTag = es;
             for (int I = 0; I < 6; ++I) {
-                // (In the plane: E's x and y.)
-                QStringList terms;
-                for (int k = 0; k < 2; ++k)
-                    if (e->c[k][I] != QLatin1String("0")) terms << QStringLiteral("(%1)*%2.E%3").arg(e->c[k][I], es, k == 0 ? QStringLiteral("x") : QStringLiteral("y"));
+                // (In the plane: E's x and y; its imaginary part's too, the
+                // frequency domain's.)
+                QStringList terms, imaginary;
+                for (int k = 0; k < 2; ++k) {
+                    const QString c = e->c[k][I];
+                    a_e[std::size_t(d)][std::size_t(k * 6 + I)] = c == QLatin1String("0") ? Expression::compile(QStringLiteral("0[C/m^2]"), a_s.pointScope())
+                                                                                         : compile(c, *pz, QStringLiteral("e"), true, false);
+                    if (c == QLatin1String("0")) continue;
+                    terms << QStringLiteral("(%1)*%2.E%3").arg(c, es, k == 0 ? QStringLiteral("x") : QStringLiteral("y"));
+                    imaginary << QStringLiteral("(%1)*%2.E%3_im").arg(c, es, k == 0 ? QStringLiteral("x") : QStringLiteral("y"));
+                }
                 a_piezo[std::size_t(d)][std::size_t(I)] = terms.isEmpty() ? Expression::compile(QStringLiteral("0[Pa]"), a_s.pointScope())
                                                                           : compile(terms.join(QLatin1String(" + ")), *pz, QStringLiteral("e"), true, false);
+                a_piezoIm[std::size_t(d)][std::size_t(I)] = imaginary.isEmpty()
+                                                                ? Expression::compile(QStringLiteral("0[Pa]"), a_s.pointScope())
+                                                                : compile(imaginary.join(QLatin1String(" + ")), *pz, QStringLiteral("e"), true, false);
                 coef.named[QStringLiteral("sp%1").arg(I + 1)][std::size_t(d)] = a_piezo[std::size_t(d)][std::size_t(I)];
+                coef.named[QStringLiteral("spi%1").arg(I + 1)][std::size_t(d)] = a_piezoIm[std::size_t(d)][std::size_t(I)];
             }
             a_hasPiezo[std::size_t(d)] = 1;
             if (!a_anisotropic[std::size_t(d)])
@@ -580,7 +627,7 @@ void ElasticProblem::constrainedValues()
     }
 }
 
-void ElasticProblem::elementMatrices(bool strains)
+void ElasticProblem::elementMatrices(bool thermal, bool piezo)
 {
     Field& fld = field();
     const Space& sp = *fld.space;
@@ -652,12 +699,14 @@ void ElasticProblem::elementMatrices(bool strains)
                     for (int i = 0; i < rows; ++i)
                         for (int j = 0; j < rows; ++j) sigma0[i] += D[i][j] * e0[j];
                 }
+                // A response at a frequency has no thermal strain (the
+                // temperature is held), but a piezoelectric drive stays.
+                if (!thermal) std::fill(sigma0, sigma0 + 4, 0.0);
                 // A piezoelectric solid's stress eᵀE (σ = C S - eᵀE): its rows'.
-                if (a_hasPiezo[d]) {
+                if (a_hasPiezo[d] && piezo) {
                     const int idx[4] = {0, 1, axi ? 2 : 5, 5};
                     for (int i = 0; i < rows; ++i) sigma0[i] += ev.eval(a_piezo[d][std::size_t(idx[i])]);
                 }
-                if (!strains) std::fill(sigma0, sigma0 + 4, 0.0);
                 // B: a column for each (node, component).
                 double B[4][12] = {};
                 for (int i = 0; i < per; ++i) {
@@ -968,6 +1017,87 @@ bool ElasticProblem::elementMasses(QString* error)
 
 // ----------------------------------------------------- Frequency domain
 
+QStringList ElasticProblem::solvesWith() const
+{
+    QStringList tags;
+    if (!a_esTag.isEmpty()) tags << a_esTag;
+    // (A fluid whose Acoustic-Structure Boundary is this solid's.)
+    for (const Node* p : a_s.model().physics())
+        if (p->enabled && p->type == QLatin1String("acoustics"))
+            for (const Node& f : p->children)
+                if (f.enabled && f.type == QLatin1String("acoustics/structure") && f.text(QStringLiteral("solid")).trimmed() == field().tag
+                    && !tags.contains(p->tag))
+                    tags << p->tag;
+    return tags;
+}
+
+void ElasticProblem::couplingMatrices(const Space& es, std::vector<double>& C) const
+{
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const int per = sp.perElement(), m = 2 * per, pe = es.perElement();
+    const int nt = sp.elements();
+    const bool axi = a_s.axisymmetric();
+    const int rows = axi ? 4 : 3;
+    // (B's rows - εx, εy, γxy; about the axis εr, εz, εθ, γrz - as Voigt's.)
+    const int idx[4] = {0, 1, axi ? 2 : 5, 5};
+    C.assign(std::size_t(nt) * std::size_t(m * pe), 0.0);
+    parallelFor(nt, [&](int begin, int end) {
+        PointEvaluator ev(a_s);
+        for (int t = begin; t < end; ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)] || !a_hasPiezo[std::size_t(dom)]) continue;
+            const std::array<Expression, 12>& e = a_e[std::size_t(dom)];
+            const TriangleRule& rule = triangleRule(sp.curved(t) || es.curved(t) || axi ? 5 : 4);
+            double* Ct = &C[std::size_t(t) * std::size_t(m * pe)];
+            Shape s, se;
+            for (const auto& q : rule.points) {
+                shapeAt(sp.order(), q[0], q[1], s);
+                shapeAt(es.order(), q[0], q[1], se);
+                const Space::Map map = sp.map(t, q[0], q[1]);
+                const Space::Map emap = es.map(t, q[0], q[1]);
+                const double r = map.x.x();
+                const double w = q[2] * std::abs(map.det) * a_s.weight(map.x);
+                ev.moveTo(t, q[0], q[1]);
+                double ek[2][6];
+                for (int k = 0; k < 2; ++k)
+                    for (int I = 0; I < 6; ++I) {
+                        const double v = ev.eval(e[std::size_t(k * 6 + I)]);
+                        ek[k][I] = std::isfinite(v) ? v : 0.0;
+                    }
+                double B[4][12] = {};
+                for (int i = 0; i < per; ++i) {
+                    double gx = 0, gy = 0;
+                    Space::gradient(map, s.dxi[i], s.deta[i], gx, gy);
+                    B[0][2 * i] = gx;
+                    B[1][2 * i + 1] = gy;
+                    if (axi) {
+                        B[2][2 * i] = r > 0 ? s.n[i] / r : 0;
+                        B[3][2 * i] = gy;
+                        B[3][2 * i + 1] = gx;
+                    } else {
+                        B[2][2 * i] = gy;
+                        B[2][2 * i + 1] = gx;
+                    }
+                }
+                for (int j = 0; j < pe; ++j) {
+                    double gx = 0, gy = 0;
+                    Space::gradient(emap, se.dxi[j], se.deta[j], gx, gy);
+                    // eᵀ ∇Nj, by B's row.
+                    double eg[4];
+                    for (int k = 0; k < rows; ++k) eg[k] = ek[0][idx[k]] * gx + ek[1][idx[k]] * gy;
+                    for (int a = 0; a < m; ++a) {
+                        double v = 0;
+                        for (int k = 0; k < rows; ++k) v += B[k][a] * eg[k];
+                        Ct[a * pe + j] += w * v;
+                    }
+                }
+            }
+        }
+    });
+}
+
 bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
 {
     using cd = std::complex<double>;
@@ -979,9 +1109,29 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     const int m = 2 * per;
     const double w = 2 * M_PI * o.frequency;
     const QString name = a_node->name();
-    // Its loads are amplitudes, its free strains (thermal, piezoelectric) a
-    // state at rest's, not among them.
-    elementMatrices(false);
+    // Its loads are amplitudes, in phase - a piezoelectric drive's among
+    // them -, its thermal strain a state at rest's, not. With the physics
+    // it solves with, one system: their unknowns after its own - a
+    // piezoelectric solid's electrostatics, the drive its terminals'
+    // voltages through the coupling; an Acoustic-Structure Boundary's
+    // fluid.
+    struct Coupled {
+        Problem* problem = nullptr;
+        Block block;
+        bool piezo = false;
+        double scale = 1;
+        int off = 0;
+    };
+    std::vector<Coupled> with(a_coupled.size());
+    bool piezoCoupled = false;
+    for (std::size_t c = 0; c < a_coupled.size(); ++c) {
+        with[c].problem = a_coupled[c];
+        with[c].block.w = w;
+        if (!a_coupled[c]->block(&with[c].block, error)) return false;
+        with[c].piezo = a_coupled[c]->field().tag == a_esTag;
+        piezoCoupled = piezoCoupled || with[c].piezo;
+    }
+    elementMatrices(false, !piezoCoupled);
     if (!elementMasses(error)) return false;
     constrainedValues();
     // The held dofs' amplitudes (a prescribed displacement's: a base
@@ -1047,15 +1197,86 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
             }
         }
     }
-    Eigen::SparseMatrix<cd> A(a_neq, a_neq);
+    // The coupling, [A, C; Cᵀ, B] [u; φ] = [F; b]: a piezoelectric solid's
+    // C = ∫ Bᵀ eᵀ ∇Nφ, B = -Kφφ (σ = C S + eᵀ∇φ, -∇·(ε∇φ) + ∇·(e S) = 0); a
+    // fluid's C = ∫ Nu n Np (the solid pushed by -p n), B its own over ω².
+    // Each block's unknowns scaled, φ = s ψ, s² the ratio of the
+    // stiffness's diagonal to its own (1e11 Pa to the permittivity's
+    // 1e-10 F/m): the entries of one size, so the backward error the solve
+    // is judged by weighs its rows as it does the displacement's
+    // (unscaled, a potential's are 1e-21 of its norm, a wrong one unseen).
+    double kd = 0;
+    for (int t = 0; t < sp.elements(); ++t)
+        for (int a = 0; a < m && !a_K.empty(); ++a) kd = std::max(kd, std::abs(a_K[std::size_t(t) * std::size_t(m * m) + std::size_t(a * m + a)]));
+    int unknowns = a_neq;
+    for (Coupled& c : with) {
+        Block& bk = c.block;
+        if (c.piezo) {
+            // (Each piezoelectric element's potential solved there; its C,
+            // 2 per x the potential's per, as the block's coupling.)
+            const Space& esp = *bk.space;
+            const int pe = esp.perElement();
+            std::vector<double> C;
+            couplingMatrices(esp, C);
+            for (int t = 0; t < sp.elements(); ++t) {
+                const int dom = mesh.domain[std::size_t(t)];
+                if (dom < 0 || !fld.domains[std::size_t(dom)] || !a_hasPiezo[std::size_t(dom)]) continue;
+                const int* dofs = sp.dofs(t);
+                const int* edofs = esp.dofs(t);
+                for (int j = 0; j < pe; ++j)
+                    if (bk.eq[std::size_t(edofs[j])] == -1) {
+                        *error = tr("%1: domain %2 is piezoelectric, but %3 is not solved on it").arg(name).arg(dom + 1).arg(a_esTag);
+                        return false;
+                    }
+                const double* Ct = &C[std::size_t(t) * std::size_t(m * pe)];
+                for (int a = 0; a < m; ++a)
+                    for (int j = 0; j < pe; ++j)
+                        if (Ct[a * pe + j] != 0) bk.coupling.push_back({(a % 2) * nn + dofs[a / 2], edofs[j], Ct[a * pe + j]});
+            }
+        }
+        double bd = 0;
+        for (const Block::Entry& e : bk.entries)
+            if (e.row == e.col) bd = std::max(bd, std::abs(e.value));
+        c.scale = kd > 0 && bd > 0 ? std::sqrt(kd / bd) : 1.0;
+        c.off = unknowns;
+        unknowns += bk.neq;
+    }
+    rhs.conservativeResize(unknowns);
+    for (const Coupled& c : with) {
+        const Block& bk = c.block;
+        const double sc = c.scale;
+        for (int q = 0; q < bk.neq; ++q) rhs[c.off + q] = sc * bk.rhs[std::size_t(q)];
+        for (const Block::Entry& e : bk.entries) trip.emplace_back(c.off + e.row, c.off + e.col, sc * sc * e.value);
+        for (const Block::Coupling& cp : bk.coupling) {
+            const int qa = a_eq[std::size_t(cp.other)], qj = bk.eq[std::size_t(cp.own)];
+            if (qa >= 0 && qj >= 0) {
+                trip.emplace_back(qa, c.off + qj, cd(sc * cp.value, 0.0));
+                trip.emplace_back(c.off + qj, qa, cd(sc * cp.value, 0.0));
+            } else if (qa >= 0 && qj == -3) {
+                rhs[qa] -= cp.value * bk.fixed[std::size_t(cp.own)];
+            } else if (qa == -3 && qj >= 0) {
+                rhs[c.off + qj] -= sc * cp.value * u[std::size_t(cp.other)];
+            }
+        }
+    }
+    Eigen::SparseMatrix<cd> A(unknowns, unknowns);
     A.setFromTriplets(trip.begin(), trip.end());
     trip.clear();
     trip.shrink_to_fit();
+    // A domain with no damping: at its resonance the system is singular.
+    // (With a damping in every domain it never is: xᴴAx has the imaginary
+    // part (η + ωβ) xᴴKx + ωα xᴴMx.)
+    QStringList undamped;
+    for (std::size_t d = 0; d < a_damping.size(); ++d)
+        if (fld.domains[d] && a_damping[d].eta == 0 && a_damping[d].alpha == 0 && a_damping[d].beta == 0)
+            undamped << QString::number(d + 1);
+    const QString atResonance = undamped.isEmpty() ? QString()
+        : tr(" - at a resonance, with no damping in domain %1 (give a Damping)").arg(undamped.join(QStringLiteral(", ")));
     SparseComplexLdlt ldlt;
     ldlt.compute(A);
     if (ldlt.info() != Eigen::Success) {
-        *error = tr("%1: its harmonic system at %2 could not be factorized (%3) - at a resonance with no damping it is singular")
-                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), QString::fromStdString(ldlt.lastErrorMessage()));
+        *error = tr("%1: its harmonic system at %2 could not be factorized (%3)%4")
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), QString::fromStdString(ldlt.lastErrorMessage()), atResonance);
         return false;
     }
     if (cancelled()) {
@@ -1063,17 +1284,47 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
         return false;
     }
     const Eigen::VectorXcd x = ldlt.solve(rhs);
-    // (A resonance undamped: the factors' solve not finite, or not the
-    // system's.)
-    const double rr = (A * x - rhs).norm(), nr = rhs.norm();
-    if (!x.allFinite() || !(rr <= 1e-6 * std::max(nr, 1e-300))) {
-        *error = tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)")
-                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)));
+    // The solve judged by its backward error |r|/(|A||x| + |b|): a stable
+    // one's is rounding's, however large |x| is near a resonance (|r|/|b|
+    // is not). Where a domain has no damping, also the amplitude rounding
+    // leaves unresolved: A's rounding, ε|A|, against the |b|/|x| a
+    // resonance leaves of it: refused where that bound on the amplitude's
+    // relative error passes 10 % (a bound - rounding's own is less).
+    const double rr = (A * x - rhs).norm(), nr = rhs.norm(), na = A.norm(), nx = x.norm();
+    const double backward = rr / std::max(na * nx + nr, 1e-300);
+    const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
+    if (!x.allFinite() || !(backward <= 1e-10) || (!undamped.isEmpty() && !(unresolved <= 0.1))) {
+        *error = tr("%1: its harmonic system at %2 is singular to rounding%3")
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), atResonance);
         return false;
     }
-    a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(a_neq).arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), ldlt.name());
+    QStringList tags;
+    int others = 0;
+    for (const Coupled& c : with) {
+        tags << c.problem->field().tag;
+        others += c.block.neq;
+    }
+    a_s.log << (with.empty() ? tr("%1: %2 unknowns at %3, by %4").arg(name).arg(a_neq).arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), ldlt.name())
+                             : tr("%1: %2 unknowns at %3 with %4 (%5 of them theirs), by %6")
+                                   .arg(name)
+                                   .arg(unknowns)
+                                   .arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), tags.join(QStringLiteral(", ")))
+                                   .arg(others)
+                                   .arg(ldlt.name()));
     for (std::size_t k = 0; k < u.size(); ++k)
         if (a_eq[k] >= 0) u[k] = x[a_eq[k]];
+    // Each block's field, by its degree of freedom: solved (unscaled),
+    // fixed, or (off its domains) not a number.
+    std::vector<std::vector<cd>> theirs(with.size());
+    for (std::size_t c = 0; c < with.size(); ++c) {
+        const Block& bk = with[c].block;
+        theirs[c].assign(std::size_t(bk.space->size()), cd(NaN, NaN));
+        for (int dof = 0; dof < bk.space->size(); ++dof) {
+            const int q = bk.eq[std::size_t(dof)];
+            if (q >= 0) theirs[c][std::size_t(dof)] = with[c].scale * x[with[c].off + q];
+            else if (q == -3) theirs[c][std::size_t(dof)] = bk.fixed[std::size_t(dof)];
+        }
+    }
     // Its values: the real parts by component, then the imaginary ones.
     fld.values.assign(std::size_t(4 * nn), 0.0);
     for (std::size_t k = 0; k < u.size(); ++k) {
@@ -1113,6 +1364,17 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
                 if (local[b] >= 0) v += p.K[a * 6 + b] * u[std::size_t(local[b])];
             (a % 2 == 0 ? rx : ry) += v;
         }
+    }
+    // Coupled: the held dofs' rows' coupling, C φ; and each block's rows'
+    // part, Cᵀ u (a terminal's charge from it), given back with its field.
+    for (std::size_t c = 0; c < with.size(); ++c) {
+        std::vector<cd> back(theirs[c].size(), 0.0);
+        for (const Block::Coupling& cp : with[c].block.coupling) {
+            const cd ph = theirs[c][std::size_t(cp.own)];
+            if (a_eq[std::size_t(cp.other)] == -3 && std::isfinite(ph.real())) (cp.other < nn ? rx : ry) += cp.value * ph;
+            back[std::size_t(cp.own)] += cp.value * u[std::size_t(cp.other)];
+        }
+        with[c].problem->takeSolved(theirs[c], back, w);
     }
     a_rx = rx.real();
     a_ry = ry.real();
@@ -1188,10 +1450,15 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     Eigen::SparseMatrix<double> K(a_neq, a_neq), M(a_neq, a_neq);
     K.setFromTriplets(tk.begin(), tk.end());
     M.setFromTriplets(tm.begin(), tm.end());
-    // Shift and invert about σ = (2π f)² - 1 s⁻² (a free solid's rigid
-    // motions, at nought, then not singular): (K - σ M)⁻¹ M, its largest
-    // eigenvalues θ those of K x = λ M x nearest σ, λ = σ + 1/θ.
-    const double sigma = std::pow(2 * M_PI * std::max(guess, 0.0), 2) - 1.0;
+    // Shift and invert about σ = (2π f)² - δ: (K - σ M)⁻¹ M, its largest
+    // eigenvalues θ those of K x = λ M x nearest σ, λ = σ + 1/θ. δ, 1e-12
+    // of the largest Kii/Mii (about the mesh's highest ω²), is well above
+    // K's rounding, ε of it, so that a free solid's rigid motions, at
+    // nought, leave K - σM not singular; and far below the modes sought.
+    double ratio = 0;
+    for (int k = 0; k < K.outerSize(); ++k)
+        if (M.coeff(k, k) > 0) ratio = std::max(ratio, K.coeff(k, k) / M.coeff(k, k));
+    const double sigma = std::pow(2 * M_PI * std::max(guess, 0.0), 2) - 1e-12 * ratio;
     const Eigen::SparseMatrix<double> S = K - sigma * M;
     SparseLu<double> lu;
     lu.compute(S);
@@ -1226,7 +1493,9 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     for (int k = 0; k < int(r.values.size()); ++k) {
         const std::complex<double> theta = r.values[std::size_t(k)];
         if (std::abs(theta) == 0) continue;
-        found.push_back({sigma + (1.0 / theta).real(), k});
+        // (Within K's rounding, a rigid motion's: nought, not buckled.)
+        const double lambda = sigma + (1.0 / theta).real();
+        found.push_back({std::abs(lambda) <= 1e-14 * ratio ? 0.0 : lambda, k});
     }
     std::sort(found.begin(), found.end(), [](const Mode& x, const Mode& y) { return x.lambda < y.lambda; });
     a_modeFrequencies.clear();

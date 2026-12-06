@@ -655,6 +655,7 @@ std::unique_ptr<Problem> makeRayProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeQuantumProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makePdeProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeFlowProblem(Solution& solution, int field);
+std::unique_ptr<Problem> makeAcousticProblem(Solution& solution, int field);
 
 std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
 {
@@ -665,6 +666,7 @@ std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
     if (type == QLatin1String("pde")) return makePdeProblem(solution, field);
     if (type == QLatin1String("solid")) return makeElasticProblem(solution, field);
     if (type == QLatin1String("flow")) return makeFlowProblem(solution, field);
+    if (type == QLatin1String("acoustics")) return makeAcousticProblem(solution, field);
     if (type == QLatin1String("magnetic")) return makeMagneticProblem(solution, field);
     if (type == QLatin1String("modes")) return makeModeProblem(solution, field);
     if (type == QLatin1String("waves")) return makeWaveProblem(solution, field);
@@ -709,6 +711,10 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         // The velocity (u, v) and its pressure p.
         f.variable = QStringLiteral("u");
         f.dim = Dim::of(1, 0, -1);
+    } else if (p.type == QLatin1String("acoustics")) {
+        // The acoustic pressure, complex.
+        f.variable = QStringLiteral("p");
+        f.dim = Dim::of(-1, 1, -2);
     } else if (p.type == QLatin1String("magnetic")) {
         // The magnetic vector potential out of the plane (round the axis).
         f.variable = axisymmetric ? QStringLiteral("Aphi") : QStringLiteral("Az");
@@ -756,8 +762,10 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("u_im"), QStringLiteral("v_im")};
     else if (p.type == QLatin1String("flow")) f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("p")};
     // (Its real and imaginary parts: in the frequency domain it is complex.)
-    else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves"))
+    else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves") || p.type == QLatin1String("acoustics"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
+    // (Solved with a piezoelectric solid in the frequency domain, complex.)
+    else if (p.type == QLatin1String("electrostatics")) f.components = QStringList{QStringLiteral("V"), QStringLiteral("V_im")};
     else if (p.type == QLatin1String("modes")) f.components = QStringList{QStringLiteral("Et"), QStringLiteral("Ez")};
     else if (p.type == QLatin1String("resonator")) f.components = QStringList{QStringLiteral("Et"), QStringLiteral("chi")};
     else if (p.type == QLatin1String("semiconductor"))
@@ -863,7 +871,10 @@ struct StressState {
     double elastic = 0;                        // strain energy density
 };
 
-StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part)
+/// Its strain's stress, of part \a part's displacement (a frequency
+/// domain's 1: imaginary); \a drive false: the elastic stress alone, no
+/// piezoelectric drive.
+StressState stressOf(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part, bool drive)
 {
     StressState st;
     double u = 0, ux = 0, uy = 0, v = 0, vx = 0, vy = 0;
@@ -871,10 +882,13 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
     e.component(field, 2 * part + 1, v, vx, vy);
     const double E = e.value(sE), nu = e.value(sNu);
     // (A mode, or a response in the frequency domain - its field's extra 1 -:
-    // its strain alone, no free strain - thermal, piezoelectric - of the
-    // state at rest; nor its imaginary part's.)
+    // no thermal strain of the state at rest. A response keeps a
+    // piezoelectric stress eᵀE, its imaginary part eᵀ E_im - nought where
+    // the electrostatics was solved at rest, not with it; a mode - its
+    // extra's frequency after the 1 - has none.)
     const std::vector<double>& extra = e.solution().fields()[std::size_t(field)].extra;
     const bool dynamic = part > 0 || (!extra.empty() && extra.front() != 0);
+    const bool driven = drive && !(dynamic && extra.size() > 1);
     const double a = dynamic ? 0.0 : e.value(sAlpha), dT = dynamic ? 0.0 : e.value(sDT);
     const double th = (std::isfinite(a) ? a : 0) * (std::isfinite(dT) ? dT : 0);   // the free thermal strain
     st.e1 = ux;
@@ -890,7 +904,7 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
             for (int J = 0; J < 6; ++J) C[I][J] = e.coefficient(field, QStringLiteral("C%1%2").arg(I + 1).arg(J + 1));
             const double al = e.coefficient(field, QStringLiteral("alpha%1").arg(I + 1));
             S0[I] = std::isfinite(al) && std::isfinite(dT) ? (I < 3 ? 1.0 : 2.0) * al * dT : 0.0;
-            const double p = dynamic ? 0.0 : e.coefficient(field, QStringLiteral("sp%1").arg(I + 1));
+            const double p = driven ? e.coefficient(field, (part == 0 ? QStringLiteral("sp%1") : QStringLiteral("spi%1")).arg(I + 1)) : 0.0;
             sp[I] = std::isfinite(p) ? p : 0.0;
         }
         if (axisymmetric) {
@@ -952,6 +966,26 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
     }
     st.s12 = mu * st.g12;
     st.elastic = 0.5 * (st.s1 * (st.e1 - th) + st.s2 * (st.e2 - th) + st.s3 * (st.e3 - th) + st.s12 * st.g12);
+    return st;
+}
+
+/// A solid's stress, part \a part of it: a response in the frequency
+/// domain of a damped solid with its damping's, j (η + ωβ) times the
+/// elastic stress (E (1 + jη), βK's viscous stress); not a drive's.
+StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part)
+{
+    StressState st = stressOf(e, field, planeStress, axisymmetric, sE, sNu, sAlpha, sDT, part, true);
+    const std::vector<double>& extra = e.solution().fields()[std::size_t(field)].extra;
+    if (extra.size() != 1 || extra.front() == 0) return st;
+    const double eta = e.coefficient(field, QStringLiteral("eta")), beta = e.coefficient(field, QStringLiteral("betadK"));
+    const double g = (std::isfinite(eta) ? eta : 0.0) + 2 * M_PI * e.frequency() * (std::isfinite(beta) ? beta : 0.0);
+    if (g == 0 || !std::isfinite(g)) return st;
+    const StressState o = stressOf(e, field, planeStress, axisymmetric, sE, sNu, sAlpha, sDT, 1 - part, false);
+    const double sign = part == 0 ? -1.0 : 1.0;
+    st.s1 += sign * g * o.s1;
+    st.s2 += sign * g * o.s2;
+    st.s3 += sign * g * o.s3;
+    st.s12 += sign * g * o.s12;
     return st;
 }
 
@@ -1701,6 +1735,53 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             coefficient(p + QStringLiteral("epsr"), Dim(), tr("relative permittivity"), f, QString());
             continue;
         }
+        if (field.type == QLatin1String("acoustics")) {
+            const QString a = axisymmetric ? QStringLiteral("r") : QStringLiteral("x"), b = axisymmetric ? QStringLiteral("z") : QStringLiteral("y");
+            const Dim velocity = Dim::of(1, 0, -1), intensity = Dim::of(0, 1, -3), gradient = Dim::of(-2, 1, -2);
+            const int pr = component(p + QStringLiteral("p"), pressure, tr("acoustic pressure, its real part (its amplitude in phase)"), K::Value, f, 0);
+            const int pi = component(p + QStringLiteral("p_im"), pressure, tr("acoustic pressure, its imaginary part"), K::Value, f, 1);
+            const int gr[2] = {component(p + QStringLiteral("dpdx"), gradient, tr("acoustic pressure's derivative in %1").arg(a), K::GradX, f, 0),
+                               component(p + QStringLiteral("dpdy"), gradient, tr("acoustic pressure's derivative in %1").arg(b), K::GradY, f, 0)};
+            const int gi[2] = {component(p + QStringLiteral("dpdx_im"), gradient, tr("its imaginary part's derivative in %1").arg(a), K::GradX, f, 1),
+                               component(p + QStringLiteral("dpdy_im"), gradient, tr("its imaginary part's derivative in %1").arg(b), K::GradY, f, 1)};
+            const int rho = coefficient(p + QStringLiteral("rho"), Dim::of(-3, 1), tr("density"), f, QStringLiteral("rho"));
+            coefficient(p + QStringLiteral("c"), velocity, tr("speed of sound"), f, QStringLiteral("cs"));
+            coefficient(p + QStringLiteral("eta"), Dim(), tr("loss factor"), f, QStringLiteral("eta"));
+            const int pabs = define(p + QStringLiteral("pabs"), pressure, tr("acoustic pressure's amplitude |p|"), K::Derived, f,
+                                    [pr, pi](PointEvaluator& e) { return std::hypot(e.value(pr), e.value(pi)); });
+            define(p + QStringLiteral("Lp"), Dim(), tr("sound pressure level, 20 log10(prms / 20 µPa) (dB)"), K::Derived, f, [pabs](PointEvaluator& e) {
+                const double v = e.value(pabs);
+                return v > 0 ? 20 * std::log10(v / std::sqrt(2.0) / 20e-6) : NaN;
+            });
+            // v = -∇p/(jωρ) = j ∇p/(ωρ): its real part -∇p_im/(ωρ), its
+            // imaginary part ∇p/(ωρ).
+            int v[2][2];
+            for (int k = 0; k < 2; ++k) {
+                const int g = gr[k], h = gi[k];
+                const QString c = k == 0 ? QStringLiteral("x") : QStringLiteral("y"), along = k == 0 ? a : b;
+                v[k][0] = define(p + QStringLiteral("v") + c, velocity, tr("particle velocity, %1 component (its real part)").arg(along), K::Derived, f,
+                                 [h, rho](PointEvaluator& e) {
+                                     const double w = 2 * M_PI * e.frequency();
+                                     return w > 0 ? -e.value(h) / (w * e.value(rho)) : NaN;
+                                 });
+                v[k][1] = define(p + QStringLiteral("v") + c + QStringLiteral("_im"), velocity, tr("particle velocity, %1 component, its imaginary part").arg(along),
+                                 K::Derived, f, [g, rho](PointEvaluator& e) {
+                                     const double w = 2 * M_PI * e.frequency();
+                                     return w > 0 ? e.value(g) / (w * e.value(rho)) : NaN;
+                                 });
+            }
+            for (int k = 0; k < 2; ++k) {
+                const int vr = v[k][0], vi = v[k][1];
+                define(p + QStringLiteral("I") + (k == 0 ? QStringLiteral("x") : QStringLiteral("y")), intensity,
+                       tr("sound intensity, %1 component: ½ Re(p v*), its time average").arg(k == 0 ? a : b), K::Derived, f,
+                       [pr, pi, vr, vi](PointEvaluator& e) { return 0.5 * (e.value(pr) * e.value(vr) + e.value(pi) * e.value(vi)); });
+            }
+            const int vx = v[0][0], vxi = v[0][1], vy = v[1][0], vyi = v[1][1];
+            define(p + QStringLiteral("vabs"), velocity, tr("particle velocity's amplitude"), K::Derived, f, [vx, vxi, vy, vyi](PointEvaluator& e) {
+                return std::sqrt(e.value(vx) * e.value(vx) + e.value(vxi) * e.value(vxi) + e.value(vy) * e.value(vy) + e.value(vyi) * e.value(vyi));
+            });
+            continue;
+        }
         if (field.type == QLatin1String("magnetic")) {
             const QString A = field.variable;
             const QString im = QStringLiteral("_im");
@@ -1781,6 +1862,12 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             const int ne = define(p + QStringLiteral("normE"), efield, tr("electric field, norm"), K::GradNorm, f);
             auto zeroIfNaN = [](double v) { return std::isfinite(v) ? v : 0.0; };
             if (field.type == QLatin1String("electrostatics")) {
+                // (Its imaginary parts: solved with a piezoelectric solid in
+                // the frequency domain; nought otherwise.)
+                component(p + QStringLiteral("V_im"), Dim::voltage(), tr("electric potential, its imaginary part (the frequency domain's, with a piezoelectric solid)"),
+                          K::Value, f, 1);
+                component(p + QStringLiteral("Ex_im"), efield, tr("electric field, x component, its imaginary part (the frequency domain's)"), K::GradX, f, 1);
+                component(p + QStringLiteral("Ey_im"), efield, tr("electric field, y component, its imaginary part (the frequency domain's)"), K::GradY, f, 1);
                 coefficient(p + QStringLiteral("epsr"), Dim(), tr("relative permittivity (where it is a tensor, the mean of its xx and yy)"), f, QString());
                 const std::array<int, 4> er = tensor(QStringLiteral("epsr"), Dim(), tr("relative permittivity"));
                 coefficient(p + QStringLiteral("tand"), Dim(), tr("loss tangent (its material's)"), f, QStringLiteral("tand"));
@@ -3838,6 +3925,18 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
     const bool sweep = node.flag(QStringLiteral("sweep"));
     std::vector<int> all;
     for (int i = 0; i < int(st.problems.size()); ++i) all.push_back(i);
+    // A physics another solves with its own as one system (a piezoelectric
+    // solid's electrostatics, a fluid on a solid): at each frequency but
+    // nought given to it, not solved on its own - solved in turn, the two did
+    // not converge near a resonance, and the potential's imaginary part was
+    // lost.
+    std::vector<std::pair<int, int>> together;
+    for (int i = 0; i < int(st.problems.size()); ++i) {
+        if (!st.problems[std::size_t(i)]->harmonic()) continue;
+        for (const QString& tag : st.problems[std::size_t(i)]->solvesWith())
+            for (int j = 0; j < int(st.problems.size()); ++j)
+                if (j != i && st.problems[std::size_t(j)]->field().tag == tag) together.emplace_back(i, j);
+    }
     for (std::size_t k = 0; k < frequencies.size(); ++k) {
         const double f = frequencies[k];
         if (!tell(double(k) / double(frequencies.size()), tr("%1: f = %2").arg(node.name(), formatQuantity(f, Dim::of(0, 0, -1))))) {
@@ -3854,17 +3953,25 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
             }
             return o;
         };
-        QString failed;
-        if (!solveTogether(st, all, optionsOf, false, &failed)) {
-            if (failed.contains(QLatin1String("did not converge"))) *warnings << failed;
-            else {
-                *error = failed;
-                return false;
+        std::vector<int> subset = all;
+        for (const auto& [i, j] : together) st.problems[std::size_t(i)]->coupleWith(nullptr);
+        if (f > 0)
+            for (const auto& [i, j] : together) {
+                st.problems[std::size_t(i)]->coupleWith(st.problems[std::size_t(j)].get());
+                subset.erase(std::remove(subset.begin(), subset.end(), j), subset.end());
             }
+        QString failed;
+        const bool solved = solveTogether(st, subset, optionsOf, false, &failed);
+        if (!solved && !failed.contains(QLatin1String("did not converge"))) {
+            for (const auto& [i, j] : together) st.problems[std::size_t(i)]->coupleWith(nullptr);
+            *error = failed;
+            return false;
         }
+        if (!solved) *warnings << failed;
         for (auto& p : st.problems) p->setGlobals();
         s.addSnapshot();
     }
+    for (const auto& [i, j] : together) st.problems[std::size_t(i)]->coupleWith(nullptr);
     s.log << tr("%1: %2 frequencies, from %3 to %4")
                  .arg(node.name())
                  .arg(frequencies.size())

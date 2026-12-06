@@ -3970,6 +3970,15 @@ void MultiphysicsDoc::addDefaultPlots(const QString& study)
             plot(g2, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".p")}, {"colors", QStringLiteral("coolwarm")}});
             plot(g2, QStringLiteral("contour"), {{"expression", t + QStringLiteral(".p")}, {"levels", 15}});
             place(g2);
+        } else if (f.type == QLatin1String("acoustics")) {
+            // Its pressure in phase (the wave), its level.
+            Node g = group(tr("Acoustic Pressure (%1)").arg(t));
+            plot(g, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".p")}, {"colors", QStringLiteral("coolwarm")}});
+            place(g);
+            Node g2 = group(tr("Sound Pressure Level (%1)").arg(t));
+            plot(g2, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".Lp")}, {"colors", QStringLiteral("rainbow")}});
+            plot(g2, QStringLiteral("contour"), {{"expression", t + QStringLiteral(".Lp")}, {"levels", 12}});
+            place(g2);
         } else if (f.type == QLatin1String("modes")) {
             // A mode's electric field (its transverse part as arrows) and the
             // power it carries.
@@ -4142,6 +4151,8 @@ void MultiphysicsDoc::addDefaultPlots(const QString& study)
                 chief = {t + QStringLiteral("Umax")};
                 for (const Variable& g : sol->globals())
                     if (g.name.startsWith(t + QStringLiteral("Q_"))) chief << g.name;
+            } else if (f.type == QLatin1String("acoustics")) {
+                chief = {t + QStringLiteral("pmax"), t + QStringLiteral("Pout")};
             } else if (f.type == QLatin1String("modes")) {
                 chief = {t + QStringLiteral("neff")};
             } else if (f.type == QLatin1String("resonator")) {

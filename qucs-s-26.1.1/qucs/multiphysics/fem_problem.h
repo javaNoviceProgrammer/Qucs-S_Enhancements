@@ -353,6 +353,56 @@ public:
     virtual bool converged() const { return true; }
     /// Whether it has a frequency domain (magnetic fields' eddy currents).
     virtual bool harmonic() const { return false; }
+    /// The physics it solves with its own as one system in the frequency
+    /// domain (a piezoelectric solid's electrostatics, the fluid of an
+    /// Acoustic-Structure Boundary): their tags. Given them (coupleWith,
+    /// one by one; null: none again) before each frequency, it solves them
+    /// too, and the step does not.
+    virtual QStringList solvesWith() const { return {}; }
+    virtual void coupleWith(Problem* other) { (void)other; }
+    /// Its equations as they stand at angular frequency \a w (given), for
+    /// another that solves them with its own, [A, C; Cᵀ, B] [u; φ] = [F; b]
+    /// - one symmetric system: by degree of freedom its equation (below 0:
+    /// none; -3 a fixed value, \a fixed's), B's entries and b, what is on
+    /// the right less the fixed values' columns - and C where it knows it
+    /// (\a coupling: the other's degree of freedom, component * n + node,
+    /// its own, the value; empty: the other's to know - a piezoelectric
+    /// solid's e). Sources of the other's field (a piezoelectric
+    /// polarization) left out. False and why: it cannot be.
+    struct Block {
+        double w = 0;
+        const Space* space = nullptr;
+        int neq = 0;
+        std::vector<int> eq;
+        std::vector<std::complex<double>> fixed;
+        struct Entry {
+            int row, col;
+            std::complex<double> value;
+        };
+        std::vector<Entry> entries;
+        std::vector<std::complex<double>> rhs;
+        struct Coupling {
+            int other, own;
+            double value;
+        };
+        std::vector<Coupling> coupling;
+    };
+    virtual bool block(Block* out, QString* error)
+    {
+        (void)out;
+        *error = tr("%1 cannot be solved with another physics").arg(field().tag);
+        return false;
+    }
+    /// Its field as that other solved it, complex (\a value by degree of
+    /// freedom), with the coupling's part of its block's rows at each
+    /// degree of freedom, Cᵀu (a terminal's charge from it), at angular
+    /// frequency \a w.
+    virtual void takeSolved(const std::vector<std::complex<double>>& value, const std::vector<std::complex<double>>& reaction, double w)
+    {
+        (void)value;
+        (void)reaction;
+        (void)w;
+    }
     /// Whether it is a mode analysis (its field a mode of the cross-section).
     virtual bool modal() const { return false; }
     /// A mode analysis at the solution's frequency: \a count modes nearest

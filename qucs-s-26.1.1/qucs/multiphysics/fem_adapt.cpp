@@ -376,7 +376,8 @@ void fieldIndicator(const Solution& s, int fi, std::vector<double>& out, Refinem
         said->without << tr("%1: no field on the mesh").arg(f.tag);
         return;
     }
-    if (f.line || f.along || f.unknowns >= 0) {
+    // (Not by its unknowns: an electrostatics at rest counts its own once.)
+    if (f.line || f.along) {
         said->without << tr("%1: solved along a line, not on the triangles").arg(f.tag);
         return;
     }
