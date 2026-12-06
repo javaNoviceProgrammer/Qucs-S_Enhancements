@@ -182,6 +182,16 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports);
 /// of 400 µm each, short of the some 450 µm ..."), the S they are cascaded
 /// by long after the solve's warnings are gone.
 QStringList shortFeedNotes(const FullWave& solved);
+/// What a file of \a solved's S says of its ports: where each reference
+/// plane is ("The reference planes: ...") and shortFeedNotes() - written
+/// with the tab's Touchstone and with each point of a sweep's.
+QStringList deembeddingNotes(const FullWave& solved);
+/// A solve's warnings of its de-embedded ports whose feeds run straight
+/// shorter than their own fields reach, one for each group of them whose
+/// feed, reach and kind read alike: \a beside says, port by port, a feed
+/// coplanar or returning beside it - held to its strips' reach - rather
+/// than alone over a ground (deembedded()).
+QStringList shortFeedWarnings(const FullWave& solved, const QList<bool>& beside);
 
 /// \a x to \a figures significant figures, whole where it has more before
 /// the point - a line losing -1020 dB/m, not "-1.02e+03" -, judged as

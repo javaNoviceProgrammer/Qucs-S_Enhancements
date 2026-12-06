@@ -11,6 +11,7 @@
  */
 #include "rf25_optimize.h"
 
+#include "rf25_deembed.h"
 #include "rf25_sparams.h"
 
 #include <QCoreApplication>
@@ -609,6 +610,7 @@ QJsonObject SweepResult::toJson() const
             r.insert(QStringLiteral("references"), numbers(p.references));
             r.insert(QStringLiteral("s"), complexRows(p.s));
             r.insert(QStringLiteral("z"), complexRows(p.z));
+            if (!p.said.isEmpty()) r.insert(QStringLiteral("said"), QJsonArray::fromStringList(p.said));
         }
         rows.append(r);
     }
@@ -641,6 +643,7 @@ SweepResult SweepResult::fromJson(const QJsonObject& o)
         point.references = numbersOf(p.value(QStringLiteral("references")).toArray());
         point.s = complexOf(p.value(QStringLiteral("s")).toArray());
         point.z = complexOf(p.value(QStringLiteral("z")).toArray());
+        for (const QJsonValue& n : p.value(QStringLiteral("said")).toArray()) point.said << n.toString();
         r.points << point;
     }
     return r;
@@ -753,6 +756,7 @@ SweepResult runSweep(const Model& model, std::shared_ptr<const qucs_s::layout::L
             point.references = solution.wave->references;
             point.s = solution.wave->s;
             point.z = solution.wave->z;
+            point.said = deembeddingNotes(*solution.wave);
         }
     };
     const int parallel = std::max(1, plan.parallel);

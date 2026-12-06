@@ -1711,6 +1711,80 @@ private slots:
     // its feeds 50 µm long over a ground 305 µm down, came out de-embedded
     // giving back 16 times what it was given. A feed of 50 µm into a pad on
     // 100 µm of alumina is said not to be trusted; one of 600 µm is not.
+    // Ports whose feeds are short alike - kind, feed and reach - said once,
+    // naming each of them; any that differs in one said apart.
+    void shortFeedsAreSaidOnceOfThePortsAlike()
+    {
+        rf::FullWave w;
+        w.portNames = QStringList{QStringLiteral("P1"), QStringLiteral("P2"), QStringLiteral("P3"), QStringLiteral("P4")};
+        rf::PortDeembedding d;
+        d.done = d.calibrated = true;
+        d.feedLength = 200;
+        d.reach = 298;
+        w.deembedding = {d, d, d, d};
+        const QList<bool> coplanar = {true, true, true, true};
+        // (Four alike: every name, not the first and the last.)
+        QCOMPARE(rf::shortFeedNotes(w).size(), 1);
+        QVERIFY2(rf::shortFeedNotes(w).first().startsWith(QStringLiteral("P1, P2, P3 and P4 de-embedded on feeds of 200 µm each")),
+                 qPrintable(rf::shortFeedNotes(w).join(" | ")));
+        QStringList said = rf::shortFeedWarnings(w, coplanar);
+        QVERIFY2(said.size() == 1 && said.first().startsWith(QStringLiteral("P1's, P2's, P3's and P4's feeds each run straight for 200 µm")),
+                 qPrintable(said.join(" | ")));
+        // (Of two kinds, alike in feed and reach: each kind in its own
+        //  words, not one group said as the first's.)
+        said = rf::shortFeedWarnings(w, {true, false, true, false});
+        QVERIFY2(said.size() == 2 && said.at(0).startsWith(QStringLiteral("P1's and P3's feeds each run straight for"))
+                     && said.at(1).startsWith(QStringLiteral("P2's and P4's feeds are each as wide as their faces")),
+                 qPrintable(said.join(" | ")));
+        // (Alike in feed, its reach not: said with its own reach.)
+        {
+            rf::FullWave reaches = w;
+            reaches.deembedding[1].reach = 450;
+            said = rf::shortFeedWarnings(reaches, coplanar);
+            QVERIFY2(said.size() == 2 && said.at(0).startsWith(QStringLiteral("P1's, P3's and P4's feeds"))
+                         && said.at(0).contains(QStringLiteral("of the some 298 µm"))
+                         && said.at(1).startsWith(QStringLiteral("P2's feed runs straight for 200 µm"))
+                         && said.at(1).contains(QStringLiteral("of the some 450 µm")),
+                     qPrintable(said.join(" | ")));
+            const QStringList notes = rf::shortFeedNotes(reaches);
+            QVERIFY2(notes.size() == 2 && notes.at(0).startsWith(QStringLiteral("P1, P3 and P4 de-embedded"))
+                         && notes.at(1).startsWith(QStringLiteral("P2 de-embedded on a feed of 200 µm, short of the some 450 µm")),
+                     qPrintable(notes.join(" | ")));
+        }
+        // (P1 and P4 alike with P2 and P3 between them, each of those its
+        //  own: three, the first's group first.)
+        {
+            rf::FullWave apart = w;
+            apart.deembedding[1].reach = 450;
+            apart.deembedding[2].feedLength = 100;
+            const QStringList notes = rf::shortFeedNotes(apart);
+            QVERIFY2(notes.size() == 3 && notes.at(0).startsWith(QStringLiteral("P1 and P4 de-embedded"))
+                         && notes.at(1).startsWith(QStringLiteral("P2 ")) && notes.at(2).startsWith(QStringLiteral("P3 de-embedded on a feed of 100 µm")),
+                     qPrintable(notes.join(" | ")));
+        }
+        // (Feeds printed alike are alike.)
+        {
+            rf::FullWave near = w;
+            near.deembedding[0].feedLength = 200.04;
+            near.deembedding[1].feedLength = 199.96;
+            QCOMPARE(rf::shortFeedNotes(near).size(), 1);
+        }
+        // (None short: a feed as long as its reach, one not looked at, a
+        //  reach of nought, a port not calibrated, one not de-embedded.)
+        for (int k = 0; k < 5; ++k) {
+            rf::FullWave none;
+            none.portNames = QStringList{QStringLiteral("P1")};
+            none.deembedding = {d};
+            rf::PortDeembedding& one = none.deembedding[0];
+            if (k == 0) one.feedLength = one.reach;
+            if (k == 1) one.feedLength = -1;
+            if (k == 2) one.reach = 0;
+            if (k == 3) one.calibrated = false;
+            if (k == 4) one.done = false;
+            QVERIFY2(rf::shortFeedNotes(none).isEmpty() && rf::shortFeedWarnings(none, {true}).isEmpty(), qPrintable(QString::number(k)));
+        }
+    }
+
     void aFeedShorterThanItsPortsFieldIsSaid()
     {
         const bool slow = slowBuild();
