@@ -136,6 +136,15 @@ private slots:
         QVERIFY2(c.warnings.join(' ').contains(QStringLiteral("hardly differ")), qPrintable(c.warnings.join(" | ")));
         // (The lines not taken, corrected, are matched lines.)
         for (const double r : c.residual) QVERIFY(r < 1e-8);
+        // A sweep with a point at 0 Hz first: each frequency's gamma all
+        // the same, the first above it among them.
+        QList<double> fromNought = f;
+        fromNought.prepend(0);
+        const rf::TrlCalibration n = rf::calibrateTrl(standards(fromNought, {0.5e-3, 2e-3}, cd(0.95, -0.15), false), 6.5);
+        QVERIFY2(n.ok(), qPrintable(n.problems.join(" | ")));
+        for (int k = 1; k < fromNought.size(); ++k)
+            QVERIFY2(std::abs(n.gamma.at(k) - gammaAt(fromNought.at(k))) < 1e-6 * std::abs(gammaAt(fromNought.at(k))),
+                     qPrintable(QStringLiteral("%1 GHz: %2 + %3j").arg(fromNought.at(k) / 1e9).arg(n.gamma.at(k).real()).arg(n.gamma.at(k).imag())));
     }
 
     // A line half a wave longer than the thru at 20 GHz tells nothing

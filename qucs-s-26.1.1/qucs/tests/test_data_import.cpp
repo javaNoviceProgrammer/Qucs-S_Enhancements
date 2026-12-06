@@ -443,6 +443,48 @@ private slots:
         QVERIFY2(why.isEmpty(), qPrintable(why));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("their reference 75 Ohm")),
                  qPrintable(d.notes.join(QLatin1Char(' '))));
+        // A [Reference] shorter than the ports, ended by the next keyword: the
+        // data read whole from [Network Data], the list said and the option
+        // line's R taken - not the first frequency read as port 2's reference
+        // and every number after it one off (one point at 0.5 GHz, S22 2j).
+        const auto v2Points = [](const QByteArray& reference) {
+            QByteArray text = "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 2\n" + reference + "[Network Data]\n";
+            for (int k = 1; k <= 5; ++k)
+                text += QByteArray::number(k) + " " + QByteArray::number(0.5 - 0.05 * k) + " 0 0.9 0 0.9 0 0.2 0\n";
+            return text + "[End]\n";
+        };
+        why.clear();
+        d = read(write("shortref.s2p", v2Points("[Reference] 50\n")), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9, 2e9, 3e9, 4e9, 5e9}));
+        QCOMPARE(find(d, "S[2,2]")->re, (QVector<double>{0.2, 0.2, 0.2, 0.2, 0.2}));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("gives 1 value(s) for 2 port(s)")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        // Longer than the ports: said, and the option line's R taken.
+        why.clear();
+        d = read(write("longref.s2p", v2Points("[Reference] 50 50 75\n")), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(find(d, "frequency")->re.size(), 5);
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("gives 3 value(s) for 2 port(s)")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("their reference 50 Ohm")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        // A port's reference of nought among unlike ones: said, as a single one is.
+        why.clear();
+        d = read(write("zeroref.s2p", v2Points("[Reference] 50 0\n")), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("Port 2's reference impedance is 0 Ohm")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        // R with no number: Touchstone's 50 Ohm, and no unit named is GHz -
+        // not refused as an unknown word.
+        why.clear();
+        d = read(write("bareR.s1p", "# S RI R\n1 0.1 0\n"), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9}));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("its reference 50 Ohm")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        // Mixed-mode terms are modes, not ports: refused, not read as S[i,j].
+        why.clear();
+        d = read(write("mixed.s4p", "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 4\n[Reference] 50 50 50 50\n"
+                                    "[Mixed-Mode Order] D1,2 D3,4 C1,2 C3,4\n[Network Data]\n1 0.1 0 0.2 0 0.3 0 0.4 0\n"
+                                    "0.1 0 0.2 0 0.3 0 0.4 0\n0.1 0 0.2 0 0.3 0 0.4 0\n0.1 0 0.2 0 0.3 0 0.4 0\n[End]\n"),
+                 {}, &why);
+        QVERIFY2(why.contains(QStringLiteral("mixed-mode")), qPrintable(why));
         // No option line at all: the standard's defaults, and said so.
         why.clear();
         d = read(write("bare.s2p", "1 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n2 0.11 0.21 0.31 0.41 0.51 0.61 0.71 0.81\n"), {}, &why);

@@ -189,12 +189,17 @@ StackWritten hfssStackupOf(const Model& model, const QString& name, const QStrin
         if (l.variant == QLatin1String("metal") && l.sigma > 0) {
             QString why;
             const QList<double> sweep = studySweep(model, &why);
-            const double f = !sweep.isEmpty() && sweep.first() > 0 ? sweep.first() : 1e9;
+            // (Its lowest frequency above nought, as the HFSS export takes:
+            //  a sweep from 0 Hz took 1 GHz, and said it was the bottom of
+            //  the sweep.)
+            const auto above = std::find_if(sweep.cbegin(), sweep.cend(), [](double at) { return at > 0; });
+            const double f = above != sweep.cend() ? *above : 1e9;
             g.thickness = 5 * std::sqrt(1 / (M_PI * f * 4e-7 * M_PI * l.sigma));
             g.material = material(g.name, 1, 0, l.sigma);
             out.notes << tr("%1: a metal plane, %2 µm thick here, five skin depths at %3 GHz%4.")
                              .arg(g.name, um(g.thickness), num(f / 1e9),
-                                  sweep.isEmpty() ? tr(" (the study asks for no frequency)") : tr(", the bottom of the study's sweep"));
+                                  above == sweep.cend() ? tr(" (the study asks for no frequency above nought)")
+                                                        : tr(", the bottom of the study's sweep above nought"));
         } else if (l.variant == QLatin1String("impedance") && l.sigma > 0) {
             g.thickness = 1e-6;
             g.material = material(g.name, 1, 0, 1 / (l.sigma * g.thickness));
