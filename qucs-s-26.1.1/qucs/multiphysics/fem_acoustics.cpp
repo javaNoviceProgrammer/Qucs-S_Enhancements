@@ -506,7 +506,12 @@ bool AcousticProblem::block(Block* out, QString* error)
     out->fixed = a_fixed;
     out->entries.clear();
     out->entries.reserve(trip.size());
-    for (const Eigen::Triplet<cd>& t : trip) out->entries.push_back({int(t.row()), int(t.col()), t.value() / w2});
+    out->lossless = true;
+    for (const Eigen::Triplet<cd>& t : trip) {
+        out->entries.push_back({int(t.row()), int(t.col()), t.value() / w2});
+        // (No loss anywhere: its matrix real, as solve() judges it.)
+        if (t.value().imag() != 0) out->lossless = false;
+    }
     out->rhs.assign(F.size(), 0.0);
     for (std::size_t q = 0; q < F.size(); ++q) out->rhs[q] = F[q] / w2;
     // The coupling on its Acoustic-Structure Boundaries: the solid pushed by

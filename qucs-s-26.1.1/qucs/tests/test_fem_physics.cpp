@@ -1227,6 +1227,52 @@ void TestFemPhysics::losslessResonance()
     const Run lossy = duct(resonance, QStringLiteral(R"("eta": "1e-3", )"));
     QVERIFY2(lossy.error.isEmpty(), qPrintable(lossy.error));
     QVERIFY(std::isfinite(global(lossy, QStringLiteral("acpr.pmax"))));
+    // The same duct in a fluid solved with a damped steel slab (η 0.01)
+    // under another column of its air: the duct's resonance out of the
+    // coupling's reach, undamped whatever the slab's loss - refused too,
+    // the fluid named.
+    auto coupled = [](double f) {
+        return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+          "geometry": [{"type": "rectangle", "name": "slab", "size": ["20", "10"]},
+                       {"type": "rectangle", "name": "column", "position": ["0", "10"], "size": ["20", "30"]},
+                       {"type": "rectangle", "name": "duct", "position": ["0", "100"], "size": ["500", "20"]}],
+          "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0.3", "rho": "7850[kg/m^3]", "selection": {"only": ["slab"]}},
+                        {"label": "air", "material": "Air", "selection": {"only": ["column", "duct"]}}],
+          "physics": [{"type": "solid", "tag": "solid", "selection": {"only": ["slab"]}, "features": [
+                         {"type": "damping", "kind": "loss", "eta": "0.01", "selection": {"all": true}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "left"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "bottom"}}]},
+                      {"type": "acoustics", "tag": "acpr", "selection": {"only": ["column", "duct"]}, "features": [
+                         {"type": "model", "selection": {"all": true}},
+                         {"type": "structure", "solid": "solid", "selection": {"between": [["slab"], ["column"]]}},
+                         {"type": "velocity", "vn": "1[mm/s]", "selection": {"of": ["duct"], "side": "left"}}]}],
+          "mesh": {"size": "coarse", "features": [{"type": "size", "level": "domain", "selection": {"only": ["duct"]}, "hmax": "20"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%1[Hz]"}]}]})json")
+                                 .arg(f, 0, 'g', 17)
+                                 .toUtf8()));
+    };
+    auto signAt = [](const Run& r) { return at(r, QStringLiteral("acpr.p_im"), {5, 110}) > 0; };
+    lo = 330;
+    hi = 356;
+    const Run c0 = coupled(lo), c1 = coupled(hi);
+    QVERIFY2(c0.error.isEmpty() && c1.error.isEmpty(), qPrintable(c0.error + c1.error));
+    QVERIFY2(c0.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with acpr")), qPrintable(c0.solution->log.join(QLatin1Char('\n'))));
+    const bool under = signAt(c0);
+    QVERIFY(signAt(c1) != under);
+    refused.clear();
+    for (int i = 0; i < 80 && refused.isEmpty(); ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (mid <= lo || mid >= hi) break;
+        const Run r = coupled(mid);
+        if (!r.error.isEmpty()) {
+            refused = r.error;
+            qInfo("on the slab, refused at %.17g Hz (step %d): %s", mid, i, qPrintable(r.error));
+            break;
+        }
+        (signAt(r) == under ? lo : hi) = mid;
+    }
+    QVERIFY2(refused.contains(QLatin1String("singular to rounding")) && refused.contains(QLatin1String("no loss in acpr")),
+             qPrintable(QStringLiteral("not refused, [%1, %2] Hz: %3").arg(lo, 0, 'g', 17).arg(hi, 0, 'g', 17).arg(refused)));
 }
 
 void TestFemPhysics::solidMassNeeded()
