@@ -41,6 +41,19 @@ QString tr(const char* text)
     return QCoreApplication::translate("qucs_s::rf25", text);
 }
 
+/// Np/m: about how far the line's attenuation read from \a cal's strips at
+/// its \a k-th frequency may be off - their residual there over the line
+/// between the two it is read from (the shorter strip's between its ends'
+/// first vias, of the strips taken there). A residual is a part of the
+/// line's chain matrix, and so of e^(gamma l) over that line.
+double alphaWithinOf(const Calibration& cal, int k)
+{
+    const double ends = cal.strip - cal.length;   // the layout's units: both ends' first vias in
+    const double strip = k < cal.stripAt.size() ? cal.stripAt.at(k) : cal.strip;
+    const double between = (strip - ends) * cal.unit;
+    return between > 0 && k < cal.residual.size() ? cal.residual.at(k) / between : 0.0;
+}
+
 constexpr double kMu0 = 4e-7 * M_PI;
 constexpr double kC0 = 299792458.0;   ///< m/s
 /// k0 h at the top frequency past which a microstrip feed's strips shorter
@@ -515,7 +528,16 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
         meetingAt = out.warnings.size();
         out.warnings << meetingLine(made);
     }
-    if (!feed.coplanar) out.reach = 4 * h / micrometre + width;
+    // (A coplanar feed's the strips' own: half the length made - four of
+    //  its signal and gaps and its width with no plane under it, four
+    //  heights and its width over one. The two ports at a line's ends
+    //  nearer than that meet as the strips' do: a coplanar line 50 µm wide
+    //  in gaps of 25 µm on 254 µm of alumina, its reach 450 µm, 400 µm of it
+    //  de-embedded read eps_eff 0.5 % high and its loss 30 % low at 88 GHz,
+    //  ten of them in a chain 0.24 dB and 2.3 degrees off the line solved
+    //  whole, 300 µm gave back 0.6 % more than it was given, and from 500 µm
+    //  it read the line - and nothing was said of the 400.)
+    out.reach = feed.coplanar ? 0.5 * made : 4 * h / micrometre + width;
     const double offset = feed.offset();
     // Where the strips at that length are more than a dense solve takes on
     // this mesh - a coplanar feed's three conductors at eight cells across -
@@ -740,6 +762,7 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                         "line may leak: there the line's loss is as its strips read it, not taken as nought.")
                          .arg(base.leakFrom / 1e9, 0, 'g', 4);
     out.length = base.between;
+    out.unit = micrometre;
     out.strip = base.strip;
     out.third = base.third;
     for (const Strips& s : std::as_const(sets)) out.tried << s.strip;
@@ -843,8 +866,8 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                          .arg(out.residual.at(last) > kStripsAgree ? tr(" - neither to be trusted: the strips do not agree on one line there")
                                                                    : QString());
     else
-    out.lines << tr("At %1 GHz: the line %2 Ohm, eps_eff %3, %4 dB/m; the port's own discontinuity %5 fF at its face and "
-                    "%6 pH at the port%7.")
+    out.lines << tr("At %1 GHz: the line %2 Ohm, eps_eff %3, %4 dB/m (within some %8, its strips' residual over the line "
+                    "between them); the port's own discontinuity %5 fF at its face and %6 pH at the port%7.")
                      .arg(frequencies.at(last) / 1e9, 0, 'g', 4)
                      .arg(figuresText(out.impedance.at(last).real(), 4))
                      .arg(figuresText(std::pow(out.gamma.at(last).imag() * c0 / w, 2), 4))
@@ -852,7 +875,8 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                      .arg(figuresText(out.discontinuity.at(last)[2].imag() / w * 1e15, 3))
                      .arg(figuresText(out.discontinuity.at(last)[1].imag() / w * 1e12, 3))
                      .arg(out.residual.at(last) > kStripsAgree ? tr(" - neither to be trusted: the strips do not agree on one line there")
-                                                               : QString());
+                                                               : QString())
+                     .arg(figuresText(20 / std::log(10.0) * alphaWithinOf(out, last), 2));
     if (offFrom == 0)
         out.lines << tr("The three agree on one line between two ends alike over the sweep: the third differs from it by "
                         "%1 at most, at %2 GHz.")
@@ -1025,6 +1049,7 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                     said.strips = cal.tried;
                     said.third = 2 * cal.feed.offset() + cal.third;
                     said.reach = cal.reach;
+                    if (!given && f > 0) said.alphaWithin = alphaWithinOf(cal, i);
                 }
             }
         }
@@ -1150,7 +1175,19 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                                 .arg(said.offFrom / 1e9, 0, 'g', 4)
                                 .arg(said.worst, 0, 'g', 2)
                                 .arg(said.worstAt / 1e9, 0, 'g', 4);
-        if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach)
+        if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach && said.coplanar)
+            out.warnings << tr("%1's feed runs straight for %2 µm in from its face, %3 % of the some %4 µm its own field "
+                               "reaches along it - half its strips' length made, as they are held to: what lies past that, "
+                               "another port's own field where the line ends at one, is in what its strips found of the port "
+                               "alone, and its de-embedding is out by it - more as the feed is the shorter and the frequency "
+                               "the higher. A coplanar line with a reach of 450 µm, 400 µm of it de-embedded, read eps_eff "
+                               "0.5 % high and its loss 30 % low at 88 GHz; ten in a chain were 0.24 dB and 2.3 degrees off "
+                               "the line solved whole; 300 µm gave back more than it was given. A feed as long takes it out.")
+                                .arg(solved.portNames.at(p))
+                                .arg(micronsText(said.feedLength))
+                                .arg(int(std::round(100 * said.feedLength / said.reach)))
+                                .arg(micronsText(said.reach));
+        else if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach)
             // (How much it moves the answer is said by how short the feed is,
             //  not as "not to be trusted at any frequency": a spiral with feeds
             //  at nine tenths of the reach moved its L and Q by a few tenths of

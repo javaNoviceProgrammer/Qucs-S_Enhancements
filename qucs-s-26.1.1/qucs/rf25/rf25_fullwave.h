@@ -288,6 +288,11 @@ struct PortDeembedding {
     Complex impedance;         ///< the feed line's, Ohm, in the port's own voltage and current
     double epsEff = 0;         ///< its effective permittivity, (beta c0 / w)^2
     double alpha = 0;          ///< its attenuation, Np/m
+    /// Np/m: about how far alpha may be off - its strips' residual there
+    /// (Calibration::residual) over the line between the two they read it
+    /// from: 0.003 over 500 µm is some 50 dB/m. Nought where the line is a
+    /// given one, or at 0 Hz.
+    double alphaWithin = 0;
     double shuntC = 0;         ///< the port's own discontinuity: F at its face,
     double seriesL = 0;        ///< and H at the port
     /// At 0 Hz - a sweep of it alone -: the port's own discontinuity's
@@ -307,8 +312,8 @@ struct PortDeembedding {
     double third = 0;          ///< the third strip's, which checks the other two
     /// How far its feed runs straight from its face before the structure
     /// begins (below nought: not looked at), and how far its own field
-    /// reaches along it - four heights over the ground and its width (nought
-    /// for a coplanar feed) - the layout's units.
+    /// reaches along it - four heights over the ground and its width, a
+    /// coplanar feed's half its strips' length made - the layout's units.
     double feedLength = -1, reach = 0;
 };
 
