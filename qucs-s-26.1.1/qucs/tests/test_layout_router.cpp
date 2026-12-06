@@ -1442,6 +1442,74 @@ private slots:
         back.free_all();
     }
 
+    // The limit itself: a FlexPath of 8190 points stays a path, of 8191 its
+    // outline; a RobustPath is counted as gdstk writes it - its centre line
+    // sampled, four points to a straight segment - and outlined past the
+    // same; and a write that fails leaves every path a path all the same.
+    void aPathIsOutlinedFrom8191Points()
+    {
+        QTemporaryDir dir;
+        gdstk::Library lib = {};
+        lib.init("LIB", 1e-6, 1e-9);
+        auto* top = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+        top->name = gdstk::copy_string("TOP", nullptr);
+        lib.cell_array.append(top);
+        const auto zigzag = [](int i, double y0) { return gdstk::Vec2{double(i), y0 + (i % 2 == 0 ? 0.0 : 2.0)}; };
+        const auto flex = [&](int points, double y0) {
+            auto* p = static_cast<gdstk::FlexPath*>(gdstk::allocate_clear(sizeof(gdstk::FlexPath)));
+            p->num_elements = 1;
+            p->elements = static_cast<gdstk::FlexPathElement*>(gdstk::allocate_clear(sizeof(gdstk::FlexPathElement)));
+            p->init(zigzag(0, y0), 0.5, 0, 0.01, gdstk::make_tag(1, 0));
+            p->simple_path = true;
+            gdstk::Array<gdstk::Vec2> rest = {};
+            for (int i = 1; i < points; ++i) rest.append(zigzag(i, y0));
+            p->segment(rest, nullptr, nullptr, false);
+            rest.clear();
+            top->flexpath_array.append(p);
+            return p;
+        };
+        const auto robust = [&](int points, double y0) {
+            auto* p = static_cast<gdstk::RobustPath*>(gdstk::allocate_clear(sizeof(gdstk::RobustPath)));
+            p->init(zigzag(0, y0), 1, 0.5, 0, 0.01, 1000, gdstk::make_tag(2, 0));
+            p->simple_path = true;
+            for (int i = 1; i < points; ++i) p->segment(zigzag(i, y0), nullptr, nullptr, false);
+            top->robustpath_array.append(p);
+            return p;
+        };
+        QList<const bool*> simple;
+        simple << &flex(8190, 0)->simple_path << &flex(8191, 100)->simple_path << &robust(100, 200)->simple_path
+               << &robust(2100, 300)->simple_path;
+        const QString file = dir.filePath("limit.gds");
+        QString error;
+        QVERIFY2(writeLibrary(lib, file, &error), qPrintable(error));
+        for (const bool* s : simple) QVERIFY(*s);
+        // A write that fails - its temporary file's name a folder's -: the
+        // paths are paths again.
+        const QString blocked = dir.filePath("blocked.gds");
+        QVERIFY(QDir().mkpath(dir.filePath(".blocked.gds.routing")));
+        QVERIFY(!writeLibrary(lib, blocked, &error));
+        for (const bool* s : simple) QVERIFY(*s);
+        lib.free_all();
+        gdstk::ErrorCode e = gdstk::ErrorCode::NoError;
+        gdstk::Library back = gdstk::read_gds(QFile::encodeName(file).constData(), 0, 0, nullptr, &e);
+        QVERIFY(back.cell_array.count == 1);
+        const gdstk::Cell* read = back.cell_array[0];
+        // (The two kept as paths: the 8190-point FlexPath and the short
+        //  RobustPath, read back as paths of 8190 and of its centre line's.)
+        QCOMPARE(int(read->flexpath_array.count), 2);
+        QList<uint64_t> kept;
+        for (uint64_t k = 0; k < read->flexpath_array.count; ++k) kept << read->flexpath_array[k]->spine.point_array.count;
+        QVERIFY2(kept.contains(8190), qPrintable(QStringLiteral("%1, %2").arg(kept.value(0)).arg(kept.value(1))));
+        bool layer1 = false, layer2 = false;
+        for (uint64_t k = 0; k < read->polygon_array.count; ++k) {
+            QVERIFY(read->polygon_array[k]->point_array.count < 8190);
+            layer1 = layer1 || gdstk::get_layer(read->polygon_array[k]->tag) == 1;
+            layer2 = layer2 || gdstk::get_layer(read->polygon_array[k]->tag) == 2;
+        }
+        QVERIFY(layer1 && layer2);   // the 8191-point FlexPath's outline, and the long RobustPath's
+        back.free_all();
+    }
+
     void theTechnologyIsReadKeyByKey()
     {
         QString e;
