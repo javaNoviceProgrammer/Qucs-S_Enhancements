@@ -1361,6 +1361,45 @@ private slots:
         QVERIFY(report.replaced);
     }
 
+    // A polygon of more corners than GDSII's 8190 a boundary holds, saved:
+    // written in pieces under it, which every reader takes - not as one
+    // boundary over several XY records, which gdstk wrote and passed as no
+    // error of its own.
+    void aShapeOfManyCornersIsSavedInPieces()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("many.gds");
+        gdstk::Library lib = {};
+        lib.init("LIB", 1e-6, 1e-9);
+        auto* top = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+        top->name = gdstk::copy_string("TOP", nullptr);
+        lib.cell_array.append(top);
+        auto* disc = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
+        disc->tag = gdstk::make_tag(1, 0);
+        constexpr int kCorners = 8500;
+        for (int i = 0; i < kCorners; ++i) {
+            const double a = 2 * std::numbers::pi * i / kCorners;
+            disc->point_array.append(gdstk::Vec2{100 * std::cos(a), 100 * std::sin(a)});
+        }
+        top->polygon_array.append(disc);
+        QString error;
+        QVERIFY2(writeLibrary(lib, file, &error), qPrintable(error));
+        lib.free_all();
+        gdstk::ErrorCode e = gdstk::ErrorCode::NoError;
+        gdstk::Library back = gdstk::read_gds(QFile::encodeName(file).constData(), 0, 0, nullptr, &e);
+        QVERIFY(back.cell_array.count == 1);
+        const gdstk::Cell* read = back.cell_array[0];
+        QCOMPARE(int(read->polygon_array.count), 2);
+        double area = 0;
+        for (uint64_t k = 0; k < read->polygon_array.count; ++k) {
+            QVERIFY(read->polygon_array[k]->point_array.count < 8190);
+            area += std::abs(read->polygon_array[k]->area());
+        }
+        const double want = 0.5 * kCorners * 100 * 100 * std::sin(2 * std::numbers::pi / kCorners);
+        QVERIFY2(std::abs(area / want - 1) < 1e-6, qPrintable(QString::number(area / want - 1)));
+        back.free_all();
+    }
+
     void theTechnologyIsReadKeyByKey()
     {
         QString e;

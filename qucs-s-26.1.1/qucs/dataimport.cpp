@@ -755,12 +755,27 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
                          || w == QLatin1String("G"))
                     parameter = w;
                 else if (w == QLatin1String("MA") || w == QLatin1String("DB") || w == QLatin1String("RI")) format = w;
-                else if (w == QLatin1String("R") && i + 1 < words.size()) reference = words.at(++i).toDouble();
+                // (R with no number after it - "# S RI R" - says nothing of the
+                //  reference, which stays Touchstone's 50 Ohm; it was taken for
+                //  an unknown word, and the file refused as naming no unit.)
+                else if (w == QLatin1String("R")) {
+                    bool number = false;
+                    const double r = i + 1 < words.size() ? words.at(i + 1).toDouble(&number) : 0.0;
+                    if (number) {
+                        reference = r;
+                        ++i;
+                    }
+                }
                 else unitUnknown = true;   // (a word Touchstone's option line has not: "BANANA", "THZ")
             }
             continue;
         }
         if (line.startsWith(QLatin1Char('['))) {
+            // (A keyword ends [Reference]'s list, however short: "[Reference]
+            //  50" of a two-port then "[Network Data]" took the first point's
+            //  frequency for port 2's reference, and read every number after
+            //  it one off.)
+            referencesLeft = 0;
             const QString keyword = line.section(QLatin1Char(']'), 0, 0).mid(1).trimmed().toLower();
             const QString value = line.section(QLatin1Char(']'), 1).trimmed();
             if (keyword == QLatin1String("version")) version2 = true;
@@ -860,6 +875,13 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
     data->variables << x;
     for (const Variable& v : std::as_const(values)) data->variables << v;
     data->x = x.name;
+    // (A [Reference] of more or fewer values than ports is not the ports':
+    //  said, and the option line's R taken, as before [Reference] was read.)
+    if (!references.isEmpty() && references.size() != ports) {
+        data->notes << tr("Its [Reference] gives %1 value(s) for %2 port(s): the option line's %3 Ohm is taken for every port.")
+                           .arg(references.size()).arg(ports).arg(reference);
+        references.clear();
+    }
     const bool referencesAlike = std::all_of(references.cbegin(), references.cend(), [&](double r) { return r == references.first(); });
     if (!references.isEmpty() && referencesAlike) reference = references.first();
     if (references.isEmpty() || referencesAlike)
@@ -869,6 +891,11 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
         QStringList each;
         for (const double r : std::as_const(references)) each << QString::number(r);
         data->notes << tr("%1 parameters of %2 ports, their references %3 Ohm in turn.").arg(parameter).arg(ports).arg(each.join(QStringLiteral(", ")));
+        // (One of them nought or less, as a single one is said below.)
+        for (int p = 0; p < references.size(); ++p)
+            if (!(references.at(p) > 0))
+                data->notes << tr("Port %1's reference impedance is %2 Ohm, which no conversion from %3 parameters can divide by.")
+                                   .arg(p + 1).arg(references.at(p)).arg(parameter);
     }
     data->notes << tr("%1 point(s), %2 to %3 Hz.").arg(x.re.size()).arg(x.re.first()).arg(x.re.last());
     // What was left where the frequency stopped rising. A two-port's noise

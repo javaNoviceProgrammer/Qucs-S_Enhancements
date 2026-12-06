@@ -269,6 +269,13 @@ void TestRf25Stack::groundsAndLidsGoThereAndBack()
     const StackWritten w = hfssStackupOf(modelOf(twoMetals(metal)));
     const double delta = std::sqrt(1 / (M_PI * 2e9 * 4e-7 * M_PI * 5.8e7));
     QVERIFY(w.text.contains(QStringLiteral("Name=\"Plane\" Thickness=\"%1\"").arg(QString::number(5 * delta * 1e6, 'g', 12))));
+    // A sweep from 0 Hz, every 2 GHz: its lowest frequency above nought,
+    // the same plane - not 1 GHz, said to be the bottom of the sweep.
+    QString fromNought = twoMetals(metal);
+    fromNought.replace(QStringLiteral(R"("from": "2[GHz]", "to": "20[GHz]")"), QStringLiteral(R"("from": "0", "to": "18[GHz]")"));
+    const StackWritten n = hfssStackupOf(modelOf(fromNought));
+    QVERIFY2(n.text.contains(QStringLiteral("Name=\"Plane\" Thickness=\"%1\"").arg(QString::number(5 * delta * 1e6, 'g', 12))), qPrintable(n.notes.join(QLatin1Char(' '))));
+    QVERIFY2(n.notes.join(QLatin1Char(' ')).contains(QLatin1String("at 2 GHz, the bottom of the study's sweep above nought")), qPrintable(n.notes.join(QLatin1Char(' '))));
     // A surface impedance is a sheet of what gives it, and back a metal plane.
     const Model impedance = modelOf(twoMetals(QStringLiteral(R"({"type": "rf_ground", "tag": "g", "label": "GND", "properties": {"kind": "impedance", "impedance": "0.02"}})")));
     const Stack back = readBack(hfssStackupOf(impedance).text, StackFormat::Hfss).stack();

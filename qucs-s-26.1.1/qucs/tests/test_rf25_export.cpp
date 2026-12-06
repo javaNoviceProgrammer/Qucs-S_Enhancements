@@ -176,7 +176,7 @@ private slots:
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        for (const int corners : {8000, 20000}) {
+        for (const int corners : {8000, 8500, 20000}) {
             rf::LayoutExport e;
             rf::ExportedShape disc;
             disc.layer = QStringLiteral("M1");
@@ -205,7 +205,9 @@ private slots:
             const std::shared_ptr<qucs_s::layout::Layout> file = qucs_s::layout::read(path, &why);
             QVERIFY2(file && file->cells.size() == 1, qPrintable(why));
             const auto& cell = file->cells.first();
-            QCOMPARE(int(cell.shapes.size()), corners == 8000 ? 1 : 3);
+            // (8500: past the cut of 8000 and under GDSII's 8190, where a cut
+            //  too high would write it whole and refuse the file.)
+            QCOMPARE(int(cell.shapes.size()), corners == 8000 ? 1 : corners == 8500 ? 2 : 3);
             for (const auto& shape : cell.shapes) QVERIFY(shape.count < 8190);
             const double disc0 = 0.5 * corners * 500 * 500 * std::sin(2 * M_PI / corners);
             QVERIFY2(std::abs(area / disc0 - 1) < 1e-6, qPrintable(QStringLiteral("%1 against %2").arg(area).arg(disc0)));

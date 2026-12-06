@@ -138,7 +138,12 @@ bool writeLibrary(gdstk::Library& lib, const QString& path, QString* error)
     const QString temporary = target.absolutePath() + QStringLiteral("/.") + target.fileName() + QStringLiteral(".routing");
     QFile::remove(temporary);
     const QByteArray tmp = QFile::encodeName(temporary);
-    const gdstk::ErrorCode e = isOasis(path) ? lib.write_oas(tmp.constData(), 0.001, 6, 0) : lib.write_gds(tmp.constData(), 0, nullptr);
+    // (A polygon past GDSII's 8190 corners a boundary cut into pieces under
+    //  it: written whole, it went out as one boundary over several XY
+    //  records, which the format has not and some readers refuse - and
+    //  gdstk's UnofficialSpecification is below what fatal() stops at.)
+    constexpr uint64_t kMostCorners = 8000;
+    const gdstk::ErrorCode e = isOasis(path) ? lib.write_oas(tmp.constData(), 0.001, 6, 0) : lib.write_gds(tmp.constData(), kMostCorners, nullptr);
     if (fatal(e) || !QFileInfo::exists(temporary)) {
         QFile::remove(temporary);
         *error = QStringLiteral("%1 could not be written (gdstk's error %2)").arg(target.fileName()).arg(int(e));
