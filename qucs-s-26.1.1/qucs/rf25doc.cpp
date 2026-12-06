@@ -2952,6 +2952,9 @@ bool RF25Doc::writeSweepTouchstones(const QString& tag, QStringList* written, QS
         QStringList comments{tr("RF 2.5D model %1, Parametric Sweep %2, point %3:").arg(model.fileName(), nameOf(*node)).arg(i + 1)};
         for (int a = 0; a < r.parameters && a < r.points.at(i).values.size(); ++a)
             comments << QStringLiteral("  %1 = %2 %3").arg(r.columns.at(a)).arg(r.points.at(i).values.at(a), 0, 'g', 9).arg(r.units.value(a));
+        // (Where its ports' planes are, and a feed of one shorter than its
+        //  field reaches - at this point's parameters, as solved.)
+        comments << r.points.at(i).said;
         const QString text = touchstoneOf(*w, 50, comments);
         if (text.isEmpty()) continue;
         const QString path = model.absoluteDir().absoluteFilePath(QStringLiteral("%1_%2.s%3p").arg(stem).arg(i + 1).arg(w->portNames.size()));
@@ -3449,53 +3452,10 @@ QString RF25Doc::exportText(const ExportRequest& what, QString* error) const
                        "the stack");
         for (const QString& line : a_fullWave->portsSaid) comments << line;
         comments << returnSharesOf(*a_fullWave);
-        // Where each reference plane is - a port's definition is where
-        // comparisons with other solvers go wrong.
-        QStringList planes;
-        for (int p = 0; p < a_fullWave->portNames.size(); ++p) {
-            const PortDeembedding d = a_fullWave->deembedding.value(p);
-            const QString name = a_fullWave->portNames.at(p);
-            const QString along = d.givenLine ? tr("along a given line of %1 Ohm, eps_eff %2")
-                                                    .arg(d.impedance.real(), 0, 'g', 4).arg(d.epsEff, 0, 'g', 4)
-                                              : tr("along its feed");
-            // (One that names its returns is a source between its cells and
-            //  theirs: a probe's own loop, its tips up to it, is not in it.)
-            if (!d.done && a_fullWave->namesReturns.value(p))
-                planes << tr("%1's at the cells it drives and those it returns through, a source between them: the probe's "
-                             "own loop not in it")
-                              .arg(name);
-            // (An edge port's stubs from its face in to its cells carry their
-            //  sheet's impedance, not their own field: its R's plane is at
-            //  the face, its reactance's still at the cells' centres -
-            //  addPortStubs().)
-            else if (!d.done && a_fullWave->faceWidths.value(p) > 0)
-                planes << tr("%1's at its face for its resistance - the way in to the centres of the cells it drives in "
-                             "its impedance - and at those centres for its reactance, its series L short by half its end "
-                             "cells")
-                              .arg(name);
-            else if (!d.done)
-                planes << tr("%1's at the centres of the cells it drives").arg(name);
-            // (Moved along its line from where the solve put it, an edge
-            //  port's alone having a De-embed: its face for R, the cells'
-            //  centres for the reactance.)
-            else if (!d.calibrated)
-                planes << tr("%1's %2 µm %3 from its face for its resistance and from the centres of the cells it drives "
-                             "for its reactance, %4, its own discontinuity left in")
-                              .arg(name)
-                              .arg(std::abs(d.shift) * 1e6, 0, 'g', 4)
-                              .arg(d.shift > 0 ? tr("in") : tr("out"), along);
-            else if (d.shift == 0)
-                planes << tr("%1's at its edge, its own discontinuity taken out").arg(name);
-            else
-                planes << tr("%1's %2 µm %3 from its edge %4, its own discontinuity taken out")
-                              .arg(name)
-                              .arg(std::abs(d.shift) * 1e6, 0, 'g', 4)
-                              .arg(d.shift > 0 ? tr("in") : tr("out"), along);
-        }
-        comments << tr("The reference planes: %1").arg(planes.join(QStringLiteral("; ")));
-        // (A port's feed shorter than its field reaches, said in the file
-        //  that is cascaded long after the solve's warnings are gone.)
-        comments << shortFeedNotes(*a_fullWave);
+        // Where each reference plane is, and a port's feed shorter than its
+        // field reaches - in the file that is cascaded long after the
+        // solve's warnings are gone.
+        comments << deembeddingNotes(*a_fullWave);
         for (const QString& line : a_waveNotes) comments << line;
         // A differential pair's modes are Touchstone 2.0's alone.
         if (what.mixed) {

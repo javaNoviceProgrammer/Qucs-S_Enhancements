@@ -3841,6 +3841,33 @@ private slots:
         QVERIFY(first.open(QIODevice::ReadOnly));
         const QString text = QString::fromUtf8(first.readAll());
         QVERIFY2(text.contains(QStringLiteral("w = 4e-05")) && text.contains(QStringLiteral("# ")), qPrintable(text.left(400)));
+        // Each point's file says where its ports' planes are and, P1
+        // de-embedded, whether its feed is shorter than its field reaches
+        // at that point: on 100 µm, a reach of 450 µm, the 300 µm line's
+        // is, the 1000 µm one's not. (Kept with the sweep's result, read
+        // back from it.)
+        QVERIFY(doc->editNode(doc->model().ports().children.front().tag,
+                              [](rf::Node& n) { n.props.insert(QStringLiteral("calibrate"), true); }, QStringLiteral("calibrate")));
+        QVERIFY(doc->editNode(tag, [](rf::Node& n) {
+            n.props.insert(QStringLiteral("parameters"), QJsonArray() << QJsonArray{"L", "", "", "", "", "300[um], 1000[um]"});
+        }, QStringLiteral("lengths")));
+        QVERIFY(doc->waitForPrepared(60000));
+        QVERIFY2(doc->runAnalysis(tag, &why), qPrintable(why));
+        QVERIFY(doc->waitForAnalysis(600000));
+        QCOMPARE(doc->sweepResult(tag).solved, 2);
+        written.clear();
+        QVERIFY2(doc->writeSweepTouchstones(tag, &written, &why), qPrintable(why));
+        QCOMPARE(written.size(), 2);
+        const auto fileText = [&](int i) {
+            QFile f(QFileInfo(file).absoluteDir().absoluteFilePath(written.at(i)));
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+        };
+        const QString shortOne = fileText(0), longOne = fileText(1);
+        QVERIFY2(shortOne.contains(QStringLiteral("! The reference planes: P1's at its edge, its own discontinuity taken out"))
+                     && shortOne.contains(QStringLiteral("! P1 de-embedded on a feed of ")) && shortOne.contains(QStringLiteral("short of the some 450 µm")),
+                 qPrintable(shortOne.left(1500)));
+        QVERIFY2(longOne.contains(QStringLiteral("! The reference planes: P1's at its edge")) && !longOne.contains(QStringLiteral(" de-embedded on ")),
+                 qPrintable(longOne.left(1500)));
         app->closeAllFiles();
     }
 
@@ -5224,7 +5251,7 @@ private slots:
         // of four heights and its width; on 100 µm, nothing.
         {
             QString why;
-            QVERIFY2(!doc->exportText(RF25Doc::ExportRequest(), &why).contains(QStringLiteral("de-embedded on a feed")), qPrintable(why));
+            QVERIFY2(!doc->exportText(RF25Doc::ExportRequest(), &why).contains(QStringLiteral(" de-embedded on ")), qPrintable(why));
             QString substrate;
             for (const rf::Node& n : doc->model().stackNode().children)
                 if (n.type == QLatin1String("rf_substrate")) substrate = n.tag;

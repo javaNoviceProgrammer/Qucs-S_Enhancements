@@ -173,6 +173,11 @@ struct SweepPoint {
     QStringList portNames;
     QList<double> references;
     QList<QList<QList<Complex>>> s, z;
+    /// What a file of its S says of its ports - where each reference plane
+    /// is, and a de-embedded feed shorter than its field reaches
+    /// (deembeddingNotes()): a parameter that moves the substrate can make
+    /// one point's feeds short and not another's.
+    QStringList said;
 };
 /// What a sweep found: what its node keeps ("result") and its page shows.
 struct SweepResult {
