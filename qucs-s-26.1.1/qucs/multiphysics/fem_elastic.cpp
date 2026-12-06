@@ -1306,6 +1306,11 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     QStringList lossless;
     for (std::size_t c = 0; c < with.size(); ++c)
         if (with[c].block.lossless) lossless << a_coupled[c]->field().tag;
+    // (The others solved with it, their losses some of the system's: a
+    // fluid's.)
+    QStringList fluids;
+    for (std::size_t c = 0; c < with.size(); ++c)
+        if (!with[c].piezo) fluids << a_coupled[c]->field().tag;
     QString atResonance;
     if (!undamped.isEmpty())
         atResonance = tr(" - at a resonance, with no damping in domain %1 (give a Damping)").arg(undamped.join(QStringLiteral(", ")));
@@ -1324,20 +1329,26 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     }
     const Eigen::VectorXcd x = ldlt.solve(rhs);
     // The solve judged by its backward error |r|/(|A||x| + |b|): a stable
-    // one's is rounding's, however large |x| is near a resonance (|r|/|b|
-    // is not). Also by the amplitude rounding leaves unresolved: A's
-    // rounding, ε|A|, against the |b|/|x| a resonance leaves of it: refused
-    // where that bound on the amplitude's relative error passes 10 % (a
-    // bound - rounding's own is less). Every solve: where a domain has no
-    // damping, or a physics solved with it no loss, at any resonance; where
-    // the damping is too small to bound one, too (the message says which).
+    // one's is rounding's, however large |x| is near a resonance. Also by
+    // the residual it left against its load, |r|/|b|: the amplitude's
+    // error is A⁻¹r, and at a resonance the load drives |A⁻¹| is about
+    // |x|/|b|, so |r|/|b| is about its relative error - refused past 10 %.
+    // (Not ε|A||x|/|b|, the residual rounding might leave: the
+    // factorization leaves far less - a cantilever's Q 1e5 solved to 4e-6
+    // where that bound said 0.5, the more so the finer the mesh.) Every
+    // solve: where a domain has no damping, or a physics solved with it no
+    // loss, at any resonance; where the damping is too small to bound one,
+    // too (the message says which).
     const double rr = (A * x - rhs).norm(), nr = rhs.norm(), na = A.norm(), nx = x.norm();
     const double backward = rr / std::max(na * nx + nr, 1e-300);
-    const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
+    const double unresolved = nr > 0 ? rr / nr : 0.0;
     if (!x.allFinite() || !(backward <= 1e-10) || !(unresolved <= 0.1)) {
         *error = tr("%1: its harmonic system at %2 is singular to rounding%3")
                      .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)),
-                          !atResonance.isEmpty() || unresolved <= 0.1 ? atResonance : tr(" - at a resonance its damping is too small to bound"));
+                          !atResonance.isEmpty() || unresolved <= 0.1 ? atResonance
+                          : fluids.isEmpty()                          ? tr(" - at a resonance its damping is too small to bound")
+                                                                      : tr(" - at a resonance its damping, or the losses of %1, too small to bound")
+                                                                            .arg(fluids.join(QStringLiteral(", "))));
         return false;
     }
     QStringList tags;

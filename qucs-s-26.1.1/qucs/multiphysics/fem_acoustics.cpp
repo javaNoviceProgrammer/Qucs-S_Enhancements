@@ -454,12 +454,13 @@ bool AcousticProblem::solve(const SolveOptions& o, QString* error)
     const Eigen::VectorXcd x = ldlt.solve(rhs);
     // Judged as a solid's harmonic system is: by its backward error, which
     // a stable solve meets however large p grows near a resonance; and by
-    // the amplitude rounding leaves unresolved, ε|A||x|/|b|, refused past
-    // 10 % - with no loss anywhere (A real: no loss factor, no impedance's
-    // or radiation's jω/Z, jk/ρ) at any resonance, with a loss too small to
-    // bound it as well.
-    const double na = A.norm(), nx = x.norm(), nr = rhs.norm();
-    const double backward = (A * x - rhs).norm() / std::max(na * nx + nr, 1e-300);
+    // the residual it left against its load, |r|/|b| - about the
+    // amplitude's relative error at a resonance the load drives -, refused
+    // past 10 %: with no loss anywhere (A real: no loss factor, no
+    // impedance's or radiation's jω/Z, jk/ρ) at any resonance, with a loss
+    // too small to bound it as well.
+    const double na = A.norm(), nx = x.norm(), nr = rhs.norm(), rr = (A * x - rhs).norm();
+    const double backward = rr / std::max(na * nx + nr, 1e-300);
     bool lossless = true;
     for (int c = 0; c < A.outerSize() && lossless; ++c)
         for (Eigen::SparseMatrix<cd>::InnerIterator it(A, c); it; ++it)
@@ -467,7 +468,7 @@ bool AcousticProblem::solve(const SolveOptions& o, QString* error)
                 lossless = false;
                 break;
             }
-    const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
+    const double unresolved = nr > 0 ? rr / nr : 0.0;
     if (!x.allFinite() || !(backward <= 1e-10) || !(unresolved <= 0.1)) {
         *error = lossless ? tr("%1: its system at %2 is singular to rounding - a resonance of a cavity with no losses (give a loss factor, an "
                                "impedance or a radiation)")
