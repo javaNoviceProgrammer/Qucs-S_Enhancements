@@ -528,16 +528,16 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
         meetingAt = out.warnings.size();
         out.warnings << meetingLine(made);
     }
-    // (A coplanar feed's the strips' own: half the length made - four of
-    //  its signal and gaps and its width with no plane under it, four
-    //  heights and its width over one. The two ports at a line's ends
+    // (The strips' own: half the length made - four heights and its width;
+    //  a coplanar feed's, or one returning beside it, with no plane under
+    //  it, four of its span and its width. The two ports at a line's ends
     //  nearer than that meet as the strips' do: a coplanar line 50 µm wide
     //  in gaps of 25 µm on 254 µm of alumina, its reach 450 µm, 400 µm of it
     //  de-embedded read eps_eff 0.5 % high and its loss 30 % low at 88 GHz,
     //  ten of them in a chain 0.24 dB and 2.3 degrees off the line solved
     //  whole, 300 µm gave back 0.6 % more than it was given, and from 500 µm
     //  it read the line - and nothing was said of the 400.)
-    out.reach = feed.coplanar ? 0.5 * made : 4 * h / micrometre + width;
+    out.reach = 0.5 * made;
     const double offset = feed.offset();
     // Where the strips at that length are more than a dense solve takes on
     // this mesh - a coplanar feed's three conductors at eight cells across -
@@ -1175,7 +1175,8 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                                 .arg(said.offFrom / 1e9, 0, 'g', 4)
                                 .arg(said.worst, 0, 'g', 2)
                                 .arg(said.worstAt / 1e9, 0, 'g', 4);
-        if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach && said.coplanar)
+        if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach
+            && (said.coplanar || !cal->feed.returns.isEmpty()))
             out.warnings << tr("%1's feed runs straight for %2 µm in from its face, %3 % of the some %4 µm its own field "
                                "reaches along it - half its strips' length made, as they are held to: what lies past that, "
                                "another port's own field where the line ends at one, is in what its strips found of the port "

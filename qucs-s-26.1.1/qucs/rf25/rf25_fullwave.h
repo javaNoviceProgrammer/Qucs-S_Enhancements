@@ -312,8 +312,8 @@ struct PortDeembedding {
     double third = 0;          ///< the third strip's, which checks the other two
     /// How far its feed runs straight from its face before the structure
     /// begins (below nought: not looked at), and how far its own field
-    /// reaches along it - four heights over the ground and its width, a
-    /// coplanar feed's half its strips' length made - the layout's units.
+    /// reaches along it - half its strips' length made - the layout's
+    /// units.
     double feedLength = -1, reach = 0;
 };
 

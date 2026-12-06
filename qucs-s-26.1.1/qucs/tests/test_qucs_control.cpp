@@ -4414,6 +4414,14 @@ private slots:
         // (Its line's loss with about how far off it may be: its strips'
         //  residual over the line between them.)
         QVERIFY2(in.value("line dB/m within").toDouble() > 0, qPrintable(QString::fromUtf8(QJsonDocument(in).toJson(QJsonDocument::Compact))));
+        // (At 0 Hz no loss is read, nor how far off: not said.)
+        {
+            const QJsonObject dc = json(call("rf25_solve", {{"path", ws + "/rf/wave3.qrf25"}, {"solver", "full_wave"},
+                                                            {"frequency", "0"}}, 300000)).toObject();
+            const QJsonObject at0 = dc.value("ports").toArray().at(0).toObject().value("de-embedded").toObject();
+            QVERIFY2(at0.contains("line Ohm/m") && !at0.contains("line dB/m within"),
+                     qPrintable(QString::fromUtf8(QJsonDocument(at0).toJson(QJsonDocument::Compact))));
+        }
         QVERIFY(de.value("checks").toObject().contains("passive as solved"));
         // Reciprocal within what a de-embedding holds it to, said - held to a
         // dense solve's 1e-9, a de-embedded two-port read "reciprocal: false"
