@@ -29,6 +29,7 @@
 
 #include <cmath>
 #include <complex>
+#include <functional>
 
 using namespace qucs_s::fem;
 
@@ -1204,11 +1205,10 @@ void TestFemPhysics::pulsatingCylinder()
     QVERIFY2(std::abs(global(s, QStringLiteral("acpr.Pout")) / P - 1) < 1e-3, qPrintable(QString::number(global(s, QStringLiteral("acpr.Pout")))));
 }
 
-// A duct 500 x 20 mm, driven at 1 mm/s at one end, hard elsewhere - no loss
-// anywhere: bisected onto its discrete resonance (near c/2L = 343.2 Hz) by
-// the sign of p, purely imaginary there; at the last its amplitude is
-// rounding's, refused - the system singular to rounding, not a pressure
-// whose sign rounding chose.
+// A duct 500 x 20 mm, driven at 1 mm/s at one end, hard elsewhere: its
+// discrete resonance (near c/2L = 343.2 Hz) found to a double; there, with no
+// loss anywhere, its amplitude is rounding's, refused - the system singular
+// to rounding, not a pressure whose sign rounding chose.
 void TestFemPhysics::losslessResonance()
 {
     auto duct = [](double f, const QString& model = QString()) {
@@ -1223,40 +1223,57 @@ void TestFemPhysics::losslessResonance()
                                  .arg(model)
                                  .toUtf8()));
     };
-    auto sign = [](const Run& r) { return at(r, QStringLiteral("acpr.p_im"), {5, 10}) > 0; };
-    double lo = 330, hi = 356;
-    const Run first = duct(lo), last = duct(hi);
-    QVERIFY2(first.error.isEmpty() && last.error.isEmpty(), qPrintable(first.error + last.error));
-    const bool below = sign(first);
-    QVERIFY(sign(last) != below);
-    QString refused;
-    double resonance = 0;
-    for (int i = 0; i < 80 && refused.isEmpty() && hi > lo; ++i) {
-        const double mid = 0.5 * (lo + hi);
-        if (mid <= lo || mid >= hi) break;
-        const Run r = duct(mid);
-        if (!r.error.isEmpty()) {
-            refused = r.error;
-            resonance = mid;
-            qInfo("refused at %.17g Hz (step %d): %s", mid, i, qPrintable(r.error));
-            break;
+    // The resonance found with a loss factor of 1e-9 there, bounded at every
+    // step: Im p = C d/(d² + η²) still turns where the detuning d does, and
+    // the bisection runs on to neighbouring doubles - each case below then
+    // judged at the resonance itself, not where a first refusal stopped.
+    const QString small = QStringLiteral(R"("eta": "1e-9", )");
+    auto resonanceOf = [&small](const std::function<Run(double, const QString&)>& solve, const QPointF& pt, double lo, double hi, double* f) {
+        auto sign = [&pt](const Run& r) { return at(r, QStringLiteral("acpr.p_im"), pt) > 0; };
+        const Run first = solve(lo, small), last = solve(hi, small);
+        QVERIFY2(first.error.isEmpty() && last.error.isEmpty(), qPrintable(first.error + last.error));
+        const bool below = sign(first);
+        QVERIFY(sign(last) != below);
+        for (int i = 0; i < 80; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            if (mid <= lo || mid >= hi) break;
+            const Run r = solve(mid, small);
+            QVERIFY2(r.error.isEmpty(), qPrintable(QStringLiteral("%1 Hz: %2").arg(mid, 0, 'g', 17).arg(r.error)));
+            (sign(r) == below ? lo : hi) = mid;
         }
-        (sign(r) == below ? lo : hi) = mid;
-    }
-    QVERIFY2(refused.contains(QLatin1String("singular to rounding")), qPrintable(QStringLiteral("not refused, [%1, %2] Hz: %3").arg(lo, 0, 'g', 17).arg(hi, 0, 'g', 17).arg(refused)));
-    QVERIFY2(refused.contains(QLatin1String("cavity with no losses")), qPrintable(refused));
+        QVERIFY2(std::nextafter(lo, hi) >= hi, qPrintable(QStringLiteral("[%1, %2] Hz").arg(lo, 0, 'g', 17).arg(hi, 0, 'g', 17)));
+        *f = lo;
+    };
+    double resonance = 0;
+    resonanceOf(duct, {5, 10}, 330, 356, &resonance);
+    if (QTest::currentTestFailed()) return;
+    qInfo("the duct's resonance: %.17g Hz", resonance);
+    // With no loss at all: refused.
+    const QString refused = duct(resonance).error;
+    QVERIFY2(refused.contains(QLatin1String("singular to rounding")) && refused.contains(QLatin1String("cavity with no losses")), qPrintable(refused));
     // A loss factor of 1e-3 there: solved, Q 1000.
     const Run lossy = duct(resonance, QStringLiteral(R"("eta": "1e-3", )"));
     QVERIFY2(lossy.error.isEmpty(), qPrintable(lossy.error));
     QVERIFY(std::isfinite(global(lossy, QStringLiteral("acpr.pmax"))));
     // A loss factor of 3e-12, Q 3e11, solved as well (ε|A||x|/|b| refused
-    // it, the residual it left under the limit), and rightly: p = C/(d + jη), C from the Q 1e4 solve (d negligible there),
-    // gives back the loss it was given.
-    auto pOf = [](const Run& r) { return std::complex<double>(at(r, QStringLiteral("acpr.p"), {5, 10}), at(r, QStringLiteral("acpr.p_im"), {5, 10})); };
-    const Run q4 = duct(resonance, QStringLiteral(R"("eta": "1e-4", )")), q12 = duct(resonance, QStringLiteral(R"("eta": "3e-12", )"));
-    QVERIFY2(q4.error.isEmpty() && q12.error.isEmpty(), qPrintable(q4.error + q12.error));
-    const double implied = (std::complex<double>(0, 1e-4) * pOf(q4) / pOf(q12)).imag();
+    // it, the residual it left about a fifth of the limit), and rightly:
+    // p = C/(d + jη), C from the solve at 1e-4 (d negligible there), gives
+    // back the loss it was given.
+    auto impliedLoss = [&resonance](const std::function<Run(double, const QString&)>& solve, const QPointF& pt, double eta, double* implied) {
+        auto pOf = [&pt](const Run& r) { return std::complex<double>(at(r, QStringLiteral("acpr.p"), pt), at(r, QStringLiteral("acpr.p_im"), pt)); };
+        const Run q4 = solve(resonance, QStringLiteral(R"("eta": "1e-4", )"));
+        const Run q = solve(resonance, QStringLiteral(R"("eta": "%1", )").arg(eta, 0, 'g', 17));
+        QVERIFY2(q4.error.isEmpty() && q.error.isEmpty(), qPrintable(q4.error + q.error));
+        *implied = (std::complex<double>(0, 1e-4) * pOf(q4) / pOf(q)).imag();
+    };
+    double implied = 0;
+    impliedLoss(duct, {5, 10}, 3e-12, &implied);
+    if (QTest::currentTestFailed()) return;
     QVERIFY2(std::abs(implied / 3e-12 - 1) < 0.01, qPrintable(QStringLiteral("implied loss factor %1").arg(implied)));
+    // A loss factor of 2e-13: the residual two or three times the limit,
+    // refused.
+    const Run fainter = duct(resonance, QStringLiteral(R"("eta": "2e-13", )"));
+    QVERIFY2(fainter.error.contains(QLatin1String("losses are too small to bound")), qPrintable(fainter.error));
     // Losses too small to bound it - a loss factor of 1e-17, the far end's
     // impedance 1e30 Pa s/m (all but hard): no longer lossless, still
     // judged, refused as such.
@@ -1299,33 +1316,26 @@ void TestFemPhysics::losslessResonance()
                                  .arg(model)
                                  .toUtf8()));
     };
-    auto signAt = [](const Run& r) { return at(r, QStringLiteral("acpr.p_im"), {5, 110}) > 0; };
-    lo = 330;
-    hi = 356;
-    const Run c0 = coupled(lo), c1 = coupled(hi);
-    QVERIFY2(c0.error.isEmpty() && c1.error.isEmpty(), qPrintable(c0.error + c1.error));
-    QVERIFY2(c0.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with acpr")), qPrintable(c0.solution->log.join(QLatin1Char('\n'))));
-    const bool under = signAt(c0);
-    QVERIFY(signAt(c1) != under);
-    refused.clear();
-    for (int i = 0; i < 80 && refused.isEmpty(); ++i) {
-        const double mid = 0.5 * (lo + hi);
-        if (mid <= lo || mid >= hi) break;
-        const Run r = coupled(mid);
-        if (!r.error.isEmpty()) {
-            refused = r.error;
-            qInfo("on the slab, refused at %.17g Hz (step %d): %s", mid, i, qPrintable(r.error));
-            resonance = mid;
-            break;
-        }
-        (signAt(r) == under ? lo : hi) = mid;
+    resonanceOf(coupled, {5, 110}, 330, 356, &resonance);
+    if (QTest::currentTestFailed()) return;
+    qInfo("on the slab, the duct's resonance: %.17g Hz", resonance);
+    const Run c0 = coupled(resonance);
+    QVERIFY2(c0.error.contains(QLatin1String("singular to rounding")) && c0.error.contains(QLatin1String("no loss in acpr")), qPrintable(c0.error));
+    const Run c1 = coupled(resonance, small);
+    QVERIFY2(c1.error.isEmpty(), qPrintable(c1.error));
+    QVERIFY2(c1.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with acpr")), qPrintable(c1.solution->log.join(QLatin1Char('\n'))));
+    // Its air given a loss factor of 3e-12: judged as the solid's system,
+    // solved and right as the duct alone was; of 2e-13 and of 1e-17, too
+    // small to bound it: refused, the slab's damping or the fluid's losses
+    // said too small.
+    impliedLoss(coupled, {5, 110}, 3e-12, &implied);
+    if (QTest::currentTestFailed()) return;
+    QVERIFY2(std::abs(implied / 3e-12 - 1) < 0.01, qPrintable(QStringLiteral("on the slab, implied loss factor %1").arg(implied)));
+    for (const char* eta : {"2e-13", "1e-17"}) {
+        const Run faint = coupled(resonance, QStringLiteral(R"("eta": "%1", )").arg(QLatin1String(eta)));
+        QVERIFY2(faint.error.contains(QLatin1String("its damping, or the losses of acpr, too small to bound")),
+                 qPrintable(QStringLiteral("η %1: %2").arg(QLatin1String(eta), faint.error)));
     }
-    QVERIFY2(refused.contains(QLatin1String("singular to rounding")) && refused.contains(QLatin1String("no loss in acpr")),
-             qPrintable(QStringLiteral("not refused, [%1, %2] Hz: %3").arg(lo, 0, 'g', 17).arg(hi, 0, 'g', 17).arg(refused)));
-    // Its air given a loss factor of 1e-17, too small to bound it: refused,
-    // the slab's damping or the fluid's losses said too small.
-    const Run faint = coupled(resonance, QStringLiteral(R"("eta": "1e-17", )"));
-    QVERIFY2(faint.error.contains(QLatin1String("its damping, or the losses of acpr, too small to bound")), qPrintable(faint.error));
 }
 
 void TestFemPhysics::solidMassNeeded()

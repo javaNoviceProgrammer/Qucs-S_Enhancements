@@ -1333,12 +1333,14 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     // the residual it left against its load, |r|/|b|: the amplitude's
     // error is A⁻¹r, and at a resonance the load drives |A⁻¹| is about
     // |x|/|b|, so |r|/|b| is about its relative error - refused past 10 %.
-    // (Not ε|A||x|/|b|, the residual rounding might leave: the
-    // factorization leaves far less - a cantilever's Q 1e5 solved to 4e-6
-    // where that bound said 0.5, the more so the finer the mesh.) Every
-    // solve: where a domain has no damping, or a physics solved with it no
-    // loss, at any resonance; where the damping is too small to bound one,
-    // too (the message says which).
+    // About, not exactly: a cantilever's error from a fifth of it to twice
+    // it; a fluid's at a very high Q far under it, right answers there
+    // refused. (Not ε|A||x|/|b|, the residual rounding might leave: the
+    // factorization leaves far less - a cantilever's Q 1e5 its tip's
+    // amplitude to 4e-6, its response to 3e-3, where that bound said 0.5,
+    // the more so the finer the mesh.) Every solve: where a domain has no
+    // damping, or a physics solved with it no loss, at any resonance; where
+    // the damping is too small to bound one, too (the message says which).
     const double rr = (A * x - rhs).norm(), nr = rhs.norm(), na = A.norm(), nx = x.norm();
     const double backward = rr / std::max(na * nx + nr, 1e-300);
     const double unresolved = nr > 0 ? rr / nr : 0.0;
