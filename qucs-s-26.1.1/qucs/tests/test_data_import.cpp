@@ -471,6 +471,12 @@ private slots:
         d = read(write("zeroref.s2p", v2Points("[Reference] 50 0\n")), {}, &why);
         QVERIFY2(why.isEmpty(), qPrintable(why));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("Port 2's reference impedance is 0 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        // And one below nought, the same; port 1's 50 Ohm not said so.
+        why.clear();
+        d = read(write("negativeref.s2p", v2Points("[Reference] 50 -25\n")), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("Port 2's reference impedance is -25 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY(!d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("Port 1's reference impedance")));
         // R with no number: Touchstone's 50 Ohm, and no unit named is GHz -
         // not refused as an unknown word.
         why.clear();
