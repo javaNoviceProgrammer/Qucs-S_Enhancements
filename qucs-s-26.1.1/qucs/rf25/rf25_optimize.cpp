@@ -403,7 +403,13 @@ QJsonArray complexRows(const QList<QList<QList<Complex>>>& m)
         QJsonArray rows;
         for (const auto& row : k) {
             QJsonArray cells;
-            for (const Complex& c : row) cells << c.real() << c.imag();
+            // (A part that is no number - Z's infinite term at 0 Hz, a port
+            //  open there - written as null, as JSON has nothing else for
+            //  it: as it was, the file's text made it null all the same and
+            //  it came back as nought, the open a short in the point's
+            //  Touchstone, S11 -1 for 1.)
+            const auto cell = [](double v) { return std::isfinite(v) ? QJsonValue(v) : QJsonValue(); };
+            for (const Complex& c : row) cells << cell(c.real()) << cell(c.imag());
             rows.append(cells);
         }
         out.append(rows);
@@ -419,7 +425,9 @@ QList<QList<QList<Complex>>> complexOf(const QJsonArray& a)
         for (const QJsonValue& row : k.toArray()) {
             const QJsonArray cells = row.toArray();
             QList<Complex> r;
-            for (int i = 0; i + 1 < cells.size(); i += 2) r << Complex(cells.at(i).toDouble(), cells.at(i + 1).toDouble());
+            // (null back as no number, which a Touchstone of it takes S for.)
+            const auto part = [&cells](int i) { return cells.at(i).isDouble() ? cells.at(i).toDouble() : kNaN; };
+            for (int i = 0; i + 1 < cells.size(); i += 2) r << Complex(part(i), part(i + 1));
             rows << r;
         }
         out << rows;

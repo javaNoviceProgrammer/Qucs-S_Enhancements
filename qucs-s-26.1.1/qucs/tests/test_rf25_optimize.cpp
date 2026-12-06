@@ -15,6 +15,9 @@
 #include <complex>
 
 #include "rf25/rf25_optimize.h"
+#include "rf25/rf25_fullwave.h"
+
+#include <QJsonDocument>
 
 namespace rf = qucs_s::rf25;
 namespace fem = qucs_s::fem;
@@ -407,6 +410,36 @@ private slots:
         QVERIFY(!b.stop.load());   // (ended before it)
         control.begin(&c);
         QVERIFY(c.stop.load());
+    }
+
+    // A sweep's point kept with the model and read back: a Z term infinite
+    // at 0 Hz - a port open there - is none the file can hold, and comes
+    // back as no number, its S the point's own; not as nought, which made
+    // the open a short in the point's Touchstone (S11 -1 for 1).
+    void aSweepsPointKeepsAnOpenAtNought()
+    {
+        rf::SweepResult r;
+        r.columns = {QStringLiteral("w")};
+        r.units = {QStringLiteral("m")};
+        r.parameters = 1;
+        rf::SweepPoint p;
+        p.values = {1e-5};
+        p.solved = true;
+        p.frequencies = {0, 1e9};
+        p.portNames = {QStringLiteral("P1")};
+        p.references = {50};
+        const double inf = std::numeric_limits<double>::infinity();
+        p.z = {{{rf::Complex(inf, 0)}}, {{rf::Complex(10, -40)}}};
+        p.s = {{{rf::Complex(1, 0)}}, {{(rf::Complex(10, -40) - 50.0) / (rf::Complex(10, -40) + 50.0)}}};
+        r.points << p;
+        const QByteArray text = QJsonDocument(r.toJson()).toJson();
+        const rf::SweepResult back = rf::SweepResult::fromJson(QJsonDocument::fromJson(text).object());
+        const std::shared_ptr<rf::FullWave> before = r.waveOf(0), after = back.waveOf(0);
+        QVERIFY(before && after);
+        const QString want = rf::touchstoneOf(*before, 50, {}), got = rf::touchstoneOf(*after, 50, {});
+        QVERIFY(!want.isEmpty());
+        QCOMPARE(got, want);
+        QVERIFY2(want.contains(QStringLiteral("\n0 1 0\n")), qPrintable(want));
     }
 };
 

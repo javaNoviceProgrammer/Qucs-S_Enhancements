@@ -771,6 +771,12 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
                 referencesLeft = std::max(0, ports - int(references.size()));
             }
             else if (keyword == QLatin1String("two-port data order")) order2112 = value.startsWith(QLatin1String("21"));
+            // (Mixed-mode terms are modes - a pair's differential and common
+            //  - not ports: read as S[i,j] of ports, a file written so was
+            //  taken as single-ended S, and compared as one without a word.)
+            else if (keyword == QLatin1String("mixed-mode order"))
+                return fail(tr("A mixed-mode Touchstone file ([Mixed-Mode Order] %1) is not read: its terms are differential and "
+                               "common modes, not ports.").arg(value));
             else if (keyword == QLatin1String("matrix format") && value.toLower() != QLatin1String("full"))
                 return fail(tr("A Touchstone file whose matrix is given in half (%1) is not read.").arg(value));
             else if (keyword == QLatin1String("noise data") || keyword == QLatin1String("end")) break;

@@ -443,6 +443,13 @@ private slots:
         QVERIFY2(why.isEmpty(), qPrintable(why));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("their reference 75 Ohm")),
                  qPrintable(d.notes.join(QLatin1Char(' '))));
+        // Mixed-mode terms are modes, not ports: refused, not read as S[i,j].
+        why.clear();
+        d = read(write("mixed.s4p", "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 4\n[Reference] 50 50 50 50\n"
+                                    "[Mixed-Mode Order] D1,2 D3,4 C1,2 C3,4\n[Network Data]\n1 0.1 0 0.2 0 0.3 0 0.4 0\n"
+                                    "0.1 0 0.2 0 0.3 0 0.4 0\n0.1 0 0.2 0 0.3 0 0.4 0\n0.1 0 0.2 0 0.3 0 0.4 0\n[End]\n"),
+                 {}, &why);
+        QVERIFY2(why.contains(QStringLiteral("mixed-mode")), qPrintable(why));
         // No option line at all: the standard's defaults, and said so.
         why.clear();
         d = read(write("bare.s2p", "1 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n2 0.11 0.21 0.31 0.41 0.51 0.61 0.71 0.81\n"), {}, &why);
