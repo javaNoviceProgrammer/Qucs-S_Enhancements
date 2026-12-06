@@ -1067,6 +1067,69 @@ private slots:
                                                      {port(QStringLiteral("P1"), 0, QPointF(-1, 0))}, fs);
             QVERIFY2(ends.ok(), qPrintable(why(ends)));
             QVERIFY2(std::abs(ends.feeds.value(0).length - 100) <= 5, qPrintable(QString::number(ends.feeds.value(0).length)));
+            // (Said as its strips' reach, half their length made - not as a
+            //  feed over a ground, four heights and its width.)
+            const rf::FullWave said = rf::deembedded(ends, {{&cal, 0}});
+            QVERIFY2(said.ok(), qPrintable(why(said)));
+            const QString words = said.warnings.join(' ');
+            QVERIFY2(words.contains(QStringLiteral("feed runs straight for")) && words.contains(QStringLiteral("of the some 210 µm"))
+                         && !words.contains(QStringLiteral("four heights")),
+                     qPrintable(said.warnings.join(" | ")));
+        }
+        // (A return drawn in two pieces, abutting half way: each its return
+        //  where it holds its point, the feed the line's whole length - not
+        //  ended at the joint by the half that did not hold it at the face.)
+        {
+            QList<rf::Conductor> halves = line(first);
+            halves[1] = strip(0, -20, first / 2, 50);
+            halves[1].layer = QStringLiteral("M1");
+            rf::Conductor other = strip(first / 2, -20, first / 2, 50);
+            other.layer = QStringLiteral("M1");
+            halves << other;
+            const rf::FullWave pieces = rf::fullWaveOf(rf::meshOf(halves, how, stack, 0), halves, stack,
+                                                       {port(QStringLiteral("P1"), 0, QPointF(-1, 0)), port(QStringLiteral("P2"), first, QPointF(1, 0))}, fs);
+            QVERIFY2(pieces.ok(), qPrintable(why(pieces)));
+            QVERIFY2(pieces.feeds.value(0).length >= first - 5 && pieces.feeds.value(1).length >= first - 5,
+                     qPrintable(QStringLiteral("%1, %2").arg(pieces.feeds.value(0).length).arg(pieces.feeds.value(1).length)));
+        }
+        // (Over 10 µm, its return 90 µm wide: looked along as far as its
+        //  strips are made by its span - by heights, 232 µm of a uniform line
+        //  was all that was seen, and short of its reach of 370.)
+        {
+            rf::Stack low = stack;
+            low.layers[1].thickness = 10e-6;
+            QList<rf::Conductor> wide = line(first);
+            wide[1] = strip(0, -40, first, 90);
+            wide[1].layer = QStringLiteral("M1");
+            const rf::FullWave seen = rf::fullWaveOf(rf::meshOf(wide, how, low, 0), wide, low,
+                                                     {port(QStringLiteral("P1"), 0, QPointF(-1, 0)), port(QStringLiteral("P2"), first, QPointF(1, 0))}, fs);
+            QVERIFY2(seen.ok(), qPrintable(why(seen)));
+            QVERIFY2(seen.feeds.value(0).length >= first - 5 && seen.feeds.value(1).length >= first - 5,
+                     qPrintable(QStringLiteral("%1, %2").arg(seen.feeds.value(0).length).arg(seen.feeds.value(1).length)));
+        }
+        // (A coplanar line on M2 over a plane on M1 its strips do not have:
+        //  the plane another conductor under its feed, which is nought long,
+        //  as with no ground it would be the whole line.)
+        {
+            const auto cpw = [](bool plane) {
+                QList<rf::Conductor> out = {strip(0, 0, 1000, 10), strip(0, 16, 1000, 40), strip(0, -46, 1000, 40)};
+                for (rf::Conductor& c : out) c.layer = QStringLiteral("M2");
+                if (plane) {
+                    rf::Conductor under = strip(0, -100, 1000, 210);
+                    under.layer = QStringLiteral("M1");
+                    out << under;
+                }
+                return out;
+            };
+            rf::FullWavePort a = edgePort(QPointF(0, 5), QPointF(-1, 0)), b = edgePort(QPointF(1000, 5), QPointF(1, 0));
+            a.metal = b.metal = QStringLiteral("M2");
+            a.coplanar = b.coplanar = true;
+            for (const bool plane : {true, false}) {
+                const rf::FullWave over = rf::fullWaveOf(rf::meshOf(cpw(plane), how, stack, 0), cpw(plane), stack, {a, b}, fs);
+                QVERIFY2(over.ok(), qPrintable(why(over)));
+                const double length = over.feeds.value(0).length;
+                QVERIFY2(plane ? length <= 5 : length >= 995, qPrintable(QStringLiteral("%1 over %2").arg(length).arg(plane ? "a plane" : "none")));
+            }
         }
         // (A return whose face is not on the port's own face's line - its
         //  metal reaching 5 µm past the port's face -: no strip has it so,
@@ -1335,6 +1398,16 @@ private slots:
             QVERIFY2(at20.ok(), qPrintable(at20.problems.join(" | ")));
             const rf::FullWave dEarly = rf::deembedded(rawEarly, {{&at20, 0}, {&at20, 0}});
             QVERIFY2(dEarly.ok() && !short_(dEarly.warnings).isEmpty(), qPrintable(dEarly.warnings.join(" | ")));
+            // (Either ground ending alone ends it too: each side followed.)
+            for (const int side : {0, 1}) {
+                QList<rf::Conductor> one = {strip(0, 0, length, 50)};
+                one << (side == 0 ? strip(0, 56, 100, 200) : strip(0, 56, length, 200));
+                one << (side == 1 ? strip(0, -206, 100, 200) : strip(0, -206, length, 200));
+                const rf::FullWave rawOne = rf::fullWaveOf(rf::meshOf(one, how, open, 0), one, open, {near, far}, {20e9});
+                QVERIFY2(rawOne.ok(), qPrintable(why(rawOne)));
+                QVERIFY2(std::abs(rawOne.feeds.value(0).length - 100) <= 13,
+                         qPrintable(QStringLiteral("side %1: %2").arg(side).arg(rawOne.feeds.value(0).length)));
+            }
             // (A gap widening, its grounds there but set back, ends it too.)
             const QList<rf::Conductor> wider = {strip(0, 0, length, 50), strip(0, 56, 100, 200), strip(0, -206, 100, 200),
                                                 strip(100, 80, length - 100, 176), strip(100, -206, length - 100, 176)};
