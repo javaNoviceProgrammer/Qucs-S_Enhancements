@@ -785,6 +785,34 @@ private slots:
         QVERIFY2(held.error.isEmpty(), qPrintable(held.error));
         QVERIFY(std::abs(global(*held.solution, QStringLiteral("es.Q_1")) / V / (Eps0 * eps33 * w / t) - 1) < 1e-6);
         QVERIFY(std::abs(at(*held.solution, QStringLiteral("solid.sy"), {10, 0.5}) + e33 * Ey) < 1e-6 * e33 * std::abs(Ey));
+        // Given a density and driven at 1 kHz (its first resonance in the
+        // GHz): the electric field quasi-static, its piezoelectric stress the
+        // drive's amplitude - the same motion as at rest, in phase, and the
+        // same stress, held on top or not.
+        for (const bool top : {false, true}) {
+            QByteArray json = plate(top ? QStringLiteral(R"(, {"type": "roller", "selection": {"of": ["film"], "side": "top"}})") : QString());
+            json.replace(R"("label": "AlN",)", R"("label": "AlN", "rho": "3255[kg/m^3]",)");
+            json.replace(R"({"type": "stationary"})", R"({"type": "frequency", "frequencies": "1[kHz]"})");
+            const Run f = run(modelOf(json));
+            QVERIFY2(f.error.isEmpty(), qPrintable(f.error));
+            QVERIFY(f.solution->frequencyDomain);
+            const double vf = at(*f.solution, QStringLiteral("solid.v"), {10, 1});
+            const double sy = at(*f.solution, QStringLiteral("solid.sy"), {10, 0.5});
+            qInfo("AlN plate at 1 kHz%s: its top %.6e m, sy %.6e Pa", top ? " (held)" : "", vf, sy);
+            if (top) {
+                QVERIFY(std::abs(vf) < 1e-6 * e33 * V / C33);
+                QVERIFY2(std::abs(sy + e33 * Ey) < 1e-6 * e33 * std::abs(Ey), qPrintable(QString::number(sy)));
+            } else {
+                QVERIFY2(std::abs(vf / (-e33 * V / C33) - 1) < 1e-6, qPrintable(QString::number(vf)));
+                QVERIFY2(std::abs(sy) < 1e-6 * e33 * std::abs(Ey), qPrintable(QString::number(sy)));
+            }
+            QVERIFY(std::abs(at(*f.solution, QStringLiteral("solid.v_im"), {10, 1})) < 1e-6 * e33 * V / C33);
+            // (Its peak over a cycle the stress at rest's: the drive in
+            // phase, none in quadrature.)
+            const double mises = at(top ? *held.solution : s, QStringLiteral("solid.mises"), {10, 0.5});
+            const double peak = at(*f.solution, QStringLiteral("solid.misespeak"), {10, 0.5});
+            QVERIFY2(std::abs(peak - mises) < 1e-6 * e33 * std::abs(Ey), qPrintable(QStringLiteral("%1 against %2").arg(peak).arg(mises)));
+        }
         // Its strain constants given instead, d = e C⁻¹ (a datasheet's form):
         // e = d C again, the same plate.
         {

@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 
 namespace qucs_s::fem::detail {
 
@@ -98,10 +99,10 @@ public:
     void selectMode(int k) override;
 
 private:
-    /// Its stiffness and loads by element; \a strains false: no free strain
-    /// (thermal, piezoelectric) among the loads - the frequency domain's
-    /// and its modes', about the state at rest.
-    void elementMatrices(bool strains = true);
+    /// Its stiffness and loads by element; \a thermal false: no thermal
+    /// strain among the loads - the frequency domain's and its modes',
+    /// about the state at rest (a piezoelectric drive stays).
+    void elementMatrices(bool thermal = true);
     /// Its mass by element, each component's own ∫ ρ Ni Nj; false and why
     /// where a domain has no density.
     bool elementMasses(QString* error);
@@ -189,7 +190,7 @@ bool ElasticProblem::setup(QString* error)
     coef.sources.assign(nd, {});
     coef.sourceScale.assign(nd, 1.0);
     coef.capacity.assign(nd, Expression());
-    for (const char* key : {"E", "nu", "alpha", "dT"}) coef.named[QString::fromLatin1(key)].assign(nd, Expression());
+    for (const char* key : {"E", "nu", "alpha", "dT", "eta", "betadK"}) coef.named[QString::fromLatin1(key)].assign(nd, Expression());
     for (int I = 1; I <= 6; ++I) {
         for (int J = 1; J <= 6; ++J) coef.named[QStringLiteral("C%1%2").arg(I).arg(J)].assign(nd, Expression());
         coef.named[QStringLiteral("alpha%1").arg(I)].assign(nd, Expression());
@@ -236,8 +237,15 @@ bool ElasticProblem::setup(QString* error)
             } else {
                 constant(QStringLiteral("eta"), &dm.eta);
             }
+            // (Its stress's part, j (η + ωβ) of the elastic one, read where
+            // the stress is.)
             for (int d : picked)
-                if (d >= 0 && d < int(nd)) a_damping[std::size_t(d)] = dm;
+                if (d >= 0 && d < int(nd)) {
+                    a_damping[std::size_t(d)] = dm;
+                    coef.named[QStringLiteral("eta")][std::size_t(d)] = Expression::compile(QString::number(dm.eta, 'g', 17), a_s.pointScope());
+                    coef.named[QStringLiteral("betadK")][std::size_t(d)] =
+                        Expression::compile(QString::number(dm.beta, 'g', 17) + QStringLiteral("[s]"), a_s.pointScope());
+                }
         } else if (t == QLatin1String("solid/bodyload")) {
             const Expression fx = compile(feature.text(QStringLiteral("fx")), feature, QStringLiteral("fx"));
             const Expression fy = compile(feature.text(QStringLiteral("fy")), feature, QStringLiteral("fy"));
@@ -580,7 +588,7 @@ void ElasticProblem::constrainedValues()
     }
 }
 
-void ElasticProblem::elementMatrices(bool strains)
+void ElasticProblem::elementMatrices(bool thermal)
 {
     Field& fld = field();
     const Space& sp = *fld.space;
@@ -652,12 +660,14 @@ void ElasticProblem::elementMatrices(bool strains)
                     for (int i = 0; i < rows; ++i)
                         for (int j = 0; j < rows; ++j) sigma0[i] += D[i][j] * e0[j];
                 }
+                // A response at a frequency has no thermal strain (the
+                // temperature is held), but a piezoelectric drive stays.
+                if (!thermal) std::fill(sigma0, sigma0 + 4, 0.0);
                 // A piezoelectric solid's stress eᵀE (σ = C S - eᵀE): its rows'.
                 if (a_hasPiezo[d]) {
                     const int idx[4] = {0, 1, axi ? 2 : 5, 5};
                     for (int i = 0; i < rows; ++i) sigma0[i] += ev.eval(a_piezo[d][std::size_t(idx[i])]);
                 }
-                if (!strains) std::fill(sigma0, sigma0 + 4, 0.0);
                 // B: a column for each (node, component).
                 double B[4][12] = {};
                 for (int i = 0; i < per; ++i) {
@@ -979,8 +989,8 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     const int m = 2 * per;
     const double w = 2 * M_PI * o.frequency;
     const QString name = a_node->name();
-    // Its loads are amplitudes, its free strains (thermal, piezoelectric) a
-    // state at rest's, not among them.
+    // Its loads are amplitudes, in phase - a piezoelectric drive's among
+    // them -, its thermal strain a state at rest's, not.
     elementMatrices(false);
     if (!elementMasses(error)) return false;
     constrainedValues();
@@ -1051,11 +1061,20 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     A.setFromTriplets(trip.begin(), trip.end());
     trip.clear();
     trip.shrink_to_fit();
+    // A domain with no damping: at its resonance the system is singular.
+    // (With a damping in every domain it never is: xᴴAx has the imaginary
+    // part (η + ωβ) xᴴKx + ωα xᴴMx.)
+    QStringList undamped;
+    for (std::size_t d = 0; d < a_damping.size(); ++d)
+        if (fld.domains[d] && a_damping[d].eta == 0 && a_damping[d].alpha == 0 && a_damping[d].beta == 0)
+            undamped << QString::number(d + 1);
+    const QString atResonance = undamped.isEmpty() ? QString()
+        : tr(" - at a resonance, with no damping in domain %1 (give a Damping)").arg(undamped.join(QStringLiteral(", ")));
     SparseComplexLdlt ldlt;
     ldlt.compute(A);
     if (ldlt.info() != Eigen::Success) {
-        *error = tr("%1: its harmonic system at %2 could not be factorized (%3) - at a resonance with no damping it is singular")
-                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), QString::fromStdString(ldlt.lastErrorMessage()));
+        *error = tr("%1: its harmonic system at %2 could not be factorized (%3)%4")
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), QString::fromStdString(ldlt.lastErrorMessage()), atResonance);
         return false;
     }
     if (cancelled()) {
@@ -1063,12 +1082,18 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
         return false;
     }
     const Eigen::VectorXcd x = ldlt.solve(rhs);
-    // (A resonance undamped: the factors' solve not finite, or not the
-    // system's.)
-    const double rr = (A * x - rhs).norm(), nr = rhs.norm();
-    if (!x.allFinite() || !(rr <= 1e-6 * std::max(nr, 1e-300))) {
-        *error = tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)")
-                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)));
+    // The solve judged by its backward error |r|/(|A||x| + |b|): a stable
+    // one's is rounding's, however large |x| is near a resonance (|r|/|b|
+    // is not). Where a domain has no damping, also the amplitude rounding
+    // leaves unresolved: A's rounding, ε|A|, against the |b|/|x| a
+    // resonance leaves of it: refused where that bound on the amplitude's
+    // relative error passes 10 % (a bound - rounding's own is less).
+    const double rr = (A * x - rhs).norm(), nr = rhs.norm(), na = A.norm(), nx = x.norm();
+    const double backward = rr / std::max(na * nx + nr, 1e-300);
+    const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
+    if (!x.allFinite() || !(backward <= 1e-10) || (!undamped.isEmpty() && !(unresolved <= 0.1))) {
+        *error = tr("%1: its harmonic system at %2 is singular to rounding%3")
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), atResonance);
         return false;
     }
     a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(a_neq).arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), ldlt.name());
@@ -1188,10 +1213,15 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     Eigen::SparseMatrix<double> K(a_neq, a_neq), M(a_neq, a_neq);
     K.setFromTriplets(tk.begin(), tk.end());
     M.setFromTriplets(tm.begin(), tm.end());
-    // Shift and invert about σ = (2π f)² - 1 s⁻² (a free solid's rigid
-    // motions, at nought, then not singular): (K - σ M)⁻¹ M, its largest
-    // eigenvalues θ those of K x = λ M x nearest σ, λ = σ + 1/θ.
-    const double sigma = std::pow(2 * M_PI * std::max(guess, 0.0), 2) - 1.0;
+    // Shift and invert about σ = (2π f)² - δ: (K - σ M)⁻¹ M, its largest
+    // eigenvalues θ those of K x = λ M x nearest σ, λ = σ + 1/θ. δ, 1e-12
+    // of the largest Kii/Mii (about the mesh's highest ω²), is well above
+    // K's rounding, ε of it, so that a free solid's rigid motions, at
+    // nought, leave K - σM not singular; and far below the modes sought.
+    double ratio = 0;
+    for (int k = 0; k < K.outerSize(); ++k)
+        if (M.coeff(k, k) > 0) ratio = std::max(ratio, K.coeff(k, k) / M.coeff(k, k));
+    const double sigma = std::pow(2 * M_PI * std::max(guess, 0.0), 2) - 1e-12 * ratio;
     const Eigen::SparseMatrix<double> S = K - sigma * M;
     SparseLu<double> lu;
     lu.compute(S);
@@ -1226,7 +1256,9 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     for (int k = 0; k < int(r.values.size()); ++k) {
         const std::complex<double> theta = r.values[std::size_t(k)];
         if (std::abs(theta) == 0) continue;
-        found.push_back({sigma + (1.0 / theta).real(), k});
+        // (Within K's rounding, a rigid motion's: nought, not buckled.)
+        const double lambda = sigma + (1.0 / theta).real();
+        found.push_back({std::abs(lambda) <= 1e-14 * ratio ? 0.0 : lambda, k});
     }
     std::sort(found.begin(), found.end(), [](const Mode& x, const Mode& y) { return x.lambda < y.lambda; });
     a_modeFrequencies.clear();

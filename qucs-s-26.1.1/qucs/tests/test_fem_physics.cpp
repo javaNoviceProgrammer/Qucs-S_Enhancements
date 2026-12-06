@@ -137,6 +137,7 @@ private slots:
     void solidEigenfrequencies();
     void solidPrestress();
     void solidHarmonic();
+    void solidResonance();
     void solidMassNeeded();
     void thickCylinder();
     void thermalExpansion();
@@ -430,6 +431,59 @@ void TestFemPhysics::solidEigenfrequencies()
             QVERIFY2(std::abs(f[3] - exact) / exact < 0.003, qPrintable(QStringLiteral("%1, beam theory %2").arg(f[3]).arg(exact)));
         }
     }
+    // The free beam scaled to 10 mm and to 100 µm: its rigid motions'
+    // ω² at rounding's size (shifted by 1 s⁻², -1.6 and -2e4 s⁻², 1e-10 of
+    // the first elastic one) - nought, none said to have buckled; its first
+    // bending mode the beam's, scaled.
+    for (const char* unit : {"mm", "um"}) {
+        const bool um = QByteArray(unit) == "um";
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "%1", "thickness": "1[%1]", "geometry": [
+            {"type": "rectangle", "name": "beam", "size": ["%2", "%3"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0.3", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": []}],
+            "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "%4"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 4}]}]})json")
+                                    .arg(QString::fromUtf8(unit), um ? QStringLiteral("100") : QStringLiteral("10"), um ? QStringLiteral("2") : QStringLiteral("0.2"),
+                                         um ? QStringLiteral("0.5") : QStringLiteral("0.05"))
+                                    .toUtf8();
+        const Run q = run(modelOf(json));
+        QVERIFY2(q.error.isEmpty(), qPrintable(q.error));
+        QVERIFY2(q.study.warnings.isEmpty(), qPrintable(q.study.warnings.join(QLatin1Char('\n'))));
+        QCOMPARE(q.solution->snapshotCount(), 4);
+        for (int k = 0; k < 3; ++k) {
+            q.solution->select(k);
+            QCOMPARE(global(q, QStringLiteral("solid.omega2")), 0.0);
+        }
+        q.solution->select(3);
+        const double exact = 4.730041 * 4.730041 * scale * (um ? 1000 : 10), got = global(q, QStringLiteral("solid.freq"));
+        QVERIFY2(std::abs(got - exact) / exact < 0.003, qPrintable(QStringLiteral("%1 Hz, beam theory %2").arg(got).arg(exact)));
+    }
+    // A free square of quadratic elements, 1 m across, its K singular: with
+    // no shift its LU finds a spurious mode at -2.6e8 s⁻². Its rigid
+    // motions at 0 Hz, within K's rounding, none said to have buckled. The
+    // same square 2⁻²⁰ m across (K and M scaled exactly): a fixed shift of
+    // 1 s⁻² is below K's rounding there, as if none; one scaled to K and M
+    // is not.
+    for (const double side : {1.0, std::ldexp(1.0, -20)}) {
+        const Run q = run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "m", "thickness": "1[m]", "geometry": [
+            {"type": "rectangle", "name": "sq", "size": ["%1", "%1"]}],
+            "materials": [{"label": "m", "E": "1[MPa]", "nu": "0", "rho": "1[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "order": "2", "features": []}],
+            "mesh": {"size": "coarse"}}],
+          "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 4}]}]})json")
+                                      .arg(side, 0, 'g', 17)
+                                      .toUtf8()));
+        QVERIFY2(q.error.isEmpty(), qPrintable(q.error));
+        QVERIFY2(q.study.warnings.isEmpty(), qPrintable(q.study.warnings.join(QLatin1Char('\n'))));
+        QCOMPARE(q.solution->snapshotCount(), 4);
+        for (int k = 0; k < 4; ++k) {
+            q.solution->select(k);
+            const double w2 = global(q, QStringLiteral("solid.omega2"));
+            if (k < 3) QCOMPARE(w2, 0.0);
+            // (Its first shape's ω² of the order of E/(ρ a²), 1e6 s⁻² at 1 m.)
+            else QVERIFY2(w2 * side * side > 1e5 && w2 * side * side < 1e8, qPrintable(QString::number(w2)));
+        }
+    }
     // About the axis, a rod 1 mm in radius, 100 mm long, held at z = 0: with
     // ν 0 its longitudinal waves are exact, f = (2k - 1) c / (4L), c = √(E/ρ).
     const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
@@ -451,6 +505,22 @@ void TestFemPhysics::solidEigenfrequencies()
     }
     // The steps after see the lowest.
     QVERIFY(r.solution->snapshotChosen(0));
+    // An Eigenfrequency step, then a Stationary one: a bar warmed 100 K,
+    // ν 0, held at both ends (rollers) - its stress at rest the thermal
+    // one, -E α ΔT, not a mode's (no free strain).
+    const Run warmed = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+        {"type": "rectangle", "name": "bar", "size": ["100", "5"]}],
+        "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "alpha": "1e-5[1/K]", "selection": {"all": true}}],
+        "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [
+          {"type": "elastic", "default": true, "thermal": true, "T": "393.15[K]", "selection": {"all": true}},
+          {"type": "roller", "selection": {"of": ["bar"], "side": "left"}},
+          {"type": "roller", "selection": {"of": ["bar"], "side": "right"}},
+          {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}}]}],
+        "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "2.5"}]}}],
+      "studies": [{"type": "study", "steps": [{"type": "eigenfrequency", "count": 1}, {"type": "stationary"}]}]})json"));
+    QVERIFY2(warmed.error.isEmpty(), qPrintable(warmed.error));
+    const double sx = at(warmed, QStringLiteral("solid.sx"), {50, 2.5});
+    QVERIFY2(std::abs(sx + E * 1e-5 * 100) < 1e-6 * E * 1e-5 * 100, qPrintable(QString::number(sx)));
 }
 
 void TestFemPhysics::solidPrestress()
@@ -623,8 +693,10 @@ void TestFemPhysics::solidHarmonic()
     // cos kL), k = ω √(ρ*/E*) - its stress F0 cos(kx) / (A cos kL), its
     // reaction -F0 / cos kL. Damped by a loss factor (E* = E (1 + jη)),
     // by Rayleigh's βdK (η = ωβ) or αdM (ρ* = ρ (1 - jα/ω)), below its first
-    // resonance (12.6 kHz) and above it. A thermal strain the state at rest
-    // has is no load here, nor in its stress.
+    // resonance (12.6 kHz), at it - its stress there mostly in quadrature,
+    // the peak over a cycle its modulus, not its real part - and above it.
+    // A thermal strain the state at rest has is no load here, nor in its
+    // stress.
     using cd = std::complex<double>;
     const double E = 200e9, rho = 7850, L = 0.1, A = 0.005 * 0.001, F0 = 100;
     const char* dampings[3] = {R"("kind": "loss", "eta": "0.02")", R"("kind": "rayleigh", "betadK": "2e-7[s]")",
@@ -640,13 +712,13 @@ void TestFemPhysics::solidHarmonic()
               {"type": "load", "Fx": "100[N]/(5[mm]*1[mm])", "selection": {"of": ["bar"], "side": "right"}},
               {"type": "damping", %1, "selection": {"all": true}}]}],
             "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "2.5"}]}}],
-          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "5[kHz], 20[kHz]"}]}]})json")
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "5[kHz], 12.6[kHz], 20[kHz]"}]}]})json")
                                     .arg(QString::fromUtf8(dampings[which]))
                                     .toUtf8();
         const Run r = run(modelOf(json));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-        QCOMPARE(r.solution->snapshotCount(), 2);
-        for (int k = 0; k < 2; ++k) {
+        QCOMPARE(r.solution->snapshotCount(), 3);
+        for (int k = 0; k < 3; ++k) {
             r.solution->select(k);
             const double f = r.solution->snapshotFrequency(k), w = 2 * M_PI * f;
             const cd Es = which == 0 ? cd(E, E * 0.02) : which == 1 ? cd(E, E * w * 2e-7) : cd(E, 0);
@@ -672,6 +744,100 @@ void TestFemPhysics::solidHarmonic()
                      qPrintable(QStringLiteral("%1 Hz: %2%3j, exactly %4%5j").arg(f).arg(R.real()).arg(R.imag()).arg(reaction.real()).arg(reaction.imag())));
         }
     }
+    // Its base shaken instead: u0 = 1 µm at x = 0, its far end free -
+    // u(x) = u0 cos k(L - x) / cos kL, its tip u0 / cos kL, what shakes it
+    // -E* A u0 k tan kL (the held end's neighbours' inertia in it).
+    {
+        const double u0 = 1e-6;
+        const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+            {"type": "rectangle", "name": "bar", "size": ["100", "5"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [
+              {"type": "displacement", "x": true, "y": false, "u0": "1[um]", "selection": {"of": ["bar"], "side": "left"}},
+              {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}},
+              {"type": "damping", "kind": "loss", "eta": "0.02", "selection": {"all": true}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "2.5"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "5[kHz], 20[kHz]"}]}]})json"));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QCOMPARE(r.solution->snapshotCount(), 2);
+        for (int k = 0; k < 2; ++k) {
+            r.solution->select(k);
+            const double f = r.solution->snapshotFrequency(k), w = 2 * M_PI * f;
+            const cd Es(E, E * 0.02), kk = w * std::sqrt(rho / Es);
+            const cd tip = u0 / std::cos(kk * L);
+            const cd got(at(r, QStringLiteral("solid.u"), {100, 2.5}), at(r, QStringLiteral("solid.u_im"), {100, 2.5}));
+            qInfo("shaken at %g kHz: tip %.6e%+.6ej m, exactly %.6e%+.6ej m", f / 1e3, got.real(), got.imag(), tip.real(), tip.imag());
+            QVERIFY2(std::abs(got - tip) < 1e-3 * std::abs(tip), qPrintable(QStringLiteral("%1 Hz: %2%3j, exactly %4%5j").arg(f).arg(got.real()).arg(got.imag()).arg(tip.real()).arg(tip.imag())));
+            const cd reaction = -Es * A * u0 * kk * std::tan(kk * L);
+            const cd R(global(r, QStringLiteral("solid.Rx")), global(r, QStringLiteral("solid.Rx_im")));
+            qInfo("shaken at %g kHz: Rx %.6e%+.6ej N, exactly %.6e%+.6ej N", f / 1e3, R.real(), R.imag(), reaction.real(), reaction.imag());
+            QVERIFY2(std::abs(R - reaction) < 1e-3 * std::abs(reaction),
+                     qPrintable(QStringLiteral("%1 Hz: %2%3j, exactly %4%5j").arg(f).arg(R.real()).arg(R.imag()).arg(reaction.real()).arg(reaction.imag())));
+        }
+    }
+    // About the axis, a rod 1 mm in radius, 100 mm long, ν 0, held along
+    // the axis at z = 0 and pulled at z = L: the bar's answer, its reaction
+    // along the axis Rz, in phase and in quadrature.
+    {
+        const double a = 1e-3, Ar = M_PI * a * a, F = 10;
+        const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
+            {"type": "rectangle", "name": "rod", "size": ["1", "100"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "features": [
+              {"type": "roller", "selection": {"of": ["rod"], "side": "bottom"}},
+              {"type": "load", "Fy": "10[N]/(pi*1[mm]^2)", "selection": {"of": ["rod"], "side": "top"}},
+              {"type": "damping", "kind": "loss", "eta": "0.02", "selection": {"all": true}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "5[kHz]"}]}]})json"));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double w = 2 * M_PI * 5e3;
+        const cd Es(E, E * 0.02), kk = w * std::sqrt(rho / Es);
+        const cd tip = F * std::tan(kk * L) / (Es * Ar * kk);
+        const cd got(at(r, QStringLiteral("solid.v"), {0.5, 100}), at(r, QStringLiteral("solid.v_im"), {0.5, 100}));
+        QVERIFY2(std::abs(got - tip) < 2e-3 * std::abs(tip), qPrintable(QStringLiteral("%1%2j, exactly %3%4j").arg(got.real()).arg(got.imag()).arg(tip.real()).arg(tip.imag())));
+        const cd reaction = -F / std::cos(kk * L);
+        const cd R(global(r, QStringLiteral("solid.Rz")), global(r, QStringLiteral("solid.Rz_im")));
+        qInfo("rod about the axis at 5 kHz: Rz %.6e%+.6ej N, exactly %.6e%+.6ej N", R.real(), R.imag(), reaction.real(), reaction.imag());
+        QVERIFY2(std::abs(R - reaction) < 3e-3 * std::abs(reaction),
+                 qPrintable(QStringLiteral("%1%2j, exactly %3%4j").arg(R.real()).arg(R.imag()).arg(reaction.real()).arg(reaction.imag())));
+        QVERIFY(std::isnan(global(r, QStringLiteral("solid.Ry_im"))));
+    }
+}
+
+void TestFemPhysics::solidResonance()
+{
+    using cd = std::complex<double>;
+    // A cantilever, 100 x 2 mm, its first eigenfrequency found, then
+    // driven there through its tip: with no damping its system is singular
+    // to rounding - refused, the domain without a damping named; with a
+    // loss factor of 0.01 (Q 100) solved, though |A||x|/|b| is about 1e13,
+    // its tip a hundred times its static deflection's modal part, in
+    // quadrature.
+    const QString cantilever = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+        {"type": "rectangle", "name": "beam", "size": ["100", "2"]}],
+        "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0.3", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+        "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [
+          {"type": "fixed", "selection": {"of": ["beam"], "side": "left"}},
+          {"type": "load", "Fy": "1[N]/(2[mm]*1[mm])", "selection": {"of": ["beam"], "side": "right"}} %1]}],
+        "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
+      "studies": [{"type": "study", "steps": [%2]}]})json");
+    const Run modes = run(modelOf(cantilever.arg(QString(), QStringLiteral(R"({"type": "eigenfrequency", "count": 1})")).toUtf8()));
+    QVERIFY2(modes.error.isEmpty(), qPrintable(modes.error));
+    const double f1 = global(modes, QStringLiteral("solid.freq"));
+    const QString at1 = QStringLiteral(R"({"type": "frequency", "frequencies": "%1[Hz]"})").arg(f1, 0, 'g', 17);
+    const Run undamped = run(modelOf(cantilever.arg(QString(), at1).toUtf8()));
+    qInfo("undamped at %.12g Hz: %s", f1, qPrintable(undamped.error));
+    QVERIFY(undamped.error.contains(QLatin1String("singular")));
+    QVERIFY2(undamped.error.contains(QLatin1String("no damping in domain 1")), qPrintable(undamped.error));
+    const Run damped = run(modelOf(cantilever.arg(QStringLiteral(R"(, {"type": "damping", "kind": "loss", "eta": "0.01", "selection": {"all": true}})"), at1).toUtf8()));
+    QVERIFY2(damped.error.isEmpty(), qPrintable(damped.error));
+    const cd tip(at(damped, QStringLiteral("solid.v"), {100, 1}), at(damped, QStringLiteral("solid.v_im"), {100, 1}));
+    // Euler and Bernoulli's: the static tip F L³/(3EI), its first mode's
+    // part 0.97 of it; at the resonance that over jη.
+    const double I = 1e-3 * std::pow(2e-3, 3) / 12, statik = 1.0 * std::pow(0.1, 3) / (3 * 200e9 * I);
+    qInfo("damped at %.12g Hz: tip %.6e%+.6ej m, static %.6e m", f1, tip.real(), tip.imag(), statik);
+    QVERIFY2(std::abs(tip.real()) < 0.05 * std::abs(tip.imag()), qPrintable(QStringLiteral("%1%2j").arg(tip.real()).arg(tip.imag())));
+    QVERIFY2(std::abs(std::abs(tip) / (0.97 * statik / 0.01) - 1) < 0.03, qPrintable(QStringLiteral("|tip| %1, against %2").arg(std::abs(tip)).arg(0.97 * statik / 0.01)));
 }
 
 void TestFemPhysics::solidMassNeeded()

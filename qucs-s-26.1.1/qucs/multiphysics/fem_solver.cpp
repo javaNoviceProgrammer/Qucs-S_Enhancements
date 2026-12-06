@@ -863,7 +863,10 @@ struct StressState {
     double elastic = 0;                        // strain energy density
 };
 
-StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part)
+/// Its strain's stress, of part \a part's displacement (a frequency
+/// domain's 1: imaginary); \a drive false: the elastic stress alone, no
+/// piezoelectric drive.
+StressState stressOf(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part, bool drive)
 {
     StressState st;
     double u = 0, ux = 0, uy = 0, v = 0, vx = 0, vy = 0;
@@ -871,10 +874,12 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
     e.component(field, 2 * part + 1, v, vx, vy);
     const double E = e.value(sE), nu = e.value(sNu);
     // (A mode, or a response in the frequency domain - its field's extra 1 -:
-    // its strain alone, no free strain - thermal, piezoelectric - of the
-    // state at rest; nor its imaginary part's.)
+    // no thermal strain of the state at rest. A response's real part keeps
+    // a piezoelectric drive, in phase; its imaginary part and a mode - its
+    // extra's frequency after the 1 - have none.)
     const std::vector<double>& extra = e.solution().fields()[std::size_t(field)].extra;
     const bool dynamic = part > 0 || (!extra.empty() && extra.front() != 0);
+    const bool driven = drive && part == 0 && !(dynamic && extra.size() > 1);
     const double a = dynamic ? 0.0 : e.value(sAlpha), dT = dynamic ? 0.0 : e.value(sDT);
     const double th = (std::isfinite(a) ? a : 0) * (std::isfinite(dT) ? dT : 0);   // the free thermal strain
     st.e1 = ux;
@@ -890,7 +895,7 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
             for (int J = 0; J < 6; ++J) C[I][J] = e.coefficient(field, QStringLiteral("C%1%2").arg(I + 1).arg(J + 1));
             const double al = e.coefficient(field, QStringLiteral("alpha%1").arg(I + 1));
             S0[I] = std::isfinite(al) && std::isfinite(dT) ? (I < 3 ? 1.0 : 2.0) * al * dT : 0.0;
-            const double p = dynamic ? 0.0 : e.coefficient(field, QStringLiteral("sp%1").arg(I + 1));
+            const double p = driven ? e.coefficient(field, QStringLiteral("sp%1").arg(I + 1)) : 0.0;
             sp[I] = std::isfinite(p) ? p : 0.0;
         }
         if (axisymmetric) {
@@ -952,6 +957,26 @@ StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisym
     }
     st.s12 = mu * st.g12;
     st.elastic = 0.5 * (st.s1 * (st.e1 - th) + st.s2 * (st.e2 - th) + st.s3 * (st.e3 - th) + st.s12 * st.g12);
+    return st;
+}
+
+/// A solid's stress, part \a part of it: a response in the frequency
+/// domain of a damped solid with its damping's, j (η + ωβ) times the
+/// elastic stress (E (1 + jη), βK's viscous stress); not a drive's.
+StressState stressAt(PointEvaluator& e, int field, bool planeStress, bool axisymmetric, int sE, int sNu, int sAlpha, int sDT, int part)
+{
+    StressState st = stressOf(e, field, planeStress, axisymmetric, sE, sNu, sAlpha, sDT, part, true);
+    const std::vector<double>& extra = e.solution().fields()[std::size_t(field)].extra;
+    if (extra.size() != 1 || extra.front() == 0) return st;
+    const double eta = e.coefficient(field, QStringLiteral("eta")), beta = e.coefficient(field, QStringLiteral("betadK"));
+    const double g = (std::isfinite(eta) ? eta : 0.0) + 2 * M_PI * e.frequency() * (std::isfinite(beta) ? beta : 0.0);
+    if (g == 0 || !std::isfinite(g)) return st;
+    const StressState o = stressOf(e, field, planeStress, axisymmetric, sE, sNu, sAlpha, sDT, 1 - part, false);
+    const double sign = part == 0 ? -1.0 : 1.0;
+    st.s1 += sign * g * o.s1;
+    st.s2 += sign * g * o.s2;
+    st.s3 += sign * g * o.s3;
+    st.s12 += sign * g * o.s12;
     return st;
 }
 
