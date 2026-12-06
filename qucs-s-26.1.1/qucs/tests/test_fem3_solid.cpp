@@ -30,6 +30,7 @@
 
 #include <cmath>
 #include <complex>
+#include <functional>
 
 using namespace qucs_s::fem;
 
@@ -958,87 +959,132 @@ private slots:
     }
 
     // A damped part judged by the residual it leaves against its load,
-    // |r|/|b|, as a 2D solve is: harmonicAtResonance's bar at its first
-    // longitudinal eigenfrequency (its sixth mode, some 126 kHz), its tip
-    // there -j A/η. With a loss factor of 1e-10 it is right - against η
-    // 1e-6's, |tip| η to 1e-4 and its phase to 0.2° (0.05° by Accelerate's
-    // LDLT) -; at 1e-13 and 1e-14 refused, its damping too small to bound
-    // (it was accepted 67 % and 99 % off by Accelerate's, its |r|/|b| 1.7
-    // and 2.8). By the default solver and by Eigen's LU, which rounds the
-    // resonance nearer (1.9 % off at 1e-14, its |r|/|b| 20).
+    // |r|/|b|, as a 2D solve is - refused past 0.1. harmonicAtResonance's
+    // bar at its first longitudinal eigenfrequency (its sixth mode, some
+    // 126 kHz), its tip there -j A/η: with a loss factor of 1e-10 right -
+    // against η 1e-6's, |tip| η to 1e-4 and its phase to 0.2° (0.05° by
+    // Accelerate's LDLT) -; 1e-11 accepted (|r|/|b| some 0.02, its phase
+    // 0.5° off by Accelerate's); 1e-12, 1e-13 and 1e-14 refused, its
+    // damping too small to bound (|r|/|b| some 0.2, 1.7 and 3: they were
+    // accepted 8 %, 67 % and 99 % off). The same bar as two halves, the
+    // held one alone damped: its undamped half not left out (1e-13, |r|/|b|
+    // 2.7). Two bars apart in one solid, the second driven a hundredth as
+    // hard at its own resonance (14th mode, some 140 kHz) beside the
+    // first's heavy damping: judged by its own residual and load (1.6 at
+    // 1e-13), not the whole's (0.016); at 1e-10 right. By the default
+    // solver and by Eigen's LU, which rounds the resonance nearer (1.9 %
+    // off at 1e-14, its |r|/|b| 20).
     void aDampedResonanceJudgedByItsResidual()
     {
         using cd = std::complex<double>;
-        auto model = [](const QString& eta, const QString& step) {
+        struct Box {
+            QString label;
+            double x, y, length;
+            bool fixed;
+            QString load, eta;   // (none: not loaded; not damped)
+        };
+        auto model = [](const std::vector<Box>& boxes, const QString& step, int modes) {
             Model m = model3d(0.5);
-            addBox(m, QStringLiteral("bar"), 0, 0, 0, 10, 1, 1);
-            zDivisions(m, QStringLiteral("bar"), 2);
+            for (const Box& bx : boxes) {
+                addBox(m, bx.label, bx.x, bx.y, 0, bx.length, 1, 1);
+                zDivisions(m, bx.label, 2);
+            }
             const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0")},
                                                   {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}});
-            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("bar"), QStringLiteral("left")));
-            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("bar"), QStringLiteral("right")), {{QStringLiteral("Fx"), QStringLiteral("1[MPa]")}});
-            if (!eta.isEmpty())
-                addFeature(m, solid, QStringLiteral("solid/damping"), objects(QStringLiteral("bar")),
-                           {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), eta}});
+            for (const Box& bx : boxes) {
+                if (bx.fixed) addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(bx.label, QStringLiteral("left")));
+                if (!bx.load.isEmpty()) addFeature(m, solid, QStringLiteral("solid/load"), ofSide(bx.label, QStringLiteral("right")), {{QStringLiteral("Fx"), bx.load}});
+                if (!bx.eta.isEmpty())
+                    addFeature(m, solid, QStringLiteral("solid/damping"), objects(bx.label), {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), bx.eta}});
+            }
             for (Node& st : m.root.children)
                 if (st.type == QLatin1String("study")) {
                     for (Node& c : st.children) c.enabled = false;
                     Node e = m.make(step.isEmpty() ? QStringLiteral("eigenfrequency") : QStringLiteral("frequency"));
-                    if (step.isEmpty()) e.props.insert(QStringLiteral("count"), 6);
+                    if (step.isEmpty()) e.props.insert(QStringLiteral("count"), modes);
                     else e.props.insert(QStringLiteral("frequencies"), step);
                     st.children.push_back(e);
                 }
             return m;
         };
+        // (Each case: its boxes with η where the one judged is damped, the
+        // tip read, its eigenfrequency nearest c/4L of that length, among
+        // how many modes, and the loss factors accepted - right within
+        // 'right' of η 1e-6's tip η, or (0) accepted alone - and refused.)
+        struct Case {
+            QString what;
+            std::function<std::vector<Box>(const QString& eta)> boxes;
+            double tipX, tipY, length;
+            int modes;
+            std::vector<std::pair<double, double>> accepted;
+            std::vector<double> refused;
+        };
+        const QString mpa = QStringLiteral("1[MPa]");
+        const std::vector<Case> cases{
+            {QStringLiteral("the bar"),
+             [&](const QString& eta) { return std::vector<Box>{{QStringLiteral("bar"), 0, 0, 10, true, mpa, eta}}; },
+             10, 0.5, 10e-3, 6, {{1e-10, 1e-4}, {1e-11, 0}}, {1e-12, 1e-13, 1e-14}},
+            {QStringLiteral("the bar, its held half alone damped"),
+             [&](const QString& eta) {
+                 return std::vector<Box>{{QStringLiteral("held"), 0, 0, 5, true, QString(), eta}, {QStringLiteral("free"), 5, 0, 5, false, mpa, QString()}};
+             },
+             10, 0.5, 10e-3, 6, {{1e-10, 5e-3}}, {1e-13}},
+            {QStringLiteral("a bar beside one driven harder"),
+             [&](const QString& eta) {
+                 return std::vector<Box>{{QStringLiteral("a"), 0, 0, 10, true, mpa, QStringLiteral("0.01")},
+                                         {QStringLiteral("b"), 0, 3, 9, true, QStringLiteral("10[kPa]"), eta}};
+             },
+             9, 3.5, 9e-3, 14, {{1e-10, 5e-3}}, {1e-13}}};
         const QByteArray before = qgetenv("QUCS_FEM_SOLVER");
         const bool had = qEnvironmentVariableIsSet("QUCS_FEM_SOLVER");
         auto restore = [&] {
             if (had) qputenv("QUCS_FEM_SOLVER", before);
             else qunsetenv("QUCS_FEM_SOLVER");
         };
-        const double fa = std::sqrt(200e9 / 7850) / (4 * 10e-3);
         for (const char* solver : {"", "eigen"}) {
             if (*solver) qputenv("QUCS_FEM_SOLVER", solver);
             else restore();
-            const QString by = *solver ? QStringLiteral("by Eigen's LU") : QStringLiteral("by the default solver");
-            // (Its eigenfrequency nearest c/4L, by the same solver.)
-            const Solved modes = solve(model(QString(), QString()));
-            if (!modes.error.isEmpty()) restore();
-            QVERIFY2(modes.error.isEmpty(), qPrintable(by + QStringLiteral(": ") + why(modes)));
-            double f = 0;
-            for (int k = 0; k < modes.s().snapshotCount(); ++k)
-                if (std::abs(modes.s().snapshotFrequency(k) - fa) < std::abs(f - fa)) f = modes.s().snapshotFrequency(k);
-            const QString at = QStringLiteral("%1[Hz]").arg(f, 0, 'g', 17);
-            QString said = QStringLiteral("%1, at %2 Hz (c/4L %3):").arg(by).arg(f, 0, 'g', 12).arg(fa, 0, 'g', 6);
-            auto tipTimes = [&](double eta, QString* error) {
-                const Solved sv = solve(model(QString::number(eta, 'g', 17), at));
-                *error = sv.error;
-                if (!sv.error.isEmpty()) return cd(0, 0);
-                Solution3& s = sv.s();
-                s.select(0);
-                return eta * cd(valueAt(s, QStringLiteral("solid.u"), 10, 0.5, 0.5), valueAt(s, QStringLiteral("solid.u_im"), 10, 0.5, 0.5));
-            };
-            QString error;
-            const cd ref = tipTimes(1e-6, &error);
-            if (!error.isEmpty()) restore();
-            QVERIFY2(error.isEmpty() && std::abs(ref) > 0, qPrintable(said + QStringLiteral(" η 1e-6: ") + error));
-            const cd fine = tipTimes(1e-10, &error);
-            const cd ratio = error.isEmpty() ? fine / ref : cd(0, 0);
-            said += QStringLiteral(" tip η at 1e-6 %1%2j m; at 1e-10 |tip| η off by %3, its phase by %4°")
-                        .arg(ref.real(), 0, 'g', 6)
-                        .arg(ref.imag(), 0, 'g', 6, QLatin1Char('+'))
-                        .arg(std::abs(ratio) - 1, 0, 'g', 3)
-                        .arg(std::arg(ratio) * 180 / M_PI, 0, 'g', 3);
-            const bool right = error.isEmpty() && std::abs(std::abs(ratio) - 1) < 1e-4 && std::abs(std::arg(ratio)) < 0.2 * M_PI / 180;
-            if (!right) restore();
-            QVERIFY2(right, qPrintable(said + QStringLiteral(" ") + error));
-            for (double eta : {1e-13, 1e-14}) {
-                tipTimes(eta, &error);
-                const bool refused = error.contains(QStringLiteral("singular to rounding")) && error.contains(QStringLiteral("at a resonance its damping is too small to bound"));
-                if (!refused) restore();
-                QVERIFY2(refused, qPrintable(said + QStringLiteral("; η %1: %2").arg(eta).arg(error.isEmpty() ? QStringLiteral("(solved)") : error)));
+            for (const Case& c : cases) {
+                const QString by = QStringLiteral("%1 %2").arg(c.what, *solver ? QStringLiteral("by Eigen's LU") : QStringLiteral("by the default solver"));
+                // (Its eigenfrequency nearest c/4L, by the same solver.)
+                const double fa = std::sqrt(200e9 / 7850) / (4 * c.length);
+                const Solved modes = solve(model(c.boxes(QString()), QString(), c.modes));
+                if (!modes.error.isEmpty()) restore();
+                QVERIFY2(modes.error.isEmpty(), qPrintable(by + QStringLiteral(": ") + why(modes)));
+                double f = 0;
+                for (int k = 0; k < modes.s().snapshotCount(); ++k)
+                    if (std::abs(modes.s().snapshotFrequency(k) - fa) < std::abs(f - fa)) f = modes.s().snapshotFrequency(k);
+                const QString at = QStringLiteral("%1[Hz]").arg(f, 0, 'g', 17);
+                QString said = QStringLiteral("%1, at %2 Hz (c/4L %3):").arg(by).arg(f, 0, 'g', 12).arg(fa, 0, 'g', 6);
+                auto tipTimes = [&](double eta, QString* error) {
+                    const Solved sv = solve(model(c.boxes(QString::number(eta, 'g', 17)), at, 0));
+                    *error = sv.error;
+                    if (!sv.error.isEmpty()) return cd(0, 0);
+                    Solution3& s = sv.s();
+                    s.select(0);
+                    return eta * cd(valueAt(s, QStringLiteral("solid.u"), c.tipX, c.tipY, 0.5), valueAt(s, QStringLiteral("solid.u_im"), c.tipX, c.tipY, 0.5));
+                };
+                QString error;
+                const cd ref = tipTimes(1e-6, &error);
+                if (!error.isEmpty() || !(std::abs(ref) > 0)) restore();
+                QVERIFY2(error.isEmpty() && std::abs(ref) > 0, qPrintable(said + QStringLiteral(" η 1e-6: ") + error));
+                said += QStringLiteral(" tip η at 1e-6 %1%2j m;").arg(ref.real(), 0, 'g', 6).arg(ref.imag(), 0, 'g', 6, QLatin1Char('+'));
+                for (const auto& [eta, right] : c.accepted) {
+                    const cd got = tipTimes(eta, &error);
+                    const cd ratio = error.isEmpty() ? got / ref : cd(0, 0);
+                    said += QStringLiteral(" at %1 |tip| η off by %2, its phase by %3°;").arg(eta).arg(std::abs(ratio) - 1, 0, 'g', 3).arg(std::arg(ratio) * 180 / M_PI, 0, 'g', 3);
+                    const bool ok = error.isEmpty() && (right == 0 || (std::abs(std::abs(ratio) - 1) < right && std::abs(std::arg(ratio)) < 0.2 * M_PI / 180));
+                    if (!ok) restore();
+                    QVERIFY2(ok, qPrintable(said + QStringLiteral(" ") + error));
+                }
+                for (double eta : c.refused) {
+                    tipTimes(eta, &error);
+                    const bool refused = error.contains(QStringLiteral("singular to rounding")) && error.contains(QStringLiteral("at a resonance its damping is too small to bound"));
+                    if (!refused) restore();
+                    QVERIFY2(refused, qPrintable(said + QStringLiteral(" η %1: %2").arg(eta).arg(error.isEmpty() ? QStringLiteral("(solved)") : error)));
+                }
+                info(said);
             }
-            info(said);
         }
         restore();
     }
