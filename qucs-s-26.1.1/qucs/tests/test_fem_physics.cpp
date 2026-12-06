@@ -141,6 +141,8 @@ private slots:
     void solidMassNeeded();
     void acousticDuct();
     void pulsatingSphere();
+    void pulsatingCylinder();
+    void losslessResonance();
     void solidInWater();
     void thickCylinder();
     void thermalExpansion();
@@ -1059,7 +1061,172 @@ void TestFemPhysics::solidInWater()
         const double area = axi ? M_PI * 2e-3 * 2e-3 : 2e-3;
         const double P = 0.5 * std::norm(pface) / Zf * area;
         QVERIFY2(std::abs(global(r, QStringLiteral("acpr.Pout")) / P - 1) < 1e-3, qPrintable(QString::number(global(r, QStringLiteral("acpr.Pout")))));
+        // The fluid alone, the solid not solved: its Acoustic-Structure
+        // Boundary a hard wall, said - no sound.
+        if (axi) continue;
+        QByteArray alone = json;
+        alone.replace(R"({"type": "frequency", "frequencies": "100[kHz]"})", R"({"type": "frequency", "frequencies": "100[kHz]", "physics": ["acpr"]})");
+        const Run a = run(modelOf(alone));
+        QVERIFY2(a.error.isEmpty(), qPrintable(a.error));
+        QVERIFY2(a.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("solid is not solved with it here")), qPrintable(a.solution->log.join(QLatin1Char('\n'))));
+        QCOMPARE(global(a, QStringLiteral("acpr.pmax")), 0.0);
     }
+}
+
+namespace {
+
+/// Bessel's J0, J1, Y0 and Y1 by their series (|x| up to about 8; macOS's
+/// library has no std::cyl_neumann).
+void bessel01(double x, double* j0, double* j1, double* y0, double* y1)
+{
+    const double h = x / 2, g = 0.57721566490153286, l = std::log(h) + g;
+    double J0 = 0, J1 = 0, S0 = 0, S1 = 0, t0 = 1, t1 = h, H = 0;
+    for (int m = 0; m < 60; ++m) {
+        // (t0 = (-1)^m h^2m/m!², t1 = (-1)^m h^(2m+1)/(m!(m+1)!), H = H_m.)
+        J0 += t0;
+        J1 += t1;
+        if (m > 0) S0 -= t0 * H;
+        S1 += t1 * (2 * H + 1.0 / (m + 1));
+        t0 *= -h * h / ((m + 1.0) * (m + 1.0));
+        t1 *= -h * h / ((m + 1.0) * (m + 2.0));
+        H += 1.0 / (m + 1);
+    }
+    *j0 = J0;
+    *j1 = J1;
+    *y0 = 2 / M_PI * (l * J0 + S0);
+    *y1 = 2 / M_PI * l * J1 - 2 / (M_PI * x) - S1 / M_PI;
+}
+
+} // namespace
+
+// A cylinder 50 mm in radius pulsating at 1 mm/s in air, at ka = 1, in a
+// circle of 200 mm whose cylindrical wave goes out from its centre: p =
+// j ρ c v0 H0(kr) / H1(ka) (Hankel's second kind, e^(jωt)), to the first
+// order condition's own error at kR = 4 (0.7 %); its power per metre
+// ½ Re p(a) v0 2πa. About the origin, about (300, 100) mm, and in cm about
+// (30, 10) and (-20, 40) - the centre in the geometry's unit. Then the
+// pulsating sphere about the axis centred at z = 100 mm: the monopole's,
+// exactly.
+void TestFemPhysics::pulsatingCylinder()
+{
+    using cd = std::complex<double>;
+    const double rho = 1.204, c0 = 343.2, a = 0.05, v0 = 1e-3, k = 1 / a, f = k * c0 / (2 * M_PI);
+    const cd j(0, 1);
+    auto hankel = [](double x, cd* h0, cd* h1) {
+        double j0, j1, y0, y1;
+        bessel01(x, &j0, &j1, &y0, &y1);
+        *h0 = cd(j0, -y0);
+        *h1 = cd(j1, -y1);
+    };
+    cd h0a, h1a;
+    hankel(k * a, &h0a, &h1a);
+    const cd pa = j * rho * c0 * v0 * h0a / h1a;
+    struct Case { const char* unit; double scale, cx, cy; } cases[] = {{"mm", 1e-3, 0, 0}, {"mm", 1e-3, 300, 100}, {"cm", 1e-2, 30, 10}, {"cm", 1e-2, -20, 40}};
+    for (const Case& c : cases) {
+        const double R = 0.2 / c.scale, r0 = a / c.scale;
+        const QString x = QString::number(c.cx), y = QString::number(c.cy);
+        const Run r = run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "%1", "geometry": [
+            {"type": "circle", "name": "outer", "center": ["%2", "%3"], "radius": "%4"},
+            {"type": "circle", "name": "inner", "center": ["%2", "%3"], "radius": "%5"},
+            {"type": "difference", "name": "air", "input": ["outer"], "tools": ["inner"], "keep": true}],
+            "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+            "physics": [{"type": "acoustics", "tag": "acpr", "selection": {"only": ["air"]}, "features": [
+              {"type": "model", "selection": {"all": true}},
+              {"type": "velocity", "vn": "1[mm/s]", "selection": {"between": [["air"], ["inner"]]}},
+              {"type": "radiation", "wave": "cylindrical", "center": ["%2", "%3"], "selection": {"of": ["outer"]}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "%6"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%7[Hz]"}]}]})json")
+                                          .arg(QString::fromLatin1(c.unit), x, y, QString::number(R), QString::number(r0), QString::number(0.008 / c.scale))
+                                          .arg(f, 0, 'g', 17)
+                                          .toUtf8()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        for (int i = 0; i < 8; ++i) {
+            const double rr = 0.07 + 0.017 * i, th = 0.7 * i;
+            const QPointF pt(c.cx + rr * std::cos(th) / c.scale, c.cy + rr * std::sin(th) / c.scale);
+            cd h0, h1;
+            hankel(k * rr, &h0, &h1);
+            const cd exact = j * rho * c0 * v0 * h0 / h1a;
+            const cd got(at(r, QStringLiteral("acpr.p"), pt), at(r, QStringLiteral("acpr.p_im"), pt));
+            qInfo("cylinder about (%g, %g) %s, r = %.3f m: p %.6e%+.6ej Pa, exactly %.6e%+.6ej", c.cx, c.cy, c.unit, rr, got.real(), got.imag(),
+                  exact.real(), exact.imag());
+            QVERIFY2(std::abs(got - exact) < 1e-2 * std::abs(pa),
+                     qPrintable(QStringLiteral("at r %1: %2%3j, exactly %4%5j").arg(rr).arg(got.real()).arg(got.imag()).arg(exact.real()).arg(exact.imag())));
+        }
+        const double P = 0.5 * pa.real() * v0 * 2 * M_PI * a, Pgot = global(r, QStringLiteral("acpr.Pout"));
+        qInfo("cylinder about (%g, %g) %s: Pout %.6e W/m, exactly %.6e", c.cx, c.cy, c.unit, Pgot, P);
+        QVERIFY2(std::abs(Pgot / P - 1) < 5e-3, qPrintable(QStringLiteral("%1, exactly %2").arg(Pgot).arg(P)));
+    }
+    // The sphere about the axis, its centre at z = 100 mm.
+    const Run s = run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
+        {"type": "circle", "name": "outer", "center": ["0", "100"], "radius": "200", "sector": "180", "rotation": "-90"},
+        {"type": "circle", "name": "inner", "center": ["0", "100"], "radius": "50", "sector": "180", "rotation": "-90"},
+        {"type": "difference", "name": "air", "input": ["outer"], "tools": ["inner"], "keep": true}],
+        "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+        "physics": [{"type": "acoustics", "tag": "acpr", "selection": {"only": ["air"]}, "features": [
+          {"type": "model", "selection": {"all": true}},
+          {"type": "velocity", "vn": "1[mm/s]", "selection": {"between": [["air"], ["inner"]]}},
+          {"type": "radiation", "wave": "spherical", "center": ["0", "100"], "selection": {"of": ["outer"], "except": {"box": [-0.001, -300, 0.001, 400]}}}]}],
+        "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "8"}]}}],
+      "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%1[Hz]"}]}]})json")
+                                      .arg(f, 0, 'g', 17)
+                                      .toUtf8()));
+    QVERIFY2(s.error.isEmpty(), qPrintable(s.error));
+    const cd ps = rho * c0 * v0 * j * k * a / (1.0 + j * k * a);
+    for (const QPointF& pt : {QPointF(70.7107, 170.7107), QPointF(0, 220), QPointF(140, 40), QPointF(120, 100), QPointF(100, 240)}) {
+        const double rr = std::hypot(pt.x(), pt.y() - 100) * 1e-3;
+        const cd exact = ps * (a / rr) * std::exp(-j * k * (rr - a));
+        const cd got(at(s, QStringLiteral("acpr.p"), pt), at(s, QStringLiteral("acpr.p_im"), pt));
+        qInfo("sphere about z = 100 mm, r = %.4g m: p %.6e%+.6ej Pa, exactly %.6e%+.6ej", rr, got.real(), got.imag(), exact.real(), exact.imag());
+        QVERIFY2(std::abs(got - exact) < 1e-3 * std::abs(ps), qPrintable(QStringLiteral("at %1: %2%3j, exactly %4%5j").arg(rr).arg(got.real()).arg(got.imag()).arg(exact.real()).arg(exact.imag())));
+    }
+    const double P = 2 * M_PI * a * a * rho * c0 * v0 * v0 * (k * a) * (k * a) / (1 + (k * a) * (k * a));
+    QVERIFY2(std::abs(global(s, QStringLiteral("acpr.Pout")) / P - 1) < 1e-3, qPrintable(QString::number(global(s, QStringLiteral("acpr.Pout")))));
+}
+
+// A duct 500 x 20 mm, driven at 1 mm/s at one end, hard elsewhere - no loss
+// anywhere: bisected onto its discrete resonance (near c/2L = 343.2 Hz) by
+// the sign of p, purely imaginary there; at the last its amplitude is
+// rounding's, refused - the system singular to rounding, not a pressure
+// whose sign rounding chose.
+void TestFemPhysics::losslessResonance()
+{
+    auto duct = [](double f, const QString& model = QString()) {
+        return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+          "geometry": [{"type": "rectangle", "name": "duct", "size": ["500", "20"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+          "physics": [{"type": "acoustics", "tag": "acpr", "features": [{"type": "model", %2"selection": {"all": true}},
+            {"type": "velocity", "vn": "1[mm/s]", "selection": {"of": ["duct"], "side": "left"}}]}],
+          "mesh": {"size": "coarse", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "20"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%1[Hz]"}]}]})json")
+                                 .arg(f, 0, 'g', 17)
+                                 .arg(model)
+                                 .toUtf8()));
+    };
+    auto sign = [](const Run& r) { return at(r, QStringLiteral("acpr.p_im"), {5, 10}) > 0; };
+    double lo = 330, hi = 356;
+    const Run first = duct(lo), last = duct(hi);
+    QVERIFY2(first.error.isEmpty() && last.error.isEmpty(), qPrintable(first.error + last.error));
+    const bool below = sign(first);
+    QVERIFY(sign(last) != below);
+    QString refused;
+    double resonance = 0;
+    for (int i = 0; i < 80 && refused.isEmpty() && hi > lo; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (mid <= lo || mid >= hi) break;
+        const Run r = duct(mid);
+        if (!r.error.isEmpty()) {
+            refused = r.error;
+            resonance = mid;
+            qInfo("refused at %.17g Hz (step %d): %s", mid, i, qPrintable(r.error));
+            break;
+        }
+        (sign(r) == below ? lo : hi) = mid;
+    }
+    QVERIFY2(refused.contains(QLatin1String("singular to rounding")), qPrintable(QStringLiteral("not refused, [%1, %2] Hz: %3").arg(lo, 0, 'g', 17).arg(hi, 0, 'g', 17).arg(refused)));
+    // A loss factor of 1e-3 there: solved, Q 1000.
+    const Run lossy = duct(resonance, QStringLiteral(R"("eta": "1e-3", )"));
+    QVERIFY2(lossy.error.isEmpty(), qPrintable(lossy.error));
+    QVERIFY(std::isfinite(global(lossy, QStringLiteral("acpr.pmax"))));
 }
 
 void TestFemPhysics::solidMassNeeded()

@@ -1460,7 +1460,7 @@ QList<NodeKind> makeKinds()
          Level::Boundary,
          {selectionProp(none), text(QStringLiteral("solid"), tr("Solid"), QStringLiteral("solid"), tr("The tag of the Solid Mechanics across it"))},
          {}, {}, false, false, QStringLiteral("asb"),
-         tr("Between its fluid and a solid: the solid pushed by -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = -ω² u·n "
+         tr("Between its fluid and a solid: the solid pushed by -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = ω² u·n "
             "(n out of the solid). In a Frequency Domain step the two solved as one (a piezoelectric solid's electrostatics with "
             "them); the solid not solved with it, a hard wall.")});
 
