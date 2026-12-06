@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace qucs_s::rf25 {
 
@@ -52,6 +53,39 @@ double alphaWithinOf(const Calibration& cal, int k)
     const double strip = k < cal.stripAt.size() ? cal.stripAt.at(k) : cal.strip;
     const double between = (strip - ends) * cal.unit;
     return between > 0 && k < cal.residual.size() ? cal.residual.at(k) / between : 0.0;
+}
+
+/// \a names as one says them: "P1", "P1 and P2", "P1, P2 and P3".
+QString namesText(const QStringList& names)
+{
+    if (names.size() < 2) return names.value(0);
+    return tr("%1 and %2").arg(names.mid(0, names.size() - 1).join(QStringLiteral(", ")), names.last());
+}
+
+/// The de-embedded ports of \a w whose feeds run straight shorter than
+/// their own fields reach, among \a of where it is given, grouped where
+/// \a key and how short each is read alike - the ports of a symmetric line
+/// said once, not twice -, in the order of each group's first.
+QList<QList<int>> shortFeedsOf(const FullWave& w, const std::function<bool(int)>& of = {},
+                               const std::function<QString(int)>& key = {})
+{
+    QList<QList<int>> groups;
+    QStringList keys;
+    for (int p = 0; p < std::min(w.portNames.size(), w.deembedding.size()); ++p) {
+        const PortDeembedding& d = w.deembedding.at(p);
+        if (!d.done || !d.calibrated || !(d.reach > 0) || d.feedLength < 0 || d.feedLength >= d.reach) continue;
+        if (of && !of(p)) continue;
+        const QString k = (key ? key(p) : QString()) + QLatin1Char('|') + micronsText(d.feedLength) + QLatin1Char('|')
+                          + micronsText(d.reach);
+        const int at = int(keys.indexOf(k));
+        if (at >= 0) {
+            groups[at] << p;
+        } else {
+            keys << k;
+            groups << QList<int>{p};
+        }
+    }
+    return groups;
 }
 
 constexpr double kMu0 = 4e-7 * M_PI;
@@ -948,6 +982,22 @@ Calibration calibrate(const Stack& stack, const MeshSettings& how, double top, c
     return again;
 }
 
+QStringList shortFeedNotes(const FullWave& solved)
+{
+    QStringList out;
+    for (const QList<int>& group : shortFeedsOf(solved)) {
+        const PortDeembedding& d = solved.deembedding.at(group.first());
+        QStringList names;
+        for (const int p : group) names << solved.portNames.at(p);
+        out << (group.size() == 1 ? tr("%1 de-embedded on a feed of %2 µm, short of the some %3 µm its own field reaches "
+                                       "along it: its de-embedding is out by it, more as the frequency is the higher")
+                                  : tr("%1 de-embedded on feeds of %2 µm each, short of the some %3 µm each one's own field "
+                                       "reaches along it: their de-embedding is out by it, more as the frequency is the higher"))
+                   .arg(namesText(names), micronsText(d.feedLength), micronsText(d.reach));
+    }
+    return out;
+}
+
 FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
 {
     FullWave out = solved;
@@ -1175,34 +1225,56 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                                 .arg(said.offFrom / 1e9, 0, 'g', 4)
                                 .arg(said.worst, 0, 'g', 2)
                                 .arg(said.worstAt / 1e9, 0, 'g', 4);
-        if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach
-            && (said.coplanar || !cal->feed.returns.isEmpty()))
-            out.warnings << tr("%1's feed runs straight for %2 µm in from its face, %3 % of the some %4 µm its own field "
-                               "reaches along it - half its strips' length made, as they are held to: what lies past that, "
-                               "another port's own field where the line ends at one, is in what its strips found of the port "
-                               "alone, and its de-embedding is out by it - more as the feed is the shorter and the frequency "
-                               "the higher. A coplanar line with a reach of 450 µm, 400 µm of it de-embedded, read eps_eff "
-                               "0.5 % high and its loss 30 % low at 88 GHz; ten in a chain were 0.24 dB and 2.3 degrees off "
-                               "the line solved whole; 300 µm gave back more than it was given. A feed as long takes it out.")
-                                .arg(solved.portNames.at(p))
-                                .arg(micronsText(said.feedLength))
-                                .arg(int(std::round(100 * said.feedLength / said.reach)))
-                                .arg(micronsText(said.reach));
-        else if (said.reach > 0 && said.feedLength >= 0 && said.feedLength < said.reach)
+    }
+    // (A feed shorter than its reach, said once of the ports whose feeds
+    //  read alike - a symmetric line's two -: coplanar or returning beside
+    //  it, held to its strips' reach, or alone over a ground.)
+    const auto beside = [&](int p) {
+        const Calibration* cal = p < ports.size() ? ports.at(p).calibration : nullptr;
+        return out.deembedding.at(p).coplanar || (cal != nullptr && !cal->feed.returns.isEmpty());
+    };
+    const auto calibrated = [&](int p) { return p < ports.size() && ports.at(p).calibration != nullptr; };
+    for (const QList<int>& group :
+         shortFeedsOf(out, calibrated, [&](int p) { return beside(p) ? QStringLiteral("beside") : QStringLiteral("alone"); })) {
+        const PortDeembedding& said = out.deembedding.at(group.first());
+        QStringList owners;
+        for (const int p : group) owners << tr("%1's").arg(solved.portNames.at(p));
+        const bool one = group.size() == 1;
+        const QString feed = micronsText(said.feedLength), reach = micronsText(said.reach);
+        const int share = int(std::round(100 * said.feedLength / said.reach));
+        if (beside(group.first()))
+            out.warnings << (one ? tr("%1 feed runs straight for %2 µm in from its face, %3 % of the some %4 µm the port's own "
+                                      "field reaches along it")
+                                 : tr("%1 feeds each run straight for %2 µm in from their faces, %3 % of the some %4 µm each "
+                                      "port's own field reaches along its feed"))
+                                    .arg(namesText(owners), feed)
+                                    .arg(share)
+                                    .arg(reach)
+                                + tr(" - half its strips' length made, as they are held to: what lies past that, another "
+                                     "port's own field where the line ends at one, is in what the strips found of the port "
+                                     "alone, and the de-embedding is out by it - more as the feed is the shorter and the "
+                                     "frequency the higher. For example, a coplanar line 50 µm wide in gaps of 25 µm on "
+                                     "254 µm of alumina, its reach 450 µm: 400 µm of it de-embedded read eps_eff 0.5 % high "
+                                     "and its loss 30 % low at 88 GHz; ten in a chain were 0.24 dB and 2.3 degrees off the "
+                                     "line solved whole; 300 µm gave back more than it was given. A feed as long takes it "
+                                     "out.");
+        else
             // (How much it moves the answer is said by how short the feed is,
             //  not as "not to be trusted at any frequency": a spiral with feeds
             //  at nine tenths of the reach moved its L and Q by a few tenths of
             //  a per cent to 15 GHz, 1.4 % at 30.)
-            out.warnings << tr("%1's feed is as wide as its face and alone for %2 µm in from it, %3 % of the some %4 µm the "
-                               "port's own field reaches along it - four heights over the ground and its width: its own "
-                               "discontinuity there is not quite the one its strips find, and its de-embedding leaves the "
-                               "difference in. It grows as the feed is the shorter and the frequency the higher: a spiral's "
-                               "feeds at nine tenths of the reach moved its L and Q by a few tenths of a per cent to 15 GHz, "
-                               "1.4 % at 30. A feed as long takes it out.")
-                                .arg(solved.portNames.at(p))
-                                .arg(micronsText(said.feedLength))
-                                .arg(int(std::round(100 * said.feedLength / said.reach)))
-                                .arg(micronsText(said.reach));
+            out.warnings << (one ? tr("%1 feed is as wide as its face and alone for %2 µm in from it, %3 % of the some %4 µm "
+                                      "the port's own field reaches along it")
+                                 : tr("%1 feeds are each as wide as their faces and alone for %2 µm in from them, %3 % of the "
+                                      "some %4 µm each port's own field reaches along its feed"))
+                                    .arg(namesText(owners), feed)
+                                    .arg(share)
+                                    .arg(reach)
+                                + tr(" - four heights over the ground and its width: the port's own discontinuity there is "
+                                     "not quite the one its strips find, and the de-embedding leaves the difference in. It "
+                                     "grows as the feed is the shorter and the frequency the higher: for example, a spiral's "
+                                     "feeds at nine tenths of the reach moved its L and Q by a few tenths of a per cent to "
+                                     "15 GHz, 1.4 % at 30. A feed as long takes it out.");
     }
     if (out.gain > 1e-6 && worst >= 0 && solvedGiven.value(worst) < 0.5 * out.gain)
         out.warnings << tr("De-embedded, it gives back %1 % more than it is given at %2 GHz, where as solved it gives back "

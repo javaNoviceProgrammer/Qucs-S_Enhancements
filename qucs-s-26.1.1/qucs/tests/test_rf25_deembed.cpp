@@ -1364,8 +1364,14 @@ private slots:
         QCOMPARE(cal.reach, 298.0);
         const auto short_ = [](const QStringList& warnings) {
             for (const QString& w : warnings)
-                if (w.contains(QStringLiteral("feed runs straight for"))) return w;
+                if (w.contains(QStringLiteral("feed runs straight for")) || w.contains(QStringLiteral("feeds each run straight for")))
+                    return w;
             return QString();
+        };
+        const auto shorts = [](const QStringList& warnings) {
+            int n = 0;
+            for (const QString& w : warnings) n += w.contains(QStringLiteral(" straight for ")) ? 1 : 0;
+            return n;
         };
         QVERIFY2(short_(d.warnings).isEmpty(), qPrintable(d.warnings.join(" | ")));
         {
@@ -1383,6 +1389,18 @@ private slots:
             QVERIFY2(said.contains(QStringLiteral("%1 % of the some 298 µm").arg(int(std::round(100 * measured / 298))))
                          && !said.contains(QStringLiteral("four heights")),
                      qPrintable(dShort.warnings.join(" | ")));
+            // (Its two ports' feeds alike, said once of both - not twice in
+            //  the same words -, and its numbers said to be an example's,
+            //  not this line's.)
+            QVERIFY2(said.startsWith(QStringLiteral("P1's and P2's feeds each run straight for")) && shorts(dShort.warnings) == 1
+                         && said.contains(QStringLiteral("For example, a coplanar line 50 µm wide")),
+                     qPrintable(dShort.warnings.join(" | ")));
+            // (And in what a file of its S says, cascaded long after.)
+            const QStringList notes = rf::shortFeedNotes(dShort);
+            QVERIFY2(notes.size() == 1 && notes.first().startsWith(QStringLiteral("P1 and P2 de-embedded on feeds of "))
+                         && notes.first().contains(QStringLiteral("short of the some 298 µm")),
+                     qPrintable(notes.join(" | ")));
+            QVERIFY2(rf::shortFeedNotes(d).isEmpty(), qPrintable(rf::shortFeedNotes(d).join(" | ")));
         }
         // (Its grounds ending 100 µm in end its feed there: what runs with
         //  it, as its strips have it all along. Taken for 1000 µm of feed,
@@ -1398,6 +1416,24 @@ private slots:
             QVERIFY2(at20.ok(), qPrintable(at20.problems.join(" | ")));
             const rf::FullWave dEarly = rf::deembedded(rawEarly, {{&at20, 0}, {&at20, 0}});
             QVERIFY2(dEarly.ok() && !short_(dEarly.warnings).isEmpty(), qPrintable(dEarly.warnings.join(" | ")));
+            // (Its grounds ending 100 µm in at one end and 200 at the other:
+            //  the two feeds not alike, each said of its own port.)
+            {
+                const QList<rf::Conductor> uneven = {strip(0, 0, length, 50), strip(0, 56, 100, 200), strip(0, -206, 100, 200),
+                                                     strip(length - 200, 56, 200, 200), strip(length - 200, -206, 200, 200)};
+                const rf::FullWave rawUneven = rf::fullWaveOf(rf::meshOf(uneven, how, open, 0), uneven, open, {near, far}, {20e9});
+                QVERIFY2(rawUneven.ok(), qPrintable(why(rawUneven)));
+                const rf::FullWave dUneven = rf::deembedded(rawUneven, {{&at20, 0}, {&at20, 0}});
+                QVERIFY2(dUneven.ok(), qPrintable(why(dUneven)));
+                const QString words = dUneven.warnings.join(" | ");
+                QVERIFY2(shorts(dUneven.warnings) == 2 && words.contains(QStringLiteral("P1's feed runs straight for"))
+                             && words.contains(QStringLiteral("P2's feed runs straight for")),
+                         qPrintable(words));
+                const QStringList notes = rf::shortFeedNotes(dUneven);
+                QVERIFY2(notes.size() == 2 && notes.at(0).startsWith(QStringLiteral("P1 de-embedded on a feed of "))
+                             && notes.at(1).startsWith(QStringLiteral("P2 de-embedded on a feed of ")),
+                         qPrintable(notes.join(" | ")));
+            }
             // (Either ground ending alone ends it too: each side followed.)
             for (const int side : {0, 1}) {
                 QList<rf::Conductor> one = {strip(0, 0, length, 50)};

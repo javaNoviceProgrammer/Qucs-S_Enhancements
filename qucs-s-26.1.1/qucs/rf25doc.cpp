@@ -3493,6 +3493,9 @@ QString RF25Doc::exportText(const ExportRequest& what, QString* error) const
                               .arg(d.shift > 0 ? tr("in") : tr("out"), along);
         }
         comments << tr("The reference planes: %1").arg(planes.join(QStringLiteral("; ")));
+        // (A port's feed shorter than its field reaches, said in the file
+        //  that is cascaded long after the solve's warnings are gone.)
+        comments << shortFeedNotes(*a_fullWave);
         for (const QString& line : a_waveNotes) comments << line;
         // A differential pair's modes are Touchstone 2.0's alone.
         if (what.mixed) {

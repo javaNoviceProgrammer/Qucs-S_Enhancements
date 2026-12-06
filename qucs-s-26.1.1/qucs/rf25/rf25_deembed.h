@@ -176,6 +176,12 @@ constexpr double kStripsAgree = 1e-2;
 /// own field reaches, a de-embedding that gives back where the structure as
 /// solved does not - goes into its warnings.
 FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports);
+/// What a file of \a solved's S says of its de-embedded ports whose feeds
+/// run straight shorter than their own fields reach: a line for each group
+/// of them whose feed and reach read alike ("P1 and P2 de-embedded on feeds
+/// of 400 µm each, short of the some 450 µm ..."), the S they are cascaded
+/// by long after the solve's warnings are gone.
+QStringList shortFeedNotes(const FullWave& solved);
 
 /// \a x to \a figures significant figures, whole where it has more before
 /// the point - a line losing -1020 dB/m, not "-1.02e+03" -, judged as

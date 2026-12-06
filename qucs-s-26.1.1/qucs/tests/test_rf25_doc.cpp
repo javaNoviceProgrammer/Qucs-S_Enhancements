@@ -5218,6 +5218,33 @@ private slots:
         QVERIFY(doc->waitForPrepared(60000));
         doc->solve();
         QVERIFY(doc->waitForSolved(300000));
+        // A de-embedded port's feed shorter than its own field reaches, said
+        // in the file of its S - cascaded long after the solve's warnings
+        // are gone -: on 250 µm, the 1000 µm line's feed short of the 1050
+        // of four heights and its width; on 100 µm, nothing.
+        {
+            QString why;
+            QVERIFY2(!doc->exportText(RF25Doc::ExportRequest(), &why).contains(QStringLiteral("de-embedded on a feed")), qPrintable(why));
+            QString substrate;
+            for (const rf::Node& n : doc->model().stackNode().children)
+                if (n.type == QLatin1String("rf_substrate")) substrate = n.tag;
+            const auto thick = [&](const char* h) {
+                return doc->editNode(substrate, [h](rf::Node& n) { n.props.insert(QStringLiteral("thickness"), QLatin1String(h)); },
+                                     QStringLiteral("thickness"));
+            };
+            QVERIFY(thick("250[um]"));
+            QVERIFY(doc->waitForPrepared(60000));
+            doc->solve();
+            QVERIFY(doc->waitForSolved(300000));
+            QVERIFY2(doc->fullWave() != nullptr && doc->fullWave()->ok(), qPrintable(doc->solveProblem()));
+            QCOMPARE(doc->fullWave()->deembedding.value(0).reach, 1050.0);
+            const QString text = doc->exportText(RF25Doc::ExportRequest(), &why);
+            QVERIFY2(text.contains(QStringLiteral("! P1 de-embedded on a feed of ")) && text.contains(QStringLiteral("short of the some 1050 µm"))
+                         && !text.contains(QStringLiteral("P2 de-embedded on")),
+                     qPrintable(text.left(3000) + why));
+            QVERIFY(thick("100[um]"));
+            QVERIFY(doc->waitForPrepared(60000));
+        }
 
         // A port's metal and the way it faces reach the solve: facing +y, at
         // the strip's end, P1 is on no edge facing so, and is refused (it
