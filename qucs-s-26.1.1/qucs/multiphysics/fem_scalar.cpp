@@ -1505,6 +1505,8 @@ bool ScalarProblem::block(Block* out, QString* error)
     // C S + eᵀ∇φ, -∇·(ε∇φ) + ∇·(e S) = 0); C the solid's (its e).
     out->entries.clear();
     out->coupling.clear();
+    // (Quasi-static: no resonance of its own.)
+    out->lossless = false;
     for (int t = 0; t < sp.elements(); ++t) {
         const int dom = mesh.domain[std::size_t(t)];
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;

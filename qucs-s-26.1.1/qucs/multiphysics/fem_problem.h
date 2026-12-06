@@ -368,7 +368,11 @@ public:
     /// (\a coupling: the other's degree of freedom, component * n + node,
     /// its own, the value; empty: the other's to know - a piezoelectric
     /// solid's e). Sources of the other's field (a piezoelectric
-    /// polarization) left out. False and why: it cannot be.
+    /// polarization) left out. \a lossless: B real and able to resonate on
+    /// its own - a fluid with no loss factor, impedance or radiation -, its
+    /// resonance undamped whatever the other's damping (a mode the coupling
+    /// does not reach): the other judges the solve's amplitude as at a
+    /// resonance of its own undamped domain. False and why: it cannot be.
     struct Block {
         double w = 0;
         const Space* space = nullptr;
@@ -386,6 +390,7 @@ public:
             double value;
         };
         std::vector<Coupling> coupling;
+        bool lossless = false;
     };
     virtual bool block(Block* out, QString* error)
     {

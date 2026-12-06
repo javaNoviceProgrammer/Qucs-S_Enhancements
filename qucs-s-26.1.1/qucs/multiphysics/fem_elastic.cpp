@@ -110,10 +110,11 @@ public:
 private:
     /// Its stiffness and loads by element; \a thermal false: no thermal
     /// strain among the loads - the frequency domain's and its modes',
-    /// about the state at rest (a piezoelectric drive stays); \a piezo
-    /// false: no piezoelectric stress either (a coupled solve's, whose
-    /// system has it as its coupling).
-    void elementMatrices(bool thermal = true, bool piezo = true);
+    /// about the state at rest (a piezoelectric drive stays); \a solvedWith:
+    /// the electrostatics solved with it, its domains' piezoelectric stress
+    /// left out (the system has it as its coupling) - a domain another
+    /// drives as that one's field stands.
+    void elementMatrices(bool thermal = true, const QStringList& solvedWith = {});
     /// A piezoelectric solid and its electrostatics \a es as one system at
     /// angular frequency \a w: the coupling's entries, by element (2 per x
     /// the potential's per).
@@ -123,8 +124,9 @@ private:
     bool elementMasses(QString* error);
     bool solveHarmonic(const SolveOptions& o, QString* error);
     /// False and why where a piezoelectric domain's electrostatics is not
-    /// solved on it (its field there not finite).
-    bool piezoFieldsCover(QString* error) const;
+    /// solved on it (its field there not finite) - but those of \a solvedWith,
+    /// solved with it, judged as their system is assembled.
+    bool piezoFieldsCover(QString* error, const QStringList& solvedWith = {}) const;
     /// The geometric stiffness of the stress as solved (the field as it
     /// is), by element and one component's: ∫ ∇Niᵀ σ0 ∇Nj in the plane's
     /// stresses, about the axis its hoop stress's σθθ Ni Nj / r² too
@@ -152,7 +154,7 @@ private:
     std::vector<char> a_anisotropic, a_hasPiezo;
     /// A piezoelectric domain's constants e, the model's axes: E's x and y
     /// rows (e[k * 6 + I]), and the electrostatics it reads (by domain;
-    /// all of them, each once: one alone solved with it at a frequency).
+    /// all of them, each once).
     std::vector<std::array<Expression, 12>> a_e;
     std::vector<QString> a_esOf;
     QStringList a_esTags;
@@ -435,8 +437,9 @@ bool ElasticProblem::setup(QString* error)
             }
             const QStringList tags = pz->list(QStringLiteral("es"));
             const QString es = tags.isEmpty() ? QStringLiteral("es") : tags.first();
-            // (Two read, each domain its own: solved in turn, at rest; at a
-            // frequency one alone is solved with it.)
+            // (Several read, each domain its own: solved in turn at rest; at
+            // a frequency each the step holds solved with it, coupling its
+            // domains.)
             a_esOf[std::size_t(d)] = es;
             if (!a_esTags.contains(es)) a_esTags << es;
             for (int I = 0; I < 6; ++I) {
@@ -634,7 +637,7 @@ void ElasticProblem::constrainedValues()
     }
 }
 
-void ElasticProblem::elementMatrices(bool thermal, bool piezo)
+void ElasticProblem::elementMatrices(bool thermal, const QStringList& solvedWith)
 {
     Field& fld = field();
     const Space& sp = *fld.space;
@@ -710,7 +713,7 @@ void ElasticProblem::elementMatrices(bool thermal, bool piezo)
                 // temperature is held), but a piezoelectric drive stays.
                 if (!thermal) std::fill(sigma0, sigma0 + 4, 0.0);
                 // A piezoelectric solid's stress eᵀE (σ = C S - eᵀE): its rows'.
-                if (a_hasPiezo[d] && piezo) {
+                if (a_hasPiezo[d] && !solvedWith.contains(a_esOf[d])) {
                     const int idx[4] = {0, 1, axi ? 2 : 5, 5};
                     for (int i = 0; i < rows; ++i) sigma0[i] += ev.eval(a_piezo[d][std::size_t(idx[i])]);
                 }
@@ -1023,10 +1026,10 @@ bool ElasticProblem::elementMasses(QString* error)
     return true;
 }
 
-bool ElasticProblem::piezoFieldsCover(QString* error) const
+bool ElasticProblem::piezoFieldsCover(QString* error, const QStringList& solvedWith) const
 {
     for (std::size_t d = 0; d < a_esOf.size(); ++d) {
-        if (!a_hasPiezo[d]) continue;
+        if (!a_hasPiezo[d] || solvedWith.contains(a_esOf[d])) continue;
         const int fi = a_s.fieldIndex(a_esOf[d]);
         const Field* f = fi >= 0 ? &a_s.fields()[std::size_t(fi)] : nullptr;
         if (!f || d >= f->domains.size() || !f->domains[d]) {
@@ -1144,23 +1147,20 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
         double scale = 1;
         int off = 0;
     };
+    // Each electrostatics solved with it couples the domains that read it;
+    // a domain whose own is not (solved at rest before it, in another step)
+    // is driven by that one's field as it stands.
     std::vector<Coupled> with(a_coupled.size());
-    bool piezoCoupled = false;
+    QStringList solvedWith;
     for (std::size_t c = 0; c < a_coupled.size(); ++c) {
         with[c].problem = a_coupled[c];
         with[c].block.w = w;
         if (!a_coupled[c]->block(&with[c].block, error)) return false;
         with[c].piezo = a_esTags.contains(a_coupled[c]->field().tag);
-        piezoCoupled = piezoCoupled || with[c].piezo;
+        if (with[c].piezo) solvedWith << a_coupled[c]->field().tag;
     }
-    if (piezoCoupled && a_esTags.size() > 1) {
-        *error = tr("%1: its piezoelectric domains read two electrostatics, %2 and %3 - one alone is solved with it at a frequency")
-                     .arg(name, a_esTags[0], a_esTags[1]);
-        return false;
-    }
-    // (Its electrostatics solved at rest before it, not with it: there.)
-    if (!piezoCoupled && !piezoFieldsCover(error)) return false;
-    elementMatrices(false, !piezoCoupled);
+    if (!piezoFieldsCover(error, solvedWith)) return false;
+    elementMatrices(false, solvedWith);
     if (!elementMasses(error)) return false;
     constrainedValues();
     // The held dofs' amplitudes (a prescribed displacement's: a base
@@ -1247,14 +1247,15 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
             const int pe = esp.perElement();
             std::vector<double> C;
             couplingMatrices(esp, C);
+            const QString tag = c.problem->field().tag;
             for (int t = 0; t < sp.elements(); ++t) {
                 const int dom = mesh.domain[std::size_t(t)];
-                if (dom < 0 || !fld.domains[std::size_t(dom)] || !a_hasPiezo[std::size_t(dom)]) continue;
+                if (dom < 0 || !fld.domains[std::size_t(dom)] || !a_hasPiezo[std::size_t(dom)] || a_esOf[std::size_t(dom)] != tag) continue;
                 const int* dofs = sp.dofs(t);
                 const int* edofs = esp.dofs(t);
                 for (int j = 0; j < pe; ++j)
                     if (bk.eq[std::size_t(edofs[j])] == -1) {
-                        *error = tr("%1: domain %2 is piezoelectric, but %3 is not solved on it").arg(name).arg(dom + 1).arg(a_esTags[0]);
+                        *error = tr("%1: domain %2 is piezoelectric, but %3 is not solved on it").arg(name).arg(dom + 1).arg(tag);
                         return false;
                     }
                 const double* Ct = &C[std::size_t(t) * std::size_t(m * pe)];
@@ -1299,8 +1300,17 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     for (std::size_t d = 0; d < a_damping.size(); ++d)
         if (fld.domains[d] && a_damping[d].eta == 0 && a_damping[d].alpha == 0 && a_damping[d].beta == 0)
             undamped << QString::number(d + 1);
-    const QString atResonance = undamped.isEmpty() ? QString()
-        : tr(" - at a resonance, with no damping in domain %1 (give a Damping)").arg(undamped.join(QStringLiteral(", ")));
+    // A physics solved with it with no loss of its own (a fluid with no
+    // loss factor, impedance or radiation): its resonance undamped however
+    // the solid is - a mode the coupling does not reach.
+    QStringList lossless;
+    for (std::size_t c = 0; c < with.size(); ++c)
+        if (with[c].block.lossless) lossless << a_coupled[c]->field().tag;
+    QString atResonance;
+    if (!undamped.isEmpty())
+        atResonance = tr(" - at a resonance, with no damping in domain %1 (give a Damping)").arg(undamped.join(QStringLiteral(", ")));
+    else if (!lossless.isEmpty())
+        atResonance = tr(" - at a resonance, with no loss in %1 (give a loss factor, an impedance or a radiation)").arg(lossless.join(QStringLiteral(", ")));
     SparseComplexLdlt ldlt;
     ldlt.compute(A);
     if (ldlt.info() != Eigen::Success) {
@@ -1315,14 +1325,15 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     const Eigen::VectorXcd x = ldlt.solve(rhs);
     // The solve judged by its backward error |r|/(|A||x| + |b|): a stable
     // one's is rounding's, however large |x| is near a resonance (|r|/|b|
-    // is not). Where a domain has no damping, also the amplitude rounding
-    // leaves unresolved: A's rounding, ε|A|, against the |b|/|x| a
-    // resonance leaves of it: refused where that bound on the amplitude's
-    // relative error passes 10 % (a bound - rounding's own is less).
+    // is not). Where a domain has no damping, or a physics solved with it
+    // no loss, also the amplitude rounding leaves unresolved: A's rounding,
+    // ε|A|, against the |b|/|x| a resonance leaves of it: refused where
+    // that bound on the amplitude's relative error passes 10 % (a bound -
+    // rounding's own is less).
     const double rr = (A * x - rhs).norm(), nr = rhs.norm(), na = A.norm(), nx = x.norm();
     const double backward = rr / std::max(na * nx + nr, 1e-300);
     const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
-    if (!x.allFinite() || !(backward <= 1e-10) || (!undamped.isEmpty() && !(unresolved <= 0.1))) {
+    if (!x.allFinite() || !(backward <= 1e-10) || (!atResonance.isEmpty() && !(unresolved <= 0.1))) {
         *error = tr("%1: its harmonic system at %2 is singular to rounding%3")
                      .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), atResonance);
         return false;

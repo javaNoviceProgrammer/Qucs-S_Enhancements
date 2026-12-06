@@ -838,8 +838,9 @@ private slots:
         }
         // Two plates side by side, each read by its own electrostatics, at 10
         // and 5 V: at rest each driven by its own, solved in turn; at a
-        // frequency one alone can be solved with it - refused -, the solid
-        // alone after them driven by each.
+        // frequency the two solved with it, each coupling its plate; one of
+        // them solved with it, the other's plate driven by its field at rest;
+        // the solid alone after them driven by each.
         auto two = [](const QString& steps, bool second) {
             return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
               "geometry": [{"type": "rectangle", "name": "a", "size": ["20", "1"]}, {"type": "rectangle", "name": "b", "position": ["30", "0"], "size": ["20", "1"]}],
@@ -867,21 +868,37 @@ private slots:
                 .arg(steps, second ? QStringLiteral("es2") : QStringLiteral("es"))
                 .toUtf8();
         };
-        for (const QString& steps : {QStringLiteral(R"({"type": "stationary"})"),
-                                     QStringLiteral(R"({"type": "stationary"}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["solid"]})")}) {
-            const Run r2 = run(modelOf(two(steps, true)));
-            QVERIFY2(r2.error.isEmpty(), qPrintable(r2.error));
+        struct TwoCase { const char* label; QString steps; const char* coupled; };
+        const TwoCase cases2[] = {
+            {"at rest", QStringLiteral(R"({"type": "stationary"})"), nullptr},
+            {"at 1 kHz, alone", QStringLiteral(R"({"type": "stationary"}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["solid"]})"), nullptr},
+            {"at 1 kHz, with both", QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]"})"), "with es, es2"},
+            {"at 1 kHz, with es, es2 at rest", QStringLiteral(R"({"type": "stationary", "physics": ["es2"]}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})"),
+             "with es ("}};
+        for (const TwoCase& tc : cases2) {
+            const Run r2 = run(modelOf(two(tc.steps, true)));
+            QVERIFY2(r2.error.isEmpty(), qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(tc.label), r2.error)));
+            const QString log = r2.solution->log.join(QLatin1Char('\n'));
+            if (tc.coupled) QVERIFY2(log.contains(QLatin1String(tc.coupled)), qPrintable(log));
+            else QVERIFY2(!log.contains(QLatin1String(" with es")), qPrintable(log));
             const double va = at(*r2.solution, QStringLiteral("solid.v"), {10, 1}), vb = at(*r2.solution, QStringLiteral("solid.v"), {40, 1});
-            qInfo("two plates, two electrostatics%s: tops %.6e and %.6e m", steps.contains(QLatin1String("frequency")) ? " (at 1 kHz, alone)" : "", va, vb);
-            QVERIFY2(std::abs(va / (-e33 * 10 / C33) - 1) < 1e-6, qPrintable(QString::number(va)));
-            QVERIFY2(std::abs(vb / (-e33 * 5 / C33) - 1) < 1e-6, qPrintable(QString::number(vb)));
+            qInfo("two plates, two electrostatics %s: tops %.6e and %.6e m", tc.label, va, vb);
+            QVERIFY2(std::abs(va / (-e33 * 10 / C33) - 1) < 1e-6, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(tc.label)).arg(va)));
+            QVERIFY2(std::abs(vb / (-e33 * 5 / C33) - 1) < 1e-6, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(tc.label)).arg(vb)));
+            // Each one's charge a free plate's, its own Cᵀu taken out (es2
+            // solved at rest before the solid moved: a clamped plate's).
+            const bool clamped = QLatin1String(tc.label).endsWith(QLatin1String("at rest")) && tc.coupled;
+            const double qa = global(*r2.solution, QStringLiteral("es.Q_1")), qb = global(*r2.solution, QStringLiteral("es2.Q_1"));
+            const double clampedQ = Eps0 * eps33 * w / t;
+            QVERIFY2(std::abs(qa / (10 * free) - 1) < 1e-6, qPrintable(QStringLiteral("%1: es %2, free %3").arg(QLatin1String(tc.label)).arg(qa).arg(10 * free)));
+            QVERIFY2(std::abs(qb / (5 * (clamped ? clampedQ : free)) - 1) < 1e-6,
+                     qPrintable(QStringLiteral("%1: es2 %2").arg(QLatin1String(tc.label)).arg(qb)));
         }
-        const Run both = run(modelOf(two(QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]"})"), true)));
-        QVERIFY2(both.error.contains(QLatin1String("read two electrostatics, es and es2")), qPrintable(both.error));
-        // Plate b piezoelectric but es not solved on it: said, at rest and at
-        // a frequency, the domain named.
+        // Plate b piezoelectric but es not solved on it: said, at rest, at a
+        // frequency with es and alone after es at rest, the domain named.
         for (const QString& steps : {QStringLiteral(R"({"type": "stationary", "physics": ["es", "solid"]})"),
-                                     QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})")}) {
+                                     QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})"),
+                                     QStringLiteral(R"({"type": "stationary", "physics": ["es"]}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["solid"]})")}) {
             const Run bare = run(modelOf(two(steps, false)));
             QVERIFY2(bare.error.contains(QLatin1String("is piezoelectric, but es is not solved on it")), qPrintable(bare.error));
         }
