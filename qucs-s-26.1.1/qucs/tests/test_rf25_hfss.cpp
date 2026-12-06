@@ -970,6 +970,22 @@ private slots:
         QVERIFY(std::abs(valueAfter(plane, QStringLiteral("Thickness:=")).toString().chopped(2).toDouble() - 5 * skin * 1e6) < 1e-6);
         QCOMPARE(conductivityOf(metalRan, QStringLiteral("rf25_GND")), 1e7);
         QVERIFY(metal.notes.join(QLatin1Char('\n')).contains(QLatin1String("five skin depths")));
+        // A sweep from 0 Hz: the skin depth at its lowest frequency above
+        // nought, the same plane - not one infinitely thick. A study at
+        // nought alone is refused.
+        const HfssExport fromNought = exportOf(stackOver(QStringLiteral(R"({"kind": "metal", "sigma": "1e7"})")),
+                                               R"({"type": "rf_study", "tag": "study", "properties": {"kind": "full_wave", "scale": "linear", "from": "0", "to": "40[GHz]", "points": "41"}})");
+        QVERIFY2(fromNought.ok(), qPrintable(fromNought.problems.join(QLatin1Char(' '))));
+        QTemporaryDir noughtDir;   // (its own: a run that fails leaves the last one's calls where they were)
+        const Ran noughtRan = runScript(written(fromNought, noughtDir.path()), noughtDir.path());
+        QVERIFY2(noughtRan.ok, qPrintable(noughtRan.output));
+        const QJsonArray noughtPlane = layerOf(noughtRan, QStringLiteral("GND"));
+        QVERIFY2(!fromNought.notes.join(QLatin1Char(' ')).contains(QLatin1String("inf")), qPrintable(fromNought.notes.join(QLatin1Char(' '))));
+        QVERIFY2(std::abs(valueAfter(noughtPlane, QStringLiteral("Thickness:=")).toString().chopped(2).toDouble() - 5 * skin * 1e6) < 1e-6,
+                 qPrintable(valueAfter(noughtPlane, QStringLiteral("Thickness:=")).toString()));
+        const HfssExport atNought = exportOf(stackOver(QStringLiteral(R"({"kind": "metal", "sigma": "1e7"})")),
+                                             R"({"type": "rf_study", "tag": "study", "properties": {"kind": "full_wave", "scale": "linear", "from": "0", "to": "0", "points": "1"}})");
+        QVERIFY(!atNought.ok() && atNought.problems.join(QLatin1Char(' ')).contains(QLatin1String("all nought")));
         // What stands on it, as high as it is thick.
         QVERIFY(std::abs(valueAfter(layerOf(metalRan, QStringLiteral("Sub")), QStringLiteral("LowerElevation:=")).toString().chopped(2).toDouble() - 5 * skin * 1e6) < 1e-6);
 

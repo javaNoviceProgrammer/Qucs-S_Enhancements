@@ -28,6 +28,7 @@
 #include "multiphysics/fem3_solver.h"
 #include "multiphysics/fem_import.h"
 #include "multiphysics/fem_model.h"
+#include "layout.h"
 #include "rf25/rf25_export.h"
 #include "rf25/rf25_layout.h"
 #include "rf25/rf25_model.h"
@@ -164,6 +165,51 @@ private slots:
                 }
         QVERIFY2(std::abs(x0) < 1e-6 && std::abs(y0) < 1e-6 && std::abs(x1 - 200) < 1e-6 && std::abs(y1 - 60) < 1e-6,
                  qPrintable(QStringLiteral("%1, %2 to %3, %4").arg(x0).arg(y0).arg(x1).arg(y1)));
+    }
+
+    // A shape of more corners than a GDSII boundary takes - a disc of
+    // 20,000, as a spiral's arcs drawn finely are - written in pieces under
+    // it, its area whole; one under it written whole. gdstk said a boundary
+    // past 8190 corners was past the specification, and the file was
+    // refused as not written.
+    void aShapeOfManyCornersIsWrittenInPieces()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const int corners : {8000, 20000}) {
+            rf::LayoutExport e;
+            rf::ExportedShape disc;
+            disc.layer = QStringLiteral("M1");
+            disc.number = 1;
+            for (int i = 0; i < corners; ++i)
+                disc.outline << QPointF(500 * std::cos(2 * M_PI * i / corners), 500 * std::sin(2 * M_PI * i / corners));
+            e.shapes << disc;
+            e.layers << disc.layer;
+            const QString path = dir.filePath(QStringLiteral("disc%1.gds").arg(corners));
+            QString why;
+            QVERIFY2(rf::writeLayoutGds(e, path, QStringLiteral("TOP"), &why), qPrintable(why));
+            const fem::LayoutShapes read = fem::readLayoutShapes(path);
+            QVERIFY2(read.error.isEmpty(), qPrintable(read.error));
+            const fem::LayoutShapes::Layer* l = read.layer(fem::LayoutLayer{1, 0});
+            QVERIFY(l != nullptr);
+            double area = 0;
+            for (const auto& loop : l->loops) {
+                double a = 0;
+                for (int k = 0; k < loop.size(); ++k) {
+                    const QPointF p = loop.at(k), q = loop.at((k + 1) % loop.size());
+                    a += p.x() * q.y() - q.x() * p.y();
+                }
+                area += std::abs(a) / 2;
+            }
+            // (Each boundary as the file has it: the reader above joins them.)
+            const std::shared_ptr<qucs_s::layout::Layout> file = qucs_s::layout::read(path, &why);
+            QVERIFY2(file && file->cells.size() == 1, qPrintable(why));
+            const auto& cell = file->cells.first();
+            QCOMPARE(int(cell.shapes.size()), corners == 8000 ? 1 : 3);
+            for (const auto& shape : cell.shapes) QVERIFY(shape.count < 8190);
+            const double disc0 = 0.5 * corners * 500 * 500 * std::sin(2 * M_PI / corners);
+            QVERIFY2(std::abs(area / disc0 - 1) < 1e-6, qPrintable(QStringLiteral("%1 against %2").arg(area).arg(disc0)));
+        }
     }
 
     void theDxfIsReadBackLayerByLayerInMicrometres()

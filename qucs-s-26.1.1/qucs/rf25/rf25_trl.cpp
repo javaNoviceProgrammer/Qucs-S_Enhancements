@@ -101,8 +101,17 @@ TrlCalibration calibrateTrl(const TrlStandards& st, double epsGuess)
     }
     double beta = 0;   // the last frequency's, to unwrap the next's phase by
     double lastF = 0;
-    int poor = 0;
-    double poorFrom = 0, poorTo = 0;
+    // The frequencies whose lines tell poorly, as runs of neighbours: a
+    // line's phase is near 0 at the bottom and near 180 degrees again where
+    // it is half a wave, with good frequencies between, and one "from ...
+    // to" over them all said the whole band was poorly told.
+    struct Run
+    {
+        double from, to;
+        int count;
+        int last;
+    };
+    QList<Run> poor;
     for (int k = 0; k < nf; ++k) {
         const double f = st.frequencies.at(k);
         // What beta should be here: the last one's scaled, or the guess.
@@ -187,8 +196,10 @@ TrlCalibration calibrateTrl(const TrlStandards& st, double epsGuess)
         out.reflect << reflection;
         out.terms << std::array<Complex, 7>{e00, e11, a * e11, e22, e33, b * e22, e10e32};
         if (weights.at(taken) < kPoorPhase) {
-            if (poor++ == 0) poorFrom = f;
-            poorTo = f;
+            if (!poor.isEmpty() && poor.last().last == k - 1)
+                poor.last() = {poor.last().from, f, poor.last().count + 1, k};
+            else
+                poor << Run{f, f, 1, k};
         }
     }
     // The lines not taken, corrected: how near a matched line each is.
@@ -223,13 +234,18 @@ TrlCalibration calibrateTrl(const TrlStandards& st, double epsGuess)
                         "degrees; the others corrected come within %1 of a matched line.")
                          .arg(most, 0, 'g', 2);
     }
-    if (poor > 0)
-        out.warnings << tr("From %1 to %2 GHz (%3 frequencies) no line's phase beside the thru's is further than %4 from 0 or "
-                           "180 degrees: e^-gl and e^gl hardly differ there and the error boxes are poorly told - add a line "
-                           "of another length.")
-                            .arg(ghz(poorFrom), ghz(poorTo))
-                            .arg(poor)
+    if (!poor.isEmpty()) {
+        QStringList where;
+        for (const Run& r : std::as_const(poor))
+            where << (r.count == 1 ? tr("at %1 GHz").arg(ghz(r.from))
+                                   : tr("from %1 to %2 GHz (%3 frequencies)").arg(ghz(r.from), ghz(r.to)).arg(r.count));
+        QString said = where.join(QStringLiteral(", "));
+        said[0] = said.at(0).toUpper();
+        out.warnings << tr("%1 no line's phase beside the thru's is further than %2 from 0 or 180 degrees: e^-gl and e^gl "
+                           "hardly differ there and the error boxes are poorly told - add a line of another length.")
+                            .arg(said)
                             .arg(std::asin(kPoorPhase) * 180 / M_PI, 0, 'f', 0);
+    }
     for (int k = 0; k < nf; ++k)
         if (std::abs(std::abs(out.reflect.at(k)) - 1) > 0.5) {
             out.warnings << tr("At %1 GHz the reflect reflects %2 of what comes in, far from all: is it an open or a short?")

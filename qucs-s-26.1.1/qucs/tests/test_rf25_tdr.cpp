@@ -126,6 +126,42 @@ private slots:
         QVERIFY(std::abs(t.step.at(later) - 1) < 0.01);
     }
 
+    // A line long beside the sweep's step - 75 Ohm, 1 ns, matched at its far
+    // end, swept from 50 MHz every 50 MHz to 20 GHz, as the lines ask, the
+    // round trip 36 degrees a step -: the profile 75 Ohm along it and, past
+    // its second echo (g^3, 50.8 Ohm), 50; and its transmission's step 1
+    // past its third pass (1 - g^6). S at nought was the quadratic in f of the lowest
+    // three's real parts, an odd term in what is even in f: -0.049 for 0,
+    // the profile 71.1 to 70.8 Ohm and then 47.8 to 45.8; the
+    // transmission's 0.985 and falling.
+    void aLongLinesLevelIsItsOwn()
+    {
+        QList<double> fs;
+        QList<Complex> s11, s21;
+        const double g = 0.2;
+        for (int k = 1; k <= 400; ++k) {
+            const double f = k * 50e6;
+            fs << f;
+            const Complex e = std::exp(-kJ * (2 * M_PI * f * 1e-9));
+            s11 << g * (1.0 - e * e) / (1.0 - g * g * e * e);
+            s21 << (1 - g * g) * e / (1.0 - g * g * e * e);
+        }
+        const rf::TimeDomain r = rf::timeDomainOf(fs, s11, true, 50);
+        QVERIFY2(r.ok(), qPrintable(r.problems.join(" | ")));
+        double along = 0, past = 0;
+        for (int i = 0; i < r.t.size(); ++i) {
+            if (r.t.at(i) > 0.3e-9 && r.t.at(i) < 1.7e-9) along = std::max(along, std::abs(r.impedance.at(i) - 75));
+            if (r.t.at(i) > 4.5e-9) past = std::max(past, std::abs(r.impedance.at(i) - 50));
+        }
+        QVERIFY2(along < 0.3 && past < 0.3, qPrintable(QStringLiteral("%1, %2 | %3").arg(along).arg(past).arg(r.lines.join(" | "))));
+        const rf::TimeDomain t = rf::timeDomainOf(fs, s21, false);
+        QVERIFY2(t.ok(), qPrintable(t.problems.join(" | ")));
+        double late = 0;
+        for (int i = 0; i < t.t.size(); ++i)
+            if (t.t.at(i) > 5.5e-9) late = std::max(late, std::abs(t.step.at(i) - 1));
+        QVERIFY2(late < 3e-3, qPrintable(QString::number(late)));
+    }
+
     // A matched delay line's transmission swept coarsely - 45 degrees a
     // step - and resampled four times finer: no echo above the window's
     // sidelobes (the review of 8b91a9ab: straight lines in Re and Im dip to
@@ -368,9 +404,10 @@ private slots:
                 }
                 return sum;
             };
-            // (S at nought the lowest three's quadratic in their real parts:
-            //  the phase turns 12.6 degrees below the first point.)
-            const double q = s21.at(0).real() * 3 - s21.at(1).real() * 3 + s21.at(2).real();
+            // (S at nought the lowest three's quadratic in f squared through
+            //  their real parts: the phase turns 12.6 degrees below the first
+            //  point.)
+            const double q = s21.at(0).real() * 1.5 - s21.at(1).real() * 0.6 + s21.at(2).real() * 0.1;
             const auto sOn = [&](double f) -> Complex {
                 if (f < 50e6 - 1) return Complex(q, 0) + (s21.at(0) - Complex(q, 0)) * (f / 50e6);
                 const int hi = std::min(int(std::ceil(f / 50e6 - 1e-9)), 200) - 1;

@@ -408,6 +408,41 @@ private slots:
         why.clear();
         read(write("banana.s2p", "# BANANA S RI R 50\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"), {}, &why);
         QVERIFY2(why.contains(QStringLiteral("frequency unit")), qPrintable(why));
+        why.clear();
+        read(write("terahertz.s2p", "# THZ S RI R 50\n1 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"), {}, &why);
+        QVERIFY2(why.contains(QStringLiteral("frequency unit")), qPrintable(why));
+        // An option line that names no unit - which Touchstone allows, its
+        // default GHz -: read in GHz, and said so. It was refused as a unit
+        // not read.
+        why.clear();
+        d = read(write("nounit.s1p", "# S RI R 50\n1 0.5 0.1\n2 0.4 0.2\n"), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9, 2e9}));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("no frequency unit")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        d = read(write("hash.s1p", "#\n1 0.5 0\n"), {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9}));
+        // Version 2's [Reference] going on over the next line, a value for
+        // each port: its numbers its own, the data read whole. It was
+        // refused as a file of short rows.
+        d = read(write("wrapped.s3p", "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 3\n[Number of Frequencies] 1\n"
+                                       "[Reference] 50 50\n75\n[Network Data]\n"
+                                       "1 0.11 0 0.12 0 0.13 0 0.21 0 0.22 0 0.23 0 0.31 0 0.32 0 0.33 0\n[End]\n"),
+                 {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9}));
+        QCOMPARE(find(d, "S[2,3]")->re, (QVector<double>{0.23}));
+        QCOMPARE(find(d, "S[3,3]")->re, (QVector<double>{0.33}));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("references 50, 50, 75 Ohm")),
+                 qPrintable(d.notes.join(QLatin1Char(' '))));
+        // [Reference] alike for every port, and not the option line's R: its value is said.
+        why.clear();
+        d = read(write("seventyfive.s2p", "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 2\n[Reference] 75 75\n"
+                                          "[Network Data]\n1 0.1 0 0.2 0 0.2 0 0.1 0\n[End]\n"),
+                 {}, &why);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("their reference 75 Ohm")),
+                 qPrintable(d.notes.join(QLatin1Char(' '))));
         // No option line at all: the standard's defaults, and said so.
         why.clear();
         d = read(write("bare.s2p", "1 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n2 0.11 0.21 0.31 0.41 0.51 0.61 0.71 0.81\n"), {}, &why);

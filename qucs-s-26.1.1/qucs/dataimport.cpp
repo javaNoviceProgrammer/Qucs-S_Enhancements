@@ -723,10 +723,19 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
     bool order2112 = false, optionSeen = false, version2 = false;
     // Whether the option line said a frequency unit we know: one it names
     // and we do not used to fall through to the 10^9 below, so every
-    // frequency came out a billion times what the file says.
-    bool unitSaid = false;
+    // frequency came out a billion times what the file says. One it does
+    // not name at all is Touchstone's default, GHz - "# S RI R 50" was
+    // refused as a unit not read.
+    bool unitSaid = false, unitUnknown = false;
     QString optionLine;
     QList<double> numbers;
+    // (Version 2's [Reference] may go on over the lines after it, a value
+    //  for each port: those numbers are its, not the data's - a three-port's
+    //  "[Reference] 50 50" then "75" was refused as a damaged file. And
+    //  they, not the option line's R, are the ports' references: the note
+    //  said the option line's 50 Ohm of a file whose ports are 75.)
+    int referencesLeft = 0;
+    QList<double> references;
     for (QString line : qucs_s::textcodec::decode(bytes).split(QLatin1Char('\n'))) {
         if (const qsizetype bang = line.indexOf(QLatin1Char('!')); bang >= 0) line.truncate(bang);
         line = line.trimmed();
@@ -747,6 +756,7 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
                     parameter = w;
                 else if (w == QLatin1String("MA") || w == QLatin1String("DB") || w == QLatin1String("RI")) format = w;
                 else if (w == QLatin1String("R") && i + 1 < words.size()) reference = words.at(++i).toDouble();
+                else unitUnknown = true;   // (a word Touchstone's option line has not: "BANANA", "THZ")
             }
             continue;
         }
@@ -755,6 +765,11 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
             const QString value = line.section(QLatin1Char(']'), 1).trimmed();
             if (keyword == QLatin1String("version")) version2 = true;
             else if (keyword == QLatin1String("number of ports")) ports = value.toInt();
+            else if (keyword == QLatin1String("reference")) {
+                for (const QString& w : value.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
+                    references << w.toDouble();
+                referencesLeft = std::max(0, ports - int(references.size()));
+            }
             else if (keyword == QLatin1String("two-port data order")) order2112 = value.startsWith(QLatin1String("21"));
             else if (keyword == QLatin1String("matrix format") && value.toLower() != QLatin1String("full"))
                 return fail(tr("A Touchstone file whose matrix is given in half (%1) is not read.").arg(value));
@@ -765,6 +780,11 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
             bool ok = false;
             const double v = w.toDouble(&ok);
             if (!ok) return fail(tr("\"%1\" in the Touchstone file is not a number.").arg(w));
+            if (referencesLeft > 0) {
+                --referencesLeft;
+                references << v;
+                continue;
+            }
             numbers << v;
         }
     }
@@ -772,7 +792,7 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
     if (ports > 99) return fail(tr("A Touchstone file of %1 ports is not read (99 at most).").arg(ports));
     // A unit the option line names and we cannot read is refused, not
     // guessed: guessing it cost a factor of 10^9 in silence.
-    if (optionSeen && !unitSaid)
+    if (optionSeen && unitUnknown && !unitSaid)
         return fail(tr("The Touchstone file's option line does not say a frequency unit we read (Hz, kHz, MHz or GHz): \"%1\". "
                        "Its frequencies cannot be known.").arg(optionLine.simplified()));
     const qsizetype per = 1 + 2 * qsizetype(ports) * ports;
@@ -834,8 +854,16 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
     data->variables << x;
     for (const Variable& v : std::as_const(values)) data->variables << v;
     data->x = x.name;
-    data->notes << (ports == 1 ? tr("%1 parameters of one port, its reference %2 Ohm.").arg(parameter).arg(reference)
-                               : tr("%1 parameters of %2 ports, their reference %3 Ohm.").arg(parameter).arg(ports).arg(reference));
+    const bool referencesAlike = std::all_of(references.cbegin(), references.cend(), [&](double r) { return r == references.first(); });
+    if (!references.isEmpty() && referencesAlike) reference = references.first();
+    if (references.isEmpty() || referencesAlike)
+        data->notes << (ports == 1 ? tr("%1 parameters of one port, its reference %2 Ohm.").arg(parameter).arg(reference)
+                                   : tr("%1 parameters of %2 ports, their reference %3 Ohm.").arg(parameter).arg(ports).arg(reference));
+    else {
+        QStringList each;
+        for (const double r : std::as_const(references)) each << QString::number(r);
+        data->notes << tr("%1 parameters of %2 ports, their references %3 Ohm in turn.").arg(parameter).arg(ports).arg(each.join(QStringLiteral(", ")));
+    }
     data->notes << tr("%1 point(s), %2 to %3 Hz.").arg(x.re.size()).arg(x.re.first()).arg(x.re.last());
     // What was left where the frequency stopped rising. A two-port's noise
     // data is five numbers a row, so a leftover that is a multiple of five
@@ -846,6 +874,8 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
                           "which is where a two-port file's noise data begins, and that is how they are read. A file whose "
                           "points are not in rising order - two sweeps joined, a sweep written backwards - loses them this way.")
                            .arg(numbers.size() - read).arg(x.re.size());
+    if (optionSeen && !unitSaid)
+        data->notes << tr("Its option line says no frequency unit: GHz, Touchstone's default, is taken.");
     if (!optionSeen)
         data->notes << tr("It has no '#' option line, which Touchstone asks for: the standard's defaults are taken - GHz, %1 "
                           "parameters, magnitude and angle, reference %2 Ohm. Check them against what wrote the file.")
