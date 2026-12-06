@@ -164,6 +164,14 @@ private slots:
         // eigenvalues apart, which a solve's noise would not leave - and said.)
         QVERIFY2(alone.phase.at(at) < 1e-6 && c.phase.at(at) > 0.5, qPrintable(QStringLiteral("%1, %2").arg(alone.phase.at(at)).arg(c.phase.at(at))));
         QVERIFY(alone.warnings.join(' ').contains(QStringLiteral("hardly differ")));
+        // Swept from 1 to 40 GHz, that line alone tells poorly at the bottom,
+        // about 20 GHz and about 40 - each said as its own run, the good
+        // frequencies between them not said to be poor.
+        const rf::TrlCalibration wide = rf::calibrateTrl(standards(sweep(1e9, 40e9, 40), {half}, cd(0.97, 0.05), false), 6.5);
+        QVERIFY(wide.ok());
+        const QString said = wide.warnings.join(' ');
+        QVERIFY2(said.startsWith(QStringLiteral("At 1 GHz, from 19 to 21 GHz (3 frequencies), from 39 to 40 GHz (2 frequencies) no line's")),
+                 qPrintable(said));
     }
 
     // A short for the reflect: its sign told by it, the device as well.

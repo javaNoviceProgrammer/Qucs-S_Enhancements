@@ -142,10 +142,17 @@ TimeDomain timeDomainOf(const QList<double>& frequencies, const QList<Complex>& 
     // as a step down to 37 Ohm from 5 GHz, a 1 nH wire as one up to 93 - the
     // review of 5d395cad. The real part is continuous through 90 degrees.)
     const double f0 = frequencies.at(0), f1 = frequencies.at(1), f2 = frequencies.at(2);
+    // (A quadratic in f squared, not in f: S of a real response is S(-f) =
+    //  conj S(f), so its real part is even in f, a + b f^2 + c f^4 near
+    //  nought. One in f put an odd term there that no port has: a 75 Ohm
+    //  line of 1 ns, matched, swept from 50 MHz every 50 MHz - as the
+    //  lines below ask - had S at nought -0.049 for 0, its profile 71 Ohm
+    //  and 47.8 past it, falling to 45.8.)
     const double r0 = s.at(0).real(), r1 = s.at(1).real(), r2 = s.at(2).real();
+    const double x0 = f0 * f0, x1 = f1 * f1, x2 = f2 * f2;
     const double quadratic = solvedAtNought ? r0
-                                            : r0 * (f1 * f2) / ((f0 - f1) * (f0 - f2)) + r1 * (f0 * f2) / ((f1 - f0) * (f1 - f2))
-                                                  + r2 * (f0 * f1) / ((f2 - f0) * (f2 - f1));
+                                            : r0 * (x1 * x2) / ((x0 - x1) * (x0 - x2)) + r1 * (x0 * x2) / ((x1 - x0) * (x1 - x2))
+                                                  + r2 * (x0 * x1) / ((x2 - x0) * (x2 - x1));
     // (The phase's slope from the lowest three, unwrapped between them; where
     //  S is nothing there, no slope.)
     double slope = 0;

@@ -728,9 +728,16 @@ HfssExport hfssExportOf(const Model& model, const QList<Conductor>& given, const
         out.problems << tr("The port type is \"auto\", \"wave\" or \"gap\", not \"%1\".").arg(options.portType);
     if (!(options.maxDelta > 0)) out.problems << tr("The adaptive Delta S is a number above nought.");
     if (options.maxPasses < 1) out.problems << tr("The adaptive passes are at least one.");
+    // (A study at nought alone: its quarter wave of air, and the setup's
+    //  adaptive frequency, were infinite and nought.)
+    if (!sweep.isEmpty() && !(sweep.last() > 0))
+        out.problems << tr("The study's frequencies are all nought: a full-wave export needs one above it.");
     if (!out.problems.isEmpty()) return out;
 
     const double top = sweep.last();
+    // The lowest frequency above nought: a sweep from 0 Hz has its skin
+    // depth there infinite.
+    const double lowest = *std::find_if(sweep.cbegin(), sweep.cend(), [](double f) { return f > 0; });
     out.adaptive = options.adaptive > 0 ? options.adaptive : top;
     const bool wholeNumber = std::abs(out.adaptive / 1e9 - std::round(out.adaptive / 1e9)) < 1e-9;
     const QString adaptive = wholeNumber ? QStringLiteral("%1GHz").arg(num(out.adaptive / 1e9)) : QStringLiteral("%1Hz").arg(num(out.adaptive));
@@ -770,8 +777,10 @@ HfssExport hfssExportOf(const Model& model, const QList<Conductor>& given, const
             g.fill = air;
             if (l.variant == QLatin1String("metal") && l.sigma > 0) {
                 // A skin depth's few at the bottom of the sweep: what a plane
-                // of that conductivity is, seen from above.
-                const double delta = std::sqrt(1 / (M_PI * sweep.first() * 4e-7 * M_PI * l.sigma));
+                // of that conductivity is, seen from above. (Above nought: a
+                // sweep from 0 Hz made the plane infinitely thick, and every
+                // layer over it infinitely high.)
+                const double delta = std::sqrt(1 / (M_PI * lowest * 4e-7 * M_PI * l.sigma));
                 g.thickness = 5 * delta;
                 g.material = addMaterial(g.name, 1, 0, l.sigma);
                 out.notes << tr("%1: a metal plane, %2 µm thick here, five skin depths at the bottom of the sweep.").arg(g.name, um(g.thickness));
@@ -1642,7 +1651,13 @@ bool writeGdsShapes(const QList<GdsShape>& shapes, const QString& path, const QS
         for (const QPointF& q : shape.outline) p->point_array.append(gdstk::Vec2{{q.x(), q.y()}});
         top->polygon_array.append(p);
     }
-    const gdstk::ErrorCode code = library.write_gds(QFile::encodeName(written).constData(), 0, nullptr);
+    // (A polygon of more corners than GDSII's 8190 a boundary cut into
+    //  pieces under it, which every reader takes: written whole, gdstk said
+    //  it was past the specification and the file was refused as not
+    //  written - a spiral's arcs drawn finely, or a plane's holes kept by
+    //  keyholes, and nothing was exported.)
+    constexpr uint64_t kMostCorners = 8000;
+    const gdstk::ErrorCode code = library.write_gds(QFile::encodeName(written).constData(), kMostCorners, nullptr);
     library.free_all();
     if (code != gdstk::ErrorCode::NoError) {
         if (error != nullptr) *error = tr("%1 could not be written as GDSII.").arg(QDir::toNativeSeparators(path));
