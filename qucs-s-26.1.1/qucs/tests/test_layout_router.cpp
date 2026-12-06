@@ -1588,11 +1588,20 @@ private slots:
             gdstk::Library lib = library("TOP");
             gdstk::FlexPath* polygonal = flex(lib.cell_array[0], 9000, 0, 1, 1);
             polygonal->simple_path = false;
+            // (And a RobustPath: 2100 points, its centre line sampled past
+            //  8190.)
+            auto* robust = static_cast<gdstk::RobustPath*>(gdstk::allocate_clear(sizeof(gdstk::RobustPath)));
+            robust->init(zigzag(0, 100), 1, 0.5, 0, 0.01, 1000, gdstk::make_tag(2, 0));
+            for (int i = 1; i < 2100; ++i) robust->segment(zigzag(i, 100), nullptr, nullptr, false);
+            robust->simple_path = false;
+            lib.cell_array[0]->robustpath_array.append(robust);
             QVERIFY2(writeLibrary(lib, dir.filePath("polygonal.gds"), &error), qPrintable(error));
             QVERIFY(!polygonal->simple_path);
+            QVERIFY(!robust->simple_path);
             QVERIFY(QDir().mkpath(dir.filePath(".polygonalBlocked.gds.routing")));
             QVERIFY(!writeLibrary(lib, dir.filePath("polygonalBlocked.gds"), &error));
             QVERIFY(!polygonal->simple_path);
+            QVERIFY(!robust->simple_path);
             lib.free_all();
         }
         {
