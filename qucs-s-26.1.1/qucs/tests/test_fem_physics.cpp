@@ -139,6 +139,9 @@ private slots:
     void solidHarmonic();
     void solidResonance();
     void solidMassNeeded();
+    void acousticDuct();
+    void pulsatingSphere();
+    void solidInWater();
     void thickCylinder();
     void thermalExpansion();
     void sphericalCapacitor();
@@ -840,6 +843,225 @@ void TestFemPhysics::solidResonance()
     QVERIFY2(std::abs(std::abs(tip) / (0.97 * statik / 0.01) - 1) < 0.03, qPrintable(QStringLiteral("|tip| %1, against %2").arg(std::abs(tip)).arg(0.97 * statik / 0.01)));
 }
 
+// A duct of air 500 mm long, 20 mm across (its walls hard), at 1 kHz: a
+// plane wave along it, p = a e^{-jkx} + b e^{jkx}, its ends' conditions
+// fixing a and b - a velocity, a pressure or a hard wall at x = 0; a
+// radiation (with a wave coming in, or not), an impedance, a hard or soft
+// wall at x = L, (1/ρ) p' = -α p + β pin there. Lossy too (η: k = ω/(c
+// √(1 + jη))).
+void TestFemPhysics::acousticDuct()
+{
+    using cd = std::complex<double>;
+    const double rho = 1.204, c0 = 343.2, L = 0.5, f = 1000, w = 2 * M_PI * f, v0 = 1e-3, area = 0.02;
+    struct Case {
+        const char* name;
+        const char *left, *right;
+        int leftKind;    // 0 a velocity v0 in, 1 a pressure of 1 Pa, 2 hard
+        int rightKind;   // 0 radiation, 1 impedance, 2 hard, 3 soft
+        cd Z;
+        double pin, eta;
+    };
+    const Case cases[] = {
+        {"radiation", R"({"type": "velocity", "vn": "1[mm/s]")", R"({"type": "radiation")", 0, 0, 0, 0, 0},
+         {"impedance", R"({"type": "velocity", "vn": "1[mm/s]")", R"({"type": "impedance", "Z": "826.4[Pa*s/m]", "Zim": "413.2[Pa*s/m]")", 0, 1,
+          cd(826.4, 413.2), 0, 0},
+         {"lossy impedance", R"({"type": "velocity", "vn": "1[mm/s]")", R"({"type": "impedance", "Z": "826.4[Pa*s/m]", "Zim": "413.2[Pa*s/m]")", 0,
+          1, cd(826.4, 413.2), 0, 0.05},
+         {"lossy radiation", R"({"type": "velocity", "vn": "1[mm/s]")", R"({"type": "radiation")", 0, 0, 0, 0, 0.05},
+        {"hard end", R"({"type": "velocity", "vn": "1[mm/s]")", R"({"type": "hard")", 0, 2, 0, 0, 0},
+         {"soft end", R"({"type": "pressure", "p0": "1[Pa]")", R"({"type": "soft")", 1, 3, 0, 0, 0},
+         {"incident", R"({"type": "hard")", R"({"type": "radiation", "pin": "1[Pa]")", 2, 0, 0, 1, 0},
+    };
+    for (const Case& k : cases) {
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+          "geometry": [{"type": "rectangle", "name": "duct", "size": ["500", "20"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+          "physics": [{"type": "acoustics", "tag": "acpr", "features": [
+            {"type": "model", "eta": "%3", "selection": {"all": true}},
+            %1, "selection": {"of": ["duct"], "side": "left"}},
+            %2, "selection": {"of": ["duct"], "side": "right"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "10"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "1[kHz]"}]}]})json")
+                                .arg(QString::fromLatin1(k.left), QString::fromLatin1(k.right))
+                                .arg(k.eta)
+                                .toUtf8();
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(QStringLiteral("%1: %2").arg(QString::fromLatin1(k.name), r.error)));
+        const cd kw = w / (c0 * std::sqrt(cd(1, k.eta))), j(0, 1);
+        // p = a e^{-jkx} + b e^{jkx}: [row0; row1] [a; b] = [r0; r1].
+        cd m[2][2], rhs[2];
+        if (k.leftKind == 0) {   // -(1/ρ) p'(0) = jω v0
+            m[0][0] = j * kw / rho;
+            m[0][1] = -j * kw / rho;
+            rhs[0] = j * w * v0;
+        } else if (k.leftKind == 1) {
+            m[0][0] = m[0][1] = 1;
+            rhs[0] = 1;
+        } else {
+            m[0][0] = 1;
+            m[0][1] = -1;
+            rhs[0] = 0;
+        }
+        const cd ea = std::exp(-j * kw * L), eb = std::exp(j * kw * L);
+        if (k.rightKind == 3) {
+            m[1][0] = ea;
+            m[1][1] = eb;
+            rhs[1] = 0;
+        } else {
+            const cd alpha = k.rightKind == 0 ? j * kw / rho : k.rightKind == 1 ? j * w / k.Z : cd(0);
+            const cd beta = k.rightKind == 0 ? 2.0 * j * kw / rho : cd(0);
+            // (1/ρ) p'(L) + α p(L) = β pin
+            m[1][0] = (-j * kw / rho + alpha) * ea;
+            m[1][1] = (j * kw / rho + alpha) * eb;
+            rhs[1] = beta * k.pin;
+        }
+        const cd det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        const cd a = (rhs[0] * m[1][1] - m[0][1] * rhs[1]) / det, b = (m[0][0] * rhs[1] - m[1][0] * rhs[0]) / det;
+        double scale = 0;
+        for (double x = 0; x <= L + 1e-9; x += L / 50) scale = std::max(scale, std::abs(a * std::exp(-j * kw * x) + b * std::exp(j * kw * x)));
+        for (const double x : {0.002, 0.1, 0.25, 0.4, 0.498}) {
+            const cd exact = a * std::exp(-j * kw * x) + b * std::exp(j * kw * x);
+            const QPointF pt(x * 1e3, 10);
+            const cd got(at(r, QStringLiteral("acpr.p"), pt), at(r, QStringLiteral("acpr.p_im"), pt));
+            qInfo("%s at x = %g m: p %.6e%+.6ej Pa, exactly %.6e%+.6ej", k.name, x, got.real(), got.imag(), exact.real(), exact.imag());
+            QVERIFY2(std::abs(got - exact) < 1e-4 * scale,
+                     qPrintable(QStringLiteral("%1 at %2: %3%4j, exactly %5%6j").arg(QString::fromLatin1(k.name)).arg(x).arg(got.real()).arg(got.imag()).arg(exact.real()).arg(exact.imag())));
+            // Its velocity -p'/(jωρ), its level 20 log(|p|/√2/20 µPa).
+            const cd vex = -(-j * kw * a * std::exp(-j * kw * x) + j * kw * b * std::exp(j * kw * x)) / (j * w * rho);
+            const cd vx(at(r, QStringLiteral("acpr.vx"), pt), at(r, QStringLiteral("acpr.vx_im"), pt));
+            QVERIFY2(std::abs(vx - vex) < 1e-3 * scale / (rho * c0), qPrintable(QStringLiteral("%1 at %2: vx %3%4j, exactly %5%6j").arg(QString::fromLatin1(k.name)).arg(x).arg(vx.real()).arg(vx.imag()).arg(vex.real()).arg(vex.imag())));
+            QVERIFY(std::abs(at(r, QStringLiteral("acpr.vy"), pt)) < 1e-3 * scale / (rho * c0));
+            if (std::abs(exact) > 0.1 * scale) {
+                const double Lp = 20 * std::log10(std::abs(exact) / std::sqrt(2.0) / 20e-6);
+                QVERIFY(std::abs(at(r, QStringLiteral("acpr.Lp"), pt) - Lp) < 1e-3);
+            }
+        }
+        // What goes out of its end: ½ Re(p v*) across it (thickness 1 m).
+        const cd pL = a * ea + b * eb, vL = -(-j * kw * a * ea + j * kw * b * eb) / (j * w * rho);
+        const double Pout = k.rightKind <= 1 ? 0.5 * (pL * std::conj(vL)).real() * area : 0.0;
+        const double Pgot = global(r, QStringLiteral("acpr.Pout"));
+        qInfo("%s: Pout %.6e W, exactly %.6e", k.name, Pgot, Pout);
+        QVERIFY2(std::abs(Pgot - Pout) < 1e-4 * std::max(std::abs(Pout), 0.5 * scale * scale / (rho * c0) * area),
+                 qPrintable(QStringLiteral("%1: Pout %2, exactly %3").arg(QString::fromLatin1(k.name)).arg(Pgot).arg(Pout)));
+        QVERIFY(std::abs(global(r, QStringLiteral("acpr.pmax")) / scale - 1) < 1e-2);
+    }
+    // At rest: said.
+    const Run still = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+      "geometry": [{"type": "rectangle", "name": "duct", "size": ["500", "20"]}],
+      "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+      "physics": [{"type": "acoustics", "tag": "acpr", "features": [{"type": "model", "selection": {"all": true}}]}],
+      "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json"));
+    QVERIFY2(still.error.contains(QLatin1String("Frequency Domain")), qPrintable(still.error));
+}
+
+// About the axis, a sphere of 50 mm pulsating at 1 mm/s in air, ka = 1, in
+// a sphere of 200 mm whose spherical waves go out, then in a box: the
+// monopole's p = ρ c v0 jka/(1 + jka) (a/r) e^{-jk(r - a)} exactly, its
+// power 2π a² ρ c v0² (ka)²/(1 + (ka)²).
+void TestFemPhysics::pulsatingSphere()
+{
+    using cd = std::complex<double>;
+    const double rho = 1.204, c0 = 343.2, a = 0.05, v0 = 1e-3, k = 1 / a, f = k * c0 / (2 * M_PI);
+    // (In a box, its walls not across r: their condition n·r̂ of the
+    // sphere's, the same field.)
+    for (const bool box : {false, true}) {
+        const QString outer = box ? QStringLiteral(R"({"type": "rectangle", "name": "outer", "position": ["0", "-150"], "size": ["150", "300"]})")
+                                  : QStringLiteral(R"({"type": "circle", "name": "outer", "radius": "200", "sector": "180", "rotation": "-90"})");
+        const Run r = run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "space": "axisymmetric", "geometry": [
+            %2,
+            {"type": "circle", "name": "inner", "radius": "50", "sector": "180", "rotation": "-90"},
+            {"type": "difference", "name": "air", "input": ["outer"], "tools": ["inner"], "keep": true}],
+            "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+            "physics": [{"type": "acoustics", "tag": "acpr", "selection": {"only": ["air"]}, "features": [
+              {"type": "model", "selection": {"all": true}},
+              {"type": "velocity", "vn": "1[mm/s]", "selection": {"between": [["air"], ["inner"]]}},
+              {"type": "radiation", "wave": "spherical", "center": ["0", "0"], "selection": {"of": ["outer"], "except": {"box": [-0.001, -300, 0.001, 300]}}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "8"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%1[Hz]"}]}]})json")
+                                          .arg(f, 0, 'g', 17)
+                                          .arg(outer)
+                                          .toUtf8()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const cd j(0, 1), pa = rho * c0 * v0 * j * k * a / (1.0 + j * k * a);
+        for (const QPointF& pt : {QPointF(70.7107, 70.7107), QPointF(0, 120), QPointF(140, -60), QPointF(120, 0), QPointF(100, 140)}) {
+            const double rr = std::hypot(pt.x(), pt.y()) * 1e-3;
+            const cd exact = pa * (a / rr) * std::exp(-j * k * (rr - a));
+            const cd got(at(r, QStringLiteral("acpr.p"), pt), at(r, QStringLiteral("acpr.p_im"), pt));
+            qInfo("%s at r = %.4g m: p %.6e%+.6ej Pa, exactly %.6e%+.6ej", box ? "box" : "sphere", rr, got.real(), got.imag(), exact.real(), exact.imag());
+            QVERIFY2(std::abs(got - exact) < 1e-3 * std::abs(pa),
+                     qPrintable(QStringLiteral("at %1: %2%3j, exactly %4%5j").arg(rr).arg(got.real()).arg(got.imag()).arg(exact.real()).arg(exact.imag())));
+        }
+        const double P = 2 * M_PI * a * a * rho * c0 * v0 * v0 * (k * a) * (k * a) / (1 + (k * a) * (k * a));
+        const double Pgot = global(r, QStringLiteral("acpr.Pout"));
+        qInfo("%s: Pout %.6e W, exactly %.6e", box ? "box" : "sphere", Pgot, P);
+        QVERIFY2(std::abs(Pgot / P - 1) < 1e-3, qPrintable(QStringLiteral("%1, exactly %2").arg(Pgot).arg(P)));
+    }
+    // Spherical waves in the plane: said.
+    const Run plane = run(modelOf(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+      "geometry": [{"type": "rectangle", "name": "duct", "size": ["500", "20"]}],
+      "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+      "physics": [{"type": "acoustics", "tag": "acpr", "features": [{"type": "model", "selection": {"all": true}},
+        {"type": "radiation", "wave": "spherical", "selection": {"of": ["duct"], "side": "right"}}]}],
+      "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "1[kHz]"}]}]})json"));
+    QVERIFY2(plane.error.contains(QLatin1String("spherical")), qPrintable(plane.error));
+}
+
+// A steel slab 10 mm thick, its base shaken 1 nm along its normal, under
+// water 30 mm deep whose top lets the waves out; held across (rollers on the
+// slab's sides, the water's hard): one dimension. u = u0 cos ks y + B sin ks
+// y in the steel (M = E (1 - ν)/((1 + ν)(1 - 2ν)), ks = ω √(ρs/M)); at its
+// face M u' = -p, p = jω Zf u (Zf = ρf cf), the wave going up. In the plane,
+// then about the axis (a disk of 2 mm in radius): the same.
+void TestFemPhysics::solidInWater()
+{
+    using cd = std::complex<double>;
+    const double E = 200e9, nu = 0.3, rhos = 7850, rhof = 998, cf = 1481, t = 0.01, u0 = 1e-9, f = 100e3, w = 2 * M_PI * f;
+    const double M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu)), ks = w * std::sqrt(rhos / M), kf = w / cf, Zf = rhof * cf;
+    const cd j(0, 1);
+    const cd B = u0 * (M * ks * std::sin(ks * t) - j * w * Zf * std::cos(ks * t)) / (M * ks * std::cos(ks * t) + j * w * Zf * std::sin(ks * t));
+    const cd face = u0 * std::cos(ks * t) + B * std::sin(ks * t), pface = j * w * Zf * face;
+    for (const bool axi : {false, true}) {
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", %1
+          "geometry": [{"type": "rectangle", "name": "slab", "size": ["2", "10"]},
+                       {"type": "rectangle", "name": "water", "position": ["0", "10"], "size": ["2", "30"]}],
+          "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0.3", "rho": "7850[kg/m^3]", "selection": {"only": ["slab"]}},
+                        {"label": "water", "material": "Water", "selection": {"only": ["water"]}}],
+          "physics": [{"type": "solid", "tag": "solid", "selection": {"only": ["slab"]}, "features": [
+                         {"type": "displacement", "x": false, "v0": "1[nm]", "selection": {"of": ["slab"], "side": "bottom"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "%2"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "right"}}]},
+                      {"type": "acoustics", "tag": "acpr", "selection": {"only": ["water"]}, "features": [
+                         {"type": "model", "selection": {"all": true}},
+                         {"type": "structure", "solid": "solid", "selection": {"between": [["slab"], ["water"]]}},
+                         {"type": "radiation", "selection": {"of": ["water"], "side": "top"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "100[kHz]"}]}]})json")
+                                    .arg(axi ? QStringLiteral(R"("space": "axisymmetric",)") : QString(), axi ? QStringLiteral("right") : QStringLiteral("left"))
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY2(r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with acpr")), qPrintable(r.solution->log.join(QLatin1Char('\n'))));
+        const cd v(at(r, QStringLiteral("solid.v"), {1, 10}), at(r, QStringLiteral("solid.v_im"), {1, 10}));
+        qInfo("%s: its face %.6e%+.6ej m, exactly %.6e%+.6ej", axi ? "disk" : "slab", v.real(), v.imag(), face.real(), face.imag());
+        QVERIFY2(std::abs(v - face) < 1e-3 * std::abs(face), qPrintable(QStringLiteral("face %1%2j, exactly %3%4j").arg(v.real()).arg(v.imag()).arg(face.real()).arg(face.imag())));
+        for (const double y : {10.01, 15.0, 25.0, 39.99}) {
+            const cd exact = pface * std::exp(-j * kf * (y - 10) * 1e-3);
+            const cd got(at(r, QStringLiteral("acpr.p"), {1, y}), at(r, QStringLiteral("acpr.p_im"), {1, y}));
+            qInfo("  y = %g mm: p %.6e%+.6ej Pa, exactly %.6e%+.6ej", y, got.real(), got.imag(), exact.real(), exact.imag());
+            QVERIFY2(std::abs(got - exact) < 1e-3 * std::abs(pface), qPrintable(QStringLiteral("at %1: %2%3j, exactly %4%5j").arg(y).arg(got.real()).arg(got.imag()).arg(exact.real()).arg(exact.imag())));
+        }
+        // The steel's stress at its face, -p (its scale inside M ks u0, ten
+        // times p's); its power out.
+        const double sy = at(r, axi ? QStringLiteral("solid.sz") : QStringLiteral("solid.sy"), {1, 9.99});
+        QVERIFY2(std::abs(sy + pface.real()) < 1e-2 * M * ks * u0, qPrintable(QStringLiteral("sy %1, -p %2").arg(sy).arg(-pface.real())));
+        const double area = axi ? M_PI * 2e-3 * 2e-3 : 2e-3;
+        const double P = 0.5 * std::norm(pface) / Zf * area;
+        QVERIFY2(std::abs(global(r, QStringLiteral("acpr.Pout")) / P - 1) < 1e-3, qPrintable(QString::number(global(r, QStringLiteral("acpr.Pout")))));
+    }
+}
+
 void TestFemPhysics::solidMassNeeded()
 {
     // No density: an Eigenfrequency step says which domain needs one; a free
@@ -1368,6 +1590,28 @@ void TestFemPhysics::theExamples()
         qInfo("heat sink: %.1f °C at most, Rth %.3f K/W", tmax, global(r, QStringLiteral("ht.Rth")));
         QVERIFY(tmax > 30 && tmax < 150);
         QVERIFY(r.solution->log.join(QLatin1Char(' ')).contains(QLatin1String("Newton converged")));
+    }
+    {
+        // The disk in water: one system of the three at each frequency; the
+        // power it takes ½ G V², the sound it sends out less (its loss), most
+        // of it about the thickness mode; its conductance there at most.
+        const Run r = run(load(QStringLiteral("piezo_disk_in_water.qfem")));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QCOMPARE(s.snapshotCount(), 25);
+        QVERIFY2(s.log.join(QLatin1Char('\n')).contains(QLatin1String("with es, acpr")), qPrintable(s.log.join(QLatin1Char('\n'))));
+        double gmax = 0, fpeak = 0, best = 0;
+        for (int i = 0; i < s.snapshotCount(); ++i) {
+            s.select(i);
+            const double f = s.snapshotFrequency(i), g = global(r, QStringLiteral("es.Y_1")), b = global(r, QStringLiteral("es.Y_1_im"));
+            const double pin = 0.5 * g, pout = global(r, QStringLiteral("acpr.Pout"));
+            qInfo("disk in water at %.3f MHz: Y %.4e%+.4ej S, %.4e W in, %.4e W out", f / 1e6, g, b, pin, pout);
+            QVERIFY2(g > 0 && pout > 0 && pout < pin, qPrintable(QStringLiteral("at %1 Hz: G %2, Pout %3").arg(f).arg(g).arg(pout)));
+            if (g > gmax) gmax = g, fpeak = f;
+            best = std::max(best, pout / pin);
+        }
+        QVERIFY2(fpeak > 0.85e6 && fpeak < 1.3e6, qPrintable(QString::number(fpeak)));
+        QVERIFY2(best > 0.5, qPrintable(QString::number(best)));
     }
 }
 

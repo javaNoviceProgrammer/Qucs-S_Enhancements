@@ -1497,8 +1497,14 @@ bool ScalarProblem::block(Block* out, QString* error)
     out->fixed.assign(std::size_t(sp.size()), NaN);
     std::vector<double> u(std::size_t(sp.size()), 0.0);
     for (int dof = 0; dof < sp.size(); ++dof)
-        if (a_eq[std::size_t(dof)] == -3 && std::isfinite(a_dirichlet[std::size_t(dof)])) u[std::size_t(dof)] = out->fixed[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
+        if (a_eq[std::size_t(dof)] == -3 && std::isfinite(a_dirichlet[std::size_t(dof)])) {
+            u[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
+            out->fixed[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
+        }
+    // Its rows negated, -Kφφ φ = -F (with the solid's [A, C; Cᵀ, -Kφφ]: σ =
+    // C S + eᵀ∇φ, -∇·(ε∇φ) + ∇·(e S) = 0); C the solid's (its e).
     out->entries.clear();
+    out->coupling.clear();
     for (int t = 0; t < sp.elements(); ++t) {
         const int dom = mesh.domain[std::size_t(t)];
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
@@ -1509,7 +1515,7 @@ bool ScalarProblem::block(Block* out, QString* error)
             if (qi < 0) continue;
             for (int j = 0; j < per; ++j) {
                 const int qj = a_eq[std::size_t(dofs[j])];
-                if (qj >= 0) out->entries.push_back({qi, qj, K[i * per + j]});
+                if (qj >= 0) out->entries.push_back({qi, qj, -K[i * per + j]});
             }
         }
     }
@@ -1521,14 +1527,15 @@ bool ScalarProblem::block(Block* out, QString* error)
             if (qi < 0) continue;
             for (int j = 0; j < ne; ++j) {
                 const int qj = a_eq[std::size_t(dofs[std::size_t(j)])];
-                if (qj >= 0) out->entries.push_back({qi, qj, et.K[i * 3 + j]});
+                if (qj >= 0) out->entries.push_back({qi, qj, -et.K[i * 3 + j]});
             }
         }
     }
     // F - K u, u the fixed values (nought elsewhere); a floating group's
     // charge.
     const Eigen::VectorXd r = residual(u, true, 0, nullptr);
-    out->rhs.assign(r.data(), r.data() + r.size());
+    out->rhs.assign(std::size_t(r.size()), 0.0);
+    for (Eigen::Index q = 0; q < r.size(); ++q) out->rhs[std::size_t(q)] = -r[q];
     return true;
 }
 
@@ -1550,8 +1557,8 @@ void ScalarProblem::takeSolved(const std::vector<std::complex<double>>& value, c
     a_converged = true;
     a_coupledW = w;
     // Each terminal's charge, in phase and in quadrature: K φ - F at its
-    // fixed degrees of freedom (F in phase: the drive's), and what the
-    // solid's coupling adds there.
+    // fixed degrees of freedom (F in phase: the drive's), less the solid's
+    // coupling there, Cᵀu.
     const std::vector<double> rr = reactions(re, true), ri = reactions(im, false);
     fld.terminals.clear();
     for (int g = 0; g < int(a_terminals.size()); ++g) {
@@ -1563,7 +1570,7 @@ void ScalarProblem::takeSolved(const std::vector<std::complex<double>>& value, c
         for (std::size_t dof = 0; dof < n; ++dof) {
             if (a_dofTerminal[dof] != g) continue;
             potential = std::complex<double>(re[dof], im[dof]);
-            if (!term.floating) charge += std::complex<double>(rr[dof], ri[dof]) + reaction[dof];
+            if (!term.floating) charge += std::complex<double>(rr[dof], ri[dof]) - reaction[dof];
         }
         if (term.floating) charge = term.value.isConstant() ? term.value.constant() : NaN;
         out.charge = charge.real();

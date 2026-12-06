@@ -1,0 +1,59 @@
+{
+    "format": "qucs-s multiphysics 1",
+    "title": "A piezoelectric disk in water: its admittance and the sound it sends out",
+    "description": "A PZT-4 disk, 10 mm across and 2 mm thick, poled along its axis between electrodes on its faces, in water, driven by 1 V from 0.8 to 1.4 MHz - about its thickness mode. About the axis: its electrostatics, the solid and the water solved as one system at each frequency (the water's pressure pushing the disk, the disk's acceleration moving the water), the water's waves going out through a sphere 15 mm around it (a spherical wave's condition). Its conductance es.Y_1 peaks near 1 MHz, the water's load and the disk's loss widening it, a radial mode's smaller peak below; its susceptance es.Y_1_im falls through the resonance, about the disk's ωC away from it; acpr.Pout is the sound power it sends out, acpr.Lp the level about it. PZT-4's constants as Berlincourt gives them (the clamped permittivity).",
+    "components": [{
+        "unit": "mm",
+        "space": "axisymmetric",
+        "geometry": [
+            {"type": "circle", "label": "outer", "radius": "15", "sector": "180", "rotation": "-90"},
+            {"type": "rectangle", "label": "disk", "position": ["0", "-1"], "size": ["5", "2"]},
+            {"type": "difference", "label": "water", "input": ["outer"], "tools": ["disk"], "keep": true}
+        ],
+        "materials": [
+            {"label": "Water", "material": "Water", "selection": {"all": true}},
+            {"label": "PZT-4", "rho": "7500[kg/m^3]", "epsilonr": "730; 730; 635",
+             "C": "C11=139[GPa]; C12=77.8[GPa]; C13=74.3[GPa]; C22=139[GPa]; C23=74.3[GPa]; C33=115[GPa]; C44=25.6[GPa]; C55=25.6[GPa]; C66=30.6[GPa]",
+             "e": "e15=12.7[C/m^2]; e24=12.7[C/m^2]; e31=-5.2[C/m^2]; e32=-5.2[C/m^2]; e33=15.1[C/m^2]",
+             "orientation": "cut", "cut": "z", "along": "x", "selection": {"only": ["disk"]}}
+        ],
+        "physics": [
+            {"type": "electrostatics", "tag": "es", "selection": {"only": ["disk"]}, "features": [
+                {"type": "terminal", "label": "Top electrode", "name": "1", "V0": "1[V]", "selection": {"of": ["disk"], "side": "top"}},
+                {"type": "ground", "label": "Bottom electrode", "selection": {"of": ["disk"], "side": "bottom"}}
+            ]},
+            {"type": "solid", "tag": "solid", "selection": {"only": ["disk"]}, "features": [
+                {"type": "piezo", "label": "Poled along its axis", "selection": {"all": true}},
+                {"type": "damping", "label": "Its loss", "kind": "loss", "eta": "0.004", "selection": {"all": true}}
+            ]},
+            {"type": "acoustics", "tag": "acpr", "selection": {"only": ["water"]}, "features": [
+                {"type": "model", "label": "Water", "selection": {"all": true}},
+                {"type": "structure", "label": "The disk's faces", "solid": "solid", "selection": {"between": [["water"], ["disk"]]}},
+                {"type": "radiation", "label": "Going out", "wave": "spherical", "center": ["0", "0"],
+                 "selection": {"of": ["outer"], "except": {"box": [-0.001, -20, 0.001, 20]}}}
+            ]}
+        ],
+        "mesh": {"size": "normal", "features": [
+            {"type": "size", "level": "domain", "selection": {"only": ["water"]}, "hmax": "0.12"},
+            {"type": "size", "level": "domain", "selection": {"only": ["disk"]}, "hmax": "0.2"}
+        ]}
+    }],
+    "studies": [{"type": "study", "tag": "std1", "label": "Study 1", "steps": [
+        {"type": "frequency", "frequencies": "linspace(0.8[MHz], 1.4[MHz], 25)"}
+    ]}],
+    "results": {
+        "plots": [
+            {"type": "plotgroup", "label": "Acoustic Pressure", "plots": [{"type": "surface", "expression": "acpr.p", "colors": "coolwarm"}]},
+            {"type": "plotgroup", "label": "Displacement", "plots": [{"type": "surface", "expression": "solid.v", "colors": "coolwarm"}]},
+            {"type": "plotgroup", "label": "Sound Pressure Level", "plots": [{"type": "surface", "expression": "acpr.Lp", "colors": "rainbow"}]},
+            {"type": "plotgroup1d", "label": "Admittance", "plots": [{"type": "globalgraph", "expression": "es.Y_1"},
+                                                                     {"type": "globalgraph", "expression": "es.Y_1_im"}]},
+            {"type": "plotgroup1d", "label": "Sound Power", "plots": [{"type": "globalgraph", "expression": "acpr.Pout"}]}
+        ],
+        "derived": [
+            {"type": "global", "label": "Its conductance", "expression": "es.Y_1", "solutions": "all"},
+            {"type": "global", "label": "Its susceptance", "expression": "es.Y_1_im", "solutions": "all"},
+            {"type": "global", "label": "Sound power", "expression": "acpr.Pout", "solutions": "all"}
+        ]
+    }
+}

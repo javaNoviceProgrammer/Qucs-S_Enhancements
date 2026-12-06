@@ -164,6 +164,7 @@ QIcon glyph(const QString& icon)
     else if (icon == QLatin1String("ht")) letters(QStringLiteral("ht"), red, true);
     else if (icon == QLatin1String("solid")) letters(QStringLiteral("sm"), dark ? QColor(90, 200, 200) : QColor(0, 121, 121), true);
     else if (icon == QLatin1String("flow")) letters(QStringLiteral("spf"), dark ? QColor(110, 170, 255) : QColor(20, 80, 200), true);
+    else if (icon == QLatin1String("acpr")) letters(QStringLiteral("ac"), dark ? QColor(230, 160, 90) : QColor(170, 90, 10), true);
     else if (icon == QLatin1String("mf")) letters(QStringLiteral("mf"), purple, true);
     else if (icon == QLatin1String("coil")) {
         // Turns of a coil.

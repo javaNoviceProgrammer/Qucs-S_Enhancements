@@ -53,6 +53,7 @@ set(FEM_SRCS
   fem_line.cpp
   fem_pde.cpp
   fem_flow.cpp
+  fem_acoustics.cpp
   fem_process.cpp
   fem_process_dopants.cpp
   fem_process_ions.cpp

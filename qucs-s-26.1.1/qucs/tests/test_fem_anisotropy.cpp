@@ -870,13 +870,14 @@ private slots:
         }
         const double fr = fa * lo / (M_PI / 2);
         qInfo("AlN thickness mode: resonance %.6g GHz, antiresonance %.6g GHz, kt² %.4f", fr / 1e9, fa / 1e9, k2);
-        // The same in general: its base moved u0, V across - u = u0 cos ky +
-        // B sin ky, D uniform; its top free, T = c̄ u' - h D = 0 there, and V =
-        // -(D t - e33 (u(t) - u0))/ε.
-        auto exact = [&](double w, cd u0, cd V, cd* B, cd* D) {
-            const cd k = w * std::sqrt(rho / cbar), s = std::sin(k * t), c = std::cos(k * t);
+        // The same in general: its base moved u0, V across, a fluid of
+        // impedance Zf on top - u = u0 cos ky + B sin ky, D uniform; on top T =
+        // c̄ u' - h D = -p, p = jω Zf u there, and V = -(D t - e33 (u(t) -
+        // u0))/ε.
+        auto exact = [&](double w, cd u0, cd V, double Zf, cd* B, cd* D) {
+            const cd k = w * std::sqrt(rho / cbar), s = std::sin(k * t), c = std::cos(k * t), jw(0, w);
             const double h = e33 / eps;
-            const cd a11 = cbar * k * c, a12 = -h, b1 = cbar * u0 * k * s;
+            const cd a11 = cbar * k * c + jw * Zf * s, a12 = -h, b1 = cbar * u0 * k * s - jw * Zf * u0 * c;
             const cd a21 = h * s, a22 = -t / eps, b2 = V - h * u0 * (c - 1.0);
             const cd det = a11 * a22 - a12 * a21;
             *B = (b1 * a22 - a12 * b2) / det;
@@ -942,7 +943,7 @@ private slots:
                 // Its base's reaction: the stress there, T(0) = c̄ k B - h D, on
                 // its area - the potential's push on the held row in it.
                 cd B, Dx;
-                exact(w, 0.0, 1.0, &B, &Dx);
+                exact(w, 0.0, 1.0, 0.0, &B, &Dx);
                 QVERIFY(std::abs(-Dx * A - QV) < 1e-9 * std::abs(QV));
                 const cd R = -(cbar * k * B - e33 / eps * Dx) * A;
                 const QString ry = axi ? QStringLiteral("solid.Rz") : QStringLiteral("solid.Ry");
@@ -984,7 +985,7 @@ private slots:
                 const double f = s.snapshotFrequency(i), w = 2 * M_PI * f;
                 const cd k = w * std::sqrt(rho / cbar);
                 cd B, Dx;
-                exact(w, 1e-9, 0.0, &B, &Dx);
+                exact(w, 1e-9, 0.0, 0.0, &B, &Dx);
                 const cd Qx = -Dx * 20e-6, top = 1e-9 * std::cos(k * t) + B * std::sin(k * t);
                 const cd Q(global(s, QStringLiteral("es.Q_1")), global(s, QStringLiteral("es.Q_1_im")));
                 const cd v(at(s, QStringLiteral("solid.v"), {10, 1}), at(s, QStringLiteral("solid.v_im"), {10, 1}));
@@ -992,6 +993,67 @@ private slots:
                       Qx.imag(), v.real(), v.imag(), top.real(), top.imag());
                 QVERIFY2(std::abs(Q - Qx) < 1e-3 * std::abs(Qx), qPrintable(QStringLiteral("%1 Hz: Q %2%3j, exactly %4%5j").arg(f).arg(Q.real()).arg(Q.imag()).arg(Qx.real()).arg(Qx.imag())));
                 QVERIFY2(std::abs(v - top) < 1e-3 * std::abs(top), qPrintable(QStringLiteral("%1 Hz: top %2%3j, exactly %4%5j").arg(f).arg(v.real()).arg(v.imag()).arg(top.real()).arg(top.imag())));
+            }
+        }
+        // Under water 1 µm deep whose top lets the waves out (a film 2 µm
+        // across): its electrostatics, the solid and the water one system -
+        // the resonance damped by what it radiates, Zf = ρ c of water, a
+        // twenty-fifth of AlN's.
+        {
+            const double Zf = 998 * 1481.0, cf = 1481, A = 2e-6;
+            const double wet[3] = {0.5 * fa, fr, fa};
+            const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+              "geometry": [{"type": "rectangle", "name": "film", "size": ["2", "1"]},
+                           {"type": "rectangle", "name": "water", "position": ["0", "1"], "size": ["2", "1"]}],
+              "materials": [{"label": "AlN", "epsilonr": "9.0; 9.0; 10.7", "rho": "3255[kg/m^3]",
+                             "C": "C11=345[GPa]; C12=125[GPa]; C13=120[GPa]; C22=345[GPa]; C23=120[GPa]; C33=395[GPa]; C44=118[GPa]; C55=118[GPa]; C66=110[GPa]",
+                             "e": "e15=-0.48[C/m^2]; e24=-0.48[C/m^2]; e31=-0.58[C/m^2]; e32=-0.58[C/m^2]; e33=1.55[C/m^2]",
+                             "orientation": "cut", "cut": "z", "along": "x", "selection": {"only": ["film"]}},
+                            {"label": "water", "material": "Water", "selection": {"only": ["water"]}}],
+              "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["film"]}, "features": [
+                             {"type": "terminal", "name": "1", "V0": "1[V]", "selection": {"between": [["film"], ["water"]]}},
+                             {"type": "ground", "selection": {"of": ["film"], "side": "bottom"}}]},
+                          {"type": "solid", "tag": "solid", "selection": {"only": ["film"]}, "features": [
+                             {"type": "piezo", "selection": {"all": true}},
+                             {"type": "damping", "kind": "loss", "eta": "0.01", "selection": {"all": true}},
+                             {"type": "roller", "selection": {"of": ["film"], "side": "left"}},
+                             {"type": "roller", "selection": {"of": ["film"], "side": "right"}},
+                             {"type": "roller", "selection": {"of": ["film"], "side": "bottom"}}]},
+                          {"type": "acoustics", "tag": "acpr", "selection": {"only": ["water"]}, "features": [
+                             {"type": "model", "selection": {"all": true}},
+                             {"type": "structure", "solid": "solid", "selection": {"between": [["film"], ["water"]]}},
+                             {"type": "radiation", "selection": {"of": ["water"], "side": "top"}}]}],
+              "mesh": {"size": "coarse", "features": [{"type": "size", "level": "domain", "selection": {"only": ["film"]}, "hmax": "0.1"},
+                                                      {"type": "size", "level": "domain", "selection": {"only": ["water"]}, "hmax": "0.04"}]}}],
+              "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%1[Hz], %2[Hz], %3[Hz]"}]}]})json")
+                                        .arg(wet[0], 0, 'g', 17)
+                                        .arg(wet[1], 0, 'g', 17)
+                                        .arg(wet[2], 0, 'g', 17)
+                                        .toUtf8();
+            const Run r = run(modelOf(json));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            QVERIFY2(r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with es, acpr")), qPrintable(r.solution->log.join(QLatin1Char('\n'))));
+            Solution& s = *r.solution;
+            for (int i = 0; i < 3; ++i) {
+                s.select(i);
+                const double f = s.snapshotFrequency(i), w = 2 * M_PI * f;
+                const cd k = w * std::sqrt(rho / cbar);
+                cd B, Dx;
+                exact(w, 0.0, 1.0, Zf, &B, &Dx);
+                const cd Qx = -Dx * A, top = B * std::sin(k * t), pt = cd(0, w) * Zf * top;
+                const cd near = B * std::sin(k * 0.999 * t);
+                const cd Q(global(s, QStringLiteral("es.Q_1")), global(s, QStringLiteral("es.Q_1_im")));
+                const cd v(at(s, QStringLiteral("solid.v"), {1, 0.999}), at(s, QStringLiteral("solid.v_im"), {1, 0.999}));
+                qInfo("wet at %.6g GHz: Q/V %.6e%+.6ej F, exactly %.6e%+.6ej; top %.4e%+.4ej m (%.4e%+.4ej)", f / 1e9, Q.real(), Q.imag(), Qx.real(),
+                      Qx.imag(), v.real(), v.imag(), top.real(), top.imag());
+                QVERIFY2(std::abs(Q - Qx) < 1e-3 * std::abs(Qx), qPrintable(QStringLiteral("%1 Hz: Q %2%3j, exactly %4%5j").arg(f).arg(Q.real()).arg(Q.imag()).arg(Qx.real()).arg(Qx.imag())));
+                QVERIFY2(std::abs(v - near) < 2e-3 * std::abs(top), qPrintable(QStringLiteral("%1 Hz: top %2%3j, exactly %4%5j").arg(f).arg(v.real()).arg(v.imag()).arg(near.real()).arg(near.imag())));
+                for (const double y : {1.001, 1.5, 1.98}) {
+                    const cd px = pt * std::exp(cd(0, -w / cf * (y - 1) * 1e-6));
+                    const cd p(at(s, QStringLiteral("acpr.p"), {1, y}), at(s, QStringLiteral("acpr.p_im"), {1, y}));
+                    QVERIFY2(std::abs(p - px) < 2e-3 * std::abs(pt), qPrintable(QStringLiteral("%1 Hz, y %2: p %3%4j, exactly %5%6j").arg(f).arg(y).arg(p.real()).arg(p.imag()).arg(px.real()).arg(px.imag())));
+                }
+                QVERIFY(std::abs(global(s, QStringLiteral("acpr.Pout")) / (0.5 * std::norm(pt) / Zf * A) - 1) < 4e-3);
             }
         }
     }
