@@ -1198,7 +1198,7 @@ FullWave deembedded(const FullWave& solved, const QList<Deembedding>& ports)
                                "discontinuity there is not quite the one its strips find, and its de-embedding leaves the "
                                "difference in. It grows as the feed is the shorter and the frequency the higher: a spiral's "
                                "feeds at nine tenths of the reach moved its L and Q by a few tenths of a per cent to 15 GHz, "
-                               "1.4 % at 30. A feed as long, or a port that returns beside it, takes it out.")
+                               "1.4 % at 30. A feed as long takes it out.")
                                 .arg(solved.portNames.at(p))
                                 .arg(micronsText(said.feedLength))
                                 .arg(int(std::round(100 * said.feedLength / said.reach)))
