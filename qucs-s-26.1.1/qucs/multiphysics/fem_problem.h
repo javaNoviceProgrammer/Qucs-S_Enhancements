@@ -353,6 +353,45 @@ public:
     virtual bool converged() const { return true; }
     /// Whether it has a frequency domain (magnetic fields' eddy currents).
     virtual bool harmonic() const { return false; }
+    /// The physics it solves with its own as one system in the frequency
+    /// domain (a piezoelectric solid's electrostatics): their tags. Given
+    /// them (coupleWith) before each frequency, it solves them too, and the
+    /// step does not.
+    virtual QStringList solvesWith() const { return {}; }
+    virtual void coupleWith(Problem* other) { (void)other; }
+    /// Its equations as they stand, for another that solves them with its
+    /// own: by degree of freedom its equation (below 0: none; -3 a fixed
+    /// value, \a fixed's), its matrix's entries, and what is on the right -
+    /// F less the fixed values' columns. Sources of the other's field (a
+    /// piezoelectric polarization) left out. False and why: it cannot be.
+    struct Block {
+        const Space* space = nullptr;
+        int neq = 0;
+        std::vector<int> eq;
+        std::vector<double> fixed;
+        struct Entry {
+            int row, col;
+            double value;
+        };
+        std::vector<Entry> entries;
+        std::vector<double> rhs;
+    };
+    virtual bool block(Block* out, QString* error)
+    {
+        (void)out;
+        *error = tr("%1 cannot be solved with another physics").arg(field().tag);
+        return false;
+    }
+    /// Its field as that other solved it, complex (\a value by degree of
+    /// freedom), with what the other's coupling adds to its reactions at
+    /// each degree of freedom (a terminal's charge), at angular frequency
+    /// \a w.
+    virtual void takeSolved(const std::vector<std::complex<double>>& value, const std::vector<std::complex<double>>& reaction, double w)
+    {
+        (void)value;
+        (void)reaction;
+        (void)w;
+    }
     /// Whether it is a mode analysis (its field a mode of the cross-section).
     virtual bool modal() const { return false; }
     /// A mode analysis at the solution's frequency: \a count modes nearest

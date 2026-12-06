@@ -1336,7 +1336,10 @@ QList<NodeKind> makeKinds()
              tr("A piezoelectric solid, its stress and charge in one: σ = C S - eᵀ E, D = εS E + e S - the solid's stiffness the "
                 "one at a constant field, the electrostatics' permittivity the clamped one (εS). The two physics solved in turn "
                 "till they agree, at rest; in plane strain or about an axis. Its terminals' capacitance es.C11 the clamped one; "
-                "es.Q_<name> over its voltage, the free one.")});
+                "es.Q_<name> over its voltage, the free one. In a Frequency Domain step, above 0, the two solved as one with the "
+                "solid's mass and damping (a resonator's resonance and antiresonance): the potential complex, es.V_im and "
+                "es.Ex_im its imaginary parts, each terminal's current es.I_<name> = jω Q and admittance es.Y_<name> = I / V, "
+                "with their _im parts.")});
     }
     add({QStringLiteral("solid/free"), tr("Free"), QStringLiteral("solid"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp()}, {}, {}, false, false, QStringLiteral("free"), tr("No load, no constraint: where no other condition is.")});
@@ -3730,7 +3733,8 @@ QList<NodeKind> makeKinds()
               adaptSteps, adaptPhysics},
              {}, {}, false, false, QStringLiteral("freq"),
              tr("The fields at each frequency: magnetic fields with their eddy currents, waves in the plane, a solid's harmonic "
-                "response (complex: their real and imaginary parts), the other physics at rest at each; kept at each frequency.")});
+                "response (complex: their real and imaginary parts) - a piezoelectric solid's with its electrostatics, the two "
+                "solved as one -, the other physics at rest at each; kept at each frequency.")});
         add({QStringLiteral("wavelength"), tr("Wavelength Domain"), QStringLiteral("step"), QStringLiteral("wavelength"), Level::None,
              {physics,
               text(QStringLiteral("wavelengths"), tr("Wavelengths"), QStringLiteral("1550[nm]"),

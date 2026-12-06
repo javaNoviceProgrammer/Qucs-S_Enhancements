@@ -64,6 +64,10 @@ public:
     /// Terminals \a names at 1 V in turn: the charges and (not in vacuum)
     /// the dielectrics' loss integrals (terminalMatrices).
     bool terminalMatrices(const QStringList& names, TerminalMatrices* out, QString* error);
+    /// Electrostatics solved with a piezoelectric solid in the frequency
+    /// domain (the solid's system): its equations, and its field back.
+    bool block(Block* out, QString* error) override;
+    void takeSolved(const std::vector<std::complex<double>>& value, const std::vector<std::complex<double>>& reaction, double w) override;
 
 private:
     bool a_converged = true;
@@ -80,11 +84,16 @@ private:
     /// K u - F at each degree of freedom (what flows out of a fixed one).
     std::vector<double> reactions(const std::vector<double>& u, bool withSources) const;
     bool sweepTerminals(const QString& solver, double tolerance, QString* error);
+    /// Its values \a u (by degree of freedom) as the field's - an
+    /// electrostatics' imaginary part after them, nought at rest.
+    void store(const std::vector<double>& u);
 
     bool a_vacuum;
     bool a_es = false, a_ec = false, a_heat = false;
     bool a_symmetric = true;                  // its coefficient's tensor (a Hall effect's is not)
     bool a_polarized = false;                 // a piezoelectric solid's polarization (es)
+    bool a_unpolarized = false;               // its element matrices without it (a coupled solve's)
+    double a_coupledW = 0;                    // solved with a solid at this angular frequency (0: on its own)
     double a_scale = 1;                       // eps0 for electrostatics
     std::vector<Condition> a_conditions;      // by boundary
     std::vector<std::vector<Natural>> a_natural;   // by boundary
@@ -550,6 +559,7 @@ void ScalarProblem::initialize()
     const Space& sp = *f.space;
     const Mesh& mesh = a_s.mesh();
     f.values.assign(std::size_t(sp.size()), f.initial);
+    if (f.count() > 1) f.values.resize(std::size_t(sp.size()) * std::size_t(f.count()), 0.0);
     if (!a_heat) return;
     std::vector<double> values(std::size_t(a_s.pointScope().slotCount()), NaN);
     const auto& defs = a_s.definitions();
@@ -598,8 +608,8 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
     const std::vector<Expression>& cyx = coef.named.at(QStringLiteral("cyx"));
     const std::vector<Expression>& cyy = coef.named.at(QStringLiteral("cyy"));
     static const std::vector<Expression> none;
-    const std::vector<Expression>& pxs = a_polarized ? coef.named.at(QStringLiteral("Px")) : none;
-    const std::vector<Expression>& pys = a_polarized ? coef.named.at(QStringLiteral("Py")) : none;
+    const std::vector<Expression>& pxs = a_polarized && !a_unpolarized ? coef.named.at(QStringLiteral("Px")) : none;
+    const std::vector<Expression>& pys = a_polarized && !a_unpolarized ? coef.named.at(QStringLiteral("Py")) : none;
     parallelFor(nt, [&](int begin, int end) {
         PointEvaluator ev(a_s);
         for (int t = begin; t < end; ++t) {
@@ -1186,8 +1196,10 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
     const bool newton = selfReading && o.nonlinear != QLatin1String("picard");
     if (!a_patternReady && !buildEquations(error)) return false;
     dirichletValues();
+    a_coupledW = 0;
     // The values to start from: the field's own, the fixed ones as set.
     std::vector<double> u = fld.values;
+    if (int(u.size()) == sp.size() * fld.count()) u.resize(std::size_t(sp.size()));
     if (int(u.size()) != sp.size()) u.assign(std::size_t(sp.size()), fld.initial);
     for (int dof = 0; dof < sp.size(); ++dof) {
         if (a_eq[std::size_t(dof)] == -3) u[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
@@ -1203,7 +1215,7 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
                 u[std::size_t(dof)] = first;
             }
     }
-    fld.values = u;
+    store(u);
     const double m = mass ? o.mass : 0.0;
     const int iterations = newton ? std::max(1, o.maxIterations) : 1;
     bool converged = !newton;
@@ -1231,7 +1243,7 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
             change = std::max(change, std::abs(delta[q]));
             size = std::max(size, std::abs(u[std::size_t(dof)]));
         }
-        fld.values = u;
+        store(u);
         if (newton) {
             if (change <= o.tolerance * (size + 1e-30) || change == 0) {
                 converged = true;
@@ -1449,6 +1461,135 @@ QString matrixName(const QString& tag, const QString& letter, const QString& a, 
     return tag + QLatin1Char('.') + letter + QLatin1Char('_') + a + QLatin1Char('_') + b;
 }
 
+void ScalarProblem::store(const std::vector<double>& u)
+{
+    Field& fld = field();
+    fld.values = u;
+    // (An electrostatics' imaginary part, nought: not among its unknowns.)
+    if (fld.count() > 1) fld.values.resize(u.size() * std::size_t(fld.count()), 0.0);
+    fld.unknowns = fld.count() > 1 ? int(u.size()) : -1;
+}
+
+bool ScalarProblem::block(Block* out, QString* error)
+{
+    if (!a_es) return Problem::block(out, error);
+    if (a_reads.contains(a_fi)) {
+        *error = tr("%1: its permittivity reads its own field - it cannot be solved with a piezoelectric solid in the frequency domain")
+                     .arg(a_node->name());
+        return false;
+    }
+    if (!a_patternReady && !buildEquations(error)) return false;
+    dirichletValues();
+    // (Its matrices without the solid's polarization: the solid's system
+    // has it as its coupling.)
+    a_unpolarized = true;
+    elementMatrices(false, 0, nullptr);
+    a_unpolarized = false;
+    a_factorized = false;
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const int per = sp.perElement();
+    const std::size_t pp = std::size_t(per * per);
+    const Mesh& mesh = a_s.mesh();
+    out->space = &sp;
+    out->neq = a_neq;
+    out->eq = a_eq;
+    out->fixed.assign(std::size_t(sp.size()), NaN);
+    std::vector<double> u(std::size_t(sp.size()), 0.0);
+    for (int dof = 0; dof < sp.size(); ++dof)
+        if (a_eq[std::size_t(dof)] == -3 && std::isfinite(a_dirichlet[std::size_t(dof)])) u[std::size_t(dof)] = out->fixed[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
+    out->entries.clear();
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_K[std::size_t(t) * pp];
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i) {
+            const int qi = a_eq[std::size_t(dofs[i])];
+            if (qi < 0) continue;
+            for (int j = 0; j < per; ++j) {
+                const int qj = a_eq[std::size_t(dofs[j])];
+                if (qj >= 0) out->entries.push_back({qi, qj, K[i * per + j]});
+            }
+        }
+    }
+    const int ne = sp.order() == 1 ? 2 : 3;
+    for (const EdgeTerm& et : a_edges) {
+        const std::array<int, 3> dofs = sp.edgeDofs(et.edge);
+        for (int i = 0; i < ne; ++i) {
+            const int qi = a_eq[std::size_t(dofs[std::size_t(i)])];
+            if (qi < 0) continue;
+            for (int j = 0; j < ne; ++j) {
+                const int qj = a_eq[std::size_t(dofs[std::size_t(j)])];
+                if (qj >= 0) out->entries.push_back({qi, qj, et.K[i * 3 + j]});
+            }
+        }
+    }
+    // F - K u, u the fixed values (nought elsewhere); a floating group's
+    // charge.
+    const Eigen::VectorXd r = residual(u, true, 0, nullptr);
+    out->rhs.assign(r.data(), r.data() + r.size());
+    return true;
+}
+
+void ScalarProblem::takeSolved(const std::vector<std::complex<double>>& value, const std::vector<std::complex<double>>& reaction, double w)
+{
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const std::size_t n = std::size_t(sp.size());
+    std::vector<double> re(n), im(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        re[k] = std::isfinite(value[k].real()) ? value[k].real() : fld.initial;
+        im[k] = std::isfinite(value[k].imag()) ? value[k].imag() : 0.0;
+    }
+    fld.values = re;
+    fld.values.resize(n * std::size_t(std::max(1, fld.count())), 0.0);
+    if (fld.count() > 1) std::copy(im.begin(), im.end(), fld.values.begin() + std::ptrdiff_t(n));
+    fld.solved = true;
+    fld.unknowns = -1;
+    a_converged = true;
+    a_coupledW = w;
+    // Each terminal's charge, in phase and in quadrature: K φ - F at its
+    // fixed degrees of freedom (F in phase: the drive's), and what the
+    // solid's coupling adds there.
+    const std::vector<double> rr = reactions(re, true), ri = reactions(im, false);
+    fld.terminals.clear();
+    for (int g = 0; g < int(a_terminals.size()); ++g) {
+        const TerminalDef& term = a_terminals[std::size_t(g)];
+        Field::Terminal out;
+        out.name = term.name;
+        out.floating = term.floating;
+        std::complex<double> charge = 0, potential = NaN;
+        for (std::size_t dof = 0; dof < n; ++dof) {
+            if (a_dofTerminal[dof] != g) continue;
+            potential = std::complex<double>(re[dof], im[dof]);
+            if (!term.floating) charge += std::complex<double>(rr[dof], ri[dof]) + reaction[dof];
+        }
+        if (term.floating) charge = term.value.isConstant() ? term.value.constant() : NaN;
+        out.charge = charge.real();
+        out.chargeIm = charge.imag();
+        out.potential = potential.real();
+        out.potentialIm = potential.imag();
+        fld.terminals.push_back(out);
+    }
+    // Its energy over a cycle: (φr K φr + φi K φi) / 4, here twice that.
+    double energy = 0;
+    const int per = sp.perElement();
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = a_s.mesh().domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_K[std::size_t(t) * std::size_t(per * per)];
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i)
+            for (int j = 0; j < per; ++j) {
+                const std::size_t a = std::size_t(dofs[i]), b = std::size_t(dofs[j]);
+                energy += 0.5 * (re[a] * K[i * per + j] * re[b] + im[a] * K[i * per + j] * im[b]);
+            }
+    }
+    a_energy = energy;
+    fld.matrix.clear();
+}
+
 void ScalarProblem::setGlobals()
 {
     Solution& s = a_s;
@@ -1461,6 +1602,26 @@ void ScalarProblem::setGlobals()
         s.setGlobal(p + QStringLiteral("V_") + t.name, t.potential, Dim::voltage(), tr("terminal %1's potential").arg(t.name));
         s.setGlobal(p + q + QLatin1Char('_') + t.name, t.charge, charge,
                     a_es ? tr("terminal %1's charge").arg(t.name) : tr("the current out of terminal %1").arg(t.name));
+        if (a_coupledW > 0) {
+            // Solved with a piezoelectric solid in the frequency domain: the
+            // imaginary parts; the current into the terminal, I = jωQ, and
+            // its admittance I/V.
+            const std::complex<double> V(t.potential, t.potentialIm), Q(t.charge, t.chargeIm);
+            const std::complex<double> I = std::complex<double>(0, a_coupledW) * Q;
+            s.setGlobal(p + QStringLiteral("V_") + t.name + QStringLiteral("_im"), V.imag(), Dim::voltage(),
+                        tr("terminal %1's potential, its imaginary part (the frequency domain's)").arg(t.name));
+            s.setGlobal(p + QStringLiteral("Q_") + t.name + QStringLiteral("_im"), Q.imag(), charge,
+                        tr("terminal %1's charge, its imaginary part (the frequency domain's)").arg(t.name));
+            s.setGlobal(p + QStringLiteral("I_") + t.name, I.real(), Dim::current(), tr("the current into terminal %1, jωQ").arg(t.name));
+            s.setGlobal(p + QStringLiteral("I_") + t.name + QStringLiteral("_im"), I.imag(), Dim::current(),
+                        tr("the current into terminal %1, its imaginary part").arg(t.name));
+            if (!t.floating && std::abs(V) > 0) {
+                const std::complex<double> Y = I / V;
+                s.setGlobal(p + QStringLiteral("Y_") + t.name, Y.real(), Dim::conductance(), tr("terminal %1's admittance I/V").arg(t.name));
+                s.setGlobal(p + QStringLiteral("Y_") + t.name + QStringLiteral("_im"), Y.imag(), Dim::conductance(),
+                            tr("terminal %1's admittance, its imaginary part").arg(t.name));
+            }
+        }
     }
     const int n = int(f.matrix.size());
     if (n > 0) {

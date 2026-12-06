@@ -758,6 +758,8 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
     // (Its real and imaginary parts: in the frequency domain it is complex.)
     else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
+    // (Solved with a piezoelectric solid in the frequency domain, complex.)
+    else if (p.type == QLatin1String("electrostatics")) f.components = QStringList{QStringLiteral("V"), QStringLiteral("V_im")};
     else if (p.type == QLatin1String("modes")) f.components = QStringList{QStringLiteral("Et"), QStringLiteral("Ez")};
     else if (p.type == QLatin1String("resonator")) f.components = QStringList{QStringLiteral("Et"), QStringLiteral("chi")};
     else if (p.type == QLatin1String("semiconductor"))
@@ -874,12 +876,13 @@ StressState stressOf(PointEvaluator& e, int field, bool planeStress, bool axisym
     e.component(field, 2 * part + 1, v, vx, vy);
     const double E = e.value(sE), nu = e.value(sNu);
     // (A mode, or a response in the frequency domain - its field's extra 1 -:
-    // no thermal strain of the state at rest. A response's real part keeps
-    // a piezoelectric drive, in phase; its imaginary part and a mode - its
-    // extra's frequency after the 1 - have none.)
+    // no thermal strain of the state at rest. A response keeps a
+    // piezoelectric stress eᵀE, its imaginary part eᵀ E_im - nought where
+    // the electrostatics was solved at rest, not with it; a mode - its
+    // extra's frequency after the 1 - has none.)
     const std::vector<double>& extra = e.solution().fields()[std::size_t(field)].extra;
     const bool dynamic = part > 0 || (!extra.empty() && extra.front() != 0);
-    const bool driven = drive && part == 0 && !(dynamic && extra.size() > 1);
+    const bool driven = drive && !(dynamic && extra.size() > 1);
     const double a = dynamic ? 0.0 : e.value(sAlpha), dT = dynamic ? 0.0 : e.value(sDT);
     const double th = (std::isfinite(a) ? a : 0) * (std::isfinite(dT) ? dT : 0);   // the free thermal strain
     st.e1 = ux;
@@ -895,7 +898,7 @@ StressState stressOf(PointEvaluator& e, int field, bool planeStress, bool axisym
             for (int J = 0; J < 6; ++J) C[I][J] = e.coefficient(field, QStringLiteral("C%1%2").arg(I + 1).arg(J + 1));
             const double al = e.coefficient(field, QStringLiteral("alpha%1").arg(I + 1));
             S0[I] = std::isfinite(al) && std::isfinite(dT) ? (I < 3 ? 1.0 : 2.0) * al * dT : 0.0;
-            const double p = driven ? e.coefficient(field, QStringLiteral("sp%1").arg(I + 1)) : 0.0;
+            const double p = driven ? e.coefficient(field, (part == 0 ? QStringLiteral("sp%1") : QStringLiteral("spi%1")).arg(I + 1)) : 0.0;
             sp[I] = std::isfinite(p) ? p : 0.0;
         }
         if (axisymmetric) {
@@ -1806,6 +1809,12 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             const int ne = define(p + QStringLiteral("normE"), efield, tr("electric field, norm"), K::GradNorm, f);
             auto zeroIfNaN = [](double v) { return std::isfinite(v) ? v : 0.0; };
             if (field.type == QLatin1String("electrostatics")) {
+                // (Its imaginary parts: solved with a piezoelectric solid in
+                // the frequency domain; nought otherwise.)
+                component(p + QStringLiteral("V_im"), Dim::voltage(), tr("electric potential, its imaginary part (the frequency domain's, with a piezoelectric solid)"),
+                          K::Value, f, 1);
+                component(p + QStringLiteral("Ex_im"), efield, tr("electric field, x component, its imaginary part (the frequency domain's)"), K::GradX, f, 1);
+                component(p + QStringLiteral("Ey_im"), efield, tr("electric field, y component, its imaginary part (the frequency domain's)"), K::GradY, f, 1);
                 coefficient(p + QStringLiteral("epsr"), Dim(), tr("relative permittivity (where it is a tensor, the mean of its xx and yy)"), f, QString());
                 const std::array<int, 4> er = tensor(QStringLiteral("epsr"), Dim(), tr("relative permittivity"));
                 coefficient(p + QStringLiteral("tand"), Dim(), tr("loss tangent (its material's)"), f, QStringLiteral("tand"));
@@ -3863,6 +3872,17 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
     const bool sweep = node.flag(QStringLiteral("sweep"));
     std::vector<int> all;
     for (int i = 0; i < int(st.problems.size()); ++i) all.push_back(i);
+    // A physics another solves with its own as one system (a piezoelectric
+    // solid's electrostatics): at each frequency but nought given to it, not
+    // solved on its own - solved in turn, the two did not converge near a
+    // resonance, and the potential's imaginary part was lost.
+    std::vector<std::pair<int, int>> together;
+    for (int i = 0; i < int(st.problems.size()); ++i) {
+        if (!st.problems[std::size_t(i)]->harmonic()) continue;
+        for (const QString& tag : st.problems[std::size_t(i)]->solvesWith())
+            for (int j = 0; j < int(st.problems.size()); ++j)
+                if (j != i && st.problems[std::size_t(j)]->field().tag == tag) together.emplace_back(i, j);
+    }
     for (std::size_t k = 0; k < frequencies.size(); ++k) {
         const double f = frequencies[k];
         if (!tell(double(k) / double(frequencies.size()), tr("%1: f = %2").arg(node.name(), formatQuantity(f, Dim::of(0, 0, -1))))) {
@@ -3879,17 +3899,23 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
             }
             return o;
         };
-        QString failed;
-        if (!solveTogether(st, all, optionsOf, false, &failed)) {
-            if (failed.contains(QLatin1String("did not converge"))) *warnings << failed;
-            else {
-                *error = failed;
-                return false;
-            }
+        std::vector<int> subset = all;
+        for (const auto& [i, j] : together) {
+            st.problems[std::size_t(i)]->coupleWith(f > 0 ? st.problems[std::size_t(j)].get() : nullptr);
+            if (f > 0) subset.erase(std::remove(subset.begin(), subset.end(), j), subset.end());
         }
+        QString failed;
+        const bool solved = solveTogether(st, subset, optionsOf, false, &failed);
+        if (!solved && !failed.contains(QLatin1String("did not converge"))) {
+            for (const auto& [i, j] : together) st.problems[std::size_t(i)]->coupleWith(nullptr);
+            *error = failed;
+            return false;
+        }
+        if (!solved) *warnings << failed;
         for (auto& p : st.problems) p->setGlobals();
         s.addSnapshot();
     }
+    for (const auto& [i, j] : together) st.problems[std::size_t(i)]->coupleWith(nullptr);
     s.log << tr("%1: %2 frequencies, from %3 to %4")
                  .arg(node.name())
                  .arg(frequencies.size())

@@ -89,8 +89,10 @@ struct Field {
     double initial = 0;           ///< its value before it is solved
     bool solved = false;
     /// Solved elsewhere - a 1D semiconductor on its line's strip -: the
-    /// unknowns it took there (-1: its space's), and the strip as solved (a
-    /// sweep's next point starts from it).
+    /// unknowns it took there (-1: its space's, each component's), and the
+    /// strip as solved (a sweep's next point starts from it). An
+    /// electrostatics at rest, its space's once (its imaginary part, a
+    /// piezoelectric solid's frequency domain's, not solved).
     int unknowns = -1;
     std::shared_ptr<const Solution> line;
     /// Its V, n and p along that line, as solved: read there (AlongLine).
