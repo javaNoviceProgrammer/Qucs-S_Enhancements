@@ -114,8 +114,11 @@ TrlCalibration calibrateTrl(const TrlStandards& st, double epsGuess)
     QList<Run> poor;
     for (int k = 0; k < nf; ++k) {
         const double f = st.frequencies.at(k);
-        // What beta should be here: the last one's scaled, or the guess.
-        const double expected = k == 0 ? 2 * M_PI * f * std::sqrt(std::max(1.0, epsGuess)) / kLight : beta * f / lastF;
+        // What beta should be here: the last one's scaled, or the guess -
+        // also after a point at 0 Hz, whose scaling was 0/0: nothing was
+        // nearer a NaN than another, and the first frequency above it had
+        // its gamma nought.
+        const double expected = k == 0 || !(lastF > 0) ? 2 * M_PI * f * std::sqrt(std::max(1.0, epsGuess)) / kLight : beta * f / lastF;
         const M2 thru = matrixOf(cascadeOf(st.thru.at(k)));
         const M2 thruInverse = thru.inverse();
         // Each line: its two eigenvalues, e^-gl and e^gl, and so its gamma.
