@@ -1510,6 +1510,110 @@ private slots:
         back.free_all();
     }
 
+    // A path counted as gdstk draws it: each element's own centre line, its
+    // bends' arcs and all - not the spine, and not the first element alone.
+    // A path that is not simple is left so; OASIS, which has no 8190-point
+    // limit, keeps a long path a path.
+    void aPathIsCountedAsGdstkDrawsIt()
+    {
+        QTemporaryDir dir;
+        const auto zigzag = [](int i, double y0) { return gdstk::Vec2{double(i), y0 + (i % 2 == 0 ? 0.0 : 2.0)}; };
+        const auto flex = [&](gdstk::Cell* top, int points, double y0, uint64_t elements, int layer) {
+            auto* p = static_cast<gdstk::FlexPath*>(gdstk::allocate_clear(sizeof(gdstk::FlexPath)));
+            p->init(zigzag(0, y0), elements, 0.2, 0.5, 0.01, gdstk::make_tag(layer, 0));
+            p->simple_path = true;
+            gdstk::Array<gdstk::Vec2> rest = {};
+            for (int i = 1; i < points; ++i) rest.append(zigzag(i, y0));
+            p->segment(rest, nullptr, nullptr, false);
+            rest.clear();
+            top->flexpath_array.append(p);
+            return p;
+        };
+        const auto bend = [](gdstk::FlexPathElement& el) {
+            el.bend_type = gdstk::BendType::Circular;
+            el.bend_radius = 0.4;
+        };
+        const auto centreCount = [](gdstk::FlexPath* p, uint64_t k) {
+            gdstk::Array<gdstk::Vec2> centre = {};
+            p->element_center(p->elements + k, centre);
+            const uint64_t n = centre.count;
+            centre.clear();
+            return n;
+        };
+        const auto library = [](const char* cell) {
+            gdstk::Library lib = {};
+            lib.init("LIB", 1e-6, 1e-9);
+            auto* top = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+            top->name = gdstk::copy_string(cell, nullptr);
+            lib.cell_array.append(top);
+            return lib;
+        };
+        QString error;
+        {
+            // 2000 points on the spine; bent, each element's centre line has
+            // thousands more. One of a single bent element, and one of two
+            // whose second alone is bent.
+            gdstk::Library lib = library("TOP");
+            gdstk::Cell* top = lib.cell_array[0];
+            gdstk::FlexPath* one = flex(top, 2000, 0, 1, 1);
+            bend(one->elements[0]);
+            gdstk::FlexPath* two = flex(top, 2000, 100, 2, 2);
+            bend(two->elements[1]);
+            flex(top, 2000, 200, 1, 3);   // unbent: a path still
+            QVERIFY(centreCount(one, 0) > 8190);
+            QVERIFY(centreCount(two, 0) <= 8190);
+            QVERIFY(centreCount(two, 1) > 8190);
+            const QString file = dir.filePath("bent.gds");
+            QVERIFY2(writeLibrary(lib, file, &error), qPrintable(error));
+            QVERIFY(one->simple_path && two->simple_path);
+            lib.free_all();
+            gdstk::ErrorCode e = gdstk::ErrorCode::NoError;
+            gdstk::Library back = gdstk::read_gds(QFile::encodeName(file).constData(), 0, 0, nullptr, &e);
+            QVERIFY(back.cell_array.count == 1);
+            const gdstk::Cell* read = back.cell_array[0];
+            QCOMPARE(int(read->flexpath_array.count), 1);
+            QCOMPARE(int(gdstk::get_layer(read->flexpath_array[0]->elements[0].tag)), 3);
+            bool layer1 = false, layer2 = false;
+            for (uint64_t k = 0; k < read->polygon_array.count; ++k) {
+                QVERIFY(read->polygon_array[k]->point_array.count < 8190);
+                layer1 = layer1 || gdstk::get_layer(read->polygon_array[k]->tag) == 1;
+                layer2 = layer2 || gdstk::get_layer(read->polygon_array[k]->tag) == 2;
+            }
+            QVERIFY(layer1 && layer2);
+            back.free_all();
+        }
+        {
+            // A long path that is not simple stays not simple, through a
+            // write and through one that fails.
+            gdstk::Library lib = library("TOP");
+            gdstk::FlexPath* polygonal = flex(lib.cell_array[0], 9000, 0, 1, 1);
+            polygonal->simple_path = false;
+            QVERIFY2(writeLibrary(lib, dir.filePath("polygonal.gds"), &error), qPrintable(error));
+            QVERIFY(!polygonal->simple_path);
+            QVERIFY(QDir().mkpath(dir.filePath(".polygonalBlocked.gds.routing")));
+            QVERIFY(!writeLibrary(lib, dir.filePath("polygonalBlocked.gds"), &error));
+            QVERIFY(!polygonal->simple_path);
+            lib.free_all();
+        }
+        {
+            // To OASIS a long simple path is written whole, and read back as
+            // one path of all its points.
+            gdstk::Library lib = library("TOP");
+            flex(lib.cell_array[0], 9000, 0, 1, 1);
+            const QString file = dir.filePath("long.oas");
+            QVERIFY2(writeLibrary(lib, file, &error), qPrintable(error));
+            lib.free_all();
+            gdstk::ErrorCode e = gdstk::ErrorCode::NoError;
+            gdstk::Library back = gdstk::read_oas(QFile::encodeName(file).constData(), 0, 0, &e);
+            QVERIFY(back.cell_array.count == 1);
+            const gdstk::Cell* read = back.cell_array[0];
+            QCOMPARE(int(read->flexpath_array.count), 1);
+            QCOMPARE(int(read->flexpath_array[0]->spine.point_array.count), 9000);
+            QCOMPARE(int(read->polygon_array.count), 0);
+            back.free_all();
+        }
+    }
+
     void theTechnologyIsReadKeyByKey()
     {
         QString e;
