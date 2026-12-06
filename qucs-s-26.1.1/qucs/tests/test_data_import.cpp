@@ -470,7 +470,7 @@ private slots:
         why.clear();
         d = read(write("zeroref.s2p", v2Points("[Reference] 50 0\n")), {}, &why);
         QVERIFY2(why.isEmpty(), qPrintable(why));
-        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("Port 2's reference impedance is 0 Ohm")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("Port 2's reference impedance is 0 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
         // R with no number: Touchstone's 50 Ohm, and no unit named is GHz -
         // not refused as an unknown word.
         why.clear();
@@ -492,9 +492,11 @@ private slots:
         QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9, 2e9}));   // GHz, the standard's default
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("no '#' option line")),
                  qPrintable(d.notes.join(QLatin1Char(' '))));
-        // A reference impedance of nought, which no conversion can divide by.
+        // A reference impedance of nought, or below it: said to be none.
         d = read(write("zero.s2p", "# Hz S RI R 0\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"));
-        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("0 Ohm")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("is 0 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        d = read(write("negative.s2p", "# Hz S RI R -25\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"));
+        QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("is -25 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
         // And a whole file still reads, with its points counted.
         d = read(write("whole.s2p", "# Hz S RI R 50\n"
                                      "1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"
