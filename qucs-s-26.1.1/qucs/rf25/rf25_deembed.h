@@ -113,8 +113,10 @@ struct Calibration {
     /// differ, and where.
     double agreedTo = 0, worst = 0, worstAt = 0;
     /// How far, the layout's units, a port's own field reaches along its
-    /// feed - four heights over the ground and its width; a coplanar feed's
-    /// half its strips' length made, as they are held to - past which a
+    /// feed - half its strips' length made, as they are held to: four
+    /// heights over the ground and its width, or with no plane under a
+    /// coplanar feed or one returning beside it four of its span and its
+    /// width - past which a
     /// structure's feed must run straight for what its strips find of the
     /// port to be what the port has there.
     double reach = 0;

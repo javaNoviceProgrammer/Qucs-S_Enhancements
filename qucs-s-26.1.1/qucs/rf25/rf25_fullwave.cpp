@@ -501,11 +501,16 @@ Beside besideFaces(const Mesh& mesh, const QList<int>& reached, const QList<int>
  * \a inward, on \a metal of \a conductors - until its metal reaches out
  * past the face's ends (by more than \a beyond) or no longer holds the
  * face's middle, or another conductor, a metal's or a via's, lies over or
- * under it. \a window at most; looked at a quarter of the width at a time,
- * or a twentieth of the window where that is less.
+ * under it - or what runs with it, \a alongside, ends: each a metal and a
+ * point across the feed, along \a unit from \a on, that must stay on that
+ * metal (a coplanar feed's grounds just past its gaps; a return under it,
+ * through a face at its wall, at the return's point), the shapes holding it
+ * at the face being no other conductor. \a window at most; looked at a
+ * quarter of the width at a time, or a twentieth of the window where that
+ * is less.
  */
 double feedLength(const QList<Conductor>& conductors, const QString& metal, QPointF on, QPointF unit, QPointF inward,
-                  double lo, double width, double window, double beyond)
+                  double lo, double width, double window, double beyond, const QList<std::pair<QString, double>>& alongside)
 {
     if (!(width > 0) || !(window > 0)) return 0;
     QList<const QPolygonF*> own, others;
@@ -517,11 +522,26 @@ double feedLength(const QList<Conductor>& conductors, const QString& metal, QPoi
     };
     const double step = std::min(width / 4, window / 20);
     const int across = 16;
+    // (What runs with it, each its metal's shapes; those holding its point
+    //  at the first row no other conductor over or under the feed. A point
+    //  on no metal there is not looked for.)
+    QList<std::pair<QList<const QPolygonF*>, double>> with;
+    for (const auto& [m, t] : alongside) {
+        QList<const QPolygonF*> onMetal;
+        for (const Conductor& c : conductors)
+            if (c.layer == m) onMetal << &c.outline;
+        const QPointF first = on + inward * (0.5 * step) + unit * t;
+        if (!in(onMetal, first)) continue;
+        others.removeIf([&](const QPolygonF* o) { return o->containsPoint(first, Qt::OddEvenFill); });
+        with << std::make_pair(onMetal, t);
+    }
     for (double d = 0.5 * step; d < window; d += step) {
         const QPointF row = on + inward * d;
         const auto at = [row, unit](double t) { return row + unit * t; };
         if (!in(own, at(lo + width / 2)) || in(own, at(lo - beyond)) || in(own, at(lo + width + beyond)))
             return std::max(0.0, d - 0.5 * step);
+        for (const auto& [set, t] : std::as_const(with))
+            if (!in(set, at(t))) return std::max(0.0, d - 0.5 * step);
         for (int i = 1; i < across; ++i)
             if (in(others, at(lo + width * i / across))) return std::max(0.0, d - 0.5 * step);
     }
@@ -6119,8 +6139,25 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             for (std::size_t k = 0; k < 2 && port.coplanar; ++k)
                 if (!span.cells[k].isEmpty() && span.near[k] > 0) across += span.near[k];
             const double window = 2 * (8 * std::max(height, across) + 2 * faceWidth);
+            // (What runs with it, as its strips have it all along: a coplanar
+            //  feed's grounds, a little past each gap - their ending, or a gap
+            //  widening, ends the feed; a 1000 µm signal whose grounds ended
+            //  100 µm in was taken for 1000 µm of feed, and its S21 was -11 dB
+            //  against -0.55 with them all along -; and a return through a
+            //  face at its wall, which as another conductor under it ended a
+            //  uniform line's feed at its face.)
+            QList<std::pair<QString, double>> alongside;
+            if (port.coplanar)
+                for (std::size_t k = 0; k < 2; ++k) {
+                    if (span.cells[k].isEmpty() || !(span.far[k] > span.near[k])) continue;
+                    const double past = span.near[k] + std::min(0.25 * (span.far[k] - span.near[k]), faceWidth / 8);
+                    alongside << std::make_pair(out.faceMetals.at(p), k == 0 ? span.lo - past : span.hi + past);
+                }
+            for (const PortTerminal& t : port.returns)
+                if (port.terminals && t.face && !t.metal.isEmpty())
+                    alongside << std::make_pair(t.metal, (t.at.x() - on.x()) * unit.x() + (t.at.y() - on.y()) * unit.y());
             out.feeds[p].length = feedLength(givenConductors, out.faceMetals.at(p), on, unit, span.inside < 0 ? -normal : normal,
-                                             span.lo, faceWidth, window, beyond);
+                                             span.lo, faceWidth, window, beyond, alongside);
             out.feeds[p].frameOn = on;
             out.feeds[p].frameUnit = unit;
             out.feeds[p].frameInward = span.inside < 0 ? -normal : normal;
