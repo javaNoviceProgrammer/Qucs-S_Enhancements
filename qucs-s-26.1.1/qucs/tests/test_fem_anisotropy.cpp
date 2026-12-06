@@ -841,7 +841,7 @@ private slots:
         // frequency the two solved with it, each coupling its plate; one of
         // them solved with it, the other's plate driven by its field at rest;
         // the solid alone after them driven by each.
-        auto two = [](const QString& steps, bool second) {
+        auto two = [](const QString& steps, bool second, const QString& es2On = QStringLiteral("b")) {
             return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
               "geometry": [{"type": "rectangle", "name": "a", "size": ["20", "1"]}, {"type": "rectangle", "name": "b", "position": ["30", "0"], "size": ["20", "1"]}],
               "materials": [{"label": "AlN", "epsilonr": "9.0; 9.0; 10.7", "rho": "3255[kg/m^3]",
@@ -851,9 +851,9 @@ private slots:
               "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["a"]}, "features": [
                              {"type": "terminal", "name": "1", "V0": "10[V]", "selection": {"of": ["a"], "side": "top"}},
                              {"type": "ground", "selection": {"of": ["a"], "side": "bottom"}}]},
-                          {"type": "electrostatics", "tag": "es2", "selection": {"only": ["b"]}, "features": [
-                             {"type": "terminal", "name": "1", "V0": "5[V]", "selection": {"of": ["b"], "side": "top"}},
-                             {"type": "ground", "selection": {"of": ["b"], "side": "bottom"}}]},
+                          {"type": "electrostatics", "tag": "es2", "selection": {"only": ["%3"]}, "features": [
+                             {"type": "terminal", "name": "1", "V0": "5[V]", "selection": {"of": ["%3"], "side": "top"}},
+                             {"type": "ground", "selection": {"of": ["%3"], "side": "bottom"}}]},
                           {"type": "solid", "tag": "solid", "features": [
                              {"type": "piezo", "es": ["es"], "selection": {"only": ["a"]}},
                              {"type": "piezo", "es": ["%2"], "selection": {"only": ["b"]}},
@@ -865,7 +865,7 @@ private slots:
                              {"type": "roller", "selection": {"of": ["b"], "side": "bottom"}}]}],
               "mesh": {"size": "coarse"}}],
               "studies": [{"type": "study", "steps": [%1]}]})json")
-                .arg(steps, second ? QStringLiteral("es2") : QStringLiteral("es"))
+                .arg(steps, second ? QStringLiteral("es2") : QStringLiteral("es"), es2On)
                 .toUtf8();
         };
         struct TwoCase { const char* label; QString steps; const char* coupled; };
@@ -901,6 +901,22 @@ private slots:
                                      QStringLiteral(R"({"type": "stationary", "physics": ["es"]}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["solid"]})")}) {
             const Run bare = run(modelOf(two(steps, false)));
             QVERIFY2(bare.error.contains(QLatin1String("is piezoelectric, but es is not solved on it")), qPrintable(bare.error));
+        }
+        // Plate b read by es2: es2 never solved, es solved with the solid -
+        // es2 named for it, not es. es2 on plate a instead, b's own not
+        // reaching it: both solved with the solid (es2's block names it), es2
+        // at rest before es with the solid, es2 never solved - each names
+        // domain 2 and es2.
+        struct Bare { QString steps; const char* es2On; };
+        const Bare bares[] = {
+            {QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})"), "b"},
+            {QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]"})"), "a"},
+            {QStringLiteral(R"({"type": "stationary", "physics": ["es2"]}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})"), "a"},
+            {QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})"), "a"}};
+        for (const Bare& b : bares) {
+            const Run bare = run(modelOf(two(b.steps, true, QLatin1String(b.es2On))));
+            QVERIFY2(bare.error.contains(QLatin1String("domain 2 is piezoelectric, but es2 is not solved on it")),
+                     qPrintable(QStringLiteral("es2 on %1, %2: %3").arg(QLatin1String(b.es2On), b.steps, bare.error)));
         }
         // Its strain constants given instead, d = e C⁻¹ (a datasheet's form):
         // e = d C again, the same plate.

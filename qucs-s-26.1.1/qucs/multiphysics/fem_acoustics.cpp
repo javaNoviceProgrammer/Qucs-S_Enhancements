@@ -453,10 +453,11 @@ bool AcousticProblem::solve(const SolveOptions& o, QString* error)
     }
     const Eigen::VectorXcd x = ldlt.solve(rhs);
     // Judged as a solid's harmonic system is: by its backward error, which
-    // a stable solve meets however large p grows near a resonance; and
-    // with no loss anywhere - A real: no loss factor, no impedance's or
-    // radiation's jω/Z, jk/ρ - by the amplitude rounding leaves
-    // unresolved, ε|A||x|/|b|, refused past 10 %.
+    // a stable solve meets however large p grows near a resonance; and by
+    // the amplitude rounding leaves unresolved, ε|A||x|/|b|, refused past
+    // 10 % - with no loss anywhere (A real: no loss factor, no impedance's
+    // or radiation's jω/Z, jk/ρ) at any resonance, with a loss too small to
+    // bound it as well.
     const double na = A.norm(), nx = x.norm(), nr = rhs.norm();
     const double backward = (A * x - rhs).norm() / std::max(na * nx + nr, 1e-300);
     bool lossless = true;
@@ -467,8 +468,12 @@ bool AcousticProblem::solve(const SolveOptions& o, QString* error)
                 break;
             }
     const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
-    if (!x.allFinite() || !(backward <= 1e-10) || (lossless && !(unresolved <= 0.1))) {
-        *error = tr("%1: its system at %2 is singular to rounding - a resonance of a cavity with no losses (give a loss factor, an impedance or a radiation)").arg(name, at);
+    if (!x.allFinite() || !(backward <= 1e-10) || !(unresolved <= 0.1)) {
+        *error = lossless ? tr("%1: its system at %2 is singular to rounding - a resonance of a cavity with no losses (give a loss factor, an "
+                               "impedance or a radiation)")
+                                .arg(name, at)
+                 : unresolved <= 0.1 ? tr("%1: its system at %2 is singular to rounding").arg(name, at)
+                                     : tr("%1: its system at %2 is singular to rounding - a resonance its losses are too small to bound").arg(name, at);
         return false;
     }
     a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(a_neq).arg(at, ldlt.name());

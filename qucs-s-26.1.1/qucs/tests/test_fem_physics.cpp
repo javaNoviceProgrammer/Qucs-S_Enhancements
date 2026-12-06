@@ -843,6 +843,11 @@ void TestFemPhysics::solidResonance()
     qInfo("damped at %.12g Hz: tip %.6e%+.6ej m, static %.6e m", f1, tip.real(), tip.imag(), statik);
     QVERIFY2(std::abs(tip.real()) < 0.05 * std::abs(tip.imag()), qPrintable(QStringLiteral("%1%2j").arg(tip.real()).arg(tip.imag())));
     QVERIFY2(std::abs(std::abs(tip) / (0.97 * statik / 0.01) - 1) < 0.03, qPrintable(QStringLiteral("|tip| %1, against %2").arg(std::abs(tip)).arg(0.97 * statik / 0.01)));
+    // A loss factor of 1e-17, below what rounding leaves of the resonance:
+    // judged as if undamped - refused, the damping said too small.
+    const Run slight = run(modelOf(cantilever.arg(QStringLiteral(R"(, {"type": "damping", "kind": "loss", "eta": "1e-17", "selection": {"all": true}})"), at1).toUtf8()));
+    QVERIFY2(slight.error.contains(QLatin1String("singular to rounding")) && slight.error.contains(QLatin1String("damping is too small to bound")),
+             qPrintable(slight.error));
 }
 
 // A duct of air 500 mm long, 20 mm across (its walls hard), at 1 kHz: a
@@ -1223,10 +1228,28 @@ void TestFemPhysics::losslessResonance()
         (sign(r) == below ? lo : hi) = mid;
     }
     QVERIFY2(refused.contains(QLatin1String("singular to rounding")), qPrintable(QStringLiteral("not refused, [%1, %2] Hz: %3").arg(lo, 0, 'g', 17).arg(hi, 0, 'g', 17).arg(refused)));
+    QVERIFY2(refused.contains(QLatin1String("cavity with no losses")), qPrintable(refused));
     // A loss factor of 1e-3 there: solved, Q 1000.
     const Run lossy = duct(resonance, QStringLiteral(R"("eta": "1e-3", )"));
     QVERIFY2(lossy.error.isEmpty(), qPrintable(lossy.error));
     QVERIFY(std::isfinite(global(lossy, QStringLiteral("acpr.pmax"))));
+    // Losses too small to bound it - a loss factor of 1e-17, the far end's
+    // impedance 1e30 Pa s/m (all but hard): no longer lossless, still
+    // judged, refused as such.
+    const Run slight = duct(resonance, QStringLiteral(R"("eta": "1e-17", )"));
+    QVERIFY2(slight.error.contains(QLatin1String("losses are too small to bound")), qPrintable(slight.error));
+    QByteArray stiff = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+      "geometry": [{"type": "rectangle", "name": "duct", "size": ["500", "20"]}],
+      "materials": [{"label": "air", "material": "Air", "selection": {"all": true}}],
+      "physics": [{"type": "acoustics", "tag": "acpr", "features": [{"type": "model", "selection": {"all": true}},
+        {"type": "velocity", "vn": "1[mm/s]", "selection": {"of": ["duct"], "side": "left"}},
+        {"type": "impedance", "Z": "1e30[Pa*s/m]", "selection": {"of": ["duct"], "side": "right"}}]}],
+      "mesh": {"size": "coarse", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "20"}]}}],
+      "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%1[Hz]"}]}]})json")
+                           .arg(resonance, 0, 'g', 17)
+                           .toUtf8();
+    const Run nearHard = run(modelOf(stiff));
+    QVERIFY2(nearHard.error.contains(QLatin1String("losses are too small to bound")), qPrintable(nearHard.error));
     // The same duct in a fluid solved with a damped steel slab (η 0.01)
     // under another column of its air: the duct's resonance out of the
     // coupling's reach, undamped whatever the slab's loss - refused too,

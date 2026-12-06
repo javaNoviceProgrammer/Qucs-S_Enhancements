@@ -1325,17 +1325,19 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     const Eigen::VectorXcd x = ldlt.solve(rhs);
     // The solve judged by its backward error |r|/(|A||x| + |b|): a stable
     // one's is rounding's, however large |x| is near a resonance (|r|/|b|
-    // is not). Where a domain has no damping, or a physics solved with it
-    // no loss, also the amplitude rounding leaves unresolved: A's rounding,
-    // ε|A|, against the |b|/|x| a resonance leaves of it: refused where
-    // that bound on the amplitude's relative error passes 10 % (a bound -
-    // rounding's own is less).
+    // is not). Also by the amplitude rounding leaves unresolved: A's
+    // rounding, ε|A|, against the |b|/|x| a resonance leaves of it: refused
+    // where that bound on the amplitude's relative error passes 10 % (a
+    // bound - rounding's own is less). Every solve: where a domain has no
+    // damping, or a physics solved with it no loss, at any resonance; where
+    // the damping is too small to bound one, too (the message says which).
     const double rr = (A * x - rhs).norm(), nr = rhs.norm(), na = A.norm(), nx = x.norm();
     const double backward = rr / std::max(na * nx + nr, 1e-300);
     const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
-    if (!x.allFinite() || !(backward <= 1e-10) || (!atResonance.isEmpty() && !(unresolved <= 0.1))) {
+    if (!x.allFinite() || !(backward <= 1e-10) || !(unresolved <= 0.1)) {
         *error = tr("%1: its harmonic system at %2 is singular to rounding%3")
-                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), atResonance);
+                     .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)),
+                          !atResonance.isEmpty() || unresolved <= 0.1 ? atResonance : tr(" - at a resonance its damping is too small to bound"));
         return false;
     }
     QStringList tags;
