@@ -122,6 +122,9 @@ private:
     /// where a domain has no density.
     bool elementMasses(QString* error);
     bool solveHarmonic(const SolveOptions& o, QString* error);
+    /// False and why where a piezoelectric domain's electrostatics is not
+    /// solved on it (its field there not finite).
+    bool piezoFieldsCover(QString* error) const;
     /// The geometric stiffness of the stress as solved (the field as it
     /// is), by element and one component's: ∫ ∇Niᵀ σ0 ∇Nj in the plane's
     /// stresses, about the axis its hoop stress's σθθ Ni Nj / r² too
@@ -148,9 +151,11 @@ private:
     std::vector<std::array<Expression, 6>> a_alpha, a_piezo, a_piezoIm;
     std::vector<char> a_anisotropic, a_hasPiezo;
     /// A piezoelectric domain's constants e, the model's axes: E's x and y
-    /// rows (e[k * 6 + I]), and the electrostatics it reads.
+    /// rows (e[k * 6 + I]), and the electrostatics it reads (by domain;
+    /// all of them, each once: one alone solved with it at a frequency).
     std::vector<std::array<Expression, 12>> a_e;
-    QString a_esTag;
+    std::vector<QString> a_esOf;
+    QStringList a_esTags;
     std::vector<Problem*> a_coupled;            // the physics it solves with (none: on its own)
 
     std::vector<int> a_eq;                      // by component * n + dof: its equation, -1 none, -3 fixed
@@ -222,7 +227,8 @@ bool ElasticProblem::setup(QString* error)
     a_piezo.assign(nd, {});
     a_piezoIm.assign(nd, {});
     a_e.assign(nd, {});
-    a_esTag.clear();
+    a_esOf.assign(nd, QString());
+    a_esTags.clear();
     a_coupled.clear();
     a_anisotropic.assign(nd, 0);
     a_hasPiezo.assign(nd, 0);
@@ -429,9 +435,10 @@ bool ElasticProblem::setup(QString* error)
             }
             const QStringList tags = pz->list(QStringLiteral("es"));
             const QString es = tags.isEmpty() ? QStringLiteral("es") : tags.first();
-            if (!a_esTag.isEmpty() && a_esTag != es)
-                problem(tr("%1: its piezoelectric domains read two electrostatics, %2 and %3 - one is solved with it").arg(a_node->name(), a_esTag, es));
-            a_esTag = es;
+            // (Two read, each domain its own: solved in turn, at rest; at a
+            // frequency one alone is solved with it.)
+            a_esOf[std::size_t(d)] = es;
+            if (!a_esTags.contains(es)) a_esTags << es;
             for (int I = 0; I < 6; ++I) {
                 // (In the plane: E's x and y; its imaginary part's too, the
                 // frequency domain's.)
@@ -829,6 +836,7 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
                      .arg(a_node->name());
         return false;
     }
+    if (!piezoFieldsCover(error)) return false;
     elementMatrices();
     constrainedValues();
     a_system.clear();
@@ -1015,12 +1023,26 @@ bool ElasticProblem::elementMasses(QString* error)
     return true;
 }
 
+bool ElasticProblem::piezoFieldsCover(QString* error) const
+{
+    for (std::size_t d = 0; d < a_esOf.size(); ++d) {
+        if (!a_hasPiezo[d]) continue;
+        const int fi = a_s.fieldIndex(a_esOf[d]);
+        const Field* f = fi >= 0 ? &a_s.fields()[std::size_t(fi)] : nullptr;
+        if (!f || d >= f->domains.size() || !f->domains[d]) {
+            *error = tr("%1: domain %2 is piezoelectric, but %3 is not solved on it").arg(a_node->name()).arg(d + 1).arg(a_esOf[d]);
+            return false;
+        }
+    }
+    return true;
+}
+
 // ----------------------------------------------------- Frequency domain
 
 QStringList ElasticProblem::solvesWith() const
 {
     QStringList tags;
-    if (!a_esTag.isEmpty()) tags << a_esTag;
+    tags << a_esTags;
     // (A fluid whose Acoustic-Structure Boundary is this solid's.)
     for (const Node* p : a_s.model().physics())
         if (p->enabled && p->type == QLatin1String("acoustics"))
@@ -1128,9 +1150,16 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
         with[c].problem = a_coupled[c];
         with[c].block.w = w;
         if (!a_coupled[c]->block(&with[c].block, error)) return false;
-        with[c].piezo = a_coupled[c]->field().tag == a_esTag;
+        with[c].piezo = a_esTags.contains(a_coupled[c]->field().tag);
         piezoCoupled = piezoCoupled || with[c].piezo;
     }
+    if (piezoCoupled && a_esTags.size() > 1) {
+        *error = tr("%1: its piezoelectric domains read two electrostatics, %2 and %3 - one alone is solved with it at a frequency")
+                     .arg(name, a_esTags[0], a_esTags[1]);
+        return false;
+    }
+    // (Its electrostatics solved at rest before it, not with it: there.)
+    if (!piezoCoupled && !piezoFieldsCover(error)) return false;
     elementMatrices(false, !piezoCoupled);
     if (!elementMasses(error)) return false;
     constrainedValues();
@@ -1225,7 +1254,7 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
                 const int* edofs = esp.dofs(t);
                 for (int j = 0; j < pe; ++j)
                     if (bk.eq[std::size_t(edofs[j])] == -1) {
-                        *error = tr("%1: domain %2 is piezoelectric, but %3 is not solved on it").arg(name).arg(dom + 1).arg(a_esTag);
+                        *error = tr("%1: domain %2 is piezoelectric, but %3 is not solved on it").arg(name).arg(dom + 1).arg(a_esTags[0]);
                         return false;
                     }
                 const double* Ct = &C[std::size_t(t) * std::size_t(m * pe)];

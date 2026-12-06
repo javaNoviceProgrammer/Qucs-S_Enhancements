@@ -452,10 +452,23 @@ bool AcousticProblem::solve(const SolveOptions& o, QString* error)
         return false;
     }
     const Eigen::VectorXcd x = ldlt.solve(rhs);
-    // (Judged as a solid's harmonic system is: by its backward error.)
-    const double backward = (A * x - rhs).norm() / std::max(A.norm() * x.norm() + rhs.norm(), 1e-300);
-    if (!x.allFinite() || !(backward <= 1e-10)) {
-        *error = tr("%1: its system at %2 is singular to rounding - a resonance of a cavity with no losses").arg(name, at);
+    // Judged as a solid's harmonic system is: by its backward error, which
+    // a stable solve meets however large p grows near a resonance; and
+    // with no loss anywhere - A real: no loss factor, no impedance's or
+    // radiation's jω/Z, jk/ρ - by the amplitude rounding leaves
+    // unresolved, ε|A||x|/|b|, refused past 10 %.
+    const double na = A.norm(), nx = x.norm(), nr = rhs.norm();
+    const double backward = (A * x - rhs).norm() / std::max(na * nx + nr, 1e-300);
+    bool lossless = true;
+    for (int c = 0; c < A.outerSize() && lossless; ++c)
+        for (Eigen::SparseMatrix<cd>::InnerIterator it(A, c); it; ++it)
+            if (it.value().imag() != 0) {
+                lossless = false;
+                break;
+            }
+    const double unresolved = std::numeric_limits<double>::epsilon() * na * nx / std::max(nr, 1e-300);
+    if (!x.allFinite() || !(backward <= 1e-10) || (lossless && !(unresolved <= 0.1))) {
+        *error = tr("%1: its system at %2 is singular to rounding - a resonance of a cavity with no losses (give a loss factor, an impedance or a radiation)").arg(name, at);
         return false;
     }
     a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(a_neq).arg(at, ldlt.name());
@@ -497,7 +510,7 @@ bool AcousticProblem::block(Block* out, QString* error)
     out->rhs.assign(F.size(), 0.0);
     for (std::size_t q = 0; q < F.size(); ++q) out->rhs[q] = F[q] / w2;
     // The coupling on its Acoustic-Structure Boundaries: the solid pushed by
-    // -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = -ω² u·n
+    // -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = ω² u·n
     // (n out of the solid, into the fluid).
     const Field& solid = a_s.fields()[std::size_t(fi)];
     const Space& sp = *field().space;

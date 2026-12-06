@@ -813,6 +813,78 @@ private slots:
             const double peak = at(*f.solution, QStringLiteral("solid.misespeak"), {10, 0.5});
             QVERIFY2(std::abs(peak - mises) < 1e-6 * e33 * std::abs(Ey), qPrintable(QStringLiteral("%1 against %2").arg(peak).arg(mises)));
         }
+        // Damped, η = 0.5, its top free, at 1 kHz: u = u0/(1 + jη), its
+        // stress C (1 + jη) S - eᵀE the same as at rest (the damping's part
+        // the elastic stress's, not the drive's) - solved with its
+        // electrostatics, and alone after a Stationary step solved it (its
+        // drive read from the potential at rest).
+        for (const bool alone : {false, true}) {
+            QByteArray json = plate(QStringLiteral(R"(, {"type": "damping", "kind": "loss", "eta": "0.5", "selection": {"all": true}})"));
+            json.replace(R"("label": "AlN",)", R"("label": "AlN", "rho": "3255[kg/m^3]",)");
+            json.replace(R"({"type": "stationary"})", alone ? R"({"type": "stationary"}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["solid"]})"
+                                                            : R"({"type": "frequency", "frequencies": "1[kHz]"})");
+            const Run f = run(modelOf(json));
+            QVERIFY2(f.error.isEmpty(), qPrintable(f.error));
+            QCOMPARE(f.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with es")), !alone);
+            using cd = std::complex<double>;
+            const cd exact = -e33 * V / C33 / cd(1, 0.5);
+            const cd vf(at(*f.solution, QStringLiteral("solid.v"), {10, 1}), at(*f.solution, QStringLiteral("solid.v_im"), {10, 1}));
+            const double peak = at(*f.solution, QStringLiteral("solid.misespeak"), {10, 0.5});
+            const double mises = at(s, QStringLiteral("solid.mises"), {10, 0.5});
+            qInfo("AlN plate damped at 1 kHz%s: its top %.6e%+.6ej m (%.6e%+.6ej), peak stress %.6e Pa (%.6e at rest)", alone ? " (alone)" : "",
+                  vf.real(), vf.imag(), exact.real(), exact.imag(), peak, mises);
+            QVERIFY2(std::abs(vf - exact) < 1e-6 * std::abs(exact), qPrintable(QStringLiteral("%1%2j").arg(vf.real()).arg(vf.imag())));
+            QVERIFY2(std::abs(peak - mises) < 1e-6 * e33 * std::abs(Ey), qPrintable(QStringLiteral("%1 against %2").arg(peak).arg(mises)));
+        }
+        // Two plates side by side, each read by its own electrostatics, at 10
+        // and 5 V: at rest each driven by its own, solved in turn; at a
+        // frequency one alone can be solved with it - refused -, the solid
+        // alone after them driven by each.
+        auto two = [](const QString& steps, bool second) {
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+              "geometry": [{"type": "rectangle", "name": "a", "size": ["20", "1"]}, {"type": "rectangle", "name": "b", "position": ["30", "0"], "size": ["20", "1"]}],
+              "materials": [{"label": "AlN", "epsilonr": "9.0; 9.0; 10.7", "rho": "3255[kg/m^3]",
+                             "C": "C11=345[GPa]; C12=125[GPa]; C13=120[GPa]; C22=345[GPa]; C23=120[GPa]; C33=395[GPa]; C44=118[GPa]; C55=118[GPa]; C66=110[GPa]",
+                             "e": "e15=-0.48[C/m^2]; e24=-0.48[C/m^2]; e31=-0.58[C/m^2]; e32=-0.58[C/m^2]; e33=1.55[C/m^2]",
+                             "orientation": "cut", "cut": "z", "along": "x", "selection": {"all": true}}],
+              "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["a"]}, "features": [
+                             {"type": "terminal", "name": "1", "V0": "10[V]", "selection": {"of": ["a"], "side": "top"}},
+                             {"type": "ground", "selection": {"of": ["a"], "side": "bottom"}}]},
+                          {"type": "electrostatics", "tag": "es2", "selection": {"only": ["b"]}, "features": [
+                             {"type": "terminal", "name": "1", "V0": "5[V]", "selection": {"of": ["b"], "side": "top"}},
+                             {"type": "ground", "selection": {"of": ["b"], "side": "bottom"}}]},
+                          {"type": "solid", "tag": "solid", "features": [
+                             {"type": "piezo", "es": ["es"], "selection": {"only": ["a"]}},
+                             {"type": "piezo", "es": ["%2"], "selection": {"only": ["b"]}},
+                             {"type": "roller", "selection": {"of": ["a"], "side": "left"}},
+                             {"type": "roller", "selection": {"of": ["a"], "side": "right"}},
+                             {"type": "roller", "selection": {"of": ["a"], "side": "bottom"}},
+                             {"type": "roller", "selection": {"of": ["b"], "side": "left"}},
+                             {"type": "roller", "selection": {"of": ["b"], "side": "right"}},
+                             {"type": "roller", "selection": {"of": ["b"], "side": "bottom"}}]}],
+              "mesh": {"size": "coarse"}}],
+              "studies": [{"type": "study", "steps": [%1]}]})json")
+                .arg(steps, second ? QStringLiteral("es2") : QStringLiteral("es"))
+                .toUtf8();
+        };
+        for (const QString& steps : {QStringLiteral(R"({"type": "stationary"})"),
+                                     QStringLiteral(R"({"type": "stationary"}, {"type": "frequency", "frequencies": "1[kHz]", "physics": ["solid"]})")}) {
+            const Run r2 = run(modelOf(two(steps, true)));
+            QVERIFY2(r2.error.isEmpty(), qPrintable(r2.error));
+            const double va = at(*r2.solution, QStringLiteral("solid.v"), {10, 1}), vb = at(*r2.solution, QStringLiteral("solid.v"), {40, 1});
+            qInfo("two plates, two electrostatics%s: tops %.6e and %.6e m", steps.contains(QLatin1String("frequency")) ? " (at 1 kHz, alone)" : "", va, vb);
+            QVERIFY2(std::abs(va / (-e33 * 10 / C33) - 1) < 1e-6, qPrintable(QString::number(va)));
+            QVERIFY2(std::abs(vb / (-e33 * 5 / C33) - 1) < 1e-6, qPrintable(QString::number(vb)));
+        }
+        const Run both = run(modelOf(two(QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]"})"), true)));
+        QVERIFY2(both.error.contains(QLatin1String("read two electrostatics, es and es2")), qPrintable(both.error));
+        // Plate b piezoelectric but es not solved on it: said, at rest and at
+        // a frequency, the domain named.
+        for (const QString& steps : {QStringLiteral(R"({"type": "stationary", "physics": ["es", "solid"]})"),
+                                     QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]", "physics": ["es", "solid"]})")}) {
+            const Run bare = run(modelOf(two(steps, false)));
+            QVERIFY2(bare.error.contains(QLatin1String("is piezoelectric, but es is not solved on it")), qPrintable(bare.error));
+        }
         // Its strain constants given instead, d = e C⁻¹ (a datasheet's form):
         // e = d C again, the same plate.
         {
