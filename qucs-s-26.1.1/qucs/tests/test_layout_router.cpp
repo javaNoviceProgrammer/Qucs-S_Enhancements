@@ -1400,6 +1400,48 @@ private slots:
         back.free_all();
     }
 
+    // A simple path past GDSII's 8190 points, saved: as the polygons of its
+    // outline, each under the limit - not one path over several XY records
+    // - and kept a path in the library; a short one stays a path.
+    void aPathOfManyPointsIsSavedAsItsOutline()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("paths.gds");
+        gdstk::Library lib = {};
+        lib.init("LIB", 1e-6, 1e-9);
+        auto* top = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+        top->name = gdstk::copy_string("TOP", nullptr);
+        lib.cell_array.append(top);
+        const auto path = [top](int points, double y0) {
+            auto* p = static_cast<gdstk::FlexPath*>(gdstk::allocate_clear(sizeof(gdstk::FlexPath)));
+            p->num_elements = 1;
+            p->elements = static_cast<gdstk::FlexPathElement*>(gdstk::allocate_clear(sizeof(gdstk::FlexPathElement)));
+            p->init(gdstk::Vec2{0, y0}, 0.5, 0, 0.01, gdstk::make_tag(1, 0));
+            p->simple_path = true;
+            gdstk::Array<gdstk::Vec2> rest = {};
+            for (int i = 1; i < points; ++i) rest.append(gdstk::Vec2{double(i), y0 + (i % 2 == 0 ? 0.0 : 2.0)});   // (a zigzag: no corner left out)
+            p->segment(rest, nullptr, nullptr, false);
+            rest.clear();
+            top->flexpath_array.append(p);
+            return p;
+        };
+        const gdstk::FlexPath* longPath = path(9000, 0);
+        path(20, 100);
+        QString error;
+        QVERIFY2(writeLibrary(lib, file, &error), qPrintable(error));
+        QVERIFY(longPath->simple_path);   // (a path still, in the library)
+        lib.free_all();
+        gdstk::ErrorCode e = gdstk::ErrorCode::NoError;
+        gdstk::Library back = gdstk::read_gds(QFile::encodeName(file).constData(), 0, 0, nullptr, &e);
+        QVERIFY(back.cell_array.count == 1);
+        const gdstk::Cell* read = back.cell_array[0];
+        QCOMPARE(int(read->flexpath_array.count), 1);   // the short one
+        QCOMPARE(int(read->flexpath_array[0]->spine.point_array.count), 20);
+        QVERIFY(read->polygon_array.count > 0);
+        for (uint64_t k = 0; k < read->polygon_array.count; ++k) QVERIFY(read->polygon_array[k]->point_array.count < 8190);
+        back.free_all();
+    }
+
     void theTechnologyIsReadKeyByKey()
     {
         QString e;

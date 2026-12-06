@@ -894,7 +894,8 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
         // (One of them nought or less, as a single one is said below.)
         for (int p = 0; p < references.size(); ++p)
             if (!(references.at(p) > 0))
-                data->notes << tr("Port %1's reference impedance is %2 Ohm, which no conversion from %3 parameters can divide by.")
+                data->notes << tr("Port %1's reference impedance is %2 Ohm, where a reference is above nought: %3 parameters "
+                                  "converted by it mean nothing.")
                                    .arg(p + 1).arg(references.at(p)).arg(parameter);
     }
     data->notes << tr("%1 point(s), %2 to %3 Hz.").arg(x.re.size()).arg(x.re.first()).arg(x.re.last());
@@ -914,7 +915,10 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
                           "parameters, magnitude and angle, reference %2 Ohm. Check them against what wrote the file.")
                            .arg(parameter).arg(reference);
     if (reference <= 0)
-        data->notes << tr("Its reference impedance is %1 Ohm, which no conversion from %2 parameters can divide by.")
+        // (Nought divides nothing, and below it no passive port is matched:
+        //  "which no conversion can divide by" was said of -25 Ohm too.)
+        data->notes << tr("Its reference impedance is %1 Ohm, where a reference is above nought: %2 parameters converted by it "
+                          "mean nothing.")
                            .arg(reference).arg(parameter);
     return true;
 }

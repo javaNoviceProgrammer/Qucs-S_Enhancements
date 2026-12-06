@@ -14,6 +14,7 @@
 #include <gdstk/gdstk.hpp>
 
 #include <cstring>
+#include <vector>
 #include <QSet>
 
 #include <QDir>
@@ -143,7 +144,35 @@ bool writeLibrary(gdstk::Library& lib, const QString& path, QString* error)
     //  records, which the format has not and some readers refuse - and
     //  gdstk's UnofficialSpecification is below what fatal() stops at.)
     constexpr uint64_t kMostCorners = 8000;
+    // (And a simple path past GDSII's 8190 points - one read from another
+    //  tool's file keeps all of its - written as the polygons of its
+    //  outline, cut as any polygon is: gdstk writes it as one path over
+    //  several XY records, the same thing, and says nothing. Its paths only
+    //  while it is written; the library keeps them as paths.)
+    constexpr uint64_t kMostPathPoints = 8190;
+    std::vector<bool*> outlined;
+    if (!isOasis(path)) {
+        gdstk::Array<gdstk::Vec2> centre = {};
+        const auto tooLong = [&centre](auto* p) {
+            for (uint64_t k = 0; k < p->num_elements; ++k) {
+                centre.count = 0;
+                p->element_center(p->elements + k, centre);
+                if (centre.count > kMostPathPoints) return true;
+            }
+            return false;
+        };
+        for (uint64_t c = 0; c < lib.cell_array.count; ++c) {
+            gdstk::Cell* cell = lib.cell_array[c];
+            for (uint64_t k = 0; k < cell->flexpath_array.count; ++k)
+                if (gdstk::FlexPath* p = cell->flexpath_array[k]; p->simple_path && tooLong(p)) outlined.push_back(&p->simple_path);
+            for (uint64_t k = 0; k < cell->robustpath_array.count; ++k)
+                if (gdstk::RobustPath* p = cell->robustpath_array[k]; p->simple_path && tooLong(p)) outlined.push_back(&p->simple_path);
+        }
+        centre.clear();
+        for (bool* simple : outlined) *simple = false;
+    }
     const gdstk::ErrorCode e = isOasis(path) ? lib.write_oas(tmp.constData(), 0.001, 6, 0) : lib.write_gds(tmp.constData(), kMostCorners, nullptr);
+    for (bool* simple : outlined) *simple = true;
     if (fatal(e) || !QFileInfo::exists(temporary)) {
         QFile::remove(temporary);
         *error = QStringLiteral("%1 could not be written (gdstk's error %2)").arg(target.fileName()).arg(int(e));

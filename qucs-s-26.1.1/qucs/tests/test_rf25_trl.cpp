@@ -145,6 +145,20 @@ private slots:
         for (int k = 1; k < fromNought.size(); ++k)
             QVERIFY2(std::abs(n.gamma.at(k) - gammaAt(fromNought.at(k))) < 1e-6 * std::abs(gammaAt(fromNought.at(k))),
                      qPrintable(QStringLiteral("%1 GHz: %2 + %3j").arg(fromNought.at(k) / 1e9).arg(n.gamma.at(k).real()).arg(n.gamma.at(k).imag())));
+        // A line 10 mm longer and a guess of 9.8 for its 6.5: the guess alone
+        // drifts off along it, half a turn by some 26 GHz (and taken at every
+        // frequency it read 722j for 534j at 10 GHz), and only the last
+        // frequency's beta, scaled up, follows each phase - from 1 GHz,
+        // where the guess is near enough.
+        const rf::TrlCalibration tracked = rf::calibrateTrl(standards(f, {0.5e-3, 10e-3}, cd(0.95, -0.15), false), 9.8);
+        QVERIFY2(tracked.ok(), qPrintable(tracked.problems.join(" | ")));
+        int longTaken = 0;
+        for (int k = 0; k < f.size(); ++k) {
+            longTaken += tracked.line.at(k) == 1 && f.at(k) > 25e9;
+            QVERIFY2(std::abs(tracked.gamma.at(k) - gammaAt(f.at(k))) < 1e-6 * std::abs(gammaAt(f.at(k))),
+                     qPrintable(QStringLiteral("%1 GHz: %2 + %3j").arg(f.at(k) / 1e9).arg(tracked.gamma.at(k).real()).arg(tracked.gamma.at(k).imag())));
+        }
+        QVERIFY(longTaken > 0);   // (where the guess alone would be the wrong turn)
     }
 
     // A line half a wave longer than the thru at 20 GHz tells nothing
