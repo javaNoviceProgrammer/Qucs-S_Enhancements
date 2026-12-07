@@ -954,7 +954,7 @@ public:
 
     bool visible(quint32 layer) const
     {
-        return O.styles == nullptr || int(layer) >= O.styles->size() || O.styles->at(int(layer)).visible;
+        return O.styles == nullptr || int(layer) >= O.styles->size() || O.styles->at(int(layer)).painted();
     }
     // (KLayout draws a path's spine as it draws its outline.)
     bool spined(quint32 layer) const

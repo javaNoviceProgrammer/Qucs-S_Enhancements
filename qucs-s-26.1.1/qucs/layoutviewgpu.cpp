@@ -157,7 +157,7 @@ Flattened flatten(const Layout& layout, int cell, int depth, const QVector<Layer
     f.origin = layout.cells.at(cell).bounds.center();
     f.layers.resize(std::size_t(layout.layers.size()));
     const QPointF o = f.origin;
-    const auto visible = [&styles](quint32 layer) { return int(layer) >= styles.size() || styles.at(int(layer)).visible; };
+    const auto visible = [&styles](quint32 layer) { return int(layer) >= styles.size() || styles.at(int(layer)).painted(); };
     std::vector<QPointF> q;
     // One copy of a shape: its outline, its fill, its dot.
     const auto put = [&](const Cell& c, const Shape& sh, const QTransform& T, QPointF off, double s) {
@@ -426,7 +426,7 @@ void LayoutGpu::sync()
     // they were, a large chip's layer took seconds to show or hide.)
     const Layout* layout = a_view->a_layout.get();
     const QVector<LayerStyle>& styles = a_view->a_styles;
-    const auto shown = [&styles](std::size_t i) { return int(i) >= styles.size() || styles.at(int(i)).visible; };
+    const auto shown = [&styles](std::size_t i) { return int(i) >= styles.size() || styles.at(int(i)).painted(); };
     // (QUCS_LAYOUT_GPU_BUDGET another budget - the tests' small one.)
     bool ok = false;
     const quint64 asked = qEnvironmentVariable("QUCS_LAYOUT_GPU_BUDGET").toULongLong(&ok);
@@ -660,7 +660,7 @@ bool LayoutGpu::drawLayout(QPainter& p, RenderStats* stats)
         if (l.fills.count == 0 && l.outlines.count == 0 && l.dots.count == 0) continue;
         const LayerStyle raw = pass.style != nullptr ? *pass.style : paletteStyle(int(i));
         // (a pass of a layer hidden: hidden with it)
-        if (!raw.visible || (int(i) < a_view->a_styles.size() && !a_view->a_styles.at(int(i)).visible)) continue;
+        if (!raw.visible || (int(i) < a_view->a_styles.size() && !a_view->a_styles.at(int(i)).painted())) continue;
         const LayerStyle style = a_view->shownStyle(raw);
         if (style.klayout) {
             // As KLayout draws it: its bitmap at the screen's pixels from the
@@ -777,7 +777,7 @@ bool LayoutGpu::drawLayout(QPainter& p, RenderStats* stats)
             const auto& [at, text] = a_flat.texts.at(k);
             if (!seen.contains(at)) continue;
             const quint32 layer = a_flat.textLayers[std::size_t(k)];
-            if (int(layer) < a_view->a_styles.size() && !a_view->a_styles.at(int(layer)).visible) continue;
+            if (int(layer) < a_view->a_styles.size() && !a_view->a_styles.at(int(layer)).painted()) continue;
             if (++texts > 5000) break;
             const QPointF px = a_view->toPixel(at);
             p.drawLine(px + QPointF(-3, 0), px + QPointF(3, 0));

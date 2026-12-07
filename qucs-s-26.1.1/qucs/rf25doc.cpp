@@ -469,7 +469,7 @@ void RF25Doc::buildUi()
     a_showProcessed = settings.value(QLatin1String(kShowProcessedKey), true).toBool();
     a_showMesh = settings.value(QLatin1String(kShowMeshKey), false).toBool();
     a_showProcessedButton = button(tr("Processed Shapes"),
-                                   tr("Draw the shapes as the processing leaves them over the layout they came from: "
+                                   tr("Draw the shapes as the processing leaves them in place of the layout's conductors: "
                                       "what the mesher is given"),
                                    "rfShowProcessed");
     a_showProcessedButton->setCheckable(true);
@@ -1365,6 +1365,12 @@ QVector<LayerStyle> RF25Doc::stylesFor(const Layout& layout) const
             const QString shown = hidden.value(stack.layers.at(at).name);
             if (shown == QLatin1String("hidden")) style.visible = false;
             else if (shown == QLatin1String("frame")) style.pattern = Qt::NoBrush;
+            // A conductor's shapes give way to the processed ones while
+            // those are drawn: the processed shapes alone, not both, one
+            // over the other. Not drawn, but read still - a stroke over
+            // them names their layer, and the drawing snaps to their corners,
+            // which are the file's.
+            if (a_processedInPlace && stack.layers.at(at).isConductor()) style.drawn = false;
         } else {
             // Not sent to the stack: drawn hollow and grey, so that what is
             // left out of the solve is plain to see.
@@ -1935,19 +1941,43 @@ void RF25Doc::showOverlays()
     const QHash<QString, QString> shown = layerVisibility(a_model);
     const auto hiddenLayer = [&shown](const QString& layer) { return shown.value(layer) == QLatin1String("hidden"); };
     const auto framedLayer = [&shown](const QString& layer) { return shown.value(layer) == QLatin1String("frame"); };
+    // Where a layer is in the stack (-1: not in it), and whether it is a
+    // conductor's - one the processing turns into its shapes.
+    const auto stackIndexOf = [&stack](const QString& layer) {
+        for (int i = 0; i < stack.layers.size(); ++i)
+            if (stack.layers.at(i).name == layer || stack.layers.at(i).tag == layer) return i;
+        return -1;
+    };
+    const auto conductorLayer = [&](const QString& layer) {
+        const int i = stackIndexOf(layer);
+        return i >= 0 && stack.layers.at(i).isConductor();
+    };
+    // The processed shapes drawn in place of the conductors' own: the
+    // layout's conductor layers not drawn while they are (but read), so
+    // that what is seen is what the processing made of them, not that over
+    // the shapes it came from. Processing that made none - its stack in
+    // error, say - leaves the layout's in sight. (Its styles set again only
+    // when that changes: they redraw the whole layout.)
+    const bool inPlace = a_showProcessed && a_processed != nullptr && !a_processed->conductors.isEmpty();
+    if (inPlace != a_processedInPlace) {
+        a_processedInPlace = inPlace;
+        if (a_layout && a_view->layout() == a_layout) a_view->setStyles(stylesFor(*a_layout));
+    }
     // The model's own shapes, as its parameters make them: filled in their
-    // layers' colours as the layout's shapes are, each named.
+    // layers' colours as the layout's shapes are, each named. A conductor's
+    // are among those processed, and give way to them as the layout's do.
     a_ownShapes = ownShapesOf(a_model);
     {
         QMap<QString, QList<QPolygonF>> byLayer;
         // (And the ruler and the drawing snap to them, each loop of its own -
         //  their outlines and holes, not a keyhole's slit: they are no shape
-        //  of the layout, whose cell for a model of them alone is empty.)
+        //  of the layout, whose cell for a model of them alone is empty -
+        //  drawn or not.)
         QList<QPolygonF> snapTo;
         for (const OwnShape& s : std::as_const(a_ownShapes))
             if (!hiddenLayer(s.layer)) {
-                byLayer[s.layer] << s.outline;
                 snapTo += loopsOf(s.outline);
+                if (!(inPlace && conductorLayer(s.layer))) byLayer[s.layer] << s.outline;
             }
         a_view->setSnapShapes(snapTo);
         for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) {
@@ -1982,25 +2012,37 @@ void RF25Doc::showOverlays()
         overlay.labels << LayoutView::Overlay::Label{d.box.center(), tr("%1: %2").arg(d.name, d.offset), way};
         overlays << overlay;
     }
-    if (a_showProcessed && a_processed) {
-        // Each layer's own overlay, in its own colour told against the
-        // canvas, not a tint of it: the shape under the outline is drawn
-        // in that very colour, filled, and a tint of a fill is no line at
-        // all. What the processing changed is then plain against the
-        // original beneath it.
-        // (Each loop of its own - its outline and its holes -, not along a
-        //  keyhole's slit: a processed ring showed a line across itself, as
-        //  if cut - the review of 27cc932c.)
+    if (inPlace) {
+        // In place of the layout's conductors, which are not drawn: each
+        // layer filled in its colour as the layout's shapes are (hollow
+        // where the layer is framed), from the bottom of the stack up, and
+        // outlined in its colour told against the canvas, not a tint of it -
+        // a tint of a fill is no line at all.
+        // (Filled whole, each keyhole as it is, and outlined loop by loop -
+        //  its outline and its holes -, not along the keyhole's slit: a
+        //  processed ring showed a line across itself, as if cut - the review
+        //  of 27cc932c.)
         QMap<QString, QList<QPolygonF>> byLayer;
-        for (const Conductor& c : a_processed->conductors)
-            if (!hiddenLayer(c.layer)) byLayer[c.layer] += loopsOf(c.outline);
-        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) {
-            LayoutView::Overlay overlay;
-            overlay.shapes = it.value();
-            overlay.line = outlineColor(colourOf(it.key()));
-            overlay.width = 2.0;
-            overlay.name = tr("%1, processed").arg(it.key());
-            overlays << overlay;
+        for (const Conductor& k : a_processed->conductors)
+            if (!hiddenLayer(k.layer)) byLayer[k.layer] << k.outline;
+        QStringList layers = byLayer.keys();
+        std::stable_sort(layers.begin(), layers.end(),
+                         [&](const QString& a, const QString& b) { return stackIndexOf(a) < stackIndexOf(b); });
+        for (const QString& layer : std::as_const(layers)) {
+            const QString name = tr("%1, processed").arg(layer);
+            if (!framedLayer(layer)) {
+                LayoutView::Overlay fill;
+                fill.shapes = byLayer.value(layer);
+                fill.fill = colourOf(layer);
+                fill.name = name;
+                overlays << fill;
+            }
+            LayoutView::Overlay edges;
+            for (const QPolygonF& shape : byLayer.value(layer)) edges.shapes += loopsOf(shape);
+            edges.line = outlineColor(colourOf(layer));
+            edges.width = 2.0;
+            edges.name = name;
+            overlays << edges;
         }
     }
     if (a_showMesh && a_mesh) {
