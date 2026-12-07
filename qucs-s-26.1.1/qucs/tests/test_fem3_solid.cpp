@@ -1268,6 +1268,47 @@ private slots:
                                                              : backAtB.error)));
         const Solved backAtA = solve(backToBack(QStringLiteral("%1[Hz]").arg(ga1, 0, 'g', 17)));
         QVERIFY2(backAtA.error.isEmpty(), qPrintable(QStringLiteral("back to back at a's %1 Hz: %2").arg(ga1).arg(why(backAtA))));
+        // A plate one layer thick on its held floor: each prism's first node
+        // is a corner of its bottom, held, so an element marks its part
+        // undamped through a node it solves for. Sheared by 10 kPa along x
+        // on its top, no damping: refused at its first eigenfrequency; with
+        // a loss factor of 1e-3, solved. (Marked through its first node,
+        // held or not, the plate was never undamped, judged against 10 %
+        // and solved, its top's end 0.09 m.)
+        auto plate = [&](const QString& step, bool damped) {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("p"), 0, 0, 0, 10, 1, 0.2);
+            zDivisions(m, QStringLiteral("p"), 1);
+            const QString solid = addSolid(m, 2, {{QStringLiteral("E"), QStringLiteral("200[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.3")},
+                                                  {QStringLiteral("rho"), QStringLiteral("7850[kg/m^3]")}});
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("p"), QStringLiteral("bottom")));
+            addFeature(m, solid, QStringLiteral("solid/load"), ofSide(QStringLiteral("p"), QStringLiteral("top")), {{QStringLiteral("Fx"), QStringLiteral("10[kPa]")}});
+            if (damped)
+                addFeature(m, solid, QStringLiteral("solid/damping"), objects(QStringLiteral("p")),
+                           {{QStringLiteral("kind"), QStringLiteral("loss")}, {QStringLiteral("eta"), QStringLiteral("1e-3")}});
+            for (Node& st : m.root.children)
+                if (st.type == QLatin1String("study")) {
+                    for (Node& c : st.children) c.enabled = false;
+                    Node e = m.make(step.isEmpty() ? QStringLiteral("eigenfrequency") : QStringLiteral("frequency"));
+                    if (step.isEmpty()) e.props.insert(QStringLiteral("count"), 1);
+                    else e.props.insert(QStringLiteral("frequencies"), step);
+                    st.children.push_back(e);
+                }
+            return m;
+        };
+        const Solved plateModes = solve(plate(QString(), false));
+        QVERIFY2(plateModes.error.isEmpty(), qPrintable(why(plateModes)));
+        const double p1 = plateModes.s().snapshotFrequency(0);
+        const QString atP1 = QStringLiteral("%1[Hz]").arg(p1, 0, 'g', 17);
+        const Solved plateBare = solve(plate(atP1, false));
+        QVERIFY2(plateBare.error.contains(QStringLiteral("a resonance with no damping (give a Damping)")),
+                 qPrintable(QStringLiteral("the plate at %1 Hz: %2")
+                                .arg(p1)
+                                .arg(plateBare.error.isEmpty() ? QStringLiteral("solved, its top's end %1 m").arg(valueAt(plateBare.s(), QStringLiteral("solid.disp"), 10, 0.5, 0.2))
+                                                               : plateBare.error)));
+        const Solved plateDamped = solve(plate(atP1, true));
+        QVERIFY2(plateDamped.error.isEmpty(), qPrintable(QStringLiteral("the plate damped at %1 Hz: %2").arg(p1).arg(why(plateDamped))));
+        info(QStringLiteral("a plate one layer thick: refused at %1 Hz, solved damped").arg(p1));
     }
 
     // A response's stress leaves the thermal strain out: a bar 10 mm by 1
