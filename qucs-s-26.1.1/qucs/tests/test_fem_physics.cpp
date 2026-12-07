@@ -1248,9 +1248,15 @@ void TestFemPhysics::losslessResonance()
     resonanceOf(duct, {5, 10}, 330, 356, &resonance);
     if (QTest::currentTestFailed()) return;
     qInfo("the duct's resonance: %.17g Hz", resonance);
-    // With no loss at all: refused.
+    // With no loss at all: refused - singular to rounding, or, at a double
+    // where a pivot comes out exactly zero (Eigen's LU met two in 401 near
+    // the coupled duct's), not factorized at all; the missing loss named
+    // either way.
+    auto singular = [](const QString& error) {
+        return error.contains(QLatin1String("singular to rounding")) || error.contains(QLatin1String("could not be factorized"));
+    };
     const QString refused = duct(resonance).error;
-    QVERIFY2(refused.contains(QLatin1String("singular to rounding")) && refused.contains(QLatin1String("cavity with no losses")), qPrintable(refused));
+    QVERIFY2(singular(refused) && refused.contains(QLatin1String("cavity with no losses")), qPrintable(refused));
     // A loss factor of 1e-3 there: solved, Q 1000.
     const Run lossy = duct(resonance, QStringLiteral(R"("eta": "1e-3", )"));
     QVERIFY2(lossy.error.isEmpty(), qPrintable(lossy.error));
@@ -1320,7 +1326,7 @@ void TestFemPhysics::losslessResonance()
     if (QTest::currentTestFailed()) return;
     qInfo("on the slab, the duct's resonance: %.17g Hz", resonance);
     const Run c0 = coupled(resonance);
-    QVERIFY2(c0.error.contains(QLatin1String("singular to rounding")) && c0.error.contains(QLatin1String("no loss in acpr")), qPrintable(c0.error));
+    QVERIFY2(singular(c0.error) && c0.error.contains(QLatin1String("no loss in acpr")), qPrintable(c0.error));
     const Run c1 = coupled(resonance, small);
     QVERIFY2(c1.error.isEmpty(), qPrintable(c1.error));
     QVERIFY2(c1.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("with acpr")), qPrintable(c1.solution->log.join(QLatin1Char('\n'))));
