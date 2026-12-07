@@ -36,6 +36,7 @@ namespace {
 const QString kLuKey = QStringLiteral("RF25/lu");
 const QString kLimitKey = QStringLiteral("RF25/denseLimit");
 const QString kMemoryKey = QStringLiteral("RF25/sweepMemory");
+const QString kOwnSeeThroughKey = QStringLiteral("RF25/ownShapesSeeThrough");
 
 /// The values kept, by the box's rows: Automatic, Eigen, Accelerate,
 /// OpenBLAS.
@@ -167,6 +168,18 @@ RF25SettingsDialog::RF25SettingsDialog(QWidget* parent) : QDialog(parent)
     a_gpuStatus->setObjectName(QStringLiteral("rf25GpuStatus"));
     a_gpuStatus->setWordWrap(true);
     viewRows->addWidget(a_gpuStatus);
+    // The model's own shapes, over the layout: solid or see-through.
+    a_ownSeeThrough = new QCheckBox(tr("Draw the model's own shapes see-through"), view);
+    a_ownSeeThrough->setObjectName(QStringLiteral("rf25OwnShapesBox"));
+    a_ownSeeThrough->setChecked(ownShapesSeeThrough());
+    viewRows->addWidget(a_ownSeeThrough);
+    auto* ownAbout = new QLabel(tr("The model's own shapes (Layout > Shapes) are drawn over the layout - all of them with the "
+                                   "processed shapes off. Solid, they are the colour the processed shapes are, and hide the "
+                                   "layout's texts and outlines under them; see-through, those show through them, dimmed, and "
+                                   "the shapes are paler than the processed shapes."),
+                                view);
+    ownAbout->setWordWrap(true);
+    viewRows->addWidget(ownAbout);
     layout->addWidget(view);
 
     connect(a_lu, &QComboBox::currentIndexChanged, this, &RF25SettingsDialog::showStatus);
@@ -200,6 +213,24 @@ double RF25SettingsDialog::memoryWanted()
     bool ok = false;
     const double v = QucsSettingsFile().value(kMemoryKey, 0.0).toDouble(&ok);
     return ok && std::isfinite(v) && v > 0 ? v : 0.0;
+}
+
+bool RF25SettingsDialog::ownShapesSeeThrough()
+{
+    return QucsSettingsFile().value(kOwnSeeThroughKey, false).toBool();
+}
+
+void RF25SettingsDialog::setOwnShapesSeeThrough(bool seeThrough)
+{
+    QucsSettingsFile().setValue(kOwnSeeThroughKey, seeThrough);
+    emit RF25ViewNotifier::instance()->ownShapesChanged();
+}
+
+RF25ViewNotifier* RF25ViewNotifier::instance()
+{
+    // (Never destroyed: views may ask at the program's end.)
+    static RF25ViewNotifier* one = new RF25ViewNotifier();
+    return one;
 }
 
 void RF25SettingsDialog::applySettings()
@@ -281,6 +312,7 @@ void RF25SettingsDialog::apply()
     applySettings();
     // (Told to the open models' views, which draw so at once.)
     if (a_gpu->isChecked() != gpu::wanted(gpu::Viewer::RF25)) gpu::setWanted(gpu::Viewer::RF25, a_gpu->isChecked());
+    if (a_ownSeeThrough->isChecked() != ownShapesSeeThrough()) setOwnShapesSeeThrough(a_ownSeeThrough->isChecked());
 }
 
 } // namespace qucs_s::rf25

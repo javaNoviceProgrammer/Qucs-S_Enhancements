@@ -10,6 +10,7 @@
  */
 #include "rf25doc.h"
 #include "rf25analysis.h"
+#include "rf25settings.h"
 #include "multiphysicsoptimization.h"
 
 #include "elidedlabel.h"
@@ -111,6 +112,9 @@ const char* const kShowProcessedKey = "RF25/showProcessed";
 const char* const kShowMeshKey = "RF25/showMesh";
 const char* const kShowCurrentsKey = "RF25/showCurrents";
 const char* const kShowPortsKey = "RF25/showPorts";
+/// The own shapes' fill's alpha where they are drawn see-through: the
+/// layout under them seen, dimmed, as before they were drawn solid.
+constexpr int kOwnSeeThroughAlpha = 150;
 
 /// The current density's colours, dark to bright: viridis, which reads in
 /// order in either theme and to a reader who sees no red - its eight
@@ -475,6 +479,12 @@ void RF25Doc::buildUi()
     const QucsSettingsFile settings;
     a_showProcessed = settings.value(QLatin1String(kShowProcessedKey), true).toBool();
     a_showMesh = settings.value(QLatin1String(kShowMeshKey), false).toBool();
+    // The model's own shapes solid or see-through (RF 2.5D > Settings…).
+    a_ownSeeThrough = qucs_s::rf25::RF25SettingsDialog::ownShapesSeeThrough();
+    connect(qucs_s::rf25::RF25ViewNotifier::instance(), &qucs_s::rf25::RF25ViewNotifier::ownShapesChanged, this, [this] {
+        a_ownSeeThrough = qucs_s::rf25::RF25SettingsDialog::ownShapesSeeThrough();
+        showOverlays();
+    });
     a_showProcessedButton = button(tr("Processed Shapes"),
                                    tr("Draw the shapes as the processing leaves them in place of the layout's conductors: "
                                       "what the mesher is given"),
@@ -2005,7 +2015,9 @@ void RF25Doc::showOverlays()
     // from it when the view adapts its colours - so turning the processed
     // shapes on changes no shape's colour), hollow where the layer is
     // framed, and outlined in that colour told against the canvas, not a
-    // tint of it - a tint of a fill is no line at all.
+    // tint of it - a tint of a fill is no line at all. (The own shapes'
+    // fill let through where RF 2.5D > Settings… draws them see-through:
+    // solid, they hide what of the layout lies under them.)
     // (Filled whole, each keyhole as it is, and outlined loop by loop - its
     //  outline and its holes -, not along the keyhole's slit: a ring showed
     //  a line across itself, as if cut - the reviews of 27cc932c and
@@ -2017,13 +2029,15 @@ void RF25Doc::showOverlays()
     };
     using ByStack = QList<std::pair<int, QList<LayoutView::Overlay>>>;   // (each layer's, by its place in the stack)
     ByStack under, over;
-    const auto layerOf = [&](ByStack& into, const QString& layer, const QList<QPolygonF>& shapes, const QString& name, double width) {
+    const auto layerOf = [&](ByStack& into, const QString& layer, const QList<QPolygonF>& shapes, const QString& name, double width,
+                             bool seeThrough) {
         const QColor colour = shownColourOf(layer);
         QList<LayoutView::Overlay> drawn;
         if (!framedLayer(layer)) {
             LayoutView::Overlay fill;
             fill.shapes = shapes;
             fill.fill = colour;
+            if (seeThrough) fill.fill.setAlpha(kOwnSeeThroughAlpha);
             fill.name = name;
             drawn << fill;
         }
@@ -2039,7 +2053,7 @@ void RF25Doc::showOverlays()
         QMap<QString, QList<QPolygonF>> byLayer;
         for (const Conductor& k : a_processed->conductors)
             if (!hiddenLayer(k.layer)) byLayer[k.layer] << k.outline;
-        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) layerOf(under, it.key(), it.value(), tr("%1, processed").arg(it.key()), 2.0);
+        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) layerOf(under, it.key(), it.value(), tr("%1, processed").arg(it.key()), 2.0, false);
     }
     // The model's own shapes: a conductor's are among those processed, and
     // give way to them as the layout's do.
@@ -2058,7 +2072,7 @@ void RF25Doc::showOverlays()
             }
         a_view->setSnapShapes(snapTo);
         for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it)
-            layerOf(over, it.key(), it.value(), tr("%1, the model's own shapes").arg(it.key()), 1.0);
+            layerOf(over, it.key(), it.value(), tr("%1, the model's own shapes").arg(it.key()), 1.0, a_ownSeeThrough);
     }
     const auto byStack = [](ByStack& layers) {
         std::stable_sort(layers.begin(), layers.end(), [](const auto& a, const auto& b) { return a.first < b.first; });

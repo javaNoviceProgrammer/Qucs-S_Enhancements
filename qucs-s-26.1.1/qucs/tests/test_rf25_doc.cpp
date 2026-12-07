@@ -4019,7 +4019,8 @@ private slots:
     // The model's own shape on one metal across the layout's on another,
     // the processed shapes off: drawn over the layout's picture, seen across
     // it in its own colour, as with them on - beneath it, the layout's strip
-    // hid it (the review of 9716cf5b). Toggling the cells or the ports draws
+    // hid it (the review of 9716cf5b); see-through where RF 2.5D > Settings…
+    // chooses, the strip seen through it. Toggling the cells or the ports draws
     // no picture of the layout again. And with no layout in the view - its
     // file not there, so nothing processed -, the model's own shapes are
     // drawn all the same.
@@ -4106,6 +4107,47 @@ private slots:
                                 .arg(crossOff.name(), outside.name(), stripOff.name(), stripOn.name())));
         QCOMPARE(fillOf(view->overlays(), QStringLiteral("M2, the model's own shapes")), processedM2);
         QVERIFY(view->underlays().isEmpty());
+        // See-through, as RF 2.5D > Settings… chooses: the strip seen through
+        // the own shape, dimmed; solid again as chosen back.
+        QVERIFY(!rf::RF25SettingsDialog::ownShapesSeeThrough());
+        const auto solidBack = qScopeGuard([] {
+            if (rf::RF25SettingsDialog::ownShapesSeeThrough()) rf::RF25SettingsDialog::setOwnShapesSeeThrough(false);
+        });
+        QSignalSpy told(rf::RF25ViewNotifier::instance(), &rf::RF25ViewNotifier::ownShapesChanged);
+        {
+            rf::RF25SettingsDialog d(app);
+            QVERIFY(d.ownShapesBox() != nullptr);
+            QCOMPARE(d.ownShapesBox()->objectName(), QStringLiteral("rf25OwnShapesBox"));
+            QVERIFY(!d.ownShapesBox()->isChecked());
+            d.apply();
+            QCOMPARE(told.count(), 0);
+            d.ownShapesBox()->setChecked(true);
+            d.apply();
+        }
+        QCOMPARE(told.count(), 1);
+        QVERIFY(rf::RF25SettingsDialog::ownShapesSeeThrough());
+        const QColor letThrough = fillOf(view->overlays(), QStringLiteral("M2, the model's own shapes"));
+        QCOMPARE(letThrough.alpha(), 150);
+        QCOMPARE(letThrough.rgb(), processedM2.rgb());
+        const QColor crossSeen = colourAt(QPointF(525, 25)), outsideSeen = colourAt(QPointF(525, 150));
+        QVERIFY2(crossSeen != processedM2 && crossSeen != stripOff && crossSeen != outsideSeen && outsideSeen != processedM2
+                     && colourAt(QPointF(300, 25)) == stripOff,
+                 qPrintable(QStringLiteral("%1 across the strip, %2 outside it (%3 solid, %4 the strip)")
+                                .arg(crossSeen.name(), outsideSeen.name(), processedM2.name(), stripOff.name())));
+        // (The processed shapes, the own M2's among them, solid still.)
+        doc->setProcessedShown(true);
+        QCOMPARE(fillOf(view->underlays(), QStringLiteral("M2, processed")), processedM2);
+        QCOMPARE(colourAt(QPointF(525, 25)), processedM2);
+        doc->setProcessedShown(false);
+        {
+            rf::RF25SettingsDialog d(app);
+            QVERIFY(d.ownShapesBox()->isChecked());
+            d.ownShapesBox()->setChecked(false);
+            d.apply();
+        }
+        QCOMPARE(told.count(), 2);
+        QCOMPARE(fillOf(view->overlays(), QStringLiteral("M2, the model's own shapes")), processedM2);
+        QCOMPARE(colourAt(QPointF(525, 25)), processedM2);
         doc->setProcessedShown(true);
 
         // No layout in the view - the file it names not there, so nothing
