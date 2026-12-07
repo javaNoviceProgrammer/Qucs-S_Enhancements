@@ -286,6 +286,7 @@ private:
     /// A vector field's component's value (\a axis -1) or gradient.
     int definePart(const QString& name, const Dim& dim, const QString& description, int field, int part, int axis = -1);
     void defineSolid(int f);
+    void defineAcoustics(int f);
     void defineMagnetic(int f);
     void defineSemiconductor(int f);
 

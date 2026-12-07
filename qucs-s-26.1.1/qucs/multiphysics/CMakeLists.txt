@@ -27,6 +27,7 @@ set(FEM_SRCS
   fem_scalar.cpp
   fem3_scalar.cpp
   fem3_solid.cpp
+  fem3_acoustics.cpp
   fem3_flow.cpp
   fem3_magnetic.cpp
   fem3_ams.cpp

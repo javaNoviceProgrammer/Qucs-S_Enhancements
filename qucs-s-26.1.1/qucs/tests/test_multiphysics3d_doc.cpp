@@ -3626,6 +3626,21 @@ private slots:
             panel()->selectNode(semi);
             QVERIFY(panel()->editorFor(QStringLiteral("space")) == nullptr);
             QVERIFY(panel()->removeNode(semi));
+            // Pressure acoustics in 3D: its boundaries but the one to a solid
+            // (not solved in 3D yet), a spherical radiation's centre's z.
+            QVERIFY2(adds.contains(QStringLiteral("Pressure Acoustics, Frequency Domain")), qPrintable(adds.join(QStringLiteral(", "))));
+            const QString acpr = panel()->addNode(doc->model().component().tag, QStringLiteral("acoustics"));
+            QVERIFY(!acpr.isEmpty());
+            const QStringList acprFeatures = addsOf(panel()->menuFor(acpr));
+            QVERIFY2(acprFeatures.contains(QStringLiteral("Radiation")) && acprFeatures.contains(QStringLiteral("Impedance"))
+                         && acprFeatures.contains(QStringLiteral("Normal Velocity")) && !acprFeatures.contains(QStringLiteral("Acoustic-Structure Boundary")),
+                     qPrintable(acprFeatures.join(QStringLiteral(", "))));
+            const QString rad = panel()->addNode(acpr, QStringLiteral("acoustics/radiation"));
+            QVERIFY(!rad.isEmpty());
+            doc->editNode(rad, [](FNode& n) { n.props.insert(QStringLiteral("wave"), QStringLiteral("spherical")); }, QStringLiteral("spherical"));
+            panel()->selectNode(rad);
+            QTRY_VERIFY(panel()->editorFor(QStringLiteral("cz")) != nullptr);
+            QVERIFY(panel()->removeNode(acpr));
         }
         const QString ht = panel()->addNode(doc->model().component().tag, QStringLiteral("heat"));
         QVERIFY(!ht.isEmpty());
@@ -4030,6 +4045,123 @@ private slots:
         QCOMPARE(QSet<QString>(labels.begin(), labels.end()).size(), 4);
         QCOMPARE(expressions, (QStringList{"ewfd.normE", "ewfd.normE", "ht.T", "ht.T"}));
         QVERIFY(!Multiphysics3DDoc::addDefaultPlots(m, fields));
+    }
+
+    /// Pressure acoustics' default plots: its pressure, then its sound
+    /// pressure level, each on its boundaries and a slice across x - a field
+    /// not solved in a frequency domain at no phase of its own.
+    void acousticsDefaultPlots()
+    {
+        Model m = Model::blank3d();
+        qucs_s::fem::Field3 acpr;
+        acpr.tag = QStringLiteral("acpr");
+        acpr.type = QStringLiteral("acoustics");
+        acpr.variable = QStringLiteral("p");
+        QVERIFY(Multiphysics3DDoc::addDefaultPlots(m, {acpr}));
+        QStringList labels, kinds;
+        for (const FNode& g : m.results().children) {
+            if (g.type != QLatin1String("plotgroup3d")) continue;
+            labels << g.label;
+            QVERIFY(g.text(QStringLiteral("phasemode")) != QLatin1String("largest"));
+            for (const FNode& p : g.children) kinds << p.type + QLatin1Char(':') + p.text(QStringLiteral("expression"));
+        }
+        QCOMPARE(labels, (QStringList{"Acoustic Pressure (acpr)", "Sound Pressure Level (acpr)"}));
+        QCOMPARE(kinds, (QStringList{"surface:acpr.p", "slice:acpr.p", "surface:acpr.Lp", "slice:acpr.Lp"}));
+    }
+
+    /// A fluid's harmonic response through the tools (a duct 100 x 20 x 20 mm,
+    /// a loss factor of 0.01, pushed at its left, its right end hard, at
+    /// 1 kHz): its plot box offering its pressure's variables; its pressure's
+    /// default group drawn where it is largest over a cycle, the legend
+    /// saying the phase, its level's at none; the fluid's own phase reaching
+    /// a group - its pressure nearly a quarter cycle from its push, small at
+    /// φ = 0 -; animated through its cycle.
+    void aFluidsHarmonicPlots()
+    {
+        Model m = Model::blank3d();
+        m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
+        FNode box = m.make(QStringLiteral("box"));
+        box.label = QStringLiteral("duct");
+        box.props.insert(QStringLiteral("position"), QJsonArray{QStringLiteral("0"), QStringLiteral("0")});
+        box.props.insert(QStringLiteral("size"), QJsonArray{QStringLiteral("100"), QStringLiteral("20")});
+        box.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+        box.props.insert(QStringLiteral("height"), QStringLiteral("20"));
+        m.add(m.geometry().tag, box);
+        FNode fluid = m.make(QStringLiteral("acoustics"));
+        fluid.props.insert(QStringLiteral("order"), QStringLiteral("1"));
+        const QString ac = fluid.tag;
+        QVERIFY(m.add(m.component().tag, fluid));
+        for (FNode& c : m.find(ac)->children)
+            if (c.type == QLatin1String("acoustics/model")) {
+                c.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+                c.props.insert(QStringLiteral("rho"), QStringLiteral("1.204[kg/m^3]"));
+                c.props.insert(QStringLiteral("cs"), QStringLiteral("343.2[m/s]"));
+                c.props.insert(QStringLiteral("eta"), QStringLiteral("0.01"));
+            }
+        FNode push = m.make(QStringLiteral("acoustics/velocity"));
+        push.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("duct")}}, {QStringLiteral("side"), QStringLiteral("left")}});
+        push.props.insert(QStringLiteral("vn"), QStringLiteral("1[mm/s]"));
+        QVERIFY(m.add(ac, push));
+        m.mesh().props.insert(QStringLiteral("custom"), true);
+        m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("10"));
+        for (FNode& st : m.root.children)
+            if (st.type == QLatin1String("study")) {
+                for (FNode& step : st.children) step.enabled = false;
+                FNode fr = m.make(QStringLiteral("frequency"));
+                fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("1[kHz]"));
+                st.children.push_back(fr);
+            }
+        const QString file = path(QStringLiteral("duct3dharmonic.qfem3d"));
+        QFile::remove(file);
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m.toJson()).object()}, {"path", "duct3dharmonic"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Multiphysics3DDoc* doc = front();
+        QVERIFY(doc);
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+        auto* plot = doc->findChild<QComboBox*>(QStringLiteral("mp3Plot"));
+        QVERIFY(plot);
+        QStringList offered;
+        for (int i = 0; i < plot->count(); ++i) offered << plot->itemText(i);
+        const QString p = ac + QLatin1Char('.');
+        QCOMPARE(offered, (QStringList{p + "p", p + "pabs", p + "Lp", p + "p_im", p + "vabs", p + "normI"}));
+        QString pressure, level;
+        for (const FNode& c : doc->model().results().children) {
+            if (c.type != QLatin1String("plotgroup3d")) continue;
+            if (c.name() == QStringLiteral("Acoustic Pressure (%1)").arg(ac)) pressure = c.tag;
+            if (c.name() == QStringLiteral("Sound Pressure Level (%1)").arg(ac)) level = c.tag;
+            QCOMPARE(c.text(QStringLiteral("phasemode")) == QLatin1String("largest"), c.name().startsWith(QLatin1String("Acoustic Pressure")));
+        }
+        QVERIFY(!pressure.isEmpty() && !level.isEmpty());
+        QVERIFY(doc->showPlotGroup(pressure));
+        QVERIFY2(doc->view()->legend().title.contains(QStringLiteral("at φ")), qPrintable(doc->view()->legend().title));
+        // (At φ = 0 its pressure's loss factor's share; where it is largest
+        // all of it.)
+        Model mm = doc->model();
+        FNode g = mm.make(QStringLiteral("plotgroup3d"));
+        g.props.insert(QStringLiteral("phasemode"), QStringLiteral("fixed"));
+        g.props.insert(QStringLiteral("phase"), QStringLiteral("0"));
+        const FNode* added = mm.add(mm.results().tag, g);
+        QVERIFY(added);
+        const QString tag = added->tag;
+        FNode surface = mm.make(QStringLiteral("surface"));
+        surface.props.insert(QStringLiteral("expression"), p + QStringLiteral("p"));
+        QVERIFY(mm.add(tag, surface));
+        QVERIFY(doc->setModel(mm, QStringLiteral("p at 0°")));
+        QVERIFY(doc->showPlotGroup(tag));
+        const double atNought = std::max(std::abs(doc->plotRange().first), std::abs(doc->plotRange().second));
+        mm = doc->model();
+        mm.find(tag)->props.insert(QStringLiteral("phasemode"), QStringLiteral("largest"));
+        QVERIFY(doc->setModel(mm, QStringLiteral("p where it is largest")));
+        QVERIFY(doc->showPlotGroup(tag));
+        const double most = std::max(std::abs(doc->plotRange().first), std::abs(doc->plotRange().second));
+        QVERIFY2(most > 10 * atNought && most > 0, qPrintable(QStringLiteral("%1 at 0°, %2 where it is largest").arg(atNought).arg(most)));
+        QCOMPARE(doc->animationKind(), Multiphysics3DDoc::Animation::Phase);
+        QCOMPARE(doc->animationFrames(), 24);
+        QVERIFY(doc->showAnimationFrame(6));
+        QVERIFY2(doc->view()->legend().title.contains(QStringLiteral("at φ = 90°")), qPrintable(doc->view()->legend().title));
+        doc->endAnimation();
     }
 
     /// A laminar flow's default plots: its speed on a slice with streamlines

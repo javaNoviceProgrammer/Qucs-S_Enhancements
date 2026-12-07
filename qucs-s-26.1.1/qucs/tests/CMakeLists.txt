@@ -115,6 +115,7 @@ qucs_add_fem_test(test_fem3_solve)
 # in the test, its init(). Together past 900 s under ASan.
 qucs_add_fem_test(test_fem3_solid)
 qucs_add_fem_test(test_fem3_flow)
+qucs_add_fem_test(test_fem3_acoustics)
 set_property(TEST test_fem3_solid APPEND PROPERTY ENVIRONMENT "QUCS_TEST_PART=1")
 add_test(NAME test_fem3_solid_nonlinear COMMAND test_fem3_solid)
 set_tests_properties(test_fem3_solid_nonlinear PROPERTIES

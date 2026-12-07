@@ -253,13 +253,14 @@ private slots:
         const QStringList sketch = childKinds(*m.find(extTag), m.spaceUnder(*m.find(extTag)));
         QVERIFY(sketch.contains(QStringLiteral("rectangle")) && sketch.contains(QStringLiteral("union")) && !sketch.contains(QStringLiteral("box")));
         // Its physics heat, electrostatics and currents (phase C), solid
-        // mechanics, laminar flow, magnetic fields, semiconductors, light's - the eigenmode expansion and the full-wave
-        // solve - and RF alone; a study; a 2D model's kinds as they were.
+        // mechanics, laminar flow, magnetic fields, pressure acoustics, semiconductors, light's - the eigenmode expansion
+        // and the full-wave solve - and RF alone; a study; a 2D model's kinds as they were.
         QStringList physics3 = childKinds(m.component(), m.space());
         physics3.sort();
-        QCOMPARE(physics3, (QStringList{QStringLiteral("currents"), QStringLiteral("electrostatics"), QStringLiteral("eme"), QStringLiteral("flow"),
-                                        QStringLiteral("heat"), QStringLiteral("magnetic"), QStringLiteral("rf3"), QStringLiteral("semiconductor"),
-                                        QStringLiteral("solid"), QStringLiteral("waves3"), QStringLiteral("waves3t")}));
+        QCOMPARE(physics3, (QStringList{QStringLiteral("acoustics"), QStringLiteral("currents"), QStringLiteral("electrostatics"),
+                                        QStringLiteral("eme"), QStringLiteral("flow"), QStringLiteral("heat"), QStringLiteral("magnetic"),
+                                        QStringLiteral("rf3"), QStringLiteral("semiconductor"), QStringLiteral("solid"), QStringLiteral("waves3"),
+                                        QStringLiteral("waves3t")}));
         QCOMPARE(childKinds(m.root, m.space()), QStringList{QStringLiteral("study")});
         QVERIFY(!m.add(m.component().tag, m.make(QStringLiteral("pde")), -1, &why));
         // A physics of order 1 in 3D: made so, and read so where a file gives
