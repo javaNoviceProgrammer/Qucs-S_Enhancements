@@ -2,7 +2,8 @@
  * rf25settings.h - the RF 2.5D menu's Settings: which library factorizes
  *                  the dense systems, how large a full-wave system is held
  *                  dense, how much memory a dense sweep's frequencies at
- *                  once may hold, and whether the GPU draws the layout
+ *                  once may hold, whether the GPU draws the layout, and
+ *                  whether the model's own shapes are drawn see-through
  *
  * This file is part of Qucs-S.
  *
@@ -38,7 +39,13 @@ namespace qucs_s::rf25 {
  * - the layout drawn by the GPU (Qt's RHI: Metal, Direct3D, OpenGL) or the
  *   CPU: Viewers/rf25Gpu, the CPU's unless chosen, which Settings… >
  *   Viewers sets too (gpurendering.h); on OK every open model's view drawn
- *   so. What keeps the GPU from drawing here is said under it.
+ *   so. What keeps the GPU from drawing here is said under it;
+ * - the model's own shapes drawn over the layout (with the processed shapes
+ *   off, all of them) solid or see-through (RF25/ownShapesSeeThrough, solid
+ *   unless chosen): solid, in the colour the processed shapes have, they
+ *   hide what of the layout lies under them; see-through, it shows through
+ *   them, dimmed. On OK every open model's view drawn so
+ *   (RF25ViewNotifier).
  */
 class RF25SettingsDialog : public QDialog
 {
@@ -52,6 +59,10 @@ public:
     static int luWanted();
     static int limitWanted();
     static double memoryWanted();
+    /// Whether the model's own shapes are drawn see-through; set, kept and
+    /// told to the open models' views.
+    static bool ownShapesSeeThrough();
+    static void setOwnShapesSeeThrough(bool seeThrough);
     /// The settings given to the solver (at the start, and on OK).
     static void applySettings();
     /// What factorizes here with \a choice (0 to 3), QUCS_RF25_LU,
@@ -71,6 +82,7 @@ public:
     QLabel* sizeStatusLabel() const { return a_sizeStatus; }
     QCheckBox* gpuBox() const { return a_gpu; }
     QLabel* gpuStatusLabel() const { return a_gpuStatus; }
+    QCheckBox* ownShapesBox() const { return a_ownSeeThrough; }
     /// The settings kept and given to the solver (OK).
     void apply();
 
@@ -84,6 +96,18 @@ private:
     QLabel* a_sizeStatus = nullptr;
     QCheckBox* a_gpu = nullptr;
     QLabel* a_gpuStatus = nullptr;
+    QCheckBox* a_ownSeeThrough = nullptr;
+};
+
+/// Told when a setting the open models' views draw by changes: the own
+/// shapes drawn see-through or solid.
+class RF25ViewNotifier : public QObject
+{
+    Q_OBJECT
+public:
+    static RF25ViewNotifier* instance();
+signals:
+    void ownShapesChanged();
 };
 
 } // namespace qucs_s::rf25

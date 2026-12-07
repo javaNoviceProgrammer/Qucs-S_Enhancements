@@ -890,6 +890,7 @@ private:
     /// processed shapes drawn in their place: stylesFor() and
     /// showOverlays().
     bool a_processedInPlace = false;
+    bool a_ownSeeThrough = false;                ///< RF25SettingsDialog::ownShapesSeeThrough(), as drawn
     bool a_showMesh = false;
     bool a_showCurrents = false;
     int a_currentsPort = 0;
