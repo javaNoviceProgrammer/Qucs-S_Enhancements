@@ -1931,6 +1931,27 @@ void RF25Doc::setCurrentsOf(int port, int frequency)
     emit solvedChanged();
 }
 
+namespace {
+
+// Whether \a a and \a b draw the same: their shapes, colours, widths and
+// names (their labels by their texts).
+bool sameOverlays(const QList<LayoutView::Overlay>& a, const QList<LayoutView::Overlay>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (int i = 0; i < a.size(); ++i) {
+        const LayoutView::Overlay& x = a.at(i);
+        const LayoutView::Overlay& y = b.at(i);
+        if (x.name != y.name || x.line != y.line || x.fill != y.fill || x.width != y.width || x.shapes != y.shapes || x.labels.size() != y.labels.size())
+            return false;
+        for (int j = 0; j < x.labels.size(); ++j)
+            if (x.labels.at(j).text != y.labels.at(j).text || x.labels.at(j).at != y.labels.at(j).at || x.labels.at(j).towards != y.labels.at(j).towards)
+                return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void RF25Doc::showOverlays()
 {
     QList<LayoutView::Overlay> overlays;
@@ -1970,54 +1991,55 @@ void RF25Doc::showOverlays()
         a_processedInPlace = inPlace;
         if (a_layout && a_view->layout() == a_layout) a_view->setStyles(stylesFor(*a_layout));
     }
-    // The processed shapes first, beneath every other overlay: they stand
-    // in for the layout's conductors, which are drawn beneath them all, so
-    // a Dimension, the model's own shapes on other layers, the cells and
-    // the ports are drawn over them, not hidden under their fill.
+    // Beneath the layout's picture, in the place of its layers (LayoutView
+    // underlays): the processed shapes, in place of the conductors they are
+    // made of, and the model's own shapes, which are shapes of the layout as
+    // its parameters make them. So whatever of the layout is still drawn -
+    // the layers left out of the solve, a dielectric's, its texts and its
+    // cells' frames - and the selection, the Dimensions, the cells and the
+    // ports come over them; drawn over the picture, their fill hid all of
+    // it where it lay on a conductor. Each layer's from the bottom of the
+    // stack up, filled in its colour as the canvas draws the layout's shapes
+    // (made to stand out from it when the view adapts its colours - so
+    // turning the processed shapes on changes no shape's colour), hollow
+    // where the layer is framed, and outlined in that colour told against
+    // the canvas, not a tint of it - a tint of a fill is no line at all.
+    // (Filled whole, each keyhole as it is, and outlined loop by loop - its
+    //  outline and its holes -, not along the keyhole's slit: a ring showed
+    //  a line across itself, as if cut - the reviews of 27cc932c and
+    //  747a2cfd.)
+    const auto shownColourOf = [&](const QString& layer) {
+        LayerStyle style;
+        style.fill = colourOf(layer);
+        return a_view->shownStyle(style).fill;
+    };
+    QList<std::pair<int, QList<LayoutView::Overlay>>> under;   // (each layer's, by its place in the stack)
+    const auto underlay = [&](const QString& layer, const QList<QPolygonF>& shapes, const QString& name, double width) {
+        const QColor colour = shownColourOf(layer);
+        QList<LayoutView::Overlay> drawn;
+        if (!framedLayer(layer)) {
+            LayoutView::Overlay fill;
+            fill.shapes = shapes;
+            fill.fill = colour;
+            fill.name = name;
+            drawn << fill;
+        }
+        LayoutView::Overlay edges;
+        for (const QPolygonF& shape : shapes) edges.shapes += loopsOf(shape);
+        edges.line = outlineColor(colour);
+        edges.width = width;
+        edges.name = name;
+        drawn << edges;
+        under.append({stackIndexOf(layer), drawn});
+    };
     if (inPlace) {
-        // In place of the layout's conductors, which are not drawn: each
-        // layer filled in its colour as the canvas draws the layout's shapes
-        // (made to stand out from it when the view adapts its colours - so
-        // turning them on does not change a conductor's colour), hollow
-        // where the layer is framed, from the bottom of the stack up; and
-        // outlined in that colour told against the canvas, not a tint of
-        // it - a tint of a fill is no line at all.
-        // (Filled whole, each keyhole as it is, and outlined loop by loop -
-        //  its outline and its holes -, not along the keyhole's slit: a
-        //  processed ring showed a line across itself, as if cut - the review
-        //  of 27cc932c.)
-        const auto shownColourOf = [&](const QString& layer) {
-            LayerStyle style;
-            style.fill = colourOf(layer);
-            return a_view->shownStyle(style).fill;
-        };
         QMap<QString, QList<QPolygonF>> byLayer;
         for (const Conductor& k : a_processed->conductors)
             if (!hiddenLayer(k.layer)) byLayer[k.layer] << k.outline;
-        QStringList layers = byLayer.keys();
-        std::stable_sort(layers.begin(), layers.end(),
-                         [&](const QString& a, const QString& b) { return stackIndexOf(a) < stackIndexOf(b); });
-        for (const QString& layer : std::as_const(layers)) {
-            const QString name = tr("%1, processed").arg(layer);
-            const QColor colour = shownColourOf(layer);
-            if (!framedLayer(layer)) {
-                LayoutView::Overlay fill;
-                fill.shapes = byLayer.value(layer);
-                fill.fill = colour;
-                fill.name = name;
-                overlays << fill;
-            }
-            LayoutView::Overlay edges;
-            for (const QPolygonF& shape : byLayer.value(layer)) edges.shapes += loopsOf(shape);
-            edges.line = outlineColor(colour);
-            edges.width = 2.0;
-            edges.name = name;
-            overlays << edges;
-        }
+        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) underlay(it.key(), it.value(), tr("%1, processed").arg(it.key()), 2.0);
     }
-    // The model's own shapes, as its parameters make them: filled in their
-    // layers' colours as the layout's shapes are, each named. A conductor's
-    // are among those processed, and give way to them as the layout's do.
+    // The model's own shapes: a conductor's are among those processed, and
+    // give way to them as the layout's do.
     a_ownShapes = ownShapesOf(a_model);
     {
         QMap<QString, QList<QPolygonF>> byLayer;
@@ -2032,25 +2054,15 @@ void RF25Doc::showOverlays()
                 if (!(inPlace && conductorLayer(s.layer))) byLayer[s.layer] << s.outline;
             }
         a_view->setSnapShapes(snapTo);
-        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) {
-            LayoutView::Overlay overlay;
-            overlay.shapes = it.value();
-            QColor fill = colourOf(it.key());
-            fill.setAlpha(150);
-            if (!framedLayer(it.key())) overlay.fill = fill;
-            overlay.name = tr("%1, the model's own shapes").arg(it.key());
-            // Their edges drawn apart, each loop its own - a ring's outline
-            // and its hole -, not along the keyhole's slit: stroked as it is,
-            // a ring showed a line across itself, as if cut (the review of
-            // 747a2cfd).
-            LayoutView::Overlay edges;
-            for (const QPolygonF& shape : it.value()) edges.shapes += loopsOf(shape);
-            edges.line = outlineColor(colourOf(it.key()));
-            edges.width = 1.0;
-            edges.name = overlay.name;
-            overlays << overlay << edges;
-        }
+        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it)
+            underlay(it.key(), it.value(), tr("%1, the model's own shapes").arg(it.key()), 1.0);
     }
+    std::stable_sort(under.begin(), under.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    QList<LayoutView::Overlay> underlays;
+    for (const auto& layer : std::as_const(under)) underlays += layer.second;
+    // (Set again only when they change: they draw the layout's picture
+    //  again, and this runs at every step of a drag that draws.)
+    if (!sameOverlays(underlays, a_view->underlays())) a_view->setUnderlays(underlays);
     // The Dimensions: each box, an arrow the way it moves, its By by it.
     for (const Dimension& d : dimensionsOf(a_model)) {
         LayoutView::Overlay overlay;

@@ -258,6 +258,15 @@ public:
     };
     void setOverlays(const QList<Overlay>& overlays);
     const QList<Overlay>& overlays() const { return a_overlays; }
+    /// Overlays drawn beneath the layout's picture instead, over the grid,
+    /// in the order given: what stands in for layers of the layout that are
+    /// not drawn (LayerStyle::drawn) - the RF 2.5D tab's processed shapes in
+    /// place of the conductors they are made of. The layers still drawn,
+    /// the texts, the cells' frames, the selection, the lit nets and the
+    /// overlays all come over them. Part of the picture: setting them draws
+    /// it again (on the GPU, only the frame).
+    void setUnderlays(const QList<Overlay>& underlays);
+    const QList<Overlay>& underlays() const { return a_underlays; }
     /// A scale drawn in the corner, for overlays that colour a quantity:
     /// its title, the colours from low to high, and what each end is.
     struct Legend {
@@ -397,6 +406,11 @@ private:
     void paintOver(QPainter& p, const Colors& c);
     void paintGrid(QPainter& p, const Colors& c) const;
     void paintLabels(QPainter& p, const Colors& c, const Overlay& overlay) const;
+    /// \a overlays drawn in order: only what is in sight, and no more than
+    /// MostOverlayShapes shapes, those past it counted in \a leftOut.
+    void paintOverlays(QPainter& p, const Colors& c, const QList<Overlay>& overlays, int& drawn, int& leftOut) const;
+    /// The underlays, beneath the layout's picture.
+    void paintUnderlays(QPainter& p, const Colors& c) const;
     void paintSketch(QPainter& p, const Colors& c) const;
     void paintScale(QPainter& p, const Colors& c) const;
     Query queryHere() const;
@@ -437,6 +451,7 @@ private:
     RenderOptions renderOptions() const;
 
     QList<Overlay> a_overlays;
+    QList<Overlay> a_underlays;
     QList<NetHighlight> a_highlights;
     bool a_tracingNet = false;
     QHash<QString, QList<Sketch>> a_sketch;   // Claude's, by cell

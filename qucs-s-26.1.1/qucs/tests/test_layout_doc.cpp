@@ -1736,6 +1736,80 @@ private slots:
         QVERIFY(!view->picture().isNull());
     }
 
+    // Underlays (what another tab draws in the place of layers it does not
+    // draw - the RF 2.5D tab's processed shapes): beneath the layout's
+    // picture, its layers' outlines and the selection over them, not hidden
+    // under their fill as an overlay's would hide them. Part of the
+    // picture: setting them draws it again. The same on the GPU, where
+    // there is one.
+    void underlaysAreDrawnBeneathTheLayout()
+    {
+        LayoutDoc* doc = open(path("sample.gds"));
+        QVERIFY(doc != nullptr);
+        LayoutView* view = doc->view();
+        doc->setGridShown(false);
+        view->resize(640, 480);
+        view->fit();
+        view->repaint();
+        const QRectF seen = view->visibleRegion();
+        LayoutView::Overlay under;
+        under.shapes << QPolygonF(seen.adjusted(seen.width() / 20, seen.height() / 20, -seen.width() / 20, -seen.height() / 20));
+        under.fill = QColor(255, 0, 255);
+        under.name = QStringLiteral("in the layers' place");
+        // (The pixels of 1/0's outline colour, and of the selection's.)
+        const int layer = doc->layout()->layerIndex(LayerKey{1, 0});
+        QVERIFY(layer >= 0);
+        const auto count = [view](const QColor& want, int within = 0) {
+            const QImage picture = view->picture().convertToFormat(QImage::Format_RGB32);
+            int n = 0;
+            for (int y = 0; y < picture.height(); ++y)
+                for (int x = 0; x < picture.width(); ++x) {
+                    const QColor k = picture.pixelColor(x, y);
+                    n += std::abs(k.red() - want.red()) + std::abs(k.green() - want.green()) + std::abs(k.blue() - want.blue()) <= within ? 1 : 0;
+                }
+            return n;
+        };
+        const auto check = [&](const char* where) {
+            view->setUnderlays({});
+            view->setOverlays({});
+            const QColor frame = view->shownStyle(view->styles().at(layer)).frame;
+            const int bare = count(frame);
+            QVERIFY2(bare > 50, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(where)).arg(bare)));
+            const int renders = view->renders();
+            view->setUnderlays({under});
+            QCOMPARE(view->underlays().size(), 1);
+            const int beneath = count(frame);
+            const int magenta = count(under.fill);
+            if (!view->gpu()) QVERIFY(view->renders() > renders);
+            QVERIFY2(magenta > 1000, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(where)).arg(magenta)));
+            QVERIFY2(beneath > bare * 9 / 10, qPrintable(QStringLiteral("%1: %2 of %3").arg(QLatin1String(where)).arg(beneath).arg(bare)));
+            // (As an overlay it hides them: what this tells apart.)
+            view->setUnderlays({});
+            view->setOverlays({under});
+            QVERIFY2(count(frame) < bare / 2, qPrintable(QStringLiteral("%1: %2 of %3 over").arg(QLatin1String(where)).arg(count(frame)).arg(bare)));
+            view->setOverlays({});
+            view->setUnderlays({under});
+            // The selection over them.
+            const QColor highlight = view->colors().highlight;
+            click(view, view->toPixel(QPointF(11, 0.2)));
+            QVERIFY(view->selection().has_value());
+            QVERIFY2(count(highlight, 40) > 20, qPrintable(QStringLiteral("%1: %2 of %3").arg(QLatin1String(where)).arg(count(highlight, 40)).arg(highlight.name(QColor::HexArgb))));
+            QTest::keyClick(view, Qt::Key_Escape);
+            view->setUnderlays({});
+        };
+        check("CPU");
+        if (QTest::currentTestFailed()) return;
+#ifdef QUCS_GPU_VIEW
+        if (qucs_s::gpu::hindrance().isEmpty()) {
+            view->setGpu(true);
+            QVERIFY(view->gpu());
+            check("GPU");
+            view->setGpu(false);
+        }
+#endif
+        closeAll();
+    }
+
     // A click selects the shape under the pointer, said under the view;
     // clicked again where two lie, the other; Escape lets it go.
     void aClickSelectsTheShapeUnderIt()

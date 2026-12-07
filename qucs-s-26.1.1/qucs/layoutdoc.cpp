@@ -669,6 +669,13 @@ void LayoutView::setOverlays(const QList<Overlay>& overlays)
     update();
 }
 
+void LayoutView::setUnderlays(const QList<Overlay>& underlays)
+{
+    a_underlays = underlays;
+    // (Beneath the layout's picture, the CPU's cached: drawn again.)
+    invalidate();
+}
+
 const QColor LayoutView::SketchColor = QColor(0x00, 0xa5, 0xb5);
 
 void LayoutView::setSketch(const QString& cell, const QList<Sketch>& items)
@@ -990,8 +997,11 @@ void LayoutView::paintFrame(QPainter& p, LayoutGpu* gl)
         drawn = true;
         if (a_layout && a_cell >= 0) {
             if (a_grid) paintGrid(p, c);
+            paintUnderlays(p, c);
             drawn = gl->drawLayout(p, nullptr);
             if (drawn) a_dirty = false;
+        } else {
+            paintUnderlays(p, c);
         }
     }
 #else
@@ -1001,9 +1011,10 @@ void LayoutView::paintFrame(QPainter& p, LayoutGpu* gl)
         a_cache = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
         a_cache.setDevicePixelRatio(ratio);
         a_cache.fill(c.background);
+        QPainter cached(&a_cache);
         if (a_layout && a_cell >= 0) {
-            QPainter cached(&a_cache);
             if (a_grid) paintGrid(cached, c);
+            paintUnderlays(cached, c);
             a_stats = qucs_s::layout::render(cached, *a_layout, renderOptions());
             ++a_renders;
             // (what lastStats() would count: the same view)
@@ -1011,6 +1022,7 @@ void LayoutView::paintFrame(QPainter& p, LayoutGpu* gl)
             a_countStale = false;
             a_countedSize = size();
         } else {
+            paintUnderlays(cached, c);
             a_stats = RenderStats();
         }
         a_dirty = false;
@@ -1032,6 +1044,60 @@ QColor LayoutView::highlightColor(int n)
     static const QColor colors[] = {QColor(255, 140, 0), QColor(0, 170, 255), QColor(230, 40, 160), QColor(60, 200, 60),
                                     QColor(255, 215, 0), QColor(150, 90, 255), QColor(0, 210, 190), QColor(255, 70, 70)};
     return colors[std::size_t(n) % (sizeof(colors) / sizeof(colors[0]))];
+}
+
+void LayoutView::paintOverlays(QPainter& p, const Colors& c, const QList<Overlay>& overlays, int& drawn, int& leftOut) const
+{
+    if (!overlays.isEmpty()) {
+        const QRectF seen = visibleRegion();
+        // (A shape's box grown by a pixel: a line along x or y - a port's
+        //  face - has a box of no width, which meets nothing.)
+        const double pad = 1.0 / std::max(a_scale, MinScale);
+        QVector<QPointF> dots;
+        for (const Overlay& overlay : overlays) {
+            if (overlay.line.isValid()) p.setPen(QPen(overlay.line, overlay.width));
+            else p.setPen(Qt::NoPen);
+            p.setBrush(overlay.fill.isValid() ? QBrush(overlay.fill) : QBrush(Qt::NoBrush));
+            dots.clear();
+            for (const QPolygonF& shape : overlay.shapes) {
+                if (shape.size() < 2) continue;
+                const QRectF box = shape.boundingRect();
+                if (!box.adjusted(-pad, -pad, pad, pad).intersects(seen)) continue;
+                if (drawn >= MostOverlayShapes) {
+                    ++leftOut;
+                    continue;
+                }
+                ++drawn;
+                // Smaller than two pixels: a point, which is what a cell
+                // of a fine mesh is at this scale, and far cheaper than a
+                // polygon of its own.
+                if (box.width() * a_scale < 2 && box.height() * a_scale < 2) {
+                    dots << toPixel(box.center());
+                    continue;
+                }
+                QPolygonF shown;
+                shown.reserve(shape.size());
+                for (const QPointF& pt : shape) shown << toPixel(pt);
+                p.drawPolygon(shown);
+            }
+            if (!dots.isEmpty()) {
+                // (A filled overlay's points are its fill's colour.)
+                p.setPen(QPen(overlay.fill.isValid() ? overlay.fill : overlay.line, std::max(1.4, overlay.width)));
+                p.drawPoints(dots.constData(), int(dots.size()));
+            }
+            paintLabels(p, c, overlay);
+        }
+    }
+}
+
+void LayoutView::paintUnderlays(QPainter& p, const Colors& c) const
+{
+    if (a_underlays.isEmpty()) return;
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    int drawn = 0, leftOut = 0;
+    paintOverlays(p, c, a_underlays, drawn, leftOut);
+    p.restore();
 }
 
 void LayoutView::paintOver(QPainter& p, const Colors& c)
@@ -1073,46 +1139,7 @@ void LayoutView::paintOver(QPainter& p, const Colors& c)
     // given. Only what is in sight, and no more shapes than the budget.
     a_overlayDrawn = 0;
     a_overlayLeftOut = 0;
-    if (!a_overlays.isEmpty()) {
-        const QRectF seen = visibleRegion();
-        // (A shape's box grown by a pixel: a line along x or y - a port's
-        //  face - has a box of no width, which meets nothing.)
-        const double pad = 1.0 / std::max(a_scale, MinScale);
-        QVector<QPointF> dots;
-        for (const Overlay& overlay : std::as_const(a_overlays)) {
-            if (overlay.line.isValid()) p.setPen(QPen(overlay.line, overlay.width));
-            else p.setPen(Qt::NoPen);
-            p.setBrush(overlay.fill.isValid() ? QBrush(overlay.fill) : QBrush(Qt::NoBrush));
-            dots.clear();
-            for (const QPolygonF& shape : overlay.shapes) {
-                if (shape.size() < 2) continue;
-                const QRectF box = shape.boundingRect();
-                if (!box.adjusted(-pad, -pad, pad, pad).intersects(seen)) continue;
-                if (a_overlayDrawn >= MostOverlayShapes) {
-                    ++a_overlayLeftOut;
-                    continue;
-                }
-                ++a_overlayDrawn;
-                // Smaller than two pixels: a point, which is what a cell
-                // of a fine mesh is at this scale, and far cheaper than a
-                // polygon of its own.
-                if (box.width() * a_scale < 2 && box.height() * a_scale < 2) {
-                    dots << toPixel(box.center());
-                    continue;
-                }
-                QPolygonF shown;
-                shown.reserve(shape.size());
-                for (const QPointF& pt : shape) shown << toPixel(pt);
-                p.drawPolygon(shown);
-            }
-            if (!dots.isEmpty()) {
-                // (A filled overlay's points are its fill's colour.)
-                p.setPen(QPen(overlay.fill.isValid() ? overlay.fill : overlay.line, std::max(1.4, overlay.width)));
-                p.drawPoints(dots.constData(), int(dots.size()));
-            }
-            paintLabels(p, c, overlay);
-        }
-    }
+    paintOverlays(p, c, a_overlays, a_overlayDrawn, a_overlayLeftOut);
     // What Claude drew over the cell to show what it means to do.
     paintSketch(p, c);
     // The scale of what the overlays colour, in the top right corner (the
