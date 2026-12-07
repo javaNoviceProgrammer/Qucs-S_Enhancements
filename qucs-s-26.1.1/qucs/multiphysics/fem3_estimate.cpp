@@ -354,6 +354,7 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
                                                            : estimateOn(*spaces[order], nonzeros[order], p->type == QLatin1String("flow") ? QStringLiteral("direct") : solver,
                                                                         componentsOf(p->type));
         if (p->type == QLatin1String("solid")) solidHarmonic(e, frequencies);
+        else if (p->type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
         e.physics = p->tag;
         e.name = p->name();
         out.push_back(e);

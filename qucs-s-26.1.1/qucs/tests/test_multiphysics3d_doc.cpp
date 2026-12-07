@@ -3626,6 +3626,21 @@ private slots:
             panel()->selectNode(semi);
             QVERIFY(panel()->editorFor(QStringLiteral("space")) == nullptr);
             QVERIFY(panel()->removeNode(semi));
+            // Pressure acoustics in 3D: its boundaries but the one to a solid
+            // (not solved in 3D yet), a spherical radiation's centre's z.
+            QVERIFY2(adds.contains(QStringLiteral("Pressure Acoustics, Frequency Domain")), qPrintable(adds.join(QStringLiteral(", "))));
+            const QString acpr = panel()->addNode(doc->model().component().tag, QStringLiteral("acoustics"));
+            QVERIFY(!acpr.isEmpty());
+            const QStringList acprFeatures = addsOf(panel()->menuFor(acpr));
+            QVERIFY2(acprFeatures.contains(QStringLiteral("Radiation")) && acprFeatures.contains(QStringLiteral("Impedance"))
+                         && acprFeatures.contains(QStringLiteral("Normal Velocity")) && !acprFeatures.contains(QStringLiteral("Acoustic-Structure Boundary")),
+                     qPrintable(acprFeatures.join(QStringLiteral(", "))));
+            const QString rad = panel()->addNode(acpr, QStringLiteral("acoustics/radiation"));
+            QVERIFY(!rad.isEmpty());
+            doc->editNode(rad, [](FNode& n) { n.props.insert(QStringLiteral("wave"), QStringLiteral("spherical")); }, QStringLiteral("spherical"));
+            panel()->selectNode(rad);
+            QTRY_VERIFY(panel()->editorFor(QStringLiteral("cz")) != nullptr);
+            QVERIFY(panel()->removeNode(acpr));
         }
         const QString ht = panel()->addNode(doc->model().component().tag, QStringLiteral("heat"));
         QVERIFY(!ht.isEmpty());
@@ -4030,6 +4045,28 @@ private slots:
         QCOMPARE(QSet<QString>(labels.begin(), labels.end()).size(), 4);
         QCOMPARE(expressions, (QStringList{"ewfd.normE", "ewfd.normE", "ht.T", "ht.T"}));
         QVERIFY(!Multiphysics3DDoc::addDefaultPlots(m, fields));
+    }
+
+    /// Pressure acoustics' default plots: its pressure, then its sound
+    /// pressure level, each on its boundaries and a slice across x - a field
+    /// not solved in a frequency domain at no phase of its own.
+    void acousticsDefaultPlots()
+    {
+        Model m = Model::blank3d();
+        qucs_s::fem::Field3 acpr;
+        acpr.tag = QStringLiteral("acpr");
+        acpr.type = QStringLiteral("acoustics");
+        acpr.variable = QStringLiteral("p");
+        QVERIFY(Multiphysics3DDoc::addDefaultPlots(m, {acpr}));
+        QStringList labels, kinds;
+        for (const FNode& g : m.results().children) {
+            if (g.type != QLatin1String("plotgroup3d")) continue;
+            labels << g.label;
+            QVERIFY(g.text(QStringLiteral("phasemode")) != QLatin1String("largest"));
+            for (const FNode& p : g.children) kinds << p.type + QLatin1Char(':') + p.text(QStringLiteral("expression"));
+        }
+        QCOMPARE(labels, (QStringList{"Acoustic Pressure (acpr)", "Sound Pressure Level (acpr)"}));
+        QCOMPARE(kinds, (QStringList{"surface:acpr.p", "slice:acpr.p", "surface:acpr.Lp", "slice:acpr.Lp"}));
     }
 
     /// A laminar flow's default plots: its speed on a slice with streamlines

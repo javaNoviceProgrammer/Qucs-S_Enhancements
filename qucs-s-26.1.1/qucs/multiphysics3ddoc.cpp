@@ -1372,6 +1372,31 @@ bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fie
             }
             continue;
         }
+        if (f.type == QLatin1String("acoustics")) {
+            // Its pressure on its boundaries and a slice across x - a
+            // frequency domain's where it is largest over a cycle -, and its
+            // sound pressure level on them.
+            const QString t = f.tag;
+            const bool harmonic = harmonicLayout(f);
+            const std::pair<QString, QString> two[2] = {{tr("Acoustic Pressure (%1)").arg(t), t + QStringLiteral(".p")},
+                                                         {tr("Sound Pressure Level (%1)").arg(t), t + QStringLiteral(".Lp")}};
+            for (const auto& [label, expression] : two) {
+                Node g = m.make(QStringLiteral("plotgroup3d"));
+                g.label = label;
+                if (harmonic && expression.endsWith(QLatin1String(".p"))) g.props.insert(QStringLiteral("phasemode"), QStringLiteral("largest"));
+                const Node* added = m.add(results, g);
+                if (!added) continue;
+                for (const QString type : {QStringLiteral("surface"), QStringLiteral("slice")}) {
+                    Node plot = m.make(type);
+                    plot.props.insert(QStringLiteral("expression"), expression);
+                    if (expression.endsWith(QLatin1String(".p"))) plot.props.insert(QStringLiteral("colors"), QStringLiteral("coolwarm"));
+                    if (type == QLatin1String("slice")) plot.props.insert(QStringLiteral("plane"), QStringLiteral("x"));
+                    m.add(added->tag, plot);
+                }
+                any = true;
+            }
+            continue;
+        }
         if (f.type == QLatin1String("flow")) {
             // Its speed on a slice with streamlines from its boundaries; its
             // pressure on them.
@@ -1491,6 +1516,10 @@ void Multiphysics3DDoc::fillPlotChoices()
         }
         if (f.type == QLatin1String("flow")) {
             for (const char* v : {"U", "p", "u", "v", "w", "vort"}) a_plotBox->addItem(p + QString::fromLatin1(v));
+            continue;
+        }
+        if (f.type == QLatin1String("acoustics")) {
+            for (const char* v : {"p", "pabs", "Lp", "p_im", "vabs", "normI"}) a_plotBox->addItem(p + QString::fromLatin1(v));
             continue;
         }
         a_plotBox->addItem(p + f.variable);
@@ -2201,14 +2230,16 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
     const Topology3* t = m.topology.get();
     const Box3 box = t ? t->bounds : Box3();
     const double k = m.unitScale;
-    // Its phase: a frequency domain's solid read at one moment of its cycle
-    // - as given (degrees), or where its first such solid moves most.
+    // Its phase: a frequency domain's solid or sound read at one moment of
+    // its cycle - as given (degrees), or where its first such field is
+    // largest.
     const double phaseBefore = sol->phase();
     double phase = 0;
-    bool harmonicSolid = false;
+    bool harmonicField = false;
     for (int i = 0; i < int(sol->fields().size()); ++i)
-        if (sol->fields()[std::size_t(i)].type == QLatin1String("solid") && harmonicLayout(sol->fields()[std::size_t(i)])) {
-            harmonicSolid = true;
+        if (const Field3& fi = sol->fields()[std::size_t(i)];
+            (fi.type == QLatin1String("solid") || fi.type == QLatin1String("acoustics")) && harmonicLayout(fi)) {
+            harmonicField = true;
             if (g.text(QStringLiteral("phasemode")) == QLatin1String("largest")) phase = largestPhase(*sol, i);
             break;
         }
@@ -2590,7 +2621,7 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             a_shown = Shown{held, sol->selected(), sol->phase(), first->text, first->e, first->unit};
         }
         if (def) legend.title += tr(" (deformed %1×)").arg(formatNumber(def->used, 3));
-        if ((harmonicSolid || animatedPhase) && (phase != 0 || animatedPhase || g.text(QStringLiteral("phasemode")) == QLatin1String("largest")))
+        if ((harmonicField || animatedPhase) && (phase != 0 || animatedPhase || g.text(QStringLiteral("phasemode")) == QLatin1String("largest")))
             legend.title += tr(" at φ = %1°").arg(formatNumber(phase * 180 / M_PI, 3));
         // The clip's cut face, as the first coloured plot is.
         if (*clipAxis >= 0)
@@ -2777,11 +2808,11 @@ Multiphysics3DDoc::Animation Multiphysics3DDoc::animationKind() const
 {
     const Solution3* sol = animatedSolution();
     if (!sol) return Animation::None;
-    // A frequency domain's solid: its cycle; an eigenmode's Deformation: its
-    // shape swung through it (the snapshot shown a mode - a step at rest's
-    // after the modes animated as snapshots).
+    // A frequency domain's solid or sound: its cycle; an eigenmode's
+    // Deformation: its shape swung through it (the snapshot shown a mode - a
+    // step at rest's after the modes animated as snapshots).
     for (const Field3& f : sol->fields())
-        if (f.type == QLatin1String("solid") && harmonicLayout(f)) return Animation::Phase;
+        if ((f.type == QLatin1String("solid") || f.type == QLatin1String("acoustics")) && harmonicLayout(f)) return Animation::Phase;
     if (sol->snapshotMode(sol->selected()) && a_show == Show::Plot)
         if (const Node* g = a_model.find(a_plotGroup))
             for (const Node& p : g->children)

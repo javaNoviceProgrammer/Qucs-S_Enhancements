@@ -64,6 +64,7 @@ const std::vector<FieldKind>& fieldKinds()
                                                  {"currents", "V", Dim::voltage(), 0},
                                                  {"solid", "u", Dim::length(), 0},
                                                  {"flow", "u", Dim::of(1, 0, -1), 0},
+                                                 {"acoustics", "p", Dim::of(-1, 1, -2), 0},
                                                  {"magnetic", "A", Dim::of(1, 1, -2, -1), 0},
                                                  {"semiconductor", "V", Dim::voltage(), 0}};
     return kinds;
@@ -132,6 +133,10 @@ void Solution3::defineVariables()
         }
         if (field.type == QLatin1String("magnetic")) {
             defineMagnetic(f);
+            continue;
+        }
+        if (field.type == QLatin1String("acoustics")) {
+            defineAcoustics(f);
             continue;
         }
         if (field.type == QLatin1String("semiconductor")) {
@@ -441,6 +446,93 @@ void Solution3::defineSolid(int f)
            [named](PointEvaluator3& e) { return named(e, QStringLiteral("rho")); });
     define(p + QStringLiteral("dT"), Dim::temperature(), tr("temperature above the strain-free one"), K::Derived, f, 0, 1,
            [named](PointEvaluator3& e) { return named(e, QStringLiteral("dT")); });
+}
+
+void Solution3::defineAcoustics(int f)
+{
+    // Its pressure p - the real part of its amplitude in the frequency
+    // domain, p_im its imaginary one (nought in a cavity's mode, which is
+    // real) -, its gradient, its level, its particle velocity v = -∇p/(jωρ)
+    // and intensity ½ Re(p v*); ρ, c and η.
+    using K = VariableDef::Kind;
+    const Field3& field = a_fields[std::size_t(f)];
+    const QString p = field.tag + QLatin1Char('.');
+    const Dim pressure = Dim::of(-1, 1, -2), gradient = Dim::of(-2, 1, -2), velocity = Dim::of(1, 0, -1), intensity = Dim::of(0, 1, -3);
+    const char* axis[3] = {"x", "y", "z"};
+    const int pr = definePart(p + QStringLiteral("p"), pressure, tr("acoustic pressure, its real part (its amplitude in phase)"), f, 0);
+    const int pi = define(p + QStringLiteral("p_im"), pressure, tr("acoustic pressure, its imaginary part"), K::Derived, f, 0, 1,
+                          [f](PointEvaluator3& e) {
+                              double v = 0, g[3];
+                              if (e.field(f, 1, v, g)) return v;
+                              return e.field(f, 0, v, g) ? 0.0 : NaN;
+                          });
+    int gr[3], gi[3];
+    for (int a = 0; a < 3; ++a) {
+        const QString x = QString::fromLatin1(axis[a]);
+        gr[a] = definePart(p + QStringLiteral("dpd") + x, gradient, tr("acoustic pressure's derivative in %1").arg(x), f, 0, a);
+        gi[a] = define(p + QStringLiteral("dpd") + x + QStringLiteral("_im"), gradient, tr("its imaginary part's derivative in %1").arg(x), K::Derived,
+                       f, 0, 1, [f, a](PointEvaluator3& e) {
+                           double v = 0, g[3];
+                           if (e.field(f, 1, v, g)) return g[a];
+                           return e.field(f, 0, v, g) ? 0.0 : NaN;
+                       });
+    }
+    const auto named = [f](const QString& key) {
+        return [f, key](PointEvaluator3& e) {
+            const auto& all = e.solution().coefficients()[std::size_t(f)].named;
+            const auto it = all.find(key);
+            const int d = e.domain();
+            if (it == all.end() || d < 0 || d >= int(it->second.size())) return NaN;
+            const Expression& x = it->second[std::size_t(d)];
+            if (x.isValid()) return e.eval(x);
+            // (A loss factor not given: none, where it is solved.)
+            double u = 0, g[3];
+            return key == QLatin1String("eta") && e.field(f, 0, u, g) ? 0.0 : NaN;
+        };
+    };
+    const int rho = define(p + QStringLiteral("rho"), Dim::of(-3, 1), tr("density"), K::Derived, f, 0, 1, named(QStringLiteral("rho")));
+    define(p + QStringLiteral("c"), velocity, tr("speed of sound"), K::Derived, f, 0, 1, named(QStringLiteral("cs")));
+    define(p + QStringLiteral("eta"), Dim(), tr("loss factor"), K::Derived, f, 0, 1, named(QStringLiteral("eta")));
+    const int pabs = define(p + QStringLiteral("pabs"), pressure, tr("acoustic pressure's amplitude |p|"), K::Derived, f, 0, 1,
+                            [pr, pi](PointEvaluator3& e) { return std::hypot(e.value(pr), e.value(pi)); });
+    define(p + QStringLiteral("Lp"), Dim(), tr("sound pressure level, 20 log10(prms / 20 µPa) (dB)"), K::Derived, f, 0, 1, [pabs](PointEvaluator3& e) {
+        const double v = e.value(pabs);
+        return v > 0 ? 20 * std::log10(v / std::sqrt(2.0) / 20e-6) : NaN;
+    });
+    // v = -∇p/(jωρ) = j ∇p/(ωρ): its real part -∇p_im/(ωρ), its imaginary
+    // part ∇p/(ωρ).
+    int v[3][2];
+    for (int a = 0; a < 3; ++a) {
+        const int g = gr[a], h = gi[a];
+        const QString x = QString::fromLatin1(axis[a]);
+        v[a][0] = define(p + QStringLiteral("v") + x, velocity, tr("particle velocity, %1 component (its real part)").arg(x), K::Derived, f, 0, 1,
+                         [h, rho](PointEvaluator3& e) {
+                             const double w = 2 * M_PI * e.solution().frequency();
+                             return w > 0 ? -e.value(h) / (w * e.value(rho)) : NaN;
+                         });
+        v[a][1] = define(p + QStringLiteral("v") + x + QStringLiteral("_im"), velocity, tr("particle velocity, %1 component, its imaginary part").arg(x),
+                         K::Derived, f, 0, 1, [g, rho](PointEvaluator3& e) {
+                             const double w = 2 * M_PI * e.solution().frequency();
+                             return w > 0 ? e.value(g) / (w * e.value(rho)) : NaN;
+                         });
+    }
+    int in[3];
+    for (int a = 0; a < 3; ++a) {
+        const int vr = v[a][0], vi = v[a][1];
+        in[a] = define(p + QStringLiteral("I") + QString::fromLatin1(axis[a]), intensity,
+                       tr("sound intensity, %1 component: ½ Re(p v*), its time average").arg(QString::fromLatin1(axis[a])), K::Derived, f, 0, 1,
+                       [pr, pi, vr, vi](PointEvaluator3& e) { return 0.5 * (e.value(pr) * e.value(vr) + e.value(pi) * e.value(vi)); });
+    }
+    define(p + QStringLiteral("normI"), intensity, tr("sound intensity, magnitude"), K::Derived, f, 0, 1, [in](PointEvaluator3& e) {
+        const double a = e.value(in[0]), b = e.value(in[1]), c = e.value(in[2]);
+        return std::sqrt(a * a + b * b + c * c);
+    });
+    define(p + QStringLiteral("vabs"), velocity, tr("particle velocity's amplitude"), K::Derived, f, 0, 1, [v](PointEvaluator3& e) {
+        double s = 0;
+        for (int a = 0; a < 3; ++a)
+            for (int k = 0; k < 2; ++k) s += e.value(v[a][k]) * e.value(v[a][k]);
+        return std::sqrt(s);
+    });
 }
 
 void Solution3::defineMagnetic(int f)
@@ -1979,27 +2071,30 @@ bool rfStep3(Solution3& s, const Node& step, const std::vector<const Node*>& phy
 /// it: a coil's currents physics); and of each semiconductor's small signal
 /// about its solution at rest - its contacts' admittance, <tag>.G_<k>_<l>
 /// and <tag>.C_<k>_<l> (its real part, and its imaginary over ω), <tag>.Gkl,
-/// <tag>.Ckl where both contacts' names are one letter; and each solid's
-/// harmonic response, (K (1 + jη) + jω (αM + βK) - ω² M) u = F.
+/// <tag>.Ckl where both contacts' names are one letter; each solid's
+/// harmonic response, (K (1 + jη) + jω (αM + βK) - ω² M) u = F; and each
+/// pressure acoustics' sound, -∇·(∇p/ρ) - ω² p/(ρ c² (1 + jη)) = 0.
 bool frequencyStep3(Problems3& problems, Solution3& s, const Node& node, const detail3::Options3& o, const std::vector<int>& subset, QString* error)
 {
     std::vector<int> semis, rest;
     bool magnetic = false, solid = false;
-    const auto harmonicType = [](const QString& type) { return type == QLatin1String("magnetic") || type == QLatin1String("solid"); };
+    const auto harmonicType = [](const QString& type) {
+        return type == QLatin1String("magnetic") || type == QLatin1String("solid") || type == QLatin1String("acoustics");
+    };
     for (int i : subset) {
         const QString& type = s.fields()[std::size_t(i)].type;
         if (type == QLatin1String("semiconductor")) semis.push_back(i);
         else {
             rest.push_back(i);
             magnetic = magnetic || type == QLatin1String("magnetic");
-            solid = solid || type == QLatin1String("solid");
+            solid = solid || type == QLatin1String("solid") || type == QLatin1String("acoustics");
         }
     }
-    // (What is solved harmonically: magnetic fields and solids.)
+    // (What is solved harmonically: magnetic fields, solids and sound.)
     const bool harmonic = magnetic || solid;
     if (semis.empty() && !harmonic) {
-        *error = tr("%1: a Frequency Domain step in 3D solves magnetic fields' eddy currents, a solid's harmonic response or a semiconductor's "
-                    "small signal - its physics have none of them")
+        *error = tr("%1: a Frequency Domain step in 3D solves magnetic fields' eddy currents, a solid's harmonic response, sound (pressure "
+                    "acoustics) or a semiconductor's small signal - its physics have none of them")
                      .arg(node.name());
         return false;
     }
@@ -2175,10 +2270,14 @@ bool eigenStep3(Problems3& problems, Solution3& s, const Node& node, const detai
                 QStringList* warnings, QString* error)
 {
     std::vector<int> atRest, modal;
-    for (int i : subset) (s.fields()[std::size_t(i)].type == QLatin1String("solid") ? modal : atRest).push_back(i);
+    for (int i : subset)
+        (s.fields()[std::size_t(i)].type == QLatin1String("solid") || s.fields()[std::size_t(i)].type == QLatin1String("acoustics") ? modal : atRest)
+            .push_back(i);
     if (modal.size() != 1) {
-        *error = modal.empty() ? tr("%1: an Eigenfrequency step in 3D finds a solid's modes - its physics have no solid mechanics").arg(node.name())
-                               : tr("%1: an Eigenfrequency step in 3D finds one solid's modes at a time - choose one").arg(node.name());
+        *error = modal.empty() ? tr("%1: an Eigenfrequency step in 3D finds a solid's or a cavity's modes - its physics have no solid mechanics "
+                                    "or pressure acoustics")
+                                     .arg(node.name())
+                               : tr("%1: an Eigenfrequency step in 3D finds one solid's or cavity's modes at a time - choose one").arg(node.name());
         return false;
     }
     if (!atRest.empty()) {
@@ -2549,7 +2648,8 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     }
     if (!parameters) parameters = evaluateParameters(model);
     if (const QStringList unsolved = unsolvedPhysics3(model); !unsolved.isEmpty()) {
-        out.error = tr("%1: not solved in 3D yet - heat, electrostatics, electric currents, solid mechanics, magnetic fields and semiconductors are")
+        out.error = tr("%1: not solved in 3D yet - heat, electrostatics, electric currents, solid mechanics, pressure acoustics, magnetic fields "
+                           "and semiconductors are")
                         .arg(unsolved.join(QLatin1String(", ")));
         return out;
     }
@@ -2657,7 +2757,9 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             if (nonzeros[order] < 0) nonzeros[order] = patternNonzeros(*f.space);
             // (A laminar flow's saddle point by LU alone.)
             Estimate3 e = estimateOn(*f.space, nonzeros[order], f.type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(f.type));
+            // (Sound solved in the frequency domain alone, complex, by LDLᵀ.)
             if (f.type == QLatin1String("solid")) solidHarmonic(e, harmonicFrequencies(*study, s->parameters().scope));
+            else if (f.type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, harmonicFrequencies(*study, s->parameters().scope)));
             e.physics = f.tag;
             if (const Node* p = s->model().find(f.tag)) e.name = p->name();
             s->log << tr("Estimated: %1").arg(estimateText(e));
@@ -2713,6 +2815,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
     for (int i = 0; i < int(s->fields().size()); ++i) {
         const QString& type = s->fields()[std::size_t(i)].type;
         problems.push_back(type == QLatin1String("solid")           ? detail3::makeSolidProblem3(*s, i)
+                           : type == QLatin1String("acoustics")     ? detail3::makeAcousticProblem3(*s, i)
                            : type == QLatin1String("flow")          ? detail3::makeFlowProblem3(*s, i)
                            : type == QLatin1String("magnetic")      ? detail3::makeMagneticProblem3(*s, i)
                            : type == QLatin1String("semiconductor") ? detail3::makeSemiconductorProblem3(*s, i)
