@@ -2432,11 +2432,27 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
                 const int d = mesh.domain[std::size_t(e)];
                 return d >= 0 && d < int(f.domains.size()) && f.domains[std::size_t(d)];
             };
+            // (Joined through the nodes with a component solved for alone:
+            // two solids meeting only at a face held fixed share no rows,
+            // each a part of its own.)
+            const auto solved = [&](int node) {
+                for (int c = 0; c < 3; ++c)
+                    if (q.eq[std::size_t(c * n + node)] >= 0) return true;
+                return false;
+            };
+            const auto firstSolved = [&](const int* dofs) {
+                for (int i = 0; i < per; ++i)
+                    if (solved(dofs[i])) return dofs[i];
+                return -1;
+            };
             for (int e = 0; e < sp.elements(); ++e) {
                 if (!inField(e)) continue;
                 const int* dofs = sp.dofs(e);
-                for (int i = 1; i < per; ++i) {
-                    const int u = find(dofs[0]), v = find(dofs[i]);
+                const int first = firstSolved(dofs);
+                if (first < 0) continue;
+                for (int i = 0; i < per; ++i) {
+                    if (dofs[i] == first || !solved(dofs[i])) continue;
+                    const int u = find(first), v = find(dofs[i]);
                     if (u != v) root[std::size_t(std::max(u, v))] = std::min(u, v);
                 }
             }
@@ -2449,7 +2465,8 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
             for (int e = 0; e < sp.elements(); ++e) {
                 if (!inField(e)) continue;
                 const std::size_t d = std::size_t(mesh.domain[std::size_t(e)]);
-                if (!(d < D && (kScale[d] > 0 || mScale[d] > 0))) parts[find(sp.dofs(e)[0])].undamped = true;
+                const int first = firstSolved(sp.dofs(e));
+                if (first >= 0 && !(d < D && (kScale[d] > 0 || mScale[d] > 0))) parts[find(first)].undamped = true;
             }
             const Eigen::VectorXcd Ax = A * x;
             for (std::size_t k = 0; k < q.eq.size(); ++k) {
