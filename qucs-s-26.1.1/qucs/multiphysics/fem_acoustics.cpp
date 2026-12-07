@@ -458,7 +458,10 @@ bool AcousticProblem::solve(const SolveOptions& o, QString* error)
     // amplitude's relative error at a resonance the load drives -, refused
     // past 10 %: with no loss anywhere (A real: no loss factor, no
     // impedance's or radiation's jω/Z, jk/ρ) at any resonance, with a loss
-    // too small to bound it as well.
+    // too small to bound it as well. At a very high Q it overstates the
+    // error: a duct's pressure has come out right where |r|/|b| said many
+    // times the limit, so a loss factor under about 1e-12 can be refused
+    // though its answer is right.
     const double na = A.norm(), nx = x.norm(), nr = rhs.norm(), rr = (A * x - rhs).norm();
     const double backward = rr / std::max(na * nx + nr, 1e-300);
     bool lossless = true;
