@@ -3573,6 +3573,11 @@ private slots:
         }
         RF25Doc* own = open(ownFile);
         QVERIFY(own != nullptr);
+        // (The processed shapes on however this ends: they are kept in the
+        //  settings, and a failure here left them off for the tests after.)
+        const auto processedBack = qScopeGuard([own = QPointer<RF25Doc>(own)] {
+            if (own) own->setProcessedShown(true);
+        });
         QVERIFY(own->waitForPrepared(60000));
         QVERIFY(own->layout() != nullptr);
         QVERIFY(own->model().problems().filter(QStringLiteral("names no file")).isEmpty());
@@ -3589,7 +3594,7 @@ private slots:
         // (The processed shapes off: drawn, they take the own shapes' place.)
         own->setProcessedShown(false);
         bool drawn = false;
-        for (const LayoutView::Overlay& o : own->view()->underlays()) drawn = drawn || (o.name == QStringLiteral("M1, the model's own shapes") && o.fill.isValid());
+        for (const LayoutView::Overlay& o : own->view()->overlays()) drawn = drawn || (o.name == QStringLiteral("M1, the model's own shapes") && o.fill.isValid());
         QVERIFY(drawn);
         // Zoom Extents: the shapes are what there is to fit.
         own->view()->resize(600, 300);
@@ -3727,7 +3732,7 @@ private slots:
             // outline and its hole stroked, not its slit (the review of
             // 747a2cfd - a line across the ring, as if cut).
             int strokedRings = 0;
-            for (const LayoutView::Overlay& o : own->view()->underlays()) {
+            for (const LayoutView::Overlay& o : own->view()->overlays()) {
                 if (o.name != QStringLiteral("M1, the model's own shapes")) continue;
                 if (o.fill.isValid()) QVERIFY(!o.line.isValid());
                 if (!o.line.isValid()) continue;
@@ -3884,8 +3889,9 @@ private slots:
     // What else the layout has on a conductor - a text, a layer left out of
     // the solve - seen over the processed shapes drawn in its place: they
     // are drawn beneath the layout's picture, not over it, where their fill
-    // hid all of it. And the model's own shapes there too, in the colour
-    // the processed shapes have: turning them on changes no shape's colour.
+    // hid all of it. And the model's own shapes, over it with the processed
+    // shapes off, in the colour those have: turning them on changes no
+    // shape's colour.
     void theLayoutIsSeenOverTheProcessedShapes()
     {
         const QString file = fullWaveLine(QStringLiteral("marked.qrf25"));
@@ -3996,9 +4002,9 @@ private slots:
         QVERIFY(ownDoc->processedShown());
         const QColor withProcessed = ownColour();
         ownDoc->setProcessedShown(false);
-        bool under = false;
-        for (const LayoutView::Overlay& o : ownView->underlays()) under = under || o.name == QStringLiteral("M1, the model's own shapes");
-        QVERIFY(under);
+        bool over = false;
+        for (const LayoutView::Overlay& o : ownView->overlays()) over = over || o.name == QStringLiteral("M1, the model's own shapes");
+        QVERIFY(over);
         const QColor withoutProcessed = ownColour();
         ownDoc->setProcessedShown(true);
         QVERIFY2(withProcessed == withoutProcessed && withProcessed == fill,
@@ -4007,6 +4013,129 @@ private slots:
         //  tab then.)
         ownDoc->setPortsShown(true);
         ownDoc->setMeshShown(meshWas);
+        app->closeAllFiles();
+    }
+
+    // The model's own shape on one metal across the layout's on another,
+    // the processed shapes off: drawn over the layout's picture, seen across
+    // it in its own colour, as with them on - beneath it, the layout's strip
+    // hid it (the review of 9716cf5b). Toggling the cells or the ports draws
+    // no picture of the layout again. And with no layout in the view - its
+    // file not there, so nothing processed -, the model's own shapes are
+    // drawn all the same.
+    void anOwnShapeIsSeenAcrossTheLayoutsShapes()
+    {
+        const QString file = fullWaveLine(QStringLiteral("crossed.qrf25"));
+        QVERIFY(!file.isEmpty());
+        rf::Model m;
+        {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QString why;
+            std::optional<rf::Model> read = rf::Model::fromJson(f.readAll(), &why);
+            QVERIFY2(read.has_value(), qPrintable(why));
+            m = *read;
+        }
+        // A second metal over M1, an oxide between them.
+        rf::Node oxide = m.make(QStringLiteral("rf_dielectric"));
+        oxide.label = QStringLiteral("ILD2");
+        QVERIFY(m.add(m.stackNode().tag, oxide) != nullptr);
+        rf::Node metal = m.make(QStringLiteral("rf_metal"));
+        metal.label = QStringLiteral("M2");
+        metal.props.insert(QStringLiteral("model"), QStringLiteral("automatic"));
+        QVERIFY(m.add(m.stackNode().tag, metal) != nullptr);
+        QVERIFY(m.add(m.layout().tag, m.make(QStringLiteral("rf_shapes"))) != nullptr);
+        rf::Node cross = m.make(QStringLiteral("rf_shape"));
+        cross.props = QJsonObject{{"layer", "M2"}, {"x", "500[um]"}, {"y", "-100[um]"}, {"width", "50[um]"}, {"height", "280[um]"}};
+        QVERIFY(m.add(m.layout().child(QStringLiteral("rf_shapes"))->tag, cross) != nullptr);
+        const QString crossedFile = path(QStringLiteral("crossed.qrf25"));
+        {
+            QFile f(crossedFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(m.toJson());
+        }
+        RF25Doc* doc = open(crossedFile);
+        QVERIFY(doc != nullptr);
+        QVERIFY(doc->waitForLayout(60000));
+        QVERIFY(doc->waitForPrepared(60000));
+        const bool meshWas = doc->meshShown();
+        doc->setPortsShown(false);
+        doc->setMeshShown(false);
+        const auto back = qScopeGuard([doc = QPointer<RF25Doc>(doc), meshWas] {
+            if (doc) {
+                doc->setPortsShown(true);
+                doc->setProcessedShown(true);
+                doc->setMeshShown(meshWas);
+            }
+        });
+        QVERIFY2(doc->model().problems().filter(QStringLiteral("Shapes:")).isEmpty(), qPrintable(doc->model().problems().join(" | ")));
+        QVERIFY(doc->processedShown());
+        QCOMPARE(doc->processed()->byLayer().keys(), QStringList({QStringLiteral("M1"), QStringLiteral("M2")}));
+        LayoutView* view = doc->view();
+        view->resize(900, 400);
+        view->showRegion(QRectF(QPointF(-50, -150), QPointF(1050, 200)));
+        const auto colourAt = [view](QPointF at) {
+            const QImage picture = view->picture();
+            return picture.pixelColor((view->toPixel(at) * picture.devicePixelRatio()).toPoint());
+        };
+        const auto fillOf = [](const QList<LayoutView::Overlay>& drawn, const QString& name) {
+            for (const LayoutView::Overlay& o : drawn)
+                if (o.name == name && o.fill.isValid()) return o.fill;
+            return QColor();
+        };
+        const QColor processedM2 = fillOf(view->underlays(), QStringLiteral("M2, processed"));
+        QVERIFY(processedM2.isValid());
+        QCOMPARE(processedM2, shownColour(doc, RF25Doc::layerColor(4)));
+        const QColor stripOn = colourAt(QPointF(300, 25)), crossOn = colourAt(QPointF(525, 25));
+        QVERIFY2(crossOn == processedM2 && stripOn != processedM2,
+                 qPrintable(QStringLiteral("%1 across the strip, %2 the strip").arg(crossOn.name(), stripOn.name())));
+        // (The cells and the ports, over the picture, draw it not again.)
+        const int renders = view->renders();
+        doc->setMeshShown(true);
+        doc->setPortsShown(true);
+        doc->setMeshShown(false);
+        doc->setPortsShown(false);
+        QVERIFY(colourAt(QPointF(525, 25)).isValid());
+        QCOMPARE(view->renders(), renders);
+        // The processed shapes off: the own shape over the layout's strip,
+        // in the same colour, and the strip as it was.
+        doc->setProcessedShown(false);
+        const QColor stripOff = colourAt(QPointF(300, 25)), crossOff = colourAt(QPointF(525, 25)), outside = colourAt(QPointF(525, 150));
+        QVERIFY2(crossOff == processedM2 && outside == processedM2 && stripOff == stripOn,
+                 qPrintable(QStringLiteral("%1 across the strip, %2 outside it, %3 the strip (%4 with them on)")
+                                .arg(crossOff.name(), outside.name(), stripOff.name(), stripOn.name())));
+        QCOMPARE(fillOf(view->overlays(), QStringLiteral("M2, the model's own shapes")), processedM2);
+        QVERIFY(view->underlays().isEmpty());
+        doc->setProcessedShown(true);
+
+        // No layout in the view - the file it names not there, so nothing
+        // processed: the model's own shapes drawn all the same.
+        m.layout().props.insert(QStringLiteral("file"), QStringLiteral("not_there.gds"));
+        const QString missingFile = path(QStringLiteral("crossed_missing.qrf25"));
+        {
+            QFile f(missingFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(m.toJson());
+        }
+        RF25Doc* missing = open(missingFile);
+        QVERIFY(missing != nullptr);
+        QVERIFY(missing->waitForPrepared(60000));
+        missing->setPortsShown(false);
+        missing->setMeshShown(false);
+        LayoutView* bare = missing->view();
+        QVERIFY(bare->layout() == nullptr);
+        bare->resize(900, 400);
+        bare->showRegion(QRectF(QPointF(-50, -150), QPointF(1050, 200)));
+        QVERIFY(missing->processed() == nullptr);
+        const QColor bareM2 = fillOf(bare->overlays(), QStringLiteral("M2, the model's own shapes"));
+        QVERIFY(bareM2.isValid());
+        const QImage picture = bare->picture();
+        const QColor seen = picture.pixelColor((bare->toPixel(QPointF(525, 150)) * picture.devicePixelRatio()).toPoint());
+        QVERIFY2(seen == bareM2, qPrintable(QStringLiteral("%1, not %2").arg(seen.name(), bareM2.name())));
+        // (The settings put back before the tabs close: the guard finds no
+        //  tab then.)
+        missing->setPortsShown(true);
+        missing->setMeshShown(meshWas);
         app->closeAllFiles();
     }
 
