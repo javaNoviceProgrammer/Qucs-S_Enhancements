@@ -4020,7 +4020,9 @@ private slots:
     // the processed shapes off: drawn over the layout's picture, seen across
     // it in its own colour, as with them on - beneath it, the layout's strip
     // hid it (the review of 9716cf5b); see-through where RF 2.5D > Settings…
-    // chooses, the strip seen through it. Toggling the cells or the ports draws
+    // chooses, the strip seen through it, its outline whole - in a tab
+    // opened so too, and a dielectric's own shape, over the picture with
+    // the processed shapes on, as well. Toggling the cells or the ports draws
     // no picture of the layout again. And with no layout in the view - its
     // file not there, so nothing processed -, the model's own shapes are
     // drawn all the same.
@@ -4139,6 +4141,49 @@ private slots:
         QCOMPARE(fillOf(view->underlays(), QStringLiteral("M2, processed")), processedM2);
         QCOMPARE(colourAt(QPointF(525, 25)), processedM2);
         doc->setProcessedShown(false);
+        // (Their outlines whole, see-through or not.)
+        const auto outlinesOf = [](const QList<LayoutView::Overlay>& drawn, const QString& name) {
+            QList<QColor> lines;
+            for (const LayoutView::Overlay& o : drawn)
+                if (o.name == name && o.line.isValid()) lines << o.line;
+            return lines;
+        };
+        const QList<QColor> ownLines = outlinesOf(view->overlays(), QStringLiteral("M2, the model's own shapes"));
+        QCOMPARE(ownLines.size(), 1);
+        QCOMPARE(ownLines.first().alpha(), 255);
+        // A tab opened while it is chosen draws them so from the first; and
+        // an own shape that stays over the picture with the processed shapes
+        // on - a dielectric's - is see-through then too, its outline whole.
+        {
+            rf::Model oxide = m;
+            rf::Node patch = oxide.make(QStringLiteral("rf_shape"));
+            patch.props = QJsonObject{{"layer", "ILD2"}, {"x", "800[um]"}, {"y", "-100[um]"}, {"width", "100[um]"}, {"height", "80[um]"}};
+            QVERIFY(oxide.add(oxide.layout().child(QStringLiteral("rf_shapes"))->tag, patch) != nullptr);
+            const QString oxideFile = path(QStringLiteral("crossed_oxide.qrf25"));
+            {
+                QFile f(oxideFile);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write(oxide.toJson());
+            }
+            RF25Doc* later = open(oxideFile);
+            QVERIFY(later != nullptr);
+            QVERIFY(later->waitForLayout(60000));
+            QVERIFY(later->waitForPrepared(60000));
+            later->setProcessedShown(true);   // (off in the settings as the tab before left them)
+            QVERIFY2(later->model().problems().filter(QStringLiteral("Shapes:")).isEmpty(),
+                     qPrintable(later->model().problems().join(" | ")));
+            const QList<LayoutView::Overlay> drawn = later->view()->overlays();
+            const QColor oxideFill = fillOf(drawn, QStringLiteral("ILD2, the model's own shapes"));
+            QVERIFY(oxideFill.isValid());
+            QCOMPARE(oxideFill.alpha(), 150);
+            const QList<QColor> oxideLines = outlinesOf(drawn, QStringLiteral("ILD2, the model's own shapes"));
+            QCOMPARE(oxideLines.size(), 1);
+            QCOMPARE(oxideLines.first().alpha(), 255);
+            const QColor processedFill = fillOf(later->view()->underlays(), QStringLiteral("M2, processed"));
+            QVERIFY(processedFill.isValid());
+            QCOMPARE(processedFill.alpha(), 255);
+            QVERIFY(fillOf(drawn, QStringLiteral("M2, the model's own shapes")) == QColor());
+        }
         {
             rf::RF25SettingsDialog d(app);
             QVERIFY(d.ownShapesBox()->isChecked());

@@ -157,10 +157,11 @@ RF25SettingsDialog::RF25SettingsDialog(QWidget* parent) : QDialog(parent)
     a_gpu->setChecked(gpu::wanted(gpu::Viewer::RF25));
     viewRows->addWidget(a_gpu);
     auto* gpuAbout = new QLabel(tr("The layout drawn as the layout viewer's is: the cell flattened into the GPU's buffers once, "
-                                   "a pan or a zoom then a frame of the GPU's; the processed shapes, the mesh, the currents and "
-                                   "the ports drawn over it. Its own setting, apart from the layout viewer's: Settings… > Viewers "
-                                   "sets it too. Pictures and exports are the CPU's either way. QUCS_GPU=0 in the environment "
-                                   "turns it off, whatever this says."),
+                                   "a pan or a zoom then a frame of the GPU's; the processed shapes drawn beneath it, the "
+                                   "model's own shapes not among them, the mesh, the currents and the ports over it. Its own "
+                                   "setting, apart from the layout viewer's: Settings… > Viewers sets it too. Pictures and "
+                                   "exports are the CPU's either way. QUCS_GPU=0 in the environment turns it off, whatever "
+                                   "this says."),
                                 view);
     gpuAbout->setWordWrap(true);
     viewRows->addWidget(gpuAbout);
