@@ -9,7 +9,8 @@
  *                           solve; a rigid box's modes; a resonance refused
  *                           with no loss and with too small a one, each part
  *                           of the fluid judged by itself; a pressure and
- *                           a soft wall held on a face inside the fluid;
+ *                           a soft wall held on a face inside the fluid,
+ *                           and a part behind it judged by itself;
  *                           its estimate; and what is refused
  *
  * This file is part of Qucs-S.
@@ -561,7 +562,7 @@ private slots:
     // solver and by Eigen's LU (Linux's, without Accelerate) alike, the
     // lossy part's residual against its load some 1.3e-14/η: a loss of 1e-11
     // within 0.1° of its answer; 3e-13 (some 0.04, under half the 10 %
-    // limit) accepted, within 4°; 5e-14 (0.22-0.25, over twice it) refused -
+    // limit) accepted, within 5°; 5e-14 (0.22-0.27, over twice it) refused -
     // the limit pinned from both sides.
     void aResonanceRefusedWithoutLoss()
     {
@@ -740,6 +741,80 @@ private slots:
                          qPrintable(QStringLiteral("%1 at x %2 mm: p %3, exactly %4").arg(name).arg(x).arg(complexText(got), complexText(want))));
             }
         }
+    }
+
+    // Two fluids meeting only at a face held at 1 Pa share no rows, each a
+    // part of its own: a (0-60 mm, η 0.01, pushed at its left) and b (60-100
+    // mm, lossless, hard at its right), at b's quarter-wave resonance (found
+    // by an Eigenfrequency step, then made the discrete one's to rounding
+    // with a small loss in b, as aResonanceRefusedWithoutLoss does). b is
+    // refused as a cavity with no losses whether a is pushed hard or
+    // faintly - judged with a, as one lossy part, it was solved, |p| at b's
+    // far end some 1e14 Pa, or refused as a loss too small to bound -, and
+    // solved with a loss of 1e-6 in b.
+    void aPartBehindAHeldFace()
+    {
+        const auto model = [](const QString& vA, const QString& etaB, const QString& frequencies, int modes) {
+            Model m = model3d(5);
+            addBox(m, QStringLiteral("a"), 0, 0, 0, 60, 20, 20);
+            addBox(m, QStringLiteral("b"), 60, 0, 0, 40, 20, 20);
+            zDivisions(m, QStringLiteral("a"), 2);
+            zDivisions(m, QStringLiteral("b"), 2);
+            const QString ac = addAcoustics(m, 2);
+            const auto lossOf = [&m, &ac](const QString& label, const QString& eta) {
+                Node own = m.make(QStringLiteral("acoustics/model"));
+                own.props.insert(QStringLiteral("selection"), objects(label));
+                own.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+                own.props.insert(QStringLiteral("rho"), QStringLiteral("1.204[kg/m^3]"));
+                own.props.insert(QStringLiteral("cs"), QStringLiteral("343.2[m/s]"));
+                own.props.insert(QStringLiteral("eta"), eta);
+                m.add(ac, own);
+            };
+            lossOf(QStringLiteral("a"), QStringLiteral("0.01"));
+            if (!etaB.isEmpty()) lossOf(QStringLiteral("b"), etaB);
+            addFeature(m, ac, QStringLiteral("acoustics/velocity"), ofSide(QStringLiteral("a"), QStringLiteral("left")), {{QStringLiteral("vn"), vA}});
+            addFeature(m, ac, QStringLiteral("acoustics/pressure"), ofSide(QStringLiteral("b"), QStringLiteral("left")), {{QStringLiteral("p0"), QStringLiteral("1[Pa]")}});
+            onlyStep(m, frequencies, modes);
+            return std::pair{m, ac};
+        };
+        const QString hard = QStringLiteral("1[m/s]"), faint = QStringLiteral("1[mm/s]");
+        const double fq = C0 / (4 * 0.04);
+        const auto [mm, acm] = model(hard, QString(), QString(), 4);
+        (void)acm;
+        const Solved modes = solve(mm);
+        QVERIFY2(modes.error.isEmpty(), qPrintable(why(modes)));
+        double f = 0;
+        for (int k = 0; k < modes.s().snapshotCount(); ++k)
+            if (std::abs(modes.s().snapshotFrequency(k) - fq) < std::abs(f - fq)) f = modes.s().snapshotFrequency(k);
+        QVERIFY2(std::abs(f / fq - 1) < 1e-3, qPrintable(QStringLiteral("b's mode %1 Hz, c/4L %2").arg(f).arg(fq)));
+        const auto pTimes = [&](double eta, double at, QString* error) {
+            const auto [m1, a1] = model(hard, QString::number(eta, 'g', 17), QStringLiteral("%1[Hz]").arg(at, 0, 'g', 17), 0);
+            const Solved sv = solve(m1);
+            *error = sv.error;
+            if (!sv.error.isEmpty()) return cd(0, 0);
+            sv.s().select(0);
+            return eta * pressureAt(sv.s(), a1, 99, 10, 10);
+        };
+        QString error;
+        for (int pass = 0; pass < 2; ++pass) {
+            const cd big = pTimes(1e-6, f, &error), small = pTimes(1e-9, f, &error);
+            QVERIFY2(error.isEmpty() && std::abs(big) > 0, qPrintable(error));
+            f *= std::sqrt(1 - (big / small).imag() * 1e-9);
+        }
+        const QString at = QStringLiteral("%1[Hz]").arg(f, 0, 'g', 17);
+        for (const QString& v : {hard, faint}) {
+            const auto [m0, a0] = model(v, QString(), at, 0);
+            const Solved sv = solve(m0);
+            QString said = sv.error;
+            if (sv.error.isEmpty()) {
+                sv.s().select(0);
+                said = QStringLiteral("solved, |p| at b's far end %1 Pa").arg(std::abs(pressureAt(sv.s(), a0, 99, 10, 10)), 0, 'g', 3);
+            }
+            QVERIFY2(sv.error.contains(QStringLiteral("a resonance of a cavity with no losses")),
+                     qPrintable(QStringLiteral("a pushed at %1, b lossless, at %2: %3").arg(v, at, said)));
+        }
+        (void)pTimes(1e-6, f, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(QStringLiteral("b's loss 1e-6 at %1: %2").arg(at, error)));
     }
 
     // Its estimate before a solve and the solver's as a harmonic solid's: by

@@ -429,7 +429,9 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
         // factor, an impedance's jω/Z or a radiation's jk/ρ), known before
         // its factorization: a system that fails to factorize is said to be
         // at a resonance of a cavity with no losses only where a part has
-        // none.
+        // none. Joined through the unknowns solved for alone: two fluids
+        // meeting only at a face held (a pressure, a soft wall) share no
+        // rows, each a part of its own.
         std::vector<int> partOf(std::size_t(a_neq), 0);
         {
             const Mesh3& mesh = a_s.mesh();
@@ -444,8 +446,14 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
                 const int d = mesh.domain[std::size_t(e)];
                 if (d < 0 || !f.domains[std::size_t(d)]) continue;
                 const int* dofs = sp.dofs(e);
-                for (int i = 1; i < per; ++i) {
-                    const int u = find(dofs[0]), v = find(dofs[i]);
+                int first = -1;
+                for (int i = 0; i < per; ++i) {
+                    if (a_eq[std::size_t(dofs[i])] < 0) continue;
+                    if (first < 0) {
+                        first = dofs[i];
+                        continue;
+                    }
+                    const int u = find(first), v = find(dofs[i]);
                     if (u != v) root[std::size_t(std::max(u, v))] = std::min(u, v);
                 }
             }
