@@ -8,8 +8,9 @@
  *                           out; cylindrical waves against the plane's own
  *                           solve; a rigid box's modes; a resonance refused
  *                           with no loss and with too small a one, each part
- *                           of the fluid judged by itself; and what is
- *                           refused
+ *                           of the fluid judged by itself; a pressure and
+ *                           a soft wall held on a face inside the fluid;
+ *                           its estimate; and what is refused
  *
  * This file is part of Qucs-S.
  *
@@ -18,6 +19,8 @@
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  */
+#include "fem3_estimate.h"
+#include "fem3_fe.h"
 #include "fem3_results.h"
 #include "fem3_solver.h"
 #include "fem_results.h"
@@ -410,21 +413,22 @@ private slots:
     }
 
     // A monopole, p = A e^{-jkr}/r about (30, -20, 50) mm - off the origin,
-    // its centre's x, y and z each read: a cube of air 200 mm across round a
-    // core 40 mm across, the core's faces held at the
-    // monopole's pressure (its real part and its imaginary part solved apart
-    // and put together - a pressure given is real), its outer faces' waves
-    // spherical from its centre going out: the monopole's field, its outer
-    // condition exact for it (within 0.03 %). Plane waves going out instead
-    // reflect from the cube's faces: some 30 % off.
+    // its centre's x, y and z each read: a cube of air 160 mm across round a
+    // core 40 mm across, the core's faces held at the monopole's pressure
+    // (its real part and its imaginary part solved apart and put together -
+    // a pressure given is real), its outer faces' waves spherical from its
+    // centre going out: the monopole's field, its outer condition exact for
+    // it (within 0.07 %, the mesh's error). Plane waves going out instead
+    // reflect from the cube's faces: some 40 % off. (12,643 unknowns: some
+    // 190 MB by Accelerate's LDLT, 390 MB by Eigen's LU.)
     void aMonopoleThroughSphericalWaves()
     {
         const double f = 1000, k = 2 * M_PI * f / C0, Cx = 30, Cy = -20, Cz = 50;
         const auto model = [&](const QString& wave, const QString& p0) {
-            Model m = model3d(12.5);
-            addBox(m, QStringLiteral("outer"), Cx - 100, Cy - 100, Cz - 100, 200, 200, 200);
+            Model m = model3d(20);
+            addBox(m, QStringLiteral("outer"), Cx - 80, Cy - 80, Cz - 80, 160, 160, 160);
             addBox(m, QStringLiteral("inner"), Cx - 20, Cy - 20, Cz - 20, 40, 40, 40);
-            zDivisions(m, QStringLiteral("outer"), 16);
+            zDivisions(m, QStringLiteral("outer"), 8);
             const QString ac = addAcoustics(m, 2, QStringLiteral("0"), QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("outer")}}});
             addFeature(m, ac, QStringLiteral("acoustics/pressure"), QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("inner")}}},
                        {{QStringLiteral("p0"), p0}});
@@ -439,7 +443,7 @@ private slots:
         };
         const QString r = QStringLiteral("sqrt((x-(%1[mm]))^2+(y-(%2[mm]))^2+(z-(%3[mm]))^2)").arg(Cx).arg(Cy).arg(Cz), kk = QString::number(k, 'g', 17);
         const QString re = QStringLiteral("1[Pa*m]*cos(%1[1/m]*%2)/%2").arg(kk, r), im = QStringLiteral("-1[Pa*m]*sin(%1[1/m]*%2)/%2").arg(kk, r);
-        const std::tuple<double, double, double> points[] = {{60, 0, 0}, {0, 70, 0}, {50, 50, 50}, {30, -60, 20}, {90, 10, -40}, {-45, -45, 80}};
+        const std::tuple<double, double, double> points[] = {{60, 0, 0}, {0, 70, 0}, {50, 50, 50}, {30, -60, 20}, {70, 10, -40}, {-45, -45, 65}};
         double worst[2] = {0, 0};
         QString said;
         for (int spherical : {1, 0}) {
@@ -459,7 +463,7 @@ private slots:
                 said += QStringLiteral(" %1 at r %2 mm: %3, exactly %4 (off %5);").arg(wave).arg(rr * 1e3, 0, 'g', 4).arg(complexText(got), complexText(exact)).arg(off, 0, 'g', 3);
             }
         }
-        QVERIFY2(worst[1] < 1e-3, qPrintable(said));
+        QVERIFY2(worst[1] < 2e-3, qPrintable(said));
         QVERIFY2(worst[0] > 0.1, qPrintable(said));
     }
 
@@ -554,9 +558,11 @@ private slots:
     // same down to a small loss, and a loss too small to bound it refused;
     // two ducts apart, one lossy and driven hard, the other lossless at its
     // own resonance, refused - each part judged by itself. By the default
-    // solver and by Eigen's LU (Linux's, without Accelerate) alike: a loss
-    // of 1e-11 within 0.1° of its answer, 1e-12 within about 1°, 1e-13
-    // refused.
+    // solver and by Eigen's LU (Linux's, without Accelerate) alike, the
+    // lossy part's residual against its load some 1.3e-14/η: a loss of 1e-11
+    // within 0.1° of its answer; 3e-13 (some 0.04, under half the 10 %
+    // limit) accepted, within 4°; 5e-14 (0.22-0.25, over twice it) refused -
+    // the limit pinned from both sides.
     void aResonanceRefusedWithoutLoss()
     {
         // (QUCS_FEM_SOLVER as it was, however the function ends.)
@@ -611,12 +617,12 @@ private slots:
         const QString v = QStringLiteral("1[mm/s]");
         const std::vector<Case> cases{
             {QStringLiteral("the duct"), [&](const QString& eta) { return std::vector<Duct>{{QStringLiteral("duct"), 0, 100, v, eta}}; }, 100, 10, 0.1, 4,
-             {{1e-10, 1e-3}, {1e-11, 1e-2}}, {1e-13, 1e-15}},
+             {{1e-10, 1e-3}, {1e-11, 1e-2}, {3e-13, 0.12}}, {5e-14, 1e-15}},
             {QStringLiteral("a duct beside one driven harder"),
              [&](const QString& eta) {
                  return std::vector<Duct>{{QStringLiteral("a"), 0, 100, QStringLiteral("1[m/s]"), QStringLiteral("0.01")}, {QStringLiteral("b"), 40, 90, v, eta}};
              },
-             89, 50, 0.09, 8, {{1e-10, 1e-3}, {1e-11, 1e-2}}, {1e-13, 1e-15}}};
+             89, 50, 0.09, 8, {{1e-10, 1e-3}, {1e-11, 1e-2}, {3e-13, 0.12}}, {5e-14, 1e-15}}};
         for (const char* solver : {"", "eigen"})
         for (const Case& c0 : cases) {
             if (*solver) qputenv("QUCS_FEM_SOLVER", solver);
@@ -693,6 +699,75 @@ private slots:
                 QVERIFY2(error.contains(QStringLiteral("a resonance its losses are too small to bound")), qPrintable(said));
             }
         }
+    }
+
+    // A Pressure and a Sound Soft Boundary held on a face inside the fluid,
+    // between two boxes of it (a 0-60 mm, b 60-100 mm along x, 20 x 20 mm),
+    // as on its outer faces. Held at 1 Pa there, b's right end soft and a's
+    // left hard: p = cos(kx)/cos(ka) in a, sin(k(L - x))/sin(k(L - a)) in b.
+    // Held soft there, a's left pushed by v0 and b's right hard: p = j ρ c v0
+    // sin(k(a - x))/cos(ka) in a, and b - not driven - silent.
+    void aPressureInsideTheFluid()
+    {
+        const double f = 1000, k = 2 * M_PI * f / C0, a = 0.06, L = 0.1, v0 = 1e-3;
+        for (int soft = 0; soft < 2; ++soft) {
+            Model m = model3d(5);
+            addBox(m, QStringLiteral("a"), 0, 0, 0, 60, 20, 20);
+            addBox(m, QStringLiteral("b"), 60, 0, 0, 40, 20, 20);
+            zDivisions(m, QStringLiteral("a"), 2);
+            zDivisions(m, QStringLiteral("b"), 2);
+            const QString ac = addAcoustics(m, 2);
+            if (soft) {
+                addFeature(m, ac, QStringLiteral("acoustics/soft"), ofSide(QStringLiteral("a"), QStringLiteral("right")));
+                addFeature(m, ac, QStringLiteral("acoustics/velocity"), ofSide(QStringLiteral("a"), QStringLiteral("left")), {{QStringLiteral("vn"), QStringLiteral("1[mm/s]")}});
+            } else {
+                addFeature(m, ac, QStringLiteral("acoustics/pressure"), ofSide(QStringLiteral("a"), QStringLiteral("right")), {{QStringLiteral("p0"), QStringLiteral("1[Pa]")}});
+                addFeature(m, ac, QStringLiteral("acoustics/soft"), ofSide(QStringLiteral("b"), QStringLiteral("right")));
+            }
+            onlyStep(m, QStringLiteral("%1[Hz]").arg(f));
+            const Solved sv = solve(m);
+            const QString name = soft ? QStringLiteral("soft inside") : QStringLiteral("a pressure inside");
+            QVERIFY2(sv.error.isEmpty(), qPrintable(name + QStringLiteral(": ") + why(sv)));
+            sv.s().select(0);
+            const double scale = soft ? Rho * C0 * v0 / std::abs(std::cos(k * a)) : 1 / std::abs(std::sin(k * (L - a)));
+            for (double x : {5.0, 25.0, 50.0, 59.0, 61.0, 75.0, 95.0}) {
+                const double s = x * 1e-3;
+                cd want;
+                if (soft) want = s < a ? cd(0, Rho * C0 * v0) * std::sin(k * (a - s)) / std::cos(k * a) : cd(0);
+                else want = s < a ? std::cos(k * s) / std::cos(k * a) : std::sin(k * (L - s)) / std::sin(k * (L - a));
+                const cd got = pressureAt(sv.s(), ac, x, 10, 10);
+                QVERIFY2(std::abs(got - want) < 1e-3 * scale,
+                         qPrintable(QStringLiteral("%1 at x %2 mm: p %3, exactly %4").arg(name).arg(x).arg(complexText(got), complexText(want))));
+            }
+        }
+    }
+
+    // Its estimate before a solve and the solver's as a harmonic solid's: by
+    // LDLᵀ, twice a real system's memory (complex), four times its time at
+    // each frequency of its sweep.
+    void anEstimateAsAHarmonicSolidsIs()
+    {
+        Model m = model3d(10);
+        addBox(m, QStringLiteral("duct"), 0, 0, 0, 100, 20, 20);
+        const QString ac = addAcoustics(m, 1);
+        addFeature(m, ac, QStringLiteral("acoustics/velocity"), ofSide(QStringLiteral("duct"), QStringLiteral("left")), {{QStringLiteral("vn"), QStringLiteral("1[mm/s]")}});
+        onlyStep(m, QStringLiteral("500[Hz], 700[Hz]"));
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+        const Space3 space(sv.mesh, 1);
+        const Estimate3 real = estimateOn(space, patternNonzeros(space), QString());
+        const auto check = [&](const std::vector<Estimate3>& estimates, const char* which) {
+            const Estimate3* e = nullptr;
+            for (const Estimate3& x : estimates)
+                if (x.physics == ac) e = &x;
+            QVERIFY2(e, which);
+            QVERIFY2(e->method == QLatin1String("direct"), qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(which), e->method)));
+            QCOMPARE(e->unknowns, real.unknowns);
+            QVERIFY2(std::abs(e->directBytes / (2 * real.directBytes) - 1) < 1e-12 && std::abs(e->directSeconds / (8 * real.directSeconds) - 1) < 1e-12,
+                     qPrintable(QStringLiteral("%1: %2 bytes, %3 s; a real system's %4, %5").arg(QLatin1String(which)).arg(e->directBytes).arg(e->directSeconds).arg(real.directBytes).arg(real.directSeconds)));
+        };
+        check(sv.r.estimates, "the solver's");
+        check(estimate3(m, sv.mesh, QString()), "before a solve");
     }
 
     // What is refused: a Stationary step; an Acoustic-Structure Boundary (not

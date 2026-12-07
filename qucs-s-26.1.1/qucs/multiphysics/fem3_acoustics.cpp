@@ -424,33 +424,13 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
     const Eigen::VectorXcd b = Eigen::Map<const Eigen::VectorXcd>(F.data(), a_neq);
     Eigen::VectorXcd x = Eigen::VectorXcd::Zero(a_neq);
     if (a_neq > 0) {
-        o.tell(tr("%1: factorizing").arg(name));
-        SparseComplexLdlt ldlt;
-        ldlt.compute(A);
-        if (ldlt.info() != Eigen::Success) {
-            *error = tr("%1: its system at %2 could not be factorized (%3) - a resonance of a cavity with no losses (give a loss factor, an "
-                        "impedance or a radiation)")
-                         .arg(name, at, QString::fromStdString(ldlt.lastErrorMessage()));
-            return false;
-        }
-        if (o.cancelled && o.cancelled()) {
-            *error = tr("cancelled");
-            return false;
-        }
-        x = ldlt.solve(b);
-        // Judged as a 3D solid's harmonic system is: by its backward error
-        // |r| / (|A| |x| + |b|), which a stable solve meets however large p
-        // grows near a resonance; and each connected part of its fluid by
-        // itself - parts apart share no rows - by the residual it left
-        // against its load. A part with no loss anywhere (its rows real: no
-        // loss factor, no impedance's jω/Z or radiation's jk/ρ) at a
-        // resonance its load drives leaves a residual rounding's alone
-        // cannot - refused past 1e-6 of its load; a lossy part's |r|/|b| is
-        // about its amplitude's relative error at a resonance (|A⁻¹| about
-        // |x|/|b| there), refused past 10 %: a loss too small to bound it.
-        const double rb = (A * x - b).norm(), nb = b.norm();
-        const double backward = rb / std::max(A.norm() * x.norm() + nb, 1e-300);
-        bool resonance = false, unbounded = false;
+        // Each connected part of its fluid - parts apart share no rows -
+        // and whether it has a loss anywhere (its rows not all real: a loss
+        // factor, an impedance's jω/Z or a radiation's jk/ρ), known before
+        // its factorization: a system that fails to factorize is said to be
+        // at a resonance of a cavity with no losses only where a part has
+        // none.
+        std::vector<int> partOf(std::size_t(a_neq), 0);
         {
             const Mesh3& mesh = a_s.mesh();
             const int nn = sp.size(), per = sp.perElement();
@@ -469,17 +449,49 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
                     if (u != v) root[std::size_t(std::max(u, v))] = std::min(u, v);
                 }
             }
-            std::vector<int> partOf(std::size_t(a_neq), 0);
             for (int k = 0; k < nn; ++k)
                 if (a_eq[std::size_t(k)] >= 0) partOf[std::size_t(a_eq[std::size_t(k)])] = find(k);
-            struct Part {
-                bool lossy = false;
-                double rr = 0, bb = 0;
-            };
-            std::unordered_map<int, Part> parts;
-            for (int c = 0; c < A.outerSize(); ++c)
-                for (Eigen::SparseMatrix<cd>::InnerIterator it(A, c); it; ++it)
-                    if (it.value().imag() != 0) parts[partOf[std::size_t(it.row())]].lossy = true;
+        }
+        struct Part {
+            bool lossy = false;
+            double rr = 0, bb = 0;
+        };
+        std::unordered_map<int, Part> parts;
+        for (int i = 0; i < a_neq; ++i) parts[partOf[std::size_t(i)]];
+        for (int c = 0; c < A.outerSize(); ++c)
+            for (Eigen::SparseMatrix<cd>::InnerIterator it(A, c); it; ++it)
+                if (it.value().imag() != 0) parts[partOf[std::size_t(it.row())]].lossy = true;
+        bool anyLossless = false;
+        for (const auto& [key, pt] : parts) {
+            (void)key;
+            anyLossless = anyLossless || !pt.lossy;
+        }
+        const QString noLoss = tr(" - a resonance of a cavity with no losses (give a loss factor, an impedance or a radiation)");
+        o.tell(tr("%1: factorizing").arg(name));
+        SparseComplexLdlt ldlt;
+        ldlt.compute(A);
+        if (ldlt.info() != Eigen::Success) {
+            *error = tr("%1: its system at %2 could not be factorized (%3)%4")
+                         .arg(name, at, QString::fromStdString(ldlt.lastErrorMessage()), anyLossless ? noLoss : QString());
+            return false;
+        }
+        if (o.cancelled && o.cancelled()) {
+            *error = tr("cancelled");
+            return false;
+        }
+        x = ldlt.solve(b);
+        // Judged as a 3D solid's harmonic system is: by its backward error
+        // |r| / (|A| |x| + |b|), which a stable solve meets however large p
+        // grows near a resonance; and each part by itself, by the residual
+        // it left against its load. A part with no loss at a resonance its
+        // load drives leaves a residual rounding's alone cannot - refused
+        // past 1e-6 of its load; a lossy part's |r|/|b| is about its
+        // amplitude's relative error at a resonance (|A⁻¹| about |x|/|b|
+        // there), refused past 10 %: a loss too small to bound it.
+        const double rb = (A * x - b).norm(), nb = b.norm();
+        const double backward = rb / std::max(A.norm() * x.norm() + nb, 1e-300);
+        bool resonance = false, unbounded = false;
+        {
             const Eigen::VectorXcd r = A * x - b;
             for (int i = 0; i < a_neq; ++i) {
                 Part& pt = parts[partOf[std::size_t(i)]];
@@ -494,9 +506,7 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
             }
         }
         if (!x.allFinite() || resonance) {
-            *error = resonance ? tr("%1: its system at %2 is singular to rounding - a resonance of a cavity with no losses (give a loss "
-                                    "factor, an impedance or a radiation)")
-                                     .arg(name, at)
+            *error = resonance ? tr("%1: its system at %2 is singular to rounding%3").arg(name, at, noLoss)
                                : tr("%1: its system at %2 could not be solved (its solve not finite)").arg(name, at);
             return false;
         }
