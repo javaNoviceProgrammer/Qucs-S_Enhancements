@@ -406,7 +406,14 @@ void RF25Doc::changeEvent(QEvent* event)
 {
     QFrame::changeEvent(event);
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
-        QTimer::singleShot(0, this, &RF25Doc::restyleTools);   // (once the palette has settled)
+        // (Once the palette has settled.) The overlays made again too: in
+        // the application's theme the canvas is its palette's, and what is
+        // drawn over the layout - the processed shapes' colours, the cells'
+        // ink - is told against it.
+        QTimer::singleShot(0, this, [this] {
+            restyleTools();
+            showOverlays();
+        });
 }
 
 RF25Doc::~RF25Doc()
@@ -1963,6 +1970,51 @@ void RF25Doc::showOverlays()
         a_processedInPlace = inPlace;
         if (a_layout && a_view->layout() == a_layout) a_view->setStyles(stylesFor(*a_layout));
     }
+    // The processed shapes first, beneath every other overlay: they stand
+    // in for the layout's conductors, which are drawn beneath them all, so
+    // a Dimension, the model's own shapes on other layers, the cells and
+    // the ports are drawn over them, not hidden under their fill.
+    if (inPlace) {
+        // In place of the layout's conductors, which are not drawn: each
+        // layer filled in its colour as the canvas draws the layout's shapes
+        // (made to stand out from it when the view adapts its colours - so
+        // turning them on does not change a conductor's colour), hollow
+        // where the layer is framed, from the bottom of the stack up; and
+        // outlined in that colour told against the canvas, not a tint of
+        // it - a tint of a fill is no line at all.
+        // (Filled whole, each keyhole as it is, and outlined loop by loop -
+        //  its outline and its holes -, not along the keyhole's slit: a
+        //  processed ring showed a line across itself, as if cut - the review
+        //  of 27cc932c.)
+        const auto shownColourOf = [&](const QString& layer) {
+            LayerStyle style;
+            style.fill = colourOf(layer);
+            return a_view->shownStyle(style).fill;
+        };
+        QMap<QString, QList<QPolygonF>> byLayer;
+        for (const Conductor& k : a_processed->conductors)
+            if (!hiddenLayer(k.layer)) byLayer[k.layer] << k.outline;
+        QStringList layers = byLayer.keys();
+        std::stable_sort(layers.begin(), layers.end(),
+                         [&](const QString& a, const QString& b) { return stackIndexOf(a) < stackIndexOf(b); });
+        for (const QString& layer : std::as_const(layers)) {
+            const QString name = tr("%1, processed").arg(layer);
+            const QColor colour = shownColourOf(layer);
+            if (!framedLayer(layer)) {
+                LayoutView::Overlay fill;
+                fill.shapes = byLayer.value(layer);
+                fill.fill = colour;
+                fill.name = name;
+                overlays << fill;
+            }
+            LayoutView::Overlay edges;
+            for (const QPolygonF& shape : byLayer.value(layer)) edges.shapes += loopsOf(shape);
+            edges.line = outlineColor(colour);
+            edges.width = 2.0;
+            edges.name = name;
+            overlays << edges;
+        }
+    }
     // The model's own shapes, as its parameters make them: filled in their
     // layers' colours as the layout's shapes are, each named. A conductor's
     // are among those processed, and give way to them as the layout's do.
@@ -2011,39 +2063,6 @@ void RF25Doc::showOverlays()
         const QPointF way = d.move.isNull() ? QPointF(1, 0) : d.move;
         overlay.labels << LayoutView::Overlay::Label{d.box.center(), tr("%1: %2").arg(d.name, d.offset), way};
         overlays << overlay;
-    }
-    if (inPlace) {
-        // In place of the layout's conductors, which are not drawn: each
-        // layer filled in its colour as the layout's shapes are (hollow
-        // where the layer is framed), from the bottom of the stack up, and
-        // outlined in its colour told against the canvas, not a tint of it -
-        // a tint of a fill is no line at all.
-        // (Filled whole, each keyhole as it is, and outlined loop by loop -
-        //  its outline and its holes -, not along the keyhole's slit: a
-        //  processed ring showed a line across itself, as if cut - the review
-        //  of 27cc932c.)
-        QMap<QString, QList<QPolygonF>> byLayer;
-        for (const Conductor& k : a_processed->conductors)
-            if (!hiddenLayer(k.layer)) byLayer[k.layer] << k.outline;
-        QStringList layers = byLayer.keys();
-        std::stable_sort(layers.begin(), layers.end(),
-                         [&](const QString& a, const QString& b) { return stackIndexOf(a) < stackIndexOf(b); });
-        for (const QString& layer : std::as_const(layers)) {
-            const QString name = tr("%1, processed").arg(layer);
-            if (!framedLayer(layer)) {
-                LayoutView::Overlay fill;
-                fill.shapes = byLayer.value(layer);
-                fill.fill = colourOf(layer);
-                fill.name = name;
-                overlays << fill;
-            }
-            LayoutView::Overlay edges;
-            for (const QPolygonF& shape : byLayer.value(layer)) edges.shapes += loopsOf(shape);
-            edges.line = outlineColor(colourOf(layer));
-            edges.width = 2.0;
-            edges.name = name;
-            overlays << edges;
-        }
     }
     if (a_showMesh && a_mesh) {
         // The cells are geometry, not metal: the canvas's own ink draws

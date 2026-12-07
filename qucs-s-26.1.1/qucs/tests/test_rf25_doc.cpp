@@ -347,6 +347,13 @@ class TestRf25Doc : public QObject
                       [&rows](rf::Node& n) { n.props.insert(QStringLiteral("rows"), rowsOf(rows)); },
                       QStringLiteral("map"));
     }
+    /// \a colour as \a doc's canvas draws a layer's shapes in it.
+    static QColor shownColour(RF25Doc* doc, const QColor& colour)
+    {
+        qucs_s::layout::LayerStyle style;
+        style.fill = colour;
+        return doc->view()->shownStyle(style).fill;
+    }
     /// What the panel says the node chosen did.
     QString reportText() const
     {
@@ -1241,8 +1248,9 @@ private slots:
         doc->setPortsShown(false);
 
         // The shapes, on by default: two overlays a layer, from the bottom
-        // of the stack up - its conductors filled in the layer's colour, and
-        // their outlines in that colour told against the canvas.
+        // of the stack up - its conductors filled in the layer's colour as
+        // the canvas draws it, and their outlines in that colour told
+        // against the canvas.
         QVERIFY(doc->processedShown());
         QVERIFY(!doc->meshShown());
         QCOMPARE(doc->processedButton()->isChecked(), true);
@@ -1261,13 +1269,13 @@ private slots:
                 if (o.fill.isValid()) {
                     ++filledM1;
                     QCOMPARE(o.shapes.size(), conductors.value(QStringLiteral("M1")));
-                    QCOMPARE(o.fill, RF25Doc::layerColor(at));
+                    QCOMPARE(o.fill, shownColour(doc, RF25Doc::layerColor(at)));
                     QVERIFY(!o.line.isValid());
                 } else {
                     ++outlinedM1;
                     QVERIFY(o.shapes.size() >= conductors.value(QStringLiteral("M1")));
-                    QCOMPARE(o.line, doc->outlineColor(RF25Doc::layerColor(at)));
-                    QVERIFY2(o.line != RF25Doc::layerColor(at), "the outline is the fill it lies on");
+                    QCOMPARE(o.line, doc->outlineColor(shownColour(doc, RF25Doc::layerColor(at))));
+                    QVERIFY2(o.line != shownColour(doc, RF25Doc::layerColor(at)), "the outline is the fill it lies on");
                 }
             }
         QCOMPARE(filledM1, 1);
@@ -1287,6 +1295,95 @@ private slots:
         doc->undo();
         QVERIFY(doc->waitForPrepared(60000));
         QVERIFY(doc->view()->overlays().first().name.startsWith(QStringLiteral("M1")));
+        // In the colour the layout's M1 and M2 are drawn in with them off,
+        // in either theme, its colours made to stand out from the canvas or
+        // not: turning them on changes no conductor's colour.
+        {
+            const auto processedFill = [doc](const QString& layer) {
+                for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
+                    if (o.name == QStringLiteral("%1, processed").arg(layer) && o.fill.isValid()) return o.fill;
+                return QColor();
+            };
+            const auto layoutFill = [doc](const QString& layer) {
+                doc->setProcessedShown(false);
+                QColor fill;
+                for (const qucs_s::layout::LayerStyle& st : doc->view()->styles())
+                    if (st.name.contains(QStringLiteral("(%1)").arg(layer))) fill = doc->view()->shownStyle(st).fill;
+                doc->setProcessedShown(true);
+                return fill;
+            };
+            using Theme = qucs_s::layout::LayoutView::Theme;
+            const Theme theme = doc->view()->theme();
+            int adapted = 0;   // (a layer whose colour the canvas changes: what is tested)
+            for (const Theme t : {Theme::Light, Theme::Dark})
+                for (const bool adapt : {true, false}) {
+                    doc->view()->setTheme(t);
+                    doc->view()->setColorsAdapted(adapt);
+                    for (const QString& layer : {QStringLiteral("M1"), QStringLiteral("M2")}) {
+                        const QString where = QStringLiteral("%1, theme %2, adapted %3").arg(layer).arg(int(t)).arg(adapt);
+                        const QColor fill = processedFill(layer);
+                        QVERIFY2(fill.isValid(), qPrintable(where));
+                        QVERIFY2(fill == layoutFill(layer), qPrintable(QStringLiteral("%1: %2 against %3").arg(where, fill.name(), layoutFill(layer).name())));
+                        int i = -1;
+                        for (int j = 0; j < stack.layers.size(); ++j)
+                            if (stack.layers.at(j).name == layer) i = j;
+                        if (adapt && fill != RF25Doc::layerColor(i)) ++adapted;
+                        if (!adapt) QCOMPARE(fill, RF25Doc::layerColor(i));
+                    }
+                }
+            QVERIFY(adapted > 0);
+            // In the application's theme, the theme changed: drawn again
+            // against the new canvas.
+            doc->view()->setTheme(Theme::Application);
+            doc->view()->setColorsAdapted(true);
+            const int before = qucs_s::apptheme::current();
+            QList<QColor> backgrounds;
+            for (const int t : {int(qucs_s::apptheme::Light), int(qucs_s::apptheme::Dark), before}) {
+                qucs_s::apptheme::apply(t);
+                // (The palette reaches the view as an event: once it has.)
+                QTRY_COMPARE(doc->view()->colors().background, QApplication::palette().color(QPalette::Base));
+                const QColor background = doc->view()->colors().background;
+                backgrounds << background;
+                const QColor expected = qucs_s::layout::standingOut(RF25Doc::layerColor(at), background, qucs_s::layout::LayerContrast);
+                QTRY_COMPARE(processedFill(QStringLiteral("M1")), expected);
+                QCOMPARE(processedFill(QStringLiteral("M1")), layoutFill(QStringLiteral("M1")));
+            }
+            // (Light and dark canvases, and M1 drawn in another colour on
+            //  each: else this tells nothing.)
+            QVERIFY(backgrounds.at(0) != backgrounds.at(1));
+            QVERIFY(qucs_s::layout::standingOut(RF25Doc::layerColor(at), backgrounds.at(0), qucs_s::layout::LayerContrast)
+                    != qucs_s::layout::standingOut(RF25Doc::layerColor(at), backgrounds.at(1), qucs_s::layout::LayerContrast));
+            doc->view()->setTheme(theme);
+        }
+        // Only the conductors' layers give way: a layer left out of the
+        // solve (grey, hollow) is drawn still, and so is one mapped to a
+        // dielectric.
+        {
+            const auto paintedOf = [doc](const QString& key) {
+                const auto l = doc->layout();
+                for (int i = 0; i < l->layers.size(); ++i)
+                    if (l->layers.at(i).key.text() == key) return doc->view()->styles().at(i).painted();
+                return false;
+            };
+            QStringList keys;
+            for (const auto& layer : doc->layout()->layers) keys << layer.key.text();
+            QVERIFY2(keys.contains(QStringLiteral("12/0")), qPrintable(keys.join(' ')));
+            QVERIFY(doc->processed()->conductors.size() > 0);
+            QVERIFY(paintedOf(QStringLiteral("12/0")));   // (not in the map)
+            QString dielectric;
+            for (const rf::Layer& l : stack.layers)
+                if (!l.isConductor() && dielectric.isEmpty()) dielectric = l.name;
+            QVERIFY(!dielectric.isEmpty());
+            mapTo(doc, {{QStringLiteral("1"), QStringLiteral("0"), QStringLiteral("M1")},
+                        {QStringLiteral("11"), QStringLiteral("0"), QStringLiteral("M2")},
+                        {QStringLiteral("12"), QStringLiteral("0"), dielectric}});
+            QVERIFY(doc->waitForPrepared(60000));
+            QVERIFY(doc->processedShown() && !doc->processed()->conductors.isEmpty());
+            QVERIFY(!paintedOf(QStringLiteral("1/0")));
+            QVERIFY2(paintedOf(QStringLiteral("12/0")), qPrintable(dielectric));
+            doc->undo();
+            QVERIFY(doc->waitForPrepared(60000));
+        }
         // The layout's own M1 and M2 not drawn under them; turned off, the
         // layout's are drawn again.
         const auto layoutShows = [doc](const QString& layer) {
@@ -3471,6 +3568,13 @@ private slots:
                      qPrintable(QStringLiteral("snapped to %1, %2 by the corner").arg(corner.x()).arg(corner.y())));
             QVERIFY2(QLineF(edge, QPointF(500, 50)).length() < 1e-9,
                      qPrintable(QStringLiteral("snapped to %1, %2 by the edge").arg(edge.x()).arg(edge.y())));
+            // ... and so while they give way to the processed shapes: not
+            // drawn, but snapped to still.
+            own->setProcessedShown(true);
+            const QPointF hidden = own->view()->snapped(QPointF(1000 + near, 50 + near));
+            QVERIFY2(QLineF(hidden, QPointF(1000, 50)).length() < 1e-9,
+                     qPrintable(QStringLiteral("snapped to %1, %2 by the corner given way").arg(hidden.x()).arg(hidden.y())));
+            own->setProcessedShown(false);
         }
 
         // Solved as the same strip read from a GDS.
@@ -3669,6 +3773,30 @@ private slots:
         for (const LayoutView::Overlay& o : view->overlays())
             for (const LayoutView::Overlay::Label& l : o.labels) drawn = drawn || (l.text.contains(QStringLiteral("w - 50[um]")) && l.towards.y() > 0);
         QVERIFY(drawn);
+        // Seen over the strip it lies on, the processed shapes drawn in the
+        // layout's place: they are drawn beneath it, not over it - filled,
+        // they hid it. Its overlay after every one of theirs, and its orange
+        // on the picture inside the strip.
+        {
+            QVERIFY(doc->processedShown());
+            int lastProcessed = -1, dimension = -1;
+            for (int i = 0; i < view->overlays().size(); ++i) {
+                if (view->overlays().at(i).name.endsWith(QStringLiteral(", processed"))) lastProcessed = i;
+                if (view->overlays().at(i).name.contains(QStringLiteral("moving M1's corners")) && dimension < 0) dimension = i;
+            }
+            QVERIFY(lastProcessed >= 0 && dimension >= 0);
+            QVERIFY2(dimension > lastProcessed, qPrintable(QStringLiteral("the Dimension %1, the processed shapes up to %2").arg(dimension).arg(lastProcessed)));
+            const QImage picture = view->grab().toImage();
+            const double ratio = picture.devicePixelRatio();
+            const QRectF inside = QRectF(view->toPixel(QPointF(100, 5)), view->toPixel(QPointF(900, 75))).normalized();
+            int orange = 0;
+            for (int y = int(inside.top() * ratio); y < int(inside.bottom() * ratio); ++y)
+                for (int x = int(inside.left() * ratio); x < int(inside.right() * ratio); ++x) {
+                    const QColor c = picture.pixelColor(x, y);
+                    orange += std::abs(c.red() - 230) < 30 && std::abs(c.green() - 120) < 30 && c.blue() < 50 ? 1 : 0;
+                }
+            QVERIFY2(orange > 50, qPrintable(QString::number(orange)));
+        }
 
         // Solved as a strip of 80 µm read from a GDS.
         RF25Doc::SolveRequest wave;
