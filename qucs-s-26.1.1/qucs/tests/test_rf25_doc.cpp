@@ -17,6 +17,7 @@
  */
 #include <QtTest>
 #include <ctime>
+#include <tuple>
 #include <QThread>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -128,6 +129,33 @@ bool writeStrip(const QString& path, double length, double width)
     auto* strip = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
     *strip = gdstk::rectangle(gdstk::Vec2{0, 0}, gdstk::Vec2{length, width}, gdstk::make_tag(1, 0));
     cell->polygon_array.append(strip);
+    const bool ok = lib.write_gds(QFile::encodeName(path).constData(), 0, nullptr) == gdstk::ErrorCode::NoError;
+    lib.free_all();
+    return ok;
+}
+
+/// writeStrip()'s strip of 1000 by 50 µm on 1/0, a text on 10/0 in its
+/// middle and a box on 12/0 across it: what a layout has on its
+/// conductors besides them.
+bool writeMarkedStrip(const QString& path)
+{
+    gdstk::Library lib = {};
+    lib.init("STRIP", 1e-6, 1e-9);
+    auto* cell = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+    cell->init("TOP");
+    lib.cell_array.append(cell);
+    for (const auto& [from, to, tag] : {std::tuple{gdstk::Vec2{0, 0}, gdstk::Vec2{1000, 50}, gdstk::make_tag(1, 0)},
+                                        std::tuple{gdstk::Vec2{200, -50}, gdstk::Vec2{400, 100}, gdstk::make_tag(12, 0)}}) {
+        auto* box = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
+        *box = gdstk::rectangle(from, to, tag);
+        cell->polygon_array.append(box);
+    }
+    auto* text = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+    text->init("MARK");
+    text->tag = gdstk::make_tag(10, 0);
+    text->origin = gdstk::Vec2{700, 25};
+    text->magnification = 1;
+    cell->label_array.append(text);
     const bool ok = lib.write_gds(QFile::encodeName(path).constData(), 0, nullptr) == gdstk::ErrorCode::NoError;
     lib.free_all();
     return ok;
@@ -346,6 +374,13 @@ class TestRf25Doc : public QObject
         doc->editNode(map->tag,
                       [&rows](rf::Node& n) { n.props.insert(QStringLiteral("rows"), rowsOf(rows)); },
                       QStringLiteral("map"));
+    }
+    /// \a colour as \a doc's canvas draws a layer's shapes in it.
+    static QColor shownColour(RF25Doc* doc, const QColor& colour)
+    {
+        qucs_s::layout::LayerStyle style;
+        style.fill = colour;
+        return doc->view()->shownStyle(style).fill;
     }
     /// What the panel says the node chosen did.
     QString reportText() const
@@ -1157,6 +1192,24 @@ private slots:
         QVERIFY2(halfArea > 0 && halfArea < wholeArea * 0.95, qPrintable(QStringLiteral("%1 of %2").arg(halfArea).arg(wholeArea)));
         QVERIFY(doc->mesh() != nullptr);
         for (const auto& cell : doc->mesh()->cells) QVERIFY(cell.outline.boundingRect().right() <= left.right() + 1e-3);
+        // A region that keeps nothing: no processed shape, and the layout's
+        // own drawn - not a picture left empty.
+        {
+            doc->setProcessedShown(true);
+            const QRectF away(all.right() + 1000, all.top(), 10, 10);
+            QVERIFY(doc->editNode(tag,
+                                  [&away](rf::Node& n) {
+                                      n.props.insert(QStringLiteral("x0"), QStringLiteral("%1[um]").arg(away.left(), 0, 'g', 12));
+                                      n.props.insert(QStringLiteral("x1"), QStringLiteral("%1[um]").arg(away.right(), 0, 'g', 12));
+                                  },
+                                  QStringLiteral("away")));
+            QVERIFY(doc->waitForPrepared(60000));
+            QVERIFY(doc->processed() != nullptr && doc->processed()->conductors.isEmpty());
+            for (const qucs_s::layout::LayerStyle& st : doc->view()->styles()) QVERIFY2(st.painted(), qPrintable(st.name));
+            doc->undo();
+            QVERIFY(doc->waitForPrepared(60000));
+            QVERIFY(!doc->processed()->conductors.isEmpty());
+        }
         // Drawn: its outline, with the processed shapes and the ports off.
         doc->setProcessedShown(false);
         doc->setPortsShown(false);
@@ -1203,9 +1256,10 @@ private slots:
         doc->setPortsShown(true);
     }
 
-    // The processed shapes and the cells drawn over the layout they came
-    // from, each layer in the colour the stack gives it, and either of the
-    // two shown or hidden by its own button.
+    // The processed shapes drawn in place of the layout's conductors, which
+    // are not drawn while they are, and the cells over them; each layer in
+    // the colour the stack gives it, and either of the two shown or hidden
+    // by its own button.
     void theProcessedShapesAndTheMeshAreDrawnOverTheLayout()
     {
         layoutCopy();
@@ -1218,39 +1272,198 @@ private slots:
                               [](rf::Node& n) { coarsely(n, "20[um]"); },
                               QStringLiteral("largest cell")));
         QVERIFY(doc->waitForPrepared(60000));
-        // (The ports, drawn over these, are thePortsAreDrawnByTheirNames'.)
+        // (The ports, drawn over these, are thePortsAreDrawnByTheirNames'.
+        //  Shown again however this ends, and the processed shapes too:
+        //  kept in the settings, a failure here left them hidden in the
+        //  tests after it.)
         doc->setPortsShown(false);
+        const auto portsBack = qScopeGuard([doc = QPointer<RF25Doc>(doc)] {
+            if (doc) {
+                doc->setPortsShown(true);
+                doc->setProcessedShown(true);
+            }
+        });
 
-        // The shapes, on by default: one overlay a layer, in that layer's
-        // colour, holding that layer's conductors.
+        // The shapes, on by default: two underlays a layer (beneath the
+        // layout's picture, in its conductors' place), from the bottom of
+        // the stack up - its conductors filled in the layer's colour as the
+        // canvas draws it, and their outlines in that colour told against
+        // the canvas. Nothing over the picture.
         QVERIFY(doc->processedShown());
         QVERIFY(!doc->meshShown());
         QCOMPARE(doc->processedButton()->isChecked(), true);
         QCOMPARE(doc->meshButton()->isChecked(), false);
         const QMap<QString, int> conductors = doc->processed()->byLayer();
-        QCOMPARE(doc->view()->overlays().size(), conductors.size());
+        QCOMPARE(conductors.size(), 2);
+        QCOMPARE(doc->view()->underlays().size(), 2 * conductors.size());
+        QVERIFY(doc->view()->overlays().isEmpty());
         const rf::Stack stack = doc->model().stack();
         int at = -1;
         for (int i = 0; i < stack.layers.size(); ++i)
             if (stack.layers.at(i).name == QStringLiteral("M1")) at = i;
         QVERIFY(at >= 0);
-        bool foundM1 = false;
-        for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
-            if (o.name.contains(QStringLiteral("M1"))) {
-                foundM1 = true;
-                QCOMPARE(o.shapes.size(), conductors.value(QStringLiteral("M1")));
-                QCOMPARE(o.line, doc->outlineColor(RF25Doc::layerColor(at)));
-                QVERIFY2(o.line != RF25Doc::layerColor(at), "the outline is the fill it lies on");
-                QVERIFY(o.name.contains(QStringLiteral("processed")));
+        int filledM1 = 0, outlinedM1 = 0;
+        for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->underlays())
+            if (o.name == QStringLiteral("M1, processed")) {
+                if (o.fill.isValid()) {
+                    ++filledM1;
+                    QCOMPARE(o.shapes.size(), conductors.value(QStringLiteral("M1")));
+                    QCOMPARE(o.fill, shownColour(doc, RF25Doc::layerColor(at)));
+                    QVERIFY(!o.line.isValid());
+                } else {
+                    ++outlinedM1;
+                    QVERIFY(o.shapes.size() >= conductors.value(QStringLiteral("M1")));
+                    QCOMPARE(o.line, doc->outlineColor(shownColour(doc, RF25Doc::layerColor(at))));
+                    QVERIFY2(o.line != shownColour(doc, RF25Doc::layerColor(at)), "the outline is the fill it lies on");
+                }
             }
-        QVERIFY(foundM1);
+        QCOMPARE(filledM1, 1);
+        QCOMPARE(outlinedM1, 1);
+        // M1 under M2, as the stack has them - and so still with M1 named
+        // to come after M2 by its letters.
+        QVERIFY(doc->view()->underlays().first().name.startsWith(QStringLiteral("M1")));
+        QVERIFY(doc->view()->underlays().last().name.startsWith(QStringLiteral("M2")));
+        QVERIFY(doc->editNode(QStringLiteral("m1"), [](rf::Node& n) { n.label = QStringLiteral("Z1"); }, QStringLiteral("rename")));
+        mapTo(doc, {{QStringLiteral("1"), QStringLiteral("0"), QStringLiteral("Z1")},
+                    {QStringLiteral("11"), QStringLiteral("0"), QStringLiteral("M2")}});
+        QVERIFY(doc->waitForPrepared(60000));
+        QVERIFY2(doc->processed()->byLayer().contains(QStringLiteral("Z1")), qPrintable(doc->processed()->byLayer().keys().join(' ')));
+        QVERIFY2(doc->view()->underlays().first().name.startsWith(QStringLiteral("Z1")), qPrintable(doc->view()->underlays().first().name));
+        QVERIFY(doc->view()->underlays().last().name.startsWith(QStringLiteral("M2")));
+        doc->undo();
+        doc->undo();
+        QVERIFY(doc->waitForPrepared(60000));
+        QVERIFY(doc->view()->underlays().first().name.startsWith(QStringLiteral("M1")));
+        // In the colour the layout's M1 and M2 are drawn in with them off,
+        // in either theme, its colours made to stand out from the canvas or
+        // not: turning them on changes no conductor's colour.
+        {
+            const auto processedFill = [doc](const QString& layer) {
+                for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->underlays())
+                    if (o.name == QStringLiteral("%1, processed").arg(layer) && o.fill.isValid()) return o.fill;
+                return QColor();
+            };
+            const auto layoutFill = [doc](const QString& layer) {
+                doc->setProcessedShown(false);
+                QColor fill;
+                for (const qucs_s::layout::LayerStyle& st : doc->view()->styles())
+                    if (st.name.contains(QStringLiteral("(%1)").arg(layer))) fill = doc->view()->shownStyle(st).fill;
+                doc->setProcessedShown(true);
+                return fill;
+            };
+            using Theme = qucs_s::layout::LayoutView::Theme;
+            const Theme theme = doc->view()->theme();
+            int adapted = 0;   // (a layer whose colour the canvas changes: what is tested)
+            for (const Theme t : {Theme::Light, Theme::Dark})
+                for (const bool adapt : {true, false}) {
+                    doc->view()->setTheme(t);
+                    doc->view()->setColorsAdapted(adapt);
+                    for (const QString& layer : {QStringLiteral("M1"), QStringLiteral("M2")}) {
+                        const QString where = QStringLiteral("%1, theme %2, adapted %3").arg(layer).arg(int(t)).arg(adapt);
+                        const QColor fill = processedFill(layer);
+                        QVERIFY2(fill.isValid(), qPrintable(where));
+                        QVERIFY2(fill == layoutFill(layer), qPrintable(QStringLiteral("%1: %2 against %3").arg(where, fill.name(), layoutFill(layer).name())));
+                        int i = -1;
+                        for (int j = 0; j < stack.layers.size(); ++j)
+                            if (stack.layers.at(j).name == layer) i = j;
+                        if (adapt && fill != RF25Doc::layerColor(i)) ++adapted;
+                        if (!adapt) QCOMPARE(fill, RF25Doc::layerColor(i));
+                    }
+                }
+            QVERIFY(adapted > 0);
+            // In the application's theme, the theme changed: drawn again
+            // against the new canvas.
+            doc->view()->setTheme(Theme::Application);
+            doc->view()->setColorsAdapted(true);
+            const int before = qucs_s::apptheme::current();
+            QList<QColor> backgrounds;
+            for (const int t : {int(qucs_s::apptheme::Light), int(qucs_s::apptheme::Dark), before}) {
+                qucs_s::apptheme::apply(t);
+                // (The palette reaches the view as an event: once it has.)
+                QTRY_COMPARE(doc->view()->colors().background, QApplication::palette().color(QPalette::Base));
+                const QColor background = doc->view()->colors().background;
+                backgrounds << background;
+                const QColor expected = qucs_s::layout::standingOut(RF25Doc::layerColor(at), background, qucs_s::layout::LayerContrast);
+                QTRY_COMPARE(processedFill(QStringLiteral("M1")), expected);
+                QCOMPARE(processedFill(QStringLiteral("M1")), layoutFill(QStringLiteral("M1")));
+            }
+            // (Light and dark canvases, and M1 drawn in another colour on
+            //  each: else this tells nothing.)
+            QVERIFY(backgrounds.at(0) != backgrounds.at(1));
+            QVERIFY(qucs_s::layout::standingOut(RF25Doc::layerColor(at), backgrounds.at(0), qucs_s::layout::LayerContrast)
+                    != qucs_s::layout::standingOut(RF25Doc::layerColor(at), backgrounds.at(1), qucs_s::layout::LayerContrast));
+            doc->view()->setTheme(theme);
+        }
+        // Only the conductors' layers give way: a layer left out of the
+        // solve (grey, hollow) is drawn still, and so is one mapped to a
+        // dielectric.
+        {
+            const auto paintedOf = [doc](const QString& key) {
+                const auto l = doc->layout();
+                for (int i = 0; i < l->layers.size(); ++i)
+                    if (l->layers.at(i).key.text() == key) return doc->view()->styles().at(i).painted();
+                return false;
+            };
+            QStringList keys;
+            for (const auto& layer : doc->layout()->layers) keys << layer.key.text();
+            QVERIFY2(keys.contains(QStringLiteral("12/0")), qPrintable(keys.join(' ')));
+            QVERIFY(doc->processed()->conductors.size() > 0);
+            QVERIFY(paintedOf(QStringLiteral("12/0")));   // (not in the map)
+            QString dielectric;
+            for (const rf::Layer& l : stack.layers)
+                if (!l.isConductor() && dielectric.isEmpty()) dielectric = l.name;
+            QVERIFY(!dielectric.isEmpty());
+            mapTo(doc, {{QStringLiteral("1"), QStringLiteral("0"), QStringLiteral("M1")},
+                        {QStringLiteral("11"), QStringLiteral("0"), QStringLiteral("M2")},
+                        {QStringLiteral("12"), QStringLiteral("0"), dielectric}});
+            QVERIFY(doc->waitForPrepared(60000));
+            QVERIFY(doc->processedShown() && !doc->processed()->conductors.isEmpty());
+            QVERIFY(!paintedOf(QStringLiteral("1/0")));
+            QVERIFY2(paintedOf(QStringLiteral("12/0")), qPrintable(dielectric));
+            doc->undo();
+            QVERIFY(doc->waitForPrepared(60000));
+        }
+        // The layout's own M1 and M2 not drawn under them; turned off, the
+        // layout's are drawn again.
+        const auto layoutShows = [doc](const QString& layer) {
+            bool any = false;
+            for (const qucs_s::layout::LayerStyle& st : doc->view()->styles())
+                if (st.name.contains(QStringLiteral("(%1)").arg(layer))) {
+                    if (st.painted()) return true;
+                    any = true;
+                }
+            return !any;
+        };
+        QVERIFY(!layoutShows(QStringLiteral("M1")));
+        QVERIFY(!layoutShows(QStringLiteral("M2")));
+        // (Not drawn, but shown still: read as a shown layer is - a stroke
+        //  over it names it, the drawing snaps to its corners.)
+        for (const qucs_s::layout::LayerStyle& st : doc->view()->styles())
+            if (st.name.contains(QStringLiteral("(M1)"))) QVERIFY(st.visible && !st.drawn);
+        // And so the picture: fewer of the layout's shapes drawn, by those
+        // of M1 and M2.
+        doc->view()->resize(800, 600);
+        doc->view()->fit();
+        const auto layoutDrawn = [doc] {
+            const qucs_s::layout::RenderStats& s = doc->view()->lastStats();
+            return s.polygons + s.dots;
+        };
+        const quint64 inPlace = layoutDrawn();
+        doc->setProcessedShown(false);
+        const quint64 underneath = layoutDrawn();
+        QVERIFY2(inPlace < underneath, qPrintable(QStringLiteral("%1 of %2").arg(inPlace).arg(underneath)));
+        QVERIFY(layoutShows(QStringLiteral("M1")));
+        QVERIFY(layoutShows(QStringLiteral("M2")));
+        doc->setProcessedShown(true);
+        QVERIFY(!layoutShows(QStringLiteral("M1")));
 
-        // The cells, turned on: their own overlays beside the shapes', one
+        // The cells, turned on: overlays of their own over the picture, one
         // a layer, holding that layer's cells.
         doc->setMeshShown(true);
         QCOMPARE(doc->meshButton()->isChecked(), true);
         const QMap<QString, int> cells = doc->mesh()->byLayer();
-        QCOMPARE(doc->view()->overlays().size(), conductors.size() + cells.size());
+        QCOMPARE(doc->view()->overlays().size(), cells.size());
+        QCOMPARE(doc->view()->underlays().size(), 2 * conductors.size());
         int drawnCells = 0;
         for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
             if (o.name.contains(QStringLiteral("the cells"))) {
@@ -1265,6 +1478,7 @@ private slots:
 
         // The shapes turned off: the cells alone.
         doc->setProcessedShown(false);
+        QVERIFY(doc->view()->underlays().isEmpty());
         QCOMPARE(doc->view()->overlays().size(), cells.size());
         for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
             QVERIFY(o.name.contains(QStringLiteral("the cells")));
@@ -1279,8 +1493,8 @@ private slots:
         doc->setProcessedShown(true);
         doc->setMeshShown(true);
         const auto lineOf = [doc](const QString& words) {
-            for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
-                if (o.name.contains(words)) return o.line;
+            for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->underlays() + doc->view()->overlays())
+                if (o.name.contains(words) && o.line.isValid()) return o.line;
             return QColor();
         };
         doc->view()->setTheme(qucs_s::layout::LayoutView::Theme::Light);
@@ -1305,13 +1519,13 @@ private slots:
         doc->setMeshShown(true);
         doc->view()->fit();
         QVERIFY(!doc->view()->picture().isNull());
-        const int shapes = doc->processed()->conductors.size() + doc->mesh()->cells.size();
+        int shapes = 0;
+        for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays()) shapes += int(o.shapes.size());
         QCOMPARE(doc->view()->overlayShapesDrawn(), shapes);
         QCOMPARE(doc->view()->overlayShapesLeftOut(), 0);
         doc->view()->setView(QPointF(1e6, 1e6), doc->view()->scale());
         QVERIFY(!doc->view()->picture().isNull());
         QCOMPARE(doc->view()->overlayShapesDrawn(), 0);
-        doc->setPortsShown(true);
     }
 
     // The solve: asked for, done in the background, and what it found
@@ -3359,6 +3573,11 @@ private slots:
         }
         RF25Doc* own = open(ownFile);
         QVERIFY(own != nullptr);
+        // (The processed shapes on however this ends: they are kept in the
+        //  settings, and a failure here left them off for the tests after.)
+        const auto processedBack = qScopeGuard([own = QPointer<RF25Doc>(own)] {
+            if (own) own->setProcessedShown(true);
+        });
         QVERIFY(own->waitForPrepared(60000));
         QVERIFY(own->layout() != nullptr);
         QVERIFY(own->model().problems().filter(QStringLiteral("names no file")).isEmpty());
@@ -3372,6 +3591,8 @@ private slots:
         };
         QCOMPARE(stripBox(), QRectF(0, 0, 1000, 50));
         QCOMPARE(int(own->ownShapes().size()), 1);
+        // (The processed shapes off: drawn, they take the own shapes' place.)
+        own->setProcessedShown(false);
         bool drawn = false;
         for (const LayoutView::Overlay& o : own->view()->overlays()) drawn = drawn || (o.name == QStringLiteral("M1, the model's own shapes") && o.fill.isValid());
         QVERIFY(drawn);
@@ -3392,6 +3613,13 @@ private slots:
                      qPrintable(QStringLiteral("snapped to %1, %2 by the corner").arg(corner.x()).arg(corner.y())));
             QVERIFY2(QLineF(edge, QPointF(500, 50)).length() < 1e-9,
                      qPrintable(QStringLiteral("snapped to %1, %2 by the edge").arg(edge.x()).arg(edge.y())));
+            // ... and so while they give way to the processed shapes: not
+            // drawn, but snapped to still.
+            own->setProcessedShown(true);
+            const QPointF hidden = own->view()->snapped(QPointF(1000 + near, 50 + near));
+            QVERIFY2(QLineF(hidden, QPointF(1000, 50)).length() < 1e-9,
+                     qPrintable(QStringLiteral("snapped to %1, %2 by the corner given way").arg(hidden.x()).arg(hidden.y())));
+            own->setProcessedShown(false);
         }
 
         // Solved as the same strip read from a GDS.
@@ -3517,11 +3745,23 @@ private slots:
             QVERIFY(own->waitForPrepared(60000));
             own->setProcessedShown(true);
             int processedRings = 0;
-            for (const LayoutView::Overlay& o : own->view()->overlays())
-                if (o.name == QStringLiteral("M1, processed"))
+            for (const LayoutView::Overlay& o : own->view()->underlays())
+                if (o.name == QStringLiteral("M1, processed") && o.line.isValid())
                     for (const QPolygonF& loop : o.shapes)
                         if (loop.boundingRect().center().y() > 250 && loop.boundingRect().center().x() > 100) ++processedRings;
             QCOMPARE(processedRings, 2);
+            // The model's own M1 shapes are among those processed: they give
+            // way to them, as the layout's do, and are drawn again with the
+            // processed shapes off.
+            const auto ownDrawn = [own] {
+                for (const LayoutView::Overlay& o : own->view()->underlays() + own->view()->overlays())
+                    if (o.name == QStringLiteral("M1, the model's own shapes")) return true;
+                return false;
+            };
+            QVERIFY(!ownDrawn());
+            own->setProcessedShown(false);
+            QVERIFY(ownDrawn());
+            own->setProcessedShown(true);
         }
         QVERIFY(!own->drawShapes(QJsonArray{QJsonObject{{"add", "circle"}, {"layer", "M1"}, {"parametric", true}, {"at", QJsonArray{0, 0}}}},
                                  &done, &why));
@@ -3578,6 +3818,30 @@ private slots:
         for (const LayoutView::Overlay& o : view->overlays())
             for (const LayoutView::Overlay::Label& l : o.labels) drawn = drawn || (l.text.contains(QStringLiteral("w - 50[um]")) && l.towards.y() > 0);
         QVERIFY(drawn);
+        // Seen over the strip it lies on, the processed shapes drawn in the
+        // layout's place: they are drawn beneath it, not over it - filled,
+        // they hid it. Theirs beneath the layout's picture, the Dimension
+        // over it, and its orange on the picture inside the strip.
+        {
+            QVERIFY(doc->processedShown());
+            bool processedUnder = false, processedOver = false, dimension = false;
+            for (const LayoutView::Overlay& o : view->underlays()) processedUnder = processedUnder || o.name.endsWith(QStringLiteral(", processed"));
+            for (const LayoutView::Overlay& o : view->overlays()) {
+                processedOver = processedOver || o.name.endsWith(QStringLiteral(", processed"));
+                dimension = dimension || o.name.contains(QStringLiteral("moving M1's corners"));
+            }
+            QVERIFY(processedUnder && !processedOver && dimension);
+            const QImage picture = view->grab().toImage();
+            const double ratio = picture.devicePixelRatio();
+            const QRectF inside = QRectF(view->toPixel(QPointF(100, 5)), view->toPixel(QPointF(900, 75))).normalized();
+            int orange = 0;
+            for (int y = int(inside.top() * ratio); y < int(inside.bottom() * ratio); ++y)
+                for (int x = int(inside.left() * ratio); x < int(inside.right() * ratio); ++x) {
+                    const QColor c = picture.pixelColor(x, y);
+                    orange += std::abs(c.red() - 230) < 30 && std::abs(c.green() - 120) < 30 && c.blue() < 50 ? 1 : 0;
+                }
+            QVERIFY2(orange > 50, qPrintable(QString::number(orange)));
+        }
 
         // Solved as a strip of 80 µm read from a GDS.
         RF25Doc::SolveRequest wave;
@@ -3619,6 +3883,259 @@ private slots:
         bool none = true;
         for (const rf::Node& n : doc->model().layout().children) none = none && n.type != QLatin1String("rf_dimension");
         QVERIFY(none);
+        app->closeAllFiles();
+    }
+
+    // What else the layout has on a conductor - a text, a layer left out of
+    // the solve - seen over the processed shapes drawn in its place: they
+    // are drawn beneath the layout's picture, not over it, where their fill
+    // hid all of it. And the model's own shapes, over it with the processed
+    // shapes off, in the colour those have: turning them on changes no
+    // shape's colour.
+    void theLayoutIsSeenOverTheProcessedShapes()
+    {
+        const QString file = fullWaveLine(QStringLiteral("marked.qrf25"));
+        QVERIFY(!file.isEmpty());
+        QVERIFY(writeMarkedStrip(path(QStringLiteral("strip.gds"))));
+        RF25Doc* doc = open(file);
+        QVERIFY(doc != nullptr);
+        QVERIFY(doc->waitForLayout(60000));
+        QVERIFY(doc->waitForPrepared(60000));
+        // (The ports and the cells, drawn over it, kept out of the picture;
+        //  as they were however this ends - they are kept in the settings.)
+        const bool meshWas = doc->meshShown();
+        doc->setPortsShown(false);
+        doc->setMeshShown(false);
+        const auto portsBack = qScopeGuard([doc = QPointer<RF25Doc>(doc), meshWas] {
+            if (doc) {
+                doc->setPortsShown(true);
+                doc->setProcessedShown(true);
+                doc->setMeshShown(meshWas);
+            }
+        });
+        QVERIFY(doc->processedShown());
+        QCOMPARE(doc->processed()->conductors.size(), 1);
+        LayoutView* view = doc->view();
+        QVERIFY(view->labelsShown());
+        view->resize(900, 400);
+        view->showRegion(QRectF(QPointF(-50, -100), QPointF(1050, 150)));
+        for (const LayoutView::Overlay& o : view->overlays()) QVERIFY2(!o.name.endsWith(QStringLiteral(", processed")), qPrintable(o.name));
+        QColor fill;
+        for (const LayoutView::Overlay& o : view->underlays())
+            if (o.name == QStringLiteral("M1, processed") && o.fill.isValid()) fill = o.fill;
+        QVERIFY(fill.isValid());
+        // (The pixels in a box of µm unlike the strip's fill; and the colour
+        //  at a point.)
+        const auto unlike = [view, &fill](const QImage& picture, const QRectF& box) {
+            const double ratio = picture.devicePixelRatio();
+            const QRectF px = QRectF(view->toPixel(box.topLeft()), view->toPixel(box.bottomRight())).normalized();
+            int n = 0;
+            for (int y = int(px.top() * ratio); y < int(px.bottom() * ratio); ++y)
+                for (int x = int(px.left() * ratio); x < int(px.right() * ratio); ++x) {
+                    const QColor c = picture.pixelColor(x, y);
+                    n += std::abs(c.red() - fill.red()) + std::abs(c.green() - fill.green()) + std::abs(c.blue() - fill.blue()) > 60 ? 1 : 0;
+                }
+            return n;
+        };
+        const auto colourAt = [view](const QImage& picture, QPointF at) {
+            return picture.pixelColor((view->toPixel(at) * picture.devicePixelRatio()).toPoint());
+        };
+        const QRectF text(QPointF(650, 10), QPointF(800, 40));
+        const QRectF leftEdge(QPointF(190, 10), QPointF(210, 40)), rightEdge(QPointF(390, 10), QPointF(410, 40));
+        const QRectF plain(QPointF(450, 10), QPointF(600, 40));
+        const auto check = [&](const char* what) {
+            const QImage picture = view->picture();
+            const QString said = QStringLiteral("%1: text %2, edges %3 %4, plain %5 at %6")
+                                     .arg(QLatin1String(what)).arg(unlike(picture, text)).arg(unlike(picture, leftEdge))
+                                     .arg(unlike(picture, rightEdge)).arg(unlike(picture, plain)).arg(colourAt(picture, QPointF(520, 25)).name());
+            QVERIFY2(colourAt(picture, QPointF(520, 25)) == fill, qPrintable(said));
+            QVERIFY2(unlike(picture, plain) == 0, qPrintable(said));
+            QVERIFY2(unlike(picture, text) > 20, qPrintable(said));
+            QVERIFY2(unlike(picture, leftEdge) > 5 && unlike(picture, rightEdge) > 5, qPrintable(said));
+        };
+        check("processed");
+        if (QTest::currentTestFailed()) return;
+        // The same with them off: the layout's own M1, in the same colour.
+        doc->setProcessedShown(false);
+        QVERIFY(view->underlays().isEmpty());
+        check("the layout's");
+        if (QTest::currentTestFailed()) return;
+        doc->setProcessedShown(true);
+#ifdef QUCS_GPU_VIEW
+        // On the GPU, where there is one: beneath its layers as well.
+        if (qucs_s::gpu::hindrance().isEmpty()) {
+            view->setGpu(true);
+            QVERIFY(view->gpu());
+            check("on the GPU");
+            if (QTest::currentTestFailed()) return;
+            view->setGpu(false);
+        }
+#endif
+
+        // The model's own strip in the layout's place: as the processed
+        // shapes and the layout's M1 are, on or off - a colour, not a
+        // tint of it let through.
+        rf::Model own = doc->model();
+        own.layout().props.insert(QStringLiteral("file"), QString());
+        QVERIFY(own.add(own.layout().tag, own.make(QStringLiteral("rf_shapes"))) != nullptr);
+        rf::Node strip = own.make(QStringLiteral("rf_shape"));
+        strip.props = QJsonObject{{"layer", "M1"}, {"x", "0"}, {"y", "0"}, {"width", "1000[um]"}, {"height", "50[um]"}};
+        QVERIFY(own.add(own.layout().child(QStringLiteral("rf_shapes"))->tag, strip) != nullptr);
+        const QString ownFile = path(QStringLiteral("marked_own.qrf25"));
+        {
+            QFile f(ownFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(own.toJson());
+        }
+        RF25Doc* ownDoc = open(ownFile);
+        QVERIFY(ownDoc != nullptr);
+        QVERIFY(ownDoc->waitForPrepared(60000));
+        ownDoc->setPortsShown(false);
+        ownDoc->setMeshShown(false);
+        LayoutView* ownView = ownDoc->view();
+        ownView->resize(900, 400);
+        ownView->showRegion(QRectF(QPointF(-50, -100), QPointF(1050, 150)));
+        const auto ownColour = [ownView] {
+            const QImage picture = ownView->picture();
+            return picture.pixelColor((ownView->toPixel(QPointF(520, 25)) * picture.devicePixelRatio()).toPoint());
+        };
+        QVERIFY(ownDoc->processedShown());
+        const QColor withProcessed = ownColour();
+        ownDoc->setProcessedShown(false);
+        bool over = false;
+        for (const LayoutView::Overlay& o : ownView->overlays()) over = over || o.name == QStringLiteral("M1, the model's own shapes");
+        QVERIFY(over);
+        const QColor withoutProcessed = ownColour();
+        ownDoc->setProcessedShown(true);
+        QVERIFY2(withProcessed == withoutProcessed && withProcessed == fill,
+                 qPrintable(QStringLiteral("%1 with them, %2 without, %3 the layout's").arg(withProcessed.name(), withoutProcessed.name(), fill.name())));
+        // (The settings put back before the tabs close: the guard finds no
+        //  tab then.)
+        ownDoc->setPortsShown(true);
+        ownDoc->setMeshShown(meshWas);
+        app->closeAllFiles();
+    }
+
+    // The model's own shape on one metal across the layout's on another,
+    // the processed shapes off: drawn over the layout's picture, seen across
+    // it in its own colour, as with them on - beneath it, the layout's strip
+    // hid it (the review of 9716cf5b). Toggling the cells or the ports draws
+    // no picture of the layout again. And with no layout in the view - its
+    // file not there, so nothing processed -, the model's own shapes are
+    // drawn all the same.
+    void anOwnShapeIsSeenAcrossTheLayoutsShapes()
+    {
+        const QString file = fullWaveLine(QStringLiteral("crossed.qrf25"));
+        QVERIFY(!file.isEmpty());
+        rf::Model m;
+        {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QString why;
+            std::optional<rf::Model> read = rf::Model::fromJson(f.readAll(), &why);
+            QVERIFY2(read.has_value(), qPrintable(why));
+            m = *read;
+        }
+        // A second metal over M1, an oxide between them.
+        rf::Node oxide = m.make(QStringLiteral("rf_dielectric"));
+        oxide.label = QStringLiteral("ILD2");
+        QVERIFY(m.add(m.stackNode().tag, oxide) != nullptr);
+        rf::Node metal = m.make(QStringLiteral("rf_metal"));
+        metal.label = QStringLiteral("M2");
+        metal.props.insert(QStringLiteral("model"), QStringLiteral("automatic"));
+        QVERIFY(m.add(m.stackNode().tag, metal) != nullptr);
+        QVERIFY(m.add(m.layout().tag, m.make(QStringLiteral("rf_shapes"))) != nullptr);
+        rf::Node cross = m.make(QStringLiteral("rf_shape"));
+        cross.props = QJsonObject{{"layer", "M2"}, {"x", "500[um]"}, {"y", "-100[um]"}, {"width", "50[um]"}, {"height", "280[um]"}};
+        QVERIFY(m.add(m.layout().child(QStringLiteral("rf_shapes"))->tag, cross) != nullptr);
+        const QString crossedFile = path(QStringLiteral("crossed.qrf25"));
+        {
+            QFile f(crossedFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(m.toJson());
+        }
+        RF25Doc* doc = open(crossedFile);
+        QVERIFY(doc != nullptr);
+        QVERIFY(doc->waitForLayout(60000));
+        QVERIFY(doc->waitForPrepared(60000));
+        const bool meshWas = doc->meshShown();
+        doc->setPortsShown(false);
+        doc->setMeshShown(false);
+        const auto back = qScopeGuard([doc = QPointer<RF25Doc>(doc), meshWas] {
+            if (doc) {
+                doc->setPortsShown(true);
+                doc->setProcessedShown(true);
+                doc->setMeshShown(meshWas);
+            }
+        });
+        QVERIFY2(doc->model().problems().filter(QStringLiteral("Shapes:")).isEmpty(), qPrintable(doc->model().problems().join(" | ")));
+        QVERIFY(doc->processedShown());
+        QCOMPARE(doc->processed()->byLayer().keys(), QStringList({QStringLiteral("M1"), QStringLiteral("M2")}));
+        LayoutView* view = doc->view();
+        view->resize(900, 400);
+        view->showRegion(QRectF(QPointF(-50, -150), QPointF(1050, 200)));
+        const auto colourAt = [view](QPointF at) {
+            const QImage picture = view->picture();
+            return picture.pixelColor((view->toPixel(at) * picture.devicePixelRatio()).toPoint());
+        };
+        const auto fillOf = [](const QList<LayoutView::Overlay>& drawn, const QString& name) {
+            for (const LayoutView::Overlay& o : drawn)
+                if (o.name == name && o.fill.isValid()) return o.fill;
+            return QColor();
+        };
+        const QColor processedM2 = fillOf(view->underlays(), QStringLiteral("M2, processed"));
+        QVERIFY(processedM2.isValid());
+        QCOMPARE(processedM2, shownColour(doc, RF25Doc::layerColor(4)));
+        const QColor stripOn = colourAt(QPointF(300, 25)), crossOn = colourAt(QPointF(525, 25));
+        QVERIFY2(crossOn == processedM2 && stripOn != processedM2,
+                 qPrintable(QStringLiteral("%1 across the strip, %2 the strip").arg(crossOn.name(), stripOn.name())));
+        // (The cells and the ports, over the picture, draw it not again.)
+        const int renders = view->renders();
+        doc->setMeshShown(true);
+        doc->setPortsShown(true);
+        doc->setMeshShown(false);
+        doc->setPortsShown(false);
+        QVERIFY(colourAt(QPointF(525, 25)).isValid());
+        QCOMPARE(view->renders(), renders);
+        // The processed shapes off: the own shape over the layout's strip,
+        // in the same colour, and the strip as it was.
+        doc->setProcessedShown(false);
+        const QColor stripOff = colourAt(QPointF(300, 25)), crossOff = colourAt(QPointF(525, 25)), outside = colourAt(QPointF(525, 150));
+        QVERIFY2(crossOff == processedM2 && outside == processedM2 && stripOff == stripOn,
+                 qPrintable(QStringLiteral("%1 across the strip, %2 outside it, %3 the strip (%4 with them on)")
+                                .arg(crossOff.name(), outside.name(), stripOff.name(), stripOn.name())));
+        QCOMPARE(fillOf(view->overlays(), QStringLiteral("M2, the model's own shapes")), processedM2);
+        QVERIFY(view->underlays().isEmpty());
+        doc->setProcessedShown(true);
+
+        // No layout in the view - the file it names not there, so nothing
+        // processed: the model's own shapes drawn all the same.
+        m.layout().props.insert(QStringLiteral("file"), QStringLiteral("not_there.gds"));
+        const QString missingFile = path(QStringLiteral("crossed_missing.qrf25"));
+        {
+            QFile f(missingFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(m.toJson());
+        }
+        RF25Doc* missing = open(missingFile);
+        QVERIFY(missing != nullptr);
+        QVERIFY(missing->waitForPrepared(60000));
+        missing->setPortsShown(false);
+        missing->setMeshShown(false);
+        LayoutView* bare = missing->view();
+        QVERIFY(bare->layout() == nullptr);
+        bare->resize(900, 400);
+        bare->showRegion(QRectF(QPointF(-50, -150), QPointF(1050, 200)));
+        QVERIFY(missing->processed() == nullptr);
+        const QColor bareM2 = fillOf(bare->overlays(), QStringLiteral("M2, the model's own shapes"));
+        QVERIFY(bareM2.isValid());
+        const QImage picture = bare->picture();
+        const QColor seen = picture.pixelColor((bare->toPixel(QPointF(525, 150)) * picture.devicePixelRatio()).toPoint());
+        QVERIFY2(seen == bareM2, qPrintable(QStringLiteral("%1, not %2").arg(seen.name(), bareM2.name())));
+        // (The settings put back before the tabs close: the guard finds no
+        //  tab then.)
+        missing->setPortsShown(true);
+        missing->setMeshShown(meshWas);
         app->closeAllFiles();
     }
 
@@ -5538,14 +6055,27 @@ private slots:
         QVERIFY(processed != nullptr && mesh != nullptr);
         const QByteArray stamp = rf::solveStampOf(doc->model());
         const int steps = doc->undoStack()->count();
-        const auto m1Styles = [doc] {
-            QList<qucs_s::layout::LayerStyle> out;
+        // (The layout's own M1 as it is drawn with the processed shapes off:
+        //  while they are drawn, in its place, it is not drawn at all.)
+        int m1Under = 0;   // (times the layout's M1 was drawn under the processed)
+        const auto m1Styles = [doc, &m1Under] {
+            QList<qucs_s::layout::LayerStyle> out, inPlace;
+            for (const qucs_s::layout::LayerStyle& st : doc->view()->styles())
+                if (st.name.contains(QStringLiteral("(M1)"))) inPlace << st;
+            doc->setProcessedShown(false);
             for (const qucs_s::layout::LayerStyle& st : doc->view()->styles())
                 if (st.name.contains(QStringLiteral("(M1)"))) out << st;
+            doc->setProcessedShown(true);
+            for (const qucs_s::layout::LayerStyle& st : inPlace) m1Under += st.painted() ? 1 : 0;
             return out;
         };
+        const auto processedFilled = [doc] {
+            for (const LayoutView::Overlay& o : doc->view()->underlays())
+                if (o.name == QStringLiteral("M1, processed") && o.fill.isValid()) return true;
+            return false;
+        };
         const auto overlaid = [doc](const QString& name) {
-            for (const LayoutView::Overlay& o : doc->view()->overlays())
+            for (const LayoutView::Overlay& o : doc->view()->underlays() + doc->view()->overlays())
                 if (o.name == name && !o.shapes.isEmpty()) return true;
             return false;
         };
@@ -5557,6 +6087,7 @@ private slots:
         };
         QCOMPARE(int(m1Styles().size()), 1);
         QVERIFY(m1Styles().front().visible);
+        QVERIFY(processedFilled());
         QVERIFY(overlaid(QStringLiteral("M1, processed")));
         QVERIFY(overlaid(QStringLiteral("M1, the cells")));
         QVERIFY(doc->canHide(QStringLiteral("m1")));
@@ -5604,6 +6135,8 @@ private slots:
         QCOMPARE(doc->visibility(QStringLiteral("m1")), RF25Doc::Visibility::Frame);
         QVERIFY(m1Styles().front().visible);
         QCOMPARE(m1Styles().front().pattern, Qt::NoBrush);
+        QVERIFY(!processedFilled());   // (framed: the processed M1 its outlines alone)
+        QCOMPARE(m1Under, 0);
         QVERIFY(overlaid(QStringLiteral("M1, processed")));
         QVERIFY2(statusOf(QStringLiteral("M1")).endsWith(QStringLiteral("frame only")), qPrintable(statusOf(QStringLiteral("M1"))));
         emit button->menu()->aboutToShow();
@@ -5635,6 +6168,7 @@ private slots:
         QVERIFY(!doc->anyHidden());
         QCOMPARE(doc->undoStack()->undoText(), QStringLiteral("Show All"));
         QVERIFY(m1Styles().front().visible && m1Styles().front().pattern == Qt::SolidPattern);
+        QCOMPARE(m1Under, 0);
         doc->undo();
         QCOMPARE(doc->visibility(QStringLiteral("m1")), RF25Doc::Visibility::Frame);
         // A node that is no layer: the three greyed, Show All still there.

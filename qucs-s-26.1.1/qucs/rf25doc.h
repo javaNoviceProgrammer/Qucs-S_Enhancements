@@ -493,8 +493,9 @@ public:
     /// full-wave solve finds them, one for each; empty where it finds none or
     /// there is no mesh to tell by.
     QList<bool> returnShapes() const;
-    /// Whether the processed shapes are drawn over the layout, and whether
-    /// the mesh is. Kept for the next model opened.
+    /// Whether the processed shapes are drawn in place of the layout's
+    /// conductors, and whether the mesh is drawn over them. Kept for the
+    /// next model opened.
     bool processedShown() const { return a_showProcessed; }
     void setProcessedShown(bool shown);
     bool meshShown() const { return a_showMesh; }
@@ -692,7 +693,9 @@ public:
     QToolButton* visibilityButton() const { return a_visibilityButton; }
     /// How each layer of the layout file is drawn: the colour of the stack
     /// layer the map sends it to, and grey and hollow for one the map
-    /// leaves out of the solve.
+    /// leaves out of the solve. A conductor's layer is not drawn while the
+    /// processed shapes are, which take its place (LayerStyle::drawn: still
+    /// read, snapped to and named under a stroke).
     QVector<qucs_s::layout::LayerStyle> stylesFor(const qucs_s::layout::Layout& layout) const;
     /// The colour of the \a index'th layer of the stack, from the bottom
     /// up: the layout viewer's own palette, so that a shape and its layer
@@ -883,6 +886,10 @@ private:
     std::shared_ptr<std::atomic_int> a_solvesAtWork = std::make_shared<std::atomic_int>(0);
     int a_solvesBegun = 0;
     bool a_showProcessed = true;
+    /// Whether the view's styles leave the conductors' layers out, the
+    /// processed shapes drawn in their place: stylesFor() and
+    /// showOverlays().
+    bool a_processedInPlace = false;
     bool a_showMesh = false;
     bool a_showCurrents = false;
     int a_currentsPort = 0;

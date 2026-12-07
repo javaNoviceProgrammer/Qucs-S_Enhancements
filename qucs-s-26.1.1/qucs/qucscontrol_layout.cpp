@@ -1206,14 +1206,15 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
             if (view->gridShown()) result.insert(QStringLiteral("grid"), gridSaid(*layout, view));
             if (view->lastStats().incomplete)
                 result.insert(QStringLiteral("incomplete"), tr("too much in sight: drawn in part - a smaller region draws all of it"));
-            // What is drawn over the layout, each by its name - the processed
-            // shapes, the cells, the currents, the ports and their returns -,
-            // with how many shapes and the names it labels: the ports', the
-            // terminals' (a port's lines to its returns among them).
+            // What is drawn with the layout, each by its name - the processed
+            // shapes and the model's own (beneath its picture), the cells,
+            // the currents, the ports and their returns -, with how many
+            // shapes and the names it labels: the ports', the terminals' (a
+            // port's lines to its returns among them).
             QJsonArray over;
             QStringList order;
             QHash<QString, QPair<int, QStringList>> drawn;
-            for (const LayoutView::Overlay& o : view->overlays()) {
+            for (const LayoutView::Overlay& o : view->underlays() + view->overlays()) {
                 if (!drawn.contains(o.name)) order << o.name;
                 QPair<int, QStringList>& d = drawn[o.name];
                 d.first += int(o.shapes.size());

@@ -1736,6 +1736,80 @@ private slots:
         QVERIFY(!view->picture().isNull());
     }
 
+    // Underlays (what another tab draws in the place of layers it does not
+    // draw - the RF 2.5D tab's processed shapes): beneath the layout's
+    // picture, its layers' outlines and the selection over them, not hidden
+    // under their fill as an overlay's would hide them. Part of the
+    // picture: setting them draws it again. The same on the GPU, where
+    // there is one.
+    void underlaysAreDrawnBeneathTheLayout()
+    {
+        LayoutDoc* doc = open(path("sample.gds"));
+        QVERIFY(doc != nullptr);
+        LayoutView* view = doc->view();
+        doc->setGridShown(false);
+        view->resize(640, 480);
+        view->fit();
+        view->repaint();
+        const QRectF seen = view->visibleRegion();
+        LayoutView::Overlay under;
+        under.shapes << QPolygonF(seen.adjusted(seen.width() / 20, seen.height() / 20, -seen.width() / 20, -seen.height() / 20));
+        under.fill = QColor(255, 0, 255);
+        under.name = QStringLiteral("in the layers' place");
+        // (The pixels of 1/0's outline colour, and of the selection's.)
+        const int layer = doc->layout()->layerIndex(LayerKey{1, 0});
+        QVERIFY(layer >= 0);
+        const auto count = [view](const QColor& want, int within = 0) {
+            const QImage picture = view->picture().convertToFormat(QImage::Format_RGB32);
+            int n = 0;
+            for (int y = 0; y < picture.height(); ++y)
+                for (int x = 0; x < picture.width(); ++x) {
+                    const QColor k = picture.pixelColor(x, y);
+                    n += std::abs(k.red() - want.red()) + std::abs(k.green() - want.green()) + std::abs(k.blue() - want.blue()) <= within ? 1 : 0;
+                }
+            return n;
+        };
+        const auto check = [&](const char* where) {
+            view->setUnderlays({});
+            view->setOverlays({});
+            const QColor frame = view->shownStyle(view->styles().at(layer)).frame;
+            const int bare = count(frame);
+            QVERIFY2(bare > 50, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(where)).arg(bare)));
+            const int renders = view->renders();
+            view->setUnderlays({under});
+            QCOMPARE(view->underlays().size(), 1);
+            const int beneath = count(frame);
+            const int magenta = count(under.fill);
+            if (!view->gpu()) QVERIFY(view->renders() > renders);
+            QVERIFY2(magenta > 1000, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(where)).arg(magenta)));
+            QVERIFY2(beneath > bare * 9 / 10, qPrintable(QStringLiteral("%1: %2 of %3").arg(QLatin1String(where)).arg(beneath).arg(bare)));
+            // (As an overlay it hides them: what this tells apart.)
+            view->setUnderlays({});
+            view->setOverlays({under});
+            QVERIFY2(count(frame) < bare / 2, qPrintable(QStringLiteral("%1: %2 of %3 over").arg(QLatin1String(where)).arg(count(frame)).arg(bare)));
+            view->setOverlays({});
+            view->setUnderlays({under});
+            // The selection over them.
+            const QColor highlight = view->colors().highlight;
+            click(view, view->toPixel(QPointF(11, 0.2)));
+            QVERIFY(view->selection().has_value());
+            QVERIFY2(count(highlight, 40) > 20, qPrintable(QStringLiteral("%1: %2 of %3").arg(QLatin1String(where)).arg(count(highlight, 40)).arg(highlight.name(QColor::HexArgb))));
+            QTest::keyClick(view, Qt::Key_Escape);
+            view->setUnderlays({});
+        };
+        check("CPU");
+        if (QTest::currentTestFailed()) return;
+#ifdef QUCS_GPU_VIEW
+        if (qucs_s::gpu::hindrance().isEmpty()) {
+            view->setGpu(true);
+            QVERIFY(view->gpu());
+            check("GPU");
+            view->setGpu(false);
+        }
+#endif
+        closeAll();
+    }
+
     // A click selects the shape under the pointer, said under the view;
     // clicked again where two lie, the other; Escape lets it go.
     void aClickSelectsTheShapeUnderIt()
@@ -4054,6 +4128,49 @@ private slots:
         QCOMPARE(layers->topLevelItem(0)->checkState(0), Qt::Unchecked);
     }
 
+    // A layer shown but not drawn (LayerStyle::drawn - RF 2.5D's conductors
+    // while their processed shapes are drawn in their place) left out of
+    // what the GPU is given, as a hidden one is: its shapes and its texts.
+    // (The offscreen tests draw nothing on the GPU: its flattening checked
+    // here, on the CPU; its drawing in aLayerShownOrHiddenAtOnce, where
+    // there is a GPU.)
+    void aLayerNotDrawnIsNotFlattened()
+    {
+#ifdef QUCS_GPU_VIEW
+        QString error;
+        const auto layout = read(path("sample.gds"), &error);
+        QVERIFY2(layout != nullptr, qPrintable(error));
+        const int cell = layout->mainCell();
+        const QVector<LayerStyle> styles(layout->layers.size());
+        const Flattened all = flatten(*layout, cell, 100, styles, true, 1000000);
+        int tried = 0;
+        for (int i = 0; i < layout->layers.size(); ++i) {
+            if (all.layers.at(std::size_t(i)).outlines.empty()) continue;
+            for (const bool hidden : {true, false}) {
+                QVector<LayerStyle> without = styles;
+                (hidden ? without[i].visible : without[i].drawn) = false;
+                const Flattened f = flatten(*layout, cell, 100, without, true, 1000000);
+                const QString which = QStringLiteral("%1 %2").arg(layout->layers.at(i).key.text(), hidden ? "hidden" : "not drawn");
+                QVERIFY2(f.layers.at(std::size_t(i)).outlines.empty() && f.layers.at(std::size_t(i)).fills.empty(), qPrintable(which));
+                QVERIFY2(f.shapes < all.shapes, qPrintable(which));
+                ++tried;
+            }
+        }
+        QVERIFY(tried >= 4);
+        // The texts (the sample's on 10/0).
+        const int text = layout->layerIndex(LayerKey{10, 0});
+        QVERIFY(text >= 0);
+        QVERIFY(!all.texts.isEmpty());
+        QVector<LayerStyle> untexted = styles;
+        untexted[text].drawn = false;
+        const Flattened f = flatten(*layout, cell, 100, untexted, true, 1000000);
+        QVERIFY(f.texts.size() < all.texts.size());
+        QVERIFY(std::find(f.textLayers.begin(), f.textLayers.end(), quint32(text)) == f.textLayers.end());
+#else
+        QSKIP("a build without Qt's RHI");
+#endif
+    }
+
     // A layer shown or hidden on the GPU at once: its buffers kept, hidden,
     // not drawn - none made again; one hidden from the start flattened
     // alone and added when shown. (Made again whole at each, a chip's
@@ -4126,6 +4243,47 @@ private slots:
         (void)view->canvas()->grabFramebuffer();
         QCOMPARE(view->canvas()->layersAdded(), 1);
         QCOMPARE(view->canvas()->builds(), builds);
+        // Shown but not drawn (LayerStyle::drawn - RF 2.5D's conductors
+        // while their processed shapes are drawn in their place): not
+        // drawn, as a hidden layer is not; drawn again, nothing made.
+        {
+            QVector<LayerStyle> styles = view->styles();
+            styles[0].drawn = false;
+            view->setStyles(styles);
+            (void)view->canvas()->grabFramebuffer();
+            QCOMPARE(inked(0), 0);
+            QVERIFY(inked(1) > 100);
+            styles[0].drawn = true;
+            view->setStyles(styles);
+            (void)view->canvas()->grabFramebuffer();
+            QVERIFY(inked(0) > 100);
+            QCOMPARE(view->canvas()->layersAdded(), 1);
+            QCOMPARE(view->canvas()->builds(), builds);
+        }
+        // ... and so from the start: flattened without it, added when it is
+        // drawn.
+        {
+            const QString more = path("curves_drawn.gds");
+            QVERIFY(writeCurves(more));
+            LayoutDoc* other = open(more);
+            QVERIFY(other != nullptr && other != doc);
+            other->setGridShown(false);
+            other->view()->resize(1000, 800);
+            other->view()->fit();
+            QVector<LayerStyle> styles = other->view()->styles();
+            styles[1].drawn = false;
+            other->view()->setStyles(styles);
+            other->view()->setGpu(true);
+            QVERIFY(other->view()->gpu());
+            (void)other->view()->canvas()->grabFramebuffer();
+            QCOMPARE(other->view()->canvas()->flattened().shapes, quint64(6000));
+            styles[1].drawn = true;
+            other->view()->setStyles(styles);
+            (void)other->view()->canvas()->grabFramebuffer();
+            QCOMPARE(other->view()->canvas()->layersAdded(), 1);
+            QCOMPARE(other->view()->canvas()->flattened().shapes, quint64(8000));
+            app->DocumentTab->setCurrentWidget(doc);
+        }
         // (Made again whole - the texts shown or not, as a layer shown or
         // hidden made them before -: timed, for the record.)
         t.restart();
@@ -4151,6 +4309,16 @@ private slots:
             (void)sample->view()->canvas()->grabFramebuffer();
             QCOMPARE(sample->view()->canvas()->textsDrawn(), 0);
             sample->setLayerVisible(text, true);
+            (void)sample->view()->canvas()->grabFramebuffer();
+            QVERIFY(sample->view()->canvas()->textsDrawn() > 0);
+            // ... nor one shown but not drawn.
+            QVector<LayerStyle> styles = sample->view()->styles();
+            styles[text].drawn = false;
+            sample->view()->setStyles(styles);
+            (void)sample->view()->canvas()->grabFramebuffer();
+            QCOMPARE(sample->view()->canvas()->textsDrawn(), 0);
+            styles[text].drawn = true;
+            sample->view()->setStyles(styles);
             (void)sample->view()->canvas()->grabFramebuffer();
             QVERIFY(sample->view()->canvas()->textsDrawn() > 0);
             QCOMPARE(sample->view()->canvas()->builds(), 1);

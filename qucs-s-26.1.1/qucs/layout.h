@@ -264,7 +264,13 @@ struct LayerStyle {
     QColor fill;
     Qt::BrushStyle pattern = Qt::SolidPattern;
     bool visible = true;
+    /// Shown but not drawn: read as a shown layer is - picked, snapped to,
+    /// named under a stroke - while something else is drawn in its place
+    /// (RF 2.5D's processed shapes over their conductors).
+    bool drawn = true;
     QString name;
+    /// Whether its shapes are painted.
+    bool painted() const { return visible && drawn; }
 
     /// Drawn as KLayout draws it (a .lyp's own look): the stipple for the
     /// pattern, the frame's width and dashes, transparent, crossed and

@@ -406,7 +406,14 @@ void RF25Doc::changeEvent(QEvent* event)
 {
     QFrame::changeEvent(event);
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
-        QTimer::singleShot(0, this, &RF25Doc::restyleTools);   // (once the palette has settled)
+        // (Once the palette has settled.) The overlays made again too: in
+        // the application's theme the canvas is its palette's, and what is
+        // drawn over the layout - the processed shapes' colours, the cells'
+        // ink - is told against it.
+        QTimer::singleShot(0, this, [this] {
+            restyleTools();
+            showOverlays();
+        });
 }
 
 RF25Doc::~RF25Doc()
@@ -469,7 +476,7 @@ void RF25Doc::buildUi()
     a_showProcessed = settings.value(QLatin1String(kShowProcessedKey), true).toBool();
     a_showMesh = settings.value(QLatin1String(kShowMeshKey), false).toBool();
     a_showProcessedButton = button(tr("Processed Shapes"),
-                                   tr("Draw the shapes as the processing leaves them over the layout they came from: "
+                                   tr("Draw the shapes as the processing leaves them in place of the layout's conductors: "
                                       "what the mesher is given"),
                                    "rfShowProcessed");
     a_showProcessedButton->setCheckable(true);
@@ -1365,6 +1372,12 @@ QVector<LayerStyle> RF25Doc::stylesFor(const Layout& layout) const
             const QString shown = hidden.value(stack.layers.at(at).name);
             if (shown == QLatin1String("hidden")) style.visible = false;
             else if (shown == QLatin1String("frame")) style.pattern = Qt::NoBrush;
+            // A conductor's shapes give way to the processed ones while
+            // those are drawn: the processed shapes alone, not both, one
+            // over the other. Not drawn, but read still - a stroke over
+            // them names their layer, and the drawing snaps to their corners,
+            // which are the file's.
+            if (a_processedInPlace && stack.layers.at(at).isConductor()) style.drawn = false;
         } else {
             // Not sent to the stack: drawn hollow and grey, so that what is
             // left out of the solve is plain to see.
@@ -1918,6 +1931,27 @@ void RF25Doc::setCurrentsOf(int port, int frequency)
     emit solvedChanged();
 }
 
+namespace {
+
+// Whether \a a and \a b draw the same: their shapes, colours, widths and
+// names (their labels by their texts).
+bool sameOverlays(const QList<LayoutView::Overlay>& a, const QList<LayoutView::Overlay>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (int i = 0; i < a.size(); ++i) {
+        const LayoutView::Overlay& x = a.at(i);
+        const LayoutView::Overlay& y = b.at(i);
+        if (x.name != y.name || x.line != y.line || x.fill != y.fill || x.width != y.width || x.shapes != y.shapes || x.labels.size() != y.labels.size())
+            return false;
+        for (int j = 0; j < x.labels.size(); ++j)
+            if (x.labels.at(j).text != y.labels.at(j).text || x.labels.at(j).at != y.labels.at(j).at || x.labels.at(j).towards != y.labels.at(j).towards)
+                return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void RF25Doc::showOverlays()
 {
     QList<LayoutView::Overlay> overlays;
@@ -1935,40 +1969,108 @@ void RF25Doc::showOverlays()
     const QHash<QString, QString> shown = layerVisibility(a_model);
     const auto hiddenLayer = [&shown](const QString& layer) { return shown.value(layer) == QLatin1String("hidden"); };
     const auto framedLayer = [&shown](const QString& layer) { return shown.value(layer) == QLatin1String("frame"); };
-    // The model's own shapes, as its parameters make them: filled in their
-    // layers' colours as the layout's shapes are, each named.
+    // Where a layer is in the stack (-1: not in it), and whether it is a
+    // conductor's - one the processing turns into its shapes.
+    const auto stackIndexOf = [&stack](const QString& layer) {
+        for (int i = 0; i < stack.layers.size(); ++i)
+            if (stack.layers.at(i).name == layer || stack.layers.at(i).tag == layer) return i;
+        return -1;
+    };
+    const auto conductorLayer = [&](const QString& layer) {
+        const int i = stackIndexOf(layer);
+        return i >= 0 && stack.layers.at(i).isConductor();
+    };
+    // The processed shapes drawn in place of the conductors' own: the
+    // layout's conductor layers not drawn while they are (but read), so
+    // that what is seen is what the processing made of them, not that over
+    // the shapes it came from. Processing that made none - its stack in
+    // error, say - leaves the layout's in sight. (Its styles set again only
+    // when that changes: they redraw the whole layout.)
+    const bool inPlace = a_showProcessed && a_processed != nullptr && !a_processed->conductors.isEmpty();
+    if (inPlace != a_processedInPlace) {
+        a_processedInPlace = inPlace;
+        if (a_layout && a_view->layout() == a_layout) a_view->setStyles(stylesFor(*a_layout));
+    }
+    // The processed shapes beneath the layout's picture, in the place of
+    // the conductors they are made of (LayoutView underlays): so whatever of
+    // the layout is still drawn - the layers left out of the solve, a
+    // dielectric's, its texts and its cells' frames - and the selection, the
+    // Dimensions, the cells and the ports come over them; drawn over the
+    // picture, their fill hid all of it where it lay on a conductor. The
+    // model's own shapes not among them - all of them while the processed
+    // shapes are off - over the picture, before the other overlays: beneath
+    // it, any shape of the layout's on any layer drawn hid them (the review
+    // of 9716cf5b). Each layer's from the bottom of the stack up, filled in
+    // its colour as the canvas draws the layout's shapes (made to stand out
+    // from it when the view adapts its colours - so turning the processed
+    // shapes on changes no shape's colour), hollow where the layer is
+    // framed, and outlined in that colour told against the canvas, not a
+    // tint of it - a tint of a fill is no line at all.
+    // (Filled whole, each keyhole as it is, and outlined loop by loop - its
+    //  outline and its holes -, not along the keyhole's slit: a ring showed
+    //  a line across itself, as if cut - the reviews of 27cc932c and
+    //  747a2cfd.)
+    const auto shownColourOf = [&](const QString& layer) {
+        LayerStyle style;
+        style.fill = colourOf(layer);
+        return a_view->shownStyle(style).fill;
+    };
+    using ByStack = QList<std::pair<int, QList<LayoutView::Overlay>>>;   // (each layer's, by its place in the stack)
+    ByStack under, over;
+    const auto layerOf = [&](ByStack& into, const QString& layer, const QList<QPolygonF>& shapes, const QString& name, double width) {
+        const QColor colour = shownColourOf(layer);
+        QList<LayoutView::Overlay> drawn;
+        if (!framedLayer(layer)) {
+            LayoutView::Overlay fill;
+            fill.shapes = shapes;
+            fill.fill = colour;
+            fill.name = name;
+            drawn << fill;
+        }
+        LayoutView::Overlay edges;
+        for (const QPolygonF& shape : shapes) edges.shapes += loopsOf(shape);
+        edges.line = outlineColor(colour);
+        edges.width = width;
+        edges.name = name;
+        drawn << edges;
+        into.append({stackIndexOf(layer), drawn});
+    };
+    if (inPlace) {
+        QMap<QString, QList<QPolygonF>> byLayer;
+        for (const Conductor& k : a_processed->conductors)
+            if (!hiddenLayer(k.layer)) byLayer[k.layer] << k.outline;
+        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) layerOf(under, it.key(), it.value(), tr("%1, processed").arg(it.key()), 2.0);
+    }
+    // The model's own shapes: a conductor's are among those processed, and
+    // give way to them as the layout's do.
     a_ownShapes = ownShapesOf(a_model);
     {
         QMap<QString, QList<QPolygonF>> byLayer;
         // (And the ruler and the drawing snap to them, each loop of its own -
         //  their outlines and holes, not a keyhole's slit: they are no shape
-        //  of the layout, whose cell for a model of them alone is empty.)
+        //  of the layout, whose cell for a model of them alone is empty -
+        //  drawn or not.)
         QList<QPolygonF> snapTo;
         for (const OwnShape& s : std::as_const(a_ownShapes))
             if (!hiddenLayer(s.layer)) {
-                byLayer[s.layer] << s.outline;
                 snapTo += loopsOf(s.outline);
+                if (!(inPlace && conductorLayer(s.layer))) byLayer[s.layer] << s.outline;
             }
         a_view->setSnapShapes(snapTo);
-        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) {
-            LayoutView::Overlay overlay;
-            overlay.shapes = it.value();
-            QColor fill = colourOf(it.key());
-            fill.setAlpha(150);
-            if (!framedLayer(it.key())) overlay.fill = fill;
-            overlay.name = tr("%1, the model's own shapes").arg(it.key());
-            // Their edges drawn apart, each loop its own - a ring's outline
-            // and its hole -, not along the keyhole's slit: stroked as it is,
-            // a ring showed a line across itself, as if cut (the review of
-            // 747a2cfd).
-            LayoutView::Overlay edges;
-            for (const QPolygonF& shape : it.value()) edges.shapes += loopsOf(shape);
-            edges.line = outlineColor(colourOf(it.key()));
-            edges.width = 1.0;
-            edges.name = overlay.name;
-            overlays << overlay << edges;
-        }
+        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it)
+            layerOf(over, it.key(), it.value(), tr("%1, the model's own shapes").arg(it.key()), 1.0);
     }
+    const auto byStack = [](ByStack& layers) {
+        std::stable_sort(layers.begin(), layers.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        QList<LayoutView::Overlay> all;
+        for (const auto& layer : std::as_const(layers)) all += layer.second;
+        return all;
+    };
+    const QList<LayoutView::Overlay> underlays = byStack(under);
+    overlays += byStack(over);
+    // (Set again only when they change: they draw the layout's picture
+    //  again, and this runs at every step of a drag that draws.)
+    if (!sameOverlays(underlays, a_view->underlays())) a_view->setUnderlays(underlays);
     // The Dimensions: each box, an arrow the way it moves, its By by it.
     for (const Dimension& d : dimensionsOf(a_model)) {
         LayoutView::Overlay overlay;
@@ -1981,27 +2083,6 @@ void RF25Doc::showOverlays()
         const QPointF way = d.move.isNull() ? QPointF(1, 0) : d.move;
         overlay.labels << LayoutView::Overlay::Label{d.box.center(), tr("%1: %2").arg(d.name, d.offset), way};
         overlays << overlay;
-    }
-    if (a_showProcessed && a_processed) {
-        // Each layer's own overlay, in its own colour told against the
-        // canvas, not a tint of it: the shape under the outline is drawn
-        // in that very colour, filled, and a tint of a fill is no line at
-        // all. What the processing changed is then plain against the
-        // original beneath it.
-        // (Each loop of its own - its outline and its holes -, not along a
-        //  keyhole's slit: a processed ring showed a line across itself, as
-        //  if cut - the review of 27cc932c.)
-        QMap<QString, QList<QPolygonF>> byLayer;
-        for (const Conductor& c : a_processed->conductors)
-            if (!hiddenLayer(c.layer)) byLayer[c.layer] += loopsOf(c.outline);
-        for (auto it = byLayer.constBegin(); it != byLayer.constEnd(); ++it) {
-            LayoutView::Overlay overlay;
-            overlay.shapes = it.value();
-            overlay.line = outlineColor(colourOf(it.key()));
-            overlay.width = 2.0;
-            overlay.name = tr("%1, processed").arg(it.key());
-            overlays << overlay;
-        }
     }
     if (a_showMesh && a_mesh) {
         // The cells are geometry, not metal: the canvas's own ink draws
