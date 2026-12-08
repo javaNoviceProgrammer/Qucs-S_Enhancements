@@ -69,25 +69,43 @@ std::vector<double> scaledBessels(double z, int most)
     return out;
 }
 
+/// The ways from a sample to the eight around it, in the order its links
+/// are kept: the four beside it (+x, -x, +y, -y), then the four corners.
+constexpr std::array<std::pair<int, int>, 8> kAround{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}};
+
 /// The metal's samples \a values (four floats each, interleaved) smoothed
 /// by a Gaussian of \a sigma samples within the metal: the heat equation
-/// run for sigma^2 / 2 on the samples \a near joins (eight a sample, -1
-/// where none: the four beside it, then the four corners), nothing
-/// crossing out of them - so a constant stays as it is, and nothing
-/// spreads across a gap. Its Laplacian the isotropic nine points' (4 a
-/// side, 1 a corner, over 6), whose spread is the same along every way:
-/// a strip at 45 degrees smoothed along it as far as one along x, where
-/// passes along the rows and columns reached little further than its
-/// width. exp(t L) as a sum of Chebyshev polynomials of L, its terms
-/// down to 1e-8: some 6 sigma passes over the samples, not the 2 sigma^2
+/// run for sigma^2 / 2, nothing crossing out of the metal - so a constant
+/// stays as it is, and nothing spreads across a gap. Metal sample i is
+/// \a at[i] of a grid \a width samples wide, \a index the metal sample of
+/// each of the grid's (-1: none), and \a weights its eight links' weights,
+/// twice over (nought: no link; kAround's order).
+///
+/// Its Laplacian the isotropic nine points' - 4 a side, 1 a corner, over
+/// 6 -, whose spread is the same along every way: a strip at 45 degrees
+/// smoothed along it as far as one along x, where passes along the rows
+/// and columns reached little further than its width. Where a link's
+/// neighbours are not metal - a strip's edge rows, a strip one sample wide
+/// along x or a chain of corners at 45 degrees -, the link carries what the
+/// missing ones would have, so that the spread along it is still sigma
+/// (linkWeights()). exp(t L) as a sum of Chebyshev polynomials of L, its terms
+/// down to 1e-8: some 7 sigma passes over the samples, not the 2 sigma^2
 /// of steps one at a time.
-void diffuse(std::vector<float>& values, const std::vector<int>& near, double sigma)
+void diffuse(std::vector<float>& values, const std::vector<int>& at, const std::vector<int>& index, int width,
+             const std::vector<unsigned char>& weights, double sigma)
 {
-    const int m = int(near.size() / 8);
+    const int m = int(at.size());
     if (m == 0) return;
-    // (Its spectrum within [-lambda, 0]: Gershgorin's, (4 * 4 + 4) / 6
-    //  each way at most.)
-    constexpr double lambda = 40.0 / 6;
+    // (Its spectrum within [-lambda, 0]: Gershgorin's, twice the largest
+    //  sum of a sample's weights, over 6.)
+    std::vector<float> total(size_t(m), 0.f);
+    float most = 0;
+    for (int i = 0; i < m; ++i) {
+        for (int k = 0; k < 8; ++k) total[size_t(i)] += 0.5f * weights[size_t(i) * 8 + k];
+        most = std::max(most, total[size_t(i)]);
+    }
+    if (!(most > 0)) return;
+    const double lambda = 2.0 * most / 6;
     const double t = sigma * sigma / 2, z = t * lambda / 2;
     int degree = int(std::ceil(std::sqrt(2 * z * std::log(1e7)))) + 10;
     std::vector<double> c = scaledBessels(z, degree);
@@ -98,47 +116,89 @@ void diffuse(std::vector<float>& values, const std::vector<int>& near, double si
     double sum = 0;
     for (int k = 0; k <= degree; ++k) sum += c[size_t(k)];
     for (int k = 0; k <= degree; ++k) c[size_t(k)] /= sum;
-    std::vector<float> weight(size_t(m), 0.f);
+    // (Each link's sample, found once: eight lookups of the grid a pass
+    //  cost half as much again as the passes themselves.)
+    std::vector<int> near(size_t(m) * 8, -1);
     for (int i = 0; i < m; ++i)
         for (int k = 0; k < 8; ++k)
-            if (near[size_t(i) * 8 + k] >= 0) weight[size_t(i)] += k < 4 ? 4.f : 1.f;
+            if (weights[size_t(i) * 8 + k] != 0)
+                near[size_t(i) * 8 + k] = index[size_t(at[size_t(i)] + qsizetype(kAround[size_t(k)].second) * width + kAround[size_t(k)].first)];
     // X = I + (2 / lambda) L, its spectrum within [-1, 1]; exp(t L) =
-    // e^(-z) exp(z X) = sum of c_k T_k(X).
+    // e^(-z) exp(z X) = sum of c_k T_k(X). Each pass: into = X from, less
+    // minus's where it is given - T_(k+1) = 2 X T_k - T_(k-1), written over
+    // T_(k-1), each sample reading its own alone -, and c times it added
+    // to the sum.
     const float scale = float(2 / lambda / 6);
-    // (Each pass: into = X from, less minus's where it is given - T_(k+1) =
-    //  2 X T_k - T_(k-1) -, and c times it added to the sum, all at once.)
     std::vector<float> result(values.size());
-    const auto pass = [&](const std::vector<float>& from, std::vector<float>& into, const std::vector<float>* minus, float c) {
+    const auto pass = [&](const std::vector<float>& from, std::vector<float>& into, bool minus, float coefficient) {
         qucs_s::fem::detail::parallelFor(m, [&](int begin, int end) {
             for (int i = begin; i < end; ++i) {
-                const int* n = near.data() + size_t(i) * 8;
+                const unsigned char* w = weights.data() + size_t(i) * 8;
                 const float* own = from.data() + size_t(i) * 4;
                 float acc[4] = {0, 0, 0, 0};
                 for (int k = 0; k < 8; ++k) {
-                    if (n[k] < 0) continue;
-                    const float w = k < 4 ? 4.f : 1.f;
-                    const float* other = from.data() + size_t(n[k]) * 4;
-                    for (int q = 0; q < 4; ++q) acc[q] += w * other[q];
+                    if (w[k] == 0) continue;
+                    const float weight = 0.5f * w[k];
+                    const float* other = from.data() + size_t(near[size_t(i) * 8 + k]) * 4;
+                    for (int q = 0; q < 4; ++q) acc[q] += weight * other[q];
                 }
                 float* out = into.data() + size_t(i) * 4;
                 float* sum = result.data() + size_t(i) * 4;
                 for (int q = 0; q < 4; ++q) {
-                    const float x = own[q] + scale * (acc[q] - weight[size_t(i)] * own[q]);
-                    out[q] = minus != nullptr ? 2 * x - (*minus)[size_t(i) * 4 + q] : x;
-                    sum[q] += c * out[q];
+                    const float x = own[q] + scale * (acc[q] - total[size_t(i)] * own[q]);
+                    out[q] = minus ? 2 * x - out[q] : x;
+                    sum[q] += coefficient * out[q];
                 }
             }
         });
     };
-    std::vector<float> before = values, now(values.size()), next(values.size());
-    for (size_t i = 0; i < values.size(); ++i) result[i] = float(c[0]) * before[i];
-    if (degree >= 1) pass(before, now, nullptr, float(c[1]));
+    std::vector<float> before = std::move(values), now(before.size());
+    for (size_t i = 0; i < before.size(); ++i) result[i] = float(c[0]) * before[i];
+    if (degree >= 1) pass(before, now, false, float(c[1]));
     for (int k = 2; k <= degree; ++k) {
-        pass(now, next, &before, float(c[size_t(k)]));
+        pass(now, before, true, float(c[size_t(k)]));
         std::swap(before, now);
-        std::swap(now, next);
     }
     values = std::move(result);
+}
+
+/// The weights of the links \a links gives (a bit a way, kAround's order) of
+/// metal sample i, at[i] of the grid, twice over: 4 a side and 1 a corner,
+/// the nine points' - and where its neighbours are not metal, what they
+/// would have carried along the link. A side's link gains half for each of
+/// the four beside its two ends, across it, that is not joined (a strip
+/// one sample wide along x: 6, so its spread along it is the plane's; an
+/// edge row's: 5, with its corners inwards the same). A corner's gains one
+/// for each of the two it goes round that is not joined to both its ends
+/// (a chain of corners at 45 degrees: 3). Each the same from either end.
+std::vector<unsigned char> linkWeights(const std::vector<unsigned char>& links, const std::vector<int>& at, const std::vector<int>& index,
+                                       int width)
+{
+    const int m = int(at.size());
+    std::vector<unsigned char> out(size_t(m) * 8, 0);
+    const auto linked = [&](int i, int k) { return i >= 0 && (links[size_t(i)] >> k & 1) != 0; };
+    const auto neighbour = [&](int i, int k) {
+        return index[size_t(at[size_t(i)] + qsizetype(kAround[size_t(k)].second) * width + kAround[size_t(k)].first)];
+    };
+    for (int i = 0; i < m; ++i)
+        for (int k = 0; k < 8; ++k) {
+            if (!linked(i, k)) continue;
+            const int j = neighbour(i, k);
+            if (k < 4) {
+                // (Across a link along x, the ways along y; and the other way.)
+                const int a = k < 2 ? 2 : 0, b = a + 1;
+                const int missing = !linked(i, a) + !linked(i, b) + !linked(j, a) + !linked(j, b);
+                out[size_t(i) * 8 + k] = static_cast<unsigned char>(8 + missing);
+            } else {
+                // (The two it goes round: along its x, then its y; and along
+                //  its y, then its x.)
+                const int dx = kAround[size_t(k)].first > 0 ? 0 : 1, dy = kAround[size_t(k)].second > 0 ? 2 : 3;
+                const int viaX = linked(i, dx) ? neighbour(i, dx) : -1, viaY = linked(i, dy) ? neighbour(i, dy) : -1;
+                const int missing = !(viaX >= 0 && linked(viaX, dy)) + !(viaY >= 0 && linked(viaY, dx));
+                out[size_t(i) * 8 + k] = static_cast<unsigned char>(2 + 2 * missing);
+            }
+        }
+    return out;
 }
 
 } // namespace
@@ -375,9 +435,27 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
     };
     const double asked = step;
     // (Smoothed, no finer than a part of its sigma: what is finer it
-    //  smooths away, and its cost grows with sigma in samples.)
-    const bool bySmoothing = how.smoothing > 0 && how.smoothing / step > kMostSigmaSamples;
-    if (bySmoothing) step = how.smoothing / kMostSigmaSamples;
+    //  smooths away, and its cost grows with sigma in samples - but two
+    //  samples kept across the narrowest metal, along which it would not
+    //  reach as far, where a few times more passes do it.)
+    double narrowest = mesh.narrowest;
+    if (!(narrowest > 0))
+        for (const QString& layer : std::as_const(order))
+            for (const int c : byLayer.value(layer)) {
+                const QRectF box = mesh.cells.at(c).outline.boundingRect();
+                const double shorter = std::min(box.width(), box.height()), longer = std::max(box.width(), box.height());
+                const double thin = mesh.cells.at(c).area > 0 && longer > 0 ? std::min(shorter, mesh.cells.at(c).area / longer) : shorter;
+                if (thin > 0 && (!(narrowest > 0) || thin < narrowest)) narrowest = thin;
+            }
+    bool bySmoothing = false;
+    if (how.smoothing > 0 && how.smoothing / step > kMostSigmaSamples) {
+        double coarse = how.smoothing / kMostSigmaSamples;
+        if (narrowest > 0) coarse = std::min(coarse, std::max(narrowest / 2, how.smoothing / kMostSigmaSamplesNarrow));
+        if (coarse > step) {
+            step = coarse;
+            bySmoothing = true;
+        }
+    }
     const double smoothed = step;
     for (int i = 0; i < 60 && samplesAt(step) > kMostCurrentSamples; ++i)
         step *= std::max(1.01, std::sqrt(double(samplesAt(step)) / kMostCurrentSamples));
@@ -393,13 +471,21 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
                          .arg(kMostCurrentSamples);
     else if (bySmoothing)
         out.notes << (how.resolution > 0
-                          ? tr("The current density is sampled every %1 µm, not the %2 µm asked: a %3th of the smoothing's sigma, finer "
-                               "than which it smooths away.")
-                          : tr("The current density is sampled every %1 µm, not a thousandth of the layout's side (%2 µm): a %3th of "
-                               "the smoothing's sigma, finer than which it smooths away."))
+                          ? tr("The current density is sampled every %1 µm, not the %2 µm asked: the smoothing's sigma over %3 samples, "
+                               "finer than which it smooths away.")
+                          : tr("The current density is sampled every %1 µm, not a thousandth of the layout's side (%2 µm): the "
+                               "smoothing's sigma over %3 samples, finer than which it smooths away."))
                          .arg(step, 0, 'g', 3)
                          .arg(asked, 0, 'g', 3)
-                         .arg(kMostSigmaSamples);
+                         .arg(how.smoothing / step, 0, 'g', 3);
+    // (Fewer than two samples across a strip, and the smoothing along it
+    //  falls short of its sigma - where it is a sample or less wide at an
+    //  angle, a long way short: said.)
+    if (how.smoothing > 0 && narrowest > 0 && step > narrowest / 2 * (1 + 1e-9))
+        out.notes << tr("The narrowest metal, %1 µm, has fewer than two samples across at %2 µm: along it the smoothing reaches less "
+                        "far than its sigma.")
+                         .arg(narrowest, 0, 'g', 3)
+                         .arg(step, 0, 'g', 3);
     // (The cells a run joins: the current's own paths, which the smoothing
     //  follows.)
     QSet<quint64> joined;
@@ -472,32 +558,30 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
         const double sigma = how.smoothing / step;
         if (how.smoothing > 0 && sigma >= 0.5) {
             std::vector<int> index(size_t(n), -1);
-            std::vector<qsizetype> metal;
+            std::vector<int> metal;
             for (qsizetype s = 0; s < n; ++s)
                 if (owner[size_t(s)] >= 0) {
                     index[size_t(s)] = int(metal.size());
-                    metal.push_back(s);
+                    metal.push_back(int(s));
                 }
             const int m = int(metal.size());
             const auto joinedCells = [&](int a, int b) { return a == b || joined.contains(pairKey(a, b)); };
-            std::vector<int> near(size_t(m) * 8, -1);
-            static constexpr std::array<std::pair<int, int>, 8> around{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}};
+            std::vector<unsigned char> links(size_t(m), 0);
             for (int i = 0; i < m; ++i) {
-                const qsizetype s = metal[size_t(i)];
-                const int x = int(s % w), y = int(s / w), own = owner[size_t(s)];
+                const int x = metal[size_t(i)] % w, y = metal[size_t(i)] / w, own = owner[size_t(metal[size_t(i)])];
                 for (int k = 0; k < 8; ++k) {
-                    const int nx = x + around[size_t(k)].first, ny = y + around[size_t(k)].second;
+                    const int nx = x + kAround[size_t(k)].first, ny = y + kAround[size_t(k)].second;
                     if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                    const qsizetype t = qsizetype(ny) * w + nx;
-                    const int other = owner[size_t(t)];
+                    const int other = owner[size_t(qsizetype(ny) * w + nx)];
                     if (other < 0 || !joinedCells(own, other)) continue;
-                    near[size_t(i) * 8 + k] = index[size_t(t)];
+                    links[size_t(i)] = static_cast<unsigned char>(links[size_t(i)] | (1 << k));
                 }
             }
+            const std::vector<unsigned char> weights = linkWeights(links, metal, index, w);
             std::vector<float> values(size_t(m) * 4);
             for (int i = 0; i < m; ++i)
                 for (int q = 0; q < 4; ++q) values[size_t(i) * 4 + q] = channel[size_t(q)][size_t(metal[size_t(i)])];
-            diffuse(values, near, sigma);
+            diffuse(values, metal, index, w, weights, sigma);
             for (int i = 0; i < m; ++i)
                 for (int q = 0; q < 4; ++q) channel[size_t(q)][size_t(metal[size_t(i)])] = values[size_t(i) * 4 + q];
         }

@@ -133,6 +133,9 @@ constexpr int kCurrentSamplesAcross = 1000;
 /// it (what is finer it smooths away), so that its cost, which grows with
 /// sigma in samples, stays within bounds.
 constexpr int kMostSigmaSamples = 24;
+/// The most it spans where two samples are kept across the narrowest
+/// metal (Mesh::narrowest) at a finer step than kMostSigmaSamples gives.
+constexpr int kMostSigmaSamplesNarrow = 48;
 CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QList<Complex>& runs, const CurrentDrawing& how,
                               const QSet<QString>& leftOut = {});
 

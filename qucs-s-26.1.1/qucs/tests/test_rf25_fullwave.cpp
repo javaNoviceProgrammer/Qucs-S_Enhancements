@@ -3270,8 +3270,29 @@ private slots:
         how.smoothing = 20;
         const rf::CurrentPicture wide = rf::currentPicture(mesh, solved, runs, how);
         QVERIFY2(std::abs(wide.step - 20.0 / rf::kMostSigmaSamples) < 1e-9, qPrintable(QString::number(wide.step)));
-        QVERIFY2(wide.notes.join(QLatin1Char(' ')).contains(QStringLiteral("not the 0.5 µm asked: a 24th of the smoothing's sigma")),
+        QVERIFY2(wide.notes.join(QLatin1Char(' ')).contains(QStringLiteral("not the 0.5 µm asked: the smoothing's sigma over 24 samples")),
                  qPrintable(wide.notes.join(QLatin1Char(' '))));
+        // (None asked: a thousandth of its 50 µm side, coarsened the same.)
+        how.resolution = 0;
+        const rf::CurrentPicture chosen = rf::currentPicture(mesh, solved, runs, how);
+        QVERIFY2(std::abs(chosen.step - 20.0 / rf::kMostSigmaSamples) < 1e-9, qPrintable(QString::number(chosen.step)));
+        QVERIFY2(chosen.notes.join(QLatin1Char(' ')).contains(
+                     QStringLiteral("not a thousandth of the layout's side (0.05 µm): the smoothing's sigma over 24 samples")),
+                 qPrintable(chosen.notes.join(QLatin1Char(' '))));
+        // (Its narrowest metal, the corner's 2 µm, kept two samples across:
+        //  a sigma of 40 µm sampled every 1 µm, not every 1.67.)
+        how.smoothing = 40;
+        const rf::CurrentPicture kept = rf::currentPicture(mesh, solved, runs, how);
+        QCOMPARE(kept.step, 1.0);
+        QVERIFY2(!kept.notes.join(QLatin1Char(' ')).contains(QStringLiteral("fewer than two samples across")),
+                 qPrintable(kept.notes.join(QLatin1Char(' '))));
+        // (But no finer than kMostSigmaSamplesNarrow of its sigma: 100 µm
+        //  every 2.08, the corner short of two samples across, and said.)
+        how.smoothing = 100;
+        const rf::CurrentPicture beyond = rf::currentPicture(mesh, solved, runs, how);
+        QVERIFY2(std::abs(beyond.step - 100.0 / rf::kMostSigmaSamplesNarrow) < 1e-9, qPrintable(QString::number(beyond.step)));
+        QVERIFY2(beyond.notes.join(QLatin1Char(' ')).contains(QStringLiteral("The narrowest metal, 2 µm, has fewer than two samples across")),
+                 qPrintable(beyond.notes.join(QLatin1Char(' '))));
     }
 
     // The smoothing is the same along every way: a strip 2 µm wide of ten
@@ -3343,9 +3364,11 @@ private slots:
     }
 
     // And it is a Gaussian of its sigma: a strip of ten 10 µm cells drawn
-    // flat - 1 A/m to x 40, 1.5 and 2.5 in the two middle cells, 3 from x
-    // 60 -, smoothed by 5 µm, is its steps each under the error function
-    // of that sigma, to a few thousandths.
+    // flat - nothing to x 40, 0.5 and 1.5 A/m in the two middle cells, 2
+    // from x 60 -, smoothed by 5 µm (10 samples) and by 1 µm (2), is its
+    // steps each under the error function of that sigma: to a few
+    // thousandths, and four to five sigma below them - where a scale of
+    // decibels draws its lower decades - within 30 %.
     void theSmoothingIsAGaussianOfItsSigma()
     {
         rf::Mesh mesh;
@@ -3366,19 +3389,164 @@ private slots:
             f.width = 10e-6;
             solved.geometry << f;
             solved.ends << QPair<int, int>(i, i + 1);
-            runs << rf::Complex((i < 4 ? 1 : i == 4 ? 2 : 3) * f.width, 0);
+            runs << rf::Complex((i < 4 ? 0 : i == 4 ? 1 : 2) * f.width, 0);
+        }
+        const auto phi = [](double u) { return 0.5 * std::erfc(-u / std::sqrt(2.0)); };
+        for (const double sigma : {5.0, 1.0}) {
+            rf::CurrentDrawing how;
+            how.smoothing = sigma;
+            how.resolution = 0.5;
+            const rf::CurrentPicture p = rf::currentPicture(mesh, solved, runs, how);
+            const rf::CurrentRaster& r = p.layers.first();
+            const auto expected = [&](double x) { return 0.5 * phi((x - 40) / sigma) + phi((x - 50) / sigma) + 0.5 * phi((x - 60) / sigma); };
+            const auto drawn = [&](double x) { return double(r.values.at(qsizetype(10) * r.width + qsizetype((x - r.box.left()) / r.step))); };
+            // (At a sample's middle.)
+            const auto middleOf = [&](double x) { return r.box.left() + (std::floor((x - r.box.left()) / r.step) + 0.5) * r.step; };
+            for (const double u : {-1.95, -0.45, 0.25, 1.05})
+                for (const double edge : {40.0, 50.0, 60.0}) {
+                    const double x = middleOf(edge + u * sigma);
+                    QVERIFY2(std::abs(drawn(x) - expected(x)) < (sigma > 2 ? 3e-3 : 1e-2),
+                             qPrintable(QStringLiteral("sigma %1, %2: %3, not %4").arg(sigma).arg(x).arg(drawn(x)).arg(expected(x))));
+                }
+            // (Four to five sigma below the first step, its tail - a
+            //  millionth of the step at five - within 30 %, where a series
+            //  cut short draws nothing; of ten samples' sigma, as at two
+            //  the lattice's own tail is several times heavier.)
+            if (sigma < 2) continue;
+            for (const double u : {-3.95, -4.45, -4.95}) {
+                const double x = middleOf(40 + u * sigma);
+                QVERIFY2(std::abs(drawn(x) - expected(x)) < 0.3 * expected(x),
+                         qPrintable(QStringLiteral("sigma %1, %2: %3, not %4").arg(sigma).arg(x).arg(drawn(x)).arg(expected(x))));
+            }
+        }
+    }
+
+    // A strip one sample wide - along x, and at 45 degrees a chain of
+    // samples that touch at their corners alone - smoothed along it as far
+    // as the plane: each link carries what its missing neighbours would
+    // have (its spread was sqrt(2/3) of sigma along x and sqrt(1/3) at 45
+    // degrees).
+    void theSmoothingReachesAlongAStripASampleWide()
+    {
+        for (const bool diagonal : {false, true}) {
+            rf::Mesh mesh;
+            rf::FullWave solved;
+            QList<rf::Complex> runs;
+            const int cells = diagonal ? 71 : 100;
+            for (int k = 0; k < cells; ++k) {
+                rf::MeshCell c;
+                c.layer = QStringLiteral("M1");
+                c.outline = QPolygonF(QRectF(k, diagonal ? k : 0, 1, 1));
+                c.centre = c.outline.boundingRect().center();
+                c.area = 1;
+                mesh.cells << c;
+            }
+            const int middle = cells / 2;
+            for (int k = 0; k + 1 < cells; ++k) {
+                rf::Filament f;
+                f.from = mesh.cells.at(k).centre * 1e-6;
+                f.to = mesh.cells.at(k + 1).centre * 1e-6;
+                f.width = 1e-6;
+                solved.geometry << f;
+                solved.ends << QPair<int, int>(k, k + 1);
+                runs << rf::Complex((k < middle ? 1 : 3) * f.width, 0);
+            }
+            rf::CurrentDrawing how;
+            how.resolution = 1;
+            const rf::CurrentPicture sharp = rf::currentPicture(mesh, solved, runs, how);
+            how.smoothing = 10;
+            const rf::CurrentPicture p = rf::currentPicture(mesh, solved, runs, how);
+            const rf::CurrentRaster& r = p.layers.first();
+            const auto valueOf = [&](const rf::CurrentRaster& raster, int k) {
+                const QPointF at = mesh.cells.at(k).centre;
+                return double(raster.values.at(qsizetype((at.y() - raster.box.top()) / raster.step) * raster.width
+                                               + qsizetype((at.x() - raster.box.left()) / raster.step)));
+            };
+            // (Along it, s from the middle cell's centre: its cells' own
+            //  values below, in the middle and above - steps at its two
+            //  edges, a link apart -, each under the error function.)
+            const double low = valueOf(sharp.layers.first(), 0), mid = valueOf(sharp.layers.first(), middle),
+                         high = valueOf(sharp.layers.first(), cells - 1);
+            QVERIFY(high > mid && mid > low && low > 0);
+            const double link = diagonal ? std::sqrt(2.0) : 1.0;
+            const auto phi = [](double u) { return 0.5 * std::erfc(-u / std::sqrt(2.0)); };
+            for (const int k : {middle - 15, middle - 6, middle - 2, middle + 3, middle + 9}) {
+                const double s = (k - middle) * link;
+                const double expected = low + (mid - low) * phi((s + link / 2) / 10) + (high - mid) * phi((s - link / 2) / 10);
+                const double drawn = valueOf(r, k);
+                QVERIFY2(std::abs(drawn - expected) < 0.01 * high,
+                         qPrintable(QStringLiteral("%1, %2 µm along: %3, not %4").arg(diagonal ? "at 45 degrees" : "along x").arg(s).arg(drawn).arg(expected)));
+            }
+            // (Narrower than two samples: said.)
+            QVERIFY2(p.notes.join(QLatin1Char(' ')).contains(QStringLiteral("The narrowest metal, 1 µm, has fewer than two samples across")),
+                     qPrintable(p.notes.join(QLatin1Char(' '))));
+        }
+    }
+
+    // What the smoothing spreads it keeps, where a strip narrows - each
+    // link carrying the same from either end: a strip 4 µm wide, then 1,
+    // then 2, of cells along x, its currents along x and unequal. The sum
+    // of |Jx| over its samples, all of them along +x, is the sharp one's.
+    // And the narrowest metal of a slanted cell is its width across, not
+    // its box's shorter side.
+    void theSmoothingKeepsWhatItSpreadsWhereAStripNarrows()
+    {
+        rf::Mesh mesh;
+        rf::FullWave solved;
+        QList<rf::Complex> runs;
+        const auto cell = [&](QRectF box) {
+            rf::MeshCell c;
+            c.layer = QStringLiteral("M1");
+            c.outline = QPolygonF(box);
+            c.centre = box.center();
+            c.area = box.width() * box.height();
+            mesh.cells << c;
+        };
+        for (int k = 0; k < 6; ++k) cell(QRectF(4 * k, 0, 4, 4));
+        for (int k = 0; k < 12; ++k) cell(QRectF(24 + k, 0, 1, 1));
+        for (int k = 0; k < 6; ++k) cell(QRectF(36 + 2 * k, 0, 2, 2));
+        for (int k = 0; k + 1 < int(mesh.cells.size()); ++k) {
+            rf::Filament f;
+            f.from = mesh.cells.at(k).centre * 1e-6;
+            f.to = mesh.cells.at(k + 1).centre * 1e-6;
+            f.width = std::min(mesh.cells.at(k).outline.boundingRect().height(), mesh.cells.at(k + 1).outline.boundingRect().height()) * 1e-6;
+            solved.geometry << f;
+            solved.ends << QPair<int, int>(k, k + 1);
+            runs << rf::Complex((1 + k % 3) * f.width, 0);
         }
         rf::CurrentDrawing how;
-        how.smoothing = 5;
+        how.quantity = rf::CurrentDrawing::AlongX;
         how.resolution = 0.5;
-        const rf::CurrentPicture p = rf::currentPicture(mesh, solved, runs, how);
-        const rf::CurrentRaster& r = p.layers.first();
-        const auto phi = [](double u) { return 0.5 * (1 + std::erf(u / std::sqrt(2.0))); };
-        for (const double x : {35.25, 42.75, 47.75, 50.25, 52.75, 57.25, 64.75}) {
-            const double expected = 1 + 0.5 * phi((x - 40) / 5) + phi((x - 50) / 5) + 0.5 * phi((x - 60) / 5);
-            const double drawn = r.values.at(qsizetype(10) * r.width + qsizetype((x - r.box.left()) / r.step));
-            QVERIFY2(std::abs(drawn - expected) < 3e-3, qPrintable(QStringLiteral("%1: %2, not %3").arg(x).arg(drawn).arg(expected)));
-        }
+        const auto sumOf = [](const rf::CurrentPicture& p) {
+            double sum = 0;
+            for (const float v : p.layers.first().values)
+                if (!std::isnan(v)) sum += v;
+            return sum;
+        };
+        const double sharp = sumOf(rf::currentPicture(mesh, solved, runs, how));
+        how.smoothing = 3;
+        const double smooth = sumOf(rf::currentPicture(mesh, solved, runs, how));
+        QVERIFY2(sharp > 0 && std::abs(smooth - sharp) < 1e-5 * sharp, qPrintable(QStringLiteral("%1, not %2").arg(smooth).arg(sharp)));
+
+        // (A parallelogram 20 µm high leaning 20 across, 1 µm wide along
+        //  x: 0.707 µm across, its area over its box's longer side 0.952.)
+        rf::Mesh slanted;
+        rf::MeshCell c;
+        c.layer = QStringLiteral("M1");
+        c.outline = QPolygonF({QPointF(0, 0), QPointF(1, 0), QPointF(21, 20), QPointF(20, 20)});
+        c.centre = QPointF(10.5, 10);
+        c.area = 20;
+        slanted.cells << c;
+        c.outline = QPolygonF(QRectF(30, 0, 40, 40));
+        c.centre = QPointF(50, 20);
+        c.area = 1600;
+        slanted.cells << c;
+        rf::CurrentDrawing smoothed;
+        smoothed.resolution = 1;
+        smoothed.smoothing = 2;
+        const rf::CurrentPicture p = rf::currentPicture(slanted, rf::FullWave(), {}, smoothed);
+        QVERIFY2(p.notes.join(QLatin1Char(' ')).contains(QStringLiteral("The narrowest metal, 0.952 µm, has fewer than two samples across")),
+                 qPrintable(p.notes.join(QLatin1Char(' '))));
     }
 
     // Where the sampling's edge cases fall, each on cells made by hand:
