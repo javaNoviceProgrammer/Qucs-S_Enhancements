@@ -5000,6 +5000,29 @@ private slots:
         w.asymmetry = 5e-6;
         QVERIFY2(RF25Doc::reciprocityNote(w).startsWith(QStringLiteral("Reciprocal: Z is symmetric to 5e-06 of its largest term, within 1e-05 - the compressed")),
                  qPrintable(RF25Doc::reciprocityNote(w)));
+        // (Its GMRES residual above its tolerance: ten times that, not the
+        //  tolerance's.)
+        w.residual = 3e-6;
+        QCOMPARE(rf::reciprocalWithin(w, &of), 3e-5);
+        w.asymmetry = 2e-5;
+        QVERIFY2(RF25Doc::reciprocityNote(w).startsWith(QStringLiteral("Reciprocal: Z is symmetric to 2e-05 of its largest term, within 3e-05")),
+                 qPrintable(RF25Doc::reciprocityNote(w)));
+        w.residual = 0;
+        // (Compressed and de-embedded: the larger of the two, and both
+        //  named - a coarse compression's ten times above the strips' 1e-4,
+        //  a fine one's below it.)
+        w.zSolved = {{}, {}};
+        w.tolerance = 1e-4;
+        QCOMPARE(rf::reciprocalWithin(w, &of), 1e-3);
+        QCOMPARE(of, QStringLiteral("the compressed solve's tolerance and residual, ten times; a de-embedding's strips and the structure's own "
+                                    "feed, which differ in the fourth place"));
+        w.tolerance = 1e-6;
+        QCOMPARE(rf::reciprocalWithin(w, &of), 1e-4);
+        QVERIFY2(of.startsWith(QStringLiteral("the compressed solve's tolerance")) && of.contains(QStringLiteral("; a de-embedding's strips")),
+                 qPrintable(of));
+        QVERIFY2(RF25Doc::reciprocityNote(w).startsWith(QStringLiteral("Reciprocal: S is symmetric to 2e-05 of its largest term, within 0.0001 - the compressed")),
+                 qPrintable(RF25Doc::reciprocityNote(w)));
+        w.zSolved.clear();
         w.compressed = false;
         w.gain = 0;
         QVERIFY(RF25Doc::passivityNote(w).startsWith(QStringLiteral("Passive:")));
@@ -5654,6 +5677,12 @@ private slots:
         QVERIFY2(w != nullptr && w->ok() && w->compressed, qPrintable(doc->solveProblem()));
         QCOMPARE(rf::textOf(*doc->model().root.child(QStringLiteral("rf_study")), QStringLiteral("matrix")), QStringLiteral("automatic"));
         QVERIFY2(says(w->lines, "The system held compressed"), qPrintable(w->lines.join(" | ")));
+        // (Its account's reciprocity line the tab's own: held to the
+        //  compression's tolerance, and saying so - not to a dense solve's
+        //  rounding.)
+        QVERIFY2(doc->fullWaveSummary().contains(RF25Doc::reciprocityNote(*w))
+                     && says(doc->fullWaveSummary(), "the compressed solve's tolerance and residual"),
+                 qPrintable(doc->fullWaveSummary().join(" | ")));
         for (int k = 0; k < w->frequencies.size(); ++k)
             for (int i = 0; i < 2; ++i)
                 for (int j = 0; j < 2; ++j) QVERIFY(std::abs(w->s[k][i][j] - dense->s[k][i][j]) < 2e-6);
@@ -5908,6 +5937,10 @@ private slots:
         QVERIFY(doc->waitForSolved(300000));
         QVERIFY2(doc->fullWave() != nullptr && doc->fullWave()->ok(), qPrintable(doc->solveProblem()));
         QVERIFY2(says(doc->fullWaveSummary(), "P1 de-embedded") && says(doc->fullWaveSummary(), " in from its edge"),
+                 qPrintable(doc->fullWaveSummary().join(" | ")));
+        // (Its reciprocity held to the de-embedding's 1e-4, the strips named.)
+        QVERIFY2(doc->fullWaveSummary().contains(RF25Doc::reciprocityNote(*doc->fullWave()))
+                     && says(doc->fullWaveSummary(), "a de-embedding's strips and the structure's own feed"),
                  qPrintable(doc->fullWaveSummary().join(" | ")));
         QVERIFY(doc->fullWave()->deembedding.value(0).done && !doc->fullWave()->deembedding.value(1).done);
         QCOMPARE(doc->fullWave()->deembedding.value(0).shift, 20e-6);
