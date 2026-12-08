@@ -5934,7 +5934,7 @@ private slots:
             QCOMPARE(drawnBands(), bandsOf(waveCells, 24, true, 3));
             // (No arrows: none said.)
             QVERIFY2(!doc->currentsSaid().contains(QStringLiteral("The arrows")), qPrintable(doc->currentsSaid()));
-            // (Two decades, not three.)
+            // (A decade and a half, not three.)
             QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("decades"), QStringLiteral("1.5")); },
                                   QStringLiteral("decades")));
             QCOMPARE(drawnBands(), bandsOf(waveCells, 24, true, 1.5));
