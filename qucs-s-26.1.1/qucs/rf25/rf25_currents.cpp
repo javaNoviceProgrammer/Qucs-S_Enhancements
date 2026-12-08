@@ -123,6 +123,15 @@ void diffuse(std::vector<float>& values, const std::vector<int>& at, const std::
         for (int k = 0; k < 8; ++k)
             if (weights[size_t(i) * 8 + k] != 0)
                 near[size_t(i) * 8 + k] = index[size_t(at[size_t(i)] + qsizetype(kAround[size_t(k)].second) * width + kAround[size_t(k)].first)];
+    // (A sample with all eight links at the nine points' own weights - the
+    //  metal's inside, nearly all of it - takes them as constants: read a
+    //  link at a time, they cost a fifth more.)
+    std::vector<unsigned char> plain(size_t(m), 0);
+    for (int i = 0; i < m; ++i) {
+        bool all = true;
+        for (int k = 0; k < 8 && all; ++k) all = weights[size_t(i) * 8 + k] == (k < 4 ? 8 : 2);
+        plain[size_t(i)] = all ? 1 : 0;
+    }
     // X = I + (2 / lambda) L, its spectrum within [-1, 1]; exp(t L) =
     // e^(-z) exp(z X) = sum of c_k T_k(X). Each pass: into = X from, less
     // minus's where it is given - T_(k+1) = 2 X T_k - T_(k-1), written over
@@ -133,14 +142,23 @@ void diffuse(std::vector<float>& values, const std::vector<int>& at, const std::
     const auto pass = [&](const std::vector<float>& from, std::vector<float>& into, bool minus, float coefficient) {
         qucs_s::fem::detail::parallelFor(m, [&](int begin, int end) {
             for (int i = begin; i < end; ++i) {
-                const unsigned char* w = weights.data() + size_t(i) * 8;
                 const float* own = from.data() + size_t(i) * 4;
+                const int* n = near.data() + size_t(i) * 8;
                 float acc[4] = {0, 0, 0, 0};
-                for (int k = 0; k < 8; ++k) {
-                    if (w[k] == 0) continue;
-                    const float weight = 0.5f * w[k];
-                    const float* other = from.data() + size_t(near[size_t(i) * 8 + k]) * 4;
-                    for (int q = 0; q < 4; ++q) acc[q] += weight * other[q];
+                if (plain[size_t(i)] != 0) {
+                    const float *a = from.data() + size_t(n[0]) * 4, *b = from.data() + size_t(n[1]) * 4,
+                                *c2 = from.data() + size_t(n[2]) * 4, *d = from.data() + size_t(n[3]) * 4,
+                                *e = from.data() + size_t(n[4]) * 4, *f = from.data() + size_t(n[5]) * 4,
+                                *g = from.data() + size_t(n[6]) * 4, *h2 = from.data() + size_t(n[7]) * 4;
+                    for (int q = 0; q < 4; ++q) acc[q] = 4 * (a[q] + b[q] + c2[q] + d[q]) + (e[q] + f[q] + g[q] + h2[q]);
+                } else {
+                    const unsigned char* w = weights.data() + size_t(i) * 8;
+                    for (int k = 0; k < 8; ++k) {
+                        if (w[k] == 0) continue;
+                        const float weight = 0.5f * w[k];
+                        const float* other = from.data() + size_t(n[k]) * 4;
+                        for (int q = 0; q < 4; ++q) acc[q] += weight * other[q];
+                    }
                 }
                 float* out = into.data() + size_t(i) * 4;
                 float* sum = result.data() + size_t(i) * 4;
@@ -199,6 +217,29 @@ std::vector<unsigned char> linkWeights(const std::vector<unsigned char>& links, 
             }
         }
     return out;
+}
+
+/// How wide \a outline is across its narrowest way: over its sides, the
+/// least of the farthest any corner lies from the side's line - a convex
+/// cell's own width (its hull's, of one that is not). Nought for less than
+/// a triangle.
+double narrowestWidthOf(const QPolygonF& outline)
+{
+    const qsizetype n = outline.size() > 1 && outline.first() == outline.last() ? outline.size() - 1 : outline.size();
+    if (n < 3) return 0;
+    double least = 0;
+    for (qsizetype k = 0; k < n; ++k) {
+        const QPointF a = outline.at(k), d = outline.at((k + 1) % n) - a;
+        const double length = std::hypot(d.x(), d.y());
+        if (!(length > 0)) continue;
+        double farthest = 0;
+        for (qsizetype q = 0; q < n; ++q) {
+            const QPointF r = outline.at(q) - a;
+            farthest = std::max(farthest, std::abs(d.x() * r.y() - d.y() * r.x()) / length);
+        }
+        if (farthest > 0 && (!(least > 0) || farthest < least)) least = farthest;
+    }
+    return least;
 }
 
 } // namespace
@@ -438,15 +479,22 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
     //  smooths away, and its cost grows with sigma in samples - but two
     //  samples kept across the narrowest metal, along which it would not
     //  reach as far, where a few times more passes do it.)
-    double narrowest = mesh.narrowest;
-    if (!(narrowest > 0))
-        for (const QString& layer : std::as_const(order))
+    // (Of the layers drawn alone - not a via's, nor a hidden layer's: a
+    //  2 µm via under a strip kept it sampled twice as finely, and said so.
+    //  The mesher's narrowest conductor of each; a layer it measured none
+    //  of - a mesh made by hand -, its cells' own, each as wide as it is
+    //  across its narrowest way, edge to farthest corner: a slanted strip's
+    //  cell its width, not its box's.)
+    double narrowest = 0;
+    for (const QString& layer : std::as_const(order)) {
+        double least = mesh.narrowestByLayer.value(layer, 0);
+        if (!(least > 0))
             for (const int c : byLayer.value(layer)) {
-                const QRectF box = mesh.cells.at(c).outline.boundingRect();
-                const double shorter = std::min(box.width(), box.height()), longer = std::max(box.width(), box.height());
-                const double thin = mesh.cells.at(c).area > 0 && longer > 0 ? std::min(shorter, mesh.cells.at(c).area / longer) : shorter;
-                if (thin > 0 && (!(narrowest > 0) || thin < narrowest)) narrowest = thin;
+                const double thin = narrowestWidthOf(mesh.cells.at(c).outline);
+                if (thin > 0 && (!(least > 0) || thin < least)) least = thin;
             }
+        if (least > 0 && (!(narrowest > 0) || least < narrowest)) narrowest = least;
+    }
     bool bySmoothing = false;
     if (how.smoothing > 0 && how.smoothing / step > kMostSigmaSamples) {
         double coarse = how.smoothing / kMostSigmaSamples;

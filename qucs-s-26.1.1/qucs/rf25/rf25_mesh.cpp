@@ -2907,6 +2907,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 if (!p.grade[k] || p.gap[k] >= reach) p.gap[k] = 0;
     }
     double narrowest = 0, finest = 0;
+    QMap<QString, double> narrowestByLayer;
     int strips = 0;
     // The conductors cut with \a perFeature cells across each: false where
     // one of them would take more cells than a mesh may hold, \a many then
@@ -2956,11 +2957,12 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             }
         }
     }
-    const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &finest, &strips, &facing, &cellConductor,
+    const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &narrowestByLayer, &finest, &strips, &facing, &cellConductor,
                       &roundWires, &quadsOf, &turnedFor, &portCorners, size, pieceMost](int perFeature, double* many) {
         mesh.cells.clear();
         cellConductor.clear();
         narrowest = finest = 0;
+        narrowestByLayer.clear();
         strips = 0;
         facing = 0;
         // A conductor meshed in its own frame (turnOf()): its cells there at
@@ -3144,6 +3146,8 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 if (gap[k] > 0 && how.gapShare * gap[k] < outermost) ++facing;
             }
             if (narrowest <= 0 || feature < narrowest) narrowest = feature;
+            if (feature > 0 && !(narrowestByLayer.value(conductor.layer) > 0 && narrowestByLayer.value(conductor.layer) <= feature))
+                narrowestByLayer[conductor.layer] = feature;
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
         }
@@ -3374,6 +3378,9 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             }
             const double feature = conductors.at(c).spineWidth;
             if (narrowest <= 0 || feature < narrowest) narrowest = feature;
+            const QString& layer = conductors.at(c).layer;
+            if (feature > 0 && !(narrowestByLayer.value(layer) > 0 && narrowestByLayer.value(layer) <= feature))
+                narrowestByLayer[layer] = feature;
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
         }
@@ -3494,12 +3501,16 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     int across = perFeature, acrossThere = perFeature;
     for (const Turned& t : std::as_const(turnedCells)) {
         if (t.across > 0 && t.across < across) across = t.across;
+        const QString& layer = conductors.at(t.conductor).layer;
+        if (t.narrowest > 0 && !(narrowestByLayer.value(layer) > 0 && narrowestByLayer.value(layer) <= t.narrowest))
+            narrowestByLayer[layer] = t.narrowest;
         if (t.narrowest > 0 && (narrowest <= 0 || t.narrowest < narrowest)) {
             narrowest = t.narrowest;
             finest = t.acrossCell;
             acrossThere = t.across > 0 ? t.across : perFeature;
         }
     }
+    mesh.narrowestByLayer = narrowestByLayer;
     if (across > 0 && narrowest > 0) {
         mesh.narrowest = narrowest;
         mesh.across = across;

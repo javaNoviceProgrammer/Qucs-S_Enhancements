@@ -134,7 +134,8 @@ constexpr int kCurrentSamplesAcross = 1000;
 /// sigma in samples, stays within bounds.
 constexpr int kMostSigmaSamples = 24;
 /// The most it spans where two samples are kept across the narrowest
-/// metal (Mesh::narrowest) at a finer step than kMostSigmaSamples gives.
+/// metal drawn (Mesh::narrowestByLayer) at a finer step than
+/// kMostSigmaSamples gives.
 constexpr int kMostSigmaSamplesNarrow = 48;
 CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QList<Complex>& runs, const CurrentDrawing& how,
                               const QSet<QString>& leftOut = {});
