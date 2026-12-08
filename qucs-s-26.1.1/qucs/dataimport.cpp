@@ -898,6 +898,7 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
                                   "converted by it mean nothing.")
                                    .arg(p + 1).arg(references.at(p)).arg(parameter);
     }
+    data->references = references.isEmpty() ? QList<double>(ports, reference) : references;
     data->notes << tr("%1 point(s), %2 to %3 Hz.").arg(x.re.size()).arg(x.re.first()).arg(x.re.last());
     // What was left where the frequency stopped rising. A two-port's noise
     // data is five numbers a row, so a leftover that is a multiple of five
@@ -914,9 +915,10 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
         data->notes << tr("It has no '#' option line, which Touchstone asks for: the standard's defaults are taken - GHz, %1 "
                           "parameters, magnitude and angle, reference %2 Ohm. Check them against what wrote the file.")
                            .arg(parameter).arg(reference);
-    if (reference <= 0)
+    if (!(reference > 0))
         // (Nought divides nothing, and below it no passive port is matched:
-        //  "which no conversion can divide by" was said of -25 Ohm too.)
+        //  "which no conversion can divide by" was said of -25 Ohm too. Nor
+        //  is "R nan" a reference.)
         data->notes << tr("Its reference impedance is %1 Ohm, where a reference is above nought: %2 parameters converted by it "
                           "mean nothing.")
                            .arg(reference).arg(parameter);

@@ -783,7 +783,11 @@ HfssExport hfssExportOf(const Model& model, const QList<Conductor>& given, const
                 const double delta = std::sqrt(1 / (M_PI * lowest * 4e-7 * M_PI * l.sigma));
                 g.thickness = 5 * delta;
                 g.material = addMaterial(g.name, 1, 0, l.sigma);
-                out.notes << tr("%1: a metal plane, %2 µm thick here, five skin depths at the bottom of the sweep.").arg(g.name, um(g.thickness));
+                // (Its frequency said: "at the bottom of the sweep" of one
+                //  from 0 Hz was not where it was taken.)
+                out.notes << tr("%1: a metal plane, %2 µm thick here, five skin depths at %3 GHz, the bottom of the sweep%4.")
+                                 .arg(g.name, um(g.thickness), num(lowest / 1e9),
+                                      sweep.first() > 0 ? QString() : tr(" above nought"));
             } else if (l.variant == QLatin1String("impedance") && l.sigma > 0) {
                 g.thickness = 1e-6;
                 g.material = addMaterial(g.name, 1, 0, 1 / (l.sigma * g.thickness));
@@ -1697,56 +1701,6 @@ bool writeHfssExport(const HfssExport& written, const QString& scriptPath, QStri
 
 // ------------------------------------------------------------ Comparing S
 
-namespace {
-
-/// The references a Touchstone file writes its S into: one, or each port's
-/// (version 2's [Reference]).
-QList<double> referencesIn(const QString& path, int ports, QString* said)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
-    double reference = 50;
-    QList<double> each;
-    bool seen = false, expecting = false;
-    while (!file.atEnd()) {
-        QString line = QString::fromUtf8(file.readLine());
-        if (const qsizetype bang = line.indexOf(QLatin1Char('!')); bang >= 0) line.truncate(bang);
-        line = line.trimmed();
-        if (line.isEmpty()) continue;
-        if (expecting) {
-            for (const QString& w : line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
-                each << w.toDouble();
-            expecting = each.size() < ports;
-            continue;
-        }
-        if (line.startsWith(QLatin1Char('#')) && !seen) {
-            seen = true;
-            const QStringList words = line.mid(1).simplified().toUpper().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-            for (int i = 0; i + 1 < words.size(); ++i)
-                if (words.at(i) == QLatin1String("R")) reference = words.at(i + 1).toDouble();
-            continue;
-        }
-        if (line.startsWith(QLatin1Char('['))) {
-            const QString keyword = line.section(QLatin1Char(']'), 0, 0).mid(1).trimmed().toLower();
-            if (keyword == QLatin1String("reference")) {
-                for (const QString& w : line.section(QLatin1Char(']'), 1).split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
-                    each << w.toDouble();
-                expecting = each.size() < ports;
-            }
-        } else if (seen) {
-            break;   // (the numbers: all that says anything is before them)
-        }
-    }
-    if (each.size() == ports) {
-        if (said != nullptr) *said = tr("each port into its own reference, as its file says");
-        return each;
-    }
-    if (said != nullptr) *said = tr("every port into %1 Ohm, as its file says").arg(reference);
-    return QList<double>(ports, reference);
-}
-
-} // namespace
-
 SCompared compareWithTouchstone(const FullWave& solved, const QString& path, const QList<int>& order)
 {
     SCompared out;
@@ -1819,14 +1773,29 @@ SCompared compareWithTouchstone(const FullWave& solved, const QString& path, con
             return out;
         }
     out.ports = np;
-    QString saidReference;
-    const QList<double> fileReferences = referencesIn(path, ports, &saidReference);
+    // The ports' references as the reader took them - its own reading of
+    // them here missed what the reader was put right in: a keyword after
+    // "[Reference] 50" read as a value of nought, a port compared into it;
+    // and "R -25" compared into, every term "0 apart" of NaN.
+    const QList<double>& fileReferences = data.references;
     QList<double> references;
     for (const int k : std::as_const(map)) references << fileReferences.value(k - 1, 50);
+    for (int p = 0; p < references.size(); ++p)
+        if (!(references.at(p) > 0) || !std::isfinite(references.at(p))) {
+            out.problem = tr("%1 gives port %2 a reference of %3 Ohm, where a reference is above nought: its S cannot be compared.")
+                              .arg(QFileInfo(path).fileName()).arg(map.at(p)).arg(references.at(p));
+            return out;
+        }
     bool same = true;
     for (const double r : std::as_const(references)) same = same && r == references.first();
     out.reference = same ? references.first() : 0;
-    out.notes << tr("Compared %1.").arg(saidReference);
+    bool fileSame = true;
+    for (const double r : std::as_const(fileReferences)) fileSame = fileSame && r == fileReferences.first();
+    out.notes << (fileSame ? tr("Compared every port into %1 Ohm, as its file says.").arg(references.first())
+                           : tr("Compared each port into its own reference, as its file says."));
+    // (What the reader said of the file - a unit not given, a [Reference]
+    //  not one a port -: said here too.)
+    for (const QString& note : std::as_const(data.notes)) out.notes << tr("Its reading: %1").arg(note);
 
     // At each frequency of the solve the file reaches: between its points, in
     // magnitude and in angle, which a phase's rotation asks for.
@@ -1840,7 +1809,7 @@ SCompared compareWithTouchstone(const FullWave& solved, const QString& path, con
         return std::polar(std::abs(a) + t * (std::abs(b) - std::abs(a)), std::arg(a) + t * turn);
     };
     constexpr double kSame = 1e-9;
-    int unreadable = 0;
+    int unreadable = 0, oursUnreadable = 0;
     for (int k = 0; k < solved.frequencies.size(); ++k) {
         const double f = solved.frequencies.at(k);
         if (f < frequency.first() * (1 - kSame) || f > frequency.last() * (1 + kSame)) continue;
@@ -1870,29 +1839,38 @@ SCompared compareWithTouchstone(const FullWave& solved, const QString& path, con
             ++unreadable;
             continue;
         }
+        // (The solve's own S where it keeps one, as its Touchstone has it.)
+        const QList<QList<Complex>> ours = scatteringAt(solved, k, references);
+        // (The solve's S no finite number there - a Z that cannot be
+        //  inverted into these references -: left out and said. A NaN is
+        //  never apart by more than anything, and every term read "0 apart".)
+        const bool oursFinite = std::all_of(ours.cbegin(), ours.cend(), [](const QList<Complex>& row) {
+            return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(v.real()) && std::isfinite(v.imag()); });
+        });
+        if (!oursFinite || ours.size() != np) {
+            ++oursUnreadable;
+            continue;
+        }
         out.frequencies << f;
         out.theirs << theirs;
-        // (Where Z has an infinite term - at 0 Hz, a port open there - the
-        //  solve's S itself renormalized.)
-        const QList<QList<Complex>>& z = solved.z.at(k);
-        const bool zFinite = std::all_of(z.cbegin(), z.cend(), [](const QList<Complex>& row) {
-            return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(std::abs(v)); });
-        });
-        out.ours << (zFinite || k >= solved.s.size() ? scatteringOf(z, references)
-                                                     : scatteringRenormalized(solved.s.at(k), solved.references, references));
+        out.ours << ours;
     }
     if (out.frequencies.isEmpty()) {
         out.problem = unreadable > 0 ? tr("%1 holds values that are no finite number at every frequency of the solve's it reaches.")
                                            .arg(QFileInfo(path).fileName())
-                                     : tr("The file's frequencies (%1 to %2 Hz) and the solve's do not meet.").arg(frequency.first()).arg(frequency.last());
+                      : oursUnreadable > 0
+                          ? tr("The solve's S is no finite number at every frequency the file reaches, in the file's references.")
+                          : tr("The file's frequencies (%1 to %2 Hz) and the solve's do not meet.").arg(frequency.first()).arg(frequency.last());
         return out;
     }
     if (unreadable > 0)
         out.notes << tr("%1 of the solve's frequencies are read from values of the file's that are no finite number: left out.")
                          .arg(unreadable);
-    if (out.frequencies.size() < solved.frequencies.size())
-        out.notes << tr("%1 of the solve's %2 frequencies lie outside the file's: left out.")
-                         .arg(solved.frequencies.size() - out.frequencies.size()).arg(solved.frequencies.size());
+    if (oursUnreadable > 0)
+        out.notes << tr("At %1 of the solve's frequencies its S is no finite number in the file's references: left out.").arg(oursUnreadable);
+    // (Those left out above not counted again as outside it.)
+    if (const qsizetype outside = solved.frequencies.size() - out.frequencies.size() - unreadable - oursUnreadable; outside > 0)
+        out.notes << tr("%1 of the solve's %2 frequencies lie outside the file's: left out.").arg(outside).arg(solved.frequencies.size());
     if (out.interpolated > 0)
         out.notes << tr("%1 frequencies are read between the file's points, in magnitude and angle.").arg(out.interpolated);
     for (const QString& note : solved.warnings) out.notes << tr("The solve says: %1").arg(note);

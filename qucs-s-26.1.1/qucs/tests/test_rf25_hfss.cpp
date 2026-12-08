@@ -969,13 +969,17 @@ private slots:
         const QJsonArray plane = layerOf(metalRan, QStringLiteral("GND"));
         QVERIFY(std::abs(valueAfter(plane, QStringLiteral("Thickness:=")).toString().chopped(2).toDouble() - 5 * skin * 1e6) < 1e-6);
         QCOMPARE(conductivityOf(metalRan, QStringLiteral("rf25_GND")), 1e7);
-        QVERIFY(metal.notes.join(QLatin1Char('\n')).contains(QLatin1String("five skin depths")));
+        QVERIFY2(metal.notes.join(QLatin1Char('\n')).contains(QLatin1String("five skin depths at 1 GHz, the bottom of the sweep.")),
+                 qPrintable(metal.notes.join(QLatin1Char('\n'))));
         // A sweep from 0 Hz: the skin depth at its lowest frequency above
         // nought, the same plane - not one infinitely thick. A study at
         // nought alone is refused.
         const HfssExport fromNought = exportOf(stackOver(QStringLiteral(R"({"kind": "metal", "sigma": "1e7"})")),
                                                R"({"type": "rf_study", "tag": "study", "properties": {"kind": "full_wave", "scale": "linear", "from": "0", "to": "40[GHz]", "points": "41"}})");
         QVERIFY2(fromNought.ok(), qPrintable(fromNought.problems.join(QLatin1Char(' '))));
+        // (Its frequency said, the sweep's bottom being 0 Hz.)
+        QVERIFY2(fromNought.notes.join(QLatin1Char(' ')).contains(QLatin1String("five skin depths at 1 GHz, the bottom of the sweep above nought.")),
+                 qPrintable(fromNought.notes.join(QLatin1Char(' '))));
         QTemporaryDir noughtDir;   // (its own: a run that fails leaves the last one's calls where they were)
         const Ran noughtRan = runScript(written(fromNought, noughtDir.path()), noughtDir.path());
         QVERIFY2(noughtRan.ok, qPrintable(noughtRan.output));
@@ -2874,6 +2878,98 @@ $end 'AnsoftProject'
         QVERIFY(compareWithTouchstone(solved, y).problem.contains(QLatin1String("Y parameters")));
         const QString txt = QDir(dir.path()).filePath(QStringLiteral("notes.txt"));
         QVERIFY(compareWithTouchstone(solved, txt).problem.contains(QLatin1String("no Touchstone")));
+    }
+
+    // The file's references are the reader's: rf25_compare read them with its
+    // own parser, which missed what the reader was put right in - "R -25"
+    // compared into, every term "0 apart" of NaN; a keyword after
+    // "[Reference] 60" read as more values, a port compared into nought; and
+    // none of what the reader says of the file passed on.
+    void aTouchstoneFilesReferencesAreTheReaders()
+    {
+        FullWave solved;
+        solved.portNames = QStringList{QStringLiteral("P1"), QStringLiteral("P2")};
+        solved.references = QList<double>{50, 50};
+        for (int k = 1; k <= 3; ++k) {
+            solved.frequencies << k * 1e9;
+            const Cx series(5, k * 10.0), shunt(0, -500.0 / k);
+            solved.z << QList<QList<Cx>>{{series + shunt, shunt}, {shunt, series + shunt}};
+        }
+        QTemporaryDir dir;
+        const auto write = [&dir](const QString& name, const QString& text) {
+            const QString path = QDir(dir.path()).filePath(name);
+            QFile f(path);
+            f.open(QIODevice::WriteOnly);
+            f.write(text.toUtf8());
+            return path;
+        };
+        // Rows of S into \a references, RI, each point's terms row by row.
+        const auto rows = [&solved](const QList<double>& references, int ports, double unit) {
+            QString text;
+            for (int k = 0; k < solved.frequencies.size(); ++k) {
+                const auto s = scatteringOf(solved.z.at(k), references.mid(0, 2));
+                text += QString::number(solved.frequencies.at(k) / unit, 'g', 17);
+                for (int i = 0; i < ports; ++i)
+                    for (int j = 0; j < ports; ++j) {
+                        const Cx v = i < 2 && j < 2 ? s.at(i).at(j) : Cx(0, 0);
+                        text += QStringLiteral(" %1 %2").arg(v.real(), 0, 'g', 17).arg(v.imag(), 0, 'g', 17);
+                    }
+                text += QLatin1Char('\n');
+            }
+            return text;
+        };
+
+        // A reference below nought: refused, said - not every term "0 apart".
+        const SCompared negative = compareWithTouchstone(solved, write(QStringLiteral("neg.s2p"), QStringLiteral("# GHz S RI R -25\n") + rows({50, 50}, 2, 1e9)));
+        QVERIFY2(!negative.ok() && negative.problem.contains(QLatin1String("above nought")) && negative.problem.contains(QLatin1String("-25")),
+                 qPrintable(negative.problem));
+        const SCompared nought = compareWithTouchstone(solved, write(QStringLiteral("nought.s2p"), QStringLiteral("# GHz S RI R 0\n") + rows({50, 50}, 2, 1e9)));
+        QVERIFY2(nought.problem.contains(QLatin1String("above nought")), qPrintable(nought.problem));
+
+        // A three-port's [Reference] of one value, ended by [Network Data]:
+        // not the ports', the option line's 75 Ohm taken for every port, and
+        // said - its own parser read [60, 0, 0], ports 2 and 3 into nought.
+        const QString three = write(QStringLiteral("three.s3p"), QStringLiteral("[Version] 2.0\n# Hz S RI R 75\n[Number of Ports] 3\n"
+                                                                              "[Reference] 60\n[Network Data]\n")
+                                                                + rows({75, 75}, 3, 1));
+        const SCompared short3 = compareWithTouchstone(solved, three, {1, 3});
+        QVERIFY2(short3.ok(), qPrintable(short3.problem));
+        QCOMPARE(short3.reference, 75.0);
+        const QString said = short3.notes.join(QLatin1Char(' '));
+        QVERIFY2(said.contains(QLatin1String("every port into 75 Ohm")) && said.contains(QLatin1String("[Reference] gives 1 value(s) for 3 port(s)")),
+                 qPrintable(said));
+        // (Port 1 of the file is ours: S11 the same into 75.)
+        for (const SCompared::Term& t : short3.terms)
+            if (t.i == 1 && t.j == 1) QVERIFY2(t.worst < 1e-9, qPrintable(QString::number(t.worst)));
+
+        // [Reference] over two lines, each port its own: the solve's S into
+        // each, nothing apart.
+        const SCompared own = compareWithTouchstone(
+            solved, write(QStringLiteral("own.s2p"), QStringLiteral("[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 2\n[Two-Port Data Order] 12_21\n"
+                                                                    "[Reference] 50\n75\n[Network Data]\n")
+                                                      + rows({50, 75}, 2, 1)));
+        QVERIFY2(own.ok(), qPrintable(own.problem));
+        QCOMPARE(own.reference, 0.0);
+        QVERIFY2(own.worst < 1e-9, qPrintable(QString::number(own.worst)));
+        QVERIFY(own.notes.join(QLatin1Char(' ')).contains(QLatin1String("each port into its own reference")));
+
+        // No frequency unit: GHz, and the reader's note of it passed on.
+        const SCompared noUnit = compareWithTouchstone(solved, write(QStringLiteral("nounit.s2p"), QStringLiteral("# S RI R 50\n") + rows({50, 50}, 2, 1e9)));
+        QVERIFY2(noUnit.ok(), qPrintable(noUnit.problem));
+        QCOMPARE(noUnit.frequencies.size(), 3);
+        QVERIFY2(noUnit.notes.join(QLatin1Char(' ')).contains(QLatin1String("no frequency unit")), qPrintable(noUnit.notes.join(QLatin1String(" | "))));
+
+        // The solve's S no finite number at a frequency (Z + R singular
+        // there): that frequency left out and said, not "0 apart".
+        FullWave singular = solved;
+        singular.z[1] = QList<QList<Cx>>{{Cx(-50, 0), Cx(0, 0)}, {Cx(0, 0), Cx(-50, 0)}};
+        const SCompared gap = compareWithTouchstone(singular, write(QStringLiteral("gap.s2p"), QStringLiteral("# GHz S RI R 50\n") + rows({50, 50}, 2, 1e9)));
+        QVERIFY2(gap.ok(), qPrintable(gap.problem));
+        QCOMPARE(gap.frequencies.size(), 2);
+        QVERIFY2(gap.notes.join(QLatin1Char(' ')).contains(QLatin1String("its S is no finite number")), qPrintable(gap.notes.join(QLatin1String(" | "))));
+        QVERIFY2(!gap.notes.join(QLatin1Char(' ')).contains(QLatin1String("lie outside")), qPrintable(gap.notes.join(QLatin1String(" | "))));
+        for (const SCompared::Term& t : gap.terms) QVERIFY(std::isfinite(t.worst) && std::isfinite(t.rms));
+        QVERIFY2(gap.worst < 1e-9, qPrintable(QString::number(gap.worst)));
     }
 };
 

@@ -3216,22 +3216,37 @@ QStringList RF25Doc::fullWaveSummary() const
                 ? tr("Reciprocal: %1 is symmetric to %2 of its largest term.").arg(matrix).arg(w.asymmetry, 0, 'g', 2)
                 : tr("Not reciprocal: %1 is asymmetric by %2 of its largest term - look at the ports and the mesh.")
                       .arg(matrix).arg(w.asymmetry, 0, 'g', 2));
+    out << passivityNote(w);
+    return out;
+}
+
+QString RF25Doc::passivityNote(const FullWave& w)
+{
+    const bool deembedded = !w.zSolved.isEmpty();
     if (w.gain <= 1e-6)
-        out << tr("Passive: of a wave in at any port, at most %1 % comes back out over the sweep.").arg(100 * (1 + w.gain), 0, 'f', 2);
-    else if (deembedded && w.solvedGain <= 1e-6)
+        return tr("Passive: of a wave in at any port, at most %1 % comes back out over the sweep.").arg(100 * (1 + w.gain), 0, 'f', 2);
+    if (deembedded && w.solvedGain <= 1e-6 && w.trlCalibrated)
+        // (TRL has no strips: its standards, solved apart, and this
+        //  structure's own fixtures - most apart near the frequencies its
+        //  warning names as poor.)
+        return tr("Passive as solved; calibrated by TRL, at %3 GHz it gives back %1 % more than it is given - as much as "
+                  "a reflection of %2 dB beside a whole transmission gives, and what the calibration's standards, solved "
+                  "apart, and this structure's own fixtures differ by: most near a frequency its warning names as poor.")
+                   .arg(100 * w.gain, 0, 'g', 3)
+                   .arg(20 * std::log10(std::max(1e-15, w.gain / 2)), 0, 'f', 0)
+                   .arg(w.gainAt / 1e9, 0, 'g', 4);
+    if (deembedded && w.solvedGain <= 1e-6)
         // (A thru that passes all of a wave and reflects a little more
         //  gives back twice that reflection: the recheck's 0.12 % was -64
         //  dB of it.)
-        out << tr("Passive as solved; de-embedded, at one frequency it gives back %1 % more than it is given - as much as "
+        return tr("Passive as solved; de-embedded, at one frequency it gives back %1 % more than it is given - as much as "
                   "a reflection of %2 dB beside a whole transmission gives, and what the calibration strips and this "
                   "structure's own feeds differ by.")
                    .arg(100 * w.gain, 0, 'g', 3)
                    .arg(20 * std::log10(std::max(1e-15, w.gain / 2)), 0, 'f', 0);
-    else
-        out << tr("Not passive: at %1 GHz it gives back %2 % more than it is given - look at the ports and the mesh.")
+    return tr("Not passive: at %1 GHz it gives back %2 % more than it is given - look at the ports and the mesh.")
                    .arg(w.gainAt / 1e9, 0, 'g', 4)
                    .arg(100 * w.gain, 0, 'g', 3);
-    return out;
 }
 
 QStringList RF25Doc::sParameterSummary(double reference) const

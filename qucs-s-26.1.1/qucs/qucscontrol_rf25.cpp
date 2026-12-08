@@ -228,26 +228,11 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
         return most;
     };
     const double sAsymmetry = sAsymmetryOf(w.s);
-    // (Within what the answer can hold it to: a dense solve's rounding; a
-    //  compressed one's tolerance and GMRES's residual, ten times; and a
-    //  de-embedding's, its strips and the structure's own feed differing
-    //  in the fourth place - a de-embedded two-port read "reciprocal:
-    //  false" at 1.8e-5, held to a dense solve's 1e-9.)
-    double within = 1e-9;
-    QStringList withinWhy{QStringLiteral("a dense solve's rounding")};
-    if (w.compressed) {
-        within = std::max(within, 10 * std::max(w.tolerance, w.residual));
-        withinWhy = QStringList{QStringLiteral("the compressed solve's tolerance and residual, ten times")};
-    }
-    if (!w.zSolved.isEmpty()) {
-        // (A dense solve's rounding is nothing beside it: not named.)
-        if (!w.compressed) withinWhy.clear();
-        within = std::max(within, 1e-4);
-        withinWhy << QStringLiteral("a de-embedding's strips and the structure's own feed, which differ in the fourth place");
-    }
+    QString withinWhy;
+    const double within = qucs_s::control::reciprocalWithin(w, &withinWhy);
     checks.insert(QStringLiteral("reciprocal"), sAsymmetry <= within);
     checks.insert(QStringLiteral("reciprocal within"), within);
-    checks.insert(QStringLiteral("reciprocal within, of"), withinWhy.join(QStringLiteral("; ")));
+    checks.insert(QStringLiteral("reciprocal within, of"), withinWhy);
     checks.insert(QStringLiteral("asymmetry"), w.asymmetry);
     checks.insert(QStringLiteral("S asymmetry"), sAsymmetry);
     checks.insert(QStringLiteral("passive"), w.gain <= 1e-6);
@@ -415,7 +400,43 @@ QJsonObject closedWhileWaited(const QString& name)
                            .arg(name));
 }
 
+/// A model with no full-wave solve shown: what to do - and where a
+/// solution was kept beside it and not taken, why not.
+QString noFullWaveSolve(const RF25Doc& model)
+{
+    const QString said = QucsControl::tr("It has no full-wave solve: rf25_solve it first (solver full_wave), or press Solve on its tab.");
+    const QString kept = model.keptSaid();
+    return kept.isEmpty() || model.showsKeptSolution() ? said : said + QLatin1Char(' ') + kept;
+}
+
 } // namespace
+
+double qucs_s::control::reciprocalWithin(const FullWave& w, QString* of)
+{
+    // (Within what the answer can hold it to: a dense solve's rounding; a
+    //  compressed one's tolerance and GMRES's residual, ten times; and a
+    //  de-embedding's, its strips and the structure's own feed differing
+    //  in the fourth place - a de-embedded two-port read "reciprocal:
+    //  false" at 1.8e-5, held to a dense solve's 1e-9.)
+    double within = 1e-9;
+    QStringList why{QStringLiteral("a dense solve's rounding")};
+    if (w.compressed) {
+        within = std::max(within, 10 * std::max(w.tolerance, w.residual));
+        why = QStringList{QStringLiteral("the compressed solve's tolerance and residual, ten times")};
+    }
+    if (!w.zSolved.isEmpty()) {
+        // (A dense solve's rounding is nothing beside it: not named.)
+        if (!w.compressed) why.clear();
+        within = std::max(within, 1e-4);
+        // (TRL has no strips: its standards, solved apart, and the
+        //  structure's own fixtures.)
+        why << (w.trlCalibrated
+                    ? QStringLiteral("a TRL calibration's standards, solved apart, and the structure's own fixtures, which differ in the fourth place")
+                    : QStringLiteral("a de-embedding's strips and the structure's own feed, which differ in the fourth place"));
+    }
+    if (of != nullptr) *of = why.join(QStringLiteral("; "));
+    return within;
+}
 
 QJsonObject qucs_s::control::fullWaveReturnsJson(const FullWave& w, int p)
 {
@@ -1523,6 +1544,12 @@ QJsonObject QucsControl::rf25Export(const QJsonObject& args)
     // (Never over the model's own layout, or the model: the tab's Write
     //  refuses the same, RF25Doc::overOwnFile().)
     if (const QString no = model->overOwnFile(where); !no.isEmpty()) return errorResult(no);
+    // (A folder not there yet made, as the file's own name asks: "No such
+    //  file or directory" was all that was said.)
+    const QString folder = QFileInfo(where).absolutePath();
+    const bool folderMade = !QFileInfo::exists(folder);
+    if (folderMade && !QDir().mkpath(folder))
+        return errorResult(tr("%1 could not be written: its folder %2 could not be made.").arg(where, folder));
     QFile file(where);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
         return errorResult(tr("%1 could not be written: %2.").arg(where, file.errorString()));
@@ -1532,6 +1559,7 @@ QJsonObject QucsControl::rf25Export(const QJsonObject& args)
     QJsonObject out;
     out.insert(QStringLiteral("model"), QFileInfo(model->getDocName()).fileName());
     out.insert(QStringLiteral("file"), where);
+    if (folderMade) out.insert(QStringLiteral("folder made"), folder);
     const int ports = full ? int(wave->portNames.size()) : what.coupled ? 2 * int(model->extraction()->signalNets().size()) : 2;
     out.insert(QStringLiteral("ports"), ports);
     out.insert(QStringLiteral("version"), what.version2 ? QStringLiteral("2.0") : QStringLiteral("1.1"));
@@ -2215,9 +2243,15 @@ QJsonObject QucsControl::rf25FarField(const QJsonObject& args)
     const bool laidOut = model->waitForLayout(300000);
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
     if (!laidOut) return errorResult(tr("Its layout is still being read after %1 s.").arg(300));
+    // (Its shapes and mesh too: a solution kept beside the model is taken
+    //  once they are made - asked of a model just opened, "no full-wave
+    //  solve: rf25_solve it first" was said of one solved and kept.)
+    const bool prepared = model->waitForPrepared(300000);
+    if (model->closedWhenFree()) return closedWhileWaited(heldName);
+    if (!prepared) return errorResult(tr("Its shapes and its mesh are still being made after %1 s.").arg(300));
     const std::shared_ptr<const FullWave> wave = model->fullWave();
     if (!wave || !wave->ok() || wave->frequencies.isEmpty())
-        return errorResult(tr("It has no full-wave solve: rf25_solve it first (solver full_wave), or press Solve on its tab."));
+        return errorResult(noFullWaveSolve(*model));
     // (A solve with a plane of symmetry has the half's currents: its mirror's
     //  are not among the far field's sources yet.)
     if (const Node* processing = model->model().layout().child(QStringLiteral("rf_processing"));
@@ -2311,9 +2345,15 @@ QJsonObject QucsControl::rf25Tdr(const QJsonObject& args)
     const bool laidOut = model->waitForLayout(300000);
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
     if (!laidOut) return errorResult(tr("Its layout is still being read after %1 s.").arg(300));
+    // (Its shapes and mesh too: a solution kept beside the model is taken
+    //  once they are made - asked of a model just opened, "no full-wave
+    //  solve: rf25_solve it first" was said of one solved and kept.)
+    const bool prepared = model->waitForPrepared(300000);
+    if (model->closedWhenFree()) return closedWhileWaited(heldName);
+    if (!prepared) return errorResult(tr("Its shapes and its mesh are still being made after %1 s.").arg(300));
     const std::shared_ptr<const FullWave> wave = model->fullWave();
     if (!wave || !wave->ok() || wave->frequencies.isEmpty())
-        return errorResult(tr("It has no full-wave solve: rf25_solve it first (solver full_wave), or press Solve on its tab."));
+        return errorResult(noFullWaveSolve(*model));
     const auto portNamed = [&wave](const QString& name, int fallback) {
         return name.isEmpty() ? fallback : int(wave->portNames.indexOf(name));
     };
