@@ -2212,19 +2212,12 @@ void RF25Doc::showOverlays()
                 // row the highest y, as it is seen.
                 if (how.sampled()) {
                     for (const CurrentRaster& r : std::as_const(picture.layers)) {
-                        QImage image(r.width, r.height, QImage::Format_ARGB32);
-                        image.fill(Qt::transparent);
-                        for (int j = 0; j < r.height; ++j) {
-                            auto* row = reinterpret_cast<QRgb*>(image.scanLine(r.height - 1 - j));
-                            for (int i = 0; i < r.width; ++i) {
-                                const float v = r.values.at(qsizetype(j) * r.width + i);
-                                const int b = std::isfinite(v) ? bandOf(v) : -1;
-                                if (b >= 0) row[i] = ramp.at(b).rgba();
-                            }
-                        }
                         LayoutView::Overlay o;
                         o.name = tr("the current density");
-                        o.image = image;
+                        o.image = currentImage(r, [&](float v) {
+                            const int b = bandOf(v);
+                            return b >= 0 ? ramp.at(b).rgba() : QRgb(0);
+                        });
                         o.imageAt = r.box;
                         drawn.overlays << o;
                     }

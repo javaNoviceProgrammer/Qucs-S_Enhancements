@@ -5,6 +5,7 @@
 #include "rf25_currents.h"
 
 #include "multiphysics/fem_expr.h"
+#include "multiphysics/fem_problem.h"
 
 #include <QCoreApplication>
 #include <QHash>
@@ -24,6 +25,12 @@ QString tr(const char* text)
     return QCoreApplication::translate("qucs_s::rf25", text);
 }
 
+/// \a a and \a b, either way round, as one key.
+quint64 pairKey(int a, int b)
+{
+    return (quint64(quint32(std::min(a, b))) << 32) | quint32(std::max(a, b));
+}
+
 double dot(QPointF a, QPointF b)
 {
     return a.x() * b.x() + a.y() * b.y();
@@ -41,50 +48,97 @@ bool isAxisRectangle(const QPolygonF& outline)
     return true;
 }
 
-/// The widths of \a n boxes whose blurs one after another are a Gaussian of
-/// \a sigma (samples) to a few per cent: Kovesi's, odd widths, the first
-/// ones the narrower.
-std::vector<int> boxesForGauss(double sigma, int n)
+/// e^(-z) I_k(z) for k = 0 to \a most: the modified Bessel functions,
+/// scaled - the Chebyshev coefficients of e^(z x) over [-1, 1] times
+/// e^(-z). By Miller's recurrence downwards from well past \a most,
+/// normalised by e^z = I_0(z) + 2 (I_1(z) + I_2(z) + ...).
+std::vector<double> scaledBessels(double z, int most)
 {
-    const double ideal = std::sqrt(12 * sigma * sigma / n + 1);
-    int lower = int(std::floor(ideal));
-    if (lower % 2 == 0) --lower;
-    lower = std::max(lower, 1);
-    const int upper = lower + 2;
-    const double mIdeal = (12 * sigma * sigma - n * lower * lower - 4.0 * n * lower - 3.0 * n) / (-4.0 * lower - 4);
-    const int m = int(std::lround(mIdeal));
-    std::vector<int> out;
-    for (int i = 0; i < n; ++i) out.push_back(i < m ? lower : upper);
+    const int start = most + 40 + int(std::sqrt(40 * z));
+    std::vector<double> b(size_t(start) + 2, 0.0);
+    b[size_t(start)] = 1e-30;
+    for (int k = start; k >= 1; --k) {
+        b[size_t(k) - 1] = b[size_t(k) + 1] + (2.0 * k / z) * b[size_t(k)];
+        if (b[size_t(k) - 1] > 1e200)
+            for (int i = k - 1; i <= start; ++i) b[size_t(i)] *= 1e-200;
+    }
+    double sum = b[0];
+    for (int k = 1; k <= start; ++k) sum += 2 * b[size_t(k)];
+    std::vector<double> out(size_t(most) + 1);
+    for (int k = 0; k <= most; ++k) out[size_t(k)] = b[size_t(k)] / sum;
     return out;
 }
 
-/// \a count values \a stride apart from \a data, blurred by a box of radius
-/// \a r within the metal: each of them where \a metal (as far apart) says
-/// so the mean of those within r of it along the same unbroken run of
-/// metal - a gap stops it, and the run's ends are not dimmed by what lies
-/// past them. Off the metal, left as it is.
-void boxWithin(float* data, const unsigned char* metal, int count, int stride, int r, std::vector<double>& sums)
+/// The metal's samples \a values (four floats each, interleaved) smoothed
+/// by a Gaussian of \a sigma samples within the metal: the heat equation
+/// run for sigma^2 / 2 on the samples \a near joins (eight a sample, -1
+/// where none: the four beside it, then the four corners), nothing
+/// crossing out of them - so a constant stays as it is, and nothing
+/// spreads across a gap. Its Laplacian the isotropic nine points' (4 a
+/// side, 1 a corner, over 6), whose spread is the same along every way:
+/// a strip at 45 degrees smoothed along it as far as one along x, where
+/// passes along the rows and columns reached little further than its
+/// width. exp(t L) as a sum of Chebyshev polynomials of L, its terms
+/// down to 1e-8: some 6 sigma passes over the samples, not the 2 sigma^2
+/// of steps one at a time.
+void diffuse(std::vector<float>& values, const std::vector<int>& near, double sigma)
 {
-    if (r < 1 || count < 1) return;
-    sums.assign(size_t(count) + 1, 0.0);
-    int i = 0;
-    while (i < count) {
-        if (!metal[qsizetype(i) * stride]) {
-            ++i;
-            continue;
-        }
-        int end = i;
-        while (end < count && metal[qsizetype(end) * stride]) ++end;
-        // [i, end): one run. Its sums from its start, then each the mean of
-        // the run's within r.
-        sums[size_t(i)] = 0;
-        for (int k = i; k < end; ++k) sums[size_t(k) + 1] = sums[size_t(k)] + data[qsizetype(k) * stride];
-        for (int k = i; k < end; ++k) {
-            const int lo = std::max(i, k - r), hi = std::min(end - 1, k + r);
-            data[qsizetype(k) * stride] = float((sums[size_t(hi) + 1] - sums[size_t(lo)]) / (hi - lo + 1));
-        }
-        i = end;
+    const int m = int(near.size() / 8);
+    if (m == 0) return;
+    // (Its spectrum within [-lambda, 0]: Gershgorin's, (4 * 4 + 4) / 6
+    //  each way at most.)
+    constexpr double lambda = 40.0 / 6;
+    const double t = sigma * sigma / 2, z = t * lambda / 2;
+    int degree = int(std::ceil(std::sqrt(2 * z * std::log(1e7)))) + 10;
+    std::vector<double> c = scaledBessels(z, degree);
+    for (int k = 1; k <= degree; ++k) c[size_t(k)] *= 2;
+    while (degree > 1 && c[size_t(degree)] < 1e-8) --degree;
+    // (Each sum of them is 1 at a constant - T_k(1) = 1 -: that sum made 1,
+    //  so that a constant is kept to the rounding.)
+    double sum = 0;
+    for (int k = 0; k <= degree; ++k) sum += c[size_t(k)];
+    for (int k = 0; k <= degree; ++k) c[size_t(k)] /= sum;
+    std::vector<float> weight(size_t(m), 0.f);
+    for (int i = 0; i < m; ++i)
+        for (int k = 0; k < 8; ++k)
+            if (near[size_t(i) * 8 + k] >= 0) weight[size_t(i)] += k < 4 ? 4.f : 1.f;
+    // X = I + (2 / lambda) L, its spectrum within [-1, 1]; exp(t L) =
+    // e^(-z) exp(z X) = sum of c_k T_k(X).
+    const float scale = float(2 / lambda / 6);
+    // (Each pass: into = X from, less minus's where it is given - T_(k+1) =
+    //  2 X T_k - T_(k-1) -, and c times it added to the sum, all at once.)
+    std::vector<float> result(values.size());
+    const auto pass = [&](const std::vector<float>& from, std::vector<float>& into, const std::vector<float>* minus, float c) {
+        qucs_s::fem::detail::parallelFor(m, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                const int* n = near.data() + size_t(i) * 8;
+                const float* own = from.data() + size_t(i) * 4;
+                float acc[4] = {0, 0, 0, 0};
+                for (int k = 0; k < 8; ++k) {
+                    if (n[k] < 0) continue;
+                    const float w = k < 4 ? 4.f : 1.f;
+                    const float* other = from.data() + size_t(n[k]) * 4;
+                    for (int q = 0; q < 4; ++q) acc[q] += w * other[q];
+                }
+                float* out = into.data() + size_t(i) * 4;
+                float* sum = result.data() + size_t(i) * 4;
+                for (int q = 0; q < 4; ++q) {
+                    const float x = own[q] + scale * (acc[q] - weight[size_t(i)] * own[q]);
+                    out[q] = minus != nullptr ? 2 * x - (*minus)[size_t(i) * 4 + q] : x;
+                    sum[q] += c * out[q];
+                }
+            }
+        });
+    };
+    std::vector<float> before = values, now(values.size()), next(values.size());
+    for (size_t i = 0; i < values.size(); ++i) result[i] = float(c[0]) * before[i];
+    if (degree >= 1) pass(before, now, nullptr, float(c[1]));
+    for (int k = 2; k <= degree; ++k) {
+        pass(now, next, &before, float(c[size_t(k)]));
+        std::swap(before, now);
+        std::swap(now, next);
     }
+    values = std::move(result);
 }
 
 } // namespace
@@ -320,11 +374,16 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
         return n;
     };
     const double asked = step;
+    // (Smoothed, no finer than a part of its sigma: what is finer it
+    //  smooths away, and its cost grows with sigma in samples.)
+    const bool bySmoothing = how.smoothing > 0 && how.smoothing / step > kMostSigmaSamples;
+    if (bySmoothing) step = how.smoothing / kMostSigmaSamples;
+    const double smoothed = step;
     for (int i = 0; i < 60 && samplesAt(step) > kMostCurrentSamples; ++i)
         step *= std::max(1.01, std::sqrt(double(samplesAt(step)) / kMostCurrentSamples));
     // (Said whether the step was asked or chosen: a thousandth of the
     //  layout's side over three layers is past the limit too.)
-    if (step > asked)
+    if (step > smoothed)
         out.notes << (how.resolution > 0
                           ? tr("The current density is sampled every %1 µm, not the %2 µm asked: that would take more than %3 samples.")
                           : tr("The current density is sampled every %1 µm, not a thousandth of the layout's side (%2 µm): over its "
@@ -332,11 +391,25 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
                          .arg(step, 0, 'g', 3)
                          .arg(asked, 0, 'g', 3)
                          .arg(kMostCurrentSamples);
+    else if (bySmoothing)
+        out.notes << (how.resolution > 0
+                          ? tr("The current density is sampled every %1 µm, not the %2 µm asked: a %3th of the smoothing's sigma, finer "
+                               "than which it smooths away.")
+                          : tr("The current density is sampled every %1 µm, not a thousandth of the layout's side (%2 µm): a %3th of "
+                               "the smoothing's sigma, finer than which it smooths away."))
+                         .arg(step, 0, 'g', 3)
+                         .arg(asked, 0, 'g', 3)
+                         .arg(kMostSigmaSamples);
+    // (The cells a run joins: the current's own paths, which the smoothing
+    //  follows.)
+    QSet<quint64> joined;
+    if (how.smoothing > 0)
+        for (const QPair<int, int>& e : solved.ends)
+            if (e.first >= 0 && e.second >= 0) joined.insert(pairKey(e.first, e.second));
     out.step = step;
 
     const double spacing = across / std::max(2, how.arrowsAcross);
     out.spacing = spacing;
-    std::vector<double> line;
     for (const QString& layer : std::as_const(order)) {
         const QRectF b = boxes.value(layer);
         CurrentRaster raster;
@@ -387,26 +460,46 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
             channel[2][size_t(s)] = float(v.y.real());
             channel[3][size_t(s)] = float(v.y.imag());
         }
-        // Smoothed: a Gaussian within the metal, of the samples' vectors.
-        // Three boxes one after another, each along the rows and then the
-        // columns - a Gaussian to a few per cent, at a cost that does not
-        // grow with it -, each pass the mean of the samples within its reach
-        // along the same unbroken run of metal: it reaches only what the
-        // metal joins, so nothing spreads across a gap - between conductors,
-        // or between a meander's turns, which a blur of the plane cancelled
-        // where they carry their currents opposite ways - and the edges are
-        // not dimmed by the gap beside them.
+        // Smoothed: a Gaussian within the metal, of the samples' vectors -
+        // the heat equation run on the metal's samples (diffuse()), two of
+        // them joined where they are of one cell, or of two cells a run
+        // joins: the current's own paths, so nothing spreads across a gap -
+        // between conductors, or between a meander's turns, which a blur of
+        // the plane cancelled where they carry their currents opposite
+        // ways - and the edges are not dimmed by the gap beside them. The
+        // same along every way, as passes along the rows and the columns
+        // were not.
         const double sigma = how.smoothing / step;
         if (how.smoothing > 0 && sigma >= 0.5) {
-            const std::vector<int> widths = boxesForGauss(sigma, 3);
-            std::vector<unsigned char> metal(size_t(n), 0);
-            for (qsizetype s = 0; s < n; ++s) metal[size_t(s)] = owner[size_t(s)] >= 0 ? 1 : 0;
-            for (std::vector<float>& ch : channel)
-                for (const int width : widths) {
-                    const int r = (width - 1) / 2;
-                    for (int y = 0; y < h; ++y) boxWithin(ch.data() + qsizetype(y) * w, metal.data() + qsizetype(y) * w, w, 1, r, line);
-                    for (int x = 0; x < w; ++x) boxWithin(ch.data() + x, metal.data() + x, h, w, r, line);
+            std::vector<int> index(size_t(n), -1);
+            std::vector<qsizetype> metal;
+            for (qsizetype s = 0; s < n; ++s)
+                if (owner[size_t(s)] >= 0) {
+                    index[size_t(s)] = int(metal.size());
+                    metal.push_back(s);
                 }
+            const int m = int(metal.size());
+            const auto joinedCells = [&](int a, int b) { return a == b || joined.contains(pairKey(a, b)); };
+            std::vector<int> near(size_t(m) * 8, -1);
+            static constexpr std::array<std::pair<int, int>, 8> around{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}};
+            for (int i = 0; i < m; ++i) {
+                const qsizetype s = metal[size_t(i)];
+                const int x = int(s % w), y = int(s / w), own = owner[size_t(s)];
+                for (int k = 0; k < 8; ++k) {
+                    const int nx = x + around[size_t(k)].first, ny = y + around[size_t(k)].second;
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    const qsizetype t = qsizetype(ny) * w + nx;
+                    const int other = owner[size_t(t)];
+                    if (other < 0 || !joinedCells(own, other)) continue;
+                    near[size_t(i) * 8 + k] = index[size_t(t)];
+                }
+            }
+            std::vector<float> values(size_t(m) * 4);
+            for (int i = 0; i < m; ++i)
+                for (int q = 0; q < 4; ++q) values[size_t(i) * 4 + q] = channel[size_t(q)][size_t(metal[size_t(i)])];
+            diffuse(values, near, sigma);
+            for (int i = 0; i < m; ++i)
+                for (int q = 0; q < 4; ++q) channel[size_t(q)][size_t(metal[size_t(i)])] = values[size_t(i) * 4 + q];
         }
         const auto vectorOf = [&](qsizetype s) {
             return CurrentVector{Complex(channel[0][size_t(s)], channel[1][size_t(s)]), Complex(channel[2][size_t(s)], channel[3][size_t(s)])};
@@ -444,6 +537,22 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
         out.layers << raster;
     }
     return out;
+}
+
+QImage currentImage(const CurrentRaster& raster, const std::function<QRgb(float)>& colourOf)
+{
+    QImage image(raster.width, raster.height, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    for (int j = 0; j < raster.height; ++j) {
+        auto* row = reinterpret_cast<QRgb*>(image.scanLine(raster.height - 1 - j));
+        for (int i = 0; i < raster.width; ++i) {
+            const float v = raster.values.at(qsizetype(j) * raster.width + i);
+            if (!std::isfinite(v)) continue;
+            const QRgb c = colourOf(v);
+            if (c != 0) row[i] = c;
+        }
+    }
+    return image;
 }
 
 } // namespace qucs_s::rf25

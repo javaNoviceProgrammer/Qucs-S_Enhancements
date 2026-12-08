@@ -3158,10 +3158,12 @@ private slots:
             tab->setCurrentsShown(true);
             const auto hide = qScopeGuard([tab] { tab->setCurrentsShown(false); });
             const QJsonObject again = json(call("show_layout", {{"path", ws + "/rf/gsg.qrf25"}}, 60000)).toObject();
-            int pictures = -1;
-            for (const QJsonValue& o : again.value("overlays").toArray())
+            int pictures = -1, others = 0;
+            for (const QJsonValue& o : again.value("overlays").toArray()) {
                 if (o.toObject().value("name").toString() == QLatin1String("the current density")) pictures = o.toObject().value("pictures").toInt();
-            QVERIFY2(pictures > 0, qPrintable(QString::fromUtf8(QJsonDocument(again).toJson(QJsonDocument::Compact))));
+                else if (o.toObject().contains("pictures")) ++others;
+            }
+            QVERIFY2(pictures > 0 && others == 0, qPrintable(QString::fromUtf8(QJsonDocument(again).toJson(QJsonDocument::Compact))));
             const QJsonObject back = call("rf25_edit", {{"path", ws + "/rf/gsg.qrf25"}, {"action", "set"}, {"node", drawing},
                                                         {"properties", QJsonObject{{"interpolation", "flat"}}}}, 60000);
             QVERIFY2(!failed(back), qPrintable(text(back)));
