@@ -177,6 +177,12 @@ public:
   /// leaves out the numbers of its axes, which are centred on the edges
   /// of its frame. Its markers, which draw their own boxes, are not in it.
   virtual QRectF paintedRect(const QFontMetricsF& metrics) const;
+  /// What a kind draws of its own beyond its frame, texts and legend - a
+  /// readout's box, a reading beside a trace - in its own coordinates (y
+  /// down), with \a metrics those of the document font (each measured in
+  /// the font it is drawn in: metricsOf()); null when none. Within
+  /// paintedRect().
+  virtual QRectF readoutsRect(const QFontMetricsF& metrics) const { Q_UNUSED(metrics); return {}; }
   bool    getSelected(int, int);
   bool    resizeTouched(float, float, float);
   QString save();

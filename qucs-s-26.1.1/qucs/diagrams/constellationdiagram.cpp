@@ -315,9 +315,8 @@ void ConstellationDiagram::paintBehindGraphs(QPainter* painter)
     painter->restore();
 }
 
-void ConstellationDiagram::paintInFront(QPainter* painter, const Colors& colors)
+QStringList ConstellationDiagram::summary() const
 {
-    RectDiagram::paintInFront(painter, colors);
     QStringList lines;
     for (const Pair& p : std::as_const(m_pairs)) {
         if (!p.ok()) {
@@ -329,14 +328,32 @@ void ConstellationDiagram::paintInFront(QPainter* painter, const Colors& colors)
             line += QObject::tr(", EVM %1 % rms, %2 % peak").arg(QString::number(p.evmRms, 'f', 2), QString::number(p.evmPeak, 'f', 2));
         lines << line;
     }
-    if (lines.isEmpty()) return;
+    return lines;
+}
+
+QRectF ConstellationDiagram::summaryBox(const QFontMetricsF& fm, const QStringList& lines) const
+{
     // (y down.) In the upper left corner.
+    double width = 0;
+    for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
+    return QRectF(4, -y2 + 4, width + 8, lines.size() * fm.height() + 6);
+}
+
+QRectF ConstellationDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    const QStringList lines = summary();
+    return lines.isEmpty() ? QRectF() : summaryBox(metricsOf(FontRole::Legend, metrics), lines);
+}
+
+void ConstellationDiagram::paintInFront(QPainter* painter, const Colors& colors)
+{
+    RectDiagram::paintInFront(painter, colors);
+    const QStringList lines = summary();
+    if (lines.isEmpty()) return;
     painter->save();
     painter->setFont(drawnFont(FontRole::Legend, painter->font()));   // (as its box is in its colours)
     const QFontMetricsF fm(painter->font());
-    double width = 0;
-    for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
-    const QRectF box(4, -y2 + 4, width + 8, lines.size() * fm.height() + 6);
+    const QRectF box = summaryBox(fm, lines);
     painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
     painter->setBrush(colors.of(Part::LegendBackground));
     painter->drawRect(box);

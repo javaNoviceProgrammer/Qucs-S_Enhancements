@@ -76,6 +76,11 @@ protected:
   void createAxisLabels() override;
   void paintBehindGraphs(QPainter*) override;
   void paintInFront(QPainter*, const Colors&) override;
+  QRectF readoutsRect(const QFontMetricsF& metrics) const override;
+  /// The box of its summary's \a lines, in \a fm (its legend's font's).
+  QRectF summaryBox(const QFontMetricsF& fm, const QStringList& lines) const;
+  /// Its summary: each pair's symbols and EVM, or what is wrong with it.
+  QStringList summary() const;
   bool paintsGraphs() const override { return false; }
 
 private:

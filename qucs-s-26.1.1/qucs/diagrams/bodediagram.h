@@ -55,6 +55,21 @@ protected:
   void createAxisLabels() override;
   void paintBehindGraphs(QPainter*) override;
   void paintInFront(QPainter*, const Colors&) override;
+  QRectF readoutsRect(const QFontMetricsF& metrics) const override;
+
+private:
+  /// \a value at \a f on \a a (a magnitude in dB on the upper pane), in its
+  /// coordinates (y down).
+  QPointF marginPoint(double f, double value, const Axis* a) const;
+  bool inPane(int i, const QPointF& p) const;
+  /// The margins read beside their crossovers (where its text's baseline
+  /// starts, y down), in their graphs' colours.
+  struct Reading {
+    QPointF at;
+    QString text;
+    QColor ink;
+  };
+  QList<Reading> readings() const;
 };
 
 #endif

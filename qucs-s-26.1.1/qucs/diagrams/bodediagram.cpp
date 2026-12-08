@@ -203,19 +203,8 @@ void BodeDiagram::paintInFront(QPainter* painter, const Colors& colors)
     // (In its coordinates, y down.)
     const Axis* magnitudeAxis = &pane(0).left;
     const Axis* phaseAxis = &pane(1).left;
-    const auto at = [&](double f, double value, const Axis* a) {
-        // A magnitude in dB on the upper pane: back to the ratio it maps.
-        double v = value;
-        if (a == magnitudeAxis && a->log && a->Units != Axis::NoUnits) v = qucs::db2num(value, a->Units);
-        const double y[2] = {v, 0};
-        float px = 0, py = 0;
-        calcCoordinate(&f, y, nullptr, &px, &py, a);
-        return QPointF(px, -py);
-    };
+    const auto at = [this](double f, double value, const Axis* a) { return marginPoint(f, value, a); };
     const int h = paneHeight();
-    const auto inPane = [&](int i, const QPointF& p) {
-        return p.x() >= 0 && p.x() <= x2 && -p.y() >= paneBottom(i) - 0.5 && -p.y() <= paneBottom(i) + h + 0.5;
-    };
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (the margins read, as a marker's reading)
@@ -243,8 +232,6 @@ void BodeDiagram::paintInFront(QPainter* painter, const Colors& colors)
             if (inPane(1, p) || inPane(1, ref)) {
                 const double clipTop = -(paneBottom(1) + h), clipBottom = -paneBottom(1);
                 painter->drawLine(QPointF(p.x(), std::clamp(p.y(), clipTop, clipBottom)), QPointF(ref.x(), std::clamp(ref.y(), clipTop, clipBottom)));
-                painter->drawText(QPointF(p.x() + 5, std::clamp((p.y() + ref.y()) / 2, clipTop + 12, clipBottom - 4)),
-                                  QObject::tr("PM %1°").arg(QString::number(pm.value(QStringLiteral("value")).toDouble(), 'f', 1)));
             }
         }
         if (!gm.contains(QStringLiteral("error"))) {
@@ -258,11 +245,74 @@ void BodeDiagram::paintInFront(QPainter* painter, const Colors& colors)
             if (inPane(1, ph)) painter->drawEllipse(ph, 3, 3);
             const double clipTop = -(paneBottom(0) + h), clipBottom = -paneBottom(0);
             painter->drawLine(QPointF(zero.x(), std::clamp(zero.y(), clipTop, clipBottom)), QPointF(g0.x(), std::clamp(g0.y(), clipTop, clipBottom)));
-            painter->drawText(QPointF(zero.x() + 5, std::clamp((zero.y() + g0.y()) / 2, clipTop + 12, clipBottom - 4)),
-                              QObject::tr("GM %1 dB").arg(QString::number(gm.value(QStringLiteral("value")).toDouble(), 'f', 1)));
         }
     }
+    for (const Reading& r : readings()) {
+        painter->setPen(QPen(r.ink, 2));
+        painter->drawText(r.at, r.text);
+    }
     painter->restore();
+}
+
+QPointF BodeDiagram::marginPoint(double f, double value, const Axis* a) const
+{
+    // A magnitude in dB on the upper pane: back to the ratio it maps.
+    double v = value;
+    if (a == &pane(0).left && a->log && a->Units != Axis::NoUnits) v = qucs::db2num(value, a->Units);
+    const double y[2] = {v, 0};
+    float px = 0, py = 0;
+    calcCoordinate(&f, y, nullptr, &px, &py, a);
+    return QPointF(px, -py);
+}
+
+bool BodeDiagram::inPane(int i, const QPointF& p) const
+{
+    const int h = paneHeight();
+    return p.x() >= 0 && p.x() <= x2 && -p.y() >= paneBottom(i) - 0.5 && -p.y() <= paneBottom(i) + h + 0.5;
+}
+
+QList<BodeDiagram::Reading> BodeDiagram::readings() const
+{
+    QList<Reading> out;
+    if (!margins || paneCount() < 2) return out;
+    const Axis* magnitudeAxis = &pane(0).left;
+    const Axis* phaseAxis = &pane(1).left;
+    const int h = paneHeight();
+    for (const Graph* g : Graphs) {
+        const QJsonObject m = marginsOf(g);
+        const QJsonObject pm = m.value(QStringLiteral("phase margin")).toObject();
+        const QJsonObject gm = m.value(QStringLiteral("gain margin")).toObject();
+        const QColor ink = qucs_s::ink::on(g->Color);
+        if (!pm.contains(QStringLiteral("error"))) {
+            const double fc = pm.value(QStringLiteral("gain crossover")).toDouble();
+            const double ph = pm.value(QStringLiteral("phase there")).toDouble();
+            const QPointF p = marginPoint(fc, ph, phaseAxis), ref = marginPoint(fc, -180.0, phaseAxis);
+            if (inPane(1, p) || inPane(1, ref)) {
+                const double clipTop = -(paneBottom(1) + h), clipBottom = -paneBottom(1);
+                out << Reading{QPointF(p.x() + 5, std::clamp((p.y() + ref.y()) / 2, clipTop + 12, clipBottom - 4)),
+                               QObject::tr("PM %1°").arg(QString::number(pm.value(QStringLiteral("value")).toDouble(), 'f', 1)), ink};
+            }
+        }
+        if (!gm.contains(QStringLiteral("error"))) {
+            const double f180 = gm.value(QStringLiteral("phase crossover")).toDouble();
+            const double gain = gm.value(QStringLiteral("gain there, dB")).toDouble();
+            const QPointF zero = marginPoint(f180, 0.0, magnitudeAxis), g0 = marginPoint(f180, gain, magnitudeAxis);
+            const double clipTop = -(paneBottom(0) + h), clipBottom = -paneBottom(0);
+            out << Reading{QPointF(zero.x() + 5, std::clamp((zero.y() + g0.y()) / 2, clipTop + 12, clipBottom - 4)),
+                           QObject::tr("GM %1 dB").arg(QString::number(gm.value(QStringLiteral("value")).toDouble(), 'f', 1)), ink};
+        }
+    }
+    return out;
+}
+
+QRectF BodeDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    // (Each in the markers' font.)
+    const QFontMetricsF fm = metricsOf(FontRole::Markers, metrics);
+    QRectF r;
+    for (const Reading& reading : readings())
+        r |= QRectF(reading.at.x(), reading.at.y() - fm.ascent(), fm.horizontalAdvance(reading.text), fm.height());
+    return r;
 }
 
 QString BodeDiagram::extraSaveFields() const

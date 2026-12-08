@@ -91,7 +91,7 @@ public:
   /// (No right axis.)
   QList<Part> themeParts() const override;
   int calcDiagram() override;
-  QRectF paintedRect(const QFontMetricsF& metrics) const override;
+  QRectF readoutsRect(const QFontMetricsF& metrics) const override;
 
 protected:
   QString extraSaveFields() const override;

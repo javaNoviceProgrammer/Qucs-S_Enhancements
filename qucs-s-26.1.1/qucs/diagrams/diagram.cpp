@@ -3240,10 +3240,10 @@ QRectF Diagram::paintedRect(const QFontMetricsF& metrics) const
     }
     for (const Text* text : Texts)
         drawn |= textRect(*text, metricsOf(roleOf(*text), metrics));
-    // A legend outside, beside it (one inside is within its frame); not a
-    // table's, which has none.
-    if (legendPos == LegendOutside && themeParts().contains(Part::LegendText))
-        drawn |= legendRect(metrics);
+    // Its legend, beside it or in a corner (wider than the frame in a large
+    // font); not a table's, which has none. Its readouts.
+    if (themeParts().contains(Part::LegendText)) drawn |= legendRect(metrics);
+    drawn |= readoutsRect(metrics);
     if (!title.isEmpty()) {
         const QFontMetricsF titleMetrics(titleFont());
         const qreal w = titleMetrics.horizontalAdvance(title);
