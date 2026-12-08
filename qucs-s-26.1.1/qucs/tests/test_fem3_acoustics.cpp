@@ -193,6 +193,31 @@ std::array<cd, 3> solve3(const cd a[3][3], const cd b[3])
     return x;
 }
 
+/// x of the n x n system a x = b (Gaussian elimination, partial pivoting).
+std::vector<cd> solveN(std::vector<std::vector<cd>> a, std::vector<cd> b)
+{
+    const std::size_t n = b.size();
+    for (std::size_t c = 0; c < n; ++c) {
+        std::size_t best = c;
+        for (std::size_t r = c + 1; r < n; ++r)
+            if (std::abs(a[r][c]) > std::abs(a[best][c])) best = r;
+        std::swap(a[c], a[best]);
+        std::swap(b[c], b[best]);
+        for (std::size_t r = c + 1; r < n; ++r) {
+            const cd f = a[r][c] / a[c][c];
+            for (std::size_t k = c; k < n; ++k) a[r][k] -= f * a[c][k];
+            b[r] -= f * b[c];
+        }
+    }
+    std::vector<cd> x(n);
+    for (std::size_t r = n; r-- > 0;) {
+        cd sum = b[r];
+        for (std::size_t k = r + 1; k < n; ++k) sum -= a[r][k] * x[k];
+        x[r] = sum / a[r][r];
+    }
+    return x;
+}
+
 /// Its study's one step: a Frequency Domain step at \a frequencies, or an
 /// Eigenfrequency step of \a modes (frequencies empty).
 void onlyStep(Model& m, const QString& frequencies, int modes = 0, const QString& about = {})
@@ -265,7 +290,7 @@ QString why(const Solved& sv)
 
 QString complexText(cd z)
 {
-    return QStringLiteral("%1%2j").arg(z.real(), 0, 'g', 7).arg(z.imag(), 0, 'g', 7, QLatin1Char('+'));
+    return QStringLiteral("%1%2j").arg(z.real(), 0, 'g', 7).arg(QString::asprintf("%+.7g", z.imag()));
 }
 
 } // namespace
@@ -1001,7 +1026,8 @@ private slots:
     // alone. p = a e^{-jks} + b e^{jks} in the water, u = B sin(ks (L + t -
     // s)) in the layer; at the face p' = ρ ω² u, M u' = -p. Along y - the
     // face a wall's facing y. And a block held on its face to a duct's air:
-    // its reaction the air's push.
+    // its reaction the air's push - with its boundary disabled, the two
+    // solved apart and nothing said, the block unloaded.
     void aLayerClosingADuct()
     {
         const double E = 3e9, nu = 0.35, rhos = 1200, rhof = 998, cf = 1481, L = 0.03, t = 0.006, v0 = 1e-3, f = 50e3, w = 2 * M_PI * f;
@@ -1066,6 +1092,145 @@ private slots:
             const cd R(global(sd.s(), block + QStringLiteral(".Rx")), global(sd.s(), block + QStringLiteral(".Rx_im")));
             QVERIFY2(std::abs(R + Ad * area) < 1e-3 * std::abs(Ad) * area,
                      qPrintable(QStringLiteral("its reaction %1 N, exactly %2").arg(complexText(R), complexText(-Ad * area))));
+            for (Node& c : md.find(air)->children)
+                if (c.type == QLatin1String("acoustics/structure")) c.enabled = false;
+            const Solved off = solve(md);
+            const QString log = off.r.log.join(QLatin1Char('\n'));
+            QVERIFY2(off.error.isEmpty() && !log.contains(QStringLiteral("with %1").arg(air)) && !log.contains(QStringLiteral("Acoustic-Structure Boundary")),
+                     qPrintable(why(off)));
+            off.s().select(0);
+            const cd pOff = pressureAt(off.s(), air, 99.9, 10, 10);
+            QVERIFY2(std::abs(pOff - Ad) < 1e-3 * std::abs(Ad), qPrintable(QStringLiteral("disabled: p at the block %1, exactly %2").arg(complexText(pOff), complexText(Ad))));
+            const cd Roff(global(off.s(), block + QStringLiteral(".Rx")), global(off.s(), block + QStringLiteral(".Rx_im")));
+            QVERIFY2(std::abs(Roff) < 1e-9 * std::abs(Ad) * area, qPrintable(QStringLiteral("disabled: its reaction %1 N").arg(complexText(Roff))));
+        }
+    }
+
+    // A steel slab 10 mm thick, free at its base, its face to the water
+    // held moving 1 nm along the column, under water 30 mm deep whose far
+    // end lets the waves out; held across (rollers on its sides): the held
+    // face pushes the water, p = jω Zf u0 e^{-jkd}; u = u0 cos(ks z)/cos(ks
+    // t) in the steel, the face's reaction its area times (M u' + p) = -M ks
+    // u0 tan(ks t) + p0 (the water's push held back too). Its power out.
+    // The solid of orders 2 and 1.
+    void aFaceHeldMovingUnderWater()
+    {
+        const double E = 200e9, nu = 0.3, rhos = 7850, rhof = 998, cf = 1481, t = 0.01, u0 = 1e-9, f = 50e3, w = 2 * M_PI * f, area = 4e-6;
+        const double M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu)), ks = w * std::sqrt(rhos / M), kf = w / cf, Zf = rhof * cf;
+        const cd j(0, 1);
+        const cd p0 = j * w * Zf * u0, R = area * (-M * ks * u0 * std::tan(ks * t) + p0);
+        for (const int order : {2, 1}) {
+            const QString name = QStringLiteral("order %1").arg(order);
+            Model m = model3d(1);
+            addBox(m, QStringLiteral("slab"), 0, 0, 0, 2, 2, 10);
+            addBox(m, QStringLiteral("water"), 0, 0, 10, 2, 2, 30);
+            zDivisions(m, QStringLiteral("slab"), 10);
+            zDivisions(m, QStringLiteral("water"), 30);
+            const QString solid = addSolid(m, order, only({QStringLiteral("slab")}), QStringLiteral("200[GPa]"), QStringLiteral("0.3"), QStringLiteral("7850[kg/m^3]"));
+            addFeature(m, solid, QStringLiteral("solid/displacement"), ofSide(QStringLiteral("slab"), QStringLiteral("top")),
+                       {{QStringLiteral("x"), false}, {QStringLiteral("y"), false}, {QStringLiteral("z"), true}, {QStringLiteral("w0"), QStringLiteral("1[nm]")}});
+            for (const char* side : {"left", "right", "front", "back"})
+                addFeature(m, solid, QStringLiteral("solid/roller"), ofSide(QStringLiteral("slab"), QString::fromLatin1(side)));
+            const QString ac = addAcoustics(m, 2, QString(), only({QStringLiteral("water")}));
+            setFluid(m, ac, QStringLiteral("998[kg/m^3]"), QStringLiteral("1481[m/s]"));
+            addFeature(m, ac, QStringLiteral("acoustics/structure"), ofSide(QStringLiteral("slab"), QStringLiteral("top")), {{QStringLiteral("solid"), solid}});
+            addFeature(m, ac, QStringLiteral("acoustics/radiation"), ofSide(QStringLiteral("water"), QStringLiteral("top")));
+            onlyStep(m, QStringLiteral("50[kHz]"));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(name + QStringLiteral(": ") + why(sv)));
+            Solution3& s = sv.s();
+            s.select(0);
+            for (const double d : {0.01, 15.0, 29.99})
+                for (const auto& [x, y] : {std::pair{1.0, 1.0}, std::pair{0.3, 1.7}}) {
+                    const cd exact = p0 * std::exp(-j * kf * d * 1e-3), got = pressureAt(s, ac, x, y, 10 + d);
+                    QVERIFY2(std::abs(got - exact) < 1e-4 * std::abs(p0),
+                             qPrintable(QStringLiteral("%1, %2 mm into the water: p %3, exactly %4").arg(name).arg(d).arg(complexText(got), complexText(exact))));
+                }
+            const cd Rz(global(s, solid + QStringLiteral(".Rz")), global(s, solid + QStringLiteral(".Rz_im")));
+            QVERIFY2(std::abs(Rz - R) < (order == 2 ? 1e-6 : 1e-3) * std::abs(R),
+                     qPrintable(QStringLiteral("%1: its face's reaction %2 N, exactly %3").arg(name, complexText(Rz), complexText(R))));
+            const double P = 0.5 * std::norm(p0) / Zf * area;
+            QVERIFY2(std::abs(global(s, ac + QStringLiteral(".Pout")) / P - 1) < 1e-4,
+                     qPrintable(QStringLiteral("%1: Pout %2 W, exactly %3").arg(name).arg(global(s, ac + QStringLiteral(".Pout"))).arg(P)));
+        }
+    }
+
+    // A plastic plate 6 mm thick (rollers on its sides) between two ducts
+    // of water 30 mm long, the first pushed at 1 mm/s at its far end, the
+    // second letting the waves out at its: p = a e^{-jky} + b e^{jky} in
+    // the first, u = C cos(ks s) + D sin(ks s) in the plate, p = c
+    // e^{-jks'} in the second; at each face p' = ρ ω² u, M u' = -p. The
+    // ducts one acoustics, its boundary on both faces, and each its own,
+    // the two the same and the 1D answer's.
+    void aPlateBetweenTwoDucts()
+    {
+        const double E = 3e9, nu = 0.35, rhos = 1200, rhof = 998, cf = 1481, L = 0.03, t = 0.006, v0 = 1e-3, f = 50e3, w = 2 * M_PI * f;
+        const double M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu)), ks = w * std::sqrt(rhos / M), k = w / cf;
+        const cd j(0, 1), eL = std::exp(-j * k * L);
+        const double cs = std::cos(ks * t), sn = std::sin(ks * t);
+        // (a, b, C, D, c.)
+        const std::vector<cd> x = solveN({{j * k / rhof, -j * k / rhof, 0, 0, 0},
+                                          {-j * k * eL, j * k / eL, -rhof * w * w, 0, 0},
+                                          {eL, 1.0 / eL, 0, M * ks, 0},
+                                          {0, 0, rhof * w * w * cs, rhof * w * w * sn, j * k},
+                                          {0, 0, -M * ks * sn, M * ks * cs, 1}},
+                                         {j * w * v0, 0, 0, 0, 0});
+        const cd a = x[0], b = x[1], C = x[2], D = x[3], c = x[4];
+        const auto exactP = [&](double y) {
+            return y <= 30 ? a * std::exp(-j * k * y * 1e-3) + b * std::exp(j * k * y * 1e-3) : c * std::exp(-j * k * (y - 36) * 1e-3);
+        };
+        const auto exactV = [&](double y) { return C * std::cos(ks * (y - 30) * 1e-3) + D * std::sin(ks * (y - 30) * 1e-3); };
+        double pscale = std::abs(c);
+        for (double y = 0; y <= 30; y += 0.5) pscale = std::max(pscale, std::abs(exactP(y)));
+        const double vscale = std::max(std::abs(C), std::hypot(std::abs(C), std::abs(D)));
+        std::vector<cd> first;
+        for (const bool two : {false, true}) {
+            const QString name = two ? QStringLiteral("two acoustics") : QStringLiteral("one acoustics");
+            Model m = model3d(1);
+            addBox(m, QStringLiteral("near"), 0, 0, 0, 2, 30, 2);
+            addBox(m, QStringLiteral("plate"), 0, 30, 0, 2, 6, 2);
+            addBox(m, QStringLiteral("far"), 0, 36, 0, 2, 30, 2);
+            const QString solid = addSolid(m, 2, only({QStringLiteral("plate")}), QStringLiteral("3[GPa]"), QStringLiteral("0.35"), QStringLiteral("1200[kg/m^3]"));
+            for (const char* side : {"left", "right", "bottom", "top"})
+                addFeature(m, solid, QStringLiteral("solid/roller"), ofSide(QStringLiteral("plate"), QString::fromLatin1(side)));
+            const QString near = addAcoustics(m, 2, QString(), only(two ? QStringList{QStringLiteral("near")} : QStringList{QStringLiteral("near"), QStringLiteral("far")}));
+            const QString far = two ? addAcoustics(m, 2, QString(), only({QStringLiteral("far")})) : near;
+            for (const QString& ac : {near, far}) setFluid(m, ac, QStringLiteral("998[kg/m^3]"), QStringLiteral("1481[m/s]"));
+            addFeature(m, near, QStringLiteral("acoustics/velocity"), ofSide(QStringLiteral("near"), QStringLiteral("front")), {{QStringLiteral("vn"), QStringLiteral("1[mm/s]")}});
+            addFeature(m, near, QStringLiteral("acoustics/structure"), ofSide(QStringLiteral("plate"), QStringLiteral("front")), {{QStringLiteral("solid"), solid}});
+            addFeature(m, far, QStringLiteral("acoustics/structure"), ofSide(QStringLiteral("plate"), QStringLiteral("back")), {{QStringLiteral("solid"), solid}});
+            addFeature(m, far, QStringLiteral("acoustics/radiation"), ofSide(QStringLiteral("far"), QStringLiteral("back")));
+            onlyStep(m, QStringLiteral("50[kHz]"));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(name + QStringLiteral(": ") + why(sv)));
+            Solution3& s = sv.s();
+            s.select(0);
+            std::vector<cd> got;
+            QString all;
+            double worst = 0;
+            for (const double y : {0.5, 15.0, 29.9, 36.1, 50.0, 65.5}) {
+                const cd p = pressureAt(s, y <= 30 ? near : far, 1, y, 1);
+                got.push_back(p);
+                worst = std::max(worst, std::abs(p - exactP(y)) / pscale);
+                all += QStringLiteral(" y %1: p %2, exactly %3;").arg(y).arg(complexText(p), complexText(exactP(y)));
+            }
+            QVERIFY2(worst < 5e-4, qPrintable(name + all));
+            all.clear();
+            worst = 0;
+            for (const double y : {30.1, 33.0, 35.9}) {
+                const cd v(valueAt(s, solid + QStringLiteral(".v"), 1, y, 1), valueAt(s, solid + QStringLiteral(".v_im"), 1, y, 1));
+                got.push_back(v);
+                worst = std::max(worst, std::abs(v - exactV(y)) / vscale);
+                all += QStringLiteral(" y %1: v %2, exactly %3;").arg(y).arg(complexText(v), complexText(exactV(y)));
+            }
+            QVERIFY2(worst < 5e-4, qPrintable(name + all));
+            if (!two) {
+                first = got;
+                continue;
+            }
+            for (std::size_t i = 0; i < got.size(); ++i)
+                QVERIFY2(std::abs(got[i] - first[i]) < 1e-9 * std::abs(first[i]),
+                         qPrintable(QStringLiteral("%1: %2, one acoustics' %3").arg(i).arg(complexText(got[i]), complexText(first[i]))));
         }
     }
 
@@ -1080,11 +1245,11 @@ private slots:
     // solid's damping named. A loss factor in the slab of 1e-3 or 1e-6, the
     // water lossless, or in the water of 1e-3, the slab undamped: solved,
     // the loss reaching the mode - p η the same at each loss of the slab's
-    // down to 1e-11. A loss of 2e-13 or 1e-15 in the slab: too small to bound
-    // it, the water's losses named with its damping. Then a duct of water beside them, not touching
-    // the slab, pushed at its own resonance, the slab damped: refused as a
-    // part of its own with no loss, the fluid named; solved with a loss of
-    // 1e-6 in the duct.
+    // down to 3e-11. A loss of 2e-13 or 1e-15 in the slab: too small to
+    // bound it, the water's losses named with its damping. Then a duct of
+    // water beside them, not touching the slab, pushed at its own
+    // resonance, the slab damped: refused as a part of its own with no
+    // loss, the fluid named; solved with a loss of 1e-6 in the duct.
     void aResonanceOfTheCoupledSystem()
     {
         const double E = 3e9, nu = 0.35, rhos = 1200, rhof = 998, cf = 1481, t = 0.006, L = 0.03;
@@ -1202,11 +1367,12 @@ private slots:
         (void)pAt(Losses{QString(), QStringLiteral("1e-3"), QString(), false}, fr, 1, 1, 7, &error);
         QVERIFY2(error.isEmpty(), qPrintable(said + QStringLiteral(" the water's η 1e-3: ") + error));
         // (The slab's loss its share of the mode's, some tenth: p η at 1e-11
-        // some 4 % off the 1e-6's, at 1e-12 refused - its residual against
-        // the water's load about ten times its 1e-11's. Their sizes are
+        // within some 0.3 % of the 1e-6's, refused from some 6e-12 down - its
+        // residual against the water's load growing as the loss falls -, so
+        // 3e-11 is asked, some six times clear of it. Their sizes are
         // compared: fr is the resonance to some 1e-13 in ω², which run to run
         // turns p η at 1e-9 by a thousandth or so of a right angle.)
-        for (const auto& [eta, right] : {std::pair{1e-9, 1e-3}, std::pair{1e-11, 0.1}}) {
+        for (const auto& [eta, right] : {std::pair{1e-9, 1e-3}, std::pair{3e-11, 0.1}}) {
             const cd pe = eta * pAt(Losses{QString::number(eta, 'g', 17), QString(), QString(), false}, fr, 1, 1, 7, &error);
             QVERIFY2(error.isEmpty() && std::abs(std::abs(pe) / std::abs(small) - 1.0) < right,
                      qPrintable(said + QStringLiteral(" the slab's η %1: p η %2, at 1e-6 %3 %4").arg(eta).arg(complexText(pe), complexText(small), error)));
@@ -1285,6 +1451,90 @@ private slots:
         QVERIFY2(umax > 2e-9 && worst < 1e-3, qPrintable(all));
         const double P3 = global(s, ac + QStringLiteral(".Pout")), P2 = plane.global(QStringLiteral("acpr.Pout"));
         QVERIFY2(std::abs(P3 / (0.004 * P2) - 1) < 3e-3, qPrintable(QStringLiteral("Pout %1 W, the plane's %2 W/m").arg(P3).arg(P2)));
+    }
+
+    // Pressures held on the coupled fluid: a plastic slab 2 x 6 mm held at
+    // its base under water 30 mm deep - 100 Pa held on both its sides and
+    // its top pushed at 1 mm/s, or 100 Pa on its left alone and its top
+    // letting the waves out - in the plane and 3D's copy of it (2 mm thick,
+    // rollers on the slab's floor and top): the held pressures given back
+    // and pushing the slab where they meet it, p and the slab's
+    // displacement the plane's.
+    void heldPressuresAsThePlanesAre()
+    {
+        for (const bool both : {true, false}) {
+            const QString name = both ? QStringLiteral("held on both sides") : QStringLiteral("held on its left");
+            const QString held2 = both ? QStringLiteral(R"({"type": "pressure", "p0": "100[Pa]", "selection": {"of": ["water"], "side": "right"}},)") : QString();
+            const QString top2 = both ? QStringLiteral(R"({"type": "velocity", "vn": "1[mm/s]", "selection": {"of": ["water"], "side": "top"}})")
+                                      : QStringLiteral(R"({"type": "radiation", "selection": {"of": ["water"], "side": "top"}})");
+            const Run2 plane = solvePlaneJson(QStringLiteral(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [
+                {"type": "rectangle", "name": "slab", "size": ["2", "6"]},
+                {"type": "rectangle", "name": "water", "position": ["0", "6"], "size": ["2", "30"]}],
+                "materials": [{"label": "plastic", "E": "3[GPa]", "nu": "0.35", "rho": "1200[kg/m^3]", "selection": {"only": ["slab"]}}],
+                "physics": [{"type": "solid", "tag": "solid", "order": "2", "selection": {"only": ["slab"]}, "features": [
+                    {"type": "displacement", "u0": "0[m]", "v0": "0[m]", "selection": {"of": ["slab"], "side": "bottom"}}]},
+                  {"type": "acoustics", "tag": "acpr", "order": "2", "selection": {"only": ["water"]}, "features": [
+                    {"type": "model", "source": "user", "rho": "998[kg/m^3]", "cs": "1481[m/s]", "selection": {"all": true}},
+                    {"type": "structure", "solid": "solid", "selection": {"between": [["slab"], ["water"]]}},
+                    {"type": "pressure", "p0": "100[Pa]", "selection": {"of": ["water"], "side": "left"}}, %1
+                    %2]}],
+                "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "1"}]}}],
+              "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "50[kHz]"}]}]})json")
+                                                    .arg(held2, top2)
+                                                    .toUtf8());
+            QVERIFY2(plane.error.isEmpty(), qPrintable(name + QStringLiteral(": ") + plane.error));
+            Model m = model3d(1);
+            addBox(m, QStringLiteral("slab"), 0, 0, 0, 2, 6, 2);
+            addBox(m, QStringLiteral("water"), 0, 6, 0, 2, 30, 2);
+            zDivisions(m, QStringLiteral("slab"), 4);
+            zDivisions(m, QStringLiteral("water"), 4);
+            const QString solid = addSolid(m, 2, only({QStringLiteral("slab")}), QStringLiteral("3[GPa]"), QStringLiteral("0.35"), QStringLiteral("1200[kg/m^3]"));
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("slab"), QStringLiteral("front")));
+            for (const char* side : {"bottom", "top"}) addFeature(m, solid, QStringLiteral("solid/roller"), ofSide(QStringLiteral("slab"), QString::fromLatin1(side)));
+            const QString ac = addAcoustics(m, 2, QString(), only({QStringLiteral("water")}));
+            setFluid(m, ac, QStringLiteral("998[kg/m^3]"), QStringLiteral("1481[m/s]"));
+            addFeature(m, ac, QStringLiteral("acoustics/structure"), ofSide(QStringLiteral("slab"), QStringLiteral("back")), {{QStringLiteral("solid"), solid}});
+            addFeature(m, ac, QStringLiteral("acoustics/pressure"), ofSide(QStringLiteral("water"), QStringLiteral("left")), {{QStringLiteral("p0"), QStringLiteral("100[Pa]")}});
+            if (both) {
+                addFeature(m, ac, QStringLiteral("acoustics/pressure"), ofSide(QStringLiteral("water"), QStringLiteral("right")), {{QStringLiteral("p0"), QStringLiteral("100[Pa]")}});
+                addFeature(m, ac, QStringLiteral("acoustics/velocity"), ofSide(QStringLiteral("water"), QStringLiteral("back")), {{QStringLiteral("vn"), QStringLiteral("1[mm/s]")}});
+            } else {
+                addFeature(m, ac, QStringLiteral("acoustics/radiation"), ofSide(QStringLiteral("water"), QStringLiteral("back")));
+            }
+            onlyStep(m, QStringLiteral("50[kHz]"));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(name + QStringLiteral(": ") + why(sv)));
+            Solution3& s = sv.s();
+            s.select(0);
+            QString all;
+            double worst = 0, pmax = 0;
+            std::vector<std::pair<cd, cd>> pairs;
+            for (const auto& [x, y] : {std::pair{0.0, 6.0}, std::pair{0.02, 6.5}, std::pair{1.0, 6.02}, std::pair{1.98, 20.0}, std::pair{0.7, 30.0}, std::pair{1.3, 35.9}})
+                for (const double z : {0.5, 1.5}) {
+                    const cd want(plane.at(QStringLiteral("acpr.p"), x, y), plane.at(QStringLiteral("acpr.p_im"), x, y));
+                    const cd got = pressureAt(s, ac, x, y, z);
+                    pairs.emplace_back(got, want);
+                    pmax = std::max(pmax, std::abs(want));
+                    all += QStringLiteral(" (%1, %2, %3): p %4, the plane's %5;").arg(x).arg(y).arg(z).arg(complexText(got), complexText(want));
+                }
+            for (const auto& [got, want] : pairs) worst = std::max(worst, std::abs(got - want) / pmax);
+            QVERIFY2(pmax > 50 && worst < 1e-6, qPrintable(name + all));
+            all.clear();
+            worst = 0;
+            double umax = 0;
+            pairs.clear();
+            for (const auto& [x, y] : {std::pair{0.0, 6.0}, std::pair{1.0, 6.0}, std::pair{2.0, 5.0}, std::pair{0.5, 3.0}})
+                for (const char* c : {"u", "v"}) {
+                    const QString part = QString::fromLatin1(c);
+                    const cd want(plane.at(QStringLiteral("solid.") + part, x, y), plane.at(QStringLiteral("solid.") + part + QStringLiteral("_im"), x, y));
+                    const cd got(valueAt(s, solid + QLatin1Char('.') + part, x, y, 1), valueAt(s, solid + QLatin1Char('.') + part + QStringLiteral("_im"), x, y, 1));
+                    pairs.emplace_back(got, want);
+                    umax = std::max(umax, std::abs(want));
+                    all += QStringLiteral(" (%1, %2) %3: %4, the plane's %5;").arg(x).arg(y).arg(part, complexText(got), complexText(want));
+                }
+            for (const auto& [got, want] : pairs) worst = std::max(worst, std::abs(got - want) / umax);
+            QVERIFY2(umax > 0 && worst < 1e-6, qPrintable(name + all));
+        }
     }
 
     // Its estimate before a solve and the solver's as a harmonic solid's: by
@@ -1422,9 +1672,7 @@ private:
     /// The plane's plastic slab under water, solved with it at 50 kHz.
     static Run2 solvePlaneCoupled()
     {
-        Run2 out;
-        QString why;
-        const std::optional<Model> m = Model::fromJson(QByteArray(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [
+        return solvePlaneJson(QByteArray(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [
             {"type": "rectangle", "name": "slab", "size": ["20", "10"]},
             {"type": "rectangle", "name": "water", "position": ["0", "10"], "size": ["20", "30"]}],
             "materials": [{"label": "plastic", "E": "3[GPa]", "nu": "0.35", "rho": "1200[kg/m^3]", "selection": {"only": ["slab"]}}],
@@ -1435,8 +1683,14 @@ private:
                 {"type": "structure", "solid": "solid", "selection": {"between": [["slab"], ["water"]]}},
                 {"type": "radiation", "selection": {"of": ["water"], "side": "top"}}]}],
             "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
-          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "50[kHz]"}]}]})json"),
-                                                            &why);
+          "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "50[kHz]"}]}]})json"));
+    }
+    /// A plane's model with its fluid and solid solved as one.
+    static Run2 solvePlaneJson(const QByteArray& json)
+    {
+        Run2 out;
+        QString why;
+        const std::optional<Model> m = Model::fromJson(json, &why);
         if (!m) {
             out.error = why;
             return out;

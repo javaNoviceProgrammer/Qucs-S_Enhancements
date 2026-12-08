@@ -833,7 +833,7 @@ private slots:
                     const cd got(valueAt(s, QStringLiteral("solid.u"), x, 0.5, 0.5), valueAt(s, QStringLiteral("solid.u_im"), x, 0.5, 0.5));
                     worst = std::max(worst, std::abs(got - want));
                     scale = std::max(scale, std::abs(want));
-                    all += QStringLiteral(" x %1: %2%3j against %4%5j;").arg(x).arg(got.real()).arg(got.imag(), 0, 'g', 6, QLatin1Char('+')).arg(want.real()).arg(want.imag(), 0, 'g', 6, QLatin1Char('+'));
+                    all += QStringLiteral(" x %1: %2%3j against %4%5j;").arg(x).arg(got.real()).arg(QString::asprintf("%+.6g", got.imag())).arg(want.real()).arg(QString::asprintf("%+.6g", want.imag()));
                 }
                 const QString said = QStringLiteral("case %1/%2 at %3 Hz:%4").arg(int(c.drive)).arg(c.damping).arg(f).arg(all);
                 QVERIFY2(worst < 3e-5 * scale, qPrintable(QStringLiteral("%1 (%2 of the largest)").arg(said).arg(worst / scale)));
@@ -951,7 +951,7 @@ private slots:
         s.setPhase(phi2);
         const double u2 = valueAt(s, QStringLiteral("solid.u"), 10, 0.5, 0.5);
         s.setPhase(0);
-        said += QStringLiteral("; at 0.99 fa: û %1%2j, φ %3°, u there %4").arg(re2).arg(im2, 0, 'g', 6, QLatin1Char('+')).arg(phi2 * 180 / M_PI).arg(u2);
+        said += QStringLiteral("; at 0.99 fa: û %1%2j, φ %3°, u there %4").arg(re2).arg(QString::asprintf("%+.6g", im2)).arg(phi2 * 180 / M_PI).arg(u2);
         QVERIFY2(std::abs(re2) > 0.2 * std::hypot(re2, im2) && std::abs(im2) > 0.2 * std::hypot(re2, im2)
                      && std::abs(std::abs(u2) - std::hypot(re2, im2)) < 1e-4 * std::hypot(re2, im2),
                  qPrintable(said));
@@ -1068,7 +1068,7 @@ private slots:
                 const cd ref = tipTimes(1e-6, &error);
                 if (!error.isEmpty() || !(std::abs(ref) > 0)) restore();
                 QVERIFY2(error.isEmpty() && std::abs(ref) > 0, qPrintable(said + QStringLiteral(" η 1e-6: ") + error));
-                said += QStringLiteral(" tip η at 1e-6 %1%2j m;").arg(ref.real(), 0, 'g', 6).arg(ref.imag(), 0, 'g', 6, QLatin1Char('+'));
+                said += QStringLiteral(" tip η at 1e-6 %1%2j m;").arg(ref.real(), 0, 'g', 6).arg(QString::asprintf("%+.6g", ref.imag()));
                 for (const auto& [eta, right] : c.accepted) {
                     const cd got = tipTimes(eta, &error);
                     const cd ratio = error.isEmpty() ? got / ref : cd(0, 0);
@@ -1135,7 +1135,7 @@ private slots:
         s.select(1);
         const double re = valueAt(s, QStringLiteral("solid.w"), 10, 0.5, 0.1), im = valueAt(s, QStringLiteral("solid.w_im"), 10, 0.5, 0.1);
         const QString said = QStringLiteral("f1 %1 Hz: static tip w %2 m, at f1 %3%4j m, over static/η %5")
-                                 .arg(f1).arg(w0).arg(re).arg(im, 0, 'g', 6, QLatin1Char('+')).arg(std::hypot(re, im) / (std::abs(w0) / eta));
+                                 .arg(f1).arg(w0).arg(re).arg(QString::asprintf("%+.6g", im)).arg(std::hypot(re, im) / (std::abs(w0) / eta));
         QVERIFY2(w0 > 0 && std::abs(re) < 0.02 * std::abs(im) && im < 0, qPrintable(said));
         QVERIFY2(std::abs(std::hypot(re, im) / (w0 / eta) - 0.97) < 0.03, qPrintable(said));
         info(said);
@@ -1351,7 +1351,7 @@ private slots:
         const double sx90 = valueAt(s, QStringLiteral("solid.sx"), 5, 0.5, 0.5), sy90 = valueAt(s, QStringLiteral("solid.sy"), 5, 0.5, 0.5);
         s.setPhase(0);
         const QString said = QStringLiteral("sx %1 Pa, p %2 Pa, at 90° sx %3 Pa and sy %4 Pa; σ0 cos kx / cos kL / (1 + jη) %5%6j Pa")
-                                 .arg(sx).arg(p).arg(sx90).arg(sy90).arg(want.real()).arg(want.imag(), 0, 'g', 6, QLatin1Char('+'));
+                                 .arg(sx).arg(p).arg(sx90).arg(sy90).arg(want.real()).arg(QString::asprintf("%+.6g", want.imag()));
         QVERIFY2(std::abs(sx - want.real()) < 1e-3 * std::abs(want) && std::abs(p + want.real() / 3) < 1e-3 * std::abs(want), qPrintable(said));
         QVERIFY2(std::abs(sx90 + want.imag()) < 1e-3 * std::abs(want) && std::abs(sy90) < 1e-3 * std::abs(want), qPrintable(said));
         info(said);
