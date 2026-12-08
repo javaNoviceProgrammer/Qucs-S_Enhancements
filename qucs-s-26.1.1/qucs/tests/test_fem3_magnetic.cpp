@@ -1191,7 +1191,7 @@ private slots:
         QVERIFY2(st.error.isEmpty(), qPrintable(why(st)));
         Solution3& s = st.s();
         QCOMPARE(s.snapshotCount(), 5);
-        QString said = QStringLiteral("V̂ at 20 kHz %1%2j V;").arg(V.real()).arg(V.imag(), 0, 'g', 6, QLatin1Char('+'));
+        QString said = QStringLiteral("V̂ at 20 kHz %1%2j V;").arg(V.real()).arg(QString::asprintf("%+.6g", V.imag()));
         for (int k = 1; k < 5; ++k) {
             s.select(k);
             const double t = s.time(), want = (cd(0, -1) * V * std::exp(cd(0, w * t))).real(), got = global(s, QStringLiteral("mf.V_1"));
