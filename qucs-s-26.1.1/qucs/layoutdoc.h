@@ -229,9 +229,10 @@ public:
 
     /*!
      * Polygons another tab draws over the layout, in the µm of the cell
-     * shown: the RF 2.5D tab's processed shapes and its mesh cells. The
-     * view knows nothing of what they mean - it draws them over the
-     * layout's picture, in the order given, the first underneath - and
+     * shown: the RF 2.5D tab's mesh cells, ports and own shapes (its
+     * processed shapes are underlays, setUnderlays()). The view knows
+     * nothing of what they mean - it draws them over the layout's
+     * picture, in the order given, the first underneath - and
      * they are not part of what it reads, so a selection, a ruler and the
      * stats are unchanged by them.
      *

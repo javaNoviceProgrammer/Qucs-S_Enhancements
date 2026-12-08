@@ -266,7 +266,7 @@ struct LayerStyle {
     bool visible = true;
     /// Shown but not drawn: read as a shown layer is - picked, snapped to,
     /// named under a stroke - while something else is drawn in its place
-    /// (RF 2.5D's processed shapes over their conductors).
+    /// (RF 2.5D's processed shapes in place of their conductors).
     bool drawn = true;
     QString name;
     /// Whether its shapes are painted.
