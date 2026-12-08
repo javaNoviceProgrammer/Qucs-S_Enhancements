@@ -389,12 +389,6 @@ TextRecorder* record(Diagram* d, bool printed = false, double* scaled = nullptr)
     return recorder;
 }
 
-QList<TextRecorder::Drawn> textsDrawn(Diagram* d)
-{
-    std::unique_ptr<TextRecorder> r(record(d));
-    return r->drawn;
-}
-
 // A diagram of each kind with traces that draw its own texts: a marker on
 // a rectangular one's, a contour with a pass band and two maps, a Smith
 // chart with stability circles, ...
@@ -988,22 +982,38 @@ private slots:
 
     // A readout far larger than the rest still within what a diagram says
     // it draws: a contour's share wider than its frame, a tornado's note
-    // above it, a legend in a corner larger than its frame.
+    // above it, a legend in a corner larger than its frame, a bathtub's
+    // summary on its side (wider than the timing one), the Bode margins'
+    // readings in a small frame (above it).
     void largeReadoutsAreWithinWhatItDraws_data()
     {
         QTest::addColumn<QString>("kind");
-        for (const char* k : {"contour", "tornado", "rect"}) QTest::newRow(k) << QString(k);
+        QTest::addColumn<int>("role");
+        QTest::addColumn<int>("size");
+        QTest::addColumn<QSize>("frame");
+        const QSize own;
+        QTest::newRow("contour") << "contour" << int(Role::Legend) << 44 << own;
+        QTest::newRow("tornado") << "tornado" << int(Role::Legend) << 60 << own;
+        QTest::newRow("rect") << "rect" << int(Role::Legend) << 60 << QSize(120, 100);
+        QTest::newRow("bathtub on its side") << "voltage" << int(Role::Legend) << 44 << own;
+        QTest::newRow("bathtub on its side, small") << "voltage" << int(Role::Legend) << 44 << QSize(150, 120);
+        QTest::newRow("bode") << "bode" << int(Role::Markers) << 60 << own;
+        QTest::newRow("bode, small") << "bode" << int(Role::Markers) << 60 << QSize(150, 120);
     }
     void largeReadoutsAreWithinWhatItDraws()
     {
         QFETCH(QString, kind);
-        std::unique_ptr<Diagram> d(makeKind(kind, data));
-        if (kind == "rect") {
-            d->x2 = 120;
-            d->y2 = 100;
+        QFETCH(int, role);
+        QFETCH(int, size);
+        QFETCH(QSize, frame);
+        std::unique_ptr<Diagram> d(makeKind(kind == "voltage" ? QStringLiteral("bathtub") : kind, data));
+        if (kind == "voltage") static_cast<BathtubDiagram*>(d.get())->direction = BathtubDiagram::Voltage;
+        if (frame.isValid()) {
+            d->x2 = frame.width();
+            d->y2 = frame.height();
         }
         fonts::Fonts f;
-        f.choose(Role::Legend, QFont("Times New Roman", kind == "contour" ? 44 : 60));
+        f.choose(Role(role), QFont("Times New Roman", size));
         if (d->fontRoles().contains(Role::YNumbers)) f.choose(Role::YNumbers, QFont("Times New Roman", 9));
         d->setFonts(f);
         d->updateGraphData();
@@ -1011,7 +1021,7 @@ private slots:
         std::unique_ptr<TextRecorder> recorded(record(d.get()));
         int large = 0;
         for (const auto& t : recorded->drawn) {
-            if (qRound(t.font.pointSizeF()) < 44) continue;
+            if (qRound(t.font.pointSizeF()) < size) continue;
             ++large;
             QVERIFY2(painted.contains(t.place), qPrintable(QStringLiteral("\"%1\" not within").arg(t.text)));
         }
