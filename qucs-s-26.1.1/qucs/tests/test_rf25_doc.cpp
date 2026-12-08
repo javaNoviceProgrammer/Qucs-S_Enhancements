@@ -2435,6 +2435,21 @@ private slots:
         }
         QVERIFY2(firstVia > lastMetal, qPrintable(QStringLiteral("metal to %1, via from %2").arg(lastMetal).arg(firstVia)));
         QVERIFY2(doc->currentsSaid().contains(QStringLiteral("round its sides")), qPrintable(doc->currentsSaid()));
+        // Drawn as |Jx|: a via's current is upright, so none of it - the
+        // metals' cells alone, and said so.
+        {
+            const rf::Node* drawing = doc->model().root.child(QStringLiteral("rf_results"))->child(QStringLiteral("rf_current_density"));
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("quantity"), QStringLiteral("x")); },
+                                  QStringLiteral("x")));
+            int vias = 0, metals = 0;
+            for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays()) {
+                if (o.name.contains(QStringLiteral("round a via"))) vias += int(o.shapes.size());
+                else if (o.fill.isValid() && o.name == QStringLiteral("the current density")) metals += int(o.shapes.size());
+            }
+            QVERIFY2(vias == 0 && metals > 0, qPrintable(QStringLiteral("%1 %2").arg(vias).arg(metals)));
+            QVERIFY2(doc->currentsSaid().contains(QStringLiteral("A via's current is upright")), qPrintable(doc->currentsSaid()));
+            doc->undoStack()->undo();
+        }
 
         // Quasi-static the via holds the strip at the ground's potential: a
         // return, solved, and no line of its own (once refused, "solve it
@@ -5917,6 +5932,18 @@ private slots:
             };
             const QHash<int, double> waveCells = rf::currentDensity(*w, 0, 1, true), ampereCells = rf::currentDensity(*w, 0, 1, false);
             QCOMPARE(drawnBands(), bandsOf(waveCells, 24, true, 3));
+            // (No arrows: none said.)
+            QVERIFY2(!doc->currentsSaid().contains(QStringLiteral("The arrows")), qPrintable(doc->currentsSaid()));
+            // (Two decades, not three.)
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("decades"), QStringLiteral("1.5")); },
+                                  QStringLiteral("decades")));
+            QCOMPARE(drawnBands(), bandsOf(waveCells, 24, true, 1.5));
+            QVERIFY(drawnBands() != bandsOf(waveCells, 24, true, 3));
+            // (Another port at the same frequency.)
+            doc->setCurrentsOf(0, 0);
+            QVERIFY2(doc->view()->legend().title.contains(QStringLiteral("P1 driven at 1 GHz")), qPrintable(doc->view()->legend().title));
+            QCOMPARE(drawnBands(), bandsOf(rf::currentDensity(*w, 0, 0, true), 24, true, 1.5));
+            doc->setCurrentsOf(1, 0);
             QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("scale"), QStringLiteral("linear")); },
                                   QStringLiteral("linear")));
             QCOMPARE(drawnBands(), bandsOf(waveCells, 24, false, 3));

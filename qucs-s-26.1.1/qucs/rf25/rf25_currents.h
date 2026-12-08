@@ -24,9 +24,9 @@
  *    crowds there is not spread inwards.
  *
  * and then, where a width is given, smoothed by a Gaussian of it - within
- * the metal alone: each of its boxes' passes along a row or a column of
- * points stops at the metal's edge, so it reaches only what the metal
- * joins, and no current is spread across a gap, between two conductors or
+ * the metal alone, as heat spreads in it: along the current's own paths
+ * (a cell's points, and the cells a run joins), the same along every way,
+ * so that no current is spread across a gap, between two conductors or
  * between the turns of one (a meander's, a spiral's) - and of the vector,
  * so that currents that oppose each other cancel as a probe of that size
  * would read them. Neither
@@ -40,6 +40,7 @@
 #include "rf25_mesh.h"
 #include "rf25_model.h"
 
+#include <QImage>
 #include <QList>
 #include <QPointF>
 #include <QRectF>
@@ -47,6 +48,8 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+
+#include <functional>
 
 namespace qucs_s::rf25 {
 
@@ -126,8 +129,17 @@ struct CurrentPicture {
 constexpr qint64 kMostCurrentSamples = 2500000;
 /// Samples across the layout's longer side, where no resolution is given.
 constexpr int kCurrentSamplesAcross = 1000;
+/// The most samples a smoothing's sigma spans: a finer step is coarsened to
+/// it (what is finer it smooths away), so that its cost, which grows with
+/// sigma in samples, stays within bounds.
+constexpr int kMostSigmaSamples = 24;
 CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QList<Complex>& runs, const CurrentDrawing& how,
                               const QSet<QString>& leftOut = {});
+
+/// \a raster as a picture: a pixel a sample, coloured by \a colourOf (0,
+/// transparent: none - off the metal, or below the scale), its first row
+/// the highest y, as the layout is seen.
+QImage currentImage(const CurrentRaster& raster, const std::function<QRgb(float)>& colourOf);
 
 } // namespace qucs_s::rf25
 

@@ -3113,6 +3113,11 @@ private slots:
         QCOMPARE(rf::currentValue(v, rf::CurrentDrawing::AlongY, 0), 4.0);
         QVERIFY(std::abs(rf::currentValue(v, rf::CurrentDrawing::Instant, 0) - 3) < 1e-12);
         QVERIFY(std::abs(rf::currentValue(v, rf::CurrentDrawing::Instant, 90) - 4) < 1e-12);
+        // (At an instant, Re(J exp(j phase)): (1 + j) at 45 degrees is j
+        //  sqrt(2), nought at that instant; at -45, sqrt(2).)
+        const rf::CurrentVector leading{rf::Complex(1, 1), rf::Complex(0, 0)};
+        QVERIFY(std::abs(rf::currentValue(leading, rf::CurrentDrawing::Instant, 45)) < 1e-12);
+        QVERIFY(std::abs(rf::currentValue(leading, rf::CurrentDrawing::Instant, -45) - std::sqrt(2.0)) < 1e-12);
         // Its peak: the largest |J| at any instant - 4, at a quarter turn,
         // where |J| (sqrt(|Jx|^2 + |Jy|^2)) is 5. In phase, the two agree.
         QVERIFY(std::abs(rf::currentValue(v, rf::CurrentDrawing::Peak, 0) - 4) < 1e-12);
@@ -3172,7 +3177,10 @@ private slots:
         };
         for (int arm = 0; arm < 2; ++arm)
             for (int i = 0; i < 4; ++i) cell(QRectF(10 * i, arm * 12, 10, 10));
-        cell(QRectF(40, 0, 10, 22));   // 8: the corner
+        // (The corner, three cells up: 8, 9 and 10.)
+        cell(QRectF(40, 0, 10, 10));
+        cell(QRectF(40, 10, 10, 2));
+        cell(QRectF(40, 12, 10, 10));
         const auto run = [&](int a, int b, double density) {
             rf::Filament f;
             f.from = mesh.cells.at(a).centre * 1e-6;
@@ -3187,7 +3195,9 @@ private slots:
             run(4 + i, 5 + i, -2);
         }
         run(3, 8, 2);
-        run(7, 8, -2);
+        run(8, 9, 2);
+        run(9, 10, 2);
+        run(7, 10, -2);
         rf::CurrentDrawing how;
         how.interpolation = rf::CurrentDrawing::Linear;
         how.smoothing = 5;
@@ -3199,13 +3209,176 @@ private slots:
         for (int j = 0; j < r.height; ++j)
             for (int i = 0; i < r.width; ++i) {
                 const double x = r.box.left() + (i + 0.5) * r.step;
-                if (x > 15) continue;   // (away from the corner, beyond the blur's reach through the metal)
+                if (x > 15) continue;   // (away from the corner, five sigma along the metal)
                 const float v = r.values.at(qsizetype(j) * r.width + i);
                 if (std::isnan(v)) continue;
                 least = std::min(least, double(v));
                 most = std::max(most, double(v));
             }
         QVERIFY2(std::abs(least - 2) < 1e-4 && std::abs(most - 2) < 1e-4, qPrintable(QStringLiteral("%1 %2").arg(least).arg(most)));
+        QVERIFY2(picture.notes.isEmpty(), qPrintable(picture.notes.join(QLatin1Char(' '))));
+        // A slot narrower than a sample (0.3 µm, sampled every 1): the two
+        // sides' samples touch, but no run joins their cells - kept apart,
+        // 2 A/m on the one and nothing on the other.
+        {
+            rf::Mesh slotted;
+            rf::FullWave across;
+            QList<rf::Complex> currents;
+            for (const double x0 : {0.0, 10.3}) {
+                rf::MeshCell c;
+                c.layer = QStringLiteral("M1");
+                c.outline = QPolygonF(QRectF(x0, 0, 10, 10));
+                c.centre = QPointF(x0 + 5, 5);
+                c.area = 100;
+                slotted.cells << c;
+                c.outline = QPolygonF(QRectF(x0, 10, 10, 10));
+                c.centre = QPointF(x0 + 5, 15);
+                slotted.cells << c;
+            }
+            for (const int first : {0, 2}) {
+                rf::Filament f;
+                f.from = slotted.cells.at(first).centre * 1e-6;
+                f.to = slotted.cells.at(first + 1).centre * 1e-6;
+                f.width = 10e-6;
+                across.geometry << f;
+                across.ends << QPair<int, int>(first, first + 1);
+                currents << rf::Complex(first == 0 ? 2 * f.width : 0, 0);
+            }
+            rf::CurrentDrawing slot;
+            slot.interpolation = rf::CurrentDrawing::Linear;
+            slot.smoothing = 5;
+            slot.resolution = 1;
+            const rf::CurrentPicture slotPicture = rf::currentPicture(slotted, across, currents, slot);
+            const rf::CurrentRaster& sr = slotPicture.layers.first();
+            double left = 1e9, leftMost = 0, right = 0;
+            for (int j = 0; j < sr.height; ++j)
+                for (int i = 0; i < sr.width; ++i) {
+                    const float v = sr.values.at(qsizetype(j) * sr.width + i);
+                    if (std::isnan(v)) continue;
+                    if (sr.box.left() + (i + 0.5) * sr.step < 10.15) {
+                        left = std::min(left, double(v));
+                        leftMost = std::max(leftMost, double(v));
+                    } else {
+                        right = std::max(right, double(v));
+                    }
+                }
+            QVERIFY2(std::abs(left - 2) < 1e-4 && std::abs(leftMost - 2) < 1e-4 && right < 1e-6,
+                     qPrintable(QStringLiteral("%1 %2 %3").arg(left).arg(leftMost).arg(right)));
+        }
+        // A sigma of more samples than kMostSigmaSamples: the samples
+        // coarsened to that part of it, and said.
+        how.smoothing = 20;
+        const rf::CurrentPicture wide = rf::currentPicture(mesh, solved, runs, how);
+        QVERIFY2(std::abs(wide.step - 20.0 / rf::kMostSigmaSamples) < 1e-9, qPrintable(QString::number(wide.step)));
+        QVERIFY2(wide.notes.join(QLatin1Char(' ')).contains(QStringLiteral("not the 0.5 µm asked: a 24th of the smoothing's sigma")),
+                 qPrintable(wide.notes.join(QLatin1Char(' '))));
+    }
+
+    // The smoothing is the same along every way: a strip 2 µm wide of ten
+    // 10 µm cells, 1 A/m along its first half and 3 along its second, the
+    // sixth cell linear between - laid along x, at 30 degrees and at 45.
+    // Smoothed by a Gaussian of 10 µm, its rise from 1.2 to 2.8 spreads
+    // from 8 µm to some 27 at each angle alike: passes along the rows and
+    // the columns spread it to 11 µm at 30 degrees and 10.75 at 45, the
+    // strip only as wide as their runs across it.
+    void theSmoothingIsTheSameAlongEveryWay()
+    {
+        const auto riseAt = [](double degrees, double smoothing, rf::Complex factor = rf::Complex(1, 0)) {
+            const double a = degrees * M_PI / 180;
+            const auto turned = [a](double s, double t) { return QPointF(s * std::cos(a) - t * std::sin(a), s * std::sin(a) + t * std::cos(a)); };
+            rf::Mesh mesh;
+            rf::FullWave solved;
+            QList<rf::Complex> runs;
+            for (int i = 0; i < 10; ++i) {
+                rf::MeshCell c;
+                c.layer = QStringLiteral("M1");
+                c.outline = QPolygonF{turned(10 * i, -1), turned(10 * i + 10, -1), turned(10 * i + 10, 1), turned(10 * i, 1), turned(10 * i, -1)};
+                c.centre = turned(10 * i + 5, 0);
+                c.angle = a;
+                c.area = 20;
+                mesh.cells << c;
+            }
+            for (int i = 0; i < 9; ++i) {
+                rf::Filament f;
+                f.from = mesh.cells.at(i).centre * 1e-6;
+                f.to = mesh.cells.at(i + 1).centre * 1e-6;
+                f.width = 2e-6;
+                solved.geometry << f;
+                solved.ends << QPair<int, int>(i, i + 1);
+                runs << factor * rf::Complex((i < 5 ? 1 : 3) * f.width, 0);
+            }
+            rf::CurrentDrawing how;
+            how.interpolation = rf::CurrentDrawing::Linear;
+            how.smoothing = smoothing;
+            how.resolution = 0.2;
+            const rf::CurrentPicture p = rf::currentPicture(mesh, solved, runs, how);
+            const rf::CurrentRaster& r = p.layers.first();
+            // Along its middle, where it first reaches 1.2 and 2.8.
+            double low = -1, high = -1;
+            for (double s = 0.5; s < 99.5; s += 0.05) {
+                const QPointF q = turned(s, 0);
+                const int i = int((q.x() - r.box.left()) / r.step), j = int((q.y() - r.box.top()) / r.step);
+                if (i < 0 || j < 0 || i >= r.width || j >= r.height) continue;
+                const float v = r.values.at(qsizetype(j) * r.width + i);
+                if (std::isnan(v)) continue;
+                if (low < 0 && v >= 1.2f) low = s;
+                if (high < 0 && v >= 2.8f) high = s;
+            }
+            return high - low;
+        };
+        const double along = riseAt(0, 10);
+        for (const double degrees : {0.0, 15.0, 30.0, 45.0}) {
+            const double sharp = riseAt(degrees, 0), smooth = riseAt(degrees, 10);
+            QVERIFY2(std::abs(sharp - 8) < 0.6, qPrintable(QStringLiteral("%1 degrees: %2").arg(degrees).arg(sharp)));
+            // (A ramp of 10 µm under a Gaussian of 10: 2.56 sqrt(10^2 + 10^2/12),
+            //  26.6 µm from a tenth to nine tenths of it - and at every angle
+            //  as along x, to a µm.)
+            QVERIFY2(std::abs(smooth - 26.6) < 2.5 && std::abs(smooth - along) < 1,
+                     qPrintable(QStringLiteral("%1 degrees: %2, along x %3").arg(degrees).arg(smooth).arg(along)));
+        }
+        // (Of the vector, each of its parts: a current a quarter turn out of
+        //  phase - its x and y all imaginary - smoothed as far.)
+        const double imaginary = riseAt(45, 10, rf::Complex(0, 1));
+        QVERIFY2(std::abs(imaginary - along) < 1, qPrintable(QStringLiteral("%1, along x %2").arg(imaginary).arg(along)));
+    }
+
+    // And it is a Gaussian of its sigma: a strip of ten 10 µm cells drawn
+    // flat - 1 A/m to x 40, 1.5 and 2.5 in the two middle cells, 3 from x
+    // 60 -, smoothed by 5 µm, is its steps each under the error function
+    // of that sigma, to a few thousandths.
+    void theSmoothingIsAGaussianOfItsSigma()
+    {
+        rf::Mesh mesh;
+        rf::FullWave solved;
+        QList<rf::Complex> runs;
+        for (int i = 0; i < 10; ++i) {
+            rf::MeshCell c;
+            c.layer = QStringLiteral("M1");
+            c.outline = QPolygonF(QRectF(10 * i, 0, 10, 10));
+            c.centre = QPointF(10 * i + 5, 5);
+            c.area = 100;
+            mesh.cells << c;
+        }
+        for (int i = 0; i < 9; ++i) {
+            rf::Filament f;
+            f.from = mesh.cells.at(i).centre * 1e-6;
+            f.to = mesh.cells.at(i + 1).centre * 1e-6;
+            f.width = 10e-6;
+            solved.geometry << f;
+            solved.ends << QPair<int, int>(i, i + 1);
+            runs << rf::Complex((i < 4 ? 1 : i == 4 ? 2 : 3) * f.width, 0);
+        }
+        rf::CurrentDrawing how;
+        how.smoothing = 5;
+        how.resolution = 0.5;
+        const rf::CurrentPicture p = rf::currentPicture(mesh, solved, runs, how);
+        const rf::CurrentRaster& r = p.layers.first();
+        const auto phi = [](double u) { return 0.5 * (1 + std::erf(u / std::sqrt(2.0))); };
+        for (const double x : {35.25, 42.75, 47.75, 50.25, 52.75, 57.25, 64.75}) {
+            const double expected = 1 + 0.5 * phi((x - 40) / 5) + phi((x - 50) / 5) + 0.5 * phi((x - 60) / 5);
+            const double drawn = r.values.at(qsizetype(10) * r.width + qsizetype((x - r.box.left()) / r.step));
+            QVERIFY2(std::abs(drawn - expected) < 3e-3, qPrintable(QStringLiteral("%1: %2, not %3").arg(x).arg(drawn).arg(expected)));
+        }
     }
 
     // Where the sampling's edge cases fall, each on cells made by hand:
@@ -3295,12 +3468,31 @@ private slots:
             for (int i = 0; i < 3; ++i) runOf(mesh, solved, runs, i, i + 1, 2, 10);
             how.arrows = true;
             const rf::CurrentPicture p = rf::currentPicture(mesh, solved, runs, how);
-            QVERIFY(!p.arrows.isEmpty());
+            // (40 across its 40 µm: one a µm, at their middles - ten across
+            //  the strip and forty along it.)
+            QCOMPARE(p.spacing, 1.0);
+            QCOMPARE(p.arrows.size(), 400);
             for (const rf::CurrentArrow& a : p.arrows)
                 QVERIFY2(std::abs(a.along.x()) < 1e-9 && std::abs(a.along.y() - 1) < 1e-9 && std::abs(a.value - 2) < 1e-6,
                          qPrintable(QStringLiteral("%1 %2 %3").arg(a.along.x()).arg(a.along.y()).arg(a.value)));
             QVERIFY2(!std::isnan(valueAt(p, 20.75, 20.5)), "the narrow cell has no sample");
             QVERIFY(std::isnan(valueAt(p, 15.5, 20.5)));
+            // (Its picture: the highest y the first row - the narrow cell's
+            //  one sample, the 21st row up of 40, the 20th down.)
+            const rf::CurrentRaster& r = p.layers.first();
+            QCOMPARE(r.height, 40);
+            const QImage image = rf::currentImage(r, [](float) { return qRgba(200, 0, 0, 255); });
+            QVERIFY(qAlpha(image.pixel(20, 19)) == 255 && qAlpha(image.pixel(20, 20)) == 0);
+            QVERIFY(qAlpha(image.pixel(15, 19)) == 0 && qAlpha(image.pixel(5, 0)) == 255);
+            // (A current a quarter turn ahead, j 2 A/m up: at 90 degrees,
+            //  Re(2j j) = -2, its arrows down.)
+            QList<rf::Complex> ahead = runs;
+            for (rf::Complex& run : ahead) run *= rf::Complex(0, 1);
+            how.phase = 90;
+            for (const rf::CurrentArrow& a : rf::currentPicture(mesh, solved, ahead, how).arrows)
+                QVERIFY2(std::abs(a.along.y() + 1) < 1e-9 && std::abs(a.value - 2) < 1e-6, qPrintable(QString::number(a.along.y())));
+            how.phase = 0;
+            how.arrows = false;
             how.quantity = rf::CurrentDrawing::AlongY;
             QVERIFY(std::abs(valueAt(rf::currentPicture(mesh, solved, runs, how), 5.5, 20.5) - 2) < 1e-6);
             how.quantity = rf::CurrentDrawing::AlongX;
