@@ -167,9 +167,12 @@ void Diagram::paintDiagram(QPainter *painter) {
         // (A graph's name on an axis, in its colour: fitted to the paper
         // around the frame.)
         const qucs_s::ink::Paper outside(colors.outside);
+        // (Each in its font: the document font unless one is chosen.)
+        const QFont base = painter->font();
         for (Text *pt: Texts) {
             painter->save();
 
+            painter->setFont(a_fonts.of(roleOf(*pt), base));
             painter->setPen(pt->part ? colors.part[pt->part] : qucs_s::ink::on(pt->Color));
             painter->translate(pt->x, -pt->y);
             painter->rotate(pt->angle());
@@ -336,8 +339,9 @@ QList<LegendRow> legendRows(const QList<Graph*>& graphs)
 
 }
 
-QRectF Diagram::legendRect(const QFontMetricsF& fm) const {
+QRectF Diagram::legendRect(const QFontMetricsF& metrics) const {
     if (legendPos == LegendOff || Graphs.isEmpty()) return {};
+    const QFontMetricsF fm = metricsOf(FontRole::Legend, metrics);
     const QList<LegendRow> rows = legendRows(Graphs);
     qreal textWidth = 0.0;
     for (const LegendRow &row: rows)
@@ -349,7 +353,7 @@ QRectF Diagram::legendRect(const QFontMetricsF& fm) const {
         // and label - level with its frame's top.
         qreal right = std::max<qreal>(x2, x3);
         for (const Text* text : Texts)
-            right = std::max(right, textRect(*text, fm).right());
+            right = std::max(right, textRect(*text, metricsOf(roleOf(*text), metrics)).right());
         return QRectF(right + 2 * legendMargin, -y2, width, height);
     }
     const bool left = legendPos == LegendTopLeft || legendPos == LegendBottomLeft;
@@ -374,10 +378,11 @@ void Diagram::paintLegend(QPainter *painter, const Colors &colors) {
     using Row = LegendRow;
     const QList<Row> rows = legendRows(Graphs);
 
-    const QFontMetricsF fm(painter->font());
+    const QFontMetricsF base(painter->font());
+    const QFontMetricsF fm = metricsOf(FontRole::Legend, base);
     const qreal pad = legendPad, sample = sampleWidth(rows), gap = legendGap;
     const qreal rowHeight = fm.height();
-    const QRectF box = legendRect(fm);
+    const QRectF box = legendRect(base);
     const qreal x = box.x(), y = box.y(), width = box.width(), height = box.height();
 
     painter->save();
@@ -435,6 +440,7 @@ void Diagram::paintLegend(QPainter *painter, const Colors &colors) {
             }
         }
         painter->setPen(colors.of(Part::LegendText));
+        painter->setFont(a_fonts.of(FontRole::Legend, painter->font()));
         painter->drawText(QPointF(x1 + gap, rowTop + fm.ascent()), row.text);
         rowTop += rowHeight;
     }
@@ -473,9 +479,12 @@ static Diagram::Part labelPart(const Graph *pg, Diagram::Part axis) {
 void Diagram::createAxisLabels() {
     int x, y, w, wmax = 0;
     QString Str;
-    // get size of text using the screen-compatible metric
-    QFontMetrics metrics(QucsSettings.font, nullptr);
+    // get size of text using the screen-compatible metric: each axis'
+    // label in its font, the first below the x axis' numbers by as much as
+    // the two fonts need (a line, when they are the same)
+    QFontMetrics metrics(fontOf(FontRole::XLabel), nullptr);
     int LineSpacing = metrics.lineSpacing();
+    const int firstLine = LineSpacing + QFontMetrics(numbersFont(&xAxis), nullptr).descent() - metrics.descent();
 
 
     x = (x2 >> 1);
@@ -488,6 +497,11 @@ void Diagram::createAxisLabels() {
     for (const Graph *pg: Graphs)
         if (const DataX *pD = pg->axis(0); pD && !pg->ghost && !pg->hidden) ++sharing[pD->Var];
     QSet<QString> written;
+    // (The next label's baseline: the first below the numbers.)
+    auto nextLine = [&y, &LineSpacing, firstLine, first = true]() mutable {
+        y -= first ? firstLine : LineSpacing;
+        first = false;
+    };
     if (xAxis.Label.isEmpty()) {
         // write all x labels ----------------------------------------
         // (A ghost - a kept run's - no label: it is in the legend.)
@@ -497,30 +511,30 @@ void Diagram::createAxisLabels() {
             if (Name[0] != 'C' && sharing.value(pD->Var) > 1) {   // (a locus curve's is each graph's own: real(...))
                 if (written.contains(pD->Var)) continue;
                 written.insert(pD->Var);
-                y -= LineSpacing;
+                nextLine();
                 w = metrics.boundingRect(pD->Var).width() >> 1;
                 if (w > wmax) wmax = w;
-                Texts.append(as(Part::XAxis, new Text(x - w, y, pD->Var, Qt::black, 12.0)));
+                Texts.append(in(FontRole::XLabel, as(Part::XAxis, new Text(x - w, y, pD->Var, Qt::black, 12.0))));
                 continue;
             }
-            y -= LineSpacing;
+            nextLine();
             if (Name[0] != 'C') {   // locus curve ?
                 w = metrics.boundingRect(pD->Var).width() >> 1;
                 if (w > wmax) wmax = w;
-                Texts.append(as(labelPart(pg, Part::XAxis), new Text(x - w, y, pD->Var, labelColor(pg), 12.0)));
+                Texts.append(in(FontRole::XLabel, as(labelPart(pg, Part::XAxis), new Text(x - w, y, pD->Var, labelColor(pg), 12.0))));
             } else {
                 w = metrics.boundingRect("real(" + pg->Var + ")").width() >> 1;
                 if (w > wmax) wmax = w;
-                Texts.append(as(labelPart(pg, Part::XAxis), new Text(x - w, y, "real(" + pg->Var + ")",
-                                                                  labelColor(pg), 12.0)));
+                Texts.append(in(FontRole::XLabel, as(labelPart(pg, Part::XAxis), new Text(x - w, y, "real(" + pg->Var + ")",
+                                                                  labelColor(pg), 12.0))));
             }
         }
     } else {
-        y -= LineSpacing;
+        nextLine();
         encode_String(xAxis.Label, Str);
         w = metrics.boundingRect(Str).width() >> 1;
         if (w > wmax) wmax = w;
-        Texts.append(as(Part::XAxis, new Text(x - w, y, Str, Qt::black, 12.0)));
+        Texts.append(in(FontRole::XLabel, as(Part::XAxis, new Text(x - w, y, Str, Qt::black, 12.0))));
     }
     Bounding_y2 = 0;
     Bounding_y1 = y - LineSpacing;
@@ -530,7 +544,12 @@ void Diagram::createAxisLabels() {
 
 
     wmax = 0;
-    x = -x1;
+    metrics = QFontMetrics(fontOf(FontRole::YLabel), nullptr);
+    LineSpacing = metrics.lineSpacing();
+    // (Its glyphs' feet towards the numbers: further out in a font with
+    // deeper ones than the document font's.)
+    const int baseDescent = QFontMetrics(QucsSettings.font, nullptr).descent();
+    x = -x1 - std::max(0, metrics.descent() - baseDescent);
     y = y2 >> 1;
 
     QStringList used_kernels, used_simulations;
@@ -570,20 +589,20 @@ void Diagram::createAxisLabels() {
                     const QString shown = fit(var_name);
                     w = metrics.boundingRect(shown).width() >> 1;
                     if (w > wmax) wmax = w;
-                    Texts.append(as(labelPart(pg, Part::YAxis), new Text(x, y - w, shown, labelColor(pg), 12.0, 0.0, 1.0)));
+                    Texts.append(in(FontRole::YLabel, as(labelPart(pg, Part::YAxis), new Text(x, y - w, shown, labelColor(pg), 12.0, 0.0, 1.0))));
                 } else {
                     const QString shown = fit("imag(" + var_name + ")");
                     w = metrics.boundingRect(shown).width() >> 1;
                     if (w > wmax) wmax = w;
-                    Texts.append(as(labelPart(pg, Part::YAxis), new Text(x, y - w, shown,
-                                                                      labelColor(pg), 12.0, 0.0, 1.0)));
+                    Texts.append(in(FontRole::YLabel, as(labelPart(pg, Part::YAxis), new Text(x, y - w, shown,
+                                                                      labelColor(pg), 12.0, 0.0, 1.0))));
                 }
             } else {     // if no data => <invalid>
                 const QString shown = fit(pg->Var + INVALID_STR);
                 w = metrics.boundingRect(shown).width() >> 1;
                 if (w > wmax) wmax = w;
-                Texts.append(new Text(x, y - w, shown,
-                                      pg->Color, 12.0, 0.0, 1.0));
+                Texts.append(in(FontRole::YLabel, new Text(x, y - w, shown,
+                                      pg->Color, 12.0, 0.0, 1.0)));
             }
             x -= LineSpacing;
         }
@@ -592,13 +611,15 @@ void Diagram::createAxisLabels() {
         Str = fit(Str);
         w = metrics.boundingRect(Str).width() >> 1;
         if (w > wmax) wmax = w;
-        Texts.append(as(Part::YAxis, new Text(x, y - w, Str, Qt::black, 12.0, 0.0, 1.0)));
+        Texts.append(in(FontRole::YLabel, as(Part::YAxis, new Text(x, y - w, Str, Qt::black, 12.0, 0.0, 1.0))));
         x -= LineSpacing;
     }
     if (Bounding_x1 < -x) Bounding_x1 = -x;
 
 
-    x = x3;
+    metrics = QFontMetrics(fontOf(FontRole::RightLabel), nullptr);
+    LineSpacing = metrics.lineSpacing();
+    x = x3 + std::max(0, metrics.descent() - baseDescent);
     y = y2 >> 1;
     if (zAxis.Label.isEmpty()) {
         // draw right y-label for all graphs ------------------------------
@@ -615,21 +636,21 @@ void Diagram::createAxisLabels() {
                     const QString shown = fit(var_name);
                     w = metrics.boundingRect(shown).width() >> 1;
                     if (w > wmax) wmax = w;
-                    Texts.append(as(labelPart(pg, Part::RightAxis), new Text(x, y + w, shown,
-                                                                          labelColor(pg), 12.0, 0.0, -1.0)));
+                    Texts.append(in(FontRole::RightLabel, as(labelPart(pg, Part::RightAxis), new Text(x, y + w, shown,
+                                                                          labelColor(pg), 12.0, 0.0, -1.0))));
                 } else {
                     const QString shown = fit("imag(" + var_name + ")");
                     w = metrics.boundingRect(shown).width() >> 1;
                     if (w > wmax) wmax = w;
-                    Texts.append(as(labelPart(pg, Part::RightAxis), new Text(x, y + w, shown,
-                                                                          labelColor(pg), 12.0, 0.0, -1.0)));
+                    Texts.append(in(FontRole::RightLabel, as(labelPart(pg, Part::RightAxis), new Text(x, y + w, shown,
+                                                                          labelColor(pg), 12.0, 0.0, -1.0))));
                 }
             } else {     // if no data => <invalid>
                 const QString shown = fit(pg->Var + INVALID_STR);
                 w = metrics.boundingRect(shown).width() >> 1;
                 if (w > wmax) wmax = w;
-                Texts.append(new Text(x, y + w, shown,
-                                      pg->Color, 12.0, 0.0, -1.0));
+                Texts.append(in(FontRole::RightLabel, new Text(x, y + w, shown,
+                                      pg->Color, 12.0, 0.0, -1.0)));
             }
             x += LineSpacing;
         }
@@ -638,7 +659,7 @@ void Diagram::createAxisLabels() {
         Str = fit(Str);
         w = metrics.boundingRect(Str).width() >> 1;
         if (w > wmax) wmax = w;
-        Texts.append(as(Part::RightAxis, new Text(x, y + w, Str, Qt::black, 12.0, 0.0, -1.0)));
+        Texts.append(in(FontRole::RightLabel, as(Part::RightAxis, new Text(x, y + w, Str, Qt::black, 12.0, 0.0, -1.0))));
     }
     x -= x2;
     if (Bounding_x2 < x) Bounding_x2 = x;
@@ -1009,12 +1030,62 @@ void Diagram::Bounding(int &_x1, int &_y1, int &_x2, int &_y2) {
     _y2 = cy - Bounding_y1;
 }
 
-QFont Diagram::titleFont() const {
-    QFont font = QucsSettings.font;
-    font.setBold(true);
-    if (font.pointSizeF() > 0) font.setPointSizeF(font.pointSizeF() * 1.2);
-    else if (font.pixelSize() > 0) font.setPixelSize(font.pixelSize() * 6 / 5);
-    return font;
+QFont Diagram::fontOf(FontRole role) const {
+    return a_fonts.of(role, QucsSettings.font);
+}
+
+void Diagram::setFonts(const Fonts &fonts) {
+    // Only the texts it has (a table has no axes).
+    a_fonts = Fonts();
+    for (FontRole r : fontRoles()) a_fonts.choose(r, fonts.chosen(r));
+}
+
+QList<Diagram::FontRole> Diagram::fontRoles() const {
+    const QList<Part> parts = themeParts();
+    QList<FontRole> roles;
+    if (parts.contains(Part::Title)) roles << FontRole::Title;
+    if (parts.contains(Part::XAxis)) roles << FontRole::XLabel << FontRole::XNumbers;
+    if (parts.contains(Part::YAxis)) roles << FontRole::YLabel << FontRole::YNumbers;
+    if (parts.contains(Part::RightAxis)) roles << FontRole::RightLabel << FontRole::RightNumbers;
+    if (parts.contains(Part::LegendText)) roles << FontRole::Legend;
+    if (parts.contains(Part::XAxis)) roles << FontRole::Markers;
+    if (parts.contains(Part::Text)) roles << FontRole::Text;
+    // (In the order the Fonts tab lists them.)
+    QList<FontRole> ordered;
+    for (FontRole r : qucs_s::diagramfonts::allRoles())
+        if (roles.contains(r)) ordered << r;
+    return ordered;
+}
+
+Diagram::FontRole Diagram::roleOf(const Text &text) {
+    if (text.font != 0) return FontRole(text.font);
+    switch (Part(text.part)) {
+    case Part::XAxis: return FontRole::XNumbers;
+    case Part::YAxis: return FontRole::YNumbers;
+    case Part::RightAxis: return FontRole::RightNumbers;
+    case Part::Text: return FontRole::Text;
+    default: return FontRole::None;
+    }
+}
+
+QFont Diagram::numbersFont(const Axis *axis) const {
+    const Part part = partOf(axis);
+    return fontOf(part == Part::XAxis ? FontRole::XNumbers : part == Part::RightAxis ? FontRole::RightNumbers : FontRole::YNumbers);
+}
+
+int Diagram::numberDrop(const Axis *axis) const {
+    const Part part = partOf(axis);
+    const auto chosen = a_fonts.chosen(part == Part::XAxis ? FontRole::XNumbers : part == Part::RightAxis ? FontRole::RightNumbers
+                                                                                                      : FontRole::YNumbers);
+    // (Half a digit's height: digits fill the cap height. 6 in the
+    // document font, as it always was.)
+    return chosen ? (QFontMetrics(*chosen, nullptr).capHeight() + 1) / 2 : 6;
+}
+
+QFontMetricsF Diagram::metricsOf(FontRole role, const QFontMetricsF &metrics) const {
+    if (role == FontRole::Title) return QFontMetricsF(titleFont());
+    if (const auto chosen = a_fonts.chosen(role)) return QFontMetricsF(*chosen);
+    return metrics;
 }
 
 int Diagram::titleHeight() const {
@@ -2302,9 +2373,13 @@ QString Diagram::save() {
         if (axis->decimals >= -1) own << QLatin1String(key) + QStringLiteral("d=") + QString::number(axis->decimals);
     }
     const QString options = own.join(QLatin1Char(' '));
-    if (!title.isEmpty() || !colors.isEmpty() || !options.isEmpty()) s += " \"" + title + "\"";
-    if (!colors.isEmpty() || !options.isEmpty()) s += " \"" + colors + "\"";
-    if (!options.isEmpty()) s += " \"" + options + "\"";
+    // The fonts chosen for its texts: a field after the axes' own, which
+    // versions before it do not read. Written only when there is one.
+    const QString fonts = a_fonts.toString();
+    if (!title.isEmpty() || !colors.isEmpty() || !options.isEmpty() || !fonts.isEmpty()) s += " \"" + title + "\"";
+    if (!colors.isEmpty() || !options.isEmpty() || !fonts.isEmpty()) s += " \"" + colors + "\"";
+    if (!options.isEmpty() || !fonts.isEmpty()) s += " \"" + options + "\"";
+    if (!fonts.isEmpty()) s += " \"" + fonts + "\"";
     s += ">\n";
 
     for (Graph *pg: Graphs)
@@ -2480,6 +2555,8 @@ bool Diagram::load(const QString &Line, QTextStream *stream) {
         if (key.endsWith(QLatin1Char('n'))) axis->notation = value >= 0 && value == int(qucs_s::numberformat::fromInt(value)) ? value : -1;
         else if (key.endsWith(QLatin1Char('d'))) axis->decimals = value >= -1 && value <= 15 ? value : -2;
     }
+    // The fonts of its texts (automatic in older files).
+    setFonts(Fonts::fromString(s.section('"', 13, 13)));
 
     Graph *pg;
     // .......................................................
@@ -2689,7 +2766,7 @@ void Diagram::createSmithChart(Axis *Axis, int Mode) {
         Lines.append(as(Part::Grid, new qucs::Line(x, dx2 + m, x, dx2 - y, GridPen)));
 
         if (Below) y = 4;
-        else y = y2 - 4 - QucsSettings.font.pointSize();
+        else y = y2 - 4 - numbersFont(Axis).pointSize();
         Texts.append(as(partOf(Axis), new Text(0, y, misc::StringNum(Axis->up))));
     }
 
@@ -2759,7 +2836,7 @@ void Diagram::createPolarDiagram(Axis *Axis, int Mode) {
     if (Below) len += 16 * 180;
 
     int phi, tPos;
-    int tHeight = QucsSettings.font.pointSize() + 5;
+    int tHeight = numbersFont(Axis).pointSize() + 5;
     if (!Below) tPos = (y2 >> 1) + 3;
     else tPos = (y2 >> 1) - tHeight + 3;
 
@@ -2797,7 +2874,7 @@ void Diagram::createPolarDiagram(Axis *Axis, int Mode) {
     Arcs.append(as(Part::Frame, new struct qucs::Arc(0, y2, x2, y2, tmp, 16 * 360 - phi, QPen(Qt::black, 0))));
 
     // get size of text using the screen-compatible metric
-    QFontMetrics metrics(QucsSettings.font, 0);
+    QFontMetrics metrics(numbersFont(Axis), 0);
     QSize r = metrics.size(0, Texts.last()->s);  // width of text
     len = x2 + r.width() - 4;   // more space at the right
     if (len > x3) x3 = len;
@@ -2989,7 +3066,8 @@ bool Diagram::calcYAxis(Axis *Axis, int x0) {
 
     QString tmp;
     // get size of text using the screen-compatible metric
-    QFontMetrics metrics(QucsSettings.font, 0);
+    QFontMetrics metrics(numbersFont(Axis), 0);
+    const int drop = numberDrop(Axis);   // (its baseline below the tick)
     int maxWidth = 0;
 
     bool back = false;
@@ -3020,9 +3098,9 @@ bool Diagram::calcYAxis(Axis *Axis, int x0) {
                 w = metrics.boundingRect(tmp).width();  // width of text
                 if (maxWidth < w) maxWidth = w;
                 if (x0 > 0)
-                    Texts.append(as(partOf(Axis), new Text(x0 + 7, z - 6, tmp))); // text aligned left
+                    Texts.append(as(partOf(Axis), new Text(x0 + 7, z - drop, tmp))); // text aligned left
                 else
-                    Texts.append(as(partOf(Axis), new Text(-w - 7, z - 6, tmp))); // text aligned right
+                    Texts.append(as(partOf(Axis), new Text(-w - 7, z - drop, tmp))); // text aligned right
 
                 // y marks
                 if (Axis->Units != Axis::NoUnits) {
@@ -3055,9 +3133,9 @@ bool Diagram::calcYAxis(Axis *Axis, int x0) {
             w = metrics.boundingRect(tmp).width();  // width of text
             if (maxWidth < w) maxWidth = w;
             if (x0 > 0)
-                Texts.append(as(partOf(Axis), new Text(x0 + 8, z - 6, tmp)));  // text aligned left
+                Texts.append(as(partOf(Axis), new Text(x0 + 8, z - drop, tmp)));  // text aligned left
             else
-                Texts.append(as(partOf(Axis), new Text(-w - 7, z - 6, tmp)));  // text aligned right
+                Texts.append(as(partOf(Axis), new Text(-w - 7, z - drop, tmp)));  // text aligned right
             GridNum += GridStep;
 
             if (Axis->GridOn)
@@ -3146,7 +3224,7 @@ QRectF Diagram::paintedRect(const QFontMetricsF& metrics) const
         drawn |= r.adjusted(-1, -1, 1, 1);
     }
     for (const Text* text : Texts)
-        drawn |= textRect(*text, metrics);
+        drawn |= textRect(*text, metricsOf(roleOf(*text), metrics));
     // A legend outside, beside it (one inside is within its frame); not a
     // table's, which has none.
     if (legendPos == LegendOutside && themeParts().contains(Part::LegendText))

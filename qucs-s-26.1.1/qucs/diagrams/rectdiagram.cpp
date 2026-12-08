@@ -194,7 +194,7 @@ int RectDiagram::calcDiagram()
   qDeleteAll(Arcs);
   Arcs.clear();
 
-  y1 = QucsSettings.font.pointSize() + 6;
+  y1 = numbersFont(&xAxis).pointSize() + 6;
 
   x1 = 10;      // position of label text
   x3 = x2 + 7;
@@ -232,7 +232,7 @@ bool RectDiagram::createXGrid()
 {
   double GridStep, corr, zD, zDstep, GridNum;
   // get size of text using the screen-compatible metric
-  QFontMetrics metrics(QucsSettings.font, 0);
+  QFontMetrics metrics(numbersFont(&xAxis), 0);
   QString tmp;
   bool back = false;
   int  z, w;

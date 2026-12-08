@@ -58,7 +58,7 @@ int TruthDiagram::calcDiagram()
   x1 = 0;  // no scroll bar
   x3 = x2;
   // get size of text using the screen-compatible metric
-  QFontMetrics metrics(QucsSettings.font, 0);
+  QFontMetrics metrics(fontOf(FontRole::Text), 0);   // (its texts' font)
   int tHeight = metrics.lineSpacing();
   QString Str;
   int colWidth=0, x=6, y;

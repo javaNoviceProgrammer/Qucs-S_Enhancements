@@ -282,7 +282,7 @@ int StackedDiagram::calcDiagram()
     qDeleteAll(Arcs);
     Arcs.clear();
 
-    y1 = QucsSettings.font.pointSize() + 6;
+    y1 = numbersFont(&xAxis).pointSize() + 6;
     x1 = 10;
     x3 = x2 + 7;
     int valid = 0;
@@ -462,8 +462,11 @@ QString StackedDiagram::extraMarkerText(Marker const* m) const
 
 void StackedDiagram::createAxisLabels()
 {
-    QFontMetrics metrics(QucsSettings.font, nullptr);
-    const int lineSpacing = metrics.lineSpacing();
+    // Each axis' label in its font (the first under the x axis' numbers
+    // by as much as the two fonts need: a line, when they are the same).
+    QFontMetrics metrics(fontOf(FontRole::XLabel), nullptr);
+    int lineSpacing = metrics.lineSpacing();
+    const int firstLine = lineSpacing + QFontMetrics(numbersFont(&xAxis), nullptr).descent() - metrics.descent();
 
     // Under the bottom pane: the x axis' label, or each graph's x variable.
     int y = -y1, wmax = 0;
@@ -473,19 +476,19 @@ void StackedDiagram::createAxisLabels()
         for (Graph* g : Graphs) {
             const DataX* d = g->axis(0);
             if (!d || g->hidden || shown.contains(d->Var)) continue;
+            y -= shown.isEmpty() ? firstLine : lineSpacing;
             shown << d->Var;
-            y -= lineSpacing;
             const int w = metrics.boundingRect(d->Var).width() >> 1;
             wmax = std::max(wmax, w);
-            Texts.append(as(Part::XAxis, new Text(middle - w, y, d->Var, Qt::black, 12.0)));
+            Texts.append(in(FontRole::XLabel, as(Part::XAxis, new Text(middle - w, y, d->Var, Qt::black, 12.0))));
         }
     } else {
         QString text;
         encode_String(xAxis.Label, text);
-        y -= lineSpacing;
+        y -= firstLine;
         const int w = metrics.boundingRect(text).width() >> 1;
         wmax = std::max(wmax, w);
-        Texts.append(as(Part::XAxis, new Text(middle - w, y, text, Qt::black, 12.0)));
+        Texts.append(in(FontRole::XLabel, as(Part::XAxis, new Text(middle - w, y, text, Qt::black, 12.0))));
     }
     Bounding_y2 = 0;
     Bounding_y1 = y - lineSpacing;
@@ -516,20 +519,26 @@ void StackedDiagram::createAxisLabels()
     // or its graphs' names in their colours.
     const int h = paneHeight();
     int leftmost = 0, rightmost = 0;
+    const QFontMetrics leftMetrics(fontOf(FontRole::YLabel), nullptr), rightMetrics(fontOf(FontRole::RightLabel), nullptr);
+    const int baseDescent = QFontMetrics(QucsSettings.font, nullptr).descent();
     for (int i = 0; i < paneCount(); ++i) {
         const int centre = paneBottom(i) + h / 2;
         for (const bool right : {false, true}) {
             const Axis& a = right ? m_panes.at(i).right : m_panes.at(i).left;
             const Part part = right ? Part::RightAxis : Part::YAxis;
-            int x = right ? x3 : -x1;
+            const QFontMetrics& m = right ? rightMetrics : leftMetrics;
+            // (Its glyphs' feet towards the numbers: further out in a font
+            // with deeper ones than the document font's.)
+            const int clear = std::max(0, m.descent() - baseDescent);
+            int x = right ? x3 + clear : -x1 - clear;
             const auto put = [&](const QString& text, const QColor& color, Part p) {
-                const int w = metrics.boundingRect(text).width() >> 1;
+                const int w = m.boundingRect(text).width() >> 1;
                 if (right) {
-                    Texts.append(as(p, new Text(x, centre + w, text, color, 12.0, 0.0, -1.0)));
-                    x += lineSpacing;
+                    Texts.append(in(FontRole::RightLabel, as(p, new Text(x, centre + w, text, color, 12.0, 0.0, -1.0))));
+                    x += m.lineSpacing();
                 } else {
-                    Texts.append(as(p, new Text(x, centre - w, text, color, 12.0, 0.0, 1.0)));
-                    x -= lineSpacing;
+                    Texts.append(in(FontRole::YLabel, as(p, new Text(x, centre - w, text, color, 12.0, 0.0, 1.0))));
+                    x -= m.lineSpacing();
                 }
                 // Above the top or below the bottom, when longer than the pane.
                 Bounding_y2 = std::max(Bounding_y2, centre + w - y2);

@@ -167,6 +167,10 @@ struct Text : qucs::DrawingPrimitive {
   QColor  Color;
   double	  Size, mSin, mCos; // font size and rotation coefficients
   bool	  over, under;      // text attributes
+  // Of a diagram, the text it is (diagramfonts::Role: an axis' label, the
+  // title, ...), whose font it is drawn in; 0: the numbers of its part's
+  // axis, or a table's text.
+  unsigned char font = 0;
   void draw(QPainter *painter) const override;
   void draw(QPainter* painter, QRectF* br) const;
   QPen penHint() const override { return Color; }

@@ -116,6 +116,7 @@ void TabDiagram::paintDiagram(QPainter *painter) {
 
 
   painter->setPen(colors.of(Part::Text));
+  painter->setFont(fontOf(FontRole::Text, painter->font()));
   for (Text *pt : Texts) {
     painter->drawText(pt->x, -pt->y, 1, 1, Qt::TextDontClip, pt->s);
   }
@@ -151,7 +152,7 @@ int TabDiagram::calcDiagram()
   x1 = 0;  // no scroll bar
   x3 = x2;
   // get size of text using the screen-compatible metric
-  QFontMetrics metrics(QucsSettings.font, 0);
+  QFontMetrics metrics(fontOf(FontRole::Text), 0);   // (its texts' font)
   int tHeight = metrics.lineSpacing();
   QString Str;
   int colWidth=0, x=8, y;

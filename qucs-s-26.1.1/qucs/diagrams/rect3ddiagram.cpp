@@ -741,7 +741,7 @@ int Rect3DDiagram::calcAxis(Axis *Axis, int x, int y,
 
   QString tmp;
   // get size of text using the screen-compatible metric
-  QFontMetrics metrics(QucsSettings.font, 0);
+  QFontMetrics metrics(numbersFont(Axis), 0);
   int maxWidth = 0;
   int count, gx, gy, w;
 
@@ -754,9 +754,10 @@ int Rect3DDiagram::calcAxis(Axis *Axis, int x, int y,
   // (the z axis's lowest over the x axis's last).
   const QFontMetricsF placed(QucsSettings.font);
   auto number = [&](Text *t) {
-    const QRectF r = textRect(*t, placed).adjusted(1, 1, -1, -1);
+    t->part = static_cast<unsigned char>(partOf(Axis));   // (in its axis' numbers' font)
+    const QRectF r = textRect(*t, metricsOf(roleOf(*t), placed)).adjusted(1, 1, -1, -1);
     for (const Text *other : std::as_const(Texts))
-      if (textRect(*other, placed).adjusted(1, 1, -1, -1).intersects(r)) {
+      if (textRect(*other, metricsOf(roleOf(*other), placed)).adjusted(1, 1, -1, -1).intersects(r)) {
         delete t;
         return;
       }
@@ -865,8 +866,10 @@ void Rect3DDiagram::createAxis(Axis *Axis, bool Right,
   if(Axis == &yAxis)  Index = 1;
 
   QString s;
-  // get size of text using the screen-compatible metric
-  QFontMetrics metrics(QucsSettings.font, 0);
+  // get size of text using the screen-compatible metric: its label's font
+  const FontRole label = partOf(Axis) == Part::XAxis ? FontRole::XLabel : partOf(Axis) == Part::RightAxis ? FontRole::RightLabel
+                                                                                                       : FontRole::YLabel;
+  QFontMetrics metrics(fontOf(label), 0);
 
   x = x2_ - x1_;
   y = y2_ - y1_;
@@ -905,18 +908,18 @@ void Rect3DDiagram::createAxis(Axis *Axis, bool Right,
       x += int(double(metrics.lineSpacing())*sin_phi);
       y -= int(double(metrics.lineSpacing())*cos_phi);
       w = metrics.boundingRect(s).width();
-      Texts.append(new Text(x+int(double((z-w)>>1)*cos_phi),
-                            y+int(double((z-w)>>1)*sin_phi),
-                            s, pg->Color, 12.0, cos_phi, sin_phi));
+      Texts.append(in(label, new Text(x+int(double((z-w)>>1)*cos_phi),
+                                      y+int(double((z-w)>>1)*sin_phi),
+                                      s, pg->Color, 12.0, cos_phi, sin_phi)));
     }
   }
   else {
     x += int(double(metrics.lineSpacing())*sin_phi);
     y -= int(double(metrics.lineSpacing())*cos_phi);
     w = metrics.boundingRect(Axis->Label).width();
-    Texts.append(as(partOf(Axis), new Text(x+int(double((z-w)>>1)*cos_phi),
-                                           y+int(double((z-w)>>1)*sin_phi),
-                                           Axis->Label, Qt::black, 12.0, cos_phi, sin_phi)));
+    Texts.append(in(label, as(partOf(Axis), new Text(x+int(double((z-w)>>1)*cos_phi),
+                                                     y+int(double((z-w)>>1)*sin_phi),
+                                                     Axis->Label, Qt::black, 12.0, cos_phi, sin_phi))));
   }
 }
 

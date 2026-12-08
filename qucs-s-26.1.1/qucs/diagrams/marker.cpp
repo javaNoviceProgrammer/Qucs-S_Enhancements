@@ -367,8 +367,10 @@ void Marker::makeInvalid()
 // ---------------------------------------------------------------------
 void Marker::getTextSize()
 {
-  // get size of text using the screen-compatible metric
-  QFontMetrics metrics(QucsSettings.font, 0);
+  // get size of text using the screen-compatible metric, in its diagram's
+  // markers' font
+  const Diagram* d = diag();
+  QFontMetrics metrics(d != nullptr ? d->fontOf(Diagram::FontRole::Markers) : QucsSettings.font, 0);
   QSize r = metrics.size(0, Text);
   x2 = r.width()+5;
   y2 = r.height()+5;
@@ -515,6 +517,8 @@ void Marker::paint(QPainter* painter) {
 
   painter->save();
   painter->translate(pGraph->parentDiagram()->cx, pGraph->parentDiagram()->cy);
+  // (In its diagram's markers' font: the document font unless one is chosen.)
+  painter->setFont(pGraph->parentDiagram()->fontOf(Diagram::FontRole::Markers, painter->font()));
 
   const QSize text_size = painter->fontMetrics().size(0, Text);
   const QRectF text_box{QPointF{static_cast<qreal>(x1), static_cast<qreal>(y1)},
