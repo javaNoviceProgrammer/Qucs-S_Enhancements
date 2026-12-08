@@ -352,9 +352,9 @@ void SmithDiagram::createAxisLabels()
             .arg(m_circles.s.mu(), 0, 'g', 3)
             .arg(m_circles.s.k() > 1 && std::abs(m_circles.s.delta()) < 1 ? QObject::tr(" (unconditionally stable)")
                                                                          : QObject::tr(" (potentially unstable)"));
-  const QFontMetrics metrics(QucsSettings.font, nullptr);
+  const QFontMetrics metrics(fontOf(FontRole::XLabel), nullptr);
   const int w = metrics.boundingRect(text).width() >> 1;
-  Texts.append(as(Part::XAxis, new Text((x2 >> 1) - w, Bounding_y1, text, Qt::black, 12.0)));
+  Texts.append(in(FontRole::XLabel, as(Part::XAxis, new Text((x2 >> 1) - w, Bounding_y1, text, Qt::black, 12.0))));
   Bounding_y1 -= metrics.lineSpacing();
   Bounding_x2 = std::max(Bounding_x2, w - (x2 >> 1));
   Bounding_x1 = std::max(Bounding_x1, w - (x2 >> 1));

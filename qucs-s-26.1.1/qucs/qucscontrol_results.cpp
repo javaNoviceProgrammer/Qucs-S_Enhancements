@@ -450,6 +450,101 @@ QJsonObject themeJson(const Diagram* d)
     return o;
 }
 
+// A diagram's fonts from \a v: {"title": {"family": "Arial", "size": 14,
+// "bold": true}, "x_numbers": "auto", ...}: each text given its font - what
+// is not given of it stays as it is drawn - or automatic. Texts it does not
+// have are left out; what is not given stays.
+bool applyFonts(Diagram* d, const QJsonValue& v, QString* error)
+{
+    namespace fonts = qucs_s::diagramfonts;
+    QStringList roleNames;
+    for (fonts::Role r : fonts::allRoles()) roleNames << fonts::keyOf(r);
+    if (!v.isObject()) {
+        *error = tr("'fonts' is an object of texts - %1 - each {family, size, bold, italic, underline, strikeout} or auto.")
+                     .arg(roleNames.join(QStringLiteral(", ")));
+        return false;
+    }
+    const QJsonObject o = v.toObject();
+    fonts::Fonts f = d->fonts();
+    for (auto it = o.begin(); it != o.end(); ++it) {
+        const std::optional<fonts::Role> role = fonts::roleNamed(it.key());
+        if (!role) {
+            *error = tr("A diagram has no text %1: its texts are %2.").arg(it.key(), roleNames.join(QStringLiteral(", ")));
+            return false;
+        }
+        if (it.value().isString()) {
+            const QString text = it.value().toString().trimmed();
+            if (text.compare(QLatin1String("auto"), Qt::CaseInsensitive) != 0
+                && text.compare(QLatin1String("automatic"), Qt::CaseInsensitive) != 0) {
+                *error = tr("fonts.%1 is an object - {family, size, bold, italic, underline, strikeout} - or auto.").arg(it.key());
+                return false;
+            }
+            f.choose(*role, std::nullopt);
+            continue;
+        }
+        if (!it.value().isObject()) {
+            *error = tr("fonts.%1 is an object - {family, size, bold, italic, underline, strikeout} - or auto.").arg(it.key());
+            return false;
+        }
+        const QJsonObject given = it.value().toObject();
+        QFont font = d->fontOf(*role);
+        for (auto g = given.begin(); g != given.end(); ++g) {
+            const QString key = g.key();
+            if (key == QLatin1String("family")) {
+                const QString family = g.value().toString().trimmed();
+                if (!g.value().isString() || family.isEmpty()) {
+                    *error = tr("fonts.%1.family is a font family's name (Arial, Helvetica, ...).").arg(it.key());
+                    return false;
+                }
+                font.setFamily(family);
+            } else if (key == QLatin1String("size")) {
+                const double points = g.value().toDouble(-1);
+                if (!g.value().isDouble() || !(points >= 1 && points <= 500)) {
+                    *error = tr("fonts.%1.size is in points, from 1 to 500.").arg(it.key());
+                    return false;
+                }
+                font.setPointSizeF(points);
+            } else if (key == QLatin1String("bold") || key == QLatin1String("italic") || key == QLatin1String("underline")
+                       || key == QLatin1String("strikeout")) {
+                if (!g.value().isBool()) {
+                    *error = tr("fonts.%1.%2 is true or false.").arg(it.key(), key);
+                    return false;
+                }
+                const bool on = g.value().toBool();
+                if (key == QLatin1String("bold")) font.setBold(on);
+                else if (key == QLatin1String("italic")) font.setItalic(on);
+                else if (key == QLatin1String("underline")) font.setUnderline(on);
+                else font.setStrikeOut(on);
+            } else {
+                *error = tr("fonts.%1 has no %2: a font has family, size, bold, italic, underline and strikeout.").arg(it.key(), key);
+                return false;
+            }
+        }
+        f.choose(*role, font);
+    }
+    d->setFonts(f);
+    return true;
+}
+
+// The fonts chosen for a diagram's texts, by name; the others are
+// automatic.
+QJsonObject fontsJson(const Diagram* d)
+{
+    namespace fonts = qucs_s::diagramfonts;
+    QJsonObject o;
+    for (fonts::Role r : fonts::allRoles()) {
+        const auto chosen = d->fonts().chosen(r);
+        if (!chosen) continue;
+        QJsonObject font{{QStringLiteral("family"), chosen->family()}, {QStringLiteral("size"), chosen->pointSizeF()}};
+        if (chosen->bold()) font.insert(QStringLiteral("bold"), true);
+        if (chosen->italic()) font.insert(QStringLiteral("italic"), true);
+        if (chosen->underline()) font.insert(QStringLiteral("underline"), true);
+        if (chosen->strikeOut()) font.insert(QStringLiteral("strikeout"), true);
+        o.insert(fonts::keyOf(r), font);
+    }
+    return o;
+}
+
 const char* const kEyeDrawn[] = {"density", "traces"};
 
 // A number, a value written as in a property ("100p", "1 ns"), or null
@@ -1826,6 +1921,7 @@ bool applyDiagram(Diagram* d, const QJsonObject& args, QString* error)
         d->notationDecimals = v.toInt();
     }
     if (args.contains(QLatin1String("theme")) && !applyTheme(d, args.value(QLatin1String("theme")), error)) return false;
+    if (args.contains(QLatin1String("fonts")) && !applyFonts(d, args.value(QLatin1String("fonts")), error)) return false;
     auto* stacked = dynamic_cast<StackedDiagram*>(d);
     if (args.contains(QLatin1String("panes")) && !applyPanes(d, args.value(QLatin1String("panes")), error)) return false;
     if (args.contains(QLatin1String("limits")) && !applyLimits(d, args.value(QLatin1String("limits")), error)) return false;
@@ -3199,6 +3295,7 @@ QJsonArray diagramsJson(Schematic* sch)
         if (!d->title.isEmpty()) o.insert(QStringLiteral("title"), d->title);
         if (const auto* eyeDiagram = dynamic_cast<const EyeDiagram*>(d)) o.insert(QStringLiteral("eye"), eyeJson(eyeDiagram));
         if (const QJsonObject colors = themeJson(d); !colors.isEmpty()) o.insert(QStringLiteral("theme"), colors);
+        if (const QJsonObject chosen = fontsJson(d); !chosen.isEmpty()) o.insert(QStringLiteral("fonts"), chosen);
         if (d->Name != QLatin1String("Tab") && d->Name != QLatin1String("Truth")) {
             o.insert(QStringLiteral("x_axis"), axisJson(d->xAxis, false));
             if (const auto* stacked = dynamic_cast<const StackedDiagram*>(d)) {
@@ -5018,6 +5115,7 @@ QJsonObject QucsControl::addDiagram(const QJsonObject& args)
     if (!d) return errorResult(tr("There is no diagram type %1: %2.").arg(type, kindNames()));
     // In the colours new diagrams start with (the user's default).
     d->setTheme(qucs_s::diagramtheme::defaultForNewDiagrams());
+    d->setFonts(qucs_s::diagramfonts::defaultForNewDiagrams());
     if (!applyDiagram(d.get(), args, &error)) return errorResult(error);
     QStringList notes;
     // Not told where: below everything there is - what the diagrams above

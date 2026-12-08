@@ -12,6 +12,7 @@ dataexportpanel.h
 dataimportpanel.h
 diagrams.h
 diagramtheme.h
+diagramfonts.h
 graph.h
 marker.h
 markerdialog.h
@@ -47,6 +48,7 @@ diagram.cpp		marker.cpp		psdiagram.cpp		tabdiagram.cpp
 diagramdialog.cpp	markerdialog.cpp	rect3ddiagram.cpp	timingdiagram.cpp
 rectdiagram.cpp		truthdiagram.cpp	histogramdiagram.cpp	eyediagram.cpp
 diagramtheme.cpp
+diagramfonts.cpp
 stackeddiagram.cpp
 speclimits.cpp
 polezerodiagram.cpp

@@ -70,6 +70,8 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QDoubleSpinBox>
+#include <QFontComboBox>
+#include <QFontDialog>
 #include <QSlider>
 #include <QStandardItemModel>
 #include <QStringList>
@@ -158,20 +160,23 @@ private:
 };
 
 namespace theme = qucs_s::diagramtheme;
+namespace fonts = qucs_s::diagramfonts;
 
-// The diagram as the Theme tab's colours draw it, on the paper of its
-// schematic: the diagram itself, painted in those colours for the time of
-// a paint and put back.
+// The diagram as the Theme tab's colours and the Fonts tab's fonts draw
+// it, on the paper of its schematic: the diagram itself, painted in those
+// colours - laid out again in those fonts - for the time of a paint and
+// put back.
 class ThemePreview : public QWidget {
 public:
-  ThemePreview(Diagram *d, const QColor &canvas, QWidget *parent = nullptr)
-      : QWidget(parent), m_diagram(d), m_canvas(canvas) {
-    setObjectName(QStringLiteral("diagramThemePreview"));
+  ThemePreview(Diagram *d, const QColor &canvas, const QString &name, QWidget *parent = nullptr)
+      : QWidget(parent), m_diagram(d), m_canvas(canvas), m_fonts(d->fonts()) {
+    setObjectName(name);
     setMinimumSize(240, 180);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   }
-  void show(const theme::Theme &t) {
+  void show(const theme::Theme &t, const fonts::Fonts &f) {
     m_theme = t;
+    m_fonts = f;
     update();
   }
 
@@ -180,10 +185,25 @@ private:
     QPainter p(this);
     p.fillRect(rect(), m_canvas);
     p.setFont(QucsSettings.font);
+    // (Laid out in the fonts shown, and back in its own after.)
+    const fonts::Fonts keptFonts = m_diagram->fonts();
+    const bool relaid = m_diagram->laidOut && keptFonts != m_fonts;
+    if (relaid) {
+      m_diagram->setFonts(m_fonts);
+      m_diagram->updateGraphData();
+    }
     // All it draws, with its background's margin, in the middle.
     const QRectF drawn = (m_diagram->paintedRect(QFontMetricsF(p.font())) | QRectF(m_diagram->boundingRect()))
                              .adjusted(-12, -12, 12, 12);
-    if (drawn.width() <= 0 || drawn.height() <= 0) return;
+    const auto putBack = [this, relaid, &keptFonts] {
+      if (!relaid) return;
+      m_diagram->setFonts(keptFonts);
+      m_diagram->updateGraphData();
+    };
+    if (drawn.width() <= 0 || drawn.height() <= 0) {
+      putBack();
+      return;
+    }
     const qreal scale = std::min({width() / drawn.width(), height() / drawn.height(), 1.5});
     p.translate(width() / 2.0, height() / 2.0);
     p.scale(scale, scale);
@@ -198,11 +218,13 @@ private:
     }
     m_diagram->setTheme(kept);
     m_diagram->isSelected = selected;
+    putBack();
   }
 
   Diagram *m_diagram;
   QColor m_canvas;
   theme::Theme m_theme;
+  fonts::Fonts m_fonts;
 };
 
 // standard colors: blue, red, magenta, green, cyan, yellow, grey, black
@@ -1652,6 +1674,8 @@ DiagramDialog::DiagramDialog(Diagram *d, QWidget *parent, Graph *currentGraph)
     a_canvas = doc->viewport()->palette().color(doc->viewport()->backgroundRole());
   if (!a_canvas.isValid()) a_canvas = Qt::white;
   t->addTab(makeThemeTab(NameY, NameZ), tr("Theme"));
+  // Tab #5 - Fonts: the fonts of its texts.
+  t->addTab(makeFontsTab(NameY, NameZ), tr("Fonts"));
 
   // The Import tab: data files read into datasets beside the schematic,
   // for the Data tab to list next to the simulations'. (A schematic not
@@ -2943,6 +2967,10 @@ void DiagramDialog::slotApply() {
     Diag->setTheme(a_theme);
     changed = true;
   }
+  if (Diag->fonts() != ofThisDiagram(a_fonts)) {
+    Diag->setFonts(a_fonts);
+    changed = true;
+  }
 
   qDeleteAll(Diag->Graphs);
   Diag->Graphs.clear(); // delete the graphs
@@ -3800,10 +3828,11 @@ QWidget *DiagramDialog::makeThemeTab(const QString &nameY, const QString &nameZ)
   left->addWidget(note);
   left->addStretch(1);
 
-  a_themePreview = new ThemePreview(Diag, a_canvas);
+  a_themePreview = new ThemePreview(Diag, a_canvas, QStringLiteral("diagramThemePreview"));
   columns->addWidget(a_themePreview, 1);
 
   a_theme = Diag->theme();
+  a_fonts = Diag->fonts();   // (the preview's, until the Fonts tab is made)
   showTheme();
   return tab;
 }
@@ -3848,7 +3877,208 @@ void DiagramDialog::showTheme() {
   }
   if (model != nullptr && custom >= 0) model->item(custom)->setEnabled(match < 0);
   a_themePreset->setCurrentIndex(match >= 0 ? match : custom);
-  if (a_themePreview != nullptr) a_themePreview->show(ofThisDiagram(a_theme));
+  if (a_themePreview != nullptr) a_themePreview->show(ofThisDiagram(a_theme), ofThisDiagram(a_fonts));
+  if (a_fontsPreview != nullptr) a_fontsPreview->show(ofThisDiagram(a_theme), ofThisDiagram(a_fonts));
+}
+
+// ---------------------------------------------------------------------------
+// The Fonts tab.
+
+fonts::Fonts DiagramDialog::ofThisDiagram(const fonts::Fonts &f) const {
+  fonts::Fonts mine;
+  for (FontRole r : Diag->fontRoles())
+    mine.choose(r, f.chosen(r));
+  return mine;
+}
+
+QFont DiagramDialog::shownFont(FontRole role) const {
+  return a_fonts.of(role, QucsSettings.font);
+}
+
+QWidget *DiagramDialog::makeFontsTab(const QString &nameY, const QString &nameZ) {
+  // (Made after the Theme tab: its preview shows the colours chosen there.)
+  a_fonts = Diag->fonts();
+  auto *tab = new QWidget();
+  tab->setObjectName(QStringLiteral("diagramFonts"));
+  auto *columns = new QHBoxLayout(tab);
+  auto *left = new QVBoxLayout();
+  columns->addLayout(left);
+  const QList<FontRole> roles = Diag->fontRoles();
+
+  // One family for all its texts, each keeping its size and style.
+  auto *allRow = new QHBoxLayout();
+  allRow->addWidget(new QLabel(tr("All texts:")));
+  auto *family = new QFontComboBox();
+  family->setObjectName(QStringLiteral("diagramFontsFamily"));
+  family->setToolTip(tr("One family for all its texts, each keeping its size and style"));
+  family->setCurrentFont(QucsSettings.font);
+  allRow->addWidget(family, 1);
+  auto *resetAll = new QToolButton();
+  resetAll->setObjectName(QStringLiteral("diagramFontsResetAll"));
+  resetAll->setText(tr("Reset All"));
+  resetAll->setToolTip(tr("All its texts back to automatic"));
+  allRow->addWidget(resetAll);
+  left->addLayout(allRow);
+  connect(family, &QFontComboBox::activated, this, [this, family, roles](int) {
+    fonts::Fonts f = a_fonts;
+    for (FontRole r : roles) {
+      QFont font = shownFont(r);
+      font.setFamily(family->currentFont().family());
+      f.choose(r, font);
+    }
+    setFonts(f);
+  });
+  connect(resetAll, &QToolButton::clicked, this, [this] { setFonts(fonts::Fonts()); });
+
+  // A row for each text it has, in sections: a button showing its font
+  // (in it; "Automatic" when it is), its size, bold and italic, and a
+  // reset back to automatic.
+  const bool table = roles.contains(FontRole::Text);
+  struct Entry {
+    FontRole role;
+    QString label, tip;
+  };
+  const QString y = nameY.isEmpty() ? tr("y-Axis") : nameY;
+  const QString z = nameZ.isEmpty() ? tr("right Axis") : nameZ;
+  const QList<QPair<QString, QList<Entry>>> sections = {
+      {tr("Title"), {{FontRole::Title, tr("Title:"), tr("The title above it (Properties tab)")}}},
+      {tr("Labels"),
+       {{FontRole::XLabel, tr("x-Axis:"), tr("The x axis' label, or the names of its variables")},
+        {FontRole::YLabel, y + QLatin1Char(':'), tr("The label beside it, or the names of its traces")},
+        {FontRole::RightLabel, z + QLatin1Char(':'), tr("The label beside it, or the names of its traces")}}},
+      {tr("Numbers"),
+       {{FontRole::XNumbers, tr("x-Axis:"), tr("The numbers at its ticks")},
+        {FontRole::YNumbers, y + QLatin1Char(':'), tr("The numbers at its ticks")},
+        {FontRole::RightNumbers, z + QLatin1Char(':'), tr("The numbers at its ticks")}}},
+      {tr("Legend and Markers"),
+       {{FontRole::Legend, tr("Legend:"), tr("The names of the traces in the legend")},
+        {FontRole::Markers, tr("Markers:"), tr("The texts of its markers")}}},
+      {table ? tr("Table") : QString(), {{FontRole::Text, tr("Text:"), tr("The table's texts")}}},
+  };
+  auto *grid = new QGridLayout();
+  grid->setColumnMinimumWidth(0, 12);
+  int row = 0;
+  for (const auto &[section, entries] : sections) {
+    if (std::none_of(entries.begin(), entries.end(), [&roles](const Entry &e) { return roles.contains(e.role); }))
+      continue;
+    grid->addWidget(new QLabel(QStringLiteral("<b>%1</b>").arg(section.toHtmlEscaped())), row++, 0, 1, 7);
+    for (const Entry &e : entries) {
+      if (!roles.contains(e.role)) continue;
+      const QString key = fonts::keyOf(e.role);
+      auto *label = new QLabel(e.label);
+      label->setToolTip(e.tip);
+      auto *button = new QPushButton();
+      button->setObjectName(QStringLiteral("font_") + key);
+      button->setToolTip(e.tip + QLatin1Char('\n') + tr("Click for its family, style, size and effects"));
+      button->setMinimumWidth(170);
+      auto *size = new QSpinBox();
+      size->setObjectName(QStringLiteral("font_%1_size").arg(key));
+      size->setRange(4, 144);
+      size->setSuffix(tr(" pt"));
+      size->setToolTip(tr("Its size, in points"));
+      size->setKeyboardTracking(false);
+      const auto toggle = [](const QString &name, const QString &text, const QString &tip) {
+        auto *b = new QToolButton();
+        b->setObjectName(name);
+        b->setText(text);
+        b->setToolTip(tip);
+        b->setCheckable(true);
+        return b;
+      };
+      auto *bold = toggle(QStringLiteral("font_%1_bold").arg(key), tr("B"), tr("Bold"));
+      QFont boldLook = bold->font();
+      boldLook.setBold(true);
+      bold->setFont(boldLook);
+      auto *italic = toggle(QStringLiteral("font_%1_italic").arg(key), tr("I"), tr("Italic"));
+      QFont italicLook = italic->font();
+      italicLook.setItalic(true);
+      italic->setFont(italicLook);
+      auto *reset = new QToolButton();
+      reset->setObjectName(QStringLiteral("font_%1_auto").arg(key));
+      reset->setText(tr("Reset"));
+      reset->setToolTip(tr("Back to automatic"));
+      grid->addWidget(label, row, 1);
+      grid->addWidget(button, row, 2);
+      grid->addWidget(size, row, 3);
+      grid->addWidget(bold, row, 4);
+      grid->addWidget(italic, row, 5);
+      grid->addWidget(reset, row, 6);
+      ++row;
+      const FontRole role = e.role;
+      const QString name = QString(e.label).remove(QLatin1Char(':'));
+      // (Each change chooses its font: the one shown, changed so.)
+      const auto change = [this, role](const std::function<void(QFont &)> &how) {
+        QFont font = shownFont(role);
+        how(font);
+        fonts::Fonts f = a_fonts;
+        f.choose(role, font);
+        setFonts(f);
+      };
+      connect(button, &QPushButton::clicked, this, [this, role, name, change] {
+        bool ok = false;
+        const QFont font = QFontDialog::getFont(&ok, shownFont(role), this, tr("%1 Font").arg(name));
+        if (ok) change([&font](QFont &f) { f = font; });
+      });
+      connect(size, &QSpinBox::valueChanged, this, [this, role, change](int points) {
+        if (shownFont(role).pointSize() != points) change([points](QFont &f) { f.setPointSize(points); });
+      });
+      connect(bold, &QToolButton::toggled, this, [this, role, change](bool on) {
+        if (shownFont(role).bold() != on) change([on](QFont &f) { f.setBold(on); });
+      });
+      connect(italic, &QToolButton::toggled, this, [this, role, change](bool on) {
+        if (shownFont(role).italic() != on) change([on](QFont &f) { f.setItalic(on); });
+      });
+      connect(reset, &QToolButton::clicked, this, [this, role] {
+        fonts::Fonts f = a_fonts;
+        f.choose(role, std::nullopt);
+        setFonts(f);
+      });
+      a_fontRows.append({role, button, size, bold, italic, reset});
+    }
+  }
+  grid->setColumnStretch(2, 1);
+  left->addLayout(grid);
+
+  auto *save = new QPushButton(tr("Save as Default for New Diagrams"));
+  save->setObjectName(QStringLiteral("diagramFontsSaveDefault"));
+  save->setToolTip(tr("The diagrams you place from now on start with these fonts"));
+  connect(save, &QPushButton::clicked, this, [this] { fonts::setDefaultForNewDiagrams(a_fonts); });
+  left->addWidget(save);
+  auto *note = new QLabel(tr("Automatic: the document font (Settings), the title in it bold and larger. "
+                             "The colours of the texts are the Theme tab's."));
+  note->setWordWrap(true);
+  left->addWidget(note);
+  left->addStretch(1);
+
+  a_fontsPreview = new ThemePreview(Diag, a_canvas, QStringLiteral("diagramFontsPreview"));
+  columns->addWidget(a_fontsPreview, 1);
+
+  showFonts();
+  return tab;
+}
+
+void DiagramDialog::setFonts(const fonts::Fonts &f) {
+  a_fonts = f;
+  showFonts();
+}
+
+void DiagramDialog::showFonts() {
+  for (const FontRow &r : std::as_const(a_fontRows)) {
+    const auto chosen = a_fonts.chosen(r.role);
+    const QFont shown = shownFont(r.role);
+    const QSignalBlocker b1(r.size), b2(r.bold), b3(r.italic);
+    r.button->setText(chosen ? fonts::fontLabel(*chosen) : tr("Automatic (%1)").arg(fonts::fontLabel(shown)));
+    // (Written in it, at the button's size.)
+    QFont look = shown;
+    look.setPointSizeF(r.button->font().pointSizeF() > 0 ? r.button->font().pointSizeF() : look.pointSizeF());
+    r.button->setFont(look);
+    r.size->setValue(shown.pointSize() > 0 ? shown.pointSize() : QFontInfo(shown).pointSize());
+    r.bold->setChecked(shown.bold());
+    r.italic->setChecked(shown.italic());
+    r.reset->setEnabled(chosen.has_value());
+  }
+  if (a_themePreview != nullptr) a_themePreview->show(ofThisDiagram(a_theme), ofThisDiagram(a_fonts));
+  if (a_fontsPreview != nullptr) a_fontsPreview->show(ofThisDiagram(a_theme), ofThisDiagram(a_fonts));
 }
 
 void DiagramDialog::fillAxisBox() {

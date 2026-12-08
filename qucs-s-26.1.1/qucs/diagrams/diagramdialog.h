@@ -223,6 +223,32 @@ private:
   /// \a theme with only the parts the diagram has.
   qucs_s::diagramtheme::Theme ofThisDiagram(const qucs_s::diagramtheme::Theme &theme) const;
 
+  // The Fonts tab: the fonts chosen for the diagram's texts (nullopt:
+  // automatic) - a font button, its size, bold, italic and a reset for
+  // each text it has - a family for all of them, and the diagram as they
+  // draw it.
+  using FontRole = qucs_s::diagramfonts::Role;
+  qucs_s::diagramfonts::Fonts a_fonts;
+  struct FontRow {
+    FontRole role;
+    QPushButton *button;
+    QSpinBox *size;
+    QToolButton *bold;
+    QToolButton *italic;
+    QToolButton *reset;
+  };
+  QList<FontRow> a_fontRows;
+  ThemePreview *a_fontsPreview = nullptr;
+  /// The Fonts tab, with \a nameY and \a nameZ for the y axes.
+  QWidget *makeFontsTab(const QString &nameY, const QString &nameZ);
+  /// The rows and the previews, as a_fonts is.
+  void showFonts();
+  void setFonts(const qucs_s::diagramfonts::Fonts &fonts);
+  /// The font \a role is drawn in: the one chosen, or the automatic one.
+  QFont shownFont(FontRole role) const;
+  /// \a fonts with only the texts the diagram has.
+  qucs_s::diagramfonts::Fonts ofThisDiagram(const qucs_s::diagramfonts::Fonts &fonts) const;
+
   QRegularExpression Expr;
   QDoubleValidator *ValDouble;
   QIntValidator    *ValInteger;

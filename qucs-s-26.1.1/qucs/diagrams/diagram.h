@@ -22,6 +22,7 @@
 #include "element.h"
 #include "numberformat.h"
 #include "diagramtheme.h"
+#include "diagramfonts.h"
 #include "speclimits.h"
 
 #include <QTextStream>
@@ -127,6 +128,8 @@ public:
   using Part = qucs_s::diagramtheme::Part;
   using Theme = qucs_s::diagramtheme::Theme;
   using Colors = qucs_s::diagramtheme::Colors;
+  using FontRole = qucs_s::diagramfonts::Role;
+  using Fonts = qucs_s::diagramfonts::Fonts;
 
   // At most this many grid lines per axis: limits so close together (a
   // zoom rectangle a pixel wide) or so far apart that the step does not
@@ -221,7 +224,7 @@ public:
   /// selected, moved and exported with it. Saved after the axes' labels,
   /// only when there is one (older versions read the line without it).
   QString title;
-  QFont titleFont() const;
+  QFont titleFont() const { return fontOf(FontRole::Title); }
   /// The room above the frame the title takes (0 without one).
   int titleHeight() const;
   int State;  // to remember which resize area was touched
@@ -277,6 +280,24 @@ public:
   Colors colors() const;
   /// The parts it has, whose colours the Theme tab sets.
   virtual QList<Part> themeParts() const;
+  /// The fonts of its texts (the dialog's Fonts tab): its title, its
+  /// axes' labels and numbers, the legend, the markers, a table's texts.
+  /// Saved with it, after the colours, when one is chosen.
+  const Fonts& fonts() const { return a_fonts; }
+  void setFonts(const Fonts& fonts);
+  /// The texts it has, whose fonts the Fonts tab sets (of the parts it
+  /// has: themeParts()).
+  QList<FontRole> fontRoles() const;
+  /// \a role's font: the one chosen, else the automatic one from \a base
+  /// (the document font).
+  QFont fontOf(FontRole role) const;
+  QFont fontOf(FontRole role, const QFont& base) const { return a_fonts.of(role, base); }
+  /// The text \a text is: its own (a label, set as it is made), else the
+  /// numbers of its part's axis, or a table's text.
+  static FontRole roleOf(const Text& text);
+  /// \a metrics (of the document font) or, when a font is chosen for
+  /// \a role, that font's.
+  QFontMetricsF metricsOf(FontRole role, const QFontMetricsF& metrics) const;
   /// Its background (behind all it draws, with a margin) and its plot
   /// area filled, in the schematic's coordinates.
   void paintBackground(QPainter* painter, const Colors& colors) const;
@@ -335,8 +356,18 @@ protected:
     item->part = static_cast<unsigned char>(part);
     return item;
   }
+  /// \a text, drawn in the font of \a role (an axis' label).
+  static Text* in(FontRole role, Text* text)
+  {
+    text->font = static_cast<unsigned char>(role);
+    return text;
+  }
   /// The part an axis of its is (XAxis, YAxis, RightAxis).
   virtual Part partOf(const Axis* axis) const;
+  /// The font of \a axis' numbers (partOf() it), and how far below a
+  /// tick of a y axis a number's baseline is: half a digit's height.
+  QFont numbersFont(const Axis* axis) const;
+  int numberDrop(const Axis* axis) const;
   /// Where \a text is drawn, in the diagram's coordinates (origin at the
   /// lower left corner, y downwards): from its baseline, turned.
   virtual QRectF textRect(const Text& text, const QFontMetricsF& metrics) const;
@@ -384,6 +415,7 @@ protected:
 
 private:
   Theme a_theme;
+  Fonts a_fonts;
   QList<qucs_s::limits::Violation> a_violations;   // (the grid's colour is GridPen's, not in it)
   quint64 a_serial;
 };

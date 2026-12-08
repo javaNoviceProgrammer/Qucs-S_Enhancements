@@ -632,7 +632,7 @@ private slots:
             auto* tabs = dialog->findChild<QTabWidget*>();
             QStringList titles;
             for (int i = 0; i < tabs->count(); ++i) titles << tabs->tabText(i);
-            QCOMPARE(titles, (QStringList{"Data", "Properties", "Limits", "Theme", "Import", "Export"}));
+            QCOMPARE(titles, (QStringList{"Data", "Properties", "Limits", "Theme", "Fonts", "Import", "Export"}));
             auto* panel = dialog->findChild<DataExportPanel*>();
             QVERIFY(panel != nullptr && panel->folder() == folder);
             QCOMPARE(panel->dataset(), folder + "/amp.dat.ngspice");
