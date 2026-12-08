@@ -823,11 +823,49 @@ QList<NodeKind> makeKinds()
                 "Levenberg-Marquardt, NSGA-II's Pareto front, tune), design centering too. The best values and the history in the tab's page, "
                 "kept with the model; Apply Optimum writes them into the parameters.")});
     }
-    add({QStringLiteral("rf_results"), tr("Results"), QString(), QStringLiteral("results"), none, {}, {}, {}, true, true,
+    add({QStringLiteral("rf_results"), tr("Results"), QString(), QStringLiteral("results"), none, {},
+         {QStringLiteral("rf_current_density")}, {QStringLiteral("rf_current_density")}, true, true,
          QString(), tr("What the solve found. Quasi-static: each net's capacitance, each as a line with its RLGC and S "
                        "parameters, and the frequency above which that is no longer the whole story. Full wave: the "
                        "ports' S at each frequency, whether it is reciprocal and passive, and the currents drawn on "
                        "the layout.")});
+    // How a full-wave solve's currents are drawn: nothing of the solve, so
+    // that changing it draws them again and solves nothing (solveStampOf()
+    // and the tab leave Results' children out).
+    add({QStringLiteral("rf_current_density"), tr("Current density"), QString(), QStringLiteral("currents"), none,
+         {choice(QStringLiteral("drive"), tr("Driven by"), {QStringLiteral("wave"), QStringLiteral("ampere")},
+                 {tr("A wave of a watt, the other ports ended"), tr("An ampere, the other ports open")}, QStringLiteral("wave"),
+                 tr("Ended, as a circuit drives it: open, a line's far end shows a standing wave no circuit puts on it")),
+          choice(QStringLiteral("quantity"), tr("Drawn"), {QStringLiteral("magnitude"), QStringLiteral("instant"), QStringLiteral("x"), QStringLiteral("y")},
+                 {tr("|J|, its peak"), tr("|J| at the phase below"), tr("|Jx|"), tr("|Jy|")}, QStringLiteral("magnitude")),
+          expr(QStringLiteral("phase"), tr("Phase (degrees)"), QString(), QStringLiteral("0"),
+               tr("Of the current at an instant, and of the arrows: Re(J exp(j phase))")),
+          choice(QStringLiteral("scale"), tr("Scale"), {QStringLiteral("db"), QStringLiteral("linear")}, {tr("Decibels"), tr("Linear")},
+                 QStringLiteral("db"), tr("Decibels show the current away from the edges and the driven end, which crowd it")),
+          shownIf(expr(QStringLiteral("decades"), tr("Decades shown"), QString(), QStringLiteral("3"),
+                       tr("How far below the largest the scale goes: 3 is 60 dB")),
+                  "scale=db"),
+          expr(QStringLiteral("bands"), tr("Colours"), QString(), QStringLiteral("24"), tr("Bands of colour; 0: as many as can be told apart")),
+          choice(QStringLiteral("interpolation"), tr("Within a cell"), {QStringLiteral("flat"), QStringLiteral("linear"), QStringLiteral("smooth")},
+                 {tr("Flat: its cell's value"), tr("Linear between its edges' currents"), tr("Smooth: linear, and between the cells beside it")},
+                 QStringLiteral("flat"),
+                 tr("Linear: along each of a cell's axes, between the current across its edges on either side - what the "
+                    "solve has, drawn finer than the cells; across the current's way a row of cells is still a step. Smooth: "
+                    "across its way too, between the cell and the one beside it, but not out of the metal's edges, where "
+                    "the current crowds. None makes the solve finer: a finer mesh does")),
+          expr(QStringLiteral("smoothing"), tr("Smoothing"), QStringLiteral("m"), QStringLiteral("0"),
+               tr("A Gaussian's sigma, within each conductor: no current spreads across a gap. Wider than a cell, it also spreads "
+                  "the current that crowds at a metal's edges, which is real. 0: none")),
+          expr(QStringLiteral("resolution"), tr("Sample size"), QStringLiteral("m"), QStringLiteral("0"),
+               tr("Of the picture drawn within the cells, where it is linear or smoothed; 0: a thousandth of the layout's longer side")),
+          boolean(QStringLiteral("arrows"), tr("Arrows"), false, tr("The way the current goes at the phase given")),
+          shownIf(expr(QStringLiteral("arrows_across"), tr("Arrows across"), QString(), QStringLiteral("40"),
+                       tr("How many across the layout's longer side")),
+                  "arrows=true")},
+         {}, {}, true, true, QString(),
+         tr("How a full-wave solve's surface current density is drawn on the layout: of which drive, what of it, on what scale, "
+            "and within each cell - flat, or linear between the currents across its edges, and smoothed. The port and the "
+            "frequency are chosen here and under Results. Changing it draws again and solves nothing.")});
     add({QStringLiteral("rf_exports"), tr("Exports"), QString(), QStringLiteral("exports"), none, {},
          {QStringLiteral("rf_touchstone"), QStringLiteral("rf_circuit"), QStringLiteral("rf_mp3d"), QStringLiteral("rf_palace"),
           QStringLiteral("rf_gds"), QStringLiteral("rf_dxf")},
@@ -1247,6 +1285,7 @@ Model Model::blank()
     for (const char* type : {"rf_parameters", "rf_stack", "rf_layout", "rf_ports", "rf_mesh", "rf_study",
                              "rf_results", "rf_exports"})
         child(m.root, QLatin1String(type));
+    child(child(m.root, QStringLiteral("rf_results")), QStringLiteral("rf_current_density"));
     // A new study's full-wave sweep adaptive: a few frequencies solved and
     // the rest read from a rational fit through them, which on a sweep of
     // 100 points or more saves more than any speed of the solve itself (a
@@ -1342,6 +1381,7 @@ std::optional<Model> Model::fromJson(const QByteArray& json, QString* error)
     child(m.layout(), QStringLiteral("rf_layer_map"));
     child(m.layout(), QStringLiteral("rf_processing"));
     child(m.layout(), QStringLiteral("rf_cutout"));
+    child(child(m.root, QStringLiteral("rf_results")), QStringLiteral("rf_current_density"));
     m.normalise();
     // What was not read, as the read's own notes (the multiphysics reader's
     // way too): the tab says them where it says what it read.
@@ -2199,6 +2239,13 @@ Model withoutVisibility(const Model& model)
 {
     Model m = model;
     clearVisibility(m.root);
+    return m;
+}
+
+Model withoutDrawing(const Model& model)
+{
+    Model m = withoutVisibility(model);
+    if (Node* results = m.root.child(QStringLiteral("rf_results"))) results->children.clear();
     return m;
 }
 

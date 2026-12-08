@@ -1107,6 +1107,13 @@ void RF25Panel::showSettings()
                                              : tr("Nothing is solved yet: the tab's Solve finds the capacitance of the "
                                                   "conductors."));
         }
+    } else if (n->type == QLatin1String("rf_current_density")) {
+        // How the currents are drawn, as they are; or why there are none.
+        const std::shared_ptr<const FullWave> solved = a_doc->fullWave();
+        if (a_doc->isSolving()) did << solvingSaid();
+        else if (!solved || !solved->ok()) did << tr("No full-wave solve to draw the currents of: a full-wave study's Solve finds them.");
+        else if (!a_doc->currentsShown()) did << tr("The currents are not drawn: tick the box below, or the tab's Currents.");
+        else if (!a_doc->currentsSaid().isEmpty()) did << a_doc->currentsSaid();
     }
     if (a_doc->isPreparing() && itsOwn) {
         did.clear();
@@ -1123,7 +1130,7 @@ void RF25Panel::showSettings()
     // A full-wave solve's currents: whether they are drawn, of which port
     // driven alone, at which of its frequencies.
     const std::shared_ptr<const FullWave> wave = a_doc->fullWave();
-    if (n->type == QLatin1String("rf_results") && !a_doc->isSolving() && wave && wave->ok()) {
+    if ((n->type == QLatin1String("rf_results") || n->type == QLatin1String("rf_current_density")) && !a_doc->isSolving() && wave && wave->ok()) {
         auto* row = new QWidget(a_form);
         auto* h = new QHBoxLayout(row);
         h->setContentsMargins(0, 0, 0, 0);

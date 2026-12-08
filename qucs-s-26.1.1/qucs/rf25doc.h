@@ -19,6 +19,7 @@
 #include "qucsdoc.h"
 #include "rf25/rf25_adaptive.h"
 #include "rf25/rf25_circuit.h"
+#include "rf25/rf25_currents.h"
 #include "rf25/rf25_export.h"
 #include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_hfss.h"
@@ -904,6 +905,21 @@ private:
     int a_currentsPort = 0;
     int a_currentsFrequency = -1;
     QString a_currentsSaid;
+    /// The current density as last drawn, and what it was drawn of: drawn
+    /// again only when one of these changes - sampled finely and smoothed,
+    /// it takes a moment, and the overlays are drawn at every edit.
+    struct CurrentsDrawn {
+        std::shared_ptr<const qucs_s::rf25::FullWave> wave;
+        std::shared_ptr<const qucs_s::rf25::Mesh> mesh;
+        int k = -1, port = -1;
+        qucs_s::rf25::CurrentDrawing how;
+        QStringList leftOut;
+        bool dark = false;
+        QList<qucs_s::layout::LayoutView::Overlay> overlays;
+        qucs_s::layout::LayoutView::Legend legend;
+        QString said;
+    };
+    CurrentsDrawn a_currentsDrawn;
 
     QToolButton* a_fit = nullptr;
     QToolButton* a_reread = nullptr;

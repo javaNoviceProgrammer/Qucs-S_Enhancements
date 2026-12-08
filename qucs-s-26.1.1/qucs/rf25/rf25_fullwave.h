@@ -165,6 +165,8 @@
 #include <QStringList>
 
 #include <atomic>
+#include <cmath>
+#include <complex>
 #include <cstdlib>
 #include <functional>
 
@@ -805,6 +807,23 @@ QList<bool> keptCurrentsOf(int count, double perFrequency, int top, double budge
 /// via's own cells, its current round its sides per metre of them. Empty
 /// where there is no such solve, or its currents at \a k were not kept.
 QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool terminated = false);
+
+/// The current in each run of \a solved (A, by run) at frequency \a k with
+/// port \a port driven, as currentDensity() drives it. Empty where there is
+/// no such solve, or its currents at \a k were not kept.
+QList<Complex> runCurrentsOf(const FullWave& solved, int k, int port, bool terminated = false);
+
+/// A surface current density in the plane, A/m: its x and y, each a phasor.
+struct CurrentVector {
+    Complex x, y;
+    double magnitude() const { return std::sqrt(std::norm(x) + std::norm(y)); }
+};
+
+/// Each cell's surface current density of \a runs (runCurrentsOf()), as
+/// currentDensity() has it - the runs on either side of a cell averaged
+/// along each of the two directions - but as a vector. A via's own cells:
+/// its current round its sides per metre of them, as x.
+QHash<int, CurrentVector> currentVectorsOf(const FullWave& solved, const QList<Complex>& runs);
 
 /// \a solved's ports as a Touchstone 1.1 file (.sNp), every port into
 /// \a reference Ohm, \a comments at its head. Empty where it solved to
