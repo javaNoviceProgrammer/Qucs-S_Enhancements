@@ -221,8 +221,10 @@ std::vector<unsigned char> linkWeights(const std::vector<unsigned char>& links, 
 
 /// How wide \a outline is across its narrowest way: over its sides, the
 /// least of the farthest any corner lies from the side's line - a convex
-/// cell's own width (its hull's, of one that is not). Nought for less than
-/// a triangle.
+/// cell's own width. Of one that is not, more than its narrowest part, and
+/// more than its hull's width too: an L of arms 20 µm long and 2 wide
+/// reads 18 (the mesher makes none such; a mesh made by hand may). Nought
+/// for less than a triangle.
 double narrowestWidthOf(const QPolygonF& outline)
 {
     const qsizetype n = outline.size() > 1 && outline.first() == outline.last() ? outline.size() - 1 : outline.size();
@@ -481,10 +483,10 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
     //  reach as far, where a few times more passes do it.)
     // (Of the layers drawn alone - not a via's, nor a hidden layer's: a
     //  2 µm via under a strip kept it sampled twice as finely, and said so.
-    //  The mesher's narrowest conductor of each; a layer it measured none
-    //  of - a mesh made by hand -, its cells' own, each as wide as it is
-    //  across its narrowest way, edge to farthest corner: a slanted strip's
-    //  cell its width, not its box's.)
+    //  The mesher's narrowest conductor of each, a bond wire's by its
+    //  strip's width; a layer it measured none of - a mesh made by hand -,
+    //  its cells' own, each as wide as it is across its narrowest way, edge
+    //  to farthest corner: a slanted strip's cell its width, not its box's.)
     double narrowest = 0;
     for (const QString& layer : std::as_const(order)) {
         double least = mesh.narrowestByLayer.value(layer, 0);
