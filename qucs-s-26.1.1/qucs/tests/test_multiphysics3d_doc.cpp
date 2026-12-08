@@ -3626,15 +3626,20 @@ private slots:
             panel()->selectNode(semi);
             QVERIFY(panel()->editorFor(QStringLiteral("space")) == nullptr);
             QVERIFY(panel()->removeNode(semi));
-            // Pressure acoustics in 3D: its boundaries but the one to a solid
-            // (not solved in 3D yet), a spherical radiation's centre's z.
+            // Pressure acoustics in 3D: its boundaries, the one to a solid
+            // among them (its solid's tag given), a spherical radiation's
+            // centre's z.
             QVERIFY2(adds.contains(QStringLiteral("Pressure Acoustics, Frequency Domain")), qPrintable(adds.join(QStringLiteral(", "))));
             const QString acpr = panel()->addNode(doc->model().component().tag, QStringLiteral("acoustics"));
             QVERIFY(!acpr.isEmpty());
             const QStringList acprFeatures = addsOf(panel()->menuFor(acpr));
             QVERIFY2(acprFeatures.contains(QStringLiteral("Radiation")) && acprFeatures.contains(QStringLiteral("Impedance"))
-                         && acprFeatures.contains(QStringLiteral("Normal Velocity")) && !acprFeatures.contains(QStringLiteral("Acoustic-Structure Boundary")),
+                         && acprFeatures.contains(QStringLiteral("Normal Velocity")) && acprFeatures.contains(QStringLiteral("Acoustic-Structure Boundary")),
                      qPrintable(acprFeatures.join(QStringLiteral(", "))));
+            const QString asb = panel()->addNode(acpr, QStringLiteral("acoustics/structure"));
+            QVERIFY(!asb.isEmpty());
+            panel()->selectNode(asb);
+            QTRY_VERIFY(panel()->editorFor(QStringLiteral("solid")) != nullptr);
             const QString rad = panel()->addNode(acpr, QStringLiteral("acoustics/radiation"));
             QVERIFY(!rad.isEmpty());
             doc->editNode(rad, [](FNode& n) { n.props.insert(QStringLiteral("wave"), QStringLiteral("spherical")); }, QStringLiteral("spherical"));

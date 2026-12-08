@@ -2143,6 +2143,20 @@ bool frequencyStep3(Problems3& problems, Solution3& s, const Node& node, const d
         s.blankGlobals(mine, {QStringLiteral("freq")});
     }
     const Dim hertz = Dim::of(0, 0, -1);
+    // A physics another solves with its own as one system (the fluid of an
+    // Acoustic-Structure Boundary on a solid): at each frequency but nought
+    // given to it, not solved on its own - as the plane's step does.
+    std::vector<std::pair<int, int>> together;
+    for (int i : rest)
+        for (const QString& tag : problems[std::size_t(i)]->solvesWith())
+            for (int j : rest)
+                if (j != i && s.fields()[std::size_t(j)].tag == tag) together.emplace_back(i, j);
+    const auto uncouple = [&]() {
+        for (const auto& [i, j] : together) {
+            (void)j;
+            problems[std::size_t(i)]->coupleWith(nullptr);
+        }
+    };
     // Frequency n: its magnetic fields solved (\a solve) - at the first,
     // the rest of its physics too -, or (the fast sweep's) set already and
     // only what reads them solved; then the semiconductors' small signal,
@@ -2163,8 +2177,17 @@ bool frequencyStep3(Problems3& problems, Solution3& s, const Node& node, const d
                 of.status = [status = o.status, at](const QString& what) { status(at + QStringLiteral(": ") + what); };
                 of.status(tr("solving"));
             }
-            const std::vector<int>& which = solve ? (n == 0 ? rest : varying) : readers;
-            if (!which.empty() && !solveTogether(problems, which, [&of](int) { return of; }, s, node.name(), error)) return false;
+            std::vector<int> which = solve ? (n == 0 ? rest : varying) : readers;
+            uncouple();
+            if (f > 0)
+                for (const auto& [i, j] : together)
+                    if (std::find(which.begin(), which.end(), i) != which.end()) {
+                        problems[std::size_t(i)]->coupleWith(problems[std::size_t(j)].get());
+                        which.erase(std::remove(which.begin(), which.end(), j), which.end());
+                    }
+            const bool solved = which.empty() || solveTogether(problems, which, [&of](int) { return of; }, s, node.name(), error);
+            uncouple();
+            if (!solved) return false;
             for (int i : rest) s.fields()[std::size_t(i)].solved = true;
             if (magneticField >= 0) s.fields()[std::size_t(magneticField)].solved = true;
             setSolvedGlobals(problems, rest);

@@ -7,7 +7,10 @@
  *                      radiation condition (plane waves along the normal,
  *                      cylindrical ones from a vertical axis, spherical ones
  *                      from a centre; a plane wave coming in) - and its
- *                      cavity's modes, K p = ω² M p, its walls hard or soft
+ *                      cavity's modes, K p = ω² M p, its walls hard or soft;
+ *                      on a solid's faces (an Acoustic-Structure Boundary)
+ *                      solved with the solid as one system, the solid pushed
+ *                      by p, the fluid by its acceleration
  *
  * This file is part of Qucs-S.
  *
@@ -60,6 +63,12 @@ public:
     void setGlobals() override;
     bool eigenmodes(const Options3& o, int count, double shift, std::vector<double>* frequencies, std::vector<std::vector<double>>* modes,
                     QString* error) override;
+    /// Its equations for a solid that solves them with its own (an
+    /// Acoustic-Structure Boundary's): divided by ω², their coupling to the
+    /// solid's displacement C = ∫ Nu n Np (n out of the solid) with them -
+    /// as the plane's.
+    bool block(Block* out, QString* error) override;
+    void takeSolved(const std::vector<cd>& value, double w) override { store(value, w); }
 
 private:
     /// Its unknowns: by degree of freedom its equation (-1 none, -3 a
@@ -87,6 +96,8 @@ private:
 
     std::vector<Expression> a_rho, a_c, a_eta;   // by domain
     std::vector<Condition> a_bc;                 // by face of the geometry
+    QString a_solidTag;                          // its Acoustic-Structure Boundaries' solid
+    bool a_warned = false;                       // that the solid is not solved with it, said
     std::vector<int> a_eq;
     std::vector<cd> a_fixed;
     int a_neq = 0;
@@ -123,6 +134,8 @@ bool AcousticProblem3::setup(QString* error)
     a_c.assign(D, Expression());
     a_eta.assign(D, Expression());
     a_bc.assign(F, Condition());
+    a_solidTag.clear();
+    a_warned = false;
     const Scope& params = a_s.parameters().scope;
     const double unit = a_s.mesh().unitScale;
     std::vector<const Node*> modelOf(D, nullptr);
@@ -184,12 +197,16 @@ bool AcousticProblem3::setup(QString* error)
             if (c.wave > 0 && c.a.isValid() && !(c.a.isConstant() && c.a.constant() == 0))
                 problem(tr("%1: a wave comes in only through a plane wave's radiation").arg(feature.name()));
         } else if (t == QLatin1String("acoustics/structure")) {
-            // (Not coupled to a 3D solid yet: refused, not a hard wall that
-            // would hide it.)
-            problem(tr("%1: an Acoustic-Structure Boundary is not solved in 3D yet - a Sound Hard Boundary, or a Normal Velocity, in its "
-                       "place")
-                        .arg(feature.name()));
-            continue;
+            c.kind = Condition::Structure;
+            const QString solid = feature.text(QStringLiteral("solid")).trimmed();
+            if (!a_solidTag.isEmpty() && solid != a_solidTag)
+                problem(tr("%1: its solid is %2, another's %3 - one solid takes its boundaries").arg(feature.name(), solid, a_solidTag));
+            // (A tag that is no solid's refused: not a hard wall said to be
+            // a solid not solved with it.)
+            const Node* s = model.find(solid);
+            if (!s || s->type != QLatin1String("solid"))
+                problem(tr("%1: its solid %2 is not a Solid Mechanics of the model").arg(feature.name(), solid.isEmpty() ? tr("(none)") : solid));
+            a_solidTag = solid;
         } else if (t != QLatin1String("acoustics/hard")) {
             continue;
         }
@@ -404,6 +421,10 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
     }
     const double w = 2 * M_PI * o.frequency;
     const QString at = formatQuantity(o.frequency, Dim::of(0, 0, -1));
+    if (!a_solidTag.isEmpty() && !a_warned) {
+        a_s.log << tr("Warning: %1: %2 is not solved with it here - its Acoustic-Structure Boundary a sound hard wall").arg(name, a_solidTag);
+        a_warned = true;
+    }
     numberEquations();
     if (a_neq == 0) {
         bool any = false;
@@ -535,6 +556,86 @@ bool AcousticProblem3::solve(const Options3& o, QString* error)
     return true;
 }
 
+bool AcousticProblem3::block(Block* out, QString* error)
+{
+    const double w = out->w;
+    const QString name = a_node->name();
+    if (!(w > 0)) {
+        *error = tr("%1: pressure acoustics is solved in a Frequency Domain step, at frequencies above 0").arg(name);
+        return false;
+    }
+    const int si = a_s.fieldIndex(a_solidTag);
+    if (si < 0 || a_s.fields()[std::size_t(si)].type != QLatin1String("solid")) {
+        *error = tr("%1: its Acoustic-Structure Boundary's solid %2 is not a physics").arg(name, a_solidTag);
+        return false;
+    }
+    a_warned = true;
+    numberEquations();
+    std::vector<Eigen::Triplet<cd>> trip;
+    std::vector<cd> F;
+    assemble(w, trip, F);
+    // Divided by ω²: (K/ω²) p + Cᵀ u = F/ω², as the solid's A u + C p = F
+    // is - one complex symmetric system.
+    const double w2 = w * w;
+    out->space = a_s.fields()[std::size_t(a_fi)].space.get();
+    out->neq = a_neq;
+    out->eq = a_eq;
+    out->fixed = a_fixed;
+    out->entries.clear();
+    out->entries.reserve(trip.size());
+    for (const Eigen::Triplet<cd>& t : trip) out->entries.push_back({int(t.row()), int(t.col()), t.value() / w2});
+    out->rhs.assign(F.size(), 0.0);
+    for (std::size_t q = 0; q < F.size(); ++q) out->rhs[q] = F[q] / w2;
+    // The coupling on its Acoustic-Structure Boundaries: the solid pushed by
+    // -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = ω² u·n (n
+    // out of the solid, into the fluid) - on a face between its fluid and
+    // the solid's domain. (Both sides' rules of one degree: the same points,
+    // in the same order, whichever prism each is read in.)
+    const Field3& solid = a_s.fields()[std::size_t(si)];
+    const Space3& sp = *out->space;
+    const Space3& ss = *solid.space;
+    const Mesh3& mesh = a_s.mesh();
+    const Topology3& topo = a_s.topology();
+    const int ns = ss.size();
+    const int degree = std::max(sp.order(), ss.order()) == 1 ? 3 : 5;
+    out->coupling.clear();
+    int faces = 0;
+    for (int fi = 0; fi < int(mesh.faces.size()); ++fi) {
+        const Mesh3::Face& mf = mesh.faces[std::size_t(fi)];
+        if (a_bc[std::size_t(mf.face)].kind != Condition::Structure) continue;
+        const int side = naturalSide(fi);
+        if (side < 0) continue;
+        const Topology3::Face& tf = topo.faces[std::size_t(mf.face)];
+        const int other = tf.back == side ? tf.front : tf.back;
+        if (other < 0 || other >= int(solid.domains.size()) || !solid.domains[std::size_t(other)]) continue;
+        const std::vector<int> fd = sp.faceDofs(fi), sd = ss.faceDofs(fi);
+        const std::vector<Space3::FacePoint> pa = sp.facePoints(fi, degree, side), ps = ss.facePoints(fi, degree, other);
+        if (pa.size() != ps.size()) continue;
+        ++faces;
+        const int na = int(fd.size()), nsd = int(sd.size());
+        std::vector<double> S(std::size_t(3 * nsd * na), 0.0);
+        for (std::size_t k = 0; k < pa.size(); ++k) {
+            if (pa[k].prism < 0) continue;
+            const Vec3 nf = outwardNormal3(sp, mf, pa[k]);
+            const double n3[3] = {nf.x, nf.y, nf.z};
+            for (int c = 0; c < 3; ++c)
+                for (int i = 0; i < nsd; ++i)
+                    for (int j = 0; j < na; ++j) S[std::size_t((c * nsd + i) * na + j)] -= pa[k].weight * ps[k].n[i] * n3[c] * pa[k].n[j];
+        }
+        for (int c = 0; c < 3; ++c)
+            for (int i = 0; i < nsd; ++i)
+                for (int j = 0; j < na; ++j) {
+                    const double v = S[std::size_t((c * nsd + i) * na + j)];
+                    if (sd[std::size_t(i)] >= 0 && fd[std::size_t(j)] >= 0 && v != 0) out->coupling.push_back({c * ns + sd[std::size_t(i)], fd[std::size_t(j)], v});
+                }
+    }
+    if (faces == 0) {
+        *error = tr("%1: its Acoustic-Structure Boundary lies between none of its domains and %2's").arg(name, a_solidTag);
+        return false;
+    }
+    return true;
+}
+
 void AcousticProblem3::store(const std::vector<cd>& p, double w)
 {
     Field3& f = field();
@@ -640,6 +741,8 @@ bool AcousticProblem3::eigenmodes(const Options3& o, int count, double shift, st
         if (feature.type == QLatin1String("acoustics/impedance") || feature.type == QLatin1String("acoustics/radiation")) lossy << feature.name();
         if (feature.type == QLatin1String("acoustics/velocity")) driven = true;
     }
+    if (!a_solidTag.isEmpty())
+        a_s.log << tr("%1: its Acoustic-Structure Boundary a hard wall in its modes - %2 not solved with it there").arg(name, a_solidTag);
     for (const Expression& e : a_eta) lossFactor = lossFactor || (e.isValid() && !(e.isConstant() && e.constant() == 0));
     if (!lossy.isEmpty()) {
         *error = tr("%1: its modes are a closed cavity's, its walls hard or soft - %2 loses what reaches it (its modes complex, not found); "
