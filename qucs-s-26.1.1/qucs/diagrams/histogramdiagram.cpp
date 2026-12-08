@@ -347,7 +347,9 @@ void HistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
         rows << row;
     }
 
-    const QFontMetricsF fm(painter->font());
+    // (In the legend's font, as in its colours.)
+    const QFont font = drawnFont(FontRole::Legend, painter->font());
+    const QFontMetricsF fm(font);
     const qreal pad = 4.0, swatch = 10.0, gap = 5.0, margin = 6.0;
     qreal textWidth = 0.0;
     for (const QString& r : rows) textWidth = std::max(textWidth, fm.horizontalAdvance(r));
@@ -375,6 +377,7 @@ void HistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
 
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setFont(font);
     // In the legend's colours.
     painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
     painter->setBrush(colors.of(Part::LegendBackground));

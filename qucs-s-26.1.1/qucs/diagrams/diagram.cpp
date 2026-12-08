@@ -172,7 +172,7 @@ void Diagram::paintDiagram(QPainter *painter) {
         for (Text *pt: Texts) {
             painter->save();
 
-            painter->setFont(a_fonts.of(roleOf(*pt), base));
+            painter->setFont(drawnFont(roleOf(*pt), base));
             painter->setPen(pt->part ? colors.part[pt->part] : qucs_s::ink::on(pt->Color));
             painter->translate(pt->x, -pt->y);
             painter->rotate(pt->angle());
@@ -188,8 +188,9 @@ void Diagram::paintDiagram(QPainter *painter) {
 
     // The title, centred above the frame.
     if (!title.isEmpty()) {
+        const QFont base = painter->font();
         painter->save();
-        painter->setFont(titleFont());
+        painter->setFont(drawnFont(FontRole::Title, base));
         painter->setPen(colors.of(Part::Title));
         const QFontMetricsF fm(painter->font());
         const qreal w = fm.horizontalAdvance(title);
@@ -440,7 +441,7 @@ void Diagram::paintLegend(QPainter *painter, const Colors &colors) {
             }
         }
         painter->setPen(colors.of(Part::LegendText));
-        painter->setFont(a_fonts.of(FontRole::Legend, painter->font()));
+        painter->setFont(drawnFont(FontRole::Legend, painter->font()));
         painter->drawText(QPointF(x1 + gap, rowTop + fm.ascent()), row.text);
         rowTop += rowHeight;
     }
@@ -1034,6 +1035,15 @@ QFont Diagram::fontOf(FontRole role) const {
     return a_fonts.of(role, QucsSettings.font);
 }
 
+QFont Diagram::drawnFont(FontRole role, const QFont &painterFont) const {
+    if (role == FontRole::None || (role != FontRole::Title && !a_fonts.chosen(role))) return painterFont;
+    if (painterFont.pixelSize() <= 0) return a_fonts.of(role, painterFont);
+    // (In points as on screen, then in the pixels they are there.)
+    QFont font = fontOf(role);
+    if (font.pointSizeF() > 0) font.setPixelSize(QFontInfo(font).pixelSize());
+    return font;
+}
+
 void Diagram::setFonts(const Fonts &fonts) {
     // Only the texts it has (a table has no axes).
     a_fonts = Fonts();
@@ -1077,9 +1087,14 @@ int Diagram::numberDrop(const Axis *axis) const {
     const Part part = partOf(axis);
     const auto chosen = a_fonts.chosen(part == Part::XAxis ? FontRole::XNumbers : part == Part::RightAxis ? FontRole::RightNumbers
                                                                                                       : FontRole::YNumbers);
+    if (!chosen) return 6;
     // (Half a digit's height: digits fill the cap height. 6 in the
-    // document font, as it always was.)
-    return chosen ? (QFontMetrics(*chosen, nullptr).capHeight() + 1) / 2 : 6;
+    // document font, as it always was, and half as much lower again as
+    // their cap height is greater - the document font chosen as it is
+    // lies where automatic does.)
+    const int cap = QFontMetrics(*chosen, nullptr).capHeight();
+    const int documentCap = QFontMetrics(QucsSettings.font, nullptr).capHeight();
+    return 6 + int(std::lround((cap - documentCap) / 2.0));
 }
 
 QFontMetricsF Diagram::metricsOf(FontRole role, const QFontMetricsF &metrics) const {

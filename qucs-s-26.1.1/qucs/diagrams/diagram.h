@@ -292,6 +292,13 @@ public:
   /// (the document font).
   QFont fontOf(FontRole role) const;
   QFont fontOf(FontRole role, const QFont& base) const { return a_fonts.of(role, base); }
+  /// \a role's font as drawn by a painter whose font is \a painterFont:
+  /// that font for an automatic text (the title's bold and a fifth larger);
+  /// when it is in pixels - printed or exported, where Schematic::print sets
+  /// the document font in its pixels on screen and scales the painter - a
+  /// font chosen and the title in their pixels on screen too, not in points
+  /// scaled once more.
+  QFont drawnFont(FontRole role, const QFont& painterFont) const;
   /// The text \a text is: its own (a label, set as it is made), else the
   /// numbers of its part's axis, or a table's text.
   static FontRole roleOf(const Text& text);

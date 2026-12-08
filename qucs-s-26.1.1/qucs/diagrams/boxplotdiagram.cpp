@@ -241,6 +241,8 @@ void BoxPlotDiagram::paintInFront(QPainter* painter, const Colors& colors)
     RectDiagram::paintInFront(painter, colors);
     // (y down.) Each box's name under its column, and how many values.
     painter->save();
+    // (In the x axis' numbers' font: they stand where its numbers would.)
+    painter->setFont(drawnFont(FontRole::XNumbers, painter->font()));
     const QFontMetricsF fm(painter->font());
     painter->setPen(colors.of(Part::XAxis));
     for (int k = 0; k < m_boxes.size(); ++k) {

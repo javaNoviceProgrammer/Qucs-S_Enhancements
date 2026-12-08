@@ -218,6 +218,7 @@ void BodeDiagram::paintInFront(QPainter* painter, const Colors& colors)
     };
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (the margins read, as a marker's reading)
     const QColor reference = qucs_s::ink::on(QColor(120, 120, 120));
     // 0 dB above, -180 degrees below: what the crossovers are of.
     painter->setPen(QPen(reference, 0, Qt::DotLine));

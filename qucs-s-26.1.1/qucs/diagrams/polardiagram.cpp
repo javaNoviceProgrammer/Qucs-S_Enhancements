@@ -153,6 +153,7 @@ void PolarDiagram::paintInFront(QPainter* painter, const Colors& colors)
   painter->drawLine(critical + QPointF(-6, 0), critical + QPointF(6, 0));
   painter->drawLine(critical + QPointF(0, -6), critical + QPointF(0, 6));
   painter->drawEllipse(critical, 4.0, 4.0);
+  painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (marked as a marker is)
   painter->drawText(critical + QPointF(-14, -8), QStringLiteral("-1"));
   painter->restore();
 }
