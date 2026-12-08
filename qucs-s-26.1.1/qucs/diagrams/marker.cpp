@@ -518,7 +518,7 @@ void Marker::paint(QPainter* painter) {
   painter->save();
   painter->translate(pGraph->parentDiagram()->cx, pGraph->parentDiagram()->cy);
   // (In its diagram's markers' font: the document font unless one is chosen.)
-  painter->setFont(pGraph->parentDiagram()->fontOf(Diagram::FontRole::Markers, painter->font()));
+  painter->setFont(pGraph->parentDiagram()->drawnFont(Diagram::FontRole::Markers, painter->font()));
 
   const QSize text_size = painter->fontMetrics().size(0, Text);
   const QRectF text_box{QPointF{static_cast<qreal>(x1), static_cast<qreal>(y1)},

@@ -422,10 +422,16 @@ void ContourDiagram::paintBehindGraphs(QPainter* painter)
     painter->setRenderHint(QPainter::Antialiasing, true);
     // The iso-lines: the map's dark, the others' in their colours, dashed;
     // labelled apart from each other.
-    const QFontMetricsF fm(painter->font());
+    // (Each line's numbers in its axis' numbers' font: the map's the z
+    // axis', the others' the y axis'.)
+    const QFont base = painter->font();
+    const QFont fonts[2] = {drawnFont(FontRole::RightNumbers, base), drawnFont(FontRole::YNumbers, base)};
     QList<QRectF> placed;
     // (Clear of the share that passes, in the upper left corner.)
-    if (hasBand()) placed << QRectF(0, y2 - fm.height() - 8, fm.horizontalAdvance(QObject::tr("passes at 100 % of the points")) + 12, fm.height() + 8);
+    if (hasBand()) {
+        const QFontMetricsF lm(drawnFont(FontRole::Legend, base));
+        placed << QRectF(0, y2 - lm.height() - 8, lm.horizontalAdvance(QObject::tr("passes at 100 % of the points")) + 12, lm.height() + 8);
+    }
     const QColor paper = qucs_s::ink::paper();
     for (int k = 0; k < m_grids.size() && k < Graphs.size(); ++k) {
         const Grid& g = m_grids.at(k);
@@ -449,6 +455,8 @@ void ContourDiagram::paintBehindGraphs(QPainter* painter)
             for (const QLineF& s : segments) painter->drawLine(s);
             if (!labels || segments.isEmpty()) continue;
             const QString text = numberText(k == 0 ? &zAxis : &yAxis, level);
+            const QFont& font = fonts[k == 0 ? 0 : 1];
+            const QFontMetricsF fm(font);
             const QSizeF size(fm.horizontalAdvance(text) + 4, fm.height());
             int count = 0;
             for (int s = int(segments.size()) / 2, n = 0; n < segments.size() && count < 3; ++n, s = (s + 7) % int(segments.size())) {
@@ -470,6 +478,7 @@ void ContourDiagram::paintBehindGraphs(QPainter* painter)
                 painter->setBrush(back);
                 painter->drawRect(QRectF(-size.width() / 2, -size.height() / 2, size.width(), size.height()));
                 painter->setPen(k == 0 ? QColor(20, 20, 20) : ink);
+                painter->setFont(font);
                 painter->drawText(QPointF(-size.width() / 2 + 2, -size.height() / 2 + fm.ascent()), text);
                 painter->restore();
             }
@@ -488,12 +497,15 @@ void ContourDiagram::paintBehindGraphs(QPainter* painter)
 QRectF ContourDiagram::paintedRect(const QFontMetricsF& metrics) const
 {
     // (y down.) The colour bar and its numbers right of the frame.
+    // (Its numbers in the z axis' numbers' font, its name in its label's.)
     QRectF r = RectDiagram::paintedRect(metrics);
+    const QFontMetricsF numbers = metricsOf(FontRole::RightNumbers, metrics);
+    const QFontMetricsF label = metricsOf(FontRole::RightLabel, metrics);
     double widest = 0;
-    for (double v : levelsIn(zAxis.low, zAxis.up, 6)) widest = std::max(widest, metrics.horizontalAdvance(numberText(&zAxis, v)));
-    widest = std::max({widest, metrics.horizontalAdvance(numberText(&zAxis, threeDigits(zAxis.low))),
-                       metrics.horizontalAdvance(numberText(&zAxis, threeDigits(zAxis.up)))});
-    return r.united(QRectF(x2, -y2 - metrics.height(), 30 + widest + metrics.height() + 6, y2 + 2 * metrics.height()).translated(cx, cy));
+    for (double v : levelsIn(zAxis.low, zAxis.up, 6)) widest = std::max(widest, numbers.horizontalAdvance(numberText(&zAxis, v)));
+    widest = std::max({widest, numbers.horizontalAdvance(numberText(&zAxis, threeDigits(zAxis.low))),
+                       numbers.horizontalAdvance(numberText(&zAxis, threeDigits(zAxis.up)))});
+    return r.united(QRectF(x2, -y2 - numbers.height(), 30 + widest + label.height() + 6, y2 + 2 * numbers.height()).translated(cx, cy));
 }
 
 void ContourDiagram::paintInFront(QPainter* painter, const Colors& colors)
@@ -502,6 +514,8 @@ void ContourDiagram::paintInFront(QPainter* painter, const Colors& colors)
     // (y down.) The colour bar: the map up the z axis' range, its numbers,
     // the pass band's edges across it, the first graph's name beside it.
     painter->save();
+    const QFont base = painter->font();
+    painter->setFont(drawnFont(FontRole::RightNumbers, base));
     const QFontMetricsF fm(painter->font());
     const QRectF bar(x2 + 10, -y2, 14, y2);
     if (filled) {
@@ -548,7 +562,9 @@ void ContourDiagram::paintInFront(QPainter* painter, const Colors& colors)
     if (name.isEmpty()) name = colourName();
     if (!name.isEmpty()) {
         painter->setPen(colors.of(Part::RightAxis));
-        painter->translate(bar.right() + 8 + widest + fm.ascent(), -y2 / 2.0 + fm.horizontalAdvance(name) / 2);
+        painter->setFont(drawnFont(FontRole::RightLabel, base));
+        const QFontMetricsF lm(painter->font());
+        painter->translate(bar.right() + 8 + widest + lm.ascent(), -y2 / 2.0 + lm.horizontalAdvance(name) / 2);
         painter->rotate(-90);
         painter->drawText(QPointF(0, 0), name);
     }
@@ -557,13 +573,15 @@ void ContourDiagram::paintInFront(QPainter* painter, const Colors& colors)
     const double share = passing();
     if (std::isfinite(share)) {
         painter->save();
+        painter->setFont(drawnFont(FontRole::Legend, base));
+        const QFontMetricsF lm(painter->font());
         const QString text = QObject::tr("passes at %1 % of the points").arg(QString::number(100 * share, 'f', share > 0 && share < 0.01 ? 2 : 0));
-        const QRectF box(4, -y2 + 4, fm.horizontalAdvance(text) + 8, fm.height() + 4);
+        const QRectF box(4, -y2 + 4, lm.horizontalAdvance(text) + 8, lm.height() + 4);
         painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
         painter->setBrush(colors.of(Part::LegendBackground));
         painter->drawRect(box);
         painter->setPen(share >= 1.0 ? QColor(0, 120, 0) : share <= 0.0 ? QColor(190, 0, 0) : colors.of(Part::LegendText));
-        painter->drawText(QPointF(box.left() + 4, box.top() + 2 + fm.ascent()), text);
+        painter->drawText(QPointF(box.left() + 4, box.top() + 2 + lm.ascent()), text);
         painter->restore();
     }
 }

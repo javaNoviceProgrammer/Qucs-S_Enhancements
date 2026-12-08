@@ -278,6 +278,8 @@ void TornadoDiagram::paintBehindGraphs(QPainter* painter)
         calcCoordinate(&v, y, nullptr, &px, &py, &yAxis);
         return double(px);
     };
+    // (Its numbers in the x axis' numbers' font.)
+    painter->setFont(drawnFont(FontRole::XNumbers, painter->font()));
     const QFontMetricsF fm(painter->font());
     if (mode == Value && xAxis.low < 0 && xAxis.up > 0) {
         painter->setPen(QPen(QColor(90, 90, 90), 1));
@@ -327,13 +329,20 @@ void TornadoDiagram::paintInFront(QPainter* painter, const Colors& colors)
     // (y down.) Each bar's name left of the frame; above it, what was left
     // out.
     painter->save();
-    const QFontMetricsF fm(painter->font());
+    const QFont base = painter->font();
+    // (The names in the y axis' numbers' font: they stand where its numbers
+    // would.)
+    painter->setFont(drawnFont(FontRole::YNumbers, base));
+    const QFontMetricsF names(painter->font());
     painter->setPen(colors.of(Part::YAxis));
     for (int k = 0; k < m_bars.size(); ++k) {
         const QRectF row = rowOf(k);
         const QString& name = m_bars.at(k).name;
-        painter->drawText(QPointF(-6 - fm.horizontalAdvance(name), -row.center().y() + fm.ascent() / 2 - 1), name);
+        painter->drawText(QPointF(-6 - names.horizontalAdvance(name), -row.center().y() + names.ascent() / 2 - 1), name);
     }
+    // (What was left out in the legend's font: it tells what is drawn.)
+    painter->setFont(drawnFont(FontRole::Legend, base));
+    const QFontMetricsF fm(painter->font());
     QStringList left;
     if (m_nothing > 0) left << QObject::tr("%n of 0", nullptr, m_nothing);
     if (m_smaller > 0) left << QObject::tr("%n smaller", nullptr, m_smaller);
@@ -349,8 +358,9 @@ void TornadoDiagram::paintInFront(QPainter* painter, const Colors& colors)
 QRectF TornadoDiagram::paintedRect(const QFontMetricsF& metrics) const
 {
     QRectF r = RectDiagram::paintedRect(metrics);
-    const double w = barsWidth(metrics);
-    r |= QRectF(-w - 8, -y2 - metrics.height() - 6, w + 8 + x2, y2 + metrics.height() + 6).translated(cx, cy);
+    const double w = barsWidth(metricsOf(FontRole::YNumbers, metrics));
+    const double note = metricsOf(FontRole::Legend, metrics).height();
+    r |= QRectF(-w - 8, -y2 - note - 6, w + 8 + x2, y2 + note + 6).translated(cx, cy);
     return r;
 }
 

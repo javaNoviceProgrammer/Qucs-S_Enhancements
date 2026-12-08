@@ -308,6 +308,7 @@ void LevelHistogramDiagram::paintInFront(QPainter* painter, const Colors& colors
     // (y down.) On the right, at the top, the middle or the bottom: where
     // the bars reach the least far across.
     painter->save();
+    painter->setFont(drawnFont(FontRole::Legend, painter->font()));   // (as its box is in its colours)
     const QFontMetricsF fm(painter->font());
     double width = 0;
     for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));

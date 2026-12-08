@@ -169,6 +169,7 @@ void SpectrumDiagram::paintBehindGraphs(QPainter* painter)
             painter->save();
             painter->translate(p);
             painter->scale(1, -1);
+            painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (a reading, as a marker's)
             painter->drawText(QPointF(-3, -7), l.harmonic == 1 ? QStringLiteral("f0") : QString::number(l.harmonic));
             painter->restore();
         }
@@ -202,8 +203,10 @@ void SpectrumDiagram::paintInFront(QPainter* painter, const Colors& colors)
     RectDiagram::paintInFront(painter, colors);
     const QStringList lines = summary();
     if (lines.isEmpty()) return;
-    // (y down.) In the upper right corner, on the legend's background.
+    // (y down.) In the upper right corner, on the legend's background, in
+    // its font.
     painter->save();
+    painter->setFont(drawnFont(FontRole::Legend, painter->font()));
     const QFontMetricsF fm(painter->font());
     double width = 0;
     for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));

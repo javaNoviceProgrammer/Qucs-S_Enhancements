@@ -250,8 +250,11 @@ void NicholsDiagram::paintBehindGraphs(QPainter* painter)
     const auto at = [&](double phase, double gain) {
         return QPointF((phase - xAxis.low) / (xAxis.up - xAxis.low) * x2, (gain - yAxis.low) / (yAxis.up - yAxis.low) * y2);
     };
-    QFont small = painter->font();
+    // (The grid's numbers in the y axis' numbers' font, smaller; in pixels
+    // when printed.)
+    QFont small = drawnFont(FontRole::YNumbers, painter->font());
     if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.75);
+    else if (small.pixelSize() > 0) small.setPixelSize(std::max(1, int(std::lround(small.pixelSize() * 0.75))));
     painter->setFont(small);
     const QColor m = qucs_s::ink::on(QColor(70, 120, 200)), n = qucs_s::ink::on(QColor(200, 120, 70));
     const int first = int(std::floor(xAxis.low / 360.0)), last = int(std::ceil(xAxis.up / 360.0)) + 1;

@@ -216,8 +216,11 @@ void PoleZeroDiagram::paintBehindGraphs(QPainter* painter)
 
     const QColor guide = qucs_s::ink::on(QColor(110, 110, 140));
     if (guides && xAxis.low < 0) {
-        QFont small = painter->font();
+        // (The grid's numbers in the y axis' numbers' font, smaller; in pixels
+        // when printed.)
+        QFont small = drawnFont(FontRole::YNumbers, painter->font());
         if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.8);
+        else if (small.pixelSize() > 0) small.setPixelSize(std::max(1, int(std::lround(small.pixelSize() * 0.8))));
         painter->setFont(small);
         // Constant damping: rays from the origin into the left half-plane,
         // each labelled where it leaves the plot (labels that would fall

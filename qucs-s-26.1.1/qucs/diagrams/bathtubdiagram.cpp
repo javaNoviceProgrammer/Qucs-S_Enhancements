@@ -260,6 +260,7 @@ void BathtubDiagram::paintBehindGraphs(QPainter* painter)
         painter->save();
         painter->translate((a + z) / 2.0);
         painter->scale(1, -1);
+        painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (a reading, as a marker's)
         const QFontMetricsF fm(painter->font());
         painter->drawText(QPointF(-fm.horizontalAdvance(text) / 2.0, fm.ascent() + 4 + i * fm.height()), text);
         painter->restore();
@@ -327,6 +328,7 @@ void BathtubDiagram::paintVoltage(QPainter* painter)
             painter->save();
             painter->translate((a + z) / 2.0);
             painter->scale(1, -1);
+            painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (a reading, as a marker's)
             const QFontMetricsF fm(painter->font());
             painter->drawText(QPointF(-fm.horizontalAdvance(text) / 2.0, fm.ascent() + 4 + i * fm.height()), text);
             painter->restore();
@@ -411,8 +413,10 @@ void BathtubDiagram::paintInFront(QPainter* painter, const Colors& colors)
     RectDiagram::paintInFront(painter, colors);
     const QStringList lines = direction == Voltage ? voltageSummary() : summary();
     if (lines.isEmpty()) return;
-    // (y down.) At the top in the middle, between the walls.
+    // (y down.) At the top in the middle, between the walls; in the
+    // legend's font, as its box is in its colours.
     painter->save();
+    painter->setFont(drawnFont(FontRole::Legend, painter->font()));
     const QFontMetricsF fm(painter->font());
     double width = 0;
     for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));

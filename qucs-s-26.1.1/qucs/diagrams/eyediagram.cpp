@@ -530,7 +530,7 @@ QRectF EyeDiagram::boxRect(const QFontMetricsF& metrics) const
 QRectF EyeDiagram::paintedRect(const QFontMetricsF& metrics) const
 {
     QRectF r = RectDiagram::paintedRect(metrics);
-    const QRectF box = boxRect(metrics);
+    const QRectF box = boxRect(metricsOf(FontRole::Legend, metrics));   // (in the legend's font)
     if (!box.isNull()) r |= box.translated(cx, cy);
     return r;
 }
@@ -735,9 +735,11 @@ void EyeDiagram::paintInFront(QPainter* painter, const Colors& colors)
 {
     const QList<Line> ls = lines();
     if (ls.isEmpty()) return;
+    painter->save();
+    // (In the legend's font, as in its colours.)
+    painter->setFont(drawnFont(FontRole::Legend, painter->font()));
     const QFontMetricsF fm(painter->font());
     const QRectF box = boxRect(fm);
-    painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     // In the legend's colours.
     painter->setPen(QPen(colors.of(Part::LegendBorder), 1));

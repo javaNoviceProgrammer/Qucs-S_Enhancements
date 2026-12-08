@@ -400,8 +400,9 @@ void SmithDiagram::paintBehindGraphs(QPainter* painter)
     const QLineF towards(centre, middle);
     const QPointF at = towards.length() > 1e-9 ? centre + (middle - centre) * (r / towards.length()) : centre + QPointF(0, r);
     if (QLineF(at, middle).length() > x2 / 2.0 + 0.5) continue;
-    const QFontMetricsF fm(painter->font());
     painter->save();
+    painter->setFont(drawnFont(FontRole::Markers, painter->font()));   // (marked as a marker is)
+    const QFontMetricsF fm(painter->font());
     painter->translate(at);
     painter->scale(1, -1);
     painter->setPen(qucs_s::ink::on(ink));

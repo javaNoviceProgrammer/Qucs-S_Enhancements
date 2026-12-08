@@ -68,7 +68,8 @@ void TimingDiagram::paintDiagram(QPainter *painter) {
   }
 
   painter->setPen(colors.of(Part::Text));
-
+  // (In the font it is laid out by: calcDiagram().)
+  painter->setFont(drawnFont(FontRole::Text, painter->font()));
   for (Text *pt : Texts) {
     painter->drawText(pt->x, -pt->y, 1, 1, Qt::TextDontClip, pt->s);
   }
