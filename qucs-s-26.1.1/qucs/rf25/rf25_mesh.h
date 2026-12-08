@@ -271,10 +271,11 @@ struct Mesh {
     /// other across x or y, µm: what a metal's Solved as Automatic goes by
     /// (thickened()).
     QMap<QString, double> gapByLayer;
-    /// Each layer's narrowest conductor, µm, as Mesh::narrowest is the
-    /// least of them: what the current density's sampling keeps two samples
-    /// across on the layers it draws (currentPicture()) - not a via's or a
-    /// hidden layer's. A layer it does not hold: none measured.
+    /// Each layer's narrowest conductor, µm - a bond wire's by its strip's
+    /// width, e^1.5 a, which Mesh::narrowest leaves out: what the current
+    /// density's sampling keeps two samples across on the layers it draws
+    /// (currentPicture()), not a via's or a hidden layer's. A layer it does
+    /// not hold: none measured.
     QMap<QString, double> narrowestByLayer;
     double smallest = 0, largest = 0;
     bool ok() const { return problems.isEmpty(); }

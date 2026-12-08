@@ -3137,6 +3137,13 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                     }
                 }
             }
+            // (A bond wire's layer too, by its strip's own width, e^1.5 a: its
+            //  cells are as wide but no longer along it than the mesh lets
+            //  them, and taken for its narrowest metal they sampled the
+            //  current density up to twice as finely, said of a cell's
+            //  length.)
+            if (feature > 0 && !(narrowestByLayer.value(conductor.layer) > 0 && narrowestByLayer.value(conductor.layer) <= feature))
+                narrowestByLayer[conductor.layer] = feature;
             if (round) continue;
             // (The sides graded past the edges' one halving, for the line
             //  that says so: those whose quarter gap is narrower than it.)
@@ -3146,8 +3153,6 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 if (gap[k] > 0 && how.gapShare * gap[k] < outermost) ++facing;
             }
             if (narrowest <= 0 || feature < narrowest) narrowest = feature;
-            if (feature > 0 && !(narrowestByLayer.value(conductor.layer) > 0 && narrowestByLayer.value(conductor.layer) <= feature))
-                narrowestByLayer[conductor.layer] = feature;
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
         }

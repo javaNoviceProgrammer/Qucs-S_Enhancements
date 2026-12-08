@@ -3680,6 +3680,17 @@ private slots:
             const rf::CurrentPicture p = rf::currentPicture(mesh, rf::FullWave(), {}, how, {QStringLiteral("M2")});
             QVERIFY2(std::abs(p.step - 50.0 / rf::kMostSigmaSamples) < 1e-9, qPrintable(QString::number(p.step)));
             QVERIFY2(!p.notes.join(QLatin1Char(' ')).contains(QStringLiteral("narrowest")), qPrintable(p.notes.join(QLatin1Char(' '))));
+            // (Its entry alone, not its cells' widths too - the strip's
+            //  edge cells narrower: a sigma of 600 µm at a 24th of it.)
+            how.smoothing = 600;
+            const rf::CurrentPicture far = rf::currentPicture(mesh, rf::FullWave(), {}, how, {QStringLiteral("M2")});
+            QVERIFY2(std::abs(far.step - 600.0 / rf::kMostSigmaSamples) < 1e-9, qPrintable(QString::number(far.step)));
+            // (Of two rectangles on one layer, 100 and 20 µm wide, the
+            //  narrower.)
+            const rf::Mesh two = meshed({strip(0, 0, 600, 100), strip(0, 300, 200, 20)}, 4, 20e-6);
+            QVERIFY2(two.ok(), qPrintable(two.problems.join(QLatin1Char(' '))));
+            QVERIFY2(std::abs(two.narrowestByLayer.value(QStringLiteral("M1")) - 20) < 1e-6,
+                     qPrintable(QString::number(two.narrowestByLayer.value(QStringLiteral("M1")))));
             // (A trace with a bend, 3 µm wide, cut along its spine, beside
             //  a wider one on its layer: the narrower kept.)
             rf::Conductor bend;
@@ -3695,6 +3706,22 @@ private slots:
             QVERIFY2(bent.ok(), qPrintable(bent.problems.join(QLatin1Char(' '))));
             QVERIFY2(std::abs(bent.narrowestByLayer.value(QStringLiteral("M3")) - 3) < 1e-6,
                      qPrintable(QString::number(bent.narrowestByLayer.value(QStringLiteral("M3")))));
+            // (An L of arms 100 µm, 20 wide, drawn at 30 degrees - meshed
+            //  turned, in its own frame: its width.)
+            rf::Conductor ell;
+            ell.layer = QStringLiteral("M4");
+            ell.outline = QPolygonF({QPointF(0, -10), QPointF(110, -10), QPointF(110, 100), QPointF(90, 100), QPointF(90, 10), QPointF(0, 10)});
+            ell.spine = QPolygonF({QPointF(0, 0), QPointF(100, 0), QPointF(100, 100)});
+            ell.spineWidth = 20;
+            QTransform turn;
+            turn.rotate(30);
+            ell.outline = turn.map(ell.outline);
+            ell.spine = turn.map(ell.spine);
+            const rf::Mesh turned = meshed({ell}, 4, 20e-6);
+            QVERIFY2(turned.ok(), qPrintable(turned.problems.join(QLatin1Char(' '))));
+            QVERIFY(std::any_of(turned.cells.cbegin(), turned.cells.cend(), [](const rf::MeshCell& c) { return c.turned(); }));
+            QVERIFY2(std::abs(turned.narrowestByLayer.value(QStringLiteral("M4")) - 20) < 1e-3,
+                     qPrintable(QString::number(turned.narrowestByLayer.value(QStringLiteral("M4")))));
         }
         {
             // A cell joined to the eight about it, none of them to another:
@@ -5036,6 +5063,22 @@ private slots:
                     QVERIFY2(std::abs(box.height() * 1e-6 / across - 1) < 1e-3,
                              qPrintable(QStringLiteral("a cell of %1 %2 by %3 µm").arg(cell.layer).arg(box.width()).arg(box.height())));
                 }
+                // (Its strips' layers' narrowest the strip's own width, not
+                //  its cells' lengths along it: a sigma of 800 µm, the vias
+                //  hidden, keeps two samples across the wire, and nothing
+                //  said of fewer.)
+                QSet<QString> vias;
+                for (const rf::Layer& layer : bw.stack.layers) {
+                    if (layer.kind == rf::Layer::Via) vias << layer.name;
+                    if (layer.kind != rf::Layer::Metal || !layer.roundWire) continue;
+                    QVERIFY2(std::abs(mesh.narrowestByLayer.value(layer.name) * 1e-6 / (std::exp(1.5) * a) - 1) < 1e-6,
+                             qPrintable(QStringLiteral("%1: %2 µm").arg(layer.name).arg(mesh.narrowestByLayer.value(layer.name))));
+                }
+                rf::CurrentDrawing smoothed;
+                smoothed.smoothing = 800;
+                const rf::CurrentPicture drawn = rf::currentPicture(mesh, rf::FullWave(), {}, smoothed, vias);
+                QVERIFY2(std::abs(drawn.step - std::exp(1.5) * a * 1e6 / 2) < 1e-6, qPrintable(QString::number(drawn.step)));
+                QVERIFY2(!drawn.notes.join(QLatin1Char(' ')).contains(QStringLiteral("fewer than two")), qPrintable(drawn.notes.join(QLatin1Char(' '))));
                 const rf::FullWave w = rf::fullWaveOf(mesh, bw.conductors, bw.stack, {internalPort(QPointF(0, 0), QStringLiteral("M1"))}, {fr});
                 QVERIFY2(w.ok(), qPrintable(why(w)));
                 const double r = w.z.at(0).at(0).at(0).real();
