@@ -402,6 +402,10 @@ private slots:
                  qPrintable(d.notes.join(QLatin1Char(' '))));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("stops rising")),
                  qPrintable(d.notes.join(QLatin1Char(' '))));
+        // (A warning, among the cautions: rf25_compare passes it on. The
+        //  points read and the reference are not.)
+        QVERIFY2(d.cautions.size() == 1 && d.cautions.first().startsWith(QStringLiteral("18 number(s) after the 1 point(s) read were left out")),
+                 qPrintable(d.cautions.join(QLatin1String(" | "))));
 
         // A unit the option line names and we cannot read: refused,
         // where it used to fall through to GHz - 1e9 read as 1e18 Hz.
@@ -498,6 +502,8 @@ private slots:
         QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9, 2e9}));   // GHz, the standard's default
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("no '#' option line")),
                  qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY2(d.cautions.size() == 1 && d.cautions.first().startsWith(QStringLiteral("It has no '#' option line")),
+                 qPrintable(d.cautions.join(QLatin1String(" | "))));
         // A reference impedance of nought, or below it: said to be none.
         d = read(write("zero.s2p", "# Hz S RI R 0\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("is 0 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
