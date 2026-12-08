@@ -66,6 +66,11 @@ QStringList nearNamesOf(const QStringList& unknown, const QStringList& takes);
 /// "shares are the return's" only while that is not past
 /// kReturnsCirculatingSaid. Empty where it has no returns of its own.
 QJsonObject fullWaveReturnsJson(const qucs_s::rf25::FullWave& w, int p);
+/// What rf25_solve holds \a w's |S - S^T| to for "reciprocal", and in \a of
+/// what of: a dense solve's rounding, a compressed one's tolerance, and a
+/// de-embedding's strips - or a TRL calibration's standards, which it has
+/// in place of strips - beside the structure's own feed.
+double reciprocalWithin(const qucs_s::rf25::FullWave& w, QString* of);
 QJsonObject textResult(const QString& text, bool error = false);
 /// \a value as JSON text: indented, or on one line (\a compact) - numbers
 /// by the hundred read better so, and cost less.

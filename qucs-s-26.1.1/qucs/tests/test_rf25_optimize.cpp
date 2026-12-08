@@ -441,6 +441,51 @@ private slots:
         QCOMPARE(got, want);
         QVERIFY2(want.contains(QStringLiteral("\n0 1 0\n")), qPrintable(want));
     }
+
+    // A point's Touchstone takes the S it keeps, not S of the Z beside it:
+    // at 0 Hz a Z huge but finite (-1.7e13 Ohm, an open's (1 - S)^-1) gave
+    // another S (1.17e-4 for a kept 8.65e-5); Z is taken
+    // only where no S is kept. In another reference, its S renormalized.
+    void aSweepsPointsFileTakesItsKeptS()
+    {
+        rf::SweepPoint p;
+        p.values = {1e-5};
+        p.solved = true;
+        p.frequencies = {0, 1e9};
+        p.portNames = {QStringLiteral("P1")};
+        p.references = {50};
+        p.z = {{{rf::Complex(-1.7e13, 0)}}, {{rf::Complex(10, -40)}}};
+        const rf::Complex kept(0.99, 0.01);
+        p.s = {{{kept}}, {{(rf::Complex(10, -40) - 50.0) / (rf::Complex(10, -40) + 50.0)}}};
+        rf::SweepResult r;
+        r.columns = {QStringLiteral("w")};
+        r.units = {QStringLiteral("m")};
+        r.parameters = 1;
+        r.points << p;
+        const std::shared_ptr<rf::FullWave> wave = r.waveOf(0);
+        QVERIFY(wave);
+        // (Each point's line: its frequency, then S11's real and imaginary,
+        //  in twelve figures.)
+        const auto s11At = [](const QString& text, double f) {
+            for (const QString& line : text.split(QLatin1Char('\n'))) {
+                const QStringList w = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                if (w.size() == 3 && !line.startsWith(QLatin1Char('#')) && !line.startsWith(QLatin1Char('!')) && w.at(0).toDouble() == f)
+                    return rf::Complex(w.at(1).toDouble(), w.at(2).toDouble());
+            }
+            return rf::Complex(std::nan(""), 0);
+        };
+        const QString into50 = rf::touchstoneOf(*wave, 50, {});
+        QVERIFY2(std::abs(s11At(into50, 0) - kept) < 1e-10, qPrintable(into50));
+        QVERIFY2(std::abs(s11At(into50, 1e9) - p.s.at(1).at(0).at(0)) < 1e-10, qPrintable(into50));
+        // Into 75 Ohm: the kept S renormalized, (S - G)/(1 - G S), G = 1/5.
+        const QString into75 = rf::touchstoneOf(*wave, 75, {});
+        const rf::Complex g(0.2, 0);
+        QVERIFY2(std::abs(s11At(into75, 0) - (kept - g) / (1.0 - g * kept)) < 1e-10, qPrintable(into75));
+        // No S kept: S of its Z.
+        wave->s.clear();
+        const QString ofZ = rf::touchstoneOf(*wave, 50, {});
+        QVERIFY2(std::abs(s11At(ofZ, 0) - (rf::Complex(-1.7e13, 0) - 50.0) / (rf::Complex(-1.7e13, 0) + 50.0)) < 1e-10, qPrintable(ofZ));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestRf25Optimize)

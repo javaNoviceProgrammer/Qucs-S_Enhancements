@@ -4280,6 +4280,22 @@ private slots:
             QVERIFY(!failed(call("close_document", {{"path", ws + "/rf/wave.qrf25"}, {"unsaved", "discard"}})));
             const QJsonObject exported = call("rf25_export", {{"path", ws + "/rf/wave.qrf25"}, {"file", "reopened.s2p"}}, 120000);
             QVERIFY2(!failed(exported) && QFileInfo::exists(ws + "/rf/reopened.s2p"), qPrintable(text(exported)));
+            // So too rf25_tdr and rf25_farfield, which looked before its mesh
+            // was made and said it had no solve: its one frequency is what
+            // rf25_tdr refuses now.
+            QVERIFY(!failed(call("close_document", {{"path", ws + "/rf/wave.qrf25"}, {"unsaved", "discard"}})));
+            const QJsonObject tdrAgain = call("rf25_tdr", {{"path", ws + "/rf/wave.qrf25"}}, 120000);
+            QVERIFY2(failed(tdrAgain) && text(tdrAgain).contains(QLatin1String("four frequencies")), qPrintable(text(tdrAgain)));
+            QVERIFY(!failed(call("close_document", {{"path", ws + "/rf/wave.qrf25"}, {"unsaved", "discard"}})));
+            const QJsonObject farAgain = call("rf25_farfield", {{"path", ws + "/rf/wave.qrf25"}, {"step", 30}}, 120000);
+            QVERIFY2(!text(farAgain).contains(QLatin1String("no full-wave solve")), qPrintable(text(farAgain)));
+            // A folder not there yet: made, and said.
+            QVERIFY(!QFileInfo::exists(ws + "/rf/made"));
+            const QJsonObject intoFolder = call("rf25_export", {{"path", ws + "/rf/wave.qrf25"}, {"file", "made/deeper/wave.s2p"}}, 120000);
+            QVERIFY2(!failed(intoFolder) && QFileInfo::exists(ws + "/rf/made/deeper/wave.s2p"), qPrintable(text(intoFolder)));
+            QCOMPARE(json(intoFolder).toObject().value("folder made").toString(), ws + "/rf/made/deeper");
+            const QJsonObject intoItAgain = call("rf25_export", {{"path", ws + "/rf/wave.qrf25"}, {"file", "made/deeper/wave.s2p"}}, 120000);
+            QVERIFY2(!failed(intoItAgain) && !json(intoItAgain).toObject().contains("folder made"), qPrintable(text(intoItAgain)));
         }
         const QJsonArray ports = out.value("ports").toArray();
         QCOMPARE(ports.size(), 2);

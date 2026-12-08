@@ -8095,21 +8095,30 @@ QString touchstoneText(const FullWave& solved, const QList<QList<QList<Complex>>
 
 } // namespace
 
+QList<QList<Complex>> scatteringAt(const FullWave& solved, int k, const QList<double>& references)
+{
+    const auto finite = [](const QList<QList<Complex>>& m) {
+        return std::all_of(m.cbegin(), m.cend(), [](const QList<Complex>& row) {
+            return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(v.real()) && std::isfinite(v.imag()); });
+        });
+    };
+    // (Its own S where it keeps one: so too where Z has an infinite term -
+    //  at 0 Hz, a port open there - which S of Z cannot have.)
+    const int n = int(references.size());
+    if (k >= 0 && k < solved.s.size() && solved.s.at(k).size() == n && solved.references.size() == n && finite(solved.s.at(k))) {
+        const QList<QList<Complex>>& s = solved.s.at(k);
+        if (std::all_of(s.cbegin(), s.cend(), [n](const QList<Complex>& row) { return row.size() == n; }))
+            return solved.references == references ? s : scatteringRenormalized(s, solved.references, references);
+    }
+    if (k < 0 || k >= solved.z.size()) return {};
+    return scatteringOf(solved.z.at(k), references);
+}
+
 QString touchstoneOf(const FullWave& solved, double reference, const QStringList& comments)
 {
     if (!solved.ok() || !(reference > 0)) return {};
     QList<QList<QList<Complex>>> s;
-    for (int k = 0; k < solved.z.size(); ++k) {
-        // (Where Z has an infinite term - at 0 Hz, a port open there - S
-        //  itself renormalized.)
-        const QList<QList<Complex>>& z = solved.z.at(k);
-        const bool finite = std::all_of(z.cbegin(), z.cend(), [](const QList<Complex>& row) {
-            return std::all_of(row.cbegin(), row.cend(), [](const Complex& v) { return std::isfinite(std::abs(v)); });
-        });
-        s << (finite || k >= solved.s.size()
-                  ? scatteringOf(z, reference)
-                  : scatteringRenormalized(solved.s.at(k), solved.references, QList<double>(z.size(), reference)));
-    }
+    for (int k = 0; k < solved.z.size(); ++k) s << scatteringAt(solved, k, QList<double>(solved.z.at(k).size(), reference));
     return touchstoneText(solved, s, comments, QStringLiteral("# Hz S RI R %1\n").arg(num(reference)), QString());
 }
 

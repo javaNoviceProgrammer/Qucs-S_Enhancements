@@ -80,6 +80,7 @@
 #include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_static.h"
 #include "rf25settings.h"
+#include "qucscontrol_p.h"
 #include "settings.h"
 #include "rf25panel.h"
 #include "schematic.h"
@@ -4939,6 +4940,43 @@ private slots:
         app->closeAllFiles();
     }
 
+    // What is said of a calibrated answer that gives back more than it is
+    // given, and of how reciprocal it is held to be: of TRL, its standards
+    // solved apart, at the frequency where it is - not calibration strips,
+    // which it has none of; of a de-embedding, its strips, as before.
+    void aTrlAnswersNotesNameItsStandardsNotStrips()
+    {
+        rf::FullWave w;
+        w.portNames = {QStringLiteral("P1"), QStringLiteral("P2")};
+        w.frequencies = {10e9, 20e9};
+        w.zSolved = {{}, {}};
+        w.gain = 0.0064;
+        w.gainAt = 20e9;
+        w.solvedGain = 0;
+        w.trlCalibrated = true;
+        const QString trl = RF25Doc::passivityNote(w);
+        QVERIFY2(trl.contains(QStringLiteral("calibrated by TRL, at 20 GHz")) && trl.contains(QStringLiteral("standards"))
+                     && !trl.contains(QStringLiteral("strips")),
+                 qPrintable(trl));
+        QString of;
+        QCOMPARE(qucs_s::control::reciprocalWithin(w, &of), 1e-4);
+        QVERIFY2(of.contains(QStringLiteral("TRL calibration's standards")) && !of.contains(QStringLiteral("strips")), qPrintable(of));
+        // (De-embedded by strips: they are named.)
+        w.trlCalibrated = false;
+        const QString strips = RF25Doc::passivityNote(w);
+        QVERIFY2(strips.contains(QStringLiteral("de-embedded")) && strips.contains(QStringLiteral("calibration strips"))
+                     && !strips.contains(QStringLiteral("TRL")),
+                 qPrintable(strips));
+        QCOMPARE(qucs_s::control::reciprocalWithin(w, &of), 1e-4);
+        QVERIFY2(of.contains(QStringLiteral("strips")) && !of.contains(QStringLiteral("TRL")), qPrintable(of));
+        // (Neither: passive, or not, as solved.)
+        w.zSolved.clear();
+        QVERIFY(RF25Doc::passivityNote(w).startsWith(QStringLiteral("Not passive: at 20 GHz")));
+        QCOMPARE(qucs_s::control::reciprocalWithin(w, &of), 1e-9);
+        w.gain = 0;
+        QVERIFY(RF25Doc::passivityNote(w).startsWith(QStringLiteral("Passive:")));
+    }
+
     // A TRL calibration: 150 µm pads
     // and 100 µm of feed at each end - the fixture - and standards made with
     // them, each its own model: a thru (the feeds joined), lines 500 and 1500
@@ -5041,6 +5079,8 @@ private slots:
         QVERIFY2(doc->waitForSolved(600000), "the solve ended");
         const std::shared_ptr<const rf::FullWave> w = doc->fullWave();
         QVERIFY2(w != nullptr && w->ok(), qPrintable(doc->solveProblem() + (w ? w->problems.join(" | ") : QString())));
+        // (TRL's answer, so said: its notes name no calibration strips.)
+        QVERIFY(w->trlCalibrated);
         const QString lines = w->lines.join(QStringLiteral(" | "));
         static const QRegularExpression eps(QStringLiteral("effective permittivity ([0-9.]+) at the top"));
         const QRegularExpressionMatch m = eps.match(lines);

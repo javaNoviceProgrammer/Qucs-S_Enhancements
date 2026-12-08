@@ -574,6 +574,10 @@ struct FullWave {
     /// what each port had. Both empty where none was.
     QList<QList<QList<Complex>>> zSolved;
     QList<PortDeembedding> deembedding;
+    /// Its S calibrated by TRL (rf25_solve.h's trlOn()), its standards
+    /// solved apart from it: what it leaves is theirs and this structure's
+    /// own fixtures', not calibration strips' - it has none.
+    bool trlCalibrated = false;
     /// The differential pairs: each its plus port's index and its minus's.
     QList<QPair<int, int>> pairs;
     /// Each port's returns, where it has more than the ground or a metal
@@ -740,6 +744,12 @@ QList<QList<Complex>> impedanceOfScattering(const QList<QList<Complex>>& s, cons
 /// have none.
 QList<QList<Complex>> scatteringRenormalized(const QList<QList<Complex>>& s, const QList<double>& from,
                                              const QList<double>& to);
+/// \a solved's S at its frequency \a k into \a references: its own S,
+/// renormalized, wherever it keeps one of finite numbers - the S kept is
+/// what was solved, and S of the Z beside it, at 0 Hz a huge Z of an
+/// open's (1 - S)^-1, comes out another (a Parametric Sweep point's file
+/// read 1.17e-4 for its kept 8.65e-5) -; else S of its Z.
+QList<QList<Complex>> scatteringAt(const FullWave& solved, int k, const QList<double>& references);
 
 /// How each port of \a solved with more than one return shares its current
 /// out between them at the top frequency (FullWave::returnsOf), a line a

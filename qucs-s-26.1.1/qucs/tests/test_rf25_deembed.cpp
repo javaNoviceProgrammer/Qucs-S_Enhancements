@@ -527,9 +527,20 @@ private slots:
             const std::optional<rf::KeptSolution> back = rf::readSolution(dir.filePath(QStringLiteral("thru.solution")), &said);
             QVERIFY2(back && back->fullWave, qPrintable(said));
             QCOMPARE(back->fullWave->deembedding.value(0).alphaWithin, d.alphaWithin);
+            QVERIFY(!back->fullWave->trlCalibrated);
+            // (Whether it is TRL's, kept since format 9: true read back true.)
+            {
+                rf::KeptSolution trl = kept;
+                auto calibrated = std::make_shared<rf::FullWave>(thru);
+                calibrated->trlCalibrated = true;
+                trl.fullWave = calibrated;
+                QVERIFY2(rf::writeSolution(dir.filePath(QStringLiteral("trl.solution")), trl, &said), qPrintable(said));
+                const std::optional<rf::KeptSolution> trlBack = rf::readSolution(dir.filePath(QStringLiteral("trl.solution")), &said);
+                QVERIFY2(trlBack && trlBack->fullWave && trlBack->fullWave->trlCalibrated, qPrintable(said));
+            }
             // (A solution of format 7, written before it was kept - the same
-            //  less each port's alphaWithin, the wave's last - read with it
-            //  nought and the rest as written.)
+            //  less each port's alphaWithin and format 9's TRL flag, the
+            //  wave's last - read with it nought and the rest as written.)
             {
                 QFile file(dir.filePath(QStringLiteral("thru.solution")));
                 QVERIFY(file.open(QIODevice::ReadOnly));
@@ -545,8 +556,9 @@ private slots:
                 quint8 kind = 0;
                 in >> format >> model >> layout >> cells >> by >> at >> kind >> packed;
                 QVERIFY(in.status() == QDataStream::Ok);
-                QCOMPARE(format, 8u);
+                QCOMPARE(format, 9u);
                 QByteArray body = qUncompress(packed);
+                body.chop(1);   // (format 9's TRL flag, a bool)
                 body.chop(qsizetype(sizeof(double)) * thru.deembedding.size());
                 QByteArray older;
                 {
