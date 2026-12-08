@@ -732,10 +732,12 @@ StripQuads stripQuads(const QPolygonF& spine, double width)
  * its outline exactly, each meeting the next edge to edge. Each cell is in
  * the frame of the chord its middle runs along (MeshCell::angle). \a across
  * is the cells' width across it and \a isStrip whether it is long enough to
- * stretch.
+ * stretch. Where \a oneAcross, a single cell across its whole width,
+ * however wide against \a size (a round wire's: the layer comment in
+ * meshOf()).
  */
 QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, double size, int perFeature, double stretch,
-                           bool edges, double* across, bool* isStrip, double most = 0, double* wouldBe = nullptr)
+                           bool edges, bool oneAcross, double* across, bool* isStrip, double most = 0, double* wouldBe = nullptr)
 {
     QList<MeshCell> out;
     const double width = conductor.spineWidth;
@@ -745,6 +747,7 @@ QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, 
     const double total = starts.last();
     double step = size;
     if (perFeature > 0) step = std::min(step, width / perFeature);
+    if (oneAcross) step = width;
     const bool strip = total >= 3 * width;
     const double along = strip && stretch > 1 ? std::min(size, stretch * step) : step;
     *across = step;
@@ -2198,15 +2201,16 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     // A strip (Conductor::spine) is no piece: it is cut along its centreline,
     // in cells of each segment's own frame (stripCells()), below - a spiral
     // of 180 segments a turn cut into the parts between its corners was
-    // 26,538 cells where the strip needs some 2,000. Not on a metal
-    // standing for a round wire, nor with a
-    // plane of symmetry: the half is meshed as the whole is.
+    // 26,538 cells where the strip needs some 2,000. On a metal standing
+    // for a round wire (a bond wire's run), one cell across, as its pieces
+    // are below. Not with a plane of symmetry: the half is meshed as the
+    // whole is.
     QList<StripQuads> quadsOf(conductors.size());
     int stripsCut = 0, stripSegments = 0;
     for (int c = 0; c < conductors.size(); ++c) {
         const Conductor& conductor = conductors.at(c);
         const Layer* metal = stack.named(conductor.layer);
-        if (axis != 0 || !conductor.isStrip() || (metal != nullptr && (metal->kind != Layer::Metal || metal->roundWire))) continue;
+        if (axis != 0 || !conductor.isStrip() || (metal != nullptr && metal->kind != Layer::Metal)) continue;
         // (One turned square at its corners is pieces, cut in its frame.)
         if (std::any_of(turns.cbegin(), turns.cend(), [c](const Turn& t) { return t.conductor == c; })) continue;
         quadsOf[c] = stripQuads(conductor.spine, conductor.spineWidth);
@@ -3371,8 +3375,9 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             double across = 0;
             bool strip = false;
             double wouldBe = 0;
-            const QList<MeshCell> cells = stripCells(conductors.at(c), quadsOf.at(c), size, perFeature, how.stretch, how.edges, &across,
-                                                     &strip, 4.0 * pieceMost, &wouldBe);
+            const bool round = roundWires.contains(conductors.at(c).layer);
+            const QList<MeshCell> cells = stripCells(conductors.at(c), quadsOf.at(c), size, perFeature, how.stretch, how.edges && !round, round,
+                                                     &across, &strip, 4.0 * pieceMost, &wouldBe);
             if (reserved + double(mesh.cells.size()) + std::max(double(cells.size()), wouldBe) > 4.0 * pieceMost) {
                 *many = reserved + double(mesh.cells.size()) + std::max(double(cells.size()), wouldBe);
                 return false;
@@ -3382,10 +3387,14 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 cellConductor << c;
             }
             const double feature = conductors.at(c).spineWidth;
-            if (narrowest <= 0 || feature < narrowest) narrowest = feature;
             const QString& layer = conductors.at(c).layer;
             if (feature > 0 && !(narrowestByLayer.value(layer) > 0 && narrowestByLayer.value(layer) <= feature))
                 narrowestByLayer[layer] = feature;
+            // (A round wire's, as its pieces' above: its layer's narrowest
+            //  alone, none of the mesh's - it is one cell across, not cut
+            //  by the cells asked across.)
+            if (round) continue;
+            if (narrowest <= 0 || feature < narrowest) narrowest = feature;
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
         }
