@@ -82,10 +82,14 @@ struct Data {
     QStringList sheets;    ///< a workbook's sheets
     QString x;             ///< the variable that is x ("row" for the row)
     QStringList notes;     ///< what was left out, and why
+    /// Of a Touchstone file's notes, those that warn - a unit not said, a
+    /// reference that is none, points left out -, not those that only say
+    /// what it holds: what a reader of it passes on.
+    QStringList cautions;
     /// A Touchstone file's: each port's reference (Ohm), as its notes say -
     /// its [Reference]'s when that is one a port, else the option line's R
     /// (or Touchstone's 50 Ohm) for every port. Nought or less, or no
-    /// finite number, is no reference: the notes say so.
+    /// finite number, is no reference: the notes and cautions say so.
     QList<double> references;
     /// The columns whose name in the file is not the name they are read
     /// under (safeName(), or a number after a name taken twice): the

@@ -3209,15 +3209,36 @@ QStringList RF25Doc::fullWaveSummary() const
     // or a mesh too coarse is that it is not. A de-embedding can leave a
     // little of what the calibration strips and the structure's own feed
     // differ by, which is the de-embedding's, not the solve's.
-    const bool deembedded = !w.zSolved.isEmpty();
-    // (De-embedded, it is S that is held to it: a thru has no Z.)
-    const QString matrix = deembedded ? QStringLiteral("S") : QStringLiteral("Z");
-    out << (w.asymmetry <= 1e-9
-                ? tr("Reciprocal: %1 is symmetric to %2 of its largest term.").arg(matrix).arg(w.asymmetry, 0, 'g', 2)
-                : tr("Not reciprocal: %1 is asymmetric by %2 of its largest term - look at the ports and the mesh.")
-                      .arg(matrix).arg(w.asymmetry, 0, 'g', 2));
+    out << reciprocityNote(w);
     out << passivityNote(w);
     return out;
+}
+
+QString RF25Doc::reciprocityNote(const FullWave& w)
+{
+    // (De-embedded, it is S that is held to it: a thru has no Z.)
+    const QString matrix = w.zSolved.isEmpty() ? QStringLiteral("Z") : QStringLiteral("S");
+    // (Held to what rf25_solve holds it to: a de-embedded or a compressed
+    //  answer to a dense solve's 1e-9 was "Not reciprocal - look at the
+    //  ports and the mesh" where rf25_solve said reciprocal.)
+    QString of;
+    const double within = reciprocalWithin(w, &of);
+    if (w.asymmetry <= within)
+        return within <= 1e-9 ? tr("Reciprocal: %1 is symmetric to %2 of its largest term.").arg(matrix).arg(w.asymmetry, 0, 'g', 2)
+                              : tr("Reciprocal: %1 is symmetric to %2 of its largest term, within %3 - %4.")
+                                    .arg(matrix)
+                                    .arg(w.asymmetry, 0, 'g', 2)
+                                    .arg(within, 0, 'g', 2)
+                                    .arg(of);
+    return within <= 1e-9 ? tr("Not reciprocal: %1 is asymmetric by %2 of its largest term - look at the ports and the mesh.")
+                                .arg(matrix)
+                                .arg(w.asymmetry, 0, 'g', 2)
+                          : tr("Not reciprocal: %1 is asymmetric by %2 of its largest term, beyond the %3 of %4 - look at the "
+                               "ports and the mesh.")
+                                .arg(matrix)
+                                .arg(w.asymmetry, 0, 'g', 2)
+                                .arg(within, 0, 'g', 2)
+                                .arg(of);
 }
 
 QString RF25Doc::passivityNote(const FullWave& w)

@@ -877,9 +877,15 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
     data->x = x.name;
     // (A [Reference] of more or fewer values than ports is not the ports':
     //  said, and the option line's R taken, as before [Reference] was read.)
+    // (Its warnings also apart, as cautions: rf25_compare passes them on,
+    //  not what the file holds, which it says itself.)
+    const auto caution = [&](const QString& text) {
+        data->notes << text;
+        data->cautions << text;
+    };
     if (!references.isEmpty() && references.size() != ports) {
-        data->notes << tr("Its [Reference] gives %1 value(s) for %2 port(s): the option line's %3 Ohm is taken for every port.")
-                           .arg(references.size()).arg(ports).arg(reference);
+        caution(tr("Its [Reference] gives %1 value(s) for %2 port(s): the option line's %3 Ohm is taken for every port.")
+                    .arg(references.size()).arg(ports).arg(reference));
         references.clear();
     }
     const bool referencesAlike = std::all_of(references.cbegin(), references.cend(), [&](double r) { return r == references.first(); });
@@ -891,12 +897,13 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
         QStringList each;
         for (const double r : std::as_const(references)) each << QString::number(r);
         data->notes << tr("%1 parameters of %2 ports, their references %3 Ohm in turn.").arg(parameter).arg(ports).arg(each.join(QStringLiteral(", ")));
-        // (One of them nought or less, as a single one is said below.)
+        // (One of them nought or less, or no finite number, as a single one
+        //  is said below.)
         for (int p = 0; p < references.size(); ++p)
-            if (!(references.at(p) > 0))
-                data->notes << tr("Port %1's reference impedance is %2 Ohm, where a reference is above nought: %3 parameters "
-                                  "converted by it mean nothing.")
-                                   .arg(p + 1).arg(references.at(p)).arg(parameter);
+            if (!(references.at(p) > 0 && std::isfinite(references.at(p))))
+                caution(tr("Port %1's reference impedance is %2 Ohm, where a reference is above nought and finite: %3 "
+                           "parameters converted by it mean nothing.")
+                            .arg(p + 1).arg(references.at(p)).arg(parameter));
     }
     data->references = references.isEmpty() ? QList<double>(ports, reference) : references;
     data->notes << tr("%1 point(s), %2 to %3 Hz.").arg(x.re.size()).arg(x.re.first()).arg(x.re.last());
@@ -905,23 +912,23 @@ bool readTouchstone(const QString& path, const QByteArray& bytes, Data* data, QS
     // is the ordinary case and says nothing; anything else is points that
     // were dropped, which used to happen in silence.
     if (stopped && (numbers.size() - read) % 5 != 0)
-        data->notes << tr("%1 number(s) after the %2 point(s) read were left out: they begin where the frequency stops rising, "
-                          "which is where a two-port file's noise data begins, and that is how they are read. A file whose "
-                          "points are not in rising order - two sweeps joined, a sweep written backwards - loses them this way.")
-                           .arg(numbers.size() - read).arg(x.re.size());
+        caution(tr("%1 number(s) after the %2 point(s) read were left out: they begin where the frequency stops rising, "
+                   "which is where a two-port file's noise data begins, and that is how they are read. A file whose "
+                   "points are not in rising order - two sweeps joined, a sweep written backwards - loses them this way.")
+                    .arg(numbers.size() - read).arg(x.re.size()));
     if (optionSeen && !unitSaid)
-        data->notes << tr("Its option line says no frequency unit: GHz, Touchstone's default, is taken.");
+        caution(tr("Its option line says no frequency unit: GHz, Touchstone's default, is taken."));
     if (!optionSeen)
-        data->notes << tr("It has no '#' option line, which Touchstone asks for: the standard's defaults are taken - GHz, %1 "
-                          "parameters, magnitude and angle, reference %2 Ohm. Check them against what wrote the file.")
-                           .arg(parameter).arg(reference);
-    if (!(reference > 0))
+        caution(tr("It has no '#' option line, which Touchstone asks for: the standard's defaults are taken - GHz, %1 "
+                   "parameters, magnitude and angle, reference %2 Ohm. Check them against what wrote the file.")
+                    .arg(parameter).arg(reference));
+    if (!(reference > 0 && std::isfinite(reference)))
         // (Nought divides nothing, and below it no passive port is matched:
         //  "which no conversion can divide by" was said of -25 Ohm too. Nor
-        //  is "R nan" a reference.)
-        data->notes << tr("Its reference impedance is %1 Ohm, where a reference is above nought: %2 parameters converted by it "
-                          "mean nothing.")
-                           .arg(reference).arg(parameter);
+        //  is "R nan" a reference, nor "R inf".)
+        caution(tr("Its reference impedance is %1 Ohm, where a reference is above nought and finite: %2 parameters converted "
+                   "by it mean nothing.")
+                    .arg(reference).arg(parameter));
     return true;
 }
 

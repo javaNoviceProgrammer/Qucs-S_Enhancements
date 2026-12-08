@@ -2925,6 +2925,34 @@ $end 'AnsoftProject'
                  qPrintable(negative.problem));
         const SCompared nought = compareWithTouchstone(solved, write(QStringLiteral("nought.s2p"), QStringLiteral("# GHz S RI R 0\n") + rows({50, 50}, 2, 1e9)));
         QVERIFY2(nought.problem.contains(QLatin1String("above nought")), qPrintable(nought.problem));
+        // No finite number: refused as well - "R inf" and "R nan", and a
+        // port's "inf" in [Reference], that port named.
+        for (const QString& r : {QStringLiteral("inf"), QStringLiteral("nan")}) {
+            const SCompared none = compareWithTouchstone(solved, write(r + QStringLiteral(".s2p"), QStringLiteral("# GHz S RI R ") + r + QLatin1Char('\n') + rows({50, 50}, 2, 1e9)));
+            QVERIFY2(!none.ok() && none.problem.contains(QLatin1String("above nought and finite")), qPrintable(r + QLatin1String(": ") + none.problem));
+        }
+        const SCompared infinite = compareWithTouchstone(
+            solved, write(QStringLiteral("infport.s2p"), QStringLiteral("[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 2\n[Two-Port Data Order] 12_21\n"
+                                                                         "[Reference] 50 inf\n[Network Data]\n")
+                                                           + rows({50, 50}, 2, 1)));
+        QVERIFY2(!infinite.ok() && infinite.problem.contains(QLatin1String("port 2 a reference of inf Ohm")), qPrintable(infinite.problem));
+        // Under an order, the file's port is named, not ours: the file's
+        // third, our second.
+        const SCompared ordered = compareWithTouchstone(
+            solved,
+            write(QStringLiteral("ordered.s3p"), QStringLiteral("[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 3\n[Reference] 50 50 -50\n[Network Data]\n")
+                                                     + rows({50, 50}, 3, 1)),
+            {1, 3});
+        QVERIFY2(!ordered.ok() && ordered.problem.contains(QLatin1String("port 3 a reference of -50 Ohm")), qPrintable(ordered.problem));
+        // Its second port, -50 too but not compared, is no matter: {1, 2}
+        // of [Reference] 50 50 -50 compares.
+        const SCompared unordered = compareWithTouchstone(
+            solved,
+            write(QStringLiteral("unordered.s3p"), QStringLiteral("[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 3\n[Reference] 50 50 -50\n[Network Data]\n")
+                                                       + rows({50, 50}, 3, 1)),
+            {1, 2});
+        QVERIFY2(unordered.ok(), qPrintable(unordered.problem));
+        QVERIFY2(unordered.worst < 1e-9, qPrintable(QString::number(unordered.worst)));
 
         // A three-port's [Reference] of one value, ended by [Network Data]:
         // not the ports', the option line's 75 Ohm taken for every port, and
@@ -2957,7 +2985,14 @@ $end 'AnsoftProject'
         const SCompared noUnit = compareWithTouchstone(solved, write(QStringLiteral("nounit.s2p"), QStringLiteral("# S RI R 50\n") + rows({50, 50}, 2, 1e9)));
         QVERIFY2(noUnit.ok(), qPrintable(noUnit.problem));
         QCOMPARE(noUnit.frequencies.size(), 3);
-        QVERIFY2(noUnit.notes.join(QLatin1Char(' ')).contains(QLatin1String("no frequency unit")), qPrintable(noUnit.notes.join(QLatin1String(" | "))));
+        // (After the file's name, once: not "Its reading: Its"; and of what
+        //  it read, only its warnings - not its ports and points, said
+        //  better by the comparison itself.)
+        const QString noUnitSaid = noUnit.notes.join(QLatin1String(" | "));
+        QVERIFY2(noUnitSaid.contains(QLatin1String("nounit.s2p: Its option line says no frequency unit")), qPrintable(noUnitSaid));
+        QVERIFY2(!noUnitSaid.contains(QLatin1String("Its reading")) && !noUnitSaid.contains(QLatin1String("point(s)"))
+                     && !noUnitSaid.contains(QLatin1String("their reference")),
+                 qPrintable(noUnitSaid));
 
         // The solve's S no finite number at a frequency (Z + R singular
         // there): that frequency left out and said, not "0 apart".

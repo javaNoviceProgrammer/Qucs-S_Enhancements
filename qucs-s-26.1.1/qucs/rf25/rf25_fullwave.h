@@ -751,6 +751,13 @@ QList<QList<Complex>> scatteringRenormalized(const QList<QList<Complex>>& s, con
 /// read 1.17e-4 for its kept 8.65e-5) -; else S of its Z.
 QList<QList<Complex>> scatteringAt(const FullWave& solved, int k, const QList<double>& references);
 
+/// What \a w's asymmetry is held to for "reciprocal" - by rf25_solve and by
+/// the tab alike -, and in \a of what of: a dense solve's rounding, a
+/// compressed one's tolerance, and a de-embedding's strips - or a TRL
+/// calibration's standards, which it has in place of strips - beside the
+/// structure's own feed.
+double reciprocalWithin(const FullWave& w, QString* of = nullptr);
+
 /// How each port of \a solved with more than one return shares its current
 /// out between them at the top frequency (FullWave::returnsOf), a line a
 /// port: "At 60 GHz P1's current comes back 50.0 % through T1, 50.0 %

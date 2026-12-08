@@ -4296,6 +4296,18 @@ private slots:
             QCOMPARE(json(intoFolder).toObject().value("folder made").toString(), ws + "/rf/made/deeper");
             const QJsonObject intoItAgain = call("rf25_export", {{"path", ws + "/rf/wave.qrf25"}, {"file", "made/deeper/wave.s2p"}}, 120000);
             QVERIFY2(!failed(intoItAgain) && !json(intoItAgain).toObject().contains("folder made"), qPrintable(text(intoItAgain)));
+            // A kept solution not taken - its file no solution -: why, after
+            // "no full-wave solve", not that alone.
+            QVERIFY(!failed(call("close_document", {{"path", ws + "/rf/wave.qrf25"}, {"unsaved", "discard"}})));
+            {
+                QFile kept(ws + "/rf/wave.qrf25.solution");
+                QVERIFY(kept.exists() && kept.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                kept.write("not a solution");
+            }
+            const QJsonObject notTaken = call("rf25_tdr", {{"path", ws + "/rf/wave.qrf25"}}, 120000);
+            QVERIFY2(failed(notTaken) && text(notTaken).contains(QLatin1String("no full-wave solve"))
+                         && text(notTaken).contains(QLatin1String("The solution beside the model was not read")),
+                     qPrintable(text(notTaken)));
         }
         const QJsonArray ports = out.value("ports").toArray();
         QCOMPARE(ports.size(), 2);

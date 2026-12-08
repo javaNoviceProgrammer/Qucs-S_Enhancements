@@ -538,16 +538,16 @@ private slots:
                 const std::optional<rf::KeptSolution> trlBack = rf::readSolution(dir.filePath(QStringLiteral("trl.solution")), &said);
                 QVERIFY2(trlBack && trlBack->fullWave && trlBack->fullWave->trlCalibrated, qPrintable(said));
             }
-            // (A solution of format 7, written before it was kept - the same
-            //  less each port's alphaWithin and format 9's TRL flag, the
-            //  wave's last - read with it nought and the rest as written.)
-            {
-                QFile file(dir.filePath(QStringLiteral("thru.solution")));
-                QVERIFY(file.open(QIODevice::ReadOnly));
+            // (Solutions of formats before 9, written from one of 9 less what
+            //  they did not hold - each the wave's last -: \a from read, the
+            //  TRL flag and, of format 7, each port's alphaWithin taken off.)
+            const auto older = [&](const QString& from, quint32 to, const QString& name) -> std::optional<rf::KeptSolution> {
+                QFile file(dir.filePath(from));
+                if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
                 QDataStream in(&file);
                 in.setVersion(QDataStream::Qt_6_0);
                 QByteArray magic(8, '\0');
-                QCOMPARE(in.readRawData(magic.data(), 8), 8);
+                if (in.readRawData(magic.data(), 8) != 8) return std::nullopt;
                 quint32 format = 0;
                 QByteArray model, layout, packed;
                 qint32 cells = 0;
@@ -555,27 +555,41 @@ private slots:
                 QDateTime at;
                 quint8 kind = 0;
                 in >> format >> model >> layout >> cells >> by >> at >> kind >> packed;
-                QVERIFY(in.status() == QDataStream::Ok);
-                QCOMPARE(format, 9u);
+                if (in.status() != QDataStream::Ok || format != 9u) return std::nullopt;
                 QByteArray body = qUncompress(packed);
                 body.chop(1);   // (format 9's TRL flag, a bool)
-                body.chop(qsizetype(sizeof(double)) * thru.deembedding.size());
-                QByteArray older;
+                if (to < 8) body.chop(qsizetype(sizeof(double)) * thru.deembedding.size());
+                QByteArray bytes;
                 {
-                    QDataStream out(&older, QIODevice::WriteOnly);
+                    QDataStream out(&bytes, QIODevice::WriteOnly);
                     out.setVersion(QDataStream::Qt_6_0);
                     out.writeRawData(magic.constData(), 8);
-                    out << quint32(7) << model << layout << cells << by << at << kind << qCompress(body, 6);
+                    out << to << model << layout << cells << by << at << kind << qCompress(body, 6);
                 }
-                QFile seven(dir.filePath(QStringLiteral("seven.solution")));
-                QVERIFY(seven.open(QIODevice::WriteOnly) && seven.write(older) == older.size());
-                seven.close();
-                const std::optional<rf::KeptSolution> old = rf::readSolution(seven.fileName(), &said);
+                QFile written(dir.filePath(name));
+                if (!written.open(QIODevice::WriteOnly) || written.write(bytes) != bytes.size()) return std::nullopt;
+                written.close();
+                return rf::readSolution(written.fileName(), &said);
+            };
+            // Format 7, before alphaWithin was kept: read with it nought and
+            // the rest as written.
+            {
+                const std::optional<rf::KeptSolution> old = older(QStringLiteral("thru.solution"), 7, QStringLiteral("seven.solution"));
                 QVERIFY2(old && old->fullWave, qPrintable(said));
                 QCOMPARE(old->fullWave->deembedding.value(0).alphaWithin, 0.0);
                 QCOMPARE(old->fullWave->deembedding.value(0).alpha, d.alpha);
                 QCOMPARE(old->fullWave->deembedding.value(0).lineR, d.lineR);
                 QCOMPARE(old->fullWave->s, thru.s);
+            }
+            // Format 8, before the TRL flag: a TRL answer's file of 9 less
+            // its flag reads as not TRL's, its alphaWithin as written - not a
+            // byte past its end read for the flag.
+            {
+                const std::optional<rf::KeptSolution> eight = older(QStringLiteral("trl.solution"), 8, QStringLiteral("eight.solution"));
+                QVERIFY2(eight && eight->fullWave, qPrintable(said));
+                QVERIFY(!eight->fullWave->trlCalibrated);
+                QCOMPARE(eight->fullWave->deembedding.value(0).alphaWithin, d.alphaWithin);
+                QCOMPARE(eight->fullWave->s, thru.s);
             }
             // (A line given has no strips' residual.)
             const rf::FullWave givenLine = rf::deembedded(raw, {{&cal, 500e-6, 50, 6.5}, {&cal, 500e-6, 50, 6.5}});
