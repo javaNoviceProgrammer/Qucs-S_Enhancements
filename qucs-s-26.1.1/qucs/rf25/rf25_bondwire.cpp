@@ -35,15 +35,21 @@ double metalHeight(const Stack& stack, const QString& metal)
     return -1;
 }
 
-/// A strip \a width (µm) wide from \a a to \a b (µm), its ends run on by
-/// \a over (µm) each.
-QPolygonF stripBetween(QPointF a, QPointF b, double width, double over)
+/// \a run made a strip \a width (µm) wide from \a a to \a b (µm), its ends
+/// run on by \a over (µm) each: its outline, and its centreline and width
+/// (Conductor::spine), so that the mesh cuts it in cells of its own frame
+/// whichever way it runs. (Without them, a wire at a slant was cut into
+/// slices along the layout's axes, each a cell, and its R read 2.2 % under
+/// a round wire's at 5 degrees, 12 % at 15 and 17 % at 45.)
+void makeRun(Conductor& run, QPointF a, QPointF b, double width, double over)
 {
     const QPointF d = b - a;
     const double length = std::hypot(d.x(), d.y());
     const QPointF t = length > 0 ? d / length : QPointF(1, 0), n(-t.y(), t.x());
     const QPointF p0 = a - over * t, p1 = b + over * t;
-    return QPolygonF({p0 + 0.5 * width * n, p1 + 0.5 * width * n, p1 - 0.5 * width * n, p0 - 0.5 * width * n});
+    run.outline = QPolygonF({p0 + 0.5 * width * n, p1 + 0.5 * width * n, p1 - 0.5 * width * n, p0 - 0.5 * width * n});
+    run.spine = QPolygonF({p0, p1});
+    run.spineWidth = width;
 }
 
 } // namespace
@@ -353,7 +359,7 @@ BondWired withBondWires(const Stack& stack, const QList<Conductor>& conductors, 
             const QPointF p1 = wire.from + (wire.to - wire.from) * (double(j + 1) / z.size());
             Conductor run;
             run.layer = names.at(i);
-            run.outline = stripBetween(p0, p1, width * 1e6, side * 1e6 / 2);
+            makeRun(run, p0, p1, width * 1e6, side * 1e6 / 2);
             out.conductors << run;
             i = j + 1;
         }

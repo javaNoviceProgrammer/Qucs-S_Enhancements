@@ -5026,14 +5026,23 @@ private slots:
         const double a = 12.5e-6, za = 254e-6, fr = 1e9, sigma = 4.1e7;
         const double rs = std::sqrt(M_PI * fr * 4e-7 * M_PI / sigma);
         rf::Stack base = withVia(grounded(1, za), QStringLiteral("V0"), QStringLiteral("ground"), QStringLiteral("M1"));
-        const QList<rf::Conductor> pads{strip(-50, -50, 100, 100), strip(1450, -50, 100, 100), on(QStringLiteral("V0"), 1475, -25, 50, 50)};
         rf::BondWire gold;
         gold.name = QStringLiteral("W1");
         gold.fromMetal = gold.toMetal = QStringLiteral("M1");
-        gold.to = QPointF(1500, 0);
         gold.diameter = 2 * a;
         gold.sigma = sigma;
+        // (And drawn at a slant, its R its own along x: cut into slices along
+        //  the layout's axes, each a cell, it read 2.2 % low at 5 degrees,
+        //  12 % at 15 and 17 % at 45 - and its layers' narrowest metal the
+        //  slices' widths, 0.17 to 0.71 of the wire's.)
+        QHash<int, double> straight;   // (each loop's and count's R along x)
+        for (const double degrees : {0.0, 5.0, 15.0, 45.0})
         for (const double height : {150e-6, 300e-6}) {
+            const double turn = degrees * M_PI / 180;
+            const QPointF way(std::cos(turn), std::sin(turn)), end = 1500 * way;
+            const QList<rf::Conductor> pads{strip(-50, -50, 100, 100), strip(end.x() - 50, end.y() - 50, 100, 100),
+                                            on(QStringLiteral("V0"), end.x() - 25, end.y() - 25, 50, 50)};
+            gold.to = end;
             gold.height = height;
             const rf::BondWired bw = rf::withBondWires(base, pads, {gold});
             QVERIFY2(bw.ok(), qPrintable(bw.problems.join(" | ")));
@@ -5053,15 +5062,64 @@ private slots:
                 how.maximum = 25e-6;
                 how.cellsAcross = across;
                 const rf::Mesh mesh = rf::meshOf(bw.conductors, how, bw.stack, 0);
-                // (One cell across each strip - the wire runs along x -, one to
-                //  each leg: a strip e^1.5 a wide, a leg a/0.44705 square.)
+                // (One cell across each strip, one to each leg: a strip e^1.5 a
+                //  wide across the way the wire runs, a leg a/0.44705 square.)
+                const QPointF normal(-way.y(), way.x());
                 for (const rf::MeshCell& cell : mesh.cells) {
                     const rf::Layer* layer = bw.stack.named(cell.layer);
                     if (layer == nullptr || !layer->roundWire) continue;
-                    const QRectF box = cell.outline.boundingRect();
+                    double width = 0;
+                    if (layer->kind == rf::Layer::Via) {
+                        width = cell.outline.boundingRect().height();
+                    } else {
+                        double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+                        for (const QPointF& q : cell.outline) {
+                            lo = std::min(lo, QPointF::dotProduct(q, normal));
+                            hi = std::max(hi, QPointF::dotProduct(q, normal));
+                        }
+                        width = hi - lo;
+                    }
                     const double across = layer->kind == rf::Layer::Via ? a / 0.44705 : std::exp(1.5) * a;
-                    QVERIFY2(std::abs(box.height() * 1e-6 / across - 1) < 1e-3,
-                             qPrintable(QStringLiteral("a cell of %1 %2 by %3 µm").arg(cell.layer).arg(box.width()).arg(box.height())));
+                    QVERIFY2(std::abs(width * 1e-6 / across - 1) < 1e-3,
+                             qPrintable(QStringLiteral("at %1 degrees a cell of %2 %3 µm across").arg(degrees).arg(cell.layer).arg(width)));
+                }
+                // (The mesh's narrowest conductor the via's 50 µm: no leg's
+                //  27.96 or strip's 56.02 - a round wire is one cell across
+                //  whatever is asked, not cut by it -; and without the via,
+                //  the pads' 100.)
+                QVERIFY2(std::abs(mesh.narrowest - 50) < 1e-9, qPrintable(QString::number(mesh.narrowest)));
+                QList<rf::Conductor> noVia = bw.conductors;
+                noVia.removeIf([](const rf::Conductor& c) { return c.layer == QLatin1String("V0"); });
+                const double without = rf::meshOf(noVia, how, bw.stack, 0).narrowest;
+                QVERIFY2(std::abs(without - 100) < 1e-9, qPrintable(QString::number(without)));
+                // (Its cells along a run all one length - its ends not graded,
+                //  as a flat strip's are -, and with a largest cell of 1 mm
+                //  four times as long as the run is wide at most, as a strip
+                //  is stretched: no shorter for the cells asked across it.)
+                for (const double maximum : {25e-6, 1e-3}) {
+                    rf::MeshSettings loose = how;
+                    loose.maximum = maximum;
+                    const rf::Mesh m = maximum == how.maximum ? mesh : rf::meshOf(bw.conductors, loose, bw.stack, 0);
+                    QHash<QString, QList<double>> lengths;
+                    for (const rf::MeshCell& cell : m.cells) {
+                        const rf::Layer* layer = bw.stack.named(cell.layer);
+                        if (layer == nullptr || !layer->roundWire || layer->kind != rf::Layer::Metal) continue;
+                        double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+                        for (const QPointF& q : cell.outline) {
+                            lo = std::min(lo, QPointF::dotProduct(q, way));
+                            hi = std::max(hi, QPointF::dotProduct(q, way));
+                        }
+                        lengths[cell.layer] << hi - lo;
+                    }
+                    QVERIFY(!lengths.isEmpty());
+                    for (auto it = lengths.cbegin(); it != lengths.cend(); ++it) {
+                        const auto [shortest, longest] = std::minmax_element(it.value().cbegin(), it.value().cend());
+                        const QString said = QStringLiteral("at %1 degrees, %2 across, largest cell %3 µm: %4's cells %5 to %6 µm long")
+                                                 .arg(degrees).arg(across).arg(maximum * 1e6).arg(it.key()).arg(*shortest).arg(*longest);
+                        QVERIFY2(*longest - *shortest < 1e-6 * *longest, qPrintable(said));
+                        QVERIFY2(*longest <= maximum * 1e6 * (1 + 1e-9) && *longest <= 4 * std::exp(1.5) * a * 1e6 * (1 + 1e-9), qPrintable(said));
+                        QVERIFY2(*longest > (maximum < 1e-4 ? 0.5 * maximum * 1e6 : 2 * std::exp(1.5) * a * 1e6), qPrintable(said));
+                    }
                 }
                 // (Its strips' layers' narrowest the strip's own width, not
                 //  its cells' lengths along it: a sigma of 800 µm, the vias
@@ -5082,9 +5140,15 @@ private slots:
                 const rf::FullWave w = rf::fullWaveOf(mesh, bw.conductors, bw.stack, {internalPort(QPointF(0, 0), QStringLiteral("M1"))}, {fr});
                 QVERIFY2(w.ok(), qPrintable(why(w)));
                 const double r = w.z.at(0).at(0).at(0).real();
-                qWarning("loop %g µm, %d across: R %.4g Ohm, a round wire's %.4g", height * 1e6, across, r, want);
+                qWarning("%g degrees, loop %g µm, %d across: R %.4g Ohm, a round wire's %.4g", degrees, height * 1e6, across, r, want);
                 QVERIFY2(std::abs(r / want - 1) < 0.03, qPrintable(QStringLiteral("loop %1 µm, %2 across: %3 Ohm against %4")
                                                                        .arg(height * 1e6).arg(across).arg(r).arg(want)));
+                const int key = int(std::lround(height * 1e6)) * 10 + across;
+                if (degrees == 0) straight.insert(key, r);
+                else
+                    QVERIFY2(std::abs(r / straight.value(key) - 1) < 1e-3,
+                             qPrintable(QStringLiteral("at %1 degrees, loop %2 µm, %3 across: %4 Ohm, along x %5")
+                                            .arg(degrees).arg(height * 1e6).arg(across).arg(r).arg(straight.value(key))));
             }
         }
     }
