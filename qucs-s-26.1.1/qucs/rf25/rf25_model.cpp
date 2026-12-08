@@ -836,8 +836,12 @@ QList<NodeKind> makeKinds()
          {choice(QStringLiteral("drive"), tr("Driven by"), {QStringLiteral("wave"), QStringLiteral("ampere")},
                  {tr("A wave of a watt, the other ports ended"), tr("An ampere, the other ports open")}, QStringLiteral("wave"),
                  tr("Ended, as a circuit drives it: open, a line's far end shows a standing wave no circuit puts on it")),
-          choice(QStringLiteral("quantity"), tr("Drawn"), {QStringLiteral("magnitude"), QStringLiteral("instant"), QStringLiteral("x"), QStringLiteral("y")},
-                 {tr("|J|, its peak"), tr("|J| at the phase below"), tr("|Jx|"), tr("|Jy|")}, QStringLiteral("magnitude")),
+          choice(QStringLiteral("quantity"), tr("Drawn"),
+                 {QStringLiteral("magnitude"), QStringLiteral("peak"), QStringLiteral("instant"), QStringLiteral("x"), QStringLiteral("y")},
+                 {tr("|J|: sqrt(|Jx|² + |Jy|²)"), tr("|J|'s peak over a cycle"), tr("|J| at the phase below"), tr("|Jx|"), tr("|Jy|")},
+                 QStringLiteral("magnitude"),
+                 tr("|J| is the peak where x and y are in phase, and above it, by up to sqrt(2), where they are not - a current that "
+                    "turns round over a cycle. Its peak is the largest |J| at any instant")),
           expr(QStringLiteral("phase"), tr("Phase (degrees)"), QString(), QStringLiteral("0"),
                tr("Of the current at an instant, and of the arrows: Re(J exp(j phase))")),
           choice(QStringLiteral("scale"), tr("Scale"), {QStringLiteral("db"), QStringLiteral("linear")}, {tr("Decibels"), tr("Linear")},
@@ -854,11 +858,14 @@ QList<NodeKind> makeKinds()
                     "across its way too, between the cell and the one beside it, but not out of the metal's edges, where "
                     "the current crowds. None makes the solve finer: a finer mesh does")),
           expr(QStringLiteral("smoothing"), tr("Smoothing"), QStringLiteral("m"), QStringLiteral("0"),
-               tr("A Gaussian's sigma, within each conductor: no current spreads across a gap. Wider than a cell, it also spreads "
-                  "the current that crowds at a metal's edges, which is real. 0: none")),
+               tr("A Gaussian's sigma, within the metal: it reaches only along what the metal joins, so no current spreads across "
+                  "a gap - between conductors, or a meander's or a spiral's turns. Wider than a cell, it also spreads the current "
+                  "that crowds at a metal's edges, which is real. 0: none")),
           expr(QStringLiteral("resolution"), tr("Sample size"), QStringLiteral("m"), QStringLiteral("0"),
                tr("Of the picture drawn within the cells, where it is linear or smoothed; 0: a thousandth of the layout's longer side")),
-          boolean(QStringLiteral("arrows"), tr("Arrows"), false, tr("The way the current goes at the phase given")),
+          boolean(QStringLiteral("arrows"), tr("Arrows"), false,
+                  tr("The way the current goes at the phase given, where at that instant it is within the scale: at a phase where "
+                     "the current is small, none, however bright its colour")),
           shownIf(expr(QStringLiteral("arrows_across"), tr("Arrows across"), QString(), QStringLiteral("40"),
                        tr("How many across the layout's longer side")),
                   "arrows=true")},

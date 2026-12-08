@@ -1210,18 +1210,24 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
             // shapes and the model's own (beneath its picture), the cells,
             // the currents, the ports and their returns -, with how many
             // shapes and the names it labels: the ports', the terminals' (a
-            // port's lines to its returns among them).
+            // port's lines to its returns among them) - and how many
+            // pictures, where it is one.
             QJsonArray over;
             QStringList order;
             QHash<QString, QPair<int, QStringList>> drawn;
+            QHash<QString, int> pictures;
             for (const LayoutView::Overlay& o : view->underlays() + view->overlays()) {
                 if (!drawn.contains(o.name)) order << o.name;
                 QPair<int, QStringList>& d = drawn[o.name];
                 d.first += int(o.shapes.size());
                 for (const LayoutView::Overlay::Label& l : o.labels) d.second << l.text;
+                // (A picture - the current density sampled within the cells -
+                //  has no shapes: counted, or it read as nothing drawn.)
+                if (!o.image.isNull()) ++pictures[o.name];
             }
             for (const QString& name : std::as_const(order)) {
                 QJsonObject o{{QStringLiteral("name"), name}, {QStringLiteral("shapes"), drawn.value(name).first}};
+                if (pictures.value(name) > 0) o.insert(QStringLiteral("pictures"), pictures.value(name));
                 if (!drawn.value(name).second.isEmpty()) o.insert(QStringLiteral("labels"), QJsonArray::fromStringList(drawn.value(name).second));
                 over.append(o);
             }
