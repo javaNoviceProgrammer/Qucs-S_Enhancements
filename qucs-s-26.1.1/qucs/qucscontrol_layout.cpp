@@ -1141,10 +1141,10 @@ void QucsControl::showLayout(const QJsonObject& args, const Done& done)
                                                          : tr("%1's layout is still being read.").arg(titleOf(model))));
                 return;
             }
-            // And its shapes and cells, which its overlays draw - the
-            // processed shapes, the cells, the ports and their returns: the
-            // first call on a model just opened came back before they were
-            // made, with no overlays.
+            // And its shapes and cells, which it draws over and under the
+            // layout - the processed shapes beneath it, the cells, the ports
+            // and their returns over it: the first call on a model just
+            // opened came back before they were made, with no overlays.
             const bool prepared = model->waitForPrepared(60000);
             if (model->closedWhenFree()) {
                 done(errorResult(tr("%1 was closed while this call waited on it.").arg(titleOf(model))));

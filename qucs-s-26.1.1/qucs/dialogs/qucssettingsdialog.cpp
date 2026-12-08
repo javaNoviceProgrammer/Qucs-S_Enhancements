@@ -508,8 +508,8 @@ QucsSettingsDialog::QucsSettingsDialog(QucsApp *parent)
             tr("Its faces, edges and points from the GPU's buffers, their depth the GPU's: an orbit, a pan or a zoom "
                "a frame of the GPU's, the CPU drawing nothing (also in Multiphysics 3D > Settings… and the view's own menu)."),
             tr("An RF 2.5D model's layout drawn as the layout viewer's is: the cell in the GPU's buffers, a pan or a zoom a "
-               "frame of the GPU's; the processed shapes, the mesh, the currents and the ports over it (also in "
-               "RF 2.5D > Settings…).")};
+               "frame of the GPU's; the processed shapes beneath it, the model's own shapes not among them, the mesh, "
+               "the currents and the ports over it (also in RF 2.5D > Settings…).")};
         for (int i = 0; i < 6; ++i) {
             gpuBoxes[i] = new QCheckBox(qucs_s::gpu::viewerName(viewers[i]), gpuGroup);
             gpuBoxes[i]->setObjectName(names[i]);

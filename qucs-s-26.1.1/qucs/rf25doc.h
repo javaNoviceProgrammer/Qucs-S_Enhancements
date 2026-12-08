@@ -769,8 +769,9 @@ private:
         QString said, key;
     };
     Count countNow() const;
-    /// The processed shapes and the mesh over the layout, as the two
-    /// buttons have them.
+    /// The processed shapes beneath the layout's picture, and the model's
+    /// own shapes not among them, the mesh and the ports over it, as the
+    /// buttons and RF 2.5D > Settings… have them.
     void showOverlays();
     /// The topmost metal with a processed shape under \a box (µm): under its
     /// point where it is empty, else overlapping it; empty where none is.
