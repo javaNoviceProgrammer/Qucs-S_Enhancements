@@ -1413,7 +1413,7 @@ QList<NodeKind> makeKinds()
          tr("The acoustic pressure p of sound in a fluid at each frequency of a Frequency Domain step: -∇·(∇p/ρ) - ω² p/(ρ c²) = 0, "
             "complex (acpr.p_im its imaginary part); in the plane, about an axis or in 3D. Its velocity v = -∇p/(jωρ) (acpr.vx, acpr.vy), "
             "its intensity, its sound pressure level acpr.Lp. With an Acoustic-Structure Boundary a solid's response and its sound "
-            "solved as one (in 2D). In 3D an Eigenfrequency step finds its cavity's modes.")});
+            "solved as one. In 3D an Eigenfrequency step finds its cavity's modes.")});
     add({QStringLiteral("acoustics/model"), tr("Pressure Acoustics Model"), QStringLiteral("acpr"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")), QStringLiteral("source=user")),
@@ -1467,7 +1467,7 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("asb"),
          tr("Between its fluid and a solid: the solid pushed by -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = ω² u·n "
             "(n out of the solid). In a Frequency Domain step the two solved as one (a piezoelectric solid's electrostatics with "
-            "them); the solid not solved with it, a hard wall. Not solved in 3D yet.")});
+            "them); the solid not solved with it, a hard wall - in a 3D cavity's modes too.")});
 
     // Laminar flow.
     add({QStringLiteral("flow"), tr("Laminar Flow"), QStringLiteral("physics"), QStringLiteral("flow"), Level::Domain,
@@ -4960,8 +4960,6 @@ QList<NodeKind> makeKinds()
         {QStringLiteral("semiconductor/impact"), {QStringLiteral("currents"), QStringLiteral("driving"), QStringLiteral("model"), QStringLiteral("an"), QStringLiteral("bn"), QStringLiteral("ap"), QStringLiteral("bp"), QStringLiteral("an2"), QStringLiteral("bn2"), QStringLiteral("ap2"), QStringLiteral("bp2"), QStringLiteral("E0"), QStringLiteral("betan"), QStringLiteral("betap"), QStringLiteral("Eph")}}};
     auto solvedIn3D = [](const QString& type) {
         if (semi3.count(type)) return true;
-        // (Pressure acoustics' Acoustic-Structure Boundary the plane's alone.)
-        if (type == QLatin1String("acoustics/structure")) return false;
         for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic", "flow", "acoustics"})
             if (type == QLatin1String(p) || type.startsWith(QLatin1String(p) + QLatin1Char('/'))) return true;
         return type == QLatin1String("study") || type == QLatin1String("stationary") || type == QLatin1String("transient")

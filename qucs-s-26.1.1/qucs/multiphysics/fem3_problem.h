@@ -184,6 +184,52 @@ public:
         *error = QStringLiteral("no eigenfrequencies");
         return false;
     }
+    /// The physics it solves with its own as one system in a Frequency
+    /// Domain step (a solid, the fluid of an Acoustic-Structure Boundary on
+    /// it): their tags, as the plane's Problem::solvesWith(). Given them
+    /// (coupleWith, one by one; null: none again) before a frequency above
+    /// 0, it solves them too, and the step does not.
+    virtual QStringList solvesWith() const { return {}; }
+    virtual void coupleWith(Problem3* other) { (void)other; }
+    /// Its equations as they stand at angular frequency \a w (given), for
+    /// another that solves them with its own, [A, C; Cᵀ, B] [u; p] = [F; b]
+    /// - one complex symmetric system: by degree of freedom its equation
+    /// (below 0: none; -3 a fixed value, \a fixed's), B's entries (one at
+    /// least for each pair of its equations an element joins) and b, what
+    /// is on the right less the fixed values' columns - and C (\a coupling:
+    /// the other's degree of freedom, component * n + node, its own, the
+    /// value). False and why: it cannot be.
+    struct Block {
+        double w = 0;
+        const Space3* space = nullptr;
+        int neq = 0;
+        std::vector<int> eq;
+        std::vector<std::complex<double>> fixed;
+        struct Entry {
+            int row, col;
+            std::complex<double> value;
+        };
+        std::vector<Entry> entries;
+        std::vector<std::complex<double>> rhs;
+        struct Coupling {
+            int other, own;
+            double value;
+        };
+        std::vector<Coupling> coupling;
+    };
+    virtual bool block(Block* out, QString* error)
+    {
+        (void)out;
+        *error = tr("%1 cannot be solved with another physics").arg(field().tag);
+        return false;
+    }
+    /// Its field as that other solved it, complex (\a value by degree of
+    /// freedom: nought off its domains), at angular frequency \a w.
+    virtual void takeSolved(const std::vector<std::complex<double>>& value, double w)
+    {
+        (void)value;
+        (void)w;
+    }
     /// Whether what it reads reads field \a f.
     bool reads(int f) const { return a_reads.contains(f); }
     int index() const { return a_fi; }

@@ -8,7 +8,8 @@
  *                  faces and in domains, the reactions where it is held;
  *                  its eigenfrequencies, and its harmonic response in a
  *                  Frequency Domain step - (K (1 + jη) + jω (αM + βK) -
- *                  ω² M) u = F, a complex symmetric system
+ *                  ω² M) u = F, a complex symmetric system, with the fluid
+ *                  of an Acoustic-Structure Boundary on it as one
  *
  * This file is part of Qucs-S.
  *
@@ -287,6 +288,13 @@ public:
     void setGlobals() override;
     bool eigenmodes(const Options3& o, int count, double shift, std::vector<double>* frequencies, std::vector<std::vector<double>>* modes,
                     QString* error) override;
+    /// The fluids whose Acoustic-Structure Boundary is this solid's.
+    QStringList solvesWith() const override;
+    void coupleWith(Problem3* other) override
+    {
+        if (other) a_coupled.push_back(other);
+        else a_coupled.clear();
+    }
 
 private:
     struct Equations {
@@ -372,6 +380,7 @@ private:
     double a_contactForce = 0, a_gapMin = 0;
     double a_contactReach = 0;                          // the search distance used (m)
     bool a_contact = false;
+    std::vector<Problem3*> a_coupled;                   // solved with it in the frequency domain (coupleWith)
 };
 
 // ------------------------------------------------------------------ Setup
@@ -2318,6 +2327,19 @@ bool SolidProblem3::solveLarge(const Options3& o, QString* error)
 
 // ------------------------------------------------------- Harmonic response
 
+QStringList SolidProblem3::solvesWith() const
+{
+    // (A fluid whose Acoustic-Structure Boundary is this solid's.)
+    QStringList tags;
+    for (const Node* p : a_s.model().physics())
+        if (p->enabled && p->type == QLatin1String("acoustics"))
+            for (const Node& f : p->children)
+                if (f.enabled && f.type == QLatin1String("acoustics/structure") && f.text(QStringLiteral("solid")).trimmed() == a_s.fields()[std::size_t(a_fi)].tag
+                    && !tags.contains(p->tag))
+                    tags << p->tag;
+    return tags;
+}
+
 bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
 {
     using cd = std::complex<double>;
@@ -2380,21 +2402,91 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
         *error = tr("%1 is held nowhere").arg(name);
         return false;
     }
-    Eigen::VectorXcd x = Eigen::VectorXcd::Zero(q.neq);
-    if (q.neq > 0) {
+    // With the fluids solved with it (an Acoustic-Structure Boundary's), one
+    // system [A, C; Cᵀ, B] [u; p] = [F; b], their unknowns after its own: C
+    // = ∫ Nu n Np (the solid pushed by -p n), B the fluid's own over ω² - as
+    // the plane's. Each fluid's unknowns scaled, p = s p', s² the ratio of
+    // the stiffness's largest diagonal to its own, so that the backward
+    // error the solve is judged by weighs its rows as it does the
+    // displacement's (unscaled, a fluid's are some 1e-16 of its norm, a
+    // wrong pressure unseen).
+    struct Coupled {
+        Problem3* problem = nullptr;
+        Block block;
+        double scale = 1;
+        int off = 0;
+    };
+    std::vector<Coupled> with(a_coupled.size());
+    QStringList fluids;
+    for (std::size_t c = 0; c < a_coupled.size(); ++c) {
+        with[c].problem = a_coupled[c];
+        with[c].block.w = w;
+        if (!a_coupled[c]->block(&with[c].block, error)) return false;
+        fluids << a_coupled[c]->field().tag;
+    }
+    const auto heldValue = [&](int key) { return q.fixed[std::size_t(key)] >= 0 ? ud(q.fixed[std::size_t(key)]) : cd(0); };
+    int unknowns = q.neq;
+    CMatrix Aw;   // (the whole system's, where a fluid is solved with it)
+    Eigen::VectorXcd bw = b;
+    if (!with.empty()) {
+        double kd = 0;
+        for (int c = 0; c < a.A.outerSize(); ++c)
+            for (Eigen::SparseMatrix<double>::InnerIterator it(a.A, c); it; ++it)
+                if (it.row() == it.col()) kd = std::max(kd, std::abs(it.value()));
+        std::size_t extra = 0;
+        for (Coupled& c : with) {
+            double bd = 0;
+            for (const Block::Entry& e : c.block.entries)
+                if (e.row == e.col) bd = std::max(bd, std::abs(e.value));
+            c.scale = kd > 0 && bd > 0 ? std::sqrt(kd / bd) : 1.0;
+            c.off = unknowns;
+            unknowns += c.block.neq;
+            extra += c.block.entries.size() + 2 * c.block.coupling.size();
+        }
+        std::vector<Eigen::Triplet<cd>> trip;
+        trip.reserve(std::size_t(A.nonZeros()) + extra);
+        for (int c = 0; c < A.outerSize(); ++c)
+            for (CMatrix::InnerIterator it(A, c); it; ++it) trip.emplace_back(int(it.row()), int(it.col()), it.value());
+        bw.conservativeResize(unknowns);
+        for (const Coupled& c : with) {
+            const Block& bk = c.block;
+            const double sc = c.scale;
+            for (int k = 0; k < bk.neq; ++k) bw(c.off + k) = sc * bk.rhs[std::size_t(k)];
+            for (const Block::Entry& e : bk.entries) trip.emplace_back(c.off + e.row, c.off + e.col, sc * sc * e.value);
+            for (const Block::Coupling& cp : bk.coupling) {
+                const int qa = q.eq[std::size_t(cp.other)], qj = bk.eq[std::size_t(cp.own)];
+                if (qa >= 0 && qj >= 0) {
+                    trip.emplace_back(qa, c.off + qj, cd(sc * cp.value, 0.0));
+                    trip.emplace_back(c.off + qj, qa, cd(sc * cp.value, 0.0));
+                } else if (qa >= 0 && qj == -3) {
+                    bw(qa) -= cp.value * bk.fixed[std::size_t(cp.own)];
+                } else if (qa < 0 && qj >= 0) {
+                    bw(c.off + qj) -= sc * cp.value * heldValue(cp.other);
+                }
+            }
+        }
+        Aw.resize(unknowns, unknowns);
+        Aw.setFromTriplets(trip.begin(), trip.end());
+    }
+    const CMatrix& As = with.empty() ? A : Aw;
+    Eigen::VectorXcd x = Eigen::VectorXcd::Zero(unknowns);
+    if (unknowns > 0) {
+        const QString at = formatQuantity(o.frequency, Dim::of(0, 0, -1));
         o.tell(tr("%1: factorizing").arg(name));
         SparseComplexLdlt ldlt;
-        ldlt.compute(A);
+        ldlt.compute(As);
         if (ldlt.info() != Eigen::Success) {
-            *error = tr("%1: its harmonic system at %2 could not be factorized (%3) - at a resonance with no damping it is singular")
-                         .arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)), QString::fromStdString(ldlt.lastErrorMessage()));
+            *error = tr("%1: its harmonic system at %2 could not be factorized (%3) - %4")
+                         .arg(name, at, QString::fromStdString(ldlt.lastErrorMessage()),
+                              with.empty() ? tr("at a resonance with no damping it is singular")
+                                           : tr("at a resonance with no damping, or no loss in %1, it is singular").arg(fluids.join(QStringLiteral(", "))));
             return false;
         }
         if (o.cancelled && o.cancelled()) {
             *error = tr("cancelled");
             return false;
         }
-        x = ldlt.solve(b);
+        x = ldlt.solve(bw);
         // The solve judged by its backward error |r| / (|A| |x| + |b|): a
         // stable factorization's residual is rounding's of |A| |x|, and at a
         // resonance, lightly damped, |x| is large by design - its residual
@@ -2415,18 +2507,32 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
         // refused past 10 %. (A damped part was judged by its backward error
         // alone, never on its amplitude: a bar at its first longitudinal
         // resonance with a loss factor of 1e-14 was accepted 99 % off, its
-        // phase 83°. A part with no load: nought.)
-        const double rb = (A * x - b).norm(), nb = b.norm();
-        const double backward = rb / std::max(A.norm() * x.norm() + nb, 1e-300);
-        bool resonance = false, unbounded = false;
+        // phase 83°. A part with no load: nought.) With the fluids solved
+        // with it, the parts the whole system's - the solid's joined through
+        // its nodes, a fluid's through its equations, the two through the
+        // coupling -, a connected part of a fluid with no loss (its rows all
+        // real: no loss factor, impedance or radiation) as a domain with no
+        // damping is: a mode the coupling does not reach, or a solid with no
+        // damping either, refused, whatever the solid's damping elsewhere.
+        const double rb = (As * x - bw).norm(), nb = bw.norm();
+        const double backward = rb / std::max(As.norm() * x.norm() + nb, 1e-300);
+        bool resonance = false, unbounded = false, solidUndamped = false;
+        QStringList silent;   // the fluids with a lossless part at a resonance
         {
             const Mesh3& mesh = a_s.mesh();
             const int per = sp.perElement();
-            std::vector<int> root(static_cast<std::size_t>(n));
-            for (int i = 0; i < n; ++i) root[std::size_t(i)] = i;
+            // (Index: a solid node, then each fluid's equations.)
+            const int N = n + (unknowns - q.neq);
+            const auto fluidIndex = [&](const Coupled& c, int qj) { return n + (c.off - q.neq) + qj; };
+            std::vector<int> root(static_cast<std::size_t>(N));
+            for (int i = 0; i < N; ++i) root[std::size_t(i)] = i;
             const auto find = [&root](int i) {
                 while (root[std::size_t(i)] != i) i = root[std::size_t(i)] = root[std::size_t(root[std::size_t(i)])];
                 return i;
+            };
+            const auto join = [&](int a, int b) {
+                const int u = find(a), v = find(b);
+                if (u != v) root[std::size_t(std::max(u, v))] = std::min(u, v);
             };
             const auto inField = [&](int e) {
                 const int d = mesh.domain[std::size_t(e)];
@@ -2450,14 +2556,38 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
                 const int* dofs = sp.dofs(e);
                 const int first = firstSolved(dofs);
                 if (first < 0) continue;
-                for (int i = 0; i < per; ++i) {
-                    if (dofs[i] == first || !solved(dofs[i])) continue;
-                    const int u = find(first), v = find(dofs[i]);
-                    if (u != v) root[std::size_t(std::max(u, v))] = std::min(u, v);
-                }
+                for (int i = 0; i < per; ++i)
+                    if (dofs[i] != first && solved(dofs[i])) join(first, dofs[i]);
             }
+            // Each fluid's own parts first (joined through its equations
+            // alone), each lossy where a row of it is not real; then the
+            // whole system's.
+            std::vector<char> lossyFluid(std::size_t(N), 0);
+            for (const Coupled& c : with) {
+                for (const Block::Entry& e : c.block.entries) join(fluidIndex(c, e.row), fluidIndex(c, e.col));
+                for (const Block::Entry& e : c.block.entries)
+                    if (e.value.imag() != 0) lossyFluid[std::size_t(find(fluidIndex(c, e.row)))] = 1;
+            }
+            struct FluidPart {
+                bool lossless = true;
+                int coupled = -1;   // its fluid, by its index in with
+            };
+            std::unordered_map<int, FluidPart> fluidParts;
+            for (std::size_t c = 0; c < with.size(); ++c)
+                for (int qj = 0; qj < with[c].block.neq; ++qj) {
+                    const int r = find(fluidIndex(with[c], qj));
+                    FluidPart& fp = fluidParts[r];
+                    fp.coupled = int(c);
+                    if (lossyFluid[std::size_t(r)]) fp.lossless = false;
+                }
+            for (const Coupled& c : with)
+                for (const Block::Coupling& cp : c.block.coupling) {
+                    const int qj = c.block.eq[std::size_t(cp.own)];
+                    if (qj >= 0 && q.eq[std::size_t(cp.other)] >= 0) join(cp.other % n, fluidIndex(c, qj));
+                }
             struct Part {
                 bool undamped = false;
+                QStringList lossless;   // its fluids with a part of no loss
                 double rr = 0, bb = 0;
                 cd form = 0;
             };
@@ -2468,43 +2598,69 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
                 const int first = firstSolved(sp.dofs(e));
                 if (first >= 0 && !(d < D && (kScale[d] > 0 || mScale[d] > 0))) parts[find(first)].undamped = true;
             }
-            const Eigen::VectorXcd Ax = A * x;
-            for (std::size_t k = 0; k < q.eq.size(); ++k) {
-                const int i = q.eq[k];
-                if (i < 0) continue;
-                Part& pt = parts[find(int(k % std::size_t(n)))];
-                pt.rr += std::norm(Ax(i) - b(i));
-                pt.bb += std::norm(b(i));
+            for (const auto& [r, fp] : fluidParts)
+                if (fp.lossless) {
+                    Part& pt = parts[find(r)];
+                    const QString tag = fluids[fp.coupled];
+                    if (!pt.lossless.contains(tag)) pt.lossless << tag;
+                }
+            const Eigen::VectorXcd Ax = As * x;
+            const auto addRow = [&](Part& pt, int i) {
+                pt.rr += std::norm(Ax(i) - bw(i));
+                pt.bb += std::norm(bw(i));
                 pt.form += std::conj(x(i)) * Ax(i);   // (xᴴ A x, the part's rows)
-            }
+            };
+            for (std::size_t k = 0; k < q.eq.size(); ++k)
+                if (q.eq[k] >= 0) addRow(parts[find(int(k % std::size_t(n)))], q.eq[k]);
+            for (const Coupled& c : with)
+                for (int qj = 0; qj < c.block.neq; ++qj) addRow(parts[find(fluidIndex(c, qj))], c.off + qj);
             for (const auto& [r, pt] : parts) {
+                (void)r;
                 const double share = std::abs(pt.form) > 0 ? std::abs(pt.form.imag()) / std::abs(pt.form) : 0.0;
-                if (pt.undamped && !(std::sqrt(pt.rr) <= 1e-6 * std::max(std::sqrt(pt.bb), 1e-300)) && !(share > 1e-6)) resonance = true;
-                else if (pt.bb > 0 && !(std::sqrt(pt.rr) <= 0.1 * std::sqrt(pt.bb))) unbounded = true;
+                if ((pt.undamped || !pt.lossless.isEmpty()) && !(std::sqrt(pt.rr) <= 1e-6 * std::max(std::sqrt(pt.bb), 1e-300)) && !(share > 1e-6)) {
+                    resonance = true;
+                    solidUndamped = solidUndamped || pt.undamped;
+                    for (const QString& t : pt.lossless)
+                        if (!silent.contains(t)) silent << t;
+                } else if (pt.bb > 0 && !(std::sqrt(pt.rr) <= 0.1 * std::sqrt(pt.bb))) {
+                    unbounded = true;
+                }
             }
         }
-        const QString at = formatQuantity(o.frequency, Dim::of(0, 0, -1));
         if (!x.allFinite() || resonance) {
-            *error = resonance
+            *error = !resonance ? tr("%1: its harmonic system at %2 could not be solved (its solve not finite)").arg(name, at)
+                     : solidUndamped
                          ? tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no damping (give a Damping)").arg(name, at)
-                         : tr("%1: its harmonic system at %2 could not be solved (its solve not finite)").arg(name, at);
+                         : tr("%1: its harmonic system at %2 is singular to rounding - a resonance with no loss in %3 (give a loss factor, an impedance or "
+                              "a radiation)")
+                               .arg(name, at, silent.join(QStringLiteral(", ")));
             return false;
         }
         if (unbounded) {
-            *error = tr("%1: its harmonic system at %2 is singular to rounding - at a resonance its damping is too small to bound").arg(name, at);
+            *error = with.empty() ? tr("%1: its harmonic system at %2 is singular to rounding - at a resonance its damping is too small to bound").arg(name, at)
+                                  : tr("%1: its harmonic system at %2 is singular to rounding - at a resonance its damping, or the losses of %3, too small to "
+                                       "bound")
+                                        .arg(name, at, fluids.join(QStringLiteral(", ")));
             return false;
         }
         if (!(backward <= 1e-10)) {
             *error = tr("%1: its harmonic system at %2 was not solved to rounding (a backward error of %3)").arg(name, at).arg(backward, 0, 'g', 2);
             return false;
         }
-        a_s.log << tr("%1: %2 unknowns at %3, by %4").arg(name).arg(q.neq).arg(formatQuantity(o.frequency, Dim::of(0, 0, -1)), ldlt.name());
+        a_s.log << (with.empty() ? tr("%1: %2 unknowns at %3, by %4").arg(name).arg(q.neq).arg(at, ldlt.name())
+                                 : tr("%1: %2 unknowns at %3 with %4 (%5 of them theirs), by %6")
+                                       .arg(name)
+                                       .arg(unknowns)
+                                       .arg(at, fluids.join(QStringLiteral(", ")))
+                                       .arg(unknowns - q.neq)
+                                       .arg(ldlt.name()));
     }
+    const Eigen::VectorXcd xs = x.head(q.neq);
     // Its values: the real parts by component, then the imaginary ones.
     f.values.assign(std::size_t(6 * n), 0.0);
     for (std::size_t k = 0; k < q.eq.size(); ++k) {
         cd v = 0;
-        if (q.eq[k] >= 0) v = x(q.eq[k]);
+        if (q.eq[k] >= 0) v = xs(q.eq[k]);
         else if (q.fixed[k] >= 0) v = ud(q.fixed[k]);
         f.values[k] = v.real();
         f.values[k + std::size_t(3 * n)] = v.imag();
@@ -2516,19 +2672,38 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
     if (!q.fixedKey.empty()) {
         const CMatrix R = complexOf(a.R, mass.Mr, anyK ? &ai.R : nullptr, anyM ? &massI.Mr : nullptr);
         const CMatrix Rd = complexOf(a.Rd, mass.Md, anyK ? &ai.Rd : nullptr, anyM ? &massI.Md : nullptr);
-        const Eigen::VectorXcd r = R * x + Rd * ud - a.Fd.cast<cd>();
+        const Eigen::VectorXcd r = R * xs + Rd * ud - a.Fd.cast<cd>();
         for (std::size_t k = 0; k < q.fixedKey.size(); ++k) {
             a_reaction[q.fixedKey[k] / n] += r(Eigen::Index(k)).real();
             a_reactionIm[q.fixedKey[k] / n] += r(Eigen::Index(k)).imag();
         }
     }
     if (a.P.nonZeros() > 0) {
-        const Eigen::VectorXcd r = a.P.cast<cd>() * x;
+        const Eigen::VectorXcd r = a.P.cast<cd>() * xs;
         for (std::size_t k = 0; k < q.eq.size(); ++k)
             if (q.eq[k] >= 0) {
                 a_reaction[k / std::size_t(n)] += r(q.eq[k]).real();
                 a_reactionIm[k / std::size_t(n)] += r(q.eq[k]).imag();
             }
+    }
+    // Each fluid's field, by its degree of freedom - solved (unscaled),
+    // fixed, or (off its domains) nought -, given back; and the held dofs'
+    // rows' coupling, C p, among the reactions.
+    for (Coupled& c : with) {
+        const Block& bk = c.block;
+        std::vector<cd> theirs(std::size_t(bk.space->size()), 0.0);
+        for (int dof = 0; dof < bk.space->size(); ++dof) {
+            const int qj = bk.eq[std::size_t(dof)];
+            if (qj >= 0) theirs[std::size_t(dof)] = c.scale * x(c.off + qj);
+            else if (qj == -3) theirs[std::size_t(dof)] = bk.fixed[std::size_t(dof)];
+        }
+        for (const Block::Coupling& cp : bk.coupling)
+            if (q.eq[std::size_t(cp.other)] < 0 && q.fixed[std::size_t(cp.other)] >= 0) {
+                const cd v = cp.value * theirs[std::size_t(cp.own)];
+                a_reaction[cp.other / n] += v.real();
+                a_reactionIm[cp.other / n] += v.imag();
+            }
+        c.problem->takeSolved(theirs, w);
     }
     a_harmonic = true;
     f.solved = true;
