@@ -316,6 +316,9 @@ bool canHide(const Node& node);
 /// \a model with every node shown: what the solver, and a solution's stamp,
 /// are given.
 Model withoutVisibility(const Model& model);
+/// \a model with every node shown and Results' children - how its solution
+/// is drawn - left out: what changes nothing made of it but the picture.
+Model withoutDrawing(const Model& model);
 /// The layers of the stack not shown, by name: "hidden" or "frame".
 QHash<QString, QString> layerVisibility(const Model& model);
 

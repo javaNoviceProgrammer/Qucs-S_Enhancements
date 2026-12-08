@@ -7978,10 +7978,9 @@ QList<bool> keptCurrentsOf(int count, double perFrequency, int top, double budge
     return out;
 }
 
-QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool terminated)
+QList<Complex> runCurrentsOf(const FullWave& solved, int k, int port, bool terminated)
 {
-    QHash<int, double> out;
-    if (k < 0 || k >= solved.currents.size() || port < 0 || port >= solved.currents.at(k).size()) return out;
+    if (k < 0 || k >= solved.currents.size() || port < 0 || port >= solved.currents.at(k).size()) return {};
     // The ports' currents: an ampere into this one; or, ended, what a source
     // of its own reference r sends - an EMF of 2 sqrt(r), a wave of a watt -
     // with each of the others ended in its own: (Z + R) i = 2 sqrt(r) e. At
@@ -7999,7 +7998,7 @@ QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool 
     } else if (!terminated) {
         drive[port] = 1.0;
     } else {
-        if (k >= zAt.size() || solved.references.size() != np) return out;
+        if (k >= zAt.size() || solved.references.size() != np) return {};
         MatrixC a = matrixOf(zAt.at(k));
         Eigen::VectorXcd e = Eigen::VectorXcd::Zero(np);
         for (int q = 0; q < np; ++q) a(q, q) += solved.references.at(q);
@@ -8010,6 +8009,12 @@ QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool 
     QList<Complex> current(each.first().size(), Complex(0, 0));
     for (int q = 0; q < np; ++q)
         for (int r = 0; r < current.size() && r < each.at(q).size(); ++r) current[r] += each.at(q).at(r) * drive.at(q);
+    return current;
+}
+
+QHash<int, CurrentVector> currentVectorsOf(const FullWave& solved, const QList<Complex>& current)
+{
+    QHash<int, CurrentVector> out;
     // Along each direction, the mean of the runs a cell has that way -
     // its current per metre of the edge it crosses.
     struct Sum {
@@ -8034,17 +8039,24 @@ QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool 
             s.ny += std::abs(dy);
         }
     }
-    for (auto it = sums.cbegin(); it != sums.cend(); ++it) {
-        const Complex jx = it->nx > 0 ? it->x / it->nx : Complex(0, 0);
-        const Complex jy = it->ny > 0 ? it->y / it->ny : Complex(0, 0);
-        out.insert(it.key(), std::sqrt(std::norm(jx) + std::norm(jy)));
-    }
+    for (auto it = sums.cbegin(); it != sums.cend(); ++it)
+        out.insert(it.key(), CurrentVector{it->nx > 0 ? it->x / it->nx : Complex(0, 0), it->ny > 0 ? it->y / it->ny : Complex(0, 0)});
     // A via's own cells: its current round its four sides, per metre.
     for (auto it = solved.viaCells.cbegin(); it != solved.viaCells.cend(); ++it) {
         const int r = it.value();
         if (r < 0 || r >= runs || !(solved.geometry.at(r).width > 0)) continue;
-        out.insert(it.key(), std::abs(current.at(r)) / (4 * solved.geometry.at(r).width));
+        out.insert(it.key(), CurrentVector{current.at(r) / (4 * solved.geometry.at(r).width), Complex(0, 0)});
     }
+    return out;
+}
+
+QHash<int, double> currentDensity(const FullWave& solved, int k, int port, bool terminated)
+{
+    QHash<int, double> out;
+    const QList<Complex> current = runCurrentsOf(solved, k, port, terminated);
+    if (current.isEmpty()) return out;
+    const QHash<int, CurrentVector> vectors = currentVectorsOf(solved, current);
+    for (auto it = vectors.cbegin(); it != vectors.cend(); ++it) out.insert(it.key(), it->magnitude());
     return out;
 }
 

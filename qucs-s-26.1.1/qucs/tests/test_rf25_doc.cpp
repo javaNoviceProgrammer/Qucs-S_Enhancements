@@ -5756,6 +5756,100 @@ private slots:
         for (const double j : rf::currentDensity(*w, 0, 1, true)) most = std::max(most, j);
         QCOMPARE(doc->view()->legend().high, QString::number(most, 'g', 3));
         QVERIFY(doc->currentsButton() != nullptr && doc->currentsButton()->isChecked());
+        // Drawn as Results > Current density says: linear within the cells,
+        // smoothed, with arrows - a picture of its samples and the arrows
+        // over it, the solve as it was (nothing made again for it), and
+        // undone the cells again.
+        {
+            const std::shared_ptr<const rf::FullWave> before = doc->fullWave();
+            const std::shared_ptr<const rf::Mesh> meshBefore = doc->mesh();
+            QVERIFY(doc->waitForPrepared());
+            const int runsBefore = doc->preparedRuns();
+            const rf::Node* drawing = doc->model().root.child(QStringLiteral("rf_results"))->child(QStringLiteral("rf_current_density"));
+            QVERIFY(drawing != nullptr && !drawing->tag.isEmpty());
+            // (Pictures of it, where QUCS_TEST_GRAB names a folder: cell by
+            //  cell, then sampled.)
+            const QString grabs = qEnvironmentVariable("QUCS_TEST_GRAB");
+            const auto grab = [&](const QString& name) {
+                if (grabs.isEmpty()) return;
+                app->resize(1300, 860);
+                doc->showAll();
+                for (int i = 0; i < 6; ++i) {
+                    QCoreApplication::processEvents();
+                    QTest::qWait(30);
+                }
+                QVERIFY(doc->view()->grab().save(QDir(grabs).filePath(name + QStringLiteral(".png"))));
+            };
+            grab(QStringLiteral("rf25-currents-cells"));
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) {
+                n.props.insert(QStringLiteral("interpolation"), QStringLiteral("linear"));
+                n.props.insert(QStringLiteral("smoothing"), QStringLiteral("10[um]"));
+            }, QStringLiteral("draw the currents smoothed")));
+            // (Its picture on the screen: the view drawn with the same
+            //  overlays but their pictures differs over the metal - the
+            //  legend and the via cells are in both.)
+            {
+                app->resize(1300, 860);
+                doc->showAll();
+                QCoreApplication::processEvents();
+                const QImage with = doc->view()->grab().toImage();
+                const QList<qucs_s::layout::LayoutView::Overlay> drawn = doc->view()->overlays();
+                QList<qucs_s::layout::LayoutView::Overlay> bare = drawn;
+                int images = 0;
+                for (qucs_s::layout::LayoutView::Overlay& o : bare)
+                    if (!o.image.isNull()) {
+                        o.image = QImage();
+                        ++images;
+                    }
+                QVERIFY(images > 0);
+                doc->view()->setOverlays(bare);
+                QCoreApplication::processEvents();
+                const QImage without = doc->view()->grab().toImage();
+                doc->view()->setOverlays(drawn);
+                QCOMPARE(with.size(), without.size());
+                int apart = 0;
+                for (int y = 0; y < with.height(); y += 2)
+                    for (int x = 0; x < with.width(); x += 2)
+                        if (with.pixel(x, y) != without.pixel(x, y)) ++apart;
+                QVERIFY2(apart > 500, qPrintable(QString::number(apart)));
+            }
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) {
+                n.props.insert(QStringLiteral("arrows"), true);
+                n.props.insert(QStringLiteral("quantity"), QStringLiteral("x"));
+            }, QStringLiteral("draw the currents' arrows")));
+            QCOMPARE(doc->fullWave(), before);
+            QCOMPARE(doc->mesh(), meshBefore);
+            // (Nor made again in a moment: a run waiting to start counts.)
+            QVERIFY(doc->waitForPrepared());
+            QCOMPARE(doc->preparedRuns(), runsBefore);
+            QCOMPARE(doc->mesh(), meshBefore);
+            QCOMPARE(doc->fullWave(), before);
+            int pictures = 0, arrows = 0, cellsFilled = 0;
+            for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays()) {
+                if (!o.image.isNull()) ++pictures;
+                if (o.name == QStringLiteral("the way the current goes")) arrows += int(o.shapes.size());
+                if (o.name == QStringLiteral("the current density") && o.fill.isValid()) cellsFilled += int(o.shapes.size());
+            }
+            QVERIFY2(pictures > 0 && arrows > 0 && cellsFilled == 0, qPrintable(QStringLiteral("%1 %2 %3").arg(pictures).arg(arrows).arg(cellsFilled)));
+            QVERIFY2(doc->view()->legend().title.startsWith(QStringLiteral("|Jx|")), qPrintable(doc->view()->legend().title));
+            grab(QStringLiteral("rf25-currents-sampled"));
+            QVERIFY2(doc->currentsSaid().contains(QStringLiteral("each cell linear between the currents across its edges"))
+                         && doc->currentsSaid().contains(QStringLiteral("smoothed by a Gaussian of 10 µm")),
+                     qPrintable(doc->currentsSaid()));
+            // (Its page says so too, and has the drive's row.)
+            panel()->selectNode(drawing->tag);
+            QCoreApplication::processEvents();
+            QVERIFY2(reportSays(QStringLiteral("Sampled every")), qPrintable(reportText()));
+            QVERIFY(panel()->settingsArea()->findChild<QCheckBox*>(QStringLiteral("rfCurrentsShown")) != nullptr);
+            doc->undoStack()->undo();
+            doc->undoStack()->undo();
+            QCOMPARE(doc->fullWave(), before);
+            int images = 0;
+            for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
+                if (!o.image.isNull()) ++images;
+            QCOMPARE(images, 0);
+            QCOMPARE(doc->view()->legend().high, QString::number(most, 'g', 3));
+        }
 
         // The Touchstone: the ports' 2-port at the frequencies solved.
         QString why;

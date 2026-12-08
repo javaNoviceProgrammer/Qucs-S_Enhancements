@@ -1008,8 +1008,9 @@ void RF25Doc::applyModel(const Model& model, bool read)
     const QString layoutBefore = layoutFile();
     // What is hidden alone changed: drawn again, nothing made again - the
     // shapes, the mesh and a solution are as they were.
+    // (So too how the currents are drawn, Results' children.)
     const bool drawnOnly = !read && model.toObject() != a_model.toObject()
-                           && withoutVisibility(model).toObject() == withoutVisibility(a_model).toObject();
+                           && withoutDrawing(model).toObject() == withoutDrawing(a_model).toObject();
     if (drawnOnly) {
         a_model = model;
         a_lastChangeRead = false;
@@ -1951,7 +1952,8 @@ bool sameOverlays(const QList<LayoutView::Overlay>& a, const QList<LayoutView::O
     for (int i = 0; i < a.size(); ++i) {
         const LayoutView::Overlay& x = a.at(i);
         const LayoutView::Overlay& y = b.at(i);
-        if (x.name != y.name || x.line != y.line || x.fill != y.fill || x.width != y.width || x.shapes != y.shapes || x.labels.size() != y.labels.size())
+        if (x.name != y.name || x.line != y.line || x.fill != y.fill || x.width != y.width || x.shapes != y.shapes || x.labels.size() != y.labels.size()
+            || x.image.cacheKey() != y.image.cacheKey() || x.imageAt != y.imageAt)
             return false;
         for (int j = 0; j < x.labels.size(); ++j)
             if (x.labels.at(j).text != y.labels.at(j).text || x.labels.at(j).at != y.labels.at(j).at || x.labels.at(j).towards != y.labels.at(j).towards)
@@ -2117,10 +2119,12 @@ void RF25Doc::showOverlays()
             overlays << overlay;
         }
     }
-    // A full-wave solve's surface current density, each cell filled by how
-    // much of the largest it carries - in decibels over three decades, since
-    // the current crowds at the edges and the driven end and on a linear
-    // scale the rest of a line is all one colour.
+    // A full-wave solve's surface current density, as Results > Current
+    // density says: each cell filled by how much of the largest it carries,
+    // or sampled within the cells and smoothed (currentPicture()) - in
+    // decibels over some decades by default, since the current crowds at the
+    // edges and the driven end and on a linear scale the rest of a line is
+    // all one colour.
     LayoutView::Legend legend;
     a_currentsSaid.clear();
     if (a_showCurrents && a_fullWave && a_fullWave->ok() && a_mesh) {
@@ -2136,52 +2140,169 @@ void RF25Doc::showOverlays()
                           .arg(a_fullWave->frequencies.at(asked) / 1e9, 0, 'g', 6)
                           .arg(a_fullWave->frequencies.at(k) / 1e9, 0, 'g', 6);
         const int port = std::clamp(a_currentsPort, 0, np - 1);
-        // (Driven as a circuit drives it: a source of the port's own
-        //  reference, the other ports ended in theirs. Driven by an ampere
-        //  with the others open, a line's far end is open and shows a
-        //  standing wave that no circuit puts on it.)
-        const QHash<int, double> density = currentDensity(*a_fullWave, k, port, true);
-        double most = 0;
-        for (const double j : density) most = std::max(most, j);
-        if (most > 0) {
-            // (Twenty-four bands, 2.5 dB each: eight looked like steps.)
-            const QList<QColor> ramp = currentRamp(24);
-            const int bands = int(ramp.size());
-            // (The vias' cells in bands of their own, drawn over the metals'
-            //  they stand on.)
-            QList<LayoutView::Overlay> layer(bands), vias(bands);
-            for (int b = 0; b < bands; ++b) {
-                layer[b].fill = vias[b].fill = ramp.at(b);
-                layer[b].name = tr("the current density");
-                vias[b].name = tr("the current round a via");
+        QStringList unread;
+        const CurrentDrawing how = currentDrawingOf(a_model, &unread);
+        // (A hidden layer's currents not drawn, nor a framed one's: its
+        //  outlines alone.)
+        QSet<QString> leftOutSet;
+        for (const MeshCell& c : a_mesh->cells)
+            if (hiddenLayer(c.layer) || framedLayer(c.layer)) leftOutSet.insert(c.layer);
+        QStringList leftOut(leftOutSet.cbegin(), leftOutSet.cend());
+        leftOut.sort();
+        const bool dark = a_view->colors().background.lightness() < 128;
+        CurrentsDrawn& drawn = a_currentsDrawn;
+        if (!(drawn.wave == a_fullWave && drawn.mesh == a_mesh && drawn.k == k && drawn.port == port && drawn.how == how
+              && drawn.leftOut == leftOut && drawn.dark == dark)) {
+            drawn = CurrentsDrawn();
+            drawn.wave = a_fullWave;
+            drawn.mesh = a_mesh;
+            drawn.k = k;
+            drawn.port = port;
+            drawn.how = how;
+            drawn.leftOut = leftOut;
+            drawn.dark = dark;
+            // (Driven as a circuit drives it, by default: a source of the
+            //  port's own reference, the other ports ended in theirs. Driven
+            //  by an ampere with the others open, a line's far end is open
+            //  and shows a standing wave that no circuit puts on it.)
+            const QList<Complex> runs = runCurrentsOf(*a_fullWave, k, port, how.drive == CurrentDrawing::Wave);
+            const QHash<int, CurrentVector> vectors = currentVectorsOf(*a_fullWave, runs);
+            // (A via's current is upright: no x or y of it is drawn.)
+            const bool inPlane = how.quantity == CurrentDrawing::AlongX || how.quantity == CurrentDrawing::AlongY;
+            QHash<int, double> values;
+            double most = 0;
+            for (auto it = vectors.cbegin(); it != vectors.cend(); ++it) {
+                if (it.key() < 0 || it.key() >= a_mesh->cells.size() || leftOutSet.contains(a_mesh->cells.at(it.key()).layer)) continue;
+                const bool via = a_fullWave->viaCells.contains(it.key());
+                if (via && inPlane) continue;
+                const double v = currentValue(*it, how.quantity, how.phase);
+                values.insert(it.key(), v);
+                if (via || !how.sampled()) most = std::max(most, v);
             }
-            for (auto it = density.cbegin(); it != density.cend(); ++it) {
-                if (it.key() < 0 || it.key() >= a_mesh->cells.size() || !(it.value() > 0)) continue;
-                // (A layer hidden, or drawn as its outlines alone: no fill.)
-                const QString& on = a_mesh->cells.at(it.key()).layer;
-                if (hiddenLayer(on) || framedLayer(on)) continue;
-                const double below = 20 * std::log10(it.value() / most);   // dB, at most nought
-                const int b = std::clamp(int(std::floor((below + 60) / 60 * bands)), 0, bands - 1);
-                (a_fullWave->viaCells.contains(it.key()) ? vias : layer)[b].shapes << a_mesh->cells.at(it.key()).outline;
-            }
-            for (const QList<LayoutView::Overlay>* each : {&layer, &vias})
-                for (const LayoutView::Overlay& o : *each)
-                    if (!o.shapes.isEmpty()) overlays << o;
-            const double f = a_fullWave->frequencies.at(k);
-            legend.title = tr("|J|, %1 driven at %2 GHz, A/m").arg(a_fullWave->portNames.at(port)).arg(f / 1e9, 0, 'g', 4);
-            legend.ramp = currentRamp();
-            legend.low = QString::number(most * 1e-3, 'g', 3);
-            legend.high = QString::number(most, 'g', 3);
-            a_currentsSaid = tr("The surface current density at %1 GHz with %2 driven by a wave of a watt from a source of "
-                                "its own %3 Ohm, the other ports ended in theirs: up to %4 A/m, drawn from dark to bright "
-                                "over three decades below that.")
+            CurrentPicture picture;
+            if (how.sampled() || how.arrows) picture = currentPicture(*a_mesh, *a_fullWave, runs, how, leftOutSet);
+            if (how.sampled()) most = std::max(most, picture.most);
+            if (most > 0) {
+                // (Twenty-four bands, 2.5 dB each over three decades, by
+                //  default: eight looked like steps.)
+                const int bands = how.bands > 0 ? how.bands : 256;
+                const QList<QColor> ramp = currentRamp(bands);
+                const double range = 20 * how.decades;
+                const auto bandOf = [&](double v) {
+                    if (!(v > 0)) return -1;
+                    const double t = how.decibels ? (20 * std::log10(v / most) + range) / range : v / most;
+                    return std::clamp(int(std::floor(t * bands)), 0, bands - 1);
+                };
+                // (The vias' cells in bands of their own, drawn over the
+                //  metals' they stand on.)
+                QList<LayoutView::Overlay> layer(bands), vias(bands);
+                for (int b = 0; b < bands; ++b) {
+                    layer[b].fill = vias[b].fill = ramp.at(b);
+                    layer[b].name = tr("the current density");
+                    vias[b].name = tr("the current round a via");
+                }
+                for (auto it = values.cbegin(); it != values.cend(); ++it) {
+                    const bool via = a_fullWave->viaCells.contains(it.key());
+                    if (how.sampled() && !via) continue;
+                    const int b = bandOf(it.value());
+                    if (b < 0) continue;
+                    (via ? vias : layer)[b].shapes << a_mesh->cells.at(it.key()).outline;
+                }
+                // Sampled: each layer a picture of its samples, its first
+                // row the highest y, as it is seen.
+                if (how.sampled()) {
+                    for (const CurrentRaster& r : std::as_const(picture.layers)) {
+                        QImage image(r.width, r.height, QImage::Format_ARGB32);
+                        image.fill(Qt::transparent);
+                        for (int j = 0; j < r.height; ++j) {
+                            auto* row = reinterpret_cast<QRgb*>(image.scanLine(r.height - 1 - j));
+                            for (int i = 0; i < r.width; ++i) {
+                                const float v = r.values.at(qsizetype(j) * r.width + i);
+                                const int b = std::isfinite(v) ? bandOf(v) : -1;
+                                if (b >= 0) row[i] = ramp.at(b).rgba();
+                            }
+                        }
+                        LayoutView::Overlay o;
+                        o.name = tr("the current density");
+                        o.image = image;
+                        o.imageAt = r.box;
+                        drawn.overlays << o;
+                    }
+                }
+                for (const QList<LayoutView::Overlay>* each : {&layer, &vias})
+                    for (const LayoutView::Overlay& o : *each)
+                        if (!o.shapes.isEmpty()) drawn.overlays << o;
+                // Its arrows, where the current is within the scale: dark
+                // under light, so that they read on every colour of it.
+                if (how.arrows && !picture.arrows.isEmpty()) {
+                    const double floor = how.decibels ? most * std::pow(10.0, -how.decades) : most * 0.02;
+                    const double length = 0.75 * picture.spacing;
+                    LayoutView::Overlay under, over;
+                    under.line = QColor(0, 0, 0, 200);
+                    under.fill = under.line;
+                    under.width = 3;
+                    over.line = QColor(255, 255, 255, 230);
+                    over.fill = over.line;
+                    over.width = 1.3;
+                    under.name = over.name = tr("the way the current goes");
+                    for (const CurrentArrow& arrow : std::as_const(picture.arrows)) {
+                        if (arrow.value < floor) continue;
+                        const QPointF tip = arrow.at + arrow.along * (length / 2), tail = arrow.at - arrow.along * (length / 2);
+                        const QPointF across(-arrow.along.y(), arrow.along.x());
+                        const QPointF base = tip - arrow.along * (length * 0.28);
+                        for (LayoutView::Overlay* o : {&under, &over}) {
+                            o->shapes << QPolygonF{tail, base};
+                            o->shapes << QPolygonF{tip, base + across * (length * 0.11), base - across * (length * 0.11)};
+                        }
+                    }
+                    if (!over.shapes.isEmpty()) drawn.overlays << under << over;
+                }
+                const double f = a_fullWave->frequencies.at(k);
+                const QString what = how.quantity == CurrentDrawing::Instant  ? tr("|J| at %1 degrees").arg(how.phase, 0, 'g', 4)
+                                     : how.quantity == CurrentDrawing::AlongX ? tr("|Jx|")
+                                     : how.quantity == CurrentDrawing::AlongY ? tr("|Jy|")
+                                                                              : tr("|J|");
+                drawn.legend.title = tr("%1, %2 driven at %3 GHz, A/m").arg(what, a_fullWave->portNames.at(port)).arg(f / 1e9, 0, 'g', 4);
+                drawn.legend.ramp = currentRamp();
+                drawn.legend.low = how.decibels ? QString::number(most * std::pow(10.0, -how.decades), 'g', 3) : QStringLiteral("0");
+                drawn.legend.high = QString::number(most, 'g', 3);
+                const QString driven = how.drive == CurrentDrawing::Wave
+                                           ? tr("driven by a wave of a watt from a source of its own %1 Ohm, the other ports ended in theirs")
+                                                 .arg(a_fullWave->references.value(port), 0, 'g', 4)
+                                           : tr("driven by an ampere, the other ports open");
+                const QString scale = how.decibels ? tr("drawn from dark to bright over %1 decade(s) below that").arg(how.decades, 0, 'g', 3)
+                                                   : tr("drawn from dark to bright, linearly from nought");
+                drawn.said = tr("The surface current density (%1) at %2 GHz with %3 %4: up to %5 A/m, %6.")
+                                 .arg(what)
                                  .arg(f / 1e9, 0, 'g', 4)
-                                 .arg(a_fullWave->portNames.at(port))
-                                 .arg(a_fullWave->references.at(port), 0, 'g', 4)
-                                 .arg(most, 0, 'g', 3);
-            if (!a_fullWave->viaCells.isEmpty())
-                a_currentsSaid += QLatin1Char(' ') + tr("A via is drawn by its current round its sides, per metre of them.");
+                                 .arg(a_fullWave->portNames.at(port), driven)
+                                 .arg(most, 0, 'g', 3)
+                                 .arg(scale);
+                if (how.sampled()) {
+                    QString within = how.interpolation == CurrentDrawing::Linear
+                                         ? tr("Sampled every %1 µm, each cell linear between the currents across its edges")
+                                     : how.interpolation == CurrentDrawing::Smooth
+                                         ? tr("Sampled every %1 µm, each cell linear between the currents across its edges and "
+                                              "between it and the cells beside it, not out of the metal's edges")
+                                         : tr("Sampled every %1 µm, each cell its own value");
+                    within = within.arg(picture.step, 0, 'g', 3);
+                    if (how.smoothing > 0)
+                        within += tr(", smoothed by a Gaussian of %1 µm within each conductor").arg(how.smoothing, 0, 'g', 3);
+                    drawn.said += QLatin1Char(' ') + within
+                                  + tr(": no finer than the solve, whose cells are %1 µm or so.").arg(a_mesh->cellSize, 0, 'g', 3);
+                }
+                if (!a_fullWave->viaCells.isEmpty())
+                    drawn.said += QLatin1Char(' ')
+                                  + (inPlane ? tr("A via's current is upright: it is not drawn as x or y.")
+                                             : tr("A via is drawn by its current round its sides, per metre of them."));
+                for (const QString& note : std::as_const(picture.notes)) drawn.said += QLatin1Char(' ') + note;
+            }
+            for (const QString& problem : std::as_const(unread)) drawn.said += QLatin1Char(' ') + problem;
+            drawn.said = drawn.said.trimmed();
         }
+        overlays += drawn.overlays;
+        legend = drawn.legend;
+        a_currentsSaid = drawn.said;
         if (!notKept.isEmpty()) a_currentsSaid = a_currentsSaid.isEmpty() ? notKept : notKept + QLatin1Char(' ') + a_currentsSaid;
     }
     // The ports, by their names, over everything: an edge port's face - the

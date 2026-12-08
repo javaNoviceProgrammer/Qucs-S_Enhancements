@@ -256,6 +256,12 @@ public:
             QPointF towards;
         };
         QList<Label> labels;       ///< in the line's colour, over the shapes
+        /// A picture drawn over \a imageAt (µm), under the shapes: its first
+        /// row at the highest y, as it is seen. Smoothed between its pixels
+        /// where it is drawn larger, as a quantity sampled finer than the
+        /// shapes is (the RF 2.5D current density).
+        QImage image;
+        QRectF imageAt;
     };
     void setOverlays(const QList<Overlay>& overlays);
     const QList<Overlay>& overlays() const { return a_overlays; }

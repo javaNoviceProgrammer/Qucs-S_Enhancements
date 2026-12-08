@@ -22,6 +22,7 @@
 #include "multiphysicsdoc.h"
 
 #include <QApplication>
+#include <array>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
@@ -342,6 +343,19 @@ QIcon glyph(const QString& icon)
     else if (icon == QLatin1String("meshdistribution")) letters(QStringLiteral("n"), purple);
     else if (icon == QLatin1String("study") || icon == QLatin1String("stationary")) letters(QStringLiteral("="), gray, true);
     else if (icon == QLatin1String("results")) letters(QStringLiteral("R"), gray);
+    else if (icon == QLatin1String("currents")) {
+        // A current density: three arrows in the colours it is drawn in,
+        // the brightest along the edge where it crowds.
+        const std::array<QColor, 3> shades{QColor(0xfd, 0xe7, 0x25), QColor(0x1f, 0xa1, 0x87), QColor(0x46, 0x32, 0x7e)};
+        for (int i = 0; i < 3; ++i) {
+            const double y = 3.5 + 4.5 * i;
+            p.setPen(QPen(shades[size_t(i)], 1.6));
+            p.drawLine(QPointF(1.5, y), QPointF(12, y));
+            p.setPen(Qt::NoPen);
+            p.setBrush(shades[size_t(i)]);
+            p.drawPolygon(QPolygonF{QPointF(15, y), QPointF(11, y - 2.6), QPointF(11, y + 2.6)});
+        }
+    }
     else if (icon == QLatin1String("optimization")) letters(QStringLiteral("O"), gray);
     else if (icon.startsWith(QLatin1String("opt-"))) {
         // An optimization by its method: a colour of its own and a picture of

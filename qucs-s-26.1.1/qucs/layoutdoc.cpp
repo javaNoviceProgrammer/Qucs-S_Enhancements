@@ -1055,6 +1055,15 @@ void LayoutView::paintOverlays(QPainter& p, const Colors& c, const QList<Overlay
         const double pad = 1.0 / std::max(a_scale, MinScale);
         QVector<QPointF> dots;
         for (const Overlay& overlay : overlays) {
+            if (!overlay.image.isNull() && overlay.imageAt.intersects(seen)) {
+                const QRectF at = QRectF(toPixel(QPointF(overlay.imageAt.left(), overlay.imageAt.bottom())),
+                                         toPixel(QPointF(overlay.imageAt.right(), overlay.imageAt.top())))
+                                      .normalized();
+                p.save();
+                p.setRenderHint(QPainter::SmoothPixmapTransform);
+                p.drawImage(at, overlay.image);
+                p.restore();
+            }
             if (overlay.line.isValid()) p.setPen(QPen(overlay.line, overlay.width));
             else p.setPen(Qt::NoPen);
             p.setBrush(overlay.fill.isValid() ? QBrush(overlay.fill) : QBrush(Qt::NoBrush));

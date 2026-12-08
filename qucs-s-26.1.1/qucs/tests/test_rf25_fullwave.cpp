@@ -17,12 +17,15 @@
  */
 #include <QtTest>
 #include <QElapsedTimer>
+#include <QJsonDocument>
 #include <QRegularExpression>
 #include <QScopeGuard>
 
 #include "rf25/rf25_dense.h"
 #include "rf25/rf25_fast.h"
 #include "rf25/rf25_fullwave.h"
+#include "rf25/rf25_currents.h"
+#include "rf25/rf25_kept.h"
 #include "rf25/rf25_inductance.h"
 #include "rf25/rf25_sparams.h"
 #include "rf25/rf25_edge.h"
@@ -2979,6 +2982,248 @@ private slots:
             qWarning("%s: %d runs over %d cells, S as L D L^T within %.2g of the LU's", c.name, lu.runs, lu.cells, most);
             QVERIFY2(most < 1e-10, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(c.name)).arg(most)));
         }
+    }
+
+    // The current density sampled within the cells (Results > Current
+    // density), on cells and runs made by hand: a row of four 10 µm cells
+    // of one strip, and of another 2 µm beside it.
+    void theCurrentDensitySampledIsTheRunsAndStaysWithinItsConductor()
+    {
+        rf::Mesh mesh;
+        rf::FullWave solved;
+        QList<rf::Complex> runs;
+        for (int strip = 0; strip < 2; ++strip)
+            for (int i = 0; i < 4; ++i) {
+                rf::MeshCell c;
+                c.layer = QStringLiteral("M1");
+                const double y = strip * 12;
+                c.outline = QPolygonF(QRectF(10 * i, y, 10, 10));
+                c.centre = QPointF(10 * i + 5, y + 5);
+                c.area = 100;
+                mesh.cells << c;
+            }
+        // The runs of the first strip: 1, 3 and 5 A/m across its three
+        // edges; the second carries none.
+        const auto run = [&](int a, int b, double density) {
+            rf::Filament f;
+            f.from = mesh.cells.at(a).centre * 1e-6;
+            f.to = mesh.cells.at(b).centre * 1e-6;
+            f.width = 10e-6;
+            solved.geometry << f;
+            solved.ends << QPair<int, int>(a, b);
+            runs << rf::Complex(density * f.width, 0);
+        };
+        run(0, 1, 1);
+        run(1, 2, 3);
+        run(2, 3, 5);
+        run(4, 5, 0);
+
+        // Each cell's vector, of the runs on either side: its magnitude the
+        // density's.
+        const QHash<int, rf::CurrentVector> vectors = rf::currentVectorsOf(solved, runs);
+        QCOMPARE(vectors.value(1).x, rf::Complex(2, 0));
+        QCOMPARE(vectors.value(0).magnitude(), 1.0);
+        QCOMPARE(vectors.value(3).magnitude(), 5.0);
+
+        // Linear: within cell 1 (x 10 to 20) from the 1 A/m across its left
+        // edge to the 3 across its right - each at its run's middle -; cell 0
+        // has a run on one side alone, its value the whole cell over.
+        rf::CurrentDrawing how;
+        how.interpolation = rf::CurrentDrawing::Linear;
+        how.resolution = 1;
+        const rf::CurrentPicture linear = rf::currentPicture(mesh, solved, runs, how);
+        QCOMPARE(linear.layers.size(), 1);
+        const rf::CurrentRaster& r = linear.layers.first();
+        QCOMPARE(r.step, 1.0);
+        QCOMPARE(r.width, 40);
+        QCOMPARE(r.height, 22);
+        const auto at = [&r](double x, double y) {
+            return double(r.values.at(qsizetype((y - r.box.top()) / r.step) * r.width + qsizetype((x - r.box.left()) / r.step)));
+        };
+        for (const double x : {10.5, 13.5, 17.5, 19.5})
+            QVERIFY2(std::abs(at(x, 5.5) - (1 + (x - 10) / 5)) < 1e-5, qPrintable(QStringLiteral("%1: %2").arg(x).arg(at(x, 5.5))));
+        QVERIFY2(std::abs(at(2.5, 1.5) - 1) < 1e-6 && std::abs(at(37.5, 8.5) - 5) < 1e-6, qPrintable(QString::number(at(2.5, 1.5))));
+        QCOMPARE(linear.most, 5.0);
+        // (The gap between the strips no metal.)
+        QVERIFY(std::isnan(at(20.5, 11.5)));
+        // Flat (sampled for its arrows): each cell's own value.
+        how.interpolation = rf::CurrentDrawing::Flat;
+        how.arrows = true;
+        const rf::CurrentPicture flat = rf::currentPicture(mesh, solved, runs, how);
+        const rf::CurrentRaster& fr = flat.layers.first();
+        QCOMPARE(double(fr.values.at(5 * fr.width + 15)), 2.0);
+        QVERIFY(!flat.arrows.isEmpty());
+        for (const rf::CurrentArrow& a : flat.arrows) {
+            if (a.at.y() > 10) QFAIL("an arrow on the strip with no current");
+            QVERIFY2(std::abs(a.along.x() - 1) < 1e-9 && std::abs(a.along.y()) < 1e-9, qPrintable(QString::number(a.along.x())));
+        }
+        // At a quarter turn, Re(J j) is nought: no arrow of any size (the
+        // tab draws none below its scale).
+        how.phase = 90;
+        for (const rf::CurrentArrow& a : rf::currentPicture(mesh, solved, runs, how).arrows) QVERIFY2(a.value < 1e-12, qPrintable(QString::number(a.value)));
+
+        // Smoothed by a Gaussian wider than the gap: within each strip alone.
+        // The first's even 2 A/m stays 2 up to its edges - not dimmed by the
+        // gap beside it -; the second, which carries none, gets none of it.
+        QList<rf::Complex> even = runs;
+        for (int k = 0; k < 3; ++k) even[k] = rf::Complex(2 * 10e-6, 0);
+        how = rf::CurrentDrawing();
+        how.smoothing = 5;
+        how.resolution = 0.5;
+        const rf::CurrentPicture smooth = rf::currentPicture(mesh, solved, even, how);
+        const rf::CurrentRaster& sr = smooth.layers.first();
+        double first = 0, firstLeast = 1e9, second = 0;
+        for (int j = 0; j < sr.height; ++j)
+            for (int i = 0; i < sr.width; ++i) {
+                const float v = sr.values.at(qsizetype(j) * sr.width + i);
+                if (std::isnan(v)) continue;
+                if ((j + 0.5) * sr.step < 10) {
+                    first = std::max(first, double(v));
+                    firstLeast = std::min(firstLeast, double(v));
+                } else {
+                    second = std::max(second, double(v));
+                }
+            }
+        QVERIFY2(std::abs(first - 2) < 1e-4 && std::abs(firstLeast - 2) < 1e-4, qPrintable(QStringLiteral("%1 %2").arg(first).arg(firstLeast)));
+        QVERIFY2(second == 0, qPrintable(QString::number(second)));
+        // And of the vector: smoothed, the ramp of the first strip is less
+        // steep at its middle than linear's, and still within its ends.
+        how.interpolation = rf::CurrentDrawing::Linear;
+        const rf::CurrentPicture ramp = rf::currentPicture(mesh, solved, runs, how);
+        const rf::CurrentRaster& rr = ramp.layers.first();
+        const double left = rr.values.at(qsizetype(10) * rr.width + 1), right = rr.values.at(qsizetype(10) * rr.width + rr.width - 2);
+        QVERIFY2(left > 1 && right < 5 && left < right, qPrintable(QStringLiteral("%1 %2").arg(left).arg(right)));
+
+        // A resolution that would take too many samples: coarsened, and said.
+        how = rf::CurrentDrawing();
+        how.interpolation = rf::CurrentDrawing::Linear;
+        how.resolution = 1e-4;
+        const rf::CurrentPicture fine = rf::currentPicture(mesh, solved, runs, how);
+        qint64 samples = 0;
+        for (const rf::CurrentRaster& l : fine.layers) samples += qint64(l.width) * l.height;
+        QVERIFY2(samples <= rf::kMostCurrentSamples && fine.step > 1e-4, qPrintable(QString::number(samples)));
+        QVERIFY2(fine.notes.join(QLatin1Char(' ')).contains(QStringLiteral("not the 0.0001 µm asked")), qPrintable(fine.notes.join(QLatin1Char(' '))));
+        // A layer left out (hidden): nothing of it.
+        QVERIFY(rf::currentPicture(mesh, solved, runs, how, {QStringLiteral("M1")}).layers.isEmpty());
+
+        // The quantities of a vector.
+        const rf::CurrentVector v{rf::Complex(3, 0), rf::Complex(0, 4)};
+        QCOMPARE(rf::currentValue(v, rf::CurrentDrawing::Magnitude, 0), 5.0);
+        QCOMPARE(rf::currentValue(v, rf::CurrentDrawing::AlongX, 0), 3.0);
+        QCOMPARE(rf::currentValue(v, rf::CurrentDrawing::AlongY, 0), 4.0);
+        QVERIFY(std::abs(rf::currentValue(v, rf::CurrentDrawing::Instant, 0) - 3) < 1e-12);
+        QVERIFY(std::abs(rf::currentValue(v, rf::CurrentDrawing::Instant, 90) - 4) < 1e-12);
+    }
+
+    // Smooth: across the current's way too, between a cell and the one
+    // beside it - two rows of four 10 µm cells touching, 1 A/m along the
+    // lower and 3 along the upper, joined by runs that carry nothing.
+    void smoothTakesTheCellBesideButNotPastTheEdge()
+    {
+        rf::Mesh mesh;
+        rf::FullWave solved;
+        QList<rf::Complex> runs;
+        for (int row = 0; row < 2; ++row)
+            for (int i = 0; i < 4; ++i) {
+                rf::MeshCell c;
+                c.layer = QStringLiteral("M1");
+                c.outline = QPolygonF(QRectF(10 * i, 10 * row, 10, 10));
+                c.centre = QPointF(10 * i + 5, 10 * row + 5);
+                c.area = 100;
+                mesh.cells << c;
+            }
+        const auto run = [&](int a, int b, double density) {
+            rf::Filament f;
+            f.from = mesh.cells.at(a).centre * 1e-6;
+            f.to = mesh.cells.at(b).centre * 1e-6;
+            f.width = 10e-6;
+            solved.geometry << f;
+            solved.ends << QPair<int, int>(a, b);
+            runs << rf::Complex(density * f.width, 0);
+        };
+        for (int i = 0; i < 3; ++i) {
+            run(i, i + 1, 1);
+            run(4 + i, 5 + i, 3);
+        }
+        for (int i = 0; i < 4; ++i) run(i, 4 + i, 0);
+        rf::CurrentDrawing how;
+        how.resolution = 1;
+        const auto valueAt = [&](const rf::CurrentPicture& p, double x, double y) {
+            const rf::CurrentRaster& r = p.layers.first();
+            return double(r.values.at(qsizetype((y - r.box.top()) / r.step) * r.width + qsizetype((x - r.box.left()) / r.step)));
+        };
+        // Linear: each row its own, a step at their edge.
+        how.interpolation = rf::CurrentDrawing::Linear;
+        const rf::CurrentPicture linear = rf::currentPicture(mesh, solved, runs, how);
+        QVERIFY(std::abs(valueAt(linear, 15.5, 9.5) - 1) < 1e-6 && std::abs(valueAt(linear, 15.5, 10.5) - 3) < 1e-6);
+        // Smooth: from the lower row's middle to the upper's, 1 to 3, 2 at
+        // their edge from either side; beyond each middle, toward the
+        // metal's edge, each row's own.
+        how.interpolation = rf::CurrentDrawing::Smooth;
+        const rf::CurrentPicture smooth = rf::currentPicture(mesh, solved, runs, how);
+        for (const double y : {5.5, 7.5, 9.5, 10.5, 12.5, 14.5}) {
+            const double expected = 1 + (y - 5) / 5;
+            QVERIFY2(std::abs(valueAt(smooth, 15.5, y) - expected) < 1e-5, qPrintable(QStringLiteral("%1: %2").arg(y).arg(valueAt(smooth, 15.5, y))));
+        }
+        QVERIFY2(std::abs(valueAt(smooth, 15.5, 0.5) - 1) < 1e-6 && std::abs(valueAt(smooth, 15.5, 19.5) - 3) < 1e-6,
+                 qPrintable(QStringLiteral("%1 %2").arg(valueAt(smooth, 15.5, 0.5)).arg(valueAt(smooth, 15.5, 19.5))));
+    }
+
+    // The Current density node: every model has it under Results, it reads
+    // as it says, and changing it changes nothing a solution stands on.
+    void theCurrentDensityNodeIsReadAndSolvesNothing()
+    {
+        rf::Model m = rf::Model::blank();
+        rf::Node* node = m.root.child(QStringLiteral("rf_results"))->child(QStringLiteral("rf_current_density"));
+        QVERIFY(node != nullptr);
+        QStringList problems;
+        QVERIFY(rf::currentDrawingOf(m, &problems) == rf::CurrentDrawing());
+        QVERIFY(problems.isEmpty());
+        const QByteArray stamp = rf::solveStampOf(m);
+        node->props.insert(QStringLiteral("drive"), QStringLiteral("ampere"));
+        node->props.insert(QStringLiteral("quantity"), QStringLiteral("instant"));
+        node->props.insert(QStringLiteral("phase"), QStringLiteral("45 + 45"));
+        node->props.insert(QStringLiteral("scale"), QStringLiteral("linear"));
+        node->props.insert(QStringLiteral("decades"), QStringLiteral("2"));
+        node->props.insert(QStringLiteral("bands"), QStringLiteral("0"));
+        node->props.insert(QStringLiteral("interpolation"), QStringLiteral("linear"));
+        node->props.insert(QStringLiteral("smoothing"), QStringLiteral("2[um]"));
+        node->props.insert(QStringLiteral("resolution"), QStringLiteral("0.5[um]"));
+        node->props.insert(QStringLiteral("arrows"), true);
+        node->props.insert(QStringLiteral("arrows_across"), QStringLiteral("12"));
+        rf::CurrentDrawing how = rf::currentDrawingOf(m, &problems);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char(' '))));
+        QCOMPARE(how.drive, rf::CurrentDrawing::Ampere);
+        QCOMPARE(how.quantity, rf::CurrentDrawing::Instant);
+        QCOMPARE(how.phase, 90.0);
+        QVERIFY(!how.decibels);
+        QCOMPARE(how.decades, 2.0);
+        QCOMPARE(how.bands, 0);
+        QCOMPARE(how.interpolation, rf::CurrentDrawing::Linear);
+        QVERIFY(std::abs(how.smoothing - 2) < 1e-9 && std::abs(how.resolution - 0.5) < 1e-9);
+        QVERIFY(how.arrows && how.sampled());
+        QCOMPARE(how.arrowsAcross, 12);
+        node->props.insert(QStringLiteral("interpolation"), QStringLiteral("smooth"));
+        QCOMPARE(rf::currentDrawingOf(m).interpolation, rf::CurrentDrawing::Smooth);
+        // Drawn otherwise, solved the same: the stamp a kept solution is
+        // taken by unchanged.
+        QCOMPARE(rf::solveStampOf(m), stamp);
+        // What does not read: said, and its default kept.
+        node->props.insert(QStringLiteral("bands"), QStringLiteral("1"));
+        node->props.insert(QStringLiteral("smoothing"), QStringLiteral("-1[um]"));
+        node->props.insert(QStringLiteral("phase"), QStringLiteral("nothing"));
+        problems.clear();
+        how = rf::currentDrawingOf(m, &problems);
+        QCOMPARE(how.bands, 24);
+        QCOMPARE(how.smoothing, 0.0);
+        QCOMPARE(how.phase, 0.0);
+        QVERIFY2(problems.size() == 3, qPrintable(problems.join(QStringLiteral(" | "))));
+        // A file written before it was: given it, read as before.
+        rf::Model old = rf::Model::blank();
+        old.root.child(QStringLiteral("rf_results"))->children.clear();
+        const std::optional<rf::Model> back = rf::Model::fromJson(QJsonDocument(old.toObject()).toJson());
+        QVERIFY(back && back->root.child(QStringLiteral("rf_results"))->child(QStringLiteral("rf_current_density")) != nullptr);
+        QCOMPARE(rf::solveStampOf(*back), rf::solveStampOf(old));
     }
 
     // The current density drawn on the layout, and the Touchstone written,
