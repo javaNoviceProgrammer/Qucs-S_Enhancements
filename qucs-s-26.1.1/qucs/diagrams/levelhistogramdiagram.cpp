@@ -300,16 +300,10 @@ QStringList LevelHistogramDiagram::summary() const
     return lines;
 }
 
-void LevelHistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
+QRectF LevelHistogramDiagram::summaryBox(const QFontMetricsF& fm, const QStringList& lines) const
 {
-    RectDiagram::paintInFront(painter, colors);
-    const QStringList lines = summary();
-    if (lines.isEmpty()) return;
     // (y down.) On the right, at the top, the middle or the bottom: where
     // the bars reach the least far across.
-    painter->save();
-    painter->setFont(drawnFont(FontRole::Legend, painter->font()));   // (as its box is in its colours)
-    const QFontMetricsF fm(painter->font());
     double width = 0;
     for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
     const double margin = 6.0, boxWidth = width + 8, boxHeight = lines.size() * fm.height() + 6;
@@ -335,7 +329,24 @@ void LevelHistogramDiagram::paintInFront(QPainter* painter, const Colors& colors
         }
     }
     // (Inside the plot: over the axis' numbers it hid them.)
-    const QRectF box(std::max(margin, x2 - margin - boxWidth), top, boxWidth, boxHeight);
+    return QRectF(std::max(margin, x2 - margin - boxWidth), top, boxWidth, boxHeight);
+}
+
+QRectF LevelHistogramDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    const QStringList lines = summary();
+    return lines.isEmpty() ? QRectF() : summaryBox(metricsOf(FontRole::Legend, metrics), lines);
+}
+
+void LevelHistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
+{
+    RectDiagram::paintInFront(painter, colors);
+    const QStringList lines = summary();
+    if (lines.isEmpty()) return;
+    painter->save();
+    painter->setFont(drawnFont(FontRole::Legend, painter->font()));   // (as its box is in its colours)
+    const QFontMetricsF fm(painter->font());
+    const QRectF box = summaryBox(fm, lines);
     painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
     painter->setBrush(colors.of(Part::LegendBackground));
     painter->drawRect(box);

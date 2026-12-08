@@ -84,6 +84,11 @@ public:
   int calcDiagram() override;
   bool takesLimits() const override { return false; }
   QRectF paintedRect(const QFontMetricsF& metrics) const override;
+  QRectF readoutsRect(const QFontMetricsF& metrics) const override;
+  /// The share that passes, as its box says it; empty when it has no band.
+  QString shareText() const;
+  /// Its box, in \a fm (the legend's font's): in the upper left corner.
+  QRectF shareBox(const QFontMetricsF& fm, const QString& text) const;
 
 protected:
   QString extraSaveFields() const override;

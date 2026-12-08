@@ -408,6 +408,20 @@ QStringList BathtubDiagram::summary() const
     return lines;
 }
 
+QRectF BathtubDiagram::summaryBox(const QFontMetricsF& fm, const QStringList& lines) const
+{
+    // (y down.) At the top in the middle, between the walls.
+    double width = 0;
+    for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
+    return QRectF((x2 - width) / 2.0 - 4, -y2 + 4, width + 8, lines.size() * fm.height() + 6);
+}
+
+QRectF BathtubDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    const QStringList lines = direction == Voltage ? voltageSummary() : summary();
+    return lines.isEmpty() ? QRectF() : summaryBox(metricsOf(FontRole::Legend, metrics), lines);
+}
+
 void BathtubDiagram::paintInFront(QPainter* painter, const Colors& colors)
 {
     RectDiagram::paintInFront(painter, colors);
@@ -418,9 +432,7 @@ void BathtubDiagram::paintInFront(QPainter* painter, const Colors& colors)
     painter->save();
     painter->setFont(drawnFont(FontRole::Legend, painter->font()));
     const QFontMetricsF fm(painter->font());
-    double width = 0;
-    for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
-    const QRectF box((x2 - width) / 2.0 - 4, -y2 + 4, width + 8, lines.size() * fm.height() + 6);
+    const QRectF box = summaryBox(fm, lines);
     painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
     painter->setBrush(colors.of(Part::LegendBackground));
     painter->drawRect(box);

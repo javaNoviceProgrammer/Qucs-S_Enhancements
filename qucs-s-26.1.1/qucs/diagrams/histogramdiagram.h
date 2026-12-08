@@ -80,8 +80,14 @@ protected:
   void createAxisLabels() override;
   void paintBehindGraphs(QPainter*) override;
   void paintInFront(QPainter*, const Colors&) override;
+  QRectF readoutsRect(const QFontMetricsF& metrics) const override;
 
 private:
+  /// The statistics' rows, a graph each; none when not shown.
+  QStringList statisticsRows() const;
+  /// Their box, in \a fm (its legend's font's): in the top corner the bars
+  /// reach the least into.
+  QRectF statisticsBox(const QFontMetricsF& fm, const QStringList& rows) const;
   QString shortName(const Graph* graph) const;
   QString statisticText(double value) const;
   QList<Bars> m_bars;

@@ -198,6 +198,20 @@ QStringList SpectrumDiagram::summary() const
     return lines;
 }
 
+QRectF SpectrumDiagram::summaryBox(const QFontMetricsF& fm, const QStringList& lines) const
+{
+    // (y down.) In the upper right corner.
+    double width = 0;
+    for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
+    return QRectF(x2 - width - 12, -y2 + 4, width + 8, lines.size() * fm.height() + 6);
+}
+
+QRectF SpectrumDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    const QStringList lines = summary();
+    return lines.isEmpty() ? QRectF() : summaryBox(metricsOf(FontRole::Legend, metrics), lines);
+}
+
 void SpectrumDiagram::paintInFront(QPainter* painter, const Colors& colors)
 {
     RectDiagram::paintInFront(painter, colors);
@@ -208,9 +222,7 @@ void SpectrumDiagram::paintInFront(QPainter* painter, const Colors& colors)
     painter->save();
     painter->setFont(drawnFont(FontRole::Legend, painter->font()));
     const QFontMetricsF fm(painter->font());
-    double width = 0;
-    for (const QString& l : lines) width = std::max(width, fm.horizontalAdvance(l));
-    const QRectF box(x2 - width - 12, -y2 + 4, width + 8, lines.size() * fm.height() + 6);
+    const QRectF box = summaryBox(fm, lines);
     painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
     painter->setBrush(colors.of(Part::LegendBackground));
     painter->drawRect(box);

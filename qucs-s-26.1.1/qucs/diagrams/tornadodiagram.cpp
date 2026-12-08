@@ -343,24 +343,34 @@ void TornadoDiagram::paintInFront(QPainter* painter, const Colors& colors)
     // (What was left out in the legend's font: it tells what is drawn.)
     painter->setFont(drawnFont(FontRole::Legend, base));
     const QFontMetricsF fm(painter->font());
-    QStringList left;
-    if (m_nothing > 0) left << QObject::tr("%n of 0", nullptr, m_nothing);
-    if (m_smaller > 0) left << QObject::tr("%n smaller", nullptr, m_smaller);
-    if (!m_noData.isEmpty()) left << QObject::tr("%n without data", nullptr, int(m_noData.size()));
-    if (!left.isEmpty()) {
-        const QString text = QObject::tr("not shown: %1").arg(left.join(QStringLiteral(", ")));
+    const QString text = noteText();
+    if (!text.isEmpty()) {
         painter->setPen(colors.of(Part::Text));
         painter->drawText(QPointF(x2 - fm.horizontalAdvance(text), -y2 - 4), text);
     }
     painter->restore();
 }
 
+QString TornadoDiagram::noteText() const
+{
+    QStringList left;
+    if (m_nothing > 0) left << QObject::tr("%n of 0", nullptr, m_nothing);
+    if (m_smaller > 0) left << QObject::tr("%n smaller", nullptr, m_smaller);
+    if (!m_noData.isEmpty()) left << QObject::tr("%n without data", nullptr, int(m_noData.size()));
+    return left.isEmpty() ? QString() : QObject::tr("not shown: %1").arg(left.join(QStringLiteral(", ")));
+}
+
 QRectF TornadoDiagram::paintedRect(const QFontMetricsF& metrics) const
 {
     QRectF r = RectDiagram::paintedRect(metrics);
     const double w = barsWidth(metricsOf(FontRole::YNumbers, metrics));
-    const double note = metricsOf(FontRole::Legend, metrics).height();
-    r |= QRectF(-w - 8, -y2 - note - 6, w + 8 + x2, y2 + note + 6).translated(cx, cy);
+    r |= QRectF(-w - 8, -y2, w + 8 + x2, y2).translated(cx, cy);
+    // The note above it, right-aligned with its frame.
+    if (const QString text = noteText(); !text.isEmpty()) {
+        const QFontMetricsF note = metricsOf(FontRole::Legend, metrics);
+        const double width = note.horizontalAdvance(text);
+        r |= QRectF(x2 - width, -y2 - 4 - note.ascent(), width, note.height()).translated(cx, cy);
+    }
     return r;
 }
 

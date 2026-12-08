@@ -508,6 +508,25 @@ QRectF ContourDiagram::paintedRect(const QFontMetricsF& metrics) const
     return r.united(QRectF(x2, -y2 - numbers.height(), 30 + widest + label.height() + 6, y2 + 2 * numbers.height()).translated(cx, cy));
 }
 
+QString ContourDiagram::shareText() const
+{
+    const double share = passing();
+    if (!std::isfinite(share)) return {};
+    return QObject::tr("passes at %1 % of the points").arg(QString::number(100 * share, 'f', share > 0 && share < 0.01 ? 2 : 0));
+}
+
+QRectF ContourDiagram::shareBox(const QFontMetricsF& fm, const QString& text) const
+{
+    return QRectF(4, -y2 + 4, fm.horizontalAdvance(text) + 8, fm.height() + 4);
+}
+
+QRectF ContourDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    // (The share that passes, in the legend's font.)
+    const QString text = shareText();
+    return text.isEmpty() ? QRectF() : shareBox(metricsOf(FontRole::Legend, metrics), text);
+}
+
 void ContourDiagram::paintInFront(QPainter* painter, const Colors& colors)
 {
     RectDiagram::paintInFront(painter, colors);
@@ -570,16 +589,16 @@ void ContourDiagram::paintInFront(QPainter* painter, const Colors& colors)
     }
     painter->restore();
     // The share that passes, in the upper left corner.
-    const double share = passing();
-    if (std::isfinite(share)) {
+    const QString text = shareText();
+    if (!text.isEmpty()) {
         painter->save();
         painter->setFont(drawnFont(FontRole::Legend, base));
         const QFontMetricsF lm(painter->font());
-        const QString text = QObject::tr("passes at %1 % of the points").arg(QString::number(100 * share, 'f', share > 0 && share < 0.01 ? 2 : 0));
-        const QRectF box(4, -y2 + 4, lm.horizontalAdvance(text) + 8, lm.height() + 4);
+        const QRectF box = shareBox(lm, text);
         painter->setPen(QPen(colors.of(Part::LegendBorder), 1));
         painter->setBrush(colors.of(Part::LegendBackground));
         painter->drawRect(box);
+        const double share = passing();
         painter->setPen(share >= 1.0 ? QColor(0, 120, 0) : share <= 0.0 ? QColor(190, 0, 0) : colors.of(Part::LegendText));
         painter->drawText(QPointF(box.left() + 4, box.top() + 2 + lm.ascent()), text);
         painter->restore();

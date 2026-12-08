@@ -24,6 +24,8 @@
 #include <QToolButton>
 
 #include <cmath>
+#include <complex>
+#include <random>
 
 #include "config.h"
 #include "ink.h"
@@ -34,18 +36,23 @@
 #include "qucscontrol.h"
 #include "schematic.h"
 #include "settings.h"
+#include "diagrams/bathtubdiagram.h"
+#include "diagrams/bodediagram.h"
 #include "diagrams/boxplotdiagram.h"
 #include "diagrams/constellationdiagram.h"
 #include "diagrams/contourdiagram.h"
 #include "diagrams/curvediagram.h"
 #include "diagrams/diagramdialog.h"
 #include "diagrams/diagramfonts.h"
+#include "diagrams/eyediagram.h"
 #include "diagrams/graph.h"
 #include "diagrams/histogramdiagram.h"
+#include "diagrams/levelhistogramdiagram.h"
 #include "diagrams/marker.h"
 #include "diagrams/nicholsdiagram.h"
 #include "diagrams/polardiagram.h"
 #include "diagrams/polezerodiagram.h"
+#include "diagrams/psdiagram.h"
 #include "diagrams/rect3ddiagram.h"
 #include "diagrams/rectdiagram.h"
 #include "diagrams/smithdiagram.h"
@@ -92,12 +99,59 @@ QString writeDataset(const QString& dir)
     s << "</indep>\n<dep z x y>\n";
     for (int j = 0; j < 5; ++j)
         for (int i = 0; i <= 10; ++i) s << std::sin(0.4 * i) * std::cos(0.7 * j) * 10 << "\n";
+    s << "</dep>\n<dep z2 x y>\n";   // (a second map, on the y axis' numbers)
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i <= 10; ++i) s << std::cos(0.3 * i) * std::sin(0.5 * j + 0.2) * 1000 << "\n";
     s << "</dep>\n<dep amplifier_gain x>\n";   // (a long name: a tornado's widest)
     for (int i = 0; i <= 10; ++i) s << 3.0 * (i + 1) << "\n";
     s << "</dep>\n<indep t 256>\n";
     for (int i = 0; i < 256; ++i) s << i * 1e-6 << "\n";
     s << "</indep>\n<dep sig t>\n";
     for (int i = 0; i < 256; ++i) s << std::sin(2 * M_PI * 8 * i / 256.0) + 0.1 * std::sin(2 * M_PI * 16 * i / 256.0) << "\n";
+    s << "</dep>\n";
+    // H over f: three poles (a Bode diagram's crossovers, both margins);
+    // S[i,j] over frequency: a two-port only potentially stable (a Smith
+    // chart's stability circles cross it); rx over time: a noisy NRZ bit
+    // stream, a nanosecond a bit (an eye, a bathtub, a level histogram).
+    const auto complexText = [](std::complex<double> z) {
+        return QString::asprintf("%+.9e%cj%.9e\n", z.real(), z.imag() < 0 ? '-' : '+', std::abs(z.imag()));
+    };
+    s << "<indep f 121>\n";
+    for (int i = 0; i <= 120; ++i) s << std::pow(10.0, i / 24.0) << "\n";
+    s << "</indep>\n<dep H f>\n";
+    for (int i = 0; i <= 120; ++i) {
+        const double f = std::pow(10.0, i / 24.0);
+        const std::complex<double> j(0, 1);
+        s << complexText(1000.0 / ((1.0 + j * f / 10.0) * (1.0 + j * f / 100.0) * (1.0 + j * f / 1000.0)));
+    }
+    s << "</dep>\n<indep frequency 5>\n";
+    for (int i = 0; i < 5; ++i) s << 1e9 * (i + 1) << "\n";
+    s << "</indep>\n";
+    const std::complex<double> sp[4] = {std::polar(0.6, -1.0), std::polar(0.2, 0.7), std::polar(5.0, 1.75), std::polar(0.5, -0.7)};
+    const char* names[4] = {"S[1,1]", "S[1,2]", "S[2,1]", "S[2,2]"};
+    for (int k = 0; k < 4; ++k) {
+        s << "<dep " << names[k] << " frequency>\n";
+        for (int i = 0; i < 5; ++i) s << complexText(sp[k] * std::polar(1.0, -0.05 * i));
+        s << "</dep>\n";
+    }
+    const int perBit = 20, bitCount = 300;
+    s << "<indep time " << perBit * bitCount << ">\n";
+    for (int i = 0; i < perBit * bitCount; ++i) s << QString::number(i * 1e-9 / perBit, 'e', 12) << "\n";
+    s << "</indep>\n<dep rx time>\n";
+    {
+        quint32 reg = 0x7f;   // (PRBS7)
+        std::mt19937 gen(3);
+        std::normal_distribution<double> noise(0.0, 0.02);
+        double level = 0;
+        for (int b = 0; b < bitCount; ++b) {
+            const quint32 bit = ((reg >> 6) ^ (reg >> 5)) & 1u;
+            reg = ((reg << 1) | bit) & 0x7fu;
+            for (int i = 0; i < perBit; ++i) {
+                level += (double(bit) - level) * 0.3;   // (a first-order edge)
+                s << level + noise(gen) << "\n";
+            }
+        }
+    }
     s << "</dep>\n";
     return file;
 }
@@ -190,14 +244,15 @@ QStringList geometryOf(const Diagram* d)
 
 // Each text chosen a font of its own: Times, sizes 20, 22, 24, ... - so
 // that what a text is drawn in tells which it is.
-fonts::Fonts eachItsOwn(const Diagram* d, QMap<int, Role>* sizes = nullptr)
+fonts::Fonts eachItsOwn(const Diagram* d, QMap<int, Role>* sizes = nullptr, bool descending = false)
 {
     fonts::Fonts f;
-    int size = 20;
-    for (Role r : d->fontRoles()) {
+    const QList<Role> roles = d->fontRoles();
+    int size = descending ? 20 + 2 * int(roles.size() - 1) : 20;
+    for (Role r : roles) {
         f.choose(r, QFont("Times New Roman", size));
         if (sizes) sizes->insert(size, r);
-        size += 2;
+        size += descending ? -2 : 2;
     }
     return f;
 }
@@ -219,7 +274,8 @@ int inkRun(const QImage& img, const QRect& area)
     return longest;
 }
 
-// Every text drawn on it, in the font it is drawn in; nothing else kept.
+// Every text drawn on it, in the font and colour it is drawn in, and the
+// boxes filled; nothing else kept. As a screen, or as a printer of \a dpi.
 class TextRecorder : public QPaintDevice
 {
 public:
@@ -227,25 +283,32 @@ public:
         QString text;
         QFont font;
         QRectF place;   ///< where, on the device: its advance by its line's height
+        QColor pen;
     };
     QList<Drawn> drawn;
+    QList<QRectF> filled;   ///< (on the device)
 
-    TextRecorder() : m_engine(this) {}
+    explicit TextRecorder(int dpi = 0) : m_dpi(dpi), m_engine(this) {}
     QPaintEngine* paintEngine() const override { return const_cast<Engine*>(&m_engine); }
+    int dpi() const
+    {
+        static const QImage screen(1, 1, QImage::Format_RGB32);   // (as an image on screen: its resolution)
+        return m_dpi > 0 ? m_dpi : screen.logicalDpiY();
+    }
 
 protected:
     int metric(PaintDeviceMetric m) const override
     {
-        static const QImage screen(1, 1, QImage::Format_RGB32);   // (as an image on screen: its resolution)
+        const int width = 1600 * dpi() / 96, height = 1200 * dpi() / 96;
         switch (m) {
-        case PdmWidth: return 1600;
-        case PdmHeight: return 1200;
-        case PdmWidthMM: return 1600 * 254 / (10 * screen.logicalDpiX());
-        case PdmHeightMM: return 1200 * 254 / (10 * screen.logicalDpiY());
+        case PdmWidth: return width;
+        case PdmHeight: return height;
+        case PdmWidthMM: return width * 254 / (10 * dpi());
+        case PdmHeightMM: return height * 254 / (10 * dpi());
         case PdmDpiX:
-        case PdmPhysicalDpiX: return screen.logicalDpiX();
+        case PdmPhysicalDpiX:
         case PdmDpiY:
-        case PdmPhysicalDpiY: return screen.logicalDpiY();
+        case PdmPhysicalDpiY: return dpi();
         case PdmDepth: return 32;
         case PdmNumColors: return INT_MAX;
         case PdmDevicePixelRatio: return 1;
@@ -264,37 +327,141 @@ private:
         void updateState(const QPaintEngineState& state) override
         {
             if (state.state() & QPaintEngine::DirtyTransform) m_transform = state.transform();
+            if (state.state() & QPaintEngine::DirtyPen) m_pen = state.pen().color();
+            if (state.state() & QPaintEngine::DirtyBrush) m_filling = state.brush().style() != Qt::NoBrush;
         }
         void drawPixmap(const QRectF&, const QPixmap&, const QRectF&) override {}
         void drawImage(const QRectF&, const QImage&, const QRectF&, Qt::ImageConversionFlags) override {}
-        void drawPath(const QPainterPath&) override {}
-        void drawPolygon(const QPointF*, int, PolygonDrawMode) override {}
+        void drawPath(const QPainterPath& path) override
+        {
+            if (m_filling) m_r->filled << m_transform.mapRect(path.boundingRect());
+        }
+        void drawPolygon(const QPointF* points, int count, PolygonDrawMode mode) override
+        {
+            if (m_filling && mode != PolylineMode) m_r->filled << m_transform.mapRect(QPolygonF(QList<QPointF>(points, points + count)).boundingRect());
+        }
+        void drawRects(const QRectF* rects, int count) override
+        {
+            if (m_filling)
+                for (int i = 0; i < count; ++i) m_r->filled << m_transform.mapRect(rects[i]);
+        }
         void drawTextItem(const QPointF& at, const QTextItem& t) override
         {
-            const QFontMetricsF m(t.font());
+            // (Measured as the device draws it: a font in points at its
+            // resolution.)
+            const QFontMetricsF m(t.font(), m_r);
             const QRectF box(at.x(), at.y() - m.ascent(), m.horizontalAdvance(t.text()), m.height());
-            m_r->drawn << Drawn{t.text(), t.font(), m_transform.mapRect(box)};
+            m_r->drawn << Drawn{t.text(), t.font(), m_transform.mapRect(box), m_pen};
         }
         Type type() const override { return QPaintEngine::User; }
 
     private:
         TextRecorder* m_r;
         QTransform m_transform;
+        QColor m_pen;
+        bool m_filling = false;
     };
+    int m_dpi;
     Engine m_engine;
 };
 
-// The texts \a d draws, each with the size of its font, on a painter in the
-// document font.
-QList<TextRecorder::Drawn> textsDrawn(Diagram* d)
+// What \a d draws on a painter in the document font, on screen; or printed
+// at 300 dpi as Schematic::print prints it, not fitted to the page - the
+// document font in its pixels on screen, the painter scaled by as much as
+// they are larger on paper (\a scaled).
+TextRecorder* record(Diagram* d, bool printed = false, double* scaled = nullptr)
 {
-    TextRecorder recorder;
-    QPainter p(&recorder);
-    p.setFont(QucsSettings.font);
+    auto* recorder = new TextRecorder(printed ? 300 : 0);
+    QPainter p(recorder);
+    if (printed) {
+        const double scale =
+            double(QFontInfo(QFont(QucsSettings.font, recorder)).pixelSize()) / double(QFontInfo(QucsSettings.font).pixelSize());
+        if (scaled) *scaled = scale;
+        p.scale(scale, scale);
+        QFont f = QucsSettings.font;
+        f.setPixelSize(QFontInfo(f).pixelSize());
+        p.setFont(f);
+    } else {
+        p.setFont(QucsSettings.font);
+    }
     d->paint(&p);
     p.end();
-    return recorder.drawn;
+    return recorder;
 }
+
+QList<TextRecorder::Drawn> textsDrawn(Diagram* d)
+{
+    std::unique_ptr<TextRecorder> r(record(d));
+    return r->drawn;
+}
+
+// A diagram of each kind with traces that draw its own texts: a marker on
+// a rectangular one's, a contour with a pass band and two maps, a Smith
+// chart with stability circles, ...
+Diagram* makeKind(const QString& kind, const QString& data)
+{
+    if (kind == "rect") {
+        auto* d = rect(data);
+        d->Graphs.at(0)->Markers.append(new Marker(d->Graphs.at(0), 0, 0, 0));
+        return d;
+    }
+    if (kind == "box") return typed<BoxPlotDiagram>(data, {"v", "w"});
+    if (kind == "histogram") return typed<HistogramDiagram>(data, {"v"});
+    if (kind == "tornado") return typed<TornadoDiagram>(data, {"v", "amplifier_gain"});
+    if (kind == "contour") {
+        auto* d = typed<ContourDiagram>(data, {"z", "z2"});
+        d->passMin = -2;
+        d->passMax = 5;
+        return d;
+    }
+    if (kind == "polar") {
+        auto* d = typed<PolarDiagram>(data, {"c"}, 300, 300);
+        d->nyquist = true;
+        return d;
+    }
+    if (kind == "polezero") return typed<PoleZeroDiagram>(data, {"c"});
+    if (kind == "nichols") return typed<NicholsDiagram>(data, {"c"});
+    if (kind == "spectrum") return typed<SpectrumDiagram>(data, {"sig"});
+    if (kind == "constellation") return typed<ConstellationDiagram>(data, {"c"});
+    if (kind == "smith") {
+        auto* d = typed<SmithDiagram>(data, {"S[1,1]"}, 300, 300);
+        d->circles = {SmithDiagram::CircleSpec{SmithDiagram::InputStability, 0}, SmithDiagram::CircleSpec{SmithDiagram::OutputStability, 0}};
+        return d;
+    }
+    if (kind == "table") return typed<TabDiagram>(data, {"v"});
+    if (kind == "timing") return typed<TimingDiagram>(data, {"v"});
+    if (kind == "stacked") {
+        auto* d = typed<StackedDiagram>(data, {"v", "w:0:1", "amplifier_gain:1:1"});
+        d->setPaneCount(2);
+        d->loadGraphData(data);
+        return d;
+    }
+    if (kind == "rect3d") return typed<Rect3DDiagram>(data, {"z:1"});
+    if (kind == "smithpolar") {
+        // (A Smith chart's upper half, on the right axis; a polar chart's
+        // lower.)
+        auto* d = typed<PSDiagram>(data, {"c:1", "c"}, 300, 300);
+        d->Name = QStringLiteral("SP");
+        d->updateGraphData();
+        return d;
+    }
+    if (kind == "curve") return typed<CurveDiagram>(data, {"c"});
+    if (kind == "bode") return typed<BodeDiagram>(data, {"H"});
+    if (kind == "eye" || kind == "bathtub" || kind == "level") {
+        Diagram* d = kind == "eye" ? static_cast<Diagram*>(typed<EyeDiagram>(data, {"rx"}))
+                     : kind == "bathtub" ? static_cast<Diagram*>(typed<BathtubDiagram>(data, {"rx"}))
+                                         : static_cast<Diagram*>(typed<LevelHistogramDiagram>(data, {"rx"}));
+        if (auto* e = dynamic_cast<EyeDiagram*>(d)) e->ui = 1e-9;
+        if (auto* b = dynamic_cast<BathtubDiagram*>(d)) b->ui = 1e-9;
+        if (auto* l = dynamic_cast<LevelHistogramDiagram*>(d)) l->ui = 1e-9;
+        return d;
+    }
+    return nullptr;
+}
+
+const QStringList kKinds{"rect",          "box",   "histogram", "tornado", "contour", "polar",   "polezero",
+                         "nichols",       "spectrum", "constellation", "smith", "table", "timing", "stacked",
+                         "rect3d",        "curve", "bode",      "eye",     "bathtub", "level"};
 
 struct MainGuard {
     explicit MainGuard(QucsApp* app) { QucsMain = app; }
@@ -527,78 +694,78 @@ private slots:
         QVERIFY2(times >= tall, qPrintable(QStringLiteral("timing diagram %1, not %2").arg(times).arg(tall)));
     }
 
-    // Every kind's own texts - a contour's colour scale and lines'
-    // numbers, a tornado's names and values, a box plot's names, the
-    // readouts, the grids' numbers, a polar chart's -1, the markers - in
-    // the fonts chosen, none left in the document font.
+    // Every kind's own texts - a contour's colour scale, its lines'
+    // numbers and its pass band's share, a tornado's names and values, a
+    // box plot's names, the readouts, the readings beside the traces, the
+    // grids' numbers, a polar chart's -1, the markers - in the fonts chosen,
+    // none left in the document font; each in the font of the text it is
+    // (sizes rising and falling: none measured in another's); within what
+    // the kind says it draws; a readout within its box.
     void eachKindDrawsItsTextsInTheirFonts_data()
     {
         QTest::addColumn<QString>("kind");
+        QTest::addColumn<bool>("descending");
         // (Some of its own texts, drawn, and the text each is - a grid's
         // numbers: smaller than the y axis' by \a "smaller".)
         QTest::addColumn<QStringList>("own");
         QTest::addColumn<double>("smaller");
-        QTest::addRow("rect") << "rect" << QStringList{"v=legend", "Fonts=title"} << 1.0;
-        QTest::addRow("box plot") << "box" << QStringList{"v (11)=x_numbers"} << 1.0;
-        QTest::addRow("histogram") << "histogram" << QStringList{"v:  N 11   mean 0.5   =legend"} << 1.0;
-        QTest::addRow("tornado") << "tornado" << QStringList{"amplifier_gain=y_numbers", "not shown: 1 of 0=legend", "3=x_numbers"} << 1.0;
-        QTest::addRow("contour") << "contour" << QStringList{"z=y2_label", "-9.42=y2_numbers"} << 1.0;
-        QTest::addRow("polar") << "polar" << QStringList{"-1=markers"} << 1.0;
-        QTest::addRow("pole-zero") << "polezero" << QStringList{QString::fromUtf8("ζ 0.1=y_numbers")} << 0.8;
-        QTest::addRow("Nichols") << "nichols" << QStringList{"6 dB=y_numbers"} << 0.75;
-        QTest::addRow("spectrum") << "spectrum" << QStringList{"f0=markers", "dBc=y_label", "SNR 55.9 dB  SINAD 20.1 dB=legend"} << 1.0;
-        QTest::addRow("constellation") << "constellation"
-                                       << QStringList{"c: an I with no Q: the traces go in pairs, I then Q=legend"} << 1.0;
-        QTest::addRow("smith") << "smith" << QStringList{"c=y_label"} << 1.0;
-        QTest::addRow("table") << "table" << QStringList{} << 1.0;
-        QTest::addRow("timing") << "timing" << QStringList{} << 1.0;
+        const QList<std::tuple<QString, QStringList, double>> kinds{
+            {"rect", {"v=legend", "Fonts=title"}, 1.0},
+            {"box", {"v (11)=x_numbers"}, 1.0},
+            {"histogram", {"v:  N 11   mean 0.5   =legend"}, 1.0},
+            {"tornado", {"amplifier_gain=y_numbers", "not shown: 1 of 0=legend", "3=x_numbers"}, 1.0},
+            {"contour", {"z=y2_label", "-9.42=y2_numbers", "passes at 51 % of the points=legend"}, 1.0},
+            {"polar", {"-1=markers"}, 1.0},
+            {"polezero", {QString::fromUtf8("ζ 0.1=y_numbers")}, 0.8},
+            {"nichols", {"6 dB=y_numbers"}, 0.75},
+            {"spectrum", {"f0=markers", "dBc=y_label", "SNR 55.9 dB  SINAD 20.1 dB=legend"}, 1.0},
+            {"constellation", {"c: an I with no Q: the traces go in pairs, I then Q=legend"}, 1.0},
+            {"smith", {"input stability=markers", "output stability=markers"}, 1.0},
+            {"table", {}, 1.0},
+            {"timing", {}, 1.0},
+            {"bode", {QString::fromUtf8("PM -33.7°=markers"), "GM -18.3 dB=markers"}, 1.0},
+            {"eye", {"UI 1 ns=legend"}, 1.0},
+            {"bathtub", {"0.945 UI (944.5 ps)=markers", "rx: UI 1 ns, transitions 49 %=legend"}, 1.0},
+            {"level", {"rx: 300 symbols=legend"}, 1.0},
+        };
+        for (const auto& [kind, own, smaller] : kinds)
+            for (const bool descending : {false, true})
+                QTest::addRow("%s, %s", qPrintable(kind), descending ? "falling" : "rising") << kind << descending << own << smaller;
     }
     void eachKindDrawsItsTextsInTheirFonts()
     {
         QFETCH(QString, kind);
+        QFETCH(bool, descending);
         QFETCH(QStringList, own);
         QFETCH(double, smaller);
-        std::unique_ptr<Diagram> d;
-        if (kind == "rect") {
-            d.reset(rect(data));
-            d->Graphs.at(0)->Markers.append(new Marker(d->Graphs.at(0), 0, 0, 0));
-        } else if (kind == "box") d.reset(typed<BoxPlotDiagram>(data, {"v", "w"}));
-        else if (kind == "histogram") d.reset(typed<HistogramDiagram>(data, {"v"}));
-        else if (kind == "tornado") d.reset(typed<TornadoDiagram>(data, {"v", "amplifier_gain"}));
-        else if (kind == "contour") d.reset(typed<ContourDiagram>(data, {"z"}));
-        else if (kind == "polar") {
-            auto* polar = typed<PolarDiagram>(data, {"c"}, 300, 300);
-            polar->nyquist = true;
-            d.reset(polar);
-        } else if (kind == "polezero") d.reset(typed<PoleZeroDiagram>(data, {"c"}));
-        else if (kind == "nichols") d.reset(typed<NicholsDiagram>(data, {"c"}));
-        else if (kind == "spectrum") d.reset(typed<SpectrumDiagram>(data, {"sig"}));
-        else if (kind == "constellation") d.reset(typed<ConstellationDiagram>(data, {"c"}));
-        else if (kind == "smith") d.reset(typed<SmithDiagram>(data, {"c"}, 300, 300));
-        else if (kind == "table") d.reset(typed<TabDiagram>(data, {"v"}));
-        else if (kind == "timing") d.reset(typed<TimingDiagram>(data, {"v"}));
+        std::unique_ptr<Diagram> d(makeKind(kind, data));
         QVERIFY(d);
         QMap<int, Role> sizes;
-        d->setFonts(eachItsOwn(d.get(), &sizes));
+        d->setFonts(eachItsOwn(d.get(), &sizes, descending));
         d->updateGraphData();
-        const QList<TextRecorder::Drawn> drawn = textsDrawn(d.get());
+        std::unique_ptr<TextRecorder> recorded(record(d.get()));
+        const QList<TextRecorder::Drawn>& drawn = recorded->drawn;
         QVERIFY(!drawn.isEmpty());
-        // (All within what it says it draws, each in its font.)
         const QRectF painted = d->paintedRect(QFontMetricsF(QucsSettings.font)).adjusted(-2, -2, 2, 2);
+        const auto roleOfSize = [&](const QFont& f) { return sizes.value(qRound(f.pointSizeF()), Role::None); };
         QStringList texts;
         for (const auto& t : drawn) {
             texts << t.text;
-            // (Not a readout's: no kind counts its readouts' boxes in what
-            // it draws.)
-            if (sizes.value(qRound(t.font.pointSizeF())) == Role::Legend && kind != "rect") continue;
-            QVERIFY2(painted.contains(t.place), qPrintable(QStringLiteral("\"%1\" at %2,%3 %4x%5 not within %6,%7 %8x%9")
-                                                                .arg(t.text)
-                                                                .arg(t.place.x()).arg(t.place.y()).arg(t.place.width()).arg(t.place.height())
-                                                                .arg(painted.x()).arg(painted.y()).arg(painted.width()).arg(painted.height())));
             // (All chosen are Times of 20 points and more; a grid's numbers
             // three quarters of one.)
             QVERIFY2(t.font.pointSizeF() >= 15 && t.font.family() == QFont("Times New Roman").family(),
                      qPrintable(QStringLiteral("\"%1\" in %2").arg(t.text, fonts::fontLabel(t.font))));
+            QVERIFY2(painted.contains(t.place), qPrintable(QStringLiteral("\"%1\" at %2,%3 %4x%5 not within %6,%7 %8x%9")
+                                                                .arg(t.text)
+                                                                .arg(t.place.x()).arg(t.place.y()).arg(t.place.width()).arg(t.place.height())
+                                                                .arg(painted.x()).arg(painted.y()).arg(painted.width()).arg(painted.height())));
+            // A readout's line (the legend's font) within its box, its box
+            // as large as its font; not a tornado's note, which has none.
+            if (roleOfSize(t.font) == Role::Legend && !t.text.startsWith("not shown")) {
+                bool boxed = false;
+                for (const QRectF& box : recorded->filled) boxed = boxed || box.adjusted(-1, -1, 1, 1).contains(t.place);
+                QVERIFY2(boxed, qPrintable(QStringLiteral("\"%1\" outside its box").arg(t.text)));
+            }
         }
         for (const QString& o : own) {
             const QString text = o.section('=', 0, -2);
@@ -609,6 +776,56 @@ private slots:
             QVERIFY2(sizes.value(qRound(size), Role::None) == role,
                      qPrintable(QStringLiteral("\"%1\" in %2, not the %3 font").arg(text, fonts::fontLabel(drawn.at(at).font), fonts::keyOf(role))));
         }
+        if (kind == "contour") {
+            // Its lines' numbers in their axes' numbers' fonts - the map's
+            // (dark) the z axis', the other's the y axis' - none over the
+            // share that passes.
+            const QRectF frame(d->cx, d->cy - d->y2, d->x2, d->y2);
+            QRectF share;
+            for (const auto& t : drawn)
+                if (t.text.startsWith("passes at")) share = t.place;
+            QVERIFY(!share.isNull());
+            int map = 0, other = 0;
+            for (const auto& t : drawn) {
+                const Role role = roleOfSize(t.font);
+                if (!frame.contains(t.place) || (role != Role::RightNumbers && role != Role::YNumbers)) continue;
+                const bool dark = t.pen == QColor(20, 20, 20);
+                (dark ? map : other)++;
+                QVERIFY2(role == (dark ? Role::RightNumbers : Role::YNumbers), qPrintable(t.text));
+                QVERIFY2(!t.place.adjusted(1, 1, -1, -1).intersects(share), qPrintable(t.text + " over the share"));
+            }
+            // (The other map's numbers find room where its font is the
+            // smaller.)
+            QVERIFY2(map > 0 && (other > 0 || descending), qPrintable(QStringLiteral("%1 / %2").arg(map).arg(other)));
+        }
+    }
+
+    // Printed at 300 dpi, each kind's every text as large on paper as on
+    // screen: the painter's scale once, not a font in points scaled again.
+    void everyKindPrintsAsOnScreen_data()
+    {
+        QTest::addColumn<QString>("kind");
+        for (const QString& k : kKinds) QTest::newRow(qPrintable(k)) << k;
+    }
+    void everyKindPrintsAsOnScreen()
+    {
+        QFETCH(QString, kind);
+        std::unique_ptr<Diagram> d(makeKind(kind, data));
+        QVERIFY(d);
+        d->setFonts(eachItsOwn(d.get()));
+        d->updateGraphData();
+        std::unique_ptr<TextRecorder> screen(record(d.get()));
+        double scale = 1;
+        std::unique_ptr<TextRecorder> paper(record(d.get(), true, &scale));
+        QVERIFY2(scale > 2, qPrintable(QString::number(scale)));
+        QCOMPARE(paper->drawn.size(), screen->drawn.size());
+        for (qsizetype i = 0; i < screen->drawn.size(); ++i) {
+            const auto& s = screen->drawn.at(i);
+            const auto& p = paper->drawn.at(i);
+            QCOMPARE(p.text, s.text);
+            QVERIFY2(std::abs(p.place.height() - s.place.height() * scale) <= 0.04 * s.place.height() * scale + 2,
+                     qPrintable(QStringLiteral("\"%1\": %2 on screen, %3 on paper at %4").arg(s.text).arg(s.place.height()).arg(p.place.height()).arg(scale)));
+        }
     }
 
     // The other kinds laid out by their fonts: the document font chosen as
@@ -618,7 +835,7 @@ private slots:
     void otherKindsAreLaidOutByTheirFonts_data()
     {
         QTest::addColumn<QString>("kind");
-        for (const char* k : {"stacked", "smith", "polar", "rect3d", "curve"}) QTest::newRow(k) << QString(k);
+        for (const char* k : {"stacked", "smith", "polar", "smithpolar", "rect3d", "curve"}) QTest::newRow(k) << QString(k);
     }
     void otherKindsAreLaidOutByTheirFonts()
     {
@@ -631,6 +848,7 @@ private slots:
                 return d;
             }
             if (kind == "smith") return typed<SmithDiagram>(data, {"c"}, 300, 300);
+            if (kind == "smithpolar") return makeKind(kind, data);
             if (kind == "polar") return typed<PolarDiagram>(data, {"c"}, 300, 300);
             if (kind == "rect3d") return typed<Rect3DDiagram>(data, {"z:1"});
             return typed<CurveDiagram>(data, {"c"});
@@ -710,6 +928,13 @@ private slots:
                             QVERIFY2(!placeOf(d.get(), l).adjusted(1, 1, -1, -1).intersects(placeOf(d.get(), n).adjusted(1, 1, -1, -1)),
                                      qPrintable(l->s + " / " + n->s));
         }
+        if (kind == "smith" || kind == "polar" || kind == "smithpolar") {
+            // Its numbers below its frame's top (the outer circle's number
+            // lowered by its own size).
+            for (Role r : {Role::XNumbers, Role::YNumbers, Role::RightNumbers})
+                for (const Text* t : textsOf(d.get(), r))
+                    QVERIFY2(placeOf(d.get(), t).top() >= -d->y2 - 5, qPrintable(QStringLiteral("%1 at %2").arg(t->s).arg(placeOf(d.get(), t).top())));
+        }
         if (kind == "polar") {
             // The outer circle open wider for its larger numbers.
             const auto opening = [](const Diagram* p) {
@@ -721,6 +946,78 @@ private slots:
             QVERIFY2(opening(d.get()) > opening(plain.get()), qPrintable(QStringLiteral("%1 / %2").arg(opening(d.get())).arg(opening(plain.get()))));
         }
         if (const QString grabs = qEnvironmentVariable("FONTS_GRABS"); !grabs.isEmpty()) render(d.get()).save(grabs + "/" + kind + ".png");
+    }
+
+    // Stacked panes in fonts of very different sizes: each pane's labels -
+    // large, their glyphs' feet deep - clear of small numbers and at its
+    // middle; the x axis' small label below its large numbers.
+    void stackedPanesStayClearInUnlikeFonts()
+    {
+        std::unique_ptr<Diagram> d(makeKind("stacked", data));
+        auto* stacked = static_cast<StackedDiagram*>(d.get());
+        QFont large("Times New Roman", 56);
+        large.setItalic(true);
+        fonts::Fonts f;
+        f.choose(Role::XNumbers, QFont("Times New Roman", 34));
+        f.choose(Role::XLabel, QFont("Times New Roman", 8));
+        f.choose(Role::YNumbers, QFont("Times New Roman", 8));
+        f.choose(Role::YLabel, large);
+        f.choose(Role::RightNumbers, QFont("Times New Roman", 8));
+        f.choose(Role::RightLabel, large);
+        d->setFonts(f);
+        d->updateGraphData();
+        const auto band = [&d](Role role) {
+            QRectF all;
+            for (const Text* t : textsOf(d.get(), role)) all |= placeOf(d.get(), t);
+            return all.adjusted(1, 1, -1, -1);
+        };
+        QVERIFY(!textsOf(d.get(), Role::RightLabel).isEmpty());
+        QVERIFY(band(Role::XLabel).top() >= band(Role::XNumbers).bottom());
+        QVERIFY(band(Role::YLabel).right() <= band(Role::YNumbers).left());
+        QVERIFY(band(Role::RightLabel).left() >= band(Role::RightNumbers).right());
+        for (Role r : {Role::YLabel, Role::RightLabel})
+            for (const Text* t : textsOf(d.get(), r)) {
+                const double centre = placeOf(d.get(), t).center().y();
+                double nearest = 1e9;
+                for (int i = 0; i < stacked->paneCount(); ++i)
+                    nearest = std::min(nearest, std::abs(centre + stacked->paneBottom(i) + stacked->paneHeight() / 2.0));
+                // (Centred by its ink: within a few pixels of by its advance.)
+                QVERIFY2(nearest <= 6, qPrintable(QStringLiteral("%1: %2 off its pane's middle").arg(t->s).arg(nearest)));
+            }
+    }
+
+    // A readout far larger than the rest still within what a diagram says
+    // it draws: a contour's share wider than its frame, a tornado's note
+    // above it, a legend in a corner larger than its frame.
+    void largeReadoutsAreWithinWhatItDraws_data()
+    {
+        QTest::addColumn<QString>("kind");
+        for (const char* k : {"contour", "tornado", "rect"}) QTest::newRow(k) << QString(k);
+    }
+    void largeReadoutsAreWithinWhatItDraws()
+    {
+        QFETCH(QString, kind);
+        std::unique_ptr<Diagram> d(makeKind(kind, data));
+        if (kind == "rect") {
+            d->x2 = 120;
+            d->y2 = 100;
+        }
+        fonts::Fonts f;
+        f.choose(Role::Legend, QFont("Times New Roman", kind == "contour" ? 44 : 60));
+        if (d->fontRoles().contains(Role::YNumbers)) f.choose(Role::YNumbers, QFont("Times New Roman", 9));
+        d->setFonts(f);
+        d->updateGraphData();
+        const QRectF painted = d->paintedRect(QFontMetricsF(QucsSettings.font)).adjusted(-2, -2, 2, 2);
+        std::unique_ptr<TextRecorder> recorded(record(d.get()));
+        int large = 0;
+        for (const auto& t : recorded->drawn) {
+            if (qRound(t.font.pointSizeF()) < 44) continue;
+            ++large;
+            QVERIFY2(painted.contains(t.place), qPrintable(QStringLiteral("\"%1\" not within").arg(t.text)));
+        }
+        QVERIFY(large > 0);
+        for (const QRectF& box : recorded->filled)
+            if (box.width() > 20) QVERIFY2(painted.contains(box), qPrintable(QStringLiteral("a box %1 wide").arg(box.width())));
     }
 
     // A table laid out by its texts' font: its rows as high as it.

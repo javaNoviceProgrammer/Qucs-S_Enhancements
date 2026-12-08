@@ -331,9 +331,9 @@ void HistogramDiagram::paintBehindGraphs(QPainter* painter)
     painter->restore();
 }
 
-void HistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
+QStringList HistogramDiagram::statisticsRows() const
 {
-    if (!statistics || m_bars.isEmpty() || m_bars.size() != Graphs.size()) return;
+    if (!statistics || m_bars.isEmpty() || m_bars.size() != Graphs.size()) return {};
     const bool limits = std::isfinite(lowerLimit) || std::isfinite(upperLimit);
     QStringList rows;
     for (int i = 0; i < Graphs.size(); ++i) {
@@ -346,11 +346,16 @@ void HistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
         if (b.outside > 0) row += QStringLiteral("   ") + tr("%1 outside the bins").arg(b.outside);
         rows << row;
     }
+    return rows;
+}
 
-    // (In the legend's font, as in its colours.)
-    const QFont font = drawnFont(FontRole::Legend, painter->font());
-    const QFontMetricsF fm(font);
-    const qreal pad = 4.0, swatch = 10.0, gap = 5.0, margin = 6.0;
+namespace {
+const qreal kPad = 4.0, kSwatch = 10.0, kGap = 5.0, kMargin = 6.0;   // (of the statistics' box)
+}
+
+QRectF HistogramDiagram::statisticsBox(const QFontMetricsF& fm, const QStringList& rows) const
+{
+    const qreal pad = kPad, swatch = kSwatch, gap = kGap, margin = kMargin;
     qreal textWidth = 0.0;
     for (const QString& r : rows) textWidth = std::max(textWidth, fm.horizontalAdvance(r));
     const qreal width = pad + swatch + gap + textWidth + pad;
@@ -374,6 +379,25 @@ void HistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
     };
     const qreal right = x2 - margin - width;
     const qreal x = intrusion(margin) < intrusion(right) ? margin : right;
+    return QRectF(x, y, width, height);
+}
+
+QRectF HistogramDiagram::readoutsRect(const QFontMetricsF& metrics) const
+{
+    const QStringList rows = statisticsRows();
+    return rows.isEmpty() ? QRectF() : statisticsBox(metricsOf(FontRole::Legend, metrics), rows);
+}
+
+void HistogramDiagram::paintInFront(QPainter* painter, const Colors& colors)
+{
+    const QStringList rows = statisticsRows();
+    if (rows.isEmpty()) return;
+    // (In the legend's font, as in its colours.)
+    const QFont font = drawnFont(FontRole::Legend, painter->font());
+    const QFontMetricsF fm(font);
+    const QRectF box = statisticsBox(fm, rows);
+    const qreal x = box.x(), y = box.y(), width = box.width(), height = box.height();
+    const qreal pad = kPad, swatch = kSwatch, gap = kGap;
 
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);

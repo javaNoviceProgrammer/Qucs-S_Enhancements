@@ -88,6 +88,8 @@ private:
   /// The bar's row: its band, in its coordinates (y up).
   QRectF rowOf(int k) const;
   double barsWidth(const QFontMetricsF& metrics) const;
+  /// What was left out, as the note above it says it; empty when nothing.
+  QString noteText() const;
   QList<Bar> m_bars;
   int m_nothing = 0, m_smaller = 0;
   QStringList m_noData;

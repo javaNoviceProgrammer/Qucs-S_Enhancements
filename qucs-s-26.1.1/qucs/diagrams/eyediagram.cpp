@@ -527,12 +527,9 @@ QRectF EyeDiagram::boxRect(const QFontMetricsF& metrics) const
     return QRectF(x2 + kBoxGap, -y2, kPad + kSwatch + kSwatchGap + textWidth + kPad, kPad + ls.size() * metrics.height() + kPad);
 }
 
-QRectF EyeDiagram::paintedRect(const QFontMetricsF& metrics) const
+QRectF EyeDiagram::readoutsRect(const QFontMetricsF& metrics) const
 {
-    QRectF r = RectDiagram::paintedRect(metrics);
-    const QRectF box = boxRect(metricsOf(FontRole::Legend, metrics));   // (in the legend's font)
-    if (!box.isNull()) r |= box.translated(cx, cy);
-    return r;
+    return boxRect(metricsOf(FontRole::Legend, metrics));   // (in the legend's font)
 }
 
 int EyeDiagram::brushPixels(const Graph* g, int pixelsWide) const
