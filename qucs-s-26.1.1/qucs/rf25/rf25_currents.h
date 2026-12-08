@@ -24,9 +24,12 @@
  *    crowds there is not spread inwards.
  *
  * and then, where a width is given, smoothed by a Gaussian of it - within
- * each conductor alone (its points that touch, on its layer), so that no
- * current is spread across a gap, and of the vector, so that currents that
- * oppose each other cancel as a probe of that size would read them. Neither
+ * the metal alone: each of its boxes' passes along a row or a column of
+ * points stops at the metal's edge, so it reaches only what the metal
+ * joins, and no current is spread across a gap, between two conductors or
+ * between the turns of one (a meander's, a spiral's) - and of the vector,
+ * so that currents that oppose each other cancel as a probe of that size
+ * would read them. Neither
  * makes the solve finer: a finer mesh does. Smoothing wider than a cell
  * also spreads the current that crowds at a metal's edges, which is real.
  */
@@ -55,9 +58,12 @@ struct CurrentDrawing {
     /// open.
     enum Drive { Wave, Ampere };
     Drive drive = Wave;
-    /// Its magnitude (the peak over a cycle of |J|); |Re(J e^(j phase))|,
+    /// Its magnitude, sqrt(|Jx|^2 + |Jy|^2) - the cells' currentDensity():
+    /// the peak over a cycle where x and y are in phase, above it by up to
+    /// sqrt(2) where they are not (a current that turns round); its peak,
+    /// the largest |Re(J e^(j phase))| over a cycle; |Re(J e^(j phase))|,
     /// the current at that instant; or |Jx|, |Jy| alone.
-    enum Quantity { Magnitude, Instant, AlongX, AlongY };
+    enum Quantity { Magnitude, Instant, AlongX, AlongY, Peak };
     Quantity quantity = Magnitude;
     double phase = 0;            ///< degrees: the instant's, and the arrows'
     bool decibels = true;        ///< on a scale of decibels, else linear
@@ -106,7 +112,8 @@ struct CurrentArrow {
 /// cells but those in \a leftOut - a via's own cells are not sampled (drawn
 /// as their cells) -, and its arrows where it asks for them; \a most the
 /// largest value sampled, and in \a notes what was changed from what it asks
-/// (a resolution coarsened to keep the samples within kMostCurrentSamples).
+/// (a resolution, given or chosen, coarsened to keep the samples within
+/// kMostCurrentSamples).
 struct CurrentPicture {
     QList<CurrentRaster> layers;
     QList<CurrentArrow> arrows;

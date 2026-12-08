@@ -2261,6 +2261,7 @@ void RF25Doc::showOverlays()
                 const QString what = how.quantity == CurrentDrawing::Instant  ? tr("|J| at %1 degrees").arg(how.phase, 0, 'g', 4)
                                      : how.quantity == CurrentDrawing::AlongX ? tr("|Jx|")
                                      : how.quantity == CurrentDrawing::AlongY ? tr("|Jy|")
+                                     : how.quantity == CurrentDrawing::Peak   ? tr("|J|'s peak")
                                                                               : tr("|J|");
                 drawn.legend.title = tr("%1, %2 driven at %3 GHz, A/m").arg(what, a_fullWave->portNames.at(port)).arg(f / 1e9, 0, 'g', 4);
                 drawn.legend.ramp = currentRamp();
@@ -2287,10 +2288,17 @@ void RF25Doc::showOverlays()
                                          : tr("Sampled every %1 µm, each cell its own value");
                     within = within.arg(picture.step, 0, 'g', 3);
                     if (how.smoothing > 0)
-                        within += tr(", smoothed by a Gaussian of %1 µm within each conductor").arg(how.smoothing, 0, 'g', 3);
+                        within += tr(", smoothed by a Gaussian of %1 µm within the metal").arg(how.smoothing, 0, 'g', 3);
                     drawn.said += QLatin1Char(' ') + within
                                   + tr(": no finer than the solve, whose cells are %1 µm or so.").arg(a_mesh->cellSize, 0, 'g', 3);
                 }
+                // (The arrows' own measure: the current at that instant, not
+                //  the colour's - at a phase where it is small, none.)
+                if (how.arrows)
+                    drawn.said += QLatin1Char(' ')
+                                  + tr("The arrows: the way the current goes at %1 degrees, where at that instant it is within "
+                                       "the scale - at a phase where it is small, none, however bright its colour.")
+                                        .arg(how.phase, 0, 'g', 4);
                 if (!a_fullWave->viaCells.isEmpty())
                     drawn.said += QLatin1Char(' ')
                                   + (inPlane ? tr("A via's current is upright: it is not drawn as x or y.")

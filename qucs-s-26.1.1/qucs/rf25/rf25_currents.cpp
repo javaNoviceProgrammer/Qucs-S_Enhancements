@@ -59,19 +59,31 @@ std::vector<int> boxesForGauss(double sigma, int n)
 }
 
 /// \a count values \a stride apart from \a data, blurred by a box of radius
-/// \a r: each the sum of those within r of it (nought beyond the ends).
-void boxSum(float* data, int count, int stride, int r, std::vector<double>& line)
+/// \a r within the metal: each of them where \a metal (as far apart) says
+/// so the mean of those within r of it along the same unbroken run of
+/// metal - a gap stops it, and the run's ends are not dimmed by what lies
+/// past them. Off the metal, left as it is.
+void boxWithin(float* data, const unsigned char* metal, int count, int stride, int r, std::vector<double>& sums)
 {
     if (r < 1 || count < 1) return;
-    line.assign(size_t(count), 0.0);
-    for (int i = 0; i < count; ++i) line[size_t(i)] = data[qsizetype(i) * stride];
-    double sum = 0;
-    for (int i = 0; i <= std::min(r, count - 1); ++i) sum += line[size_t(i)];
-    for (int i = 0; i < count; ++i) {
-        data[qsizetype(i) * stride] = float(sum);
-        const int in = i + r + 1, out = i - r;
-        if (in < count) sum += line[size_t(in)];
-        if (out >= 0) sum -= line[size_t(out)];
+    sums.assign(size_t(count) + 1, 0.0);
+    int i = 0;
+    while (i < count) {
+        if (!metal[qsizetype(i) * stride]) {
+            ++i;
+            continue;
+        }
+        int end = i;
+        while (end < count && metal[qsizetype(end) * stride]) ++end;
+        // [i, end): one run. Its sums from its start, then each the mean of
+        // the run's within r.
+        sums[size_t(i)] = 0;
+        for (int k = i; k < end; ++k) sums[size_t(k) + 1] = sums[size_t(k)] + data[qsizetype(k) * stride];
+        for (int k = i; k < end; ++k) {
+            const int lo = std::max(i, k - r), hi = std::min(end - 1, k + r);
+            data[qsizetype(k) * stride] = float((sums[size_t(hi) + 1] - sums[size_t(lo)]) / (hi - lo + 1));
+        }
+        i = end;
     }
 }
 
@@ -120,6 +132,7 @@ CurrentDrawing currentDrawingOf(const Model& model, QStringList* problems)
     out.quantity = quantity == QLatin1String("instant") ? CurrentDrawing::Instant
                    : quantity == QLatin1String("x")     ? CurrentDrawing::AlongX
                    : quantity == QLatin1String("y")     ? CurrentDrawing::AlongY
+                   : quantity == QLatin1String("peak")  ? CurrentDrawing::Peak
                                                         : CurrentDrawing::Magnitude;
     number(QStringLiteral("phase"), -1e6, 1e6, tr("within a million degrees"), &out.phase);
     out.decibels = textOf(*node, QStringLiteral("scale")) != QLatin1String("linear");
@@ -156,6 +169,13 @@ double currentValue(const CurrentVector& j, CurrentDrawing::Quantity quantity, d
         return std::abs(j.x);
     case CurrentDrawing::AlongY:
         return std::abs(j.y);
+    case CurrentDrawing::Peak: {
+        // |Re(J e^(jt))|^2 = (|Jx|^2 + |Jy|^2)/2 + Re((Jx^2 + Jy^2) e^(2jt))/2,
+        // largest where the second term is |Jx^2 + Jy^2|/2: the ellipse's
+        // half major axis.
+        const double sum = std::norm(j.x) + std::norm(j.y);
+        return std::sqrt(std::max(0.0, 0.5 * (sum + std::abs(j.x * j.x + j.y * j.y))));
+    }
     case CurrentDrawing::Magnitude:
         break;
     }
@@ -302,8 +322,13 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
     const double asked = step;
     for (int i = 0; i < 60 && samplesAt(step) > kMostCurrentSamples; ++i)
         step *= std::max(1.01, std::sqrt(double(samplesAt(step)) / kMostCurrentSamples));
-    if (how.resolution > 0 && step > asked)
-        out.notes << tr("The current density is sampled every %1 µm, not the %2 µm asked: that would take more than %3 samples.")
+    // (Said whether the step was asked or chosen: a thousandth of the
+    //  layout's side over three layers is past the limit too.)
+    if (step > asked)
+        out.notes << (how.resolution > 0
+                          ? tr("The current density is sampled every %1 µm, not the %2 µm asked: that would take more than %3 samples.")
+                          : tr("The current density is sampled every %1 µm, not a thousandth of the layout's side (%2 µm): over its "
+                               "layers that would take more than %3 samples."))
                          .arg(step, 0, 'g', 3)
                          .arg(asked, 0, 'g', 3)
                          .arg(kMostCurrentSamples);
@@ -362,64 +387,26 @@ CurrentPicture currentPicture(const Mesh& mesh, const FullWave& solved, const QL
             channel[2][size_t(s)] = float(v.y.real());
             channel[3][size_t(s)] = float(v.y.imag());
         }
-        // Smoothed: a Gaussian within each conductor - its samples that touch
-        // - of the samples' vectors over the samples' own weight (nought off
-        // the metal), so that nothing spreads across a gap and its edges are
-        // not dimmed by the gap beside them. Three boxes one after another:
-        // a Gaussian to a few per cent, at a cost that does not grow with it.
+        // Smoothed: a Gaussian within the metal, of the samples' vectors.
+        // Three boxes one after another, each along the rows and then the
+        // columns - a Gaussian to a few per cent, at a cost that does not
+        // grow with it -, each pass the mean of the samples within its reach
+        // along the same unbroken run of metal: it reaches only what the
+        // metal joins, so nothing spreads across a gap - between conductors,
+        // or between a meander's turns, which a blur of the plane cancelled
+        // where they carry their currents opposite ways - and the edges are
+        // not dimmed by the gap beside them.
         const double sigma = how.smoothing / step;
         if (how.smoothing > 0 && sigma >= 0.5) {
             const std::vector<int> widths = boxesForGauss(sigma, 3);
-            std::vector<int> label(size_t(n), -1);
-            std::vector<qsizetype> stack;
-            int labels = 0;
-            for (qsizetype start = 0; start < n; ++start) {
-                if (owner[size_t(start)] < 0 || label[size_t(start)] >= 0) continue;
-                // One conductor: its samples, and their box.
-                int x0 = w, x1 = -1, y0 = h, y1 = -1;
-                std::vector<qsizetype> members;
-                stack.assign(1, start);
-                label[size_t(start)] = labels;
-                while (!stack.empty()) {
-                    const qsizetype s = stack.back();
-                    stack.pop_back();
-                    members.push_back(s);
-                    const int x = int(s % w), y = int(s / w);
-                    x0 = std::min(x0, x);
-                    x1 = std::max(x1, x);
-                    y0 = std::min(y0, y);
-                    y1 = std::max(y1, y);
-                    const std::array<std::pair<int, int>, 4> near{{{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}}};
-                    for (const auto& [nx, ny] : near) {
-                        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                        const qsizetype t = qsizetype(ny) * w + nx;
-                        if (owner[size_t(t)] < 0 || label[size_t(t)] >= 0) continue;
-                        label[size_t(t)] = labels;
-                        stack.push_back(t);
-                    }
+            std::vector<unsigned char> metal(size_t(n), 0);
+            for (qsizetype s = 0; s < n; ++s) metal[size_t(s)] = owner[size_t(s)] >= 0 ? 1 : 0;
+            for (std::vector<float>& ch : channel)
+                for (const int width : widths) {
+                    const int r = (width - 1) / 2;
+                    for (int y = 0; y < h; ++y) boxWithin(ch.data() + qsizetype(y) * w, metal.data() + qsizetype(y) * w, w, 1, r, line);
+                    for (int x = 0; x < w; ++x) boxWithin(ch.data() + x, metal.data() + x, h, w, r, line);
                 }
-                const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-                const qsizetype bn = qsizetype(bw) * bh;
-                std::array<std::vector<float>, 5> local;   // the weight, then the channels
-                for (std::vector<float>& l : local) l.assign(size_t(bn), 0.f);
-                for (const qsizetype s : members) {
-                    const qsizetype at = qsizetype(s / w - y0) * bw + (s % w - x0);
-                    local[0][size_t(at)] = 1.f;
-                    for (int k = 0; k < 4; ++k) local[size_t(k + 1)][size_t(at)] = channel[size_t(k)][size_t(s)];
-                }
-                for (std::vector<float>& l : local)
-                    for (const int width : widths) {
-                        const int r = (width - 1) / 2;
-                        for (int y = 0; y < bh; ++y) boxSum(l.data() + qsizetype(y) * bw, bw, 1, r, line);
-                        for (int x = 0; x < bw; ++x) boxSum(l.data() + x, bh, bw, r, line);
-                    }
-                for (const qsizetype s : members) {
-                    const qsizetype at = qsizetype(s / w - y0) * bw + (s % w - x0);
-                    const float weight = local[0][size_t(at)];
-                    for (int k = 0; k < 4; ++k) channel[size_t(k)][size_t(s)] = weight > 0 ? local[size_t(k + 1)][size_t(at)] / weight : 0.f;
-                }
-                ++labels;
-            }
         }
         const auto vectorOf = [&](qsizetype s) {
             return CurrentVector{Complex(channel[0][size_t(s)], channel[1][size_t(s)]), Complex(channel[2][size_t(s)], channel[3][size_t(s)])};

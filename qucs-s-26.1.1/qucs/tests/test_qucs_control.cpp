@@ -3144,6 +3144,28 @@ private slots:
         QVERIFY2(terminals.value("labels").toArray() == QJsonArray::fromStringList({"T1", "T2", "T3", "T4"}) && terminals.value("shapes").toInt() == 4
                      && lines.value("shapes").toInt() == 4,
                  qPrintable(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact))));
+        // The current density drawn as a picture (linear within the cells):
+        // listed with its pictures, not as nothing drawn - a picture has no
+        // shapes.
+        {
+            const QString drawing = m.root.child(QStringLiteral("rf_results"))->child(QStringLiteral("rf_current_density"))->tag;
+            const QJsonObject set = call("rf25_edit", {{"path", ws + "/rf/gsg.qrf25"}, {"action", "set"}, {"node", drawing},
+                                                       {"properties", QJsonObject{{"interpolation", "linear"}}}}, 60000);
+            QVERIFY2(!failed(set), qPrintable(text(set)));
+            // (The currents shown on its tab, as its Currents button does.)
+            auto* tab = dynamic_cast<RF25Doc*>(app->getDoc());
+            QVERIFY(tab != nullptr);
+            tab->setCurrentsShown(true);
+            const auto hide = qScopeGuard([tab] { tab->setCurrentsShown(false); });
+            const QJsonObject again = json(call("show_layout", {{"path", ws + "/rf/gsg.qrf25"}}, 60000)).toObject();
+            int pictures = -1;
+            for (const QJsonValue& o : again.value("overlays").toArray())
+                if (o.toObject().value("name").toString() == QLatin1String("the current density")) pictures = o.toObject().value("pictures").toInt();
+            QVERIFY2(pictures > 0, qPrintable(QString::fromUtf8(QJsonDocument(again).toJson(QJsonDocument::Compact))));
+            const QJsonObject back = call("rf25_edit", {{"path", ws + "/rf/gsg.qrf25"}, {"action", "set"}, {"node", drawing},
+                                                        {"properties", QJsonObject{{"interpolation", "flat"}}}}, 60000);
+            QVERIFY2(!failed(back), qPrintable(text(back)));
+        }
         // Its rulers, as a layout's tab's: placed, said, cleared
         // (refused for a model).
         {

@@ -17,6 +17,7 @@
  */
 #include <QtTest>
 #include <ctime>
+#include <functional>
 #include <tuple>
 #include <QThread>
 #include <QElapsedTimer>
@@ -5820,7 +5821,12 @@ private slots:
             {
                 app->resize(1300, 860);
                 doc->showAll();
-                QCoreApplication::processEvents();
+                // (Settled: the window's layout can take a few turns of the
+                //  loop after a resize, and the two grabs are compared.)
+                for (int i = 0; i < 6; ++i) {
+                    QCoreApplication::processEvents();
+                    QTest::qWait(30);
+                }
                 const QImage with = doc->view()->grab().toImage();
                 const QList<qucs_s::layout::LayoutView::Overlay> drawn = doc->view()->overlays();
                 QList<qucs_s::layout::LayoutView::Overlay> bare = drawn;
@@ -5863,7 +5869,8 @@ private slots:
             QVERIFY2(doc->view()->legend().title.startsWith(QStringLiteral("|Jx|")), qPrintable(doc->view()->legend().title));
             grab(QStringLiteral("rf25-currents-sampled"));
             QVERIFY2(doc->currentsSaid().contains(QStringLiteral("each cell linear between the currents across its edges"))
-                         && doc->currentsSaid().contains(QStringLiteral("smoothed by a Gaussian of 10 µm")),
+                         && doc->currentsSaid().contains(QStringLiteral("smoothed by a Gaussian of 10 µm within the metal"))
+                         && doc->currentsSaid().contains(QStringLiteral("The arrows: the way the current goes at 0 degrees")),
                      qPrintable(doc->currentsSaid()));
             // (Its page says so too, and has the drive's row.)
             panel()->selectNode(drawing->tag);
@@ -5878,6 +5885,80 @@ private slots:
                 if (!o.image.isNull()) ++images;
             QCOMPARE(images, 0);
             QCOMPARE(doc->view()->legend().high, QString::number(most, 'g', 3));
+        }
+        // Drawn cell by cell on another scale, in other colours, of another
+        // drive, at another frequency, with a layer hidden: each cell in the
+        // band its value puts it in, and each change drawn - not the
+        // drawing before it kept.
+        {
+            const rf::Node* drawing = doc->model().root.child(QStringLiteral("rf_results"))->child(QStringLiteral("rf_current_density"));
+            const int undoFrom = doc->undoStack()->index();
+            // (The bands' cells in order, as drawn; and as the cells' values
+            //  put them.)
+            const auto drawnBands = [&] {
+                QList<int> out;
+                for (const qucs_s::layout::LayoutView::Overlay& o : doc->view()->overlays())
+                    if (o.name == QStringLiteral("the current density") && o.fill.isValid() && o.image.isNull()) out << int(o.shapes.size());
+                return out;
+            };
+            const auto bandsOf = [](const QHash<int, double>& cells, int bands, bool decibels, double decades) {
+                double top = 0;
+                for (const double j : cells) top = std::max(top, j);
+                QVector<int> counts(bands, 0);
+                for (const double j : cells) {
+                    if (!(j > 0)) continue;
+                    const double t = decibels ? (20 * std::log10(j / top) + 20 * decades) / (20 * decades) : j / top;
+                    ++counts[std::clamp(int(std::floor(t * bands)), 0, bands - 1)];
+                }
+                QList<int> out;
+                for (const int c : counts)
+                    if (c > 0) out << c;
+                return out;
+            };
+            const QHash<int, double> waveCells = rf::currentDensity(*w, 0, 1, true), ampereCells = rf::currentDensity(*w, 0, 1, false);
+            QCOMPARE(drawnBands(), bandsOf(waveCells, 24, true, 3));
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("scale"), QStringLiteral("linear")); },
+                                  QStringLiteral("linear")));
+            QCOMPARE(drawnBands(), bandsOf(waveCells, 24, false, 3));
+            QVERIFY(drawnBands() != bandsOf(waveCells, 24, true, 3));
+            QCOMPARE(doc->view()->legend().low, QStringLiteral("0"));
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("bands"), QStringLiteral("0")); },
+                                  QStringLiteral("continuous")));
+            QCOMPARE(drawnBands(), bandsOf(waveCells, 256, false, 3));
+            // (Driven by an ampere, the other ports open: its own cells and
+            //  its own largest.)
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("drive"), QStringLiteral("ampere")); },
+                                  QStringLiteral("ampere")));
+            double ampereMost = 0;
+            for (const double j : ampereCells) ampereMost = std::max(ampereMost, j);
+            QCOMPARE(doc->view()->legend().high, QString::number(ampereMost, 'g', 3));
+            QVERIFY(doc->view()->legend().high != QString::number(most, 'g', 3));
+            QCOMPARE(drawnBands(), bandsOf(ampereCells, 256, false, 3));
+            QVERIFY2(doc->currentsSaid().contains(QStringLiteral("driven by an ampere")), qPrintable(doc->currentsSaid()));
+            // (Its peak: named so.)
+            QVERIFY(doc->editNode(drawing->tag, [](rf::Node& n) { n.props.insert(QStringLiteral("quantity"), QStringLiteral("peak")); },
+                                  QStringLiteral("peak")));
+            QVERIFY2(doc->view()->legend().title.startsWith(QStringLiteral("|J|'s peak, P2")), qPrintable(doc->view()->legend().title));
+            // (Another frequency of the same port.)
+            doc->setCurrentsOf(1, 2);
+            QVERIFY2(doc->view()->legend().title.contains(QStringLiteral("P2 driven at 5 GHz")), qPrintable(doc->view()->legend().title));
+            doc->setCurrentsOf(1, 0);
+            QVERIFY2(doc->view()->legend().title.contains(QStringLiteral("P2 driven at 1 GHz")), qPrintable(doc->view()->legend().title));
+            // (Its layers hidden: none of it drawn; shown, drawn again.)
+            QStringList hideable;
+            std::function<void(const rf::Node&)> collect = [&](const rf::Node& n) {
+                if (doc->canHide(n.tag)) hideable << n.tag;
+                for (const rf::Node& c : n.children) collect(c);
+            };
+            collect(doc->model().root);
+            QVERIFY(!hideable.isEmpty());
+            for (const QString& tag : std::as_const(hideable)) doc->setVisibility(tag, RF25Doc::Visibility::Hidden);
+            QVERIFY2(drawnBands().isEmpty() && doc->view()->legend().isEmpty(), qPrintable(doc->view()->legend().title));
+            QVERIFY(doc->showAllLayers());
+            QCOMPARE(drawnBands(), bandsOf(ampereCells, 256, false, 3));
+            doc->undoStack()->setIndex(undoFrom);
+            QCOMPARE(drawnBands(), bandsOf(waveCells, 24, true, 3));
+            QCOMPARE(doc->fullWave(), w);
         }
 
         // The Touchstone: the ports' 2-port at the frequencies solved.
