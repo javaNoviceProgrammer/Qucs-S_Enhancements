@@ -16,8 +16,10 @@
 
 #include "rf25/rf25_optimize.h"
 #include "rf25/rf25_fullwave.h"
+#include "rf25/rf25_hfss.h"
 
 #include <QJsonDocument>
+#include <QTemporaryDir>
 
 namespace rf = qucs_s::rf25;
 namespace fem = qucs_s::fem;
@@ -481,6 +483,21 @@ private slots:
         const QString into75 = rf::touchstoneOf(*wave, 75, {});
         const rf::Complex g(0.2, 0);
         QVERIFY2(std::abs(s11At(into75, 0) - (kept - g) / (1.0 - g * kept)) < 1e-10, qPrintable(into75));
+        // rf25_compare takes the same S: the point against its own files,
+        // 0 Hz among their frequencies, nothing apart - of Z, S11 at 0 Hz
+        // is 1 - 6e-12, 0.01 from the kept.
+        QTemporaryDir dir;
+        for (const auto& [name, text] : {std::pair{QStringLiteral("p50.s1p"), into50}, std::pair{QStringLiteral("p75.s1p"), into75}}) {
+            const QString path = QDir(dir.path()).filePath(name);
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(text.toUtf8());
+            f.close();
+            const rf::SCompared same = rf::compareWithTouchstone(*wave, path);
+            QVERIFY2(same.ok(), qPrintable(name + QStringLiteral(": ") + same.problem));
+            QVERIFY2(same.frequencies.size() == 2 && same.frequencies.first() == 0, qPrintable(name));
+            QVERIFY2(same.worst < 1e-9, qPrintable(name + QStringLiteral(": ") + QString::number(same.worst)));
+        }
         // No S kept: S of its Z.
         wave->s.clear();
         const QString ofZ = rf::touchstoneOf(*wave, 50, {});

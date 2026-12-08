@@ -80,7 +80,6 @@
 #include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_static.h"
 #include "rf25settings.h"
-#include "qucscontrol_p.h"
 #include "settings.h"
 #include "rf25panel.h"
 #include "schematic.h"
@@ -4951,28 +4950,57 @@ private slots:
         w.frequencies = {10e9, 20e9};
         w.zSolved = {{}, {}};
         w.gain = 0.0064;
-        w.gainAt = 20e9;
+        // (Not at the top of the sweep: the frequency where it gives back
+        //  most, not the last.)
+        w.gainAt = 10e9;
         w.solvedGain = 0;
         w.trlCalibrated = true;
         const QString trl = RF25Doc::passivityNote(w);
-        QVERIFY2(trl.contains(QStringLiteral("calibrated by TRL, at 20 GHz")) && trl.contains(QStringLiteral("standards"))
+        QVERIFY2(trl.contains(QStringLiteral("calibrated by TRL, at 10 GHz")) && trl.contains(QStringLiteral("standards"))
                      && !trl.contains(QStringLiteral("strips")),
                  qPrintable(trl));
         QString of;
-        QCOMPARE(qucs_s::control::reciprocalWithin(w, &of), 1e-4);
+        QCOMPARE(rf::reciprocalWithin(w, &of), 1e-4);
         QVERIFY2(of.contains(QStringLiteral("TRL calibration's standards")) && !of.contains(QStringLiteral("strips")), qPrintable(of));
+        // The tab's line holds it to the same: S apart by 1.8e-5 is
+        // reciprocal, within 1e-4 and of what - not "Not reciprocal - look
+        // at the ports and the mesh", as at a dense solve's 1e-9.
+        w.asymmetry = 1.8e-5;
+        const QString within = RF25Doc::reciprocityNote(w);
+        QVERIFY2(within.startsWith(QStringLiteral("Reciprocal: S is symmetric to 1.8e-05 of its largest term, within 0.0001"))
+                     && within.contains(QStringLiteral("TRL calibration's standards")),
+                 qPrintable(within));
+        w.asymmetry = 3e-4;
+        const QString beyond = RF25Doc::reciprocityNote(w);
+        QVERIFY2(beyond.startsWith(QStringLiteral("Not reciprocal: S is asymmetric by 0.0003")) && beyond.contains(QStringLiteral("beyond the 0.0001")),
+                 qPrintable(beyond));
+        w.asymmetry = 0;
         // (De-embedded by strips: they are named.)
         w.trlCalibrated = false;
         const QString strips = RF25Doc::passivityNote(w);
         QVERIFY2(strips.contains(QStringLiteral("de-embedded")) && strips.contains(QStringLiteral("calibration strips"))
                      && !strips.contains(QStringLiteral("TRL")),
                  qPrintable(strips));
-        QCOMPARE(qucs_s::control::reciprocalWithin(w, &of), 1e-4);
+        QCOMPARE(rf::reciprocalWithin(w, &of), 1e-4);
         QVERIFY2(of.contains(QStringLiteral("strips")) && !of.contains(QStringLiteral("TRL")), qPrintable(of));
         // (Neither: passive, or not, as solved.)
         w.zSolved.clear();
-        QVERIFY(RF25Doc::passivityNote(w).startsWith(QStringLiteral("Not passive: at 20 GHz")));
-        QCOMPARE(qucs_s::control::reciprocalWithin(w, &of), 1e-9);
+        QVERIFY(RF25Doc::passivityNote(w).startsWith(QStringLiteral("Not passive: at 10 GHz")));
+        QCOMPARE(rf::reciprocalWithin(w, &of), 1e-9);
+        // (Solved dense and not calibrated: 1.8e-5 is not reciprocal, the
+        //  ports and the mesh to look at; and 1e-10 is, said as before.)
+        w.asymmetry = 1.8e-5;
+        QVERIFY2(RF25Doc::reciprocityNote(w) == QStringLiteral("Not reciprocal: Z is asymmetric by 1.8e-05 of its largest term - look at the ports and the mesh."),
+                 qPrintable(RF25Doc::reciprocityNote(w)));
+        w.asymmetry = 1e-10;
+        QVERIFY2(RF25Doc::reciprocityNote(w) == QStringLiteral("Reciprocal: Z is symmetric to 1e-10 of its largest term."), qPrintable(RF25Doc::reciprocityNote(w)));
+        // (Compressed: within ten times its tolerance.)
+        w.compressed = true;
+        w.tolerance = 1e-6;
+        w.asymmetry = 5e-6;
+        QVERIFY2(RF25Doc::reciprocityNote(w).startsWith(QStringLiteral("Reciprocal: Z is symmetric to 5e-06 of its largest term, within 1e-05 - the compressed")),
+                 qPrintable(RF25Doc::reciprocityNote(w)));
+        w.compressed = false;
         w.gain = 0;
         QVERIFY(RF25Doc::passivityNote(w).startsWith(QStringLiteral("Passive:")));
     }

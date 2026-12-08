@@ -229,7 +229,7 @@ QJsonObject fullWaveAnswer(const RF25Doc& model, const FullWave& w, double asked
     };
     const double sAsymmetry = sAsymmetryOf(w.s);
     QString withinWhy;
-    const double within = qucs_s::control::reciprocalWithin(w, &withinWhy);
+    const double within = qucs_s::rf25::reciprocalWithin(w, &withinWhy);
     checks.insert(QStringLiteral("reciprocal"), sAsymmetry <= within);
     checks.insert(QStringLiteral("reciprocal within"), within);
     checks.insert(QStringLiteral("reciprocal within, of"), withinWhy);
@@ -410,33 +410,6 @@ QString noFullWaveSolve(const RF25Doc& model)
 }
 
 } // namespace
-
-double qucs_s::control::reciprocalWithin(const FullWave& w, QString* of)
-{
-    // (Within what the answer can hold it to: a dense solve's rounding; a
-    //  compressed one's tolerance and GMRES's residual, ten times; and a
-    //  de-embedding's, its strips and the structure's own feed differing
-    //  in the fourth place - a de-embedded two-port read "reciprocal:
-    //  false" at 1.8e-5, held to a dense solve's 1e-9.)
-    double within = 1e-9;
-    QStringList why{QStringLiteral("a dense solve's rounding")};
-    if (w.compressed) {
-        within = std::max(within, 10 * std::max(w.tolerance, w.residual));
-        why = QStringList{QStringLiteral("the compressed solve's tolerance and residual, ten times")};
-    }
-    if (!w.zSolved.isEmpty()) {
-        // (A dense solve's rounding is nothing beside it: not named.)
-        if (!w.compressed) why.clear();
-        within = std::max(within, 1e-4);
-        // (TRL has no strips: its standards, solved apart, and the
-        //  structure's own fixtures.)
-        why << (w.trlCalibrated
-                    ? QStringLiteral("a TRL calibration's standards, solved apart, and the structure's own fixtures, which differ in the fourth place")
-                    : QStringLiteral("a de-embedding's strips and the structure's own feed, which differ in the fourth place"));
-    }
-    if (of != nullptr) *of = why.join(QStringLiteral("; "));
-    return within;
-}
 
 QJsonObject qucs_s::control::fullWaveReturnsJson(const FullWave& w, int p)
 {

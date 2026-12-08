@@ -405,6 +405,10 @@ public:
     /// Its line of whether \a w is passive: as solved, and where it was
     /// de-embedded or calibrated by TRL, what that leaves.
     static QString passivityNote(const qucs_s::rf25::FullWave& w);
+    /// Its line of whether \a w is reciprocal: held to what rf25_solve holds
+    /// it to (rf25::reciprocalWithin()), and above a dense solve's rounding,
+    /// what of.
+    static QString reciprocityNote(const qucs_s::rf25::FullWave& w);
     /// The loop's inductance as last solved, or null: nothing solved, the
     /// model changed since, or it has not the two ports a loop wants.
     std::shared_ptr<const qucs_s::rf25::Inductance> inductance() const { return a_inductance; }

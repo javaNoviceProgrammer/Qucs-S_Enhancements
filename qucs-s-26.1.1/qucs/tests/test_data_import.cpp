@@ -503,12 +503,28 @@ private slots:
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("is 0 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
         d = read(write("negative.s2p", "# Hz S RI R -25\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("is -25 Ohm, where a reference is above nought")), qPrintable(d.notes.join(QLatin1Char(' '))));
-        // And a whole file still reads, with its points counted.
+        // No finite number is none either: "R nan", "R inf", a port's "inf".
+        // Each said, among the cautions - which say nothing of what is fine.
+        d = read(write("nan.s2p", "# Hz S RI R nan\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"));
+        QVERIFY2(d.cautions.join(QLatin1Char(' ')).contains(QStringLiteral("is nan Ohm, where a reference is above nought and finite")),
+                 qPrintable(d.notes.join(QLatin1Char(' '))));
+        d = read(write("inf.s2p", "# Hz S RI R inf\n1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"));
+        QVERIFY2(d.cautions.join(QLatin1Char(' ')).contains(QStringLiteral("is inf Ohm, where a reference is above nought and finite")),
+                 qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY(std::isinf(d.references.value(0)));
+        d = read(write("infref.s2p", v2Points("[Reference] 50 inf\n")));
+        QVERIFY2(d.cautions.join(QLatin1Char(' ')).contains(QStringLiteral("Port 2's reference impedance is inf Ohm, where a reference is above nought and finite")),
+                 qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY(!d.cautions.join(QLatin1Char(' ')).contains(QStringLiteral("Port 1's")));
+        // And a whole file still reads, with its points counted - noted, no
+        // caution: nothing in it is wrong.
         d = read(write("whole.s2p", "# Hz S RI R 50\n"
                                      "1e9 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n"
                                      "2e9 0.11 0.21 0.31 0.41 0.51 0.61 0.71 0.81\n"));
         QCOMPARE(find(d, "frequency")->re, (QVector<double>{1e9, 2e9}));
         QVERIFY2(d.notes.join(QLatin1Char(' ')).contains(QStringLiteral("2 point(s)")), qPrintable(d.notes.join(QLatin1Char(' '))));
+        QVERIFY2(d.cautions.isEmpty(), qPrintable(d.cautions.join(QLatin1Char(' '))));
+        QCOMPARE(d.references, (QList<double>{50, 50}));
     }
 
     // What a CSV's header says, and

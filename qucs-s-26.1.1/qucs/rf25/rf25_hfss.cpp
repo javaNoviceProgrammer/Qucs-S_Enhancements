@@ -1781,8 +1781,9 @@ SCompared compareWithTouchstone(const FullWave& solved, const QString& path, con
     QList<double> references;
     for (const int k : std::as_const(map)) references << fileReferences.value(k - 1, 50);
     for (int p = 0; p < references.size(); ++p)
-        if (!(references.at(p) > 0) || !std::isfinite(references.at(p))) {
-            out.problem = tr("%1 gives port %2 a reference of %3 Ohm, where a reference is above nought: its S cannot be compared.")
+        if (!(references.at(p) > 0 && std::isfinite(references.at(p)))) {
+            out.problem = tr("%1 gives port %2 a reference of %3 Ohm, where a reference is above nought and finite: its S "
+                             "cannot be compared.")
                               .arg(QFileInfo(path).fileName()).arg(map.at(p)).arg(references.at(p));
             return out;
         }
@@ -1793,9 +1794,11 @@ SCompared compareWithTouchstone(const FullWave& solved, const QString& path, con
     for (const double r : std::as_const(fileReferences)) fileSame = fileSame && r == fileReferences.first();
     out.notes << (fileSame ? tr("Compared every port into %1 Ohm, as its file says.").arg(references.first())
                            : tr("Compared each port into its own reference, as its file says."));
-    // (What the reader said of the file - a unit not given, a [Reference]
-    //  not one a port -: said here too.)
-    for (const QString& note : std::as_const(data.notes)) out.notes << tr("Its reading: %1").arg(note);
+    // (What the reader warned of in the file - a unit not given, a
+    //  [Reference] not one a port -: said here too, after the file's name.
+    //  Not what it only says the file holds: the ports and the points.)
+    for (const QString& caution : std::as_const(data.cautions))
+        out.notes << tr("%1: %2").arg(QFileInfo(path).fileName(), caution);
 
     // At each frequency of the solve the file reaches: between its points, in
     // magnitude and in angle, which a phase's rotation asks for.
