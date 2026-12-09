@@ -29,6 +29,11 @@ namespace {
 
 constexpr double Degrees = 180.0 / M_PI;
 
+// Where a plural snap's count goes ("the left edges of 3 ..."): a character
+// no name holds. (Its "%1", filled by arg() after the names were, took the
+// count into a cell or layer named with a %1 or a %0.)
+const QChar CountMark(0xfffc);
+
 double dot(QPointF a, QPointF b) { return a.x() * b.x() + a.y() * b.y(); }
 
 /// The tab's names for the layers while a reading is made (readStrokes()'s
@@ -87,10 +92,17 @@ double distanceTo(const Near& n, QPointF point)
     return d;
 }
 
-/// A shape or a text, once: where it is defined and which copy, placed.
+/// A shape or a text, once: where it is defined and which copy, placed -
+/// its offset to the last digit (written to six, two copies of an array
+/// 0.07 µm apart 20 mm out were one).
 QString keyOf(const Found& f)
 {
-    return QStringLiteral("%1 %2 %3 %4 %5 %6").arg(f.cell).arg(f.shape).arg(f.label).arg(f.copy).arg(f.transform.dx()).arg(f.transform.dy());
+    return QStringLiteral("%1 %2 %3 %4 %5 %6")
+        .arg(f.cell)
+        .arg(f.shape)
+        .arg(f.label)
+        .arg(f.copy)
+        .arg(QString::number(f.transform.dx(), 'g', 17), QString::number(f.transform.dy(), 'g', 17));
 }
 
 /// What a reading of a layout gathers: the shapes by layer, the texts, the
@@ -139,18 +151,20 @@ struct Gathered {
 void eachPlaced(const Layout& layout, int cell, const QRectF& region, const std::function<void(int, const QRectF&)>& each)
 {
     const Cell& c = layout.cells.at(cell);
-    for (const Instance& inst : c.instances) {
-        if (inst.cell < 0) continue;
+    instancesMeeting(c, region, [&](int i) {
+        const Instance& inst = c.instances.at(i);
+        if (inst.cell < 0) return true;
         const QRectF one = inst.transform().mapRect(layout.cells.at(inst.cell).bounds);
         if (inst.repetition < 0) {
             if (one.intersects(region)) each(inst.cell, one);
-            continue;
+            return true;
         }
         c.repetitions.at(inst.repetition).forEach(one, region, [&each, &inst, &one](QPointF off) {
             each(inst.cell, one.translated(off));
             return true;
         });
-    }
+        return true;
+    });
 }
 
 /// The placements \a point lies in, into \a g.
@@ -605,7 +619,7 @@ markup::Snaps snapsNear(const Layout& layout, const Query& base, const QList<Nea
             Named& n = seen[key];
             if (!stem.isEmpty() && n.stem == stem && !n.shapes.contains(shape)) {
                 n.shapes.insert(shape);
-                (across ? snaps.xs : snaps.ys)[n.index].what = many.arg(n.shapes.size());
+                (across ? snaps.xs : snaps.ys)[n.index].what = QString(many).replace(CountMark, QString::number(n.shapes.size()));
             }
             return;
         }
@@ -680,7 +694,7 @@ markup::Snaps snapsNear(const Layout& layout, const Query& base, const QList<Nea
                         }
                         add(across, v, QStringLiteral("the %1 edge of the %2 %3%4").arg(side, layer, kind, where), pass,
                             QStringLiteral("%1|%2|%3|%4").arg(side, layer, kind, in),
-                            QStringLiteral("the %1 edges of %2 %3 %4s%5").arg(side, QStringLiteral("%1"), layer, kind, where), shape);
+                            QStringLiteral("the %1 edges of %2 %3 %4s%5").arg(side, CountMark, layer, kind, where), shape);
                     }
                 }
             }

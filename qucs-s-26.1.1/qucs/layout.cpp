@@ -69,6 +69,39 @@ QRectF solid(const QRectF& r)
     return r.adjusted(-dx, -dy, dx, dy);
 }
 
+// Whether \a region holds half of \a bounds or more: then going through
+// all of a cell is quicker than its index (a view fitted to it took the
+// index's way, half as fast again).
+bool mostOf(const QRectF& region, const QRectF& bounds)
+{
+    const double w = std::min(region.right(), bounds.right()) - std::max(region.left(), bounds.left());
+    const double h = std::min(region.bottom(), bounds.bottom()) - std::max(region.top(), bounds.top());
+    return w > 0 && h > 0 && w * h >= 0.5 * bounds.width() * bounds.height();
+}
+
+// The indices of a cell's shapes, texts or placements that may meet a
+// region, in order: from its index, or all of them - when it has none, or
+// the region holds most of the cell (\a all: mostOf()).
+class Near
+{
+public:
+    Near(const BoxTree* tree, qsizetype count, const QRectF& region, bool all) : a_count(count)
+    {
+        a_all = all || tree == nullptr || tree->size() != quint32(count);
+        if (!a_all) tree->query(region, a_ids);
+    }
+    qsizetype size() const { return a_all ? a_count : qsizetype(a_ids.size()); }
+    int operator[](qsizetype k) const { return a_all ? int(k) : int(a_ids[std::size_t(k)]); }
+
+private:
+    qsizetype a_count;
+    bool a_all = true;
+    std::vector<quint32> a_ids;
+};
+
+// A cell's parts with fewer than this many are gone through, not indexed.
+constexpr qsizetype IndexedFrom = 64;
+
 struct Box {
     double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
     bool empty = true;
@@ -503,6 +536,33 @@ void finish(Layout& layout)
         if (layout.cells[a].depth != layout.cells[b].depth) return layout.cells[a].depth > layout.cells[b].depth;
         return layout.cells[a].name < layout.cells[b].name;
     });
+    // A cell of many shapes, texts or placements indexed by where they are,
+    // with all their copies - the boxes its drawing and its searches test.
+    for (Cell& cell : layout.cells) {
+        if (cell.shapes.size() < IndexedFrom && cell.labels.size() < IndexedFrom && cell.instances.size() < IndexedFrom) continue;
+        auto index = std::make_shared<CellIndex>();
+        std::vector<QRectF> boxes;
+        if (cell.shapes.size() >= IndexedFrom) {
+            boxes.reserve(std::size_t(cell.shapes.size()));
+            for (const Shape& sh : std::as_const(cell.shapes))
+                boxes.push_back(sh.repetition >= 0 ? cell.repetitions.at(sh.repetition).extent(sh.bounds) : sh.bounds);
+            index->shapes = BoxTree(boxes);
+        }
+        if (cell.labels.size() >= IndexedFrom) {
+            boxes.clear();
+            for (const Label& l : std::as_const(cell.labels)) {
+                const QRectF at(l.origin, QSizeF(0, 0));
+                boxes.push_back(l.repetition >= 0 ? cell.repetitions.at(l.repetition).extent(at) : at);
+            }
+            index->labels = BoxTree(boxes);
+        }
+        if (cell.instances.size() >= IndexedFrom) {
+            boxes.clear();
+            for (const Instance& inst : std::as_const(cell.instances)) boxes.push_back(inst.bounds);
+            index->instances = BoxTree(boxes);
+        }
+        cell.index = std::move(index);
+    }
 }
 
 } // namespace
@@ -613,6 +673,116 @@ QTransform Instance::transform() const
     t.scale(magnification, magnification);
     if (mirrored) t.scale(1, -1);
     return t;
+}
+
+// ----------------------------------------------------------------------
+// Where a cell's shapes, texts and placements are
+
+namespace {
+
+// A sort key of a box's middle, a NaN's 0 (std::sort needs an order).
+double middle(double a, double b)
+{
+    const double m = a / 2 + b / 2;
+    return std::isnan(m) ? 0.0 : m;
+}
+
+} // namespace
+
+BoxTree::BoxTree(const std::vector<QRectF>& boxes)
+{
+    a_count = quint32(boxes.size());
+    // A box of NaNs meets nothing: left out, as meets() leaves it.
+    std::vector<quint32> items;
+    items.reserve(boxes.size());
+    for (quint32 i = 0; i < a_count; ++i) {
+        const QRectF& b = boxes[i];
+        if (std::isnan(b.left()) || std::isnan(b.right()) || std::isnan(b.top()) || std::isnan(b.bottom())) continue;
+        items.push_back(i);
+    }
+    // Packed bottom up, Sort-Tile-Recursive: the boxes by their middles'
+    // x in vertical slices, each by y, Fanout to a node; the nodes alike.
+    struct Entry {
+        double x1, y1, x2, y2;
+        quint32 id;
+    };
+    std::vector<Entry> entries;
+    entries.reserve(items.size());
+    for (quint32 i : items) {
+        const QRectF& b = boxes[i];
+        entries.push_back({std::min(b.left(), b.right()), std::min(b.top(), b.bottom()), std::max(b.left(), b.right()), std::max(b.top(), b.bottom()), i});
+    }
+    bool leaves = true;
+    while (leaves || entries.size() > 1) {
+        const std::size_t n = entries.size();
+        const std::size_t nodes = (n + Fanout - 1) / Fanout;
+        const std::size_t slices = std::max<std::size_t>(1, std::size_t(std::ceil(std::sqrt(double(nodes)))));
+        const std::size_t perSlice = slices * Fanout;
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return middle(a.x1, a.x2) < middle(b.x1, b.x2); });
+        for (std::size_t s = 0; s < n; s += perSlice)
+            std::sort(entries.begin() + std::ptrdiff_t(s), entries.begin() + std::ptrdiff_t(std::min(n, s + perSlice)),
+                      [](const Entry& a, const Entry& b) { return middle(a.y1, a.y2) < middle(b.y1, b.y2); });
+        std::vector<Node> level;
+        level.reserve(nodes);
+        std::vector<Entry> up;
+        up.reserve(nodes);
+        // (A node's children: the next level down's [first, first + count) -
+        // the leaves' in a_order.)
+        std::vector<quint32> below;
+        below.reserve(n);
+        for (const Entry& e : entries) below.push_back(e.id);
+        for (std::size_t first = 0; first < n; first += Fanout) {
+            const std::size_t last = std::min(n, first + Fanout);
+            Node node{entries[first].x1, entries[first].y1, entries[first].x2, entries[first].y2, quint32(first), quint32(last - first)};
+            for (std::size_t k = first + 1; k < last; ++k) {
+                node.x1 = std::min(node.x1, entries[k].x1);
+                node.y1 = std::min(node.y1, entries[k].y1);
+                node.x2 = std::max(node.x2, entries[k].x2);
+                node.y2 = std::max(node.y2, entries[k].y2);
+            }
+            up.push_back({node.x1, node.y1, node.x2, node.y2, quint32(level.size())});
+            level.push_back(node);
+        }
+        if (leaves) {
+            a_order = std::move(below);
+        } else {
+            // (The level below put in the order its parents take it.)
+            std::vector<Node>& lower = a_levels.back();
+            std::vector<Node> sorted;
+            sorted.reserve(lower.size());
+            for (quint32 id : below) sorted.push_back(lower[id]);
+            lower = std::move(sorted);
+        }
+        a_levels.push_back(std::move(level));
+        entries = std::move(up);
+        leaves = false;
+        if (n <= Fanout) break;
+    }
+}
+
+void BoxTree::query(const QRectF& region, std::vector<quint32>& out) const
+{
+    if (a_levels.empty()) return;
+    const double x1 = std::min(region.left(), region.right()), x2 = std::max(region.left(), region.right());
+    const double y1 = std::min(region.top(), region.bottom()), y2 = std::max(region.top(), region.bottom());
+    const auto meetsNode = [&](const Node& n) { return n.x1 <= x2 && x1 <= n.x2 && n.y1 <= y2 && y1 <= n.y2; };
+    const std::size_t start = out.size();
+    // (level, node) pairs still to look into, the top level's first.
+    std::vector<std::pair<int, quint32>> going;
+    const int top = int(a_levels.size()) - 1;
+    for (quint32 k = 0; k < quint32(a_levels[std::size_t(top)].size()); ++k) going.push_back({top, k});
+    while (!going.empty()) {
+        const auto [level, k] = going.back();
+        going.pop_back();
+        const Node& node = a_levels[std::size_t(level)][k];
+        if (!meetsNode(node)) continue;
+        if (level == 0) {
+            for (quint32 j = node.first; j < node.first + node.count; ++j) out.push_back(a_order[j]);
+        } else {
+            for (quint32 j = node.first; j < node.first + node.count; ++j) going.push_back({level - 1, j});
+        }
+    }
+    std::sort(out.begin() + std::ptrdiff_t(start), out.end());
 }
 
 // ----------------------------------------------------------------------
@@ -989,7 +1159,12 @@ public:
         if (!invertible) return;
         const QRectF vis = inverse.mapRect(O.device);
         const double s = std::sqrt(std::abs(T.determinant()));
-        for (const Shape& sh : cell.shapes) {
+        // (What is in sight: from the cell's index, unless all of it is.)
+        const bool whole = mostOf(vis, cell.bounds);
+        const CellIndex* index = cell.index.get();
+        const Near nearShapes(index != nullptr ? &index->shapes : nullptr, cell.shapes.size(), vis, whole);
+        for (qsizetype k = 0; k < nearShapes.size(); ++k) {
+            const Shape& sh = cell.shapes.at(nearShapes[k]);
             if (!visible(sh.layer)) continue;
             const auto put = [&](QPointF off) -> bool {
                 const QRectF b = sh.bounds.translated(off);
@@ -1040,10 +1215,17 @@ public:
             if (!r.forEach(sh.bounds, vis, put)) return;
         }
         if (O.labels) {
-            for (const Label& l : cell.labels) {
-                if (!visible(l.layer) || texts.size() >= 5000) continue;
+            const Near nearLabels(index != nullptr ? &index->labels : nullptr, cell.labels.size(), vis, whole);
+            for (qsizetype k = 0; k < nearLabels.size(); ++k) {
+                const Label& l = cell.labels.at(nearLabels[k]);
+                if (!visible(l.layer)) continue;
+                // (Texts beyond the 5000th in sight left out: said - the
+                // drawing in part, as with the shapes' budget.)
                 const auto put = [&](QPointF off) -> bool {
-                    if (texts.size() >= 5000) return false;
+                    if (texts.size() >= 5000) {
+                        stats.incomplete = true;
+                        return false;
+                    }
                     texts.append({T.map(l.origin + off), l.text});
                     stats.labels++;
                     return true;
@@ -1056,7 +1238,9 @@ public:
                 }
             }
         }
-        for (const Instance& inst : cell.instances) {
+        const Near nearInstances(index != nullptr ? &index->instances : nullptr, cell.instances.size(), vis, whole);
+        for (qsizetype k = 0; k < nearInstances.size(); ++k) {
+            const Instance& inst = cell.instances.at(nearInstances[k]);
             if (inst.cell < 0 || !meets(inst.bounds, vis)) continue;
             const Cell& child = L.cells.at(inst.cell);
             if (child.bounds.isNull() && child.shapes.isEmpty() && child.labels.isEmpty() && child.instances.isEmpty()) continue;
@@ -1551,7 +1735,12 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
             vis = solid(inverse.mapRect(query.region));
         }
         const auto inSight = [&](const QRectF& r) { return everywhere || meets(r, vis); };
-        for (int i = 0; going && i < cell.shapes.size(); ++i) {
+        // (What is in the region: from the cell's index, unless all of it is.)
+        const bool whole = everywhere || mostOf(vis, cell.bounds);
+        const CellIndex* index = cell.index.get();
+        const Near nearShapes(index != nullptr ? &index->shapes : nullptr, cell.shapes.size(), vis, whole);
+        for (qsizetype k = 0; going && k < nearShapes.size(); ++k) {
+            const int i = nearShapes[k];
             const Shape& sh = cell.shapes.at(i);
             if (!wanted(sh.layer)) continue;
             if (sh.repetition < 0) {
@@ -1565,7 +1754,9 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
             });
         }
         if (query.labels) {
-            for (int i = 0; going && i < cell.labels.size(); ++i) {
+            const Near nearLabels(index != nullptr ? &index->labels : nullptr, cell.labels.size(), vis, whole);
+            for (qsizetype k = 0; going && k < nearLabels.size(); ++k) {
+                const int i = nearLabels[k];
                 const Label& l = cell.labels.at(i);
                 if (!wanted(l.layer)) continue;
                 const QRectF at(l.origin, QSizeF(0, 0));
@@ -1582,7 +1773,9 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
             }
         }
         if (level < std::min(query.depth, MaxLevels)) {
-            for (const Instance& inst : cell.instances) {
+            const Near nearInstances(index != nullptr ? &index->instances : nullptr, cell.instances.size(), vis, whole);
+            for (qsizetype k = 0; k < nearInstances.size(); ++k) {
+                const Instance& inst = cell.instances.at(nearInstances[k]);
                 if (!going) break;
                 if (inst.cell < 0 || !inSight(inst.bounds)) continue;
                 const QTransform it = inst.transform();
@@ -1598,6 +1791,13 @@ void search(const Layout& layout, const Query& query, const std::function<bool(c
         via.removeLast();
     };
     visit(query.cell, QTransform(), 0);
+}
+
+void instancesMeeting(const Cell& cell, const QRectF& region, const std::function<bool(int)>& each)
+{
+    const Near near(cell.index ? &cell.index->instances : nullptr, cell.instances.size(), region, mostOf(region, cell.bounds));
+    for (qsizetype k = 0; k < near.size(); ++k)
+        if (const int i = near[k]; meets(cell.instances.at(i).bounds, region) && !each(i)) return;
 }
 
 quint64 copyAt(const Repetition& r, QPointF off)
@@ -1658,7 +1858,10 @@ void placements(const Layout& layout, const Query& query, int placed, const std:
             }
             vis = solid(inverse.mapRect(query.region));
         }
-        for (int i = 0; going && i < cell.instances.size(); ++i) {
+        const Near nearInstances(cell.index ? &cell.index->instances : nullptr, cell.instances.size(), vis,
+                                 everywhere || mostOf(vis, cell.bounds));
+        for (qsizetype k = 0; going && k < nearInstances.size(); ++k) {
+            const int i = nearInstances[k];
             const Instance& inst = cell.instances.at(i);
             if (inst.cell < 0 || inst.cell >= n) continue;
             const bool here = inst.cell == placed;

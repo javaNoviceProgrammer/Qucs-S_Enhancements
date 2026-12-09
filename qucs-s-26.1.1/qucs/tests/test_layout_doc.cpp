@@ -763,6 +763,460 @@ private slots:
         QCOMPARE(seen, 12);
     }
 
+    void aTabIsNotFreedUnderItsOwnDialog()
+    {
+        // Every document closed while the tab's cross-section dialog is up
+        // (a tool's close_document, quitting): the tab freed under it, and
+        // with it the dialog - its call's own, on the stack - freed twice.
+        // Freed once the call has returned.
+        QPointer<LayoutDoc> doc = open(path("sample.gds"));
+        QVERIFY(doc);
+        doc->view()->addRuler(QLineF(0, 0.3, 30, 0.3));
+        bool closed = false, inside = false;
+        QTimer::singleShot(0, app, [this, &closed, &inside, doc] {
+            QWidget* dialog = QApplication::activeModalWidget();
+            inside = dialog != nullptr && doc && doc->inADialog();
+            closed = app->closeAllFiles();
+            if (dialog) qobject_cast<QDialog*>(dialog)->reject();
+        });
+        doc->crossSectionFromRuler();
+        QVERIFY(closed);
+        QVERIFY(inside);
+        QVERIFY(doc);   // (still there: its call ran on)
+        QTRY_VERIFY(!doc);
+    }
+
+    void aNameWithAnAmpersandIsShownWholeInAMenu()
+    {
+        // The top cell "R&D": the canvas's menu offered "Show RD", the &
+        // taken for a shortcut's mark.
+        {
+            gdstk::Library lib = {};
+            lib.init("AMP", 1e-6, 1e-9);
+            gdstk::Cell* leaf = newCell(lib, "LEAF");
+            addRectangle(leaf, {0, 0}, {5, 5}, 1);
+            gdstk::Cell* top = newCell(lib, "R&D");
+            place(top, leaf, {0, 0});
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("amp.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        LayoutDoc* doc = open(path("amp.gds"));
+        QVERIFY(doc);
+        doc->showCell(doc->layout()->cellIndex("LEAF"));
+        LayoutView* view = doc->view();
+        const QPoint at = view->mapToGlobal(QPoint(2, 2));
+        QPointer<QMenu> menu = menu_owner_close::menuUp([view, at] { emit view->menuRequested(at); });
+        QVERIFY(menu != nullptr);
+        QStringList entries;
+        for (QAction* a : menu->actions()) entries << a->text();
+        menu->close();
+        QVERIFY2(entries.contains("Show R&&D"), qPrintable(entries.join(", ")));
+        closeAll();
+    }
+
+    void aRightClickOnAShapeOffersToZoomToIt()
+    {
+        // Nothing selected, a right click on a shape selects it: its menu has
+        // Zoom to the Selection too (selected after the menu was made, it
+        // had not).
+        LayoutDoc* doc = open(path("sample.gds"));
+        QVERIFY(doc);
+        LayoutView* view = doc->view();
+        view->showRegion(QRectF(8, -2, 6, 4));
+        QVERIFY(!view->selection());
+        const QPoint at = view->mapToGlobal(view->toPixel(QPointF(11, 0.3)).toPoint());
+        QPointer<QMenu> menu = menu_owner_close::menuUp([view, at] { emit view->menuRequested(at); });
+        QVERIFY(menu != nullptr);
+        QVERIFY(view->selection());
+        QStringList entries;
+        for (QAction* a : menu->actions()) entries << a->text();
+        menu->close();
+        QVERIFY2(entries.contains("Zoom to the Selection"), qPrintable(entries.join(", ")));
+        closeAll();
+    }
+
+    void theInfoLineSaysAgainWhatItSaidOnceTheStrokesAreKept()
+    {
+        // The pen's strokes that cannot be written beside the layout: said in
+        // the info line; written again, the line said nothing at all, not
+        // what the layout has.
+        writeSample(path("kept.gds"), false);
+        LayoutDoc* doc = open(path("kept.gds"));
+        QVERIFY(doc);
+        const QString usual = doc->infoLabel()->text();
+        QVERIFY2(usual.startsWith("3 cells"), qPrintable(usual));
+        markup::Stroke stroke;
+        stroke.on = QStringLiteral("TOP");
+        stroke.points = {QPointF(0, 0), QPointF(5, 5)};
+        stroke.width = 1;
+        stroke.color = Qt::red;
+        doc->view()->addRuler(QLineF(0, 0, 3, 4));
+        doc->view()->keepDrawingIn(path("no_such_folder/kept.gds.drawings"), false);
+        doc->view()->addStroke(stroke);
+        QVERIFY2(doc->infoLabel()->text().contains("cannot be kept"), qPrintable(doc->infoLabel()->text()));
+        // Copied meanwhile: the ruler, not the warning.
+        doc->copySelection();
+        QVERIFY2(QApplication::clipboard()->text().startsWith("Ruler: 5 µm"), qPrintable(QApplication::clipboard()->text()));
+        doc->view()->keepDrawingIn(path("kept.gds.drawings"), false);
+        QVERIFY2(doc->infoLabel()->text().startsWith("Ruler: 5 µm"), qPrintable(doc->infoLabel()->text()));
+        doc->view()->clearRulers();
+        QCOMPARE(doc->infoLabel()->text(), usual);
+        closeAll();
+    }
+
+    void theInfoLineSaysWhenTheDrawingIsInPart()
+    {
+        // An array of 300 × 300 cells of 200 small boxes each: 18 million
+        // shapes, past the CPU's budget with cells of 3 pixels in sight. The
+        // info line said "drawn in part" a step behind - decided before the
+        // new view was drawn: kept once zoomed in, missing once zoomed out.
+        {
+            gdstk::Library lib = {};
+            lib.init("PART", 1e-6, 1e-9);
+            gdstk::Cell* tile = newCell(lib, "TILE");
+            for (int k = 0; k < 200; ++k) addRectangle(tile, {(k % 15) * 0.065, (k / 15) * 0.07}, {(k % 15) * 0.065 + 0.04, (k / 15) * 0.07 + 0.04}, 1);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            gdstk::Reference* r = place(top, tile, {0, 0});
+            r->repetition.type = gdstk::RepetitionType::Rectangular;
+            r->repetition.columns = 300;
+            r->repetition.rows = 300;
+            r->repetition.spacing = gdstk::Vec2{1, 1};
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("part.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        LayoutDoc* doc = open(path("part.gds"));
+        QVERIFY(doc);
+        LayoutView* view = doc->view();
+        view->resize(1000, 800);
+        view->fit();
+        view->picture();
+        QVERIFY(view->drawnInPart());
+        QVERIFY2(doc->infoLabel()->text().contains("drawn in part"), qPrintable(doc->infoLabel()->text()));
+        view->setView(QPointF(150, 150), 40);
+        view->picture();
+        QVERIFY(!view->drawnInPart());
+        QVERIFY2(!doc->infoLabel()->text().contains("drawn in part"), qPrintable(doc->infoLabel()->text()));
+        view->setView(QPointF(150, 150), 4);
+        view->picture();
+        QVERIFY(view->drawnInPart());
+        QVERIFY2(doc->infoLabel()->text().contains("drawn in part"), qPrintable(doc->infoLabel()->text()));
+        closeAll();
+    }
+
+    void textsLeftOutMakeTheDrawingInPart()
+    {
+        // 6000 texts in sight, a picture draws 5000: the drawing in part,
+        // said - it was not, the rest left out unsaid. Hidden, or fewer in
+        // sight: whole.
+        {
+            gdstk::Library lib = {};
+            lib.init("TEXTS", 1e-6, 1e-9);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            addRectangle(top, {0, 0}, {100, 60}, 1);
+            for (int k = 0; k < 6000; ++k) {
+                auto* t = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+                t->init("T");
+                t->origin = {(k % 100) * 1.0 + 0.5, (k / 100) * 1.0 + 0.5};
+                t->tag = gdstk::make_tag(10, 0);
+                top->label_array.append(t);
+            }
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("texts.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        LayoutDoc* doc = open(path("texts.gds"));
+        QVERIFY(doc);
+        LayoutView* view = doc->view();
+        view->resize(1000, 800);
+        view->setLabelsShown(true);
+        view->fit();
+        view->picture();
+        QVERIFY(view->drawnInPart());
+        QVERIFY2(doc->infoLabel()->text().contains("drawn in part"), qPrintable(doc->infoLabel()->text()));
+        view->setLabelsShown(false);
+        view->picture();
+        QVERIFY(!view->drawnInPart());
+        view->setLabelsShown(true);
+        view->showRegion(QRectF(0, 0, 20, 20));
+        view->picture();
+        QVERIFY(!view->drawnInPart());
+        closeAll();
+    }
+
+    void anEditsValuesAreTakenAsGivenAndItsChangesSaid()
+    {
+        // A placement's turn, mirroring and magnification given as text:
+        // refused - "90" was read as 0, "true" as false, "2" as 1, and the
+        // placement made so. A placement only magnified, or made an array, is
+        // a change read back: it was "nothing".
+        const auto write = [this](bool array) {
+            gdstk::Library lib = {};
+            lib.init("EDITED", 1e-6, 1e-9);
+            gdstk::Cell* leaf = newCell(lib, "LEAF");
+            addRectangle(leaf, {0, 0}, {1, 1}, 1);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            gdstk::Reference* r = place(top, leaf, {5, 5});
+            if (array) {
+                r->repetition.type = gdstk::RepetitionType::Rectangular;
+                r->repetition.columns = 3;
+                r->repetition.rows = 1;
+                r->repetition.spacing = gdstk::Vec2{2, 0};
+            }
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("edited.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        };
+        write(false);
+        const QString file = path("edited.gds");
+        const QJsonObject add{{"add", "placement"}, {"of", "LEAF"}, {"at", QJsonArray{20, 0}}};
+        for (const auto& [key, value, said] : {std::tuple{"rotation", QJsonValue("90"), "'rotation' is a number"},
+                                               std::tuple{"mirrored", QJsonValue("true"), "'mirrored' is true or false"},
+                                               std::tuple{"magnification", QJsonValue("2"), "'magnification' is a number"}}) {
+            QJsonObject e = add;
+            e.insert(key, value);
+            const EditResult r = editLayout(file, "TOP", QJsonArray{e});
+            QVERIFY2(!r.ok && r.error.contains(said), qPrintable(r.error));
+            QJsonObject replace{{"replace", "placement"}, {"of", "LEAF"}, {"at", QJsonArray{5.5, 5.5}}};
+            replace.insert(key, value);
+            const EditResult again = editLayout(file, "TOP", QJsonArray{replace});
+            QVERIFY2(!again.ok && again.error.contains(said), qPrintable(again.error));
+        }
+        QString error;
+        const auto before = read(file, &error);
+        QVERIFY2(before, qPrintable(error));
+        QJsonObject turned = add;
+        turned.insert("rotation", 90);
+        turned.insert("mirrored", true);
+        turned.insert("magnification", 2);
+        const EditResult added = editLayout(file, "TOP", QJsonArray{turned, QJsonObject{{"replace", "placement"}, {"of", "LEAF"}, {"at", QJsonArray{5.5, 5.5}}, {"magnification", 3}}});
+        QVERIFY2(added.ok, qPrintable(added.error));
+        const auto after = read(file, &error);
+        QVERIFY2(after, qPrintable(error));
+        const Cell& top = after->cells.at(after->cellIndex("TOP"));
+        QCOMPARE(top.instances.size(), 2);
+        QCOMPARE(top.instances.at(0).magnification, 3.0);
+        QCOMPARE(top.instances.at(0).rotation, 0.0);   // (its turn kept)
+        QCOMPARE(top.instances.at(1).rotation, 90.0);
+        QVERIFY(top.instances.at(1).mirrored);
+        QCOMPARE(top.instances.at(1).magnification, 2.0);
+        const QJsonObject placements = differences(*before, *after).value("cells").toObject().value("TOP").toObject().value("placements").toObject();
+        QCOMPARE(placements.value("taken away").toArray(), QJsonArray{"LEAF at (5, 5)"});
+        QCOMPARE(placements.value("added").toArray().size(), 2);
+        QVERIFY2(placements.value("added").toArray().contains("LEAF at (5, 5), magnified 3"), qPrintable(QJsonDocument(placements).toJson()));
+        // Made an array of three.
+        write(false);
+        const auto one = read(file, &error);
+        write(true);
+        const auto three = read(file, &error);
+        QVERIFY(one && three);
+        const QJsonObject made = differences(*one, *three).value("cells").toObject().value("TOP").toObject().value("placements").toObject();
+        QCOMPARE(made.value("added").toArray(), QJsonArray{"LEAF at (5, 5), 3 copies"});
+    }
+
+    void aNameWithAPercentIsSaidAsItIs()
+    {
+        // A cell named "A%3B" (GDSII lets a name hold a %): the count of
+        // points went into its name, in the info line and the edit's words.
+        {
+            gdstk::Library lib = {};
+            lib.init("PERCENT", 1e-6, 1e-9);
+            gdstk::Cell* top = newCell(lib, "A%3B");
+            addRectangle(top, {0, 0}, {10, 10}, 1);
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("percent.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        const EditResult r = editLayout(path("percent.gds"), "A%3B",
+                                        QJsonArray{QJsonObject{{"add", "polygon"}, {"layer", "1/0"}, {"points", QJsonArray{QJsonArray{20, 0}, QJsonArray{30, 0}, QJsonArray{30, 5}}}},
+                                                   QJsonObject{{"add", "path"}, {"layer", "1/0"}, {"width", 1}, {"points", QJsonArray{QJsonArray{0, 20}, QJsonArray{10, 20}}}}});
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY2(r.done.at(0).toString().contains("to A%3B: 3 points"), qPrintable(r.done.at(0).toString()));
+        QVERIFY2(r.done.at(1).toString().contains("to A%3B: 2 points"), qPrintable(r.done.at(1).toString()));
+        LayoutDoc* doc = open(path("percent.gds"));
+        QVERIFY(doc);
+        doc->view()->showRegion(QRectF(-2, -2, 14, 14));
+        QVERIFY(doc->view()->selectAt(doc->view()->toPixel(QPointF(5, 5))));
+        const QString said = doc->infoLabel()->text();
+        QVERIFY2(said.contains("in A%3B: 4 points"), qPrintable(said));
+        closeAll();
+    }
+
+    void aBoxTreeFindsWhatMeetsARegion()
+    {
+        // Boxes of every size, points and lines among them, and one of NaNs:
+        // what the tree gives for a region holds every box that meets it,
+        // in order, once each - and few more.
+        QRandomGenerator random(7);
+        std::vector<QRectF> boxes;
+        for (int i = 0; i < 5000; ++i) {
+            const double w = i % 7 == 0 ? 0 : random.bounded(i % 50 == 0 ? 400.0 : 5.0), h = i % 11 == 0 ? 0 : random.bounded(5.0);
+            boxes.push_back(QRectF(random.bounded(1000.0), random.bounded(1000.0), w, h));
+        }
+        boxes.push_back(QRectF(qQNaN(), 0, 1, 1));
+        const BoxTree tree(boxes);
+        QCOMPARE(tree.size(), quint32(boxes.size()));
+        const auto meet = [](const QRectF& a, const QRectF& b) {
+            return a.left() <= b.right() && b.left() <= a.right() && a.top() <= b.bottom() && b.top() <= a.bottom();
+        };
+        for (int q = 0; q < 300; ++q) {
+            const QRectF region(random.bounded(1000.0), random.bounded(1000.0), q % 10 == 0 ? 0 : random.bounded(80.0), q % 13 == 0 ? 0 : random.bounded(80.0));
+            std::vector<quint32> got;
+            tree.query(region, got);
+            QVERIFY(std::is_sorted(got.begin(), got.end()));
+            QVERIFY(std::adjacent_find(got.begin(), got.end()) == got.end());
+            int meeting = 0;
+            for (quint32 i = 0; i < quint32(boxes.size()); ++i) {
+                if (!meet(boxes[i], region)) continue;
+                ++meeting;
+                QVERIFY2(std::binary_search(got.begin(), got.end(), i), qPrintable(QStringLiteral("box %1 left out of query %2").arg(i).arg(q)));
+            }
+            QVERIFY2(got.size() < std::size_t(meeting) * 4 + 400, qPrintable(QStringLiteral("%1 for %2").arg(got.size()).arg(meeting)));
+        }
+        // None, one.
+        std::vector<quint32> found;
+        BoxTree().query(QRectF(0, 0, 1, 1), found);
+        BoxTree(std::vector<QRectF>()).query(QRectF(0, 0, 1, 1), found);
+        QVERIFY(found.empty());
+        BoxTree(std::vector<QRectF>{QRectF(2, 2, 0, 0)}).query(QRectF(2, 2, 0, 0), found);
+        QCOMPARE(found, std::vector<quint32>{0});
+    }
+
+    void aBusyCellIsSearchedAndDrawnByItsIndex()
+    {
+        // A cell of 3000 boxes, two repeated shapes (a grid, a list), 200
+        // texts and 300 placements (some turned 90°, one an array):
+        // searched, snapped to and drawn through its index, as without it.
+        {
+            gdstk::Library lib = {};
+            lib.init("BUSY", 1e-6, 1e-9);
+            gdstk::Cell* leaf = newCell(lib, "LEAF");
+            addRectangle(leaf, {0, 0}, {1, 0.5}, 2);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            QRandomGenerator random(3);
+            for (int i = 0; i < 3000; ++i) {
+                const double x = random.bounded(300.0), y = random.bounded(300.0);
+                addRectangle(top, {x, y}, {x + 0.2 + random.bounded(i % 100 == 0 ? 60.0 : 2.0), y + 0.2 + random.bounded(2.0)}, uint32_t(i % 3));
+            }
+            gdstk::Polygon* grid = addRectangle(top, {10, 10}, {10.5, 10.5}, 4);
+            grid->repetition.type = gdstk::RepetitionType::Rectangular;
+            grid->repetition.columns = 50;
+            grid->repetition.rows = 40;
+            grid->repetition.spacing = gdstk::Vec2{3, 4};
+            gdstk::Polygon* list = addRectangle(top, {0, 0}, {0.3, 0.3}, 4);
+            list->repetition.type = gdstk::RepetitionType::Explicit;
+            for (int k = 1; k < 100; ++k) list->repetition.offsets.append(gdstk::Vec2{random.bounded(300.0), random.bounded(300.0)});
+            for (int k = 0; k < 200; ++k) {
+                auto* text = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+                text->init(QByteArray::number(k).constData());
+                text->origin = {random.bounded(300.0), random.bounded(300.0)};
+                text->tag = gdstk::make_tag(10, 0);
+                top->label_array.append(text);
+            }
+            for (int k = 0; k < 300; ++k) {
+                gdstk::Reference* r = place(top, leaf, {random.bounded(300.0), random.bounded(300.0)});
+                if (k % 3 == 0) r->rotation = M_PI / 2;
+                if (k == 7) {
+                    r->repetition.type = gdstk::RepetitionType::Rectangular;
+                    r->repetition.columns = 10;
+                    r->repetition.rows = 10;
+                    r->repetition.spacing = gdstk::Vec2{2, 1};
+                }
+            }
+            QCOMPARE(lib.write_oas(QFile::encodeName(path("busy.oas")).constData(), 0, 6, OASIS_CONFIG_DETECT_ALL), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        QString error;
+        const auto indexed = read(path("busy.oas"), &error);
+        QVERIFY2(indexed, qPrintable(error));
+        const int top = indexed->cellIndex("TOP");
+        QVERIFY(indexed->cells.at(top).index);
+        QCOMPARE(indexed->cells.at(top).index->shapes.size(), quint32(indexed->cells.at(top).shapes.size()));
+        QVERIFY(!indexed->cells.at(indexed->cellIndex("LEAF")).index);   // (a cell of few)
+        auto plain = std::make_shared<Layout>(*indexed);
+        for (Cell& c : plain->cells) c.index.reset();
+        const auto found = [&](const Layout& layout, const QRectF& region) {
+            QStringList out;
+            Query q;
+            q.cell = top;
+            q.region = region;
+            search(layout, q, [&](const Found& f) {
+                out << QStringLiteral("%1 %2 %3 %4 %5,%6").arg(f.cell).arg(f.shape).arg(f.label).arg(f.copy).arg(f.transform.dx()).arg(f.transform.dy());
+                return true;
+            });
+            return out;
+        };
+        const auto placed = [&](const Layout& layout, const QRectF& region) {
+            QStringList out;
+            Query q;
+            q.cell = top;
+            q.region = region;
+            placements(layout, q, layout.cellIndex("LEAF"), [&](const Placement& p) {
+                out << QStringLiteral("%1 %2 %3").arg(p.instance).arg(p.copy).arg(p.transform.dx());
+                return true;
+            });
+            return out;
+        };
+        QRandomGenerator random(11);
+        int nonEmpty = 0;
+        for (int k = 0; k < 200; ++k) {
+            const QRectF region(random.bounded(310.0) - 5, random.bounded(310.0) - 5, k % 9 == 0 ? 0 : random.bounded(30.0), k % 7 == 0 ? 0 : random.bounded(30.0));
+            const QStringList a = found(*indexed, region);
+            QCOMPARE(a, found(*plain, region));
+            QCOMPARE(placed(*indexed, region), placed(*plain, region));
+            nonEmpty += !a.isEmpty();
+            Query q;
+            q.cell = top;
+            const QPointF at = region.center();
+            QCOMPARE(snap(*indexed, q, at, 0.3), snap(*plain, q, at, 0.3));
+        }
+        QVERIFY(nonEmpty > 150);
+        // Drawn, zoomed in and fitted: the same pixels.
+        const QVector<LayerStyle> styles = stylesFor(*indexed, QHash<LayerKey, LayerStyle>());
+        for (const auto& [center, scale] : {std::pair{QPointF(150, 150), 2.0}, std::pair{QPointF(40, 60), 30.0}, std::pair{QPointF(200, 120), 200.0}}) {
+            QImage a(400, 300, QImage::Format_ARGB32_Premultiplied), b = a;
+            RenderOptions o;
+            o.cell = top;
+            o.device = QRectF(a.rect());
+            o.toDevice = viewTransform(center, scale, o.device);
+            o.styles = &styles;
+            o.text = Qt::black;
+            for (auto [image, layout] : {std::pair{&a, indexed.get()}, std::pair{&b, plain.get()}}) {
+                image->fill(Qt::white);
+                QPainter p(image);
+                render(p, *layout, o);
+            }
+            QCOMPARE(a, b);
+            QCOMPARE(countDrawn(*indexed, o).polygons, countDrawn(*plain, o).polygons);
+        }
+    }
+
+    void aNetInABusyCellIsTracedInTime()
+    {
+        // A net of 4000 boxes in a cell of 400,000 others: each step of the
+        // trace looked through every shape of the cell - seconds.
+        {
+            gdstk::Library lib = {};
+            lib.init("FLAT", 1e-6, 1e-9);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            for (int i = 0; i < 400; ++i)
+                for (int j = 0; j < 1000; ++j) addRectangle(top, {double(i), double(j)}, {i + 0.5, j + 0.5}, uint32_t((i + j) % 3));
+            for (int k = 0; k < 4000; ++k) addRectangle(top, {k * 0.1, -5}, {k * 0.1 + 0.1, -4.5}, 5);
+            QCOMPARE(lib.write_gds(QFile::encodeName(path("flat.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        QString error;
+        const auto layout = read(path("flat.gds"), &error);
+        QVERIFY2(layout, qPrintable(error));
+        NetTrace trace;
+        trace.cell = layout->cellIndex("TOP");
+        trace.connectivity.steps.append({layout->layerIndex(LayerKey{5, 0}), -1, -1});
+        trace.seeds = seedsAt(*layout, trace.cell, QPointF(0.05, -4.8), -1, trace.connectivity);
+        QCOMPARE(trace.seeds.size(), 1);
+        QElapsedTimer t;
+        t.start();
+        const TracedNet net = traceNet(*layout, trace);
+        const qint64 ms = t.elapsed();
+        QCOMPARE(net.shapes.size(), 4000);
+        QVERIFY2(ms < 1000, qPrintable(QString::number(ms)));
+    }
+
     void anOasisLayoutHasTheSameShapesItsBlocksRepetitionsAndNames()
     {
         QString error;
@@ -4176,6 +4630,21 @@ private slots:
     // alone and added when shown. (Made again whole at each, a chip's
     // layer took as long to show or hide as the cell to load into the GPU:
     // the user's "very laggy when turning a layer on or off".)
+    void theGpuLeavesADeepZoomFarOutToTheCpu()
+    {
+        // The GPU holds each point in floats, from the cell's middle: 10 mm
+        // out, at 1000 pixels a µm, a point was off by more than a pixel
+        // and drawn so. There the CPU draws; nearer, or zoomed out, the GPU.
+#ifdef QUCS_GPU_VIEW
+        QVERIFY(floatsSuffice(QRectF(-1, -1, 2, 2), QPointF(0, 0), 1000));
+        QVERIFY(!floatsSuffice(QRectF(10000, 0, 1, 1), QPointF(0, 0), 1000));
+        QVERIFY(floatsSuffice(QRectF(10000, 0, 1, 1), QPointF(0, 0), 100));
+        QVERIFY(floatsSuffice(QRectF(10000, 0, 1, 1), QPointF(10000, 0), 1000));   // (its middle there)
+#else
+        QSKIP("a build without Qt's RHI");
+#endif
+    }
+
     void aLayerShownOrHiddenAtOnce()
     {
 #ifdef QUCS_GPU_VIEW
@@ -4677,6 +5146,7 @@ private slots:
         QVERIFY(doc->highlightSelectedNet());
         QVERIFY(doc->isTracingNet());
         QVERIFY(doc->infoLabel()->text().contains("Tracing the net"));
+        QVERIFY2(doc->infoLabel()->toolTip().isEmpty(), qPrintable(doc->infoLabel()->toolTip()));   // (the selection's was kept)
         QTRY_COMPARE(doc->highlightedNets().size(), 1);
         QVERIFY(!doc->isTracingNet());
         QVERIFY(!doc->infoLabel()->text().contains("Tracing the net"));
@@ -4707,6 +5177,33 @@ private slots:
             QVERIFY2(seen.hue() >= 0 && std::abs(seen.hue() - lit.hue()) < 25, qPrintable(seen.name() + " " + lit.name()));
             const QString pictures = qEnvironmentVariable("QUCS_NET_PICTURES");
             if (!pictures.isEmpty()) QVERIFY(doc->grab().save(pictures + "/nets-lit.png"));
+            // The nets drawn again only when the view or they change: a
+            // ruler or a selection over them drew every shape of them at each
+            // move. As drawn afresh, all the same.
+            const int drawn = view->netRenders();
+            view->addRuler(QLineF(0, 0, 30, 0));
+            view->picture();
+            QVERIFY(view->selectAt(view->toPixel(QPointF(50, 12))));
+            const QImage over = view->picture();
+            QCOMPARE(view->netRenders(), drawn);
+            QImage fresh(over.size(), QImage::Format_ARGB32_Premultiplied);
+            fresh.setDevicePixelRatio(over.devicePixelRatio());
+            {
+                QPainter p(&fresh);
+                view->paintOnto(p, true);
+            }
+            int worst = 0;
+            const QImage a = over.convertToFormat(QImage::Format_ARGB32), b = fresh.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < a.height(); ++y)
+                for (int x = 0; x < a.width(); ++x) {
+                    const QRgb u = a.pixel(x, y), v = b.pixel(x, y);
+                    worst = std::max({worst, std::abs(qRed(u) - qRed(v)), std::abs(qGreen(u) - qGreen(v)), std::abs(qBlue(u) - qBlue(v))});
+                }
+            QVERIFY2(worst <= 2, qPrintable(QString::number(worst)));
+            view->setView(view->center() + QPointF(1, 0), view->scale());
+            view->picture();
+            QCOMPARE(view->netRenders(), drawn + 1);
+            view->clearRulers();
         }
         // A click in the list shows the net.
         emit doc->netList()->itemClicked(doc->netList()->topLevelItem(1), 0);

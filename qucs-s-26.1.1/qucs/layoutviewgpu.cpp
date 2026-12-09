@@ -568,11 +568,25 @@ std::size_t LayoutGpu::heldFloats() const
     return n;
 }
 
+bool floatsSuffice(const QRectF& region, QPointF origin, double pixels)
+{
+    const double far = std::max({std::abs(region.left() - origin.x()), std::abs(region.right() - origin.x()),
+                                 std::abs(region.top() - origin.y()), std::abs(region.bottom() - origin.y())});
+    // (A float rounds a value near far by far / 2^24 at most; the point's
+    // and the centre's together, twice that.)
+    return far * std::ldexp(1.0, -23) * pixels <= 0.25;
+}
+
+bool LayoutGpu::cpuDraws() const
+{
+    return a_flat.tooLarge || !floatsSuffice(a_view->visibleRegion(), a_flat.origin, a_view->a_scale * devicePixelRatioF());
+}
+
 bool LayoutGpu::drawLayout(QPainter& p, RenderStats* stats)
 {
     if (!a_rhi || !a_fill[0]) return false;
     sync();
-    if (a_flat.tooLarge) return false;
+    if (cpuDraws()) return false;
     const LayoutView::Colors c = a_view->colors();
     const double ratio = devicePixelRatioF();
     const double s = a_view->a_scale;
@@ -786,6 +800,7 @@ bool LayoutGpu::drawLayout(QPainter& p, RenderStats* stats)
         }
     }
     a_textsDrawn = std::min(texts, 5000);
+    a_textsCut = texts > 5000;
     if (stats) {
         *stats = RenderStats();
         stats->polygons = a_flat.shapes - a_flat.frameCount;

@@ -31,6 +31,7 @@
 #include "isolated_settings.h"
 #include "layout.h"
 #include "layoutdoc.h"
+#include "layoutstrokes.h"
 #include "main.h"
 #include "markup.h"
 #include "misc.h"
@@ -115,14 +116,14 @@ void writeDemo(const QString& path)
  *        (100, 0); the trace, a path 5 wide on 2/0, a bump up: (-70, 0),
  *        (-35, 0), (-35, 40), (35, 40), (35, 0), (70, 0).
  */
-void writeCheckDemo(const QString& path)
+void writeCheckDemo(const QString& path, const char* padName = "PAD")
 {
     gdstk::Library lib = {};
     lib.init("CHECK", 1e-6, 1e-9);
     gdstk::Cell* via = newCell(lib, "VIA");
     addRectangle(via, {-1.5, -1.5}, {1.5, 1.5}, 1);
     addRectangle(via, {-0.5, -0.5}, {0.5, 0.5}, 3);
-    gdstk::Cell* pad = newCell(lib, "PAD");
+    gdstk::Cell* pad = newCell(lib, padName);
     addRectangle(pad, {-30, -30}, {30, 30}, 1);
     addRectangle(pad, {-25, -25}, {25, 25}, 4);
     for (const gdstk::Vec2 at : {gdstk::Vec2{0, 0}, gdstk::Vec2{-10, -10}, gdstk::Vec2{10, -10}, gdstk::Vec2{-10, 10}, gdstk::Vec2{10, 10}}) place(pad, via, at);
@@ -503,6 +504,41 @@ private slots:
     // when the stroke marks something besides: a dot on a pad, under the
     // frame, is on the pad; one on the frame alone is on the frame, and
     // nothing is set apart. A ring round a pad holds it.
+    // Ten copies of a via 0.07 µm apart, 20 mm from the origin: a ring round
+    // them holds ten. Each is told apart by where it is placed, which was
+    // written to six digits - "20000.1" for more than one -, and some were
+    // counted once.
+    void copiesFarFromTheOriginAreCountedEach()
+    {
+        const QString file = path("layout/far.gds");
+        {
+            gdstk::Library lib = {};
+            lib.init("FAR", 1e-6, 1e-9);
+            gdstk::Cell* via = newCell(lib, "VIA");
+            addRectangle(via, {0, 0}, {0.04, 0.04}, 1);
+            gdstk::Cell* top = newCell(lib, "TOP");
+            auto* r = static_cast<gdstk::Reference*>(gdstk::allocate_clear(sizeof(gdstk::Reference)));
+            r->init(via);
+            r->origin = {20000.01, 5};
+            r->repetition.type = gdstk::RepetitionType::Rectangular;
+            r->repetition.columns = 10;
+            r->repetition.rows = 1;
+            r->repetition.spacing = gdstk::Vec2{0.07, 0};
+            top->reference_array.append(r);
+            QCOMPARE(lib.write_gds(QFile::encodeName(file).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            lib.free_all();
+        }
+        QString error;
+        const auto layout = qucs_s::layout::read(file, &error);
+        QVERIFY2(layout, qPrintable(error));
+        qucs_s::layout::Query base;
+        base.cell = layout->cellIndex("TOP");
+        QPolygonF ring;
+        for (int k = 0; k < 40; ++k) ring << QPointF(20000.33, 5.02) + QPointF(std::cos(2 * M_PI * k / 40), std::sin(2 * M_PI * k / 40));
+        const QJsonArray said = qucs_s::layout::readStrokes(*layout, base, {stroke(ring)}, false);
+        QCOMPARE(said.at(0).toObject().value("around").toObject().value("shapes").toObject(), (QJsonObject{{"1/0", 10}}));
+    }
+
     void aLargeShapeIsSetApartOnlyWhenSomethingElseIsMarked()
     {
         LayoutDoc* doc = demo();
@@ -1169,6 +1205,21 @@ private slots:
     //   trace's edge (finding 5); the replace says "replaced", and the view
     //   is where it was.
     // - A path's outline has no point twice.
+    void aNameWithAPercentKeepsItsEdgesCount()
+    {
+        // The pads' cell named "P%1D": "the bottom edges of 2 ... polygons
+        // in P2D" - the count went into its name, the "%1" left in the text.
+        const QString file = path("layout/percent.gds");
+        writeCheckDemo(file, "P%1D");
+        LayoutDoc* doc = open(file);
+        QVERIFY(doc != nullptr);
+        doc->showCell(doc->layout()->cellIndex("TOP"));
+        doc->view()->addStroke(stroke(drawnThrough({QPointF(-70.5, 0.4), QPointF(-10.3, 0.3), QPointF(-10.3, -30.4), QPointF(43.8, -30.4),
+                                                    QPointF(43.8, 0.3), QPointF(70.4, 0.3)})));
+        const QString said = told(doc);
+        QVERIFY2(said.contains(QStringLiteral("snaps to -30: the bottom edges of 2 1/0 polygons in P%1D")), qPrintable(said));
+    }
+
     void theChecksStrokesAreToldAsDrawn()
     {
         const QString file = path("layout/check.gds");

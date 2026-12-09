@@ -128,6 +128,43 @@ struct Instance {
     QTransform transform() const;
 };
 
+/*!
+ * Where boxes are: a packed R-tree (Sort-Tile-Recursive) of them, looked
+ * up by a region. A cell of many shapes, texts or placements has one of
+ * each (CellIndex): a drawing, a search, a snap, a net traced look up what
+ * meets their region instead of going through them all - a net of 5000
+ * shapes in a cell of a million took 10 s, a search through every shape
+ * for each.
+ */
+class BoxTree
+{
+public:
+    BoxTree() = default;
+    explicit BoxTree(const std::vector<QRectF>& boxes);
+    /// How many boxes it was made of.
+    quint32 size() const { return a_count; }
+    /// Appends to \a out, ascending, the indices of the boxes that may
+    /// meet \a region (edges touching too): all those that do, and some of
+    /// their neighbours - a box itself is not kept.
+    void query(const QRectF& region, std::vector<quint32>& out) const;
+
+private:
+    static constexpr std::size_t Fanout = 16;
+    struct Node {
+        double x1, y1, x2, y2;
+        quint32 first, count;   ///< the level below's (the leaves': a_order's) [first, first + count)
+    };
+    std::vector<std::vector<Node>> a_levels;   ///< the leaves first, the root last
+    std::vector<quint32> a_order;              ///< the boxes' indices, as the leaves hold them
+    quint32 a_count = 0;
+};
+
+/// A cell's shapes, texts and placements by where they are, with all
+/// their copies - for a cell of many; read() makes it.
+struct CellIndex {
+    BoxTree shapes, labels, instances;
+};
+
 struct Cell {
     QString name;
     QVector<QPointF> points;    ///< every outline's and spine's, in µm
@@ -142,6 +179,9 @@ struct Cell {
     QRectF bounds;              ///< and of what it places, to the bottom
     int parents = 0;            ///< how many cells place it
     int depth = 0;              ///< the levels below it, to its deepest cell
+    /// Its shapes, texts and placements by place; none for a cell of few
+    /// (or one made other than by read()).
+    std::shared_ptr<const CellIndex> index;
 };
 
 /// A layer as the file has it: its shapes and texts in the cells'
@@ -515,6 +555,11 @@ struct Placement {
 /// texts are not read.)
 void placements(const Layout& layout, const Query& query, int placed, const std::function<bool(const Placement&)>& each);
 
+/// Calls \a each with the index of every placement of \a cell whose
+/// bounds (with all its copies) meet \a region, in order, until it
+/// returns false - looked up in the cell's index when it has one.
+void instancesMeeting(const Cell& cell, const QRectF& region, const std::function<bool(int)>& each);
+
 /// Which copy of \a repetition the one at \a offset is (its index).
 quint64 copyAt(const Repetition& repetition, QPointF offset);
 
@@ -533,7 +578,7 @@ bool hits(const Layout& layout, const Found& found, QPointF point, double tolera
 /// draws over the layout and is no shape of it - an RF 2.5D model's own.
 QPointF snap(const Layout& layout, const Query& query, QPointF point, double tolerance, const QList<QPolygonF>& shapes = {});
 
-/// "polygon", "path" or "text".
+/// "text", else "polygon" - a path's too: a Found alone does not tell.
 QString kindName(const Found& found);
 /// A number of µm with as many decimals as the database unit has.
 QString micrometres(const Layout& layout, double value);
