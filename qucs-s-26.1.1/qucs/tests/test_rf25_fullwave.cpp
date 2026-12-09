@@ -5095,12 +5095,15 @@ private slots:
                 // (Its cells along a run all one length - its ends not graded,
                 //  as a flat strip's are -, and with a largest cell of 1 mm
                 //  four times as long as the run is wide at most, as a strip
-                //  is stretched: no shorter for the cells asked across it.)
+                //  is stretched: no shorter for the cells asked across it.
+                //  Its two end cells aside: each a leg's footprint, centred on
+                //  it - aShortBondWiresResistanceIsItsSum.)
                 for (const double maximum : {25e-6, 1e-3}) {
                     rf::MeshSettings loose = how;
                     loose.maximum = maximum;
                     const rf::Mesh m = maximum == how.maximum ? mesh : rf::meshOf(bw.conductors, loose, bw.stack, 0);
-                    QHash<QString, QList<double>> lengths;
+                    QHash<QString, QList<QPair<double, double>>> spans;
+                    QHash<QString, QPair<double, double>> ends;
                     for (const rf::MeshCell& cell : m.cells) {
                         const rf::Layer* layer = bw.stack.named(cell.layer);
                         if (layer == nullptr || !layer->roundWire || layer->kind != rf::Layer::Metal) continue;
@@ -5109,8 +5112,15 @@ private slots:
                             lo = std::min(lo, QPointF::dotProduct(q, way));
                             hi = std::max(hi, QPointF::dotProduct(q, way));
                         }
-                        lengths[cell.layer] << hi - lo;
+                        spans[cell.layer] << qMakePair(lo, hi);
+                        auto& e = ends[cell.layer];
+                        if (spans.value(cell.layer).size() == 1) e = qMakePair(lo, hi);
+                        e = qMakePair(std::min(e.first, lo), std::max(e.second, hi));
                     }
+                    QHash<QString, QList<double>> lengths;
+                    for (auto it = spans.cbegin(); it != spans.cend(); ++it)
+                        for (const auto& [lo, hi] : it.value())
+                            if (lo > ends.value(it.key()).first + 1e-6 && hi < ends.value(it.key()).second - 1e-6) lengths[it.key()] << hi - lo;
                     QVERIFY(!lengths.isEmpty());
                     for (auto it = lengths.cbegin(); it != lengths.cend(); ++it) {
                         const auto [shortest, longest] = std::minmax_element(it.value().cbegin(), it.value().cend());
@@ -5151,6 +5161,129 @@ private slots:
                                             .arg(degrees).arg(height * 1e6).arg(across).arg(r).arg(straight.value(key))));
             }
         }
+    }
+
+    void aShortBondWiresResistanceIsItsSum()
+    {
+        // A bond wire over a short span, its legs most of its length: its R
+        // a round wire's along its path, along x and at a slant, at two
+        // largest cells - at 3 GHz, where the legs' and runs' surface
+        // impedances are a round wire's with the skin thin (to 0.3 %) and
+        // the wire short against the wavelength. Its runs cut evenly from
+        // their ends, the cell a leg's current enters was centred up to half
+        // a cell off it, and the wire over 150 µm read 11 % under, over
+        // 400 µm 14 %.
+        const double a = 12.5e-6, za = 254e-6, fr = 3e9, sigma = 4.1e7;
+        const double rs = std::sqrt(M_PI * fr * 4e-7 * M_PI / sigma);
+        const rf::Stack base = withVia(grounded(1, za), QStringLiteral("V0"), QStringLiteral("ground"), QStringLiteral("M1"));
+        for (const double degrees : {0.0, 30.0})
+            for (const double span : {150.0, 300.0})
+                for (const double height : {150e-6, 300e-6}) {
+                    const double turn = degrees * M_PI / 180;
+                    const QPointF way(std::cos(turn), std::sin(turn)), end = span * way;
+                    const QList<rf::Conductor> pads{strip(-50, -50, 100, 100), strip(end.x() - 50, end.y() - 50, 100, 100),
+                                                    on(QStringLiteral("V0"), end.x() - 25, end.y() - 25, 50, 50)};
+                    rf::BondWire gold;
+                    gold.name = QStringLiteral("W1");
+                    gold.fromMetal = gold.toMetal = QStringLiteral("M1");
+                    gold.to = end;
+                    gold.diameter = 2 * a;
+                    gold.sigma = sigma;
+                    gold.height = height;
+                    const rf::BondWired bw = rf::withBondWires(base, pads, {gold});
+                    QVERIFY2(bw.ok(), qPrintable(bw.problems.join(" | ")));
+                    // (Its path: its span, and its legs - up to its runs, and
+                    //  between them where they step: each leg's two metals'
+                    //  heights.)
+                    QHash<QString, double> heightOf;
+                    double h = 0;
+                    for (const rf::Layer& layer : bw.stack.layers) {
+                        if (layer.kind == rf::Layer::Metal) heightOf.insert(layer.name, h);
+                        if (layer.kind == rf::Layer::Dielectric || layer.kind == rf::Layer::Substrate) h += layer.thickness;
+                    }
+                    double legs = 0;
+                    QList<QPointF> legsAt;
+                    for (const rf::Conductor& c : bw.conductors) {
+                        const rf::Layer* via = bw.stack.named(c.layer);
+                        if (via == nullptr || via->kind != rf::Layer::Via || !via->roundWire) continue;
+                        legs += std::abs(heightOf.value(via->to) - heightOf.value(via->from));
+                        legsAt << c.outline.boundingRect().center();
+                    }
+                    QCOMPARE(legsAt.size(), 4);
+                    const double want = rs / (2 * M_PI * a) * (span * 1e-6 + legs);
+                    for (const double maximum : {25e-6, 10e-6}) {
+                        rf::MeshSettings how;
+                        how.maximum = maximum;
+                        how.cellsAcross = 1;
+                        const rf::Mesh mesh = rf::meshOf(bw.conductors, how, bw.stack, 0);
+                        // (Each leg lands on a cell of each run it joins centred
+                        //  on it, along the run; the rest no longer than the
+                        //  largest cell - a run shorter than three widths, no
+                        //  strip to stretch, had cells a width long.)
+                        int landed = 0;
+                        for (const rf::MeshCell& cell : mesh.cells) {
+                            const rf::Layer* layer = bw.stack.named(cell.layer);
+                            if (layer == nullptr || !layer->roundWire || layer->kind != rf::Layer::Metal) continue;
+                            const bool under = std::any_of(legsAt.cbegin(), legsAt.cend(),
+                                                           [&cell](QPointF at) { return cell.outline.containsPoint(at, Qt::OddEvenFill); });
+                            if (!under) {
+                                double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+                                for (const QPointF& q : cell.outline) {
+                                    lo = std::min(lo, QPointF::dotProduct(q, way));
+                                    hi = std::max(hi, QPointF::dotProduct(q, way));
+                                }
+                                QVERIFY2(hi - lo <= maximum * 1e6 * (1 + 1e-9), qPrintable(QStringLiteral("at %1 degrees, span %2 µm: a cell of %3 "
+                                                                                                          "%4 µm long")
+                                                                                               .arg(degrees).arg(span).arg(cell.layer).arg(hi - lo)));
+                            }
+                            for (const QPointF& at : std::as_const(legsAt)) {
+                                if (!cell.outline.containsPoint(at, Qt::OddEvenFill)) continue;
+                                ++landed;
+                                const double off = QPointF::dotProduct(cell.centre - at, way);
+                                QVERIFY2(std::abs(off) < 1e-6, qPrintable(QStringLiteral("at %1 degrees, span %2 µm: %3's cell under a leg "
+                                                                                         "centred %4 µm off it")
+                                                                              .arg(degrees).arg(span).arg(cell.layer).arg(off)));
+                            }
+                        }
+                        QCOMPARE(landed, 6);
+                        // (A run beside it on its first run's layer, no leg
+                        //  landing on it, cut evenly: none of the first run's
+                        //  legs' footprints, its cells all one length.)
+                        if (maximum == 25e-6) {
+                            QList<rf::Conductor> beside = bw.conductors;
+                            rf::Conductor copy = *std::find_if(beside.cbegin(), beside.cend(), [](const rf::Conductor& c) {
+                                return c.layer == QLatin1String("W1_1");
+                            });
+                            const QPointF normal(-way.y(), way.x()), shift = 300 * normal;
+                            copy.outline.translate(shift);
+                            copy.spine.translate(shift);
+                            beside << copy;
+                            QList<double> lengths;
+                            for (const rf::MeshCell& cell : rf::meshOf(beside, how, bw.stack, 0).cells) {
+                                if (cell.layer != QLatin1String("W1_1") || QPointF::dotProduct(cell.centre, normal) < 150) continue;
+                                double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+                                for (const QPointF& q : cell.outline) {
+                                    lo = std::min(lo, QPointF::dotProduct(q, way));
+                                    hi = std::max(hi, QPointF::dotProduct(q, way));
+                                }
+                                lengths << hi - lo;
+                            }
+                            QVERIFY(!lengths.isEmpty());
+                            const auto [shortest, longest] = std::minmax_element(lengths.cbegin(), lengths.cend());
+                            QVERIFY2(*longest - *shortest < 1e-6 * *longest,
+                                     qPrintable(QStringLiteral("at %1 degrees, span %2 µm: the run beside's cells %3 to %4 µm long")
+                                                    .arg(degrees).arg(span).arg(*shortest).arg(*longest)));
+                        }
+                        const rf::FullWave w = rf::fullWaveOf(mesh, bw.conductors, bw.stack, {internalPort(QPointF(0, 0), QStringLiteral("M1"))},
+                                                              {fr});
+                        QVERIFY2(w.ok(), qPrintable(why(w)));
+                        const double r = w.z.at(0).at(0).at(0).real();
+                        QVERIFY2(std::abs(r / want - 1) < 0.01, qPrintable(QStringLiteral("at %1 degrees, span %2 µm, loop %3 µm, cells up to %4 µm: "
+                                                                                          "%5 Ohm against %6")
+                                                                               .arg(degrees).arg(span).arg(height * 1e6).arg(maximum * 1e6)
+                                                                               .arg(r).arg(want)));
+                    }
+                }
     }
 
     void aBondWireIsItsArc()
