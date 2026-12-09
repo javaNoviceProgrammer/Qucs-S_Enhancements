@@ -2786,7 +2786,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             auto it = patterns.find(key);
             if (it == patterns.end()) it = patterns.emplace(key, patternOn(*f.space, own)).first;
             // (A laminar flow's saddle point by LU alone.)
-            Estimate3 e = estimateOn(*f.space, it->second, f.type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(f.type));
+            Estimate3 e = estimateOn(*f.space, it->second, f.type == QLatin1String("flow") ? QStringLiteral("lu") : solver, componentsOf(f.type));
             // (Sound solved in the frequency domain alone, complex, by LDLᵀ.)
             if (f.type == QLatin1String("solid")) solidHarmonic(e, frequencies);
             else if (f.type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));

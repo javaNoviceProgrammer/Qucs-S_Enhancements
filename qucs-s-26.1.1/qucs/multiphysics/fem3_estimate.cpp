@@ -11,6 +11,7 @@
  */
 #include "fem3_estimate.h"
 #include "fem3_mesh.h"
+#include "fem3_rf.h"
 #include "fem3_wave.h"
 #include "fem_solver.h"
 #include "fem_sparse.h"
@@ -168,8 +169,13 @@ void solidHarmonic(Estimate3& e, int frequencies)
 {
     if (frequencies <= 0) return;
     e.method = QStringLiteral("direct");
-    e.directBytes *= 2;
-    e.directSeconds *= 4.0 * frequencies;
+    // (Its peak 1.4 to 2 times a real solve's in those measured - a solid's
+    // 1.4 to 1.5 times its own at rest, sound's 1.7 to 2 times heat's on its
+    // mesh -, its time 1.4 to 3 times, more as it grows: at 34k to 320k
+    // unknowns within 30 % of 2.2 (n / 150,000)^0.33, at most the four a
+    // complex product's work would be.)
+    e.directBytes *= 1.75;
+    e.directSeconds *= std::min(4.0, 2.2 * std::pow(std::max(double(e.unknowns), 1.0) / 1.5e5, 0.33)) * frequencies;
     e.iterativeBytes = e.directBytes;
     e.iterativeSeconds = e.directSeconds;
 }
@@ -345,23 +351,51 @@ int componentsOf(const QString& type)
 namespace {
 
 /// \a e's memory, time and method from its counts - its unknowns, nonzeros
-/// and its elements' \a entries (elements x per element²).
-void fromCounts(Estimate3& e, double entries, const QString& solver)
+/// and its elements' \a entries (elements x per element²) - and its
+/// unknowns at a node, \a perNode (a vector physics' components; a coupled
+/// system's, its unknowns over its nodes).
+void fromCounts(Estimate3& e, double entries, const QString& solver, double perNode = 1)
 {
-    const double nnz = double(e.nonzeros), n = double(e.unknowns);
+    const double nnz = double(e.nonzeros), n = double(e.unknowns), c = std::max(1.0, perNode);
     const double matrix = kMatrixPerNonzero * nnz + kMatrixPerColumn * n;
     // Its assembly: the triplets, and the matrix made of them (Eigen sorts
     // them into a transposed one first).
     const double assembly = kTriplet * entries + 2 * matrix;
     const double vectors = kVectors * n;
-    e.iterativeBytes = std::max(assembly, matrix + iterativeSolverBytes(nnz)) + vectors;
-    e.directBytes = std::max(assembly, matrix + directSolverBytes(n, nnz)) + vectors;
-    e.iterativeSeconds = assemblySeconds(entries) + iterativeSolverSeconds(nnz);
-    e.directSeconds = assemblySeconds(entries) + directSolverSeconds(n, nnz);
+    // The solvers' fits are a scalar matrix's. A vector's is c x c blocks on
+    // its nodes' pattern: its factor c² times the nodes' (the same
+    // ordering, each entry a block), its work the scalar fit's at its
+    // unknowns with its nodes' nonzeros a row - its blocks' dense work
+    // cheaper a flop (a solid's whole solve at orders 1 and 2, 45k to 257k
+    // unknowns: its memory 0.7 to 1.05 times the measured, its time 1 to
+    // 1.8 times; with c² times the nonzeros a row, as a scalar's, its time
+    // 2.4 to 5.8 times over, its memory a third under). Its multigrid, a scalar
+    // hierarchy over coupled components, takes ten times the iterations (a
+    // solid's 166 against heat's 16) and more as it grows: six times the
+    // time at 100,000 unknowns, as n^0.3 (within 20 %, 34k to 180k); its
+    // coarse levels denser, some 13 kB an unknown (a solid's whole solve 12
+    // to 17 kB an unknown at orders 1 and 2 - its nonzeros 85 bytes each
+    // were half of it at order 1).
+    const double vectorIterations = c > 1 ? 6.0 * std::pow(n / 1e5, 0.3) : 1.0;
+    const double multigrid = c > 1 ? std::max(iterativeSolverBytes(nnz), 13e3 * n) : iterativeSolverBytes(nnz);
+    e.iterativeBytes = std::max(assembly, matrix + multigrid) + vectors;
+    e.directBytes = std::max(assembly, matrix + c * c * directSolverBytes(n / c, nnz / (c * c))) + vectors;
+    e.iterativeSeconds = assemblySeconds(entries) + vectorIterations * iterativeSolverSeconds(nnz);
+    e.directSeconds = assemblySeconds(entries) + directSolverSeconds(n, nnz / c);
+    if (solver == QLatin1String("lu")) {
+        // An LU of an indefinite system (a laminar flow's saddle point): L
+        // and U, pivoted, filling faster than a Cholesky as it grows - its
+        // factor 1.65 (n / 100,000)^0.29 times the Cholesky's, its work 1.1
+        // (n / 100,000)^0.64 times (a Stokes flow in a box, 45k to 205k
+        // unknowns: within 25 % of each measured).
+        const double factor = c * c * directSolverBytes(n / c, nnz / (c * c));
+        e.directBytes = std::max(assembly, matrix + 1.65 * std::pow(n / 1e5, 0.29) * factor) + vectors;
+        e.directSeconds = assemblySeconds(entries) + 1.1 * std::pow(n / 1e5, 0.64) * directSolverSeconds(n, nnz / c);
+    }
     // (As System3::factorize chooses: direct asked, or where a Cholesky is
     // multithreaded - Accelerate's, MUMPS's, STRUMPACK's - a matrix of many
     // right-hand sides; with Eigen's alone auto iterates.)
-    if (solver == QLatin1String("direct")) e.method = QStringLiteral("direct");
+    if (solver == QLatin1String("direct") || solver == QLatin1String("lu")) e.method = QStringLiteral("direct");
     else if (solver != QLatin1String("iterative") && threadedCholesky() && e.unknowns <= kAutoDirectAtMost)
         e.method = QStringLiteral("auto");
     else e.method = QStringLiteral("iterative");
@@ -379,7 +413,7 @@ Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& so
     e.elements = own.elements;
     e.perElement = space.perElement() * c;
     // (Its elements' entries: the nonzeros' own fill, c² of a scalar's.)
-    fromCounts(e, double(e.elements) * e.perElement * e.perElement, solver);
+    fromCounts(e, double(e.elements) * e.perElement * e.perElement, solver, c);
     return e;
 }
 
@@ -420,6 +454,20 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
     std::map<std::pair<int, std::vector<char>>, Pattern3> patterns;
     for (const Node* p : model.physics()) {
         if (!p->enabled) continue;
+        // (An eigenmode expansion has no field on the mesh - its cuts'
+        // own -; a full wave's on edge elements of its own, everywhere: each
+        // as the solver estimates it.)
+        if (p->type == QLatin1String("eme")) continue;
+        if (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("rf3")) {
+            const int order = p->text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
+            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order)
+                          : p->type == QLatin1String("rf3")   ? estimateRf3(mesh, order)
+                                                               : estimateWave3(mesh, order);
+            e.physics = p->tag;
+            e.name = p->name();
+            out.push_back(e);
+            continue;
+        }
         const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor") ? 2 : 1;
         // Its own domains' unknowns: those its equations number.
         const std::vector<char> own = domainsOf(model, *mesh, *p);
@@ -433,7 +481,7 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
             const auto key = std::make_pair(order, own);
             auto it = patterns.find(key);
             if (it == patterns.end()) it = patterns.emplace(key, patternOn(*spaces[order], own)).first;
-            e = estimateOn(*spaces[order], it->second, p->type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(p->type));
+            e = estimateOn(*spaces[order], it->second, p->type == QLatin1String("flow") ? QStringLiteral("lu") : solver, componentsOf(p->type));
         }
         if (p->type == QLatin1String("solid")) solidHarmonic(e, frequencies);
         else if (p->type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
@@ -471,6 +519,8 @@ void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, co
         c.nonzeros = se->nonzeros;
         c.elements = se->elements;
         double entries = double(se->elements) * se->perElement * se->perElement;
+        // (Its nodes: the solid's three unknowns a node, a fluid's one.)
+        double nodes = double(se->unknowns) / componentsOf(s->type);
         int fluids = 0;
         // The fluids that name it (as SolidProblem3::solvesWith()): each
         // face whose last condition is its Acoustic-Structure Boundary (as
@@ -499,9 +549,10 @@ void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, co
             const std::vector<char> fluidDomains = domainsOf(model, mesh, *p);
             const auto in = [](const std::vector<char>& v, int d) { return d >= 0 && d < int(v.size()) && v[std::size_t(d)]; };
             // The coupling's pairs: each component the face's normal has
-            // (a plane face's, those not nought; a curved face's all three)
-            // of each of the solid's degrees of freedom on it, with each of
-            // the fluid's - counted once over the faces that share them.
+            // (outwardNormal3()'s: a floor's z alone, a wall's x and y - a
+            // plane wall's those not nought) of each of the solid's degrees
+            // of freedom on it, with each of the fluid's - counted once over
+            // the faces that share them.
             const qint64 ns = ss->size(), nf = fs->size();
             std::vector<qint64> pairs;
             for (int fi = 0; fi < int(mesh.faces.size()); ++fi) {
@@ -511,8 +562,9 @@ void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, co
                 if (!((in(fluidDomains, tf.back) && in(solidDomains, tf.front)) || (in(fluidDomains, tf.front) && in(solidDomains, tf.back)))) continue;
                 const double nv[3] = {tf.normal.x, tf.normal.y, tf.normal.z};
                 const std::vector<int> sd = ss->faceDofs(fi), fd = fs->faceDofs(fi);
+                const bool wall = mesh.faces[std::size_t(fi)].quad;
                 for (int a = 0; a < 3; ++a) {
-                    if (tf.planar && std::abs(nv[a]) < 1e-12) continue;
+                    if ((a == 2) == wall || (tf.planar && std::abs(nv[a]) < 1e-12)) continue;
                     for (int i : sd)
                         for (int j : fd)
                             if (i >= 0 && j >= 0) pairs.push_back((a * ns + i) * nf + j);
@@ -524,6 +576,7 @@ void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, co
             c.name += QStringLiteral(" + ") + p->name();
             c.order = std::max(c.order, fe->order);
             c.unknowns += fe->unknowns;
+            nodes += double(fe->unknowns);
             c.nonzeros += fe->nonzeros + 2 * coupling;
             c.elements += fe->elements;
             entries += double(fe->elements) * fe->perElement * fe->perElement;
@@ -531,7 +584,7 @@ void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, co
         }
         if (fluids == 0) continue;
         c.perElement = c.elements > 0 ? int(std::lround(std::sqrt(entries / double(c.elements)))) : se->perElement;
-        fromCounts(c, entries, QStringLiteral("direct"));
+        fromCounts(c, entries, QStringLiteral("direct"), nodes > 0 ? double(c.unknowns) / nodes : 1.0);
         solidHarmonic(c, frequencies);
         added.push_back(c);
     }

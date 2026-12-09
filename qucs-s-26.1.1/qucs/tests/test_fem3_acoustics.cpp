@@ -28,6 +28,7 @@
  */
 #include "fem3_estimate.h"
 #include "fem3_fe.h"
+#include "fem3_problem.h"
 #include "fem3_results.h"
 #include "fem3_solver.h"
 #include "fem_results.h"
@@ -288,6 +289,28 @@ double global(const Solution3& s, const QString& name)
 QString why(const Solved& sv)
 {
     return sv.error + QLatin1Char('\n') + sv.r.log.join(QLatin1Char('\n'));
+}
+
+/// A real system's costs as fem3_estimate's counts make them: \a n
+/// unknowns, \a nnz nonzeros, its elements' \a entries, \a c unknowns a
+/// node - its factor c x c blocks on the nodes' pattern, its work the
+/// scalar fit's at its unknowns with the nodes' nonzeros a row.
+struct Costs {
+    double directBytes = 0, directSeconds = 0;
+};
+Costs costsOf(double n, double nnz, double entries, double c)
+{
+    const double matrix = 12 * nnz + 4 * n;
+    Costs out;
+    out.directBytes = std::max(16 * entries + 2 * matrix, matrix + c * c * directSolverBytes(n / c, nnz / (c * c))) + 48 * n;
+    out.directSeconds = assemblySeconds(entries) + directSolverSeconds(n, nnz / c);
+    return out;
+}
+
+/// A complex LDLᵀ's work over a real one's at \a n unknowns.
+double complexTimes(double n)
+{
+    return std::min(4.0, 2.2 * std::pow(n / 1.5e5, 0.33));
 }
 
 QString complexText(cd z)
@@ -1541,8 +1564,9 @@ private slots:
     }
 
     // Its estimate before a solve and the solver's as a harmonic solid's: by
-    // LDLᵀ, twice a real system's memory (complex), four times its time at
-    // each frequency of its sweep.
+    // LDLᵀ, 1.75 times a real system's memory (complex), 2.2 (n /
+    // 150,000)^0.33 times its time (at most four) at each frequency of its
+    // sweep.
     void anEstimateAsAHarmonicSolidsIs()
     {
         Model m = model3d(10);
@@ -1561,7 +1585,8 @@ private slots:
             QVERIFY2(e, which);
             QVERIFY2(e->method == QLatin1String("direct"), qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(which), e->method)));
             QCOMPARE(e->unknowns, real.unknowns);
-            QVERIFY2(std::abs(e->directBytes / (2 * real.directBytes) - 1) < 1e-12 && std::abs(e->directSeconds / (8 * real.directSeconds) - 1) < 1e-12,
+            const double times = std::min(4.0, 2.2 * std::pow(double(real.unknowns) / 1.5e5, 0.33));
+            QVERIFY2(std::abs(e->directBytes / (1.75 * real.directBytes) - 1) < 1e-12 && std::abs(e->directSeconds / (2 * times * real.directSeconds) - 1) < 1e-12,
                      qPrintable(QStringLiteral("%1: %2 bytes, %3 s; a real system's %4, %5").arg(QLatin1String(which)).arg(e->directBytes).arg(e->directSeconds).arg(real.directBytes).arg(real.directSeconds)));
         };
         check(sv.r.estimates, "the solver's");
@@ -1667,13 +1692,24 @@ private slots:
             QCOMPARE(ec.unknowns, es.unknowns + ef.unknowns);
             QCOMPARE(ec.nonzeros, es.nonzeros + ef.nonzeros + 2 * qint64(coupling.size()));
             QCOMPARE(ec.method, QStringLiteral("direct"));
-            // (Its time a complex LDLᵀ's at each of the two frequencies:
-            // eight times a real one's - its assembly the elements' of both.)
-            const double entries = double(os.prisms) * 54 * 54 + double(of.prisms) * 18 * 18;
-            const double real = assemblySeconds(entries) + directSolverSeconds(double(ec.unknowns), double(ec.nonzeros));
-            QVERIFY2(std::abs(ec.directSeconds / (8 * real) - 1) < 1e-12,
-                     qPrintable(QStringLiteral("%1: %2 s, a real system's %3").arg(where).arg(ec.directSeconds).arg(real)));
-            QVERIFY2(ec.directBytes > 2 * directSolverBytes(double(ec.unknowns), double(ec.nonzeros)) && ec.bytes() > es.bytes() && ec.bytes() > ef.bytes(),
+            // (Each a complex LDLᵀ's at each of the two frequencies, over a
+            // real one's: the solid's of three unknowns a node, the system's
+            // of its unknowns over its nodes - its assembly the elements' of
+            // both.)
+            const auto harmonic = [&](const Estimate3& e, double entries, double c, const char* what) {
+                const Costs real = costsOf(double(e.unknowns), double(e.nonzeros), entries, c);
+                QVERIFY2(std::abs(e.directBytes / (1.75 * real.directBytes) - 1) < 1e-12
+                             && std::abs(e.directSeconds / (2 * complexTimes(double(e.unknowns)) * real.directSeconds) - 1) < 1e-12,
+                         qPrintable(QStringLiteral("%1, %2: %3 bytes, %4 s; a real system's %5, %6")
+                                        .arg(where, QLatin1String(what))
+                                        .arg(e.directBytes)
+                                        .arg(e.directSeconds)
+                                        .arg(real.directBytes)
+                                        .arg(real.directSeconds)));
+            };
+            harmonic(es, double(os.prisms) * 54 * 54, 3, "the solid");
+            harmonic(ec, double(os.prisms) * 54 * 54 + double(of.prisms) * 18 * 18, double(ec.unknowns) / double(os.dofs + of.dofs), "the system");
+            QVERIFY2(ec.bytes() > es.bytes() && ec.bytes() > ef.bytes(),
                      qPrintable(QStringLiteral("%1: %2, %3 and %4 bytes").arg(where).arg(ec.bytes()).arg(es.bytes()).arg(ef.bytes())));
             QCOMPARE(peakBytes(estimates), ec.bytes());
         };
@@ -1696,6 +1732,91 @@ private slots:
             QVERIFY(e.size() == 3);
             QCOMPARE(e[2].nonzeros, e[0].nonzeros + e[1].nonzeros);
         }
+    }
+
+    // The coupling counted on either side of its face - the water in front
+    // of the steel, then behind it - and on a curved wall, a cylinder of
+    // steel standing in the water: each component of the face's normal the
+    // solver integrates (outwardNormal3()'s at the face's points: a floor's
+    // z alone, a wall's x and y, z nought), as a brute count of them has it.
+    void theCouplingOnEitherSideAndOnACurvedWall()
+    {
+        struct Case {
+            const char* name;
+            int shape;   // 0 the steel under the water, 1 over it, 2 a cylinder in it
+        };
+        bool fluidInFront = false, solidInFront = false, curved = false;
+        for (const Case& cs : {Case{"under", 0}, Case{"over", 1}, Case{"cylinder", 2}}) {
+            Model m = model3d(1);
+            QJsonObject face;
+            if (cs.shape == 2) {
+                addBox(m, QStringLiteral("water"), 0, 0, 0, 6, 6, 3);
+                Node c = m.make(QStringLiteral("cylinder"));
+                c.label = QStringLiteral("slab");
+                c.props.insert(QStringLiteral("center"), pairOf(3, 3));
+                c.props.insert(QStringLiteral("radius"), QStringLiteral("1.5"));
+                c.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+                c.props.insert(QStringLiteral("height"), QStringLiteral("3"));
+                m.add(m.geometry().tag, c);
+                zDivisions(m, QStringLiteral("water"), 3);
+                face = QJsonObject{{QStringLiteral("between"), QJsonArray{QStringLiteral("slab"), QStringLiteral("water")}}};
+            } else {
+                const double slab = cs.shape == 0 ? 0 : 4, water = cs.shape == 0 ? 2 : 0;
+                addBox(m, QStringLiteral("slab"), 0, 0, slab, 3, 2, 2);
+                addBox(m, QStringLiteral("water"), 0, 0, water, 3, 2, 4);
+                zDivisions(m, QStringLiteral("slab"), 2);
+                zDivisions(m, QStringLiteral("water"), 4);
+                face = ofSide(QStringLiteral("slab"), cs.shape == 0 ? QStringLiteral("top") : QStringLiteral("bottom"));
+            }
+            const QString solid = addSolid(m, 2, only({QStringLiteral("slab")}), QStringLiteral("200[GPa]"), QStringLiteral("0.3"), QStringLiteral("7850[kg/m^3]"));
+            const QString ac = addAcoustics(m, 2, QString(), only({QStringLiteral("water")}));
+            addFeature(m, ac, QStringLiteral("acoustics/structure"), face, {{QStringLiteral("solid"), solid}});
+            onlyStep(m, QStringLiteral("5[kHz]"));
+            const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY2(g.ok(), cs.name);
+            const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+            QVERIFY2(mb.mesh, cs.name);
+            const Mesh3& mesh = *mb.mesh;
+            const Topology3& topo = *mesh.topology;
+            const std::vector<char> sd = domainsOf(m, mesh, *m.find(solid)), fd = domainsOf(m, mesh, *m.find(ac));
+            const Space3 sp(mb.mesh, 2);
+            const auto in = [](const std::vector<char>& v, int d) { return d >= 0 && d < int(v.size()) && v[std::size_t(d)]; };
+            std::set<std::tuple<int, int, int>> pairs;
+            int components[3] = {0, 0, 0};
+            for (int fi = 0; fi < int(mesh.faces.size()); ++fi) {
+                const Mesh3::Face& mf = mesh.faces[std::size_t(fi)];
+                const Topology3::Face& tf = topo.faces[std::size_t(mf.face)];
+                const int water = in(fd, tf.front) && in(sd, tf.back) ? tf.front : in(fd, tf.back) && in(sd, tf.front) ? tf.back : -1;
+                if (water < 0) continue;
+                (water == tf.front ? fluidInFront : solidInFront) = true;
+                curved = curved || (mf.quad && !tf.planar);
+                bool has[3] = {false, false, false};
+                for (const Space3::FacePoint& p : sp.facePoints(fi, 5, water)) {
+                    const Vec3 n = detail3::outwardNormal3(sp, mf, p);
+                    has[0] = has[0] || n.x != 0;
+                    has[1] = has[1] || n.y != 0;
+                    has[2] = has[2] || n.z != 0;
+                }
+                const std::vector<int> dofs = sp.faceDofs(fi);
+                for (int a = 0; a < 3; ++a) {
+                    if (!has[a]) continue;
+                    ++components[a];
+                    for (int i : dofs)
+                        for (int j : dofs) pairs.insert({a, i, j});
+                }
+            }
+            QVERIFY2(!pairs.empty(), cs.name);
+            // (A floor's z alone; a wall's x and y, never z.)
+            QVERIFY2(cs.shape == 2 ? components[0] > 0 && components[1] > 0 && components[2] == 0 : components[0] == 0 && components[1] == 0 && components[2] > 0,
+                     qPrintable(QStringLiteral("%1: %2 %3 %4").arg(QLatin1String(cs.name)).arg(components[0]).arg(components[1]).arg(components[2])));
+            const std::vector<Estimate3> e = estimate3(m, mb.mesh, QString());
+            QVERIFY2(e.size() == 3, cs.name);
+            QVERIFY2(e[2].nonzeros == e[0].nonzeros + e[1].nonzeros + 2 * qint64(pairs.size()),
+                     qPrintable(QStringLiteral("%1: %2 coupling nonzeros, %3 counted").arg(QLatin1String(cs.name)).arg(e[2].nonzeros - e[0].nonzeros - e[1].nonzeros).arg(2 * pairs.size())));
+        }
+        // (Both sides of a face, and a curved one, seen.)
+        QVERIFY(fluidInFront && solidInFront && curved);
     }
 
     // What is refused: a Stationary step; an Acoustic-Structure Boundary

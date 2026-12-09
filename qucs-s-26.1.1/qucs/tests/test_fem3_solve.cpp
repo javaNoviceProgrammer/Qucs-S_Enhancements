@@ -2130,6 +2130,61 @@ private slots:
             QCOMPARE(em.elements, prisms);
             const Estimate3 whole = estimateMagnetic3(mb.mesh, order), every = estimateMagnetic3(mb.mesh, order, 0, QString(), 0, std::vector<char>(f.domains.size(), 1));
             QVERIFY(whole.unknowns == qint64(es.size()) + ns.size() && every.unknowns == whole.unknowns && whole.elements == es.elements() && em.unknowns < whole.unknowns);
+            // Its own in a study: before a solve, and the solver's (forced
+            // past a limit of a byte, to have its estimate whatever it
+            // solves), on box a alone.
+            Model mm = model3d(0.25);
+            addBox(mm, QStringLiteral("a"), 0, 0, 0, 1, 1, 1);
+            addBox(mm, QStringLiteral("b"), 1, 0, 0, 2, 1, 1);
+            Node mf = mm.make(QStringLiteral("magnetic"));
+            mf.props.insert(QStringLiteral("order"), QString::number(order));
+            mf.props.insert(QStringLiteral("selection"), objects(QStringLiteral("a")));
+            const QString tag = mf.tag;
+            QVERIFY(mm.add(mm.component().tag, mf));
+            QCOMPARE(domainsOf(mm, mesh, *mm.find(tag)), f.domains);
+            const std::shared_ptr<ParameterScope> mps = evaluateParameters(mm);
+            const auto mine3 = [&](const std::vector<Estimate3>& estimates, const char* which) {
+                const Estimate3* e = nullptr;
+                for (const Estimate3& x : estimates)
+                    if (x.physics == tag) e = &x;
+                QVERIFY2(e, which);
+                QVERIFY2(e->unknowns == em.unknowns && e->elements == prisms,
+                         qPrintable(QStringLiteral("%1, order %2: %3 unknowns, %4 prisms").arg(QLatin1String(which)).arg(order).arg(e->unknowns).arg(e->elements)));
+            };
+            mine3(estimate3(mm, mb.mesh), "before a solve");
+            SolveAsked3 refused;
+            refused.limit = 1;
+            const StudyResult3 r1 = solveStudy3(mm, mps, mb.mesh, {}, {}, refused);
+            QVERIFY(!r1.error.isEmpty());
+            mine3(r1.estimates, "refused at the limit");
+            SolveAsked3 forced = refused;
+            forced.force = true;
+            mine3(solveStudy3(mm, mps, mb.mesh, {}, {}, forced).estimates, "the solver's");
+        }
+        // A full wave's (no domains of its own: edge elements everywhere),
+        // each as the solver estimates it; an eigenmode expansion none (its
+        // cuts' own, no field on the mesh).
+        {
+            Model mw = model3d(0.25);
+            addBox(mw, QStringLiteral("a"), 0, 0, 0, 1, 1, 1);
+            addBox(mw, QStringLiteral("b"), 1, 0, 0, 2, 1, 1);
+            QStringList tags;
+            for (const char* type : {"waves3", "waves3t", "rf3", "eme"}) {
+                Node p = mw.make(QString::fromLatin1(type));
+                // (The first of order 1, the others of 2.)
+                p.props.insert(QStringLiteral("order"), tags.isEmpty() ? QStringLiteral("1") : QStringLiteral("2"));
+                tags << p.tag;
+                QVERIFY2(mw.add(mw.component().tag, p), type);
+            }
+            const std::vector<Estimate3> e = estimate3(mw, mb.mesh);
+            QCOMPARE(int(e.size()), 3);
+            const Estimate3 wants[3] = {estimateWave3(mb.mesh, 1), estimateWave3Time(mb.mesh, 2), estimateWave3(mb.mesh, 2)};
+            for (int i = 0; i < 3; ++i) {
+                QCOMPARE(e[std::size_t(i)].physics, tags[i]);
+                QCOMPARE(e[std::size_t(i)].unknowns, qint64(EdgeSpace3(mb.mesh, i == 0 ? 1 : 2).size()));
+                QVERIFY2(e[std::size_t(i)].directBytes == wants[i].directBytes && e[std::size_t(i)].directSeconds == wants[i].directSeconds, qPrintable(tags[i]));
+            }
+            QVERIFY(e[1].directBytes != e[2].directBytes);
         }
     }
 
