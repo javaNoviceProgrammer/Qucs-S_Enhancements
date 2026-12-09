@@ -135,6 +135,12 @@ struct Layer {
     /// A metal that stands for a round wire (a bond wire's, rf25_bondwire.h):
     /// a strip 4a wide with no edges for its current to crowd to.
     bool roundWire = false;
+    /// Where it stands for a round wire, that wire's radius, m, and
+    /// conductivity, S/m: the full wave gives its runs and legs the wire's
+    /// own internal impedance (roundWireImpedance()), its strips e^1.5 a wide
+    /// and its legs a/0.44705 square as rf25_bondwire.cpp makes them. Nought:
+    /// its own sigma and thickness, as any metal's or via's.
+    double wireRadius = 0, wireSigma = 0;
     /// A layer that is not the board's but stands in for a bond wire
     /// (rf25_bondwire.h): that wire's name. Only Model::solveStack() has any.
     QString standsFor;
