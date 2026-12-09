@@ -550,6 +550,8 @@ public:
     /// style sheet that draws them so, for \a palette.
     static void makeToolButton(QToolButton* button);
     static QString toolButtonRules(const QPalette& palette);
+    /// Where KLayout is, when it is installed; empty otherwise.
+    static QString kLayoutProgram();
     static std::atomic_bool& readingHeld();
     std::shared_ptr<const qucs_s::layout::Layout> layout() const { return a_layout; }
     /// Why it is not shown (it could not be read, the read was cancelled),
