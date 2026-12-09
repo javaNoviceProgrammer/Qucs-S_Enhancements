@@ -90,8 +90,12 @@ std::vector<char> domainsOf(const Model& model, const Mesh3& mesh, const Node& p
 Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components = 1);
 /// The same on a physics' own system, \a own (patternOn() of its domains).
 Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& solver, int components = 1);
+/// Whether physics type \a type solves by LU alone, whatever the solver
+/// asked (a laminar flow, a semiconductor): its estimate's solver "lu".
+bool luAlone(const QString& type);
 /// The unknowns at each degree of freedom of physics type \a type (a
-/// solid's displacement 3, else 1).
+/// solid's displacement 3, a semiconductor's potential and carriers 3, a
+/// laminar flow's velocity and pressure 4, else 1).
 int componentsOf(const QString& type);
 
 /// Each enabled physics of \a model on \a mesh, each on its order's space
@@ -163,7 +167,8 @@ int magneticSolves(const Node& study, const Node* physics, const Scope& scope);
 /// A solid's estimate \a e made for its harmonic response at \a frequencies
 /// (more than 0: none changed otherwise) - a complex LDLᵀ at each, 1.75
 /// times the real solve's bytes and 2.2 (n / 150,000)^0.33 times its work
-/// (n its unknowns; at most four times); no iterative solve of it.
+/// (n its unknowns; at least once, at most four times); no iterative solve
+/// of it.
 void solidHarmonic(Estimate3& e, int frequencies);
 
 /// This machine's memory (bytes; 0 not known).

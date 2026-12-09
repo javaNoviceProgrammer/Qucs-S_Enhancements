@@ -14,6 +14,7 @@
  * (at your option) any later version.
  */
 #include "fem3_estimate.h"
+#include "fem3_fe.h"
 #include "fem3_results.h"
 #include "fem_results.h"
 #include "fem3_solver.h"
@@ -521,6 +522,38 @@ void TestFem3Flow::aLayerTooThinToResolve()
     QVERIFY2(upstream < 1e-3, qPrintable(QString::number(upstream)));
 }
 
+namespace {
+
+/// Whether \a e is an LU's estimate on \a mesh's whole space of \a order,
+/// \a c unknowns a node, as fem3_estimate makes it: its factor 1.65 (n /
+/// 100,000)^0.29 times the Cholesky's of c x c blocks, its work 1.1 (n /
+/// 100,000)^0.64 times the scalar fit's at its unknowns with the nodes'
+/// nonzeros a row - neither below the Cholesky's. Empty, or what differs.
+QString notAnLus(const Estimate3& e, std::shared_ptr<const Mesh3> mesh, int order, double c)
+{
+    const Space3 sp(mesh, order);
+    const Pattern3 p = patternOn(sp);
+    const double n = double(p.dofs) * c, nnz = double(p.nonzeros) * c * c;
+    const double entries = double(p.elements) * (sp.perElement() * c) * (sp.perElement() * c);
+    const double matrix = 12 * nnz + 4 * n;
+    const double factor = c * c * directSolverBytes(n / c, nnz / (c * c));
+    const double bytes = std::max(16 * entries + 2 * matrix, matrix + std::max(1.0, 1.65 * std::pow(n / 1e5, 0.29)) * factor) + 48 * n;
+    const double seconds = assemblySeconds(entries) + std::max(1.0, 1.1 * std::pow(n / 1e5, 0.64)) * directSolverSeconds(n, nnz / c);
+    if (e.method == QLatin1String("direct") && e.unknowns == qint64(n) && std::abs(e.directBytes / bytes - 1) < 1e-12
+        && std::abs(e.directSeconds / seconds - 1) < 1e-12)
+        return {};
+    return QStringLiteral("%1 (%2 unknowns, wanted %3): %4 / %5 bytes, %6 / %7 s")
+        .arg(e.method)
+        .arg(e.unknowns)
+        .arg(n)
+        .arg(e.directBytes)
+        .arg(bytes)
+        .arg(e.directSeconds)
+        .arg(seconds);
+}
+
+} // namespace
+
 void TestFem3Flow::anEstimateAsAnLusIs()
 {
     // Its estimate against whole Stokes solves measured (M2 Ultra, each in a
@@ -548,9 +581,32 @@ void TestFem3Flow::anEstimateAsAnLusIs()
         const std::vector<Estimate3> e = estimate3(m, mb.mesh);
         QCOMPARE(int(e.size()), 1);
         QCOMPARE(e.front().method, QStringLiteral("direct"));
+        const QString why = notAnLus(e.front(), mb.mesh, 2, 4);
+        QVERIFY2(why.isEmpty(), qPrintable(why));
         const double bytes = e.front().bytes() / (r.MB * 1048576), seconds = e.front().seconds() / r.seconds;
         QVERIFY2(bytes > 0.7 && bytes < 1.3 && seconds > 0.7 && seconds < 1.6,
                  qPrintable(QStringLiteral("%1 divisions: %2 unknowns, memory %3 and time %4 of the measured").arg(r.divisions).arg(e.front().unknowns).arg(bytes).arg(seconds)));
+    }
+    // A semiconductor's Newton steps by LU too, whatever the solver asked
+    // (three unknowns a node, of order 1); on a small mesh a flow's and its
+    // no less than a Cholesky's (its fits' factors below one there).
+    for (const auto& [type, divisions] : {std::pair{"flow", 2}, std::pair{"semiconductor", 2}, std::pair{"semiconductor", 20}}) {
+        Model m = model3d(10.0 / divisions);
+        addBox(m, QStringLiteral("box"), 0, 0, 0, 10, 10, 10);
+        zDivisions(m, QStringLiteral("box"), divisions);
+        addPhysics(m, QString::fromLatin1(type));
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+        QVERIFY(mb.mesh);
+        const bool flow = QLatin1String(type) == QLatin1String("flow");
+        const std::vector<Estimate3> e = estimate3(m, mb.mesh, QStringLiteral("iterative"));
+        QCOMPARE(int(e.size()), 1);
+        const QString why = notAnLus(e.front(), mb.mesh, flow ? 2 : 1, flow ? 4 : 3);
+        QVERIFY2(why.isEmpty(), qPrintable(QStringLiteral("%1, %2 divisions: %3").arg(QLatin1String(type)).arg(divisions).arg(why)));
+        // (Below 18,000 unknowns its memory's floor; past it the fit's.)
+        QVERIFY2((e.front().unknowns < 18000) == (divisions == 2), qPrintable(QString::number(e.front().unknowns)));
     }
     // (The solver's, said as it begins: a channel's, as estimate3()'s.)
     const Model m = channel(false);

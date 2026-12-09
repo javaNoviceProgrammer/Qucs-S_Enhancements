@@ -173,9 +173,9 @@ void solidHarmonic(Estimate3& e, int frequencies)
     // 1.4 to 1.5 times its own at rest, sound's 1.7 to 2 times heat's on its
     // mesh -, its time 1.4 to 3 times, more as it grows: at 34k to 320k
     // unknowns within 30 % of 2.2 (n / 150,000)^0.33, at most the four a
-    // complex product's work would be.)
+    // complex product's work would be, never less than a real solve's.)
     e.directBytes *= 1.75;
-    e.directSeconds *= std::min(4.0, 2.2 * std::pow(std::max(double(e.unknowns), 1.0) / 1.5e5, 0.33)) * frequencies;
+    e.directSeconds *= std::clamp(2.2 * std::pow(std::max(double(e.unknowns), 1.0) / 1.5e5, 0.33), 1.0, 4.0) * frequencies;
     e.iterativeBytes = e.directBytes;
     e.iterativeSeconds = e.directSeconds;
 }
@@ -343,6 +343,11 @@ std::vector<char> domainsOf(const Model& model, const Mesh3& mesh, const Node& p
     return out;
 }
 
+bool luAlone(const QString& type)
+{
+    return type == QLatin1String("flow") || type == QLatin1String("semiconductor");
+}
+
 int componentsOf(const QString& type)
 {
     return type == QLatin1String("flow") ? 4 : type == QLatin1String("solid") || type == QLatin1String("semiconductor") ? 3 : 1;
@@ -383,14 +388,17 @@ void fromCounts(Estimate3& e, double entries, const QString& solver, double perN
     e.iterativeSeconds = assemblySeconds(entries) + vectorIterations * iterativeSolverSeconds(nnz);
     e.directSeconds = assemblySeconds(entries) + directSolverSeconds(n, nnz / c);
     if (solver == QLatin1String("lu")) {
-        // An LU of an indefinite system (a laminar flow's saddle point): L
-        // and U, pivoted, filling faster than a Cholesky as it grows - its
-        // factor 1.65 (n / 100,000)^0.29 times the Cholesky's, its work 1.1
-        // (n / 100,000)^0.64 times (a Stokes flow in a box, 45k to 205k
-        // unknowns: within 25 % of each measured).
+        // An LU of an unsymmetric or indefinite system (a laminar flow's
+        // saddle point, a semiconductor's Newton steps): L and U, pivoted,
+        // filling faster than a Cholesky as it grows - its factor 1.65 (n /
+        // 100,000)^0.29 times the Cholesky's, its work 1.1 (n /
+        // 100,000)^0.64 times, neither less than the Cholesky's (a Stokes
+        // flow in a box, 45k to 205k unknowns: within 25 % of each measured;
+        // a pn diode forward biased, 93k and 182k: 0.77 and 1.02 of its
+        // peak).
         const double factor = c * c * directSolverBytes(n / c, nnz / (c * c));
-        e.directBytes = std::max(assembly, matrix + 1.65 * std::pow(n / 1e5, 0.29) * factor) + vectors;
-        e.directSeconds = assemblySeconds(entries) + 1.1 * std::pow(n / 1e5, 0.64) * directSolverSeconds(n, nnz / c);
+        e.directBytes = std::max(assembly, matrix + std::max(1.0, 1.65 * std::pow(n / 1e5, 0.29)) * factor) + vectors;
+        e.directSeconds = assemblySeconds(entries) + std::max(1.0, 1.1 * std::pow(n / 1e5, 0.64)) * directSolverSeconds(n, nnz / c);
     }
     // (As System3::factorize chooses: direct asked, or where a Cholesky is
     // multithreaded - Accelerate's, MUMPS's, STRUMPACK's - a matrix of many
@@ -481,7 +489,7 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
             const auto key = std::make_pair(order, own);
             auto it = patterns.find(key);
             if (it == patterns.end()) it = patterns.emplace(key, patternOn(*spaces[order], own)).first;
-            e = estimateOn(*spaces[order], it->second, p->type == QLatin1String("flow") ? QStringLiteral("lu") : solver, componentsOf(p->type));
+            e = estimateOn(*spaces[order], it->second, luAlone(p->type) ? QStringLiteral("lu") : solver, componentsOf(p->type));
         }
         if (p->type == QLatin1String("solid")) solidHarmonic(e, frequencies);
         else if (p->type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
