@@ -1379,6 +1379,7 @@ Estimate3 estimateWave3(std::shared_ptr<const Mesh3> mesh, int order)
     Estimate3 e;
     e.order = order;
     e.method = QStringLiteral("direct");
+    e.directAlone = true;
     if (!mesh || mesh->prisms.empty()) return e;
     const EdgeSpace3 space(mesh, order);
     e.unknowns = space.size();

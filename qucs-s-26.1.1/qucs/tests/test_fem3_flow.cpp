@@ -582,6 +582,11 @@ void TestFem3Flow::anEstimateAsAnLusIs()
         QCOMPARE(int(e.size()), 1);
         QCOMPARE(e.front().method, QStringLiteral("direct"));
         const QString why = notAnLus(e.front(), mb.mesh, 2, 4);
+        // Past a limit multigrid's estimate would fit, not offered the
+        // iterative solver: it solves by LU all the same.
+        QVERIFY(e.front().iterativeBytes < e.front().directBytes);
+        const QString past = pastTheLimit(e, e.front().iterativeBytes);
+        QVERIFY2(past.contains(QStringLiteral("a coarser mesh")) && !past.contains(QStringLiteral("iterative")), qPrintable(past));
         QVERIFY2(why.isEmpty(), qPrintable(why));
         const double bytes = e.front().bytes() / (r.MB * 1048576), seconds = e.front().seconds() / r.seconds;
         QVERIFY2(bytes > 0.7 && bytes < 1.3 && seconds > 0.7 && seconds < 1.6,
@@ -633,6 +638,15 @@ void TestFem3Flow::anEstimateAsAnLusIs()
     const QString iterated = estimateText(estimate3(mh, mb.mesh, QStringLiteral("iterative")).front());
     QVERIFY2(asked.endsWith(QStringLiteral(" (direct asked)")), qPrintable(asked));
     QVERIFY2(!iterated.contains(QStringLiteral("direct asked")) && !iterated.contains(QStringLiteral("alone")), qPrintable(iterated));
+    // Nothing asked - auto where a Cholesky is multithreaded, else
+    // iterating -: nothing said.
+    const Estimate3 none = estimate3(mh, mb.mesh, QString()).front();
+    QVERIFY2(none.method != QLatin1String("direct") && !estimateText(none).endsWith(QLatin1Char(')')), qPrintable(estimateText(none)));
+    // (Heat past a limit multigrid's estimate would fit offered the
+    // iterative solver, as a flow is not - above.)
+    Estimate3 heat = estimate3(mh, mb.mesh, QStringLiteral("direct")).front();
+    heat.iterativeBytes = 0.5 * heat.directBytes;
+    QVERIFY(pastTheLimit({heat}, heat.iterativeBytes).contains(QStringLiteral("the iterative solver")));
 }
 
 QTEST_GUILESS_MAIN(TestFem3Flow)

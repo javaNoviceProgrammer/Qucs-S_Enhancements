@@ -58,6 +58,11 @@ struct Estimate3 {
     /// Its method direct because the direct solver was asked - not because
     /// it solves no other way (an LU's physics, a complex LDLᵀ, a full wave).
     bool directAsked = false;
+    /// It solves by a direct solve whatever is asked: a laminar flow's and
+    /// a semiconductor's LU, a solid's or sound's complex LDLᵀ, a full wave,
+    /// a magnetic field at rest. (A magnetic field at a frequency iterates
+    /// when asked.)
+    bool directAlone = false;
     /// Its peak (bytes): the method's, auto's the larger of the two.
     double bytes() const;
     double seconds() const;
@@ -132,14 +137,16 @@ double peakBytes(const std::vector<Estimate3>& estimates);
 /// "ht (order 1): 28,830 unknowns, 410,248 nonzeros - by multigrid some 52 MB
 /// and 0.1 s, by a direct solve some 160 MB and 0.2 s" - and, solved
 /// directly, " (direct asked)" where the direct solver was asked, " (by a
-/// direct solve alone)" where it solves no other way.
+/// direct solve alone)" where it solves no other way (directAlone), else
+/// nothing.
 QString estimateText(const Estimate3& e);
 /// A size: "350 MB", "1.2 GB" (2^20 and 2^30 bytes).
 QString bytesText(double bytes);
 
 /// Why a study of \a estimates is not solved past \a limit (bytes), and what
-/// would bring it under: the iterative solver, a coarser mesh, fewer
-/// divisions in z (empty: it fits, or no limit).
+/// would bring it under: the iterative solver (where it would solve some
+/// physics iteratively - not those solved by a direct solve alone), a
+/// coarser mesh, fewer divisions in z (empty: it fits, or no limit).
 QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit);
 
 /// The solvers' own terms, as fitted (bytes and seconds of a matrix of \a

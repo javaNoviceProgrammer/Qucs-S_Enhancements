@@ -170,6 +170,7 @@ void solidHarmonic(Estimate3& e, int frequencies)
     if (frequencies <= 0) return;
     e.method = QStringLiteral("direct");
     e.directAsked = false;
+    e.directAlone = true;
     // (Its peak 1.4 to 2 times a real solve's in those measured - a solid's
     // 1.4 to 1.5 times its own at rest, sound's 1.7 to 2 times heat's on its
     // mesh -, its time 1.4 to 3 times, more as it grows: at 34k to 320k
@@ -187,6 +188,10 @@ Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int fr
     Estimate3 e;
     e.order = order;
     e.method = QStringLiteral("direct");
+    // (At rest a direct solve alone; at a frequency direct unless the
+    // iterative solver is asked.)
+    e.directAsked = frequencies > 0 && solver == QLatin1String("direct");
+    e.directAlone = frequencies <= 0;
     if (!mesh || mesh->prisms.empty()) return e;
     const EdgeSpace3 space(mesh, order);
     const Space3 nodes(mesh, order);
@@ -405,6 +410,7 @@ void fromCounts(Estimate3& e, double entries, const QString& solver, double perN
     // multithreaded - Accelerate's, MUMPS's, STRUMPACK's - a matrix of many
     // right-hand sides; with Eigen's alone auto iterates.)
     e.directAsked = solver == QLatin1String("direct");
+    e.directAlone = solver == QLatin1String("lu");
     if (e.directAsked || solver == QLatin1String("lu")) e.method = QStringLiteral("direct");
     else if (solver != QLatin1String("iterative") && threadedCholesky() && e.unknowns <= kAutoDirectAtMost)
         e.method = QStringLiteral("auto");
@@ -643,7 +649,10 @@ QString estimateText(const Estimate3& e)
         .arg(e.order)
         .arg(c.toString(e.unknowns), c.toString(e.nonzeros), bytesText(e.iterativeBytes), secondsText(e.iterativeSeconds),
              bytesText(e.directBytes), secondsText(e.directSeconds),
-             e.method != QLatin1String("direct") ? QString() : e.directAsked ? tr(" (direct asked)") : tr(" (by a direct solve alone)"));
+             e.method != QLatin1String("direct") ? QString()
+             : e.directAsked                   ? tr(" (direct asked)")
+             : e.directAlone                   ? tr(" (by a direct solve alone)")
+                                               : QString());
 }
 
 QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit)
@@ -652,11 +661,13 @@ QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit)
     const double peak = peakBytes(estimates);
     if (peak <= limit) return {};
     // What would fit: the iterative solver, where the direct one was asked
-    // or may be chosen; else a mesh of fewer unknowns, by the share that
-    // would - the memory's growth near the unknowns' own.
+    // or may be chosen - not for those solved by a direct solve alone,
+    // which asking it leaves as they are; else a mesh of fewer unknowns, by
+    // the share that would - the memory's growth near the unknowns' own.
     QStringList ways;
     std::vector<Estimate3> iterated = estimates;
-    for (Estimate3& e : iterated) e.method = QStringLiteral("iterative");
+    for (Estimate3& e : iterated)
+        if (!e.directAlone) e.method = QStringLiteral("iterative");
     const double iterative = peakBytes(iterated);
     if (iterative < peak && iterative <= limit) ways << tr("the iterative solver (some %1: fem_solve's solver iterative, or the step's Solver)").arg(bytesText(iterative));
     // (The memory near the unknowns' own growth, a factorization's more:
