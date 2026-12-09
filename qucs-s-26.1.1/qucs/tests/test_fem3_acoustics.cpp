@@ -1586,6 +1586,8 @@ private slots:
             QVERIFY2(e, which);
             QVERIFY2(e->method == QLatin1String("direct"), qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(which), e->method)));
             QCOMPARE(e->unknowns, real.unknowns);
+            // (Said solved by a direct solve alone: no solver asked.)
+            QVERIFY2(estimateText(*e).endsWith(QStringLiteral(" (by a direct solve alone)")), qPrintable(estimateText(*e)));
             const double times = complexTimes(double(real.unknowns));
             QVERIFY2(std::abs(e->directBytes / (1.75 * real.directBytes) - 1) < 1e-12 && std::abs(e->directSeconds / (2 * times * real.directSeconds) - 1) < 1e-12,
                      qPrintable(QStringLiteral("%1: %2 bytes, %3 s; a real system's %4, %5").arg(QLatin1String(which)).arg(e->directBytes).arg(e->directSeconds).arg(real.directBytes).arg(real.directSeconds)));
@@ -1735,6 +1737,15 @@ private slots:
             const auto [m2, s2, a2] = model(frequencies, coupled);
             const std::vector<Estimate3> e = estimate3(m2, sv.mesh, QString());
             QVERIFY2(e.size() == 2 && e[0].physics == s2 && e[1].physics == a2, qPrintable(frequencies));
+            // (Sound complex all the same - at rest its one solve, the
+            // solid real.)
+            const bool rest = frequencies == QLatin1String("0[Hz]");
+            const Costs fluid = costsOf(double(e[1].unknowns), double(e[1].nonzeros), double(of.prisms) * 18 * 18, 1);
+            const Costs steel = costsOf(double(e[0].unknowns), double(e[0].nonzeros), double(os.prisms) * 54 * 54, 3);
+            QVERIFY2(std::abs(e[1].directBytes / (1.75 * fluid.directBytes) - 1) < 1e-12
+                         && std::abs(e[1].directSeconds / (complexTimes(double(e[1].unknowns)) * fluid.directSeconds) - 1) < 1e-12
+                         && std::abs(e[0].directBytes / ((rest ? 1.0 : 1.75) * steel.directBytes) - 1) < 1e-12,
+                     qPrintable(QStringLiteral("%1: %2 and %3 bytes").arg(frequencies).arg(e[1].directBytes).arg(e[0].directBytes)));
         }
         // A hard wall after it on its face: that face the wall's (a later
         // condition over an earlier), no coupling counted.

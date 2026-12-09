@@ -169,6 +169,7 @@ void solidHarmonic(Estimate3& e, int frequencies)
 {
     if (frequencies <= 0) return;
     e.method = QStringLiteral("direct");
+    e.directAsked = false;
     // (Its peak 1.4 to 2 times a real solve's in those measured - a solid's
     // 1.4 to 1.5 times its own at rest, sound's 1.7 to 2 times heat's on its
     // mesh -, its time 1.4 to 3 times, more as it grows: at 34k to 320k
@@ -403,7 +404,8 @@ void fromCounts(Estimate3& e, double entries, const QString& solver, double perN
     // (As System3::factorize chooses: direct asked, or where a Cholesky is
     // multithreaded - Accelerate's, MUMPS's, STRUMPACK's - a matrix of many
     // right-hand sides; with Eigen's alone auto iterates.)
-    if (solver == QLatin1String("direct") || solver == QLatin1String("lu")) e.method = QStringLiteral("direct");
+    e.directAsked = solver == QLatin1String("direct");
+    if (e.directAsked || solver == QLatin1String("lu")) e.method = QStringLiteral("direct");
     else if (solver != QLatin1String("iterative") && threadedCholesky() && e.unknowns <= kAutoDirectAtMost)
         e.method = QStringLiteral("auto");
     else e.method = QStringLiteral("iterative");
@@ -422,6 +424,17 @@ Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& so
     e.perElement = space.perElement() * c;
     // (Its elements' entries: the nonzeros' own fill, c² of a scalar's.)
     fromCounts(e, double(e.elements) * e.perElement * e.perElement, solver, c);
+    return e;
+}
+
+Estimate3 physicsEstimate3(const Space3& space, const Pattern3& own, const QString& type, const QString& solver, int frequencies)
+{
+    // (A laminar flow's saddle point, a semiconductor's Newton steps, by LU
+    // alone; a solid in the frequency domain, and sound always, complex, by
+    // LDLᵀ.)
+    Estimate3 e = estimateOn(space, own, luAlone(type) ? QStringLiteral("lu") : solver, componentsOf(type));
+    if (type == QLatin1String("solid")) solidHarmonic(e, frequencies);
+    else if (type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
     return e;
 }
 
@@ -489,10 +502,8 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
             const auto key = std::make_pair(order, own);
             auto it = patterns.find(key);
             if (it == patterns.end()) it = patterns.emplace(key, patternOn(*spaces[order], own)).first;
-            e = estimateOn(*spaces[order], it->second, luAlone(p->type) ? QStringLiteral("lu") : solver, componentsOf(p->type));
+            e = physicsEstimate3(*spaces[order], it->second, p->type, solver, frequencies);
         }
-        if (p->type == QLatin1String("solid")) solidHarmonic(e, frequencies);
-        else if (p->type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
         e.physics = p->tag;
         e.name = p->name();
         out.push_back(e);
@@ -632,7 +643,7 @@ QString estimateText(const Estimate3& e)
         .arg(e.order)
         .arg(c.toString(e.unknowns), c.toString(e.nonzeros), bytesText(e.iterativeBytes), secondsText(e.iterativeSeconds),
              bytesText(e.directBytes), secondsText(e.directSeconds),
-             e.method == QLatin1String("direct") ? tr(" (direct asked)") : QString());
+             e.method != QLatin1String("direct") ? QString() : e.directAsked ? tr(" (direct asked)") : tr(" (by a direct solve alone)"));
 }
 
 QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit)
