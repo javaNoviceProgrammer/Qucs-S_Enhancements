@@ -60,27 +60,55 @@ struct Estimate3 {
     double seconds() const;
 };
 
-/// The nonzeros of \a space's matrix: the pairs of its degrees of freedom
-/// that share a prism - counted on \a threads (0: one below 20,000 rows,
-/// else the machine's, at most 16).
+/// What a physics' own system holds: the degrees of freedom of its domains'
+/// prisms (as its equations number them - held ones counted too), the
+/// pairs of them that share one of those prisms, and the prisms.
+struct Pattern3 {
+    qint64 dofs = 0;
+    qint64 nonzeros = 0;
+    qint64 elements = 0;
+};
+
+/// \a space's on the prisms of \a domains (a flag a topology domain; empty:
+/// every prism) - counted on \a threads (0: one below 20,000 rows, else the
+/// machine's, at most 16).
+Pattern3 patternOn(const Space3& space, const std::vector<char>& domains = {}, int threads = 0);
+/// The nonzeros of \a space's matrix over every prism (patternOn()'s).
 qint64 patternNonzeros(const Space3& space, int threads = 0);
+/// The domains \a physics is on, by its selection on \a mesh's topology (a
+/// flag a domain), as its problem's setup resolves them.
+std::vector<char> domainsOf(const Model& model, const Mesh3& mesh, const Node& physics);
 
 /// One physics on \a space, its matrix of \a nonzeros, solved by \a solver
 /// (auto, direct, iterative; empty: auto); a vector field of \a components
 /// (a solid's 3) as many unknowns at each degree of freedom, their square as
 /// many nonzeros.
 Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components = 1);
+/// The same on a physics' own system, \a own (patternOn() of its domains).
+Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& solver, int components = 1);
 /// The unknowns at each degree of freedom of physics type \a type (a
 /// solid's displacement 3, else 1).
 int componentsOf(const QString& type);
 
 /// Each enabled physics of \a model on \a mesh, each on its order's space
-/// (made once an order), solved by \a solver.
+/// (made once an order) over its own domains, solved by \a solver; then
+/// each system of several physics (coupledEstimates3()).
 std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver = {},
                                  const Node* study = nullptr);
+/// A solid solved with the fluids of its Acoustic-Structure Boundaries as
+/// one system, at each of a Frequency Domain step's \a frequencies above
+/// nought (none: nothing added): one more estimate after \a estimates'
+/// own (found by their physics' tags), "solid + fluid" - its unknowns and
+/// prisms theirs together, its nonzeros theirs and the coupling's (each
+/// component of the solid's degrees of freedom on a boundary between them
+/// with each of the fluid's on it, twice) - by a complex LDLᵀ at each
+/// frequency (solidHarmonic()). \a spaces: each order's space (by its
+/// index; those of the physics coupled made).
+void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, const Mesh3& mesh, const std::shared_ptr<const Space3>* spaces,
+                       int frequencies);
 
-/// A study's peak: its largest physics' (each solves alone and lets go of
-/// its system).
+/// A study's peak: its largest system's (each solves alone and lets go of
+/// it; physics solved together, their system's).
 double peakBytes(const std::vector<Estimate3>& estimates);
 
 /// "ht (order 1): 28,830 unknowns, 410,248 nonzeros - by multigrid some 52 MB

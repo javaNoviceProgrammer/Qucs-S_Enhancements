@@ -252,8 +252,10 @@ Estimate3 estimateWave3(std::shared_ptr<const Mesh3> mesh, int order);
 /// a Frequency Domain step's \a frequencies (more than 0, none at rest), a
 /// complex symmetric LDLT at each (magneticComplexFactor()); \a solver
 /// iterative, GMRES at each (its method then iterative), \a solves of it
-/// (magneticSolves(); 0: two a frequency).
-Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int frequencies = 0, const QString& solver = QString(), int solves = 0);
+/// (magneticSolves(); 0: two a frequency). Its edges and nodes those of
+/// \a domains' prisms (a flag a topology domain; empty: every prism).
+Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int frequencies = 0, const QString& solver = QString(), int solves = 0,
+                            const std::vector<char>& domains = {});
 
 /// What a time-domain solve of \a order on \a mesh will hold and take: a
 /// real Cholesky's factors (half a frequency domain's), its PMLs' states;

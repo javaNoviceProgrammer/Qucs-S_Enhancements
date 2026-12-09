@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -2765,29 +2766,40 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                     solver = step.text(QStringLiteral("solver"));
                     break;
                 }
-        qint64 nonzeros[3] = {-1, -1, -1};
+        // (Each physics on its own domains - the unknowns its equations
+        // number -; each order's patterns by the domains counted, once.)
+        std::map<std::pair<int, std::vector<char>>, Pattern3> patterns;
+        const int frequencies = harmonicFrequencies(*study, s->parameters().scope);
         for (const Field3& f : s->fields()) {
             const int order = f.space->order();
+            const Node* node = s->model().find(f.tag);
+            const std::vector<char> own = node ? domainsOf(s->model(), *mesh, *node) : std::vector<char>();
             if (f.edges) {
-                Estimate3 e = estimateMagnetic3(mesh, order, harmonicFrequencies(*study, s->parameters().scope), solver,
-                                                magneticSolves(*study, s->model().find(f.tag), s->parameters().scope));
+                Estimate3 e = estimateMagnetic3(mesh, order, frequencies, solver, magneticSolves(*study, node, s->parameters().scope), own);
                 e.physics = f.tag;
-                if (const Node* p = s->model().find(f.tag)) e.name = p->name();
+                if (node) e.name = node->name();
                 s->log << tr("Estimated: %1").arg(estimateText(e));
                 out.estimates.push_back(e);
                 continue;
             }
-            if (nonzeros[order] < 0) nonzeros[order] = patternNonzeros(*f.space);
+            const auto key = std::make_pair(order, own);
+            auto it = patterns.find(key);
+            if (it == patterns.end()) it = patterns.emplace(key, patternOn(*f.space, own)).first;
             // (A laminar flow's saddle point by LU alone.)
-            Estimate3 e = estimateOn(*f.space, nonzeros[order], f.type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(f.type));
+            Estimate3 e = estimateOn(*f.space, it->second, f.type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(f.type));
             // (Sound solved in the frequency domain alone, complex, by LDLᵀ.)
-            if (f.type == QLatin1String("solid")) solidHarmonic(e, harmonicFrequencies(*study, s->parameters().scope));
-            else if (f.type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, harmonicFrequencies(*study, s->parameters().scope)));
+            if (f.type == QLatin1String("solid")) solidHarmonic(e, frequencies);
+            else if (f.type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
             e.physics = f.tag;
-            if (const Node* p = s->model().find(f.tag)) e.name = p->name();
+            if (node) e.name = node->name();
             s->log << tr("Estimated: %1").arg(estimateText(e));
             out.estimates.push_back(e);
         }
+        // A solid and the fluids of its Acoustic-Structure Boundaries: their
+        // one system's.
+        const std::size_t own = out.estimates.size();
+        coupledEstimates3(out.estimates, s->model(), *mesh, spaces, frequencies);
+        for (std::size_t i = own; i < out.estimates.size(); ++i) s->log << tr("Estimated: %1").arg(estimateText(out.estimates[i]));
         // A full-wave solve's: its edge elements' unknowns, its factorization's
         // memory.
         for (const Node* p : s->model().physics()) {
