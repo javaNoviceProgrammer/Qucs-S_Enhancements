@@ -733,11 +733,15 @@ StripQuads stripQuads(const QPolygonF& spine, double width)
  * the frame of the chord its middle runs along (MeshCell::angle). \a across
  * is the cells' width across it and \a isStrip whether it is long enough to
  * stretch. Where \a oneAcross, a single cell across its whole width,
- * however wide against \a size (a round wire's: the layer comment in
- * meshOf()).
+ * however wide against \a size, and none longer than \a size along it (a
+ * round wire's: the layer comment in meshOf()). Each of \a whole - from and
+ * to, along the centreline of a strip of one segment - one cell along it,
+ * the rest between them cut evenly: a leg's footprint on a round wire's
+ * run, so that the cell its current enters is centred on it.
  */
 QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, double size, int perFeature, double stretch,
-                           bool edges, bool oneAcross, double* across, bool* isStrip, double most = 0, double* wouldBe = nullptr)
+                           bool edges, bool oneAcross, const QList<QPair<double, double>>& whole, double* across, bool* isStrip,
+                           double most = 0, double* wouldBe = nullptr)
 {
     QList<MeshCell> out;
     const double width = conductor.spineWidth;
@@ -749,7 +753,8 @@ QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, 
     if (perFeature > 0) step = std::min(step, width / perFeature);
     if (oneAcross) step = width;
     const bool strip = total >= 3 * width;
-    const double along = strip && stretch > 1 ? std::min(size, stretch * step) : step;
+    const double stretched = strip && stretch > 1 ? std::min(size, stretch * step) : step;
+    const double along = oneAcross ? std::min(size, stretched) : stretched;
     *across = step;
     *isStrip = strip;
     QList<double> vs = gridLines(0, width, step, edges, edges);
@@ -758,6 +763,37 @@ QList<MeshCell> stripCells(const Conductor& conductor, const StripQuads& quads, 
     const int count = segments == 1 ? boundedCount(std::ceil(total / along - 1e-9), 1, kMostSpaces)
                                     : boundedCount(std::round(total / along), 1, kMostSpaces);
     QList<double> ss = gridLines(0, total, total / count, edges, edges);
+    if (!whole.isEmpty() && segments == 1) {
+        // (Each footprint's ends a line, within the strip; between them, and
+        //  between them and the strip's ends, cut evenly at no more than
+        //  \a along a cell - a footprint itself left whole.)
+        const double near = 1e-9 * std::max(1.0, total);
+        QList<QPair<double, bool>> marks{{0, false}, {total, false}};   // (a line; whether the space after it is a footprint)
+        for (const auto& [from, to] : whole) {
+            const double a = std::clamp(from, 0.0, total), b = std::clamp(to, 0.0, total);
+            if (!(b - a > near)) continue;
+            marks << qMakePair(a, true) << qMakePair(b, false);
+        }
+        std::sort(marks.begin(), marks.end(), [](const QPair<double, bool>& p, const QPair<double, bool>& q) {
+            return p.first < q.first || (p.first == q.first && !p.second && q.second);
+        });
+        QList<double> lines;
+        QList<bool> footprint;   // (of the space after each line)
+        for (const auto& [at, inside] : std::as_const(marks)) {
+            if (!lines.isEmpty() && at - lines.last() <= near) {
+                footprint.last() = footprint.last() || inside;
+                continue;
+            }
+            lines << at;
+            footprint << inside;
+        }
+        ss = {lines.first()};
+        for (int i = 0; i + 1 < lines.size(); ++i) {
+            const double span = lines.at(i + 1) - lines.at(i);
+            const int n = footprint.at(i) ? 1 : boundedCount(std::ceil(span / along - 1e-9), 1, kMostSpaces);
+            for (int k = 1; k <= n; ++k) ss << lines.at(i) + span * k / n;
+        }
+    }
     // (Its cells counted before any is made: past \a most, none, and how
     //  many in \a wouldBe - a cell of a hair along a path 0.1 m long was
     //  ten billion of them, made one by one, and 20 GB before the bound on
@@ -2935,6 +2971,39 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     QSet<QString> roundWires;
     for (const Layer& l : stack.layers)
         if (l.roundWire) roundWires << l.name;
+    // A round wire's run cut so that a cell is centred on each leg landing
+    // on it - the leg's footprint along the run one cell -: a via's current
+    // enters the metal at the centre of the cell it lands on (rf25_fullwave
+    // viaRunsOf()), and the run's R is from those centres. Cut evenly from
+    // its end, a run's cells were centred up to half a cell off its legs: a
+    // wire over a span of 150 µm, each run two cells, read its R 11 % under
+    // a round wire's, one of 400 µm 14 %, and one of 1.5 mm 0.6 to 2.9 %
+    // with the largest cell.
+    QHash<int, QList<QPair<double, double>>> legsOn;   // (each run's legs' footprints, from and to along its centreline)
+    for (int c = 0; c < conductors.size(); ++c) {
+        if (!quadsOf.at(c).ok() || !roundWires.contains(conductors.at(c).layer) || quadsOf.at(c).lengths.size() != 1) continue;
+        const QPointF start = conductors.at(c).spine.first();
+        const QPointF way(std::cos(quadsOf.at(c).angles.first()), std::sin(quadsOf.at(c).angles.first()));
+        const double total = quadsOf.at(c).lengths.first(), half = conductors.at(c).spineWidth / 2;
+        for (int o = 0; o < conductors.size(); ++o) {
+            const Layer* via = stack.named(conductors.at(o).layer);
+            if (via == nullptr || via->kind != Layer::Via || (via->from != conductors.at(c).layer && via->to != conductors.at(c).layer)) continue;
+            const QPointF centre = conductors.at(o).outline.boundingRect().center() - start;
+            const double at = QPointF::dotProduct(centre, way), off = centre.x() * way.y() - centre.y() * way.x();
+            if (!(std::abs(off) <= half) || !(at >= 0 && at <= total)) continue;
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+            for (const QPointF& q : conductors.at(o).outline) {
+                const double along = QPointF::dotProduct(q - start, way);
+                lo = std::min(lo, along);
+                hi = std::max(hi, along);
+            }
+            // (About the leg's centre, within the run: a square leg at a
+            //  slant reaches further along the run than its run-on, and
+            //  clipped at the run's end its cell's centre was off it.)
+            const double reach = std::min({(hi - lo) / 2, at, total - at});
+            if (reach > 0) legsOn[c] << qMakePair(at - reach, at + reach);
+        }
+    }
     // Each conductor's inner corners where an edge port's face ends
     // (MeshSettings::ports): the corner's turn against its outline's. (In a
     // turned conductor's own frame, the ports turned with it.)
@@ -2962,7 +3031,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
         }
     }
     const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &narrowestByLayer, &finest, &strips, &facing, &cellConductor,
-                      &roundWires, &quadsOf, &turnedFor, &portCorners, size, pieceMost](int perFeature, double* many) {
+                      &roundWires, &quadsOf, &legsOn, &turnedFor, &portCorners, size, pieceMost](int perFeature, double* many) {
         mesh.cells.clear();
         cellConductor.clear();
         narrowest = finest = 0;
@@ -3377,7 +3446,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             double wouldBe = 0;
             const bool round = roundWires.contains(conductors.at(c).layer);
             const QList<MeshCell> cells = stripCells(conductors.at(c), quadsOf.at(c), size, perFeature, how.stretch, how.edges && !round, round,
-                                                     &across, &strip, 4.0 * pieceMost, &wouldBe);
+                                                     legsOn.value(c), &across, &strip, 4.0 * pieceMost, &wouldBe);
             if (reserved + double(mesh.cells.size()) + std::max(double(cells.size()), wouldBe) > 4.0 * pieceMost) {
                 *many = reserved + double(mesh.cells.size()) + std::max(double(cells.size()), wouldBe);
                 return false;
