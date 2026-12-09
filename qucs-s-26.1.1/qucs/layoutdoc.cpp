@@ -302,8 +302,8 @@ bool sameFound(const Found& a, const Found& b)
            && a.via == b.via;
 }
 
-// Where KLayout is, when it is installed; empty otherwise.
-QString kLayoutProgram()
+// LayoutDoc::kLayoutProgram()'s search.
+QString foundKLayout()
 {
     QString found = QStandardPaths::findExecutable(QStringLiteral("klayout"));
     if (!found.isEmpty()) return found;
@@ -3268,6 +3268,11 @@ void LayoutDoc::copySelection()
 void LayoutDoc::openExternally()
 {
     QDesktopServices::openUrl(QUrl::fromLocalFile(a_DocName));
+}
+
+QString LayoutDoc::kLayoutProgram()
+{
+    return foundKLayout();
 }
 
 void LayoutDoc::openInKLayout()

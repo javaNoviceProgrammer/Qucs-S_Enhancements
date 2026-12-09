@@ -825,9 +825,9 @@ private slots:
 
     void noneOfTheTabsDialogsLetsItBeFreedUnderIt()
     {
-        // As above, for each of the tab's other dialogs - the cross-section's
-        // stack asked for directly too: the ruler's action holds the tab as
-        // well, and covered for it.
+        // As above, for each of the tab's other dialogs (Open in KLayout's
+        // below) - the cross-section's stack asked for directly too: the
+        // ruler's action holds the tab as well, and covered for it.
         const QList<std::pair<const char*, std::function<void(LayoutDoc*)>>> dialogs{
             {"the layer's colour",
              [](LayoutDoc* doc) {
@@ -840,6 +840,11 @@ private slots:
                  for (QAction* a : menu->actions())
                      if (a->text() == QStringLiteral("Colour…"))
                          QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(a).center());
+             }},
+            {"the pen's colour",
+             [](LayoutDoc* doc) {
+                 for (QAction* a : doc->penButton()->findChildren<QAction*>())
+                     if (a->text().startsWith(QStringLiteral("Other Colour"))) return a->trigger();
              }},
             {"Load Layer Properties", [](LayoutDoc* doc) { doc->chooseLayerProperties(); }},
             {"Cross-Section with no ruler", [](LayoutDoc* doc) { doc->crossSectionFromRuler(); }},
@@ -855,19 +860,8 @@ private slots:
     void openInKLayoutDoesNotLetTheTabBeFreedUnderIt()
     {
         // Open in KLayout says so where KLayout is not installed; where it
-        // is, it would start it. (The places it is looked for.)
-        bool klayout = !QStandardPaths::findExecutable(QStringLiteral("klayout")).isEmpty();
-#if defined(Q_OS_MACOS)
-        for (const QString& bundle : {QStringLiteral("/Applications/klayout.app"), QDir::homePath() + QStringLiteral("/Applications/klayout.app"),
-                                      QStringLiteral("/Applications/KLayout/klayout.app")})
-            klayout = klayout || QFileInfo::exists(bundle);
-#elif defined(Q_OS_WIN)
-        klayout = klayout || !QStandardPaths::findExecutable(QStringLiteral("klayout_app")).isEmpty();
-        for (const QString& dir : {qEnvironmentVariable("APPDATA") + QStringLiteral("/KLayout"), qEnvironmentVariable("ProgramFiles") + QStringLiteral("/KLayout"),
-                                   qEnvironmentVariable("ProgramFiles(x86)") + QStringLiteral("/KLayout")})
-            klayout = klayout || QFileInfo::exists(dir);
-#endif
-        if (klayout) QSKIP("KLayout is installed here: Open in KLayout would start it");
+        // is, it would start it.
+        if (!LayoutDoc::kLayoutProgram().isEmpty()) QSKIP("KLayout is installed here: Open in KLayout would start it");
         closedUnderADialog("Open in KLayout", [](LayoutDoc* doc) { doc->openInKLayout(); });
     }
 
