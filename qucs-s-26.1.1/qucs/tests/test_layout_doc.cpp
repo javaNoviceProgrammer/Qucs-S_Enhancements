@@ -19,6 +19,8 @@
  */
 #include <QDirIterator>
 #include <QtTest>
+#include <functional>
+#include <QTimer>
 
 #include "test_scale.h"
 #include <QAbstractEventDispatcher>
@@ -561,6 +563,41 @@ class TestLayoutDoc : public QObject
     }
     static void click(QWidget* view, QPointF at) { drag(view, at, at); }
 
+    // Every document closed while the tab's dialog is up, then the dialog
+    // put away: the tab still there when the call opening it returns, freed
+    // after.
+    void closedUnderADialog(const char* what, const std::function<void(LayoutDoc*)>& opening)
+    {
+        QPointer<LayoutDoc> doc = open(path("sample.gds"));
+        QVERIFY2(doc, what);
+        // (Once the dialog is up: a menu on the way to it takes events.
+        // Dropped with the function, were none shown.)
+        QTimer waiting;
+        bool closed = false, inside = false;
+        connect(&waiting, &QTimer::timeout, &waiting, [this, &waiting, &closed, &inside, doc] {
+            QWidget* dialog = QApplication::activeModalWidget();
+            if (dialog == nullptr) return;
+            waiting.stop();
+            inside = doc && doc->inADialog();
+            closed = app->closeAllFiles();
+            if (auto* d = qobject_cast<QDialog*>(dialog)) d->reject();
+        });
+        waiting.start(10);
+        // (From the window's event loop, as a click comes: what it puts
+        // off - the menu freed once closed - is put off till that loop,
+        // not done in the dialog's.)
+        QEventLoop loop;
+        QTimer::singleShot(0, &loop, [&loop, &opening, doc] {
+            opening(doc);
+            loop.quit();
+        });
+        loop.exec();
+        QVERIFY2(inside, what);
+        QVERIFY2(closed, what);
+        QVERIFY2(doc, what);   // (still there: its call ran on)
+        QTRY_VERIFY2(!doc, what);
+    }
+
 private slots:
     void initTestCase()
     {
@@ -786,6 +823,54 @@ private slots:
         QTRY_VERIFY(!doc);
     }
 
+    void noneOfTheTabsDialogsLetsItBeFreedUnderIt()
+    {
+        // As above, for each of the tab's other dialogs - the cross-section's
+        // stack asked for directly too: the ruler's action holds the tab as
+        // well, and covered for it.
+        const QList<std::pair<const char*, std::function<void(LayoutDoc*)>>> dialogs{
+            {"the layer's colour",
+             [](LayoutDoc* doc) {
+                 QTreeWidget* layers = doc->layerList();
+                 QPointer<QMenu> menu = menu_owner_close::menuUp(
+                     [layers] { emit layers->customContextMenuRequested(layers->visualItemRect(layers->topLevelItem(1)).center()); });
+                 if (!menu) return;
+                 // (Clicked, as the menu is used: put away first, then the
+                 // entry's slot.)
+                 for (QAction* a : menu->actions())
+                     if (a->text() == QStringLiteral("Colour…"))
+                         QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(a).center());
+             }},
+            {"Load Layer Properties", [](LayoutDoc* doc) { doc->chooseLayerProperties(); }},
+            {"Cross-Section with no ruler", [](LayoutDoc* doc) { doc->crossSectionFromRuler(); }},
+            {"Process Flow with no ruler", [](LayoutDoc* doc) { doc->processFlowFromRuler(); }},
+            {"the cross-section's stack", [](LayoutDoc* doc) { doc->crossSection(QLineF(0, 0.3, 30, 0.3)); }},
+        };
+        for (const auto& [what, opening] : dialogs) {
+            closedUnderADialog(what, opening);
+            if (QTest::currentTestFailed()) return;
+        }
+    }
+
+    void openInKLayoutDoesNotLetTheTabBeFreedUnderIt()
+    {
+        // Open in KLayout says so where KLayout is not installed; where it
+        // is, it would start it. (The places it is looked for.)
+        bool klayout = !QStandardPaths::findExecutable(QStringLiteral("klayout")).isEmpty();
+#if defined(Q_OS_MACOS)
+        for (const QString& bundle : {QStringLiteral("/Applications/klayout.app"), QDir::homePath() + QStringLiteral("/Applications/klayout.app"),
+                                      QStringLiteral("/Applications/KLayout/klayout.app")})
+            klayout = klayout || QFileInfo::exists(bundle);
+#elif defined(Q_OS_WIN)
+        klayout = klayout || !QStandardPaths::findExecutable(QStringLiteral("klayout_app")).isEmpty();
+        for (const QString& dir : {qEnvironmentVariable("APPDATA") + QStringLiteral("/KLayout"), qEnvironmentVariable("ProgramFiles") + QStringLiteral("/KLayout"),
+                                   qEnvironmentVariable("ProgramFiles(x86)") + QStringLiteral("/KLayout")})
+            klayout = klayout || QFileInfo::exists(dir);
+#endif
+        if (klayout) QSKIP("KLayout is installed here: Open in KLayout would start it");
+        closedUnderADialog("Open in KLayout", [](LayoutDoc* doc) { doc->openInKLayout(); });
+    }
+
     void aNameWithAnAmpersandIsShownWholeInAMenu()
     {
         // The top cell "R&D": the canvas's menu offered "Show RD", the &
@@ -1001,6 +1086,18 @@ private slots:
         QCOMPARE(placements.value("taken away").toArray(), QJsonArray{"LEAF at (5, 5)"});
         QCOMPARE(placements.value("added").toArray().size(), 2);
         QVERIFY2(placements.value("added").toArray().contains("LEAF at (5, 5), magnified 3"), qPrintable(QJsonDocument(placements).toJson()));
+        // The mirrored one changed, "mirrored" and "rotation" not given:
+        // kept mirrored and turned.
+        const EditResult changed = editLayout(file, "TOP", QJsonArray{QJsonObject{{"replace", "placement"}, {"of", "LEAF"}, {"at", QJsonArray{21, 1}}, {"magnification", 4}}});
+        QVERIFY2(changed.ok, qPrintable(changed.error));
+        const auto later = read(file, &error);
+        QVERIFY2(later, qPrintable(error));
+        const Cell& laterTop = later->cells.at(later->cellIndex("TOP"));
+        QCOMPARE(laterTop.instances.size(), 2);
+        QCOMPARE(laterTop.instances.at(1).magnification, 4.0);
+        QVERIFY(laterTop.instances.at(1).mirrored);
+        QCOMPARE(laterTop.instances.at(1).rotation, 90.0);
+        QCOMPARE(laterTop.instances.at(0).magnification, 3.0);   // (the other left)
         // Made an array of three.
         write(false);
         const auto one = read(file, &error);
@@ -1109,6 +1206,16 @@ private slots:
                 text->tag = gdstk::make_tag(10, 0);
                 top->label_array.append(text);
             }
+            // A text repeated across the cell: its index box all its copies'.
+            auto* many = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+            many->init("MANY");
+            many->origin = {5, 290};
+            many->tag = gdstk::make_tag(11, 0);
+            many->repetition.type = gdstk::RepetitionType::Rectangular;
+            many->repetition.columns = 10;
+            many->repetition.rows = 10;
+            many->repetition.spacing = gdstk::Vec2{25, -25};
+            top->label_array.append(many);
             for (int k = 0; k < 300; ++k) {
                 gdstk::Reference* r = place(top, leaf, {random.bounded(300.0), random.bounded(300.0)});
                 if (k % 3 == 0) r->rotation = M_PI / 2;
@@ -1167,6 +1274,17 @@ private slots:
             QCOMPARE(snap(*indexed, q, at, 0.3), snap(*plain, q, at, 0.3));
         }
         QVERIFY(nonEmpty > 150);
+        // Everywhere (no region): all of it, as without the index.
+        const QStringList everything = found(*indexed, QRectF());
+        QCOMPARE(everything, found(*plain, QRectF()));
+        QVERIFY(everything.size() > 3000);
+        QCOMPARE(placed(*indexed, QRectF()), placed(*plain, QRectF()));
+        QVERIFY(placed(*indexed, QRectF()).size() >= 300);
+        // The repeated text's last copy, far from its first: found there.
+        const QRectF lastCopy(5 + 9 * 25 - 0.5, 290 - 9 * 25 - 0.5, 1, 1);
+        const QStringList atLast = found(*indexed, lastCopy);
+        QCOMPARE(atLast, found(*plain, lastCopy));
+        QVERIFY2(atLast.filter(QRegularExpression(QStringLiteral("^\\S+ -1 \\d+ 99 "))).size() == 1, qPrintable(atLast.join(" | ")));
         // Drawn, zoomed in and fitted: the same pixels.
         const QVector<LayerStyle> styles = stylesFor(*indexed, QHash<LayerKey, LayerStyle>());
         for (const auto& [center, scale] : {std::pair{QPointF(150, 150), 2.0}, std::pair{QPointF(40, 60), 30.0}, std::pair{QPointF(200, 120), 200.0}}) {

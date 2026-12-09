@@ -187,9 +187,7 @@ bool buildProblem(const layout::Layout& layout, int cell, const Job& job, const 
                 }
                 if (found.size() > 1)
                     warnings->append(QStringLiteral("Net %1: %2 labels read %3; the first, at (%4, %5), is taken")
-                                         .arg(jn.name)
-                                         .arg(found.size())
-                                         .arg(jt.text, micro(found.first().x()), micro(found.first().y())));
+                                         .arg(jn.name, QString::number(found.size()), jt.text, micro(found.first().x()), micro(found.first().y())));
                 at = found.first();
                 // On the label's metal: a label on M1 names the M1 contact, not
                 // the M2 drawn over it.

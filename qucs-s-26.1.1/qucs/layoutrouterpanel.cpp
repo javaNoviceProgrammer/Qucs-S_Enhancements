@@ -279,7 +279,7 @@ void RouterPanel::fillNets()
         a_nets->setItem(i, 0, new QTableWidgetItem(n.name));
         auto* classes = new QComboBox(a_nets);
         if (haveTech)
-            for (const NetClass& c : tech.classes) classes->addItem(QStringLiteral("%1 (%2 µm)").arg(c.name).arg(c.width), c.name);
+            for (const NetClass& c : tech.classes) classes->addItem(QStringLiteral("%1 (%2 µm)").arg(c.name, QString::number(c.width)), c.name);
         const int at = classes->findData(n.netClass.isEmpty() && haveTech ? tech.classes.at(tech.defaultClass).name : n.netClass);
         classes->setCurrentIndex(std::max(0, at));
         connect(classes, &QComboBox::currentIndexChanged, this, [this, name = n.name, classes] {
