@@ -2034,6 +2034,11 @@ private slots:
         QVERIFY2(past.contains(QStringLiteral("some 10 GB, past the limit of 2.0 GB")) && past.contains(QStringLiteral("the iterative solver (some 1.0 GB")),
                  qPrintable(past));
         QVERIFY(pastTheLimit({big}, 0).isEmpty() && pastTheLimit({big}, 20.0 * 1073741824.0).isEmpty());
+        // Solved by a direct solve alone, asking the iterative solver
+        // leaves it so: not offered, a coarser mesh still.
+        big.directAlone = true;
+        const QString alone = pastTheLimit({big}, 2.0 * 1073741824.0);
+        QVERIFY2(!alone.contains(QStringLiteral("iterative")) && alone.contains(QStringLiteral("a coarser mesh")), qPrintable(alone));
         // A study's peak its largest physics' (each lets go of its system):
         // an order-2 physics beside it on its own space.
         const QString ec = addPhysics(m, QStringLiteral("currents"), 2, QStringLiteral("1[S/m]"));
@@ -2130,6 +2135,22 @@ private slots:
             QCOMPARE(em.elements, prisms);
             const Estimate3 whole = estimateMagnetic3(mb.mesh, order), every = estimateMagnetic3(mb.mesh, order, 0, QString(), 0, std::vector<char>(f.domains.size(), 1));
             QVERIFY(whole.unknowns == qint64(es.size()) + ns.size() && every.unknowns == whole.unknowns && whole.elements == es.elements() && em.unknowns < whole.unknowns);
+            // Said solved by a direct solve alone at rest; at a frequency
+            // as asked - direct, iterating, or nothing said with nothing
+            // asked (it may iterate).
+            const auto ending = [&](int frequencies, const QString& solver) {
+                const QString t = estimateText(estimateMagnetic3(mb.mesh, order, frequencies, solver));
+                return t.endsWith(QStringLiteral(" (direct asked)")) ? 1 : t.endsWith(QStringLiteral(" (by a direct solve alone)")) ? 2 : t.endsWith(QLatin1Char(')')) ? 3 : 0;
+            };
+            QVERIFY(ending(0, QString()) == 2 && ending(0, QStringLiteral("direct")) == 2);
+            QVERIFY(ending(3, QStringLiteral("direct")) == 1 && ending(3, QString()) == 0 && ending(3, QStringLiteral("iterative")) == 0);
+            // Iterating offered past a limit its iterative estimate would
+            // fit at a frequency, never at rest (no iterative solve there).
+            for (const int frequencies : {3, 0}) {
+                Estimate3 held = estimateMagnetic3(mb.mesh, order, frequencies);
+                held.iterativeBytes = 0.5 * held.directBytes;
+                QCOMPARE(pastTheLimit({held}, held.iterativeBytes).contains(QStringLiteral("the iterative solver")), frequencies > 0);
+            }
             // Its own in a study: before a solve, and the solver's (forced
             // past a limit of a byte, to have its estimate whatever it
             // solves), on box a alone.
@@ -2183,6 +2204,8 @@ private slots:
                 QCOMPARE(e[std::size_t(i)].physics, tags[i]);
                 QCOMPARE(e[std::size_t(i)].unknowns, qint64(EdgeSpace3(mb.mesh, i == 0 ? 1 : 2).size()));
                 QVERIFY2(e[std::size_t(i)].directBytes == wants[i].directBytes && e[std::size_t(i)].directSeconds == wants[i].directSeconds, qPrintable(tags[i]));
+                // (Said solved by a direct solve alone.)
+                QVERIFY2(estimateText(e[std::size_t(i)]).endsWith(QStringLiteral(" (by a direct solve alone)")), qPrintable(estimateText(e[std::size_t(i)])));
             }
             QVERIFY(e[1].directBytes != e[2].directBytes);
         }

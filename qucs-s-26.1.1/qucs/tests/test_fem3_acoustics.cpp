@@ -1727,6 +1727,10 @@ private slots:
             QVERIFY2(ec.bytes() > es.bytes() && ec.bytes() > ef.bytes(),
                      qPrintable(QStringLiteral("%1: %2, %3 and %4 bytes").arg(where).arg(ec.bytes()).arg(es.bytes()).arg(ef.bytes())));
             QCOMPARE(peakBytes(estimates), ec.bytes());
+            // (Each said solved by a direct solve alone - the system's built
+            // as a direct one, then complex.)
+            for (const Estimate3* e : {&es, &ef, &ec})
+                QVERIFY2(estimateText(*e).endsWith(QStringLiteral(" (by a direct solve alone)")), qPrintable(estimateText(*e)));
         };
         check(sv.r.estimates, "the solver's");
         check(estimate3(m, sv.mesh, QString()), "before a solve");
