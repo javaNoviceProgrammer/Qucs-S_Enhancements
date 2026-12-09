@@ -371,6 +371,7 @@ void Multiphysics3DDoc::buildUi()
             }
             const QString key = QString::fromLatin1(f.key), filter = f.filter, suffix = f.suffix;
             QAction* a = menu->addAction(f.text, this, [this, key, filter, suffix] {
+                const InADialog inADialog(this);   // (not freed under its own dialog)
                 const QFileInfo model(getDocName());
                 const QString start = (model.fileName().isEmpty() ? QDir::home().absoluteFilePath(QStringLiteral("model"))
                                                                   : model.absoluteDir().absoluteFilePath(model.completeBaseName()))
@@ -385,6 +386,7 @@ void Multiphysics3DDoc::buildUi()
         // (What is shown, animated: an animated PNG.)
         menu->addSeparator();
         QAction* animation = menu->addAction(tr("Animation as APNG…"), this, [this] {
+            const InADialog inADialog(this);   // (not freed under its own dialog)
             const QFileInfo model(getDocName());
             const QString start = (model.fileName().isEmpty() ? QDir::home().absoluteFilePath(QStringLiteral("animation"))
                                                               : model.absoluteDir().absoluteFilePath(model.completeBaseName()))
@@ -620,7 +622,10 @@ void Multiphysics3DDoc::buildUi()
         const QSignalBlocker block(a_penButton);
         a_penButton->setChecked(on);
     });
-    a_penButton->setColorChooser([this](const QColor& now) { return QColorDialog::getColor(now, this, tr("The Pen's Colour")); });
+    a_penButton->setColorChooser([this](const QColor& now) {
+        const InADialog inADialog(this);   // (not freed under its own dialog)
+        return QColorDialog::getColor(now, this, tr("The Pen's Colour"));
+    });
     connect(a_penButton, &qucs_s::markup::PenButton::undoRequested, a_view, [this] { a_view->undoDrawing(); });
     connect(a_penButton, &qucs_s::markup::PenButton::clearPartRequested, a_view, [this] { a_view->clearDrawing(); });
     connect(a_penButton, &qucs_s::markup::PenButton::clearAllRequested, a_view, [this] { a_view->clearDrawing(); });

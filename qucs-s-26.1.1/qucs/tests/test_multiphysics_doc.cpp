@@ -15,6 +15,10 @@
  * (at your option) any later version.
  */
 #include <QtTest>
+#include <functional>
+#include <QTimer>
+#include <QPointer>
+#include <QDialog>
 
 #include <map>
 #include <tuple>
@@ -198,6 +202,40 @@ private slots:
         app->show();
         control = app->findChild<QucsControl*>();
         QVERIFY(control != nullptr);
+    }
+
+    void aTabIsNotFreedUnderItsOwnDialogs()
+    {
+        // Every document closed while one of the tab's dialogs is up (a
+        // tool's close_document, quitting): the tab freed under it, and with
+        // it the dialog - its call's own, on the stack - freed twice. Freed
+        // once the call has returned.
+        const auto underADialog = [this](const char* what, const std::function<void(MultiphysicsDoc*)>& opening) {
+            QPointer<MultiphysicsDoc> doc = open(examples() + "microstrip.qfem");
+            QVERIFY2(doc, what);
+            QObject waiting;   // (the check dropped with it, were no dialog shown)
+            bool closed = false, inside = false;
+            QTimer::singleShot(0, &waiting, [this, &closed, &inside, doc] {
+                QWidget* dialog = QApplication::activeModalWidget();
+                inside = dialog != nullptr && doc && doc->inADialog();
+                closed = app->closeAllFiles();
+                if (auto* d = qobject_cast<QDialog*>(dialog)) d->reject();
+            });
+            opening(doc);
+            QVERIFY2(inside, what);
+            QVERIFY2(closed, what);
+            QVERIFY2(doc, what);   // (still there: its call ran on)
+            QTRY_VERIFY2(!doc, what);
+        };
+        const auto otherColour = [](MultiphysicsDoc* doc) {
+            for (QAction* a : doc->penButton()->findChildren<QAction*>())
+                if (a->text().startsWith(QStringLiteral("Other Colour"))) return a->trigger();
+        };
+        underADialog("the pen's colour", otherColour);
+        if (QTest::currentTestFailed()) return;
+        underADialog("Save Image", [](MultiphysicsDoc* doc) {
+            if (auto* b = doc->findChild<QToolButton*>(QStringLiteral("mpImage"))) b->click();
+        });
     }
 
     void cleanupTestCase()

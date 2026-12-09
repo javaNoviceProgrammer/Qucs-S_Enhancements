@@ -480,6 +480,7 @@ void MultiphysicsDoc::buildUi()
     connect(a_fit, &QToolButton::clicked, this, [this] { a_view->fit(); });
     a_image = tool(LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Picture), tr("Save Image: the Graphics view as a PNG image"), "mpImage");
     connect(a_image, &QToolButton::clicked, this, [this] {
+        const InADialog inADialog(this);   // (not freed under its own dialog)
         const QString base = getDocName().isEmpty() ? QStringLiteral("model.png") : QFileInfo(getDocName()).completeBaseName() + QStringLiteral(".png");
         const QString path = QFileDialog::getSaveFileName(this, tr("Save Image"), QFileInfo(getDocName()).absoluteDir().filePath(base),
                                                           tr("PNG images (*.png)"));
@@ -535,7 +536,10 @@ void MultiphysicsDoc::buildUi()
         const QSignalBlocker block(a_penButton);
         a_penButton->setChecked(on);
     });
-    a_penButton->setColorChooser([this](const QColor& now) { return QColorDialog::getColor(now, this, tr("The Pen's Colour")); });
+    a_penButton->setColorChooser([this](const QColor& now) {
+        const InADialog inADialog(this);   // (not freed under its own dialog)
+        return QColorDialog::getColor(now, this, tr("The Pen's Colour"));
+    });
     connect(a_penButton, &qucs_s::markup::PenButton::undoRequested, a_view, [this] { a_view->undoDrawing(); });
     connect(a_penButton, &qucs_s::markup::PenButton::clearPartRequested, a_view, [this] { a_view->clearDrawing(); });
     connect(a_penButton, &qucs_s::markup::PenButton::clearAllRequested, a_view, [this] { a_view->clearDrawing(); });
@@ -568,6 +572,7 @@ void MultiphysicsDoc::buildUi()
     a_optimizationPage = new OptimizationPage(a_bottom);
     a_optimizationPage->hide();
     connect(a_optimizationPage, &OptimizationPage::applyRequested, this, [this](int point) {
+        const InADialog inADialog(this);   // (not freed under its own dialog)
         QString why;
         const QString tag = a_shownOptimization;
         QStringList written;

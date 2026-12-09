@@ -13,6 +13,8 @@
  * what it drew read by Claude's tools and told with each prompt.
  */
 #include <QtTest>
+#include <QTimer>
+#include <QPointer>
 #include <QAction>
 #include <QApplication>
 #include <QBoxLayout>
@@ -329,6 +331,36 @@ private slots:
         app->resize(1200, 900);
         app->show();
         QVERIFY(QTest::qWaitForWindowExposed(app));
+    }
+
+    void aTabIsNotFreedUnderItsOwnDialogs()
+    {
+        // Every document closed while one of the tab's dialogs is up (a
+        // tool's close_document, quitting): the tab freed under it, and with
+        // it the dialog - its call's own, on the stack - freed twice. Freed
+        // once the call has returned.
+        const auto underADialog = [this](const char* what, const std::function<void(ImageDoc*)>& opening) {
+            QPointer<ImageDoc> doc = open(png);
+            QVERIFY2(doc, what);
+            QObject waiting;   // (the check dropped with it, were no dialog shown)
+            bool closed = false, inside = false;
+            QTimer::singleShot(0, &waiting, [this, &closed, &inside, doc] {
+                QWidget* dialog = QApplication::activeModalWidget();
+                inside = dialog != nullptr && doc && doc->inADialog();
+                closed = app->closeAllFiles();
+                if (auto* d = qobject_cast<QDialog*>(dialog)) d->reject();
+            });
+            opening(doc);
+            QVERIFY2(inside, what);
+            QVERIFY2(closed, what);
+            QVERIFY2(doc, what);   // (still there: its call ran on)
+            QTRY_VERIFY2(!doc, what);
+        };
+        const auto otherColour = [](ImageDoc* doc) {
+            for (QAction* a : doc->penButton()->findChildren<QAction*>())
+                if (a->text().startsWith(QStringLiteral("Other Colour"))) return a->trigger();
+        };
+        underADialog("the pen's colour", otherColour);
     }
 
     void cleanupTestCase()

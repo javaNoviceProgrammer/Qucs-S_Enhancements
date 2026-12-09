@@ -17,6 +17,8 @@
  * (at your option) any later version.
  */
 #include <QtTest>
+#include <QDialog>
+#include <QPointer>
 #include <QAction>
 #include <QComboBox>
 #include <QFontDatabase>
@@ -601,6 +603,31 @@ private slots:
                 QVERIFY(doc->waitForJob(jobWait()));
             }
         }
+        // Every document closed while it asks (a tool's close_document,
+        // quitting): the tab freed under its question, and the question with
+        // it - freed twice. Freed once the call has returned. (Old again and
+        // saved: no Save dialog of its own.)
+        for (Model::Parameter& p : ps)
+            if (p.name == QLatin1String("er")) p.expression = QStringLiteral("6");
+        changed = doc->model();
+        changed.setParameters(ps);
+        doc->setModel(changed, QStringLiteral("er"));
+        QVERIFY(doc->optimizationStale());
+        QCOMPARE(doc->save(), 0);
+        QPointer<MultiphysicsDoc> held = doc;
+        bool closed = false, inside = false;
+        QObject waiting;
+        QTimer::singleShot(0, &waiting, [this, &closed, &inside, held] {
+            QWidget* box = QApplication::activeModalWidget();
+            inside = box != nullptr && held && held->inADialog();
+            closed = app->closeAllFiles();
+            if (auto* d = qobject_cast<QDialog*>(box)) d->reject();
+        });
+        doc->optimizationPage()->applyButton()->click();
+        QVERIFY(inside);
+        QVERIFY(closed);
+        QVERIFY(held);   // (still there: its call ran on)
+        QTRY_VERIFY(!held);
     }
 
     // Apply Optimum: into the parameters, a step of Undo, and solved there.
