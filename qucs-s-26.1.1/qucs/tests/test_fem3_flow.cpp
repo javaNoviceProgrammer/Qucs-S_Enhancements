@@ -13,6 +13,7 @@
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  */
+#include "fem3_estimate.h"
 #include "fem3_results.h"
 #include "fem_results.h"
 #include "fem3_solver.h"
@@ -207,6 +208,7 @@ private slots:
     void aPipeWhoseWallSlips();
     void heatCarriedFromTheWalls();
     void aLayerTooThinToResolve();
+    void anEstimateAsAnLusIs();
 };
 
 void TestFem3Flow::poiseuilleBetweenPlates()
@@ -517,6 +519,48 @@ void TestFem3Flow::aLayerTooThinToResolve()
         for (double y : {20.0, 50.0, 80.0}) upstream = std::max(upstream, std::abs(valueAt(sv.s(), QStringLiteral("ht.T"), x, y, 50)));
     qInfo("a layer too thin in 3D: upstream within %.2e K", upstream);
     QVERIFY2(upstream < 1e-3, qPrintable(QString::number(upstream)));
+}
+
+void TestFem3Flow::anEstimateAsAnLusIs()
+{
+    // Its estimate against whole Stokes solves measured (M2 Ultra, each in a
+    // process of its own: the peak above the mesh's, the wall time): water
+    // in a box 10 mm a side, its plan's triangles and its layers of 10 /
+    // divisions, coming in at its left, out at its right - by LU alone, its
+    // factor filling faster than a Cholesky's as it grows. Its memory within
+    // 30 %, its time within 0.7 to 1.6 times (1.06 to 1.23 measured, its
+    // timings within 20 % of each other); the solver's own the same.
+    const struct {
+        int divisions;
+        double MB, seconds;
+    } measured[] = {{9, 1175, 0.98}, {12, 3600, 3.65}, {15, 11300, 14.1}};
+    for (const auto& r : measured) {
+        Model m = model3d(10.0 / r.divisions);
+        addBox(m, QStringLiteral("box"), 0, 0, 0, 10, 10, 10);
+        zDivisions(m, QStringLiteral("box"), r.divisions);
+        addMaterial(m, QStringLiteral("water"), {{"rho", "1000[kg/m^3]"}, {"mu", "1e-3[Pa*s]"}});
+        addPhysics(m, QStringLiteral("flow"), {{"inertia", false}});
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+        QVERIFY(mb.mesh);
+        const std::vector<Estimate3> e = estimate3(m, mb.mesh);
+        QCOMPARE(int(e.size()), 1);
+        QCOMPARE(e.front().method, QStringLiteral("direct"));
+        const double bytes = e.front().bytes() / (r.MB * 1048576), seconds = e.front().seconds() / r.seconds;
+        QVERIFY2(bytes > 0.7 && bytes < 1.3 && seconds > 0.7 && seconds < 1.6,
+                 qPrintable(QStringLiteral("%1 divisions: %2 unknowns, memory %3 and time %4 of the measured").arg(r.divisions).arg(e.front().unknowns).arg(bytes).arg(seconds)));
+    }
+    // (The solver's, said as it begins: a channel's, as estimate3()'s.)
+    const Model m = channel(false);
+    const Solved sv = solve(m);
+    QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    const std::vector<Estimate3> before = estimate3(m, sv.mesh);
+    QVERIFY(before.size() == 1 && sv.r.estimates.size() == 1);
+    QCOMPARE(sv.r.estimates.front().method, QStringLiteral("direct"));
+    QCOMPARE(sv.r.estimates.front().directBytes, before.front().directBytes);
+    QCOMPARE(sv.r.estimates.front().directSeconds, before.front().directSeconds);
 }
 
 QTEST_GUILESS_MAIN(TestFem3Flow)

@@ -80,9 +80,13 @@ qint64 patternNonzeros(const Space3& space, int threads = 0);
 std::vector<char> domainsOf(const Model& model, const Mesh3& mesh, const Node& physics);
 
 /// One physics on \a space, its matrix of \a nonzeros, solved by \a solver
-/// (auto, direct, iterative; empty: auto); a vector field of \a components
+/// (auto, direct, iterative; empty: auto; lu, a direct LU of an indefinite
+/// system - a laminar flow's); a vector field of \a components
 /// (a solid's 3) as many unknowns at each degree of freedom, their square as
-/// many nonzeros.
+/// many nonzeros - its costs a matrix of components x components blocks on
+/// the scalar pattern's (its factor's bytes the blocks', its work the scalar
+/// fits' at its own unknowns with the pattern's nonzeros a row), its
+/// multigrid's iterations and coarse levels a vector's.
 Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components = 1);
 /// The same on a physics' own system, \a own (patternOn() of its domains).
 Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& solver, int components = 1);
@@ -157,9 +161,9 @@ int harmonicFrequencies(const Node& study, const Scope& scope);
 /// times (its moments in ω).
 int magneticSolves(const Node& study, const Node* physics, const Scope& scope);
 /// A solid's estimate \a e made for its harmonic response at \a frequencies
-/// (more than 0: none changed otherwise) - a complex LDLᵀ at each, its
-/// factors and matrix twice the real ones' bytes and some four times their
-/// work; no iterative solve of it.
+/// (more than 0: none changed otherwise) - a complex LDLᵀ at each, 1.75
+/// times the real solve's bytes and 2.2 (n / 150,000)^0.33 times its work
+/// (n its unknowns; at most four times); no iterative solve of it.
 void solidHarmonic(Estimate3& e, int frequencies);
 
 /// This machine's memory (bytes; 0 not known).

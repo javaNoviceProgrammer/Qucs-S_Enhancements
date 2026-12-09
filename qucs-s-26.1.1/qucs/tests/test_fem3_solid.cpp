@@ -2386,6 +2386,107 @@ private slots:
         QVERIFY2(std::abs(std::abs(dz) - free * V / A) < 1e-6 * free * V / A, qPrintable(QString::number(dz)));
     }
 
+    // A solid's estimate as a vector's: its factor 3 x 3 blocks on its
+    // nodes' pattern (nine times the nodes' factor), its direct work the
+    // scalar fit's at its unknowns with the nodes' nonzeros a row, its
+    // multigrid six times the iterations at 100,000 unknowns (as n^0.3) and
+    // 13 kB an unknown - a scalar's (heat's) as it was. And against whole
+    // solves of a box of steel measured (M2 Ultra, each in a process of its
+    // own: the peak above the mesh's, the wall time).
+    void estimatesAsAVectorsAre()
+    {
+        Model m = model3d(0.25);
+        addBox(m, QStringLiteral("cube"), 0, 0, 0, 1, 1, 1);
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+        QVERIFY(mb.mesh);
+        for (int order : {1, 2}) {
+            const Space3 sp(mb.mesh, order);
+            const Pattern3 p = patternOn(sp);
+            for (int c : {3, 1}) {
+                Model mc = m;
+                const QString tag = c == 3 ? addSolid(mc, order) : QString();
+                if (c == 1) {
+                    Node h = mc.make(QStringLiteral("heat"));
+                    h.props.insert(QStringLiteral("order"), QString::number(order));
+                    QVERIFY(mc.add(mc.component().tag, h));
+                }
+                const double n = double(p.dofs) * c, nnz = double(p.nonzeros) * c * c;
+                const double entries = double(p.elements) * double(sp.perElement() * c) * double(sp.perElement() * c);
+                const double matrix = 12 * nnz + 4 * n, assembly = 16 * entries + 2 * matrix;
+                const double directBytes = std::max(assembly, matrix + c * c * directSolverBytes(n / c, nnz / (c * c))) + 48 * n;
+                const double directSeconds = assemblySeconds(entries) + directSolverSeconds(n, nnz / c);
+                const double multigrid = c > 1 ? std::max(iterativeSolverBytes(nnz), 13e3 * n) : iterativeSolverBytes(nnz);
+                const double iterativeBytes = std::max(assembly, matrix + multigrid) + 48 * n;
+                const double iterativeSeconds = assemblySeconds(entries) + (c > 1 ? 6 * std::pow(n / 1e5, 0.3) : 1.0) * iterativeSolverSeconds(nnz);
+                const std::vector<Estimate3> e = estimate3(mc, mb.mesh, QStringLiteral("direct"));
+                QCOMPARE(int(e.size()), 1);
+                const Estimate3& x = e.front();
+                QCOMPARE(x.unknowns, qint64(n));
+                QCOMPARE(x.nonzeros, qint64(nnz));
+                const auto same = [](double a, double b) { return std::abs(a / b - 1) < 1e-12; };
+                QVERIFY2(same(x.directBytes, directBytes) && same(x.directSeconds, directSeconds) && same(x.iterativeBytes, iterativeBytes)
+                             && same(x.iterativeSeconds, iterativeSeconds),
+                         qPrintable(QStringLiteral("order %1, %2 unknowns a node: %3 / %4 bytes, %5 / %6 s direct; %7 / %8 bytes, %9 / %10 s iterative")
+                                        .arg(order)
+                                        .arg(c)
+                                        .arg(x.directBytes)
+                                        .arg(directBytes)
+                                        .arg(x.directSeconds)
+                                        .arg(directSeconds)
+                                        .arg(x.iterativeBytes)
+                                        .arg(iterativeBytes)
+                                        .arg(x.iterativeSeconds)
+                                        .arg(iterativeSeconds)));
+            }
+        }
+        // The measured: a box 10 mm a side, its plan's triangles and its
+        // layers of 10 / divisions, fixed at its bottom, pressed on its top -
+        // at rest by Accelerate's Cholesky or by multigrid, or at 5 kHz.
+        // Its memory within 30 %, its time within the fits' factor of two.
+        const struct {
+            int divisions, order;
+            const char* solver;   // direct, iterative, or harmonic (direct at 5 kHz)
+            double MB, seconds;
+        } measured[] = {{12, 2, "direct", 1561, 1.55},    {15, 2, "direct", 3229, 3.19},    {26, 1, "direct", 1736, 1.60},
+                        {32, 1, "direct", 2536, 3.35},    {12, 2, "iterative", 1154, 10.1}, {15, 2, "iterative", 2596, 22.3},
+                        {20, 1, "iterative", 561, 2.40},  {32, 1, "iterative", 2433, 15.1}, {12, 2, "harmonic", 2170, 3.27},
+                        {15, 2, "harmonic", 4787, 7.80}};
+        for (const auto& r : measured) {
+            Model mm = model3d(10.0 / r.divisions);
+            addBox(mm, QStringLiteral("box"), 0, 0, 0, 10, 10, 10);
+            zDivisions(mm, QStringLiteral("box"), r.divisions);
+            addSolid(mm, r.order);
+            const bool harmonic = QLatin1String(r.solver) == QLatin1String("harmonic");
+            if (harmonic)
+                for (Node& st : mm.root.children)
+                    if (st.type == QLatin1String("study")) {
+                        for (Node& c : st.children) c.enabled = false;
+                        Node fr = mm.make(QStringLiteral("frequency"));
+                        fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("5[kHz]"));
+                        st.children.push_back(fr);
+                    }
+            const std::shared_ptr<ParameterScope> mps = evaluateParameters(mm);
+            const GeometryBuild3 mg = buildGeometry3(mm, *mps);
+            QVERIFY(mg.ok());
+            const Mesh3Build mmb = buildMesh3(mm, *mps, mg.topology);
+            QVERIFY(mmb.mesh);
+            const std::vector<Estimate3> e = estimate3(mm, mmb.mesh, harmonic ? QStringLiteral("direct") : QString::fromLatin1(r.solver));
+            QCOMPARE(int(e.size()), 1);
+            const double bytes = e.front().bytes() / (r.MB * 1048576), seconds = e.front().seconds() / r.seconds;
+            QVERIFY2(bytes > 0.7 && bytes < 1.3 && seconds > 0.5 && seconds < 2.2,
+                     qPrintable(QStringLiteral("%1 divisions, order %2, %3: %4 unknowns, memory %5 and time %6 of the measured")
+                                    .arg(r.divisions)
+                                    .arg(r.order)
+                                    .arg(QLatin1String(r.solver))
+                                    .arg(e.front().unknowns)
+                                    .arg(bytes)
+                                    .arg(seconds)));
+        }
+    }
+
     // What is refused: a solid held nowhere; a domain without its elastic
     // properties. A 3D model's solid offers z's components, not the plane's
     // approximation, and is made of order 2; its estimate counts three
