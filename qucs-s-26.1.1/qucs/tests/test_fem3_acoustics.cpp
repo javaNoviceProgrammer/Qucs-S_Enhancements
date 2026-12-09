@@ -1182,7 +1182,7 @@ private slots:
         const auto exactV = [&](double y) { return C * std::cos(ks * (y - 30) * 1e-3) + D * std::sin(ks * (y - 30) * 1e-3); };
         double pscale = std::abs(c);
         for (double y = 0; y <= 30; y += 0.5) pscale = std::max(pscale, std::abs(exactP(y)));
-        const double vscale = std::max(std::abs(C), std::hypot(std::abs(C), std::abs(D)));
+        const double vscale = std::hypot(std::abs(C), std::abs(D));
         std::vector<cd> first;
         for (const bool two : {false, true}) {
             const QString name = two ? QStringLiteral("two acoustics") : QStringLiteral("one acoustics");
@@ -1369,10 +1369,11 @@ private slots:
         // (The slab's loss its share of the mode's, some tenth: p η at 1e-11
         // within some 0.3 % of the 1e-6's, refused from some 6e-12 down - its
         // residual against the water's load growing as the loss falls -, so
-        // 3e-11 is asked, some six times clear of it. Their sizes are
-        // compared: fr is the resonance to some 1e-13 in ω², which run to run
-        // turns p η at 1e-9 by a thousandth or so of a right angle.)
-        for (const auto& [eta, right] : {std::pair{1e-9, 1e-3}, std::pair{3e-11, 0.1}}) {
+        // 3e-11 is asked, some five times clear of it, and within 1 %. Their
+        // sizes are compared: fr is the resonance to some 1e-13 in ω², which
+        // run to run turns p η at 1e-9 by a thousandth or so of a right
+        // angle.)
+        for (const auto& [eta, right] : {std::pair{1e-9, 1e-3}, std::pair{3e-11, 1e-2}}) {
             const cd pe = eta * pAt(Losses{QString::number(eta, 'g', 17), QString(), QString(), false}, fr, 1, 1, 7, &error);
             QVERIFY2(error.isEmpty() && std::abs(std::abs(pe) / std::abs(small) - 1.0) < right,
                      qPrintable(said + QStringLiteral(" the slab's η %1: p η %2, at 1e-6 %3 %4").arg(eta).arg(complexText(pe), complexText(small), error)));
