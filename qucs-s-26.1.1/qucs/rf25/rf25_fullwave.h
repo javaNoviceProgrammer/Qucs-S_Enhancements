@@ -730,6 +730,14 @@ void setMostDenseCorrection(int cells);
 /// metal that says no conductivity or no thickness: it is perfect.
 Complex sheetImpedance(double sigma, double thickness, double frequency);
 
+/// A round wire's internal impedance, Ohm a metre: of radius \a radius (m)
+/// and conductivity \a sigma, its current's skin as a cylinder's,
+/// k J0(ka) / (2 pi a sigma J1(ka)), k = (1 - j)/delta - 1/(sigma pi a^2)
+/// and mu0/(8 pi) of internal inductance at direct current, (1 + j)/(2 pi a
+/// sigma delta) once the skin is thin. Nothing for no conductivity or no
+/// radius.
+Complex roundWireImpedance(double sigma, double radius, double frequency);
+
 /// Z parameters made S parameters, the same \a reference at every port:
 /// (Z - Z0)(Z + Z0)^-1.
 QList<QList<Complex>> scatteringOf(const QList<QList<Complex>>& z, double reference);

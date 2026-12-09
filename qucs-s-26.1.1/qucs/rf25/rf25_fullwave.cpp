@@ -1237,6 +1237,10 @@ struct Context {
     /// run's direction turned a quarter anticlockwise.
     QList<int> freeSides, freeMask;
     QList<bool> roundRuns;               ///< each planar run's: a round wire's, its loss crowding to no edge
+    /// Each run - in the plane, or up a via - on a layer standing for a round
+    /// wire that says the wire (Layer::wireRadius): its radius and
+    /// conductivity, its own impedance the wire's (roundWireImpedance()).
+    QHash<int, QPair<double, double>> wireOf;
     /// A run's current spread over more than its cells: each part a
     /// filament, its image in the ground, and its share of the current.
     /// Empty where the run is its cells alone. On a metal solved as its two
@@ -2287,6 +2291,18 @@ template <typename Add> void ownImpedances(const Context& c, double f, Add rawAd
         const double rough = run.nodule > 0 ? hurayFactor(run.nodule, run.surfaceRatio, run.sigma, f)
                                             : roughnessFactor(run.roughness, run.sigma, f);
         const auto add = [&rawAdd, rough](int i, int j, Complex v) { rawAdd(i, j, rough * v); };
+        // A round wire's run (a bond wire's strip, e^1.5 a wide): the wire's
+        // own impedance along it, its share of the strip's width - all of
+        // it at one cell across, half beside a plane of symmetry along it.
+        // As a sheet w/pi thick of its sigma scaled, exact at direct current
+        // and with the skin thin, it read 0.9 % under the wire's thin-skin
+        // R where the skin is a fifth of its radius, and the wire itself is
+        // 10.7 % over that there.
+        if (const auto wire = c.wireOf.constFind(a); wire != c.wireOf.cend()) {
+            const double share = std::exp(1.5) * wire->first / run.width;
+            add(a, a, roundWireImpedance(wire->second, wire->first, f) * run.length() * share);
+            continue;
+        }
         const Complex sheet = sheetImpedance(run.sigma, run.thickness, f);
         const double squares = run.length() / run.width;
         const int twin = c.twin.value(a, -1);
@@ -2409,8 +2425,18 @@ template <typename Add> void ownImpedances(const Context& c, double f, Add rawAd
     // drives into one face reached the other through it, and a strip of
     // such copper fed from below read R 1.1 % over its own at 0.2 GHz at 10
     // across, 1.8 % at 20, where its cross-section solved rises 0.15 %.
+    // A round wire's leg (a bond wire's, a/0.44705 square): the wire's own
+    // impedance up it, by its share of the leg's section. As a bar of its
+    // sigma scaled - the wire's R at direct current times 4/pi, and with
+    // the skin thin -, it read 5.4 % under the thin-skin R where the skin is
+    // a fifth of the radius, its faces' slabs' coth under one there.
     for (const Via& v : c.vias) {
         const Filament& run = c.runs.at(v.run);
+        if (const auto wire = c.wireOf.constFind(v.run); wire != c.wireOf.cend() && v.side > 0) {
+            const double side = wire->first / 0.44705, share = side * side / (v.side * v.side);
+            rawAdd(v.run, v.run, roundWireImpedance(wire->second, wire->first, f) * run.length() * share);
+            continue;
+        }
         if (!(run.sigma > 0)) continue;
         if (const double along = c.wallLength.value(v.run, 0.0); along > 0)   // (a metre's slab: the half space)
             rawAdd(v.run, v.run, surfaceImpedance(run.sigma, 1.0, f) * run.length() / along);
@@ -4949,6 +4975,46 @@ void setMostDenseCorrection(int cells)
     g_mostDenseCorrection.store(std::max(0, cells));
 }
 
+Complex roundWireImpedance(double sigma, double radius, double frequency)
+{
+    if (!(sigma > 0) || !(radius > 0)) return Complex(0, 0);
+    const double dc = 1 / (sigma * M_PI * radius * radius);
+    if (!(frequency > 0)) return Complex(dc, 0);
+    const double depth = std::sqrt(2 / (2 * M_PI * frequency * kMu0 * sigma));
+    const Complex k = Complex(1, -1) / depth, z = k * radius;
+    // Its impedance over direct current's, z J0(z) / (2 J1(z)):
+    // - |z| under 1, by the two series - (z/2)^2 is imaginary, so the
+    //   inductance, a hair beside the resistance at a low frequency, is kept
+    //   whole (by the recurrence it was lost under 1e-3);
+    // - else J1/J0 by the recurrence J(n)/J(n-1) = 1/(2n/z - J(n+1)/J(n)),
+    //   run down from far above |z|, where the ratio is nought - stable for
+    //   any z;
+    // - past |z| of 1000, Hankel's, J0/J1 = j (1 - j/8z - 9/128z^2) /
+    //   (1 + 3j/8z + 15/128z^2), within 1e-10 there. (By its series, |z| of
+    //   30 overflows; to its first order, 1e-7 off at 1000.)
+    if (std::abs(z) < 1) {
+        const Complex q = -0.25 * z * z;   // -(z/2)^2
+        Complex j0(1, 0), j1(1, 0), term0(1, 0), term1(1, 0);   // (j1: 2 J1(z)/z)
+        for (int m = 1; m <= 30; ++m) {
+            term0 *= q / double(m * m);
+            term1 *= q / double(m * (m + 1));
+            j0 += term0;
+            j1 += term1;
+        }
+        return dc * j0 / j1;
+    }
+    Complex ratio;   // (J0/J1)
+    if (std::abs(z) > 1000) {
+        const Complex j(0, 1), w = 1.0 / z;
+        ratio = j * (1.0 - j * w / 8.0 - 9.0 * w * w / 128.0) / (1.0 + 3.0 * j * w / 8.0 + 15.0 * w * w / 128.0);
+    } else {
+        Complex r(0, 0);
+        for (int n = int(2 * std::abs(z)) + 40; n >= 1; --n) r = 1.0 / (2.0 * double(n) / z - r);
+        ratio = 1.0 / r;
+    }
+    return dc * z * ratio / 2.0;
+}
+
 Complex sheetImpedance(double sigma, double thickness, double frequency)
 {
     // Half the slab of half the thickness: the current divides between the
@@ -5675,6 +5741,8 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         const Filament& run = c.runs.at(a);
         const QString& layer = mesh.cells.at(ends.at(a).first).layer;
         c.roundRuns[a] = round.contains(layer);
+        if (const Layer* l = stack.named(layer); l != nullptr && l->roundWire && l->wireRadius > 0 && l->wireSigma > 0)
+            c.wireOf.insert(a, qMakePair(l->wireRadius, l->wireSigma));
         const QPointF d = run.to - run.from;
         const double length = std::hypot(d.x(), d.y());
         if (!(length > 0)) continue;
@@ -5763,6 +5831,9 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             }
             if (along > 0) c.wallLength.insert(int(c.runs.size()), along * micrometre);
         }
+        if (!v.cells.isEmpty())
+            if (const Layer* l = stack.named(mesh.cells.at(v.cells.first()).layer); l != nullptr && l->roundWire && l->wireRadius > 0 && l->wireSigma > 0)
+                c.wireOf.insert(int(c.runs.size()), qMakePair(l->wireRadius, l->wireSigma));
         Via via;
         via.run = int(c.runs.size());
         via.span = v.span;

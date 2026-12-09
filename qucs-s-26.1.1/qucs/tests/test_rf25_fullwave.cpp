@@ -5010,21 +5010,20 @@ private slots:
     // of its mirror, the wire's own by the thin-wire kernel, written here)
     // within 10 % - 0.631 against 0.580 nH, the staircase's legs over the
     // arc's rise. Its resistance at 1 GHz, gold, its run as long as its span,
-    // a round wire's Rs/(2 pi a) along it and its legs' within 10 % (0.1405
-    // against 0.1314 Ohm; 7 % over at direct current too, the cells' way
-    // along the strip).
+    // a round wire's along it and its legs' within 10 % (0.1581 against
+    // 0.1463 Ohm: meshed without the bond-wired stack, its runs not cut with
+    // a cell under each leg).
     // A bond wire high over its ground, meshed as the app meshes it (the
-    // solve stack's round-wire layers): its R is a round wire's, Rs/(2 pi
-    // a) along its span and its legs, whatever the cells across - each of
-    // its strips one cell across and each leg one bar
-    // (at six across, its strips' current crowded to their edges and
+    // solve stack's round-wire layers): its R is a round wire's along its
+    // span and its legs, its skin a cylinder's, whatever the cells across
+    // - each of its strips one cell across and each leg one bar (at six
+    // across, its strips' current crowded to their edges and
     // its legs were bundles of thin vias, 1.8 to 2.3 times a round wire's,
     // where one across read 1.04). Gold, 25 µm, 1.5 mm, its pads 254 µm over
     // the ground, at 1 GHz.
     void aBondWiresResistanceIsARoundWiresOnAnyMesh()
     {
         const double a = 12.5e-6, za = 254e-6, fr = 1e9, sigma = 4.1e7;
-        const double rs = std::sqrt(M_PI * fr * 4e-7 * M_PI / sigma);
         rf::Stack base = withVia(grounded(1, za), QStringLiteral("V0"), QStringLiteral("ground"), QStringLiteral("M1"));
         rf::BondWire gold;
         gold.name = QStringLiteral("W1");
@@ -5056,7 +5055,10 @@ private slots:
             QCOMPARE(z.size(), 3);
             double legs = std::abs(z.first() - za) + std::abs(z.last() - za);
             for (int i = 0; i + 1 < z.size(); ++i) legs += std::abs(z.at(i + 1) - z.at(i));
-            const double want = rs / (2 * M_PI * a) * (1.5e-3 + legs);
+            // (A round wire's R along its path, its skin a cylinder's - 10.7 %
+            //  over the thin-skin R, rs/(2 pi a), the skin a fifth of its
+            //  radius here.)
+            const double want = rf::roundWireImpedance(sigma, a, fr).real() * (1.5e-3 + legs);
             for (const int across : {1, 6}) {
                 rf::MeshSettings how;
                 how.maximum = 25e-6;
@@ -5151,7 +5153,7 @@ private slots:
                 QVERIFY2(w.ok(), qPrintable(why(w)));
                 const double r = w.z.at(0).at(0).at(0).real();
                 qWarning("%g degrees, loop %g µm, %d across: R %.4g Ohm, a round wire's %.4g", degrees, height * 1e6, across, r, want);
-                QVERIFY2(std::abs(r / want - 1) < 0.03, qPrintable(QStringLiteral("loop %1 µm, %2 across: %3 Ohm against %4")
+                QVERIFY2(std::abs(r / want - 1) < 0.01, qPrintable(QStringLiteral("loop %1 µm, %2 across: %3 Ohm against %4")
                                                                        .arg(height * 1e6).arg(across).arg(r).arg(want)));
                 const int key = int(std::lround(height * 1e6)) * 10 + across;
                 if (degrees == 0) straight.insert(key, r);
@@ -5166,15 +5168,17 @@ private slots:
     void aShortBondWiresResistanceIsItsSum()
     {
         // A bond wire over a short span, its legs most of its length: its R
-        // a round wire's along its path, along x and at a slant, at two
-        // largest cells - at 3 GHz, where the legs' and runs' surface
-        // impedances are a round wire's with the skin thin (to 0.3 %) and
-        // the wire short against the wavelength. Its runs cut evenly from
-        // their ends, the cell a leg's current enters was centred up to half
-        // a cell off it, and the wire over 150 µm read 11 % under, over
-        // 400 µm 14 %.
-        const double a = 12.5e-6, za = 254e-6, fr = 3e9, sigma = 4.1e7;
-        const double rs = std::sqrt(M_PI * fr * 4e-7 * M_PI / sigma);
+        // a round wire's along its path, its skin a cylinder's, along x and
+        // at a slant, at two largest cells - at 1 GHz, the skin a fifth of
+        // its radius, and at 3 GHz, the wire short against the wavelength
+        // at both. Its runs cut evenly from their ends, the cell a leg's
+        // current enters was centred up to half a cell off it, and the wire
+        // over 150 µm read 11 % under the thin-skin R, over 400 µm 14 %. Its
+        // runs sheets of a scaled sigma and its legs bars, exact at direct
+        // current and with the skin thin, at 1 GHz it read 3.8 % under that,
+        // and 13 % under the round wire.
+        const double a = 12.5e-6, za = 254e-6, sigma = 4.1e7;
+        for (const double fr : {1e9, 3e9}) {
         const rf::Stack base = withVia(grounded(1, za), QStringLiteral("V0"), QStringLiteral("ground"), QStringLiteral("M1"));
         for (const double degrees : {0.0, 30.0})
             for (const double span : {150.0, 300.0})
@@ -5210,7 +5214,7 @@ private slots:
                         legsAt << c.outline.boundingRect().center();
                     }
                     QCOMPARE(legsAt.size(), 4);
-                    const double want = rs / (2 * M_PI * a) * (span * 1e-6 + legs);
+                    const double want = rf::roundWireImpedance(sigma, a, fr).real() * (span * 1e-6 + legs);
                     for (const double maximum : {25e-6, 10e-6}) {
                         rf::MeshSettings how;
                         how.maximum = maximum;
@@ -5278,12 +5282,100 @@ private slots:
                                                               {fr});
                         QVERIFY2(w.ok(), qPrintable(why(w)));
                         const double r = w.z.at(0).at(0).at(0).real();
-                        QVERIFY2(std::abs(r / want - 1) < 0.01, qPrintable(QStringLiteral("at %1 degrees, span %2 µm, loop %3 µm, cells up to %4 µm: "
-                                                                                          "%5 Ohm against %6")
-                                                                               .arg(degrees).arg(span).arg(height * 1e6).arg(maximum * 1e6)
-                                                                               .arg(r).arg(want)));
+                        QVERIFY2(std::abs(r / want - 1) < 0.01, qPrintable(QStringLiteral("%1 GHz, at %2 degrees, span %3 µm, loop %4 µm, cells "
+                                                                                          "up to %5 µm: %6 Ohm against %7")
+                                                                               .arg(fr * 1e-9).arg(degrees).arg(span).arg(height * 1e6)
+                                                                               .arg(maximum * 1e6).arg(r).arg(want)));
                     }
                 }
+        }
+    }
+
+    void theRoundWireImpedanceIsACylinders()
+    {
+        // k J0(ka) / (2 pi a sigma J1(ka)) of a gold wire 25 µm across: at
+        // direct current 1/(sigma pi a^2) and mu0/(8 pi) of inductance; then
+        // against Bessel's integral (1/pi) int cos(n t - z sin t) dt, worked
+        // apart from it, either side of where it turns from its series to
+        // its recurrence (|ka| 1) and from that to Hankel's (|ka| 1000).
+        const double a = 12.5e-6, sigma = 4.1e7, mu0 = 4e-7 * M_PI;
+        const double dc = 1 / (sigma * M_PI * a * a), inner = mu0 / (8 * M_PI);
+        for (const double f : {1e-9, 1.0, 1e3}) {
+            const Complex z = rf::roundWireImpedance(sigma, a, f);
+            QVERIFY2(std::abs(z.real() / dc - 1) < 1e-9, qPrintable(QStringLiteral("%1 Hz: R %2").arg(f).arg(z.real() / dc)));
+            QVERIFY2(std::abs(z.imag() / (2 * M_PI * f) / inner - 1) < 1e-6, qPrintable(QStringLiteral("%1 Hz: L %2").arg(f).arg(z.imag())));
+        }
+        QCOMPARE(rf::roundWireImpedance(sigma, a, 0), Complex(dc, 0));
+        QCOMPARE(rf::roundWireImpedance(0, a, 1e9), Complex(0, 0));
+        static const double known[][3] = {
+            // Hz, R over direct current's, internal L over mu0/(8 pi)
+            {1.9e7, 1.0047920985, 0.9976047186},    // |ka| 0.98
+            {2.1e7, 1.0058490946, 0.9970765975},    // 1.03
+            {1e9, 2.7824923778, 0.3940394787},      // 7.1
+            {1e11, 25.3968737668, 0.0397663141},    // 71
+            {1.9e13, 346.8501800626, 0.0028851687}, // 980
+            {2.1e13, 364.6359430032, 0.0027443430}, // 1031
+        };
+        for (const auto& [f, r, l] : known) {
+            const Complex z = rf::roundWireImpedance(sigma, a, f);
+            QVERIFY2(std::abs(z.real() / dc / r - 1) < 1e-7 && std::abs(z.imag() / (2 * M_PI * f) / inner / l - 1) < 1e-7,
+                     qPrintable(QStringLiteral("%1 Hz: R %2 (%3), L %4 (%5)").arg(f).arg(z.real() / dc, 0, 'g', 11).arg(r, 0, 'g', 11)
+                                    .arg(z.imag() / (2 * M_PI * f) / inner, 0, 'g', 11).arg(l, 0, 'g', 11)));
+        }
+    }
+
+    // A bond wire along x halved along its length by a plane of symmetry, a
+    // magnetic wall, solves as the whole does: each of its runs half a strip
+    // and each leg half a square, carrying its share of the wire's own
+    // impedance (roundWireImpedance()) - twice the whole's per length.
+    // Within 2 %: the half's runs are cut as pieces, not along a centreline,
+    // their cells not centred on the legs (rf25_mesh.cpp), 0.7 % off at
+    // 1.5 mm.
+    void aBondWireHalvedByAPlaneSolvesAsTheWhole()
+    {
+        const double a = 12.5e-6, za = 254e-6, sigma = 4.1e7, fr = 1e9;
+        const rf::Stack base = withVia(grounded(1, za), QStringLiteral("V0"), QStringLiteral("ground"), QStringLiteral("M1"));
+        {
+            const double span = 1500;
+            const QList<rf::Conductor> pads{strip(-50, -50, 100, 100), strip(span - 50, -50, 100, 100), on(QStringLiteral("V0"), span - 25, -25, 50, 50)};
+            rf::BondWire gold;
+            gold.name = QStringLiteral("W1");
+            gold.fromMetal = gold.toMetal = QStringLiteral("M1");
+            gold.to = QPointF(span, 0);
+            gold.diameter = 2 * a;
+            gold.sigma = sigma;
+            gold.height = 150e-6;
+            const rf::BondWired bw = rf::withBondWires(base, pads, {gold});
+            QVERIFY(bw.ok());
+            QList<rf::Conductor> half;
+            for (rf::Conductor c : bw.conductors) {
+                const QRectF box = c.outline.boundingRect();
+                c.outline = QPolygonF(QRectF(box.left(), 0, box.width(), box.bottom()));
+                c.spine.clear();
+                c.spineWidth = 0;
+                half << c;
+            }
+            const QList<rf::FullWavePort> ports{edgePort(QPointF(-50, 0), QStringLiteral("M1"), QPointF(-1, 0))};
+            rf::MeshSettings how;
+            how.maximum = 25e-6;
+            how.cellsAcross = 1;
+            const rf::Mesh mw = rf::meshOf(bw.conductors, how, bw.stack, 0);
+            const rf::FullWave whole = rf::fullWaveOf(mw, bw.conductors, bw.stack, ports, {fr});
+            QVERIFY2(whole.ok(), qPrintable(why(whole)));
+            how.symmetryAxis = 2;
+            how.symmetryAt = 0;
+            const rf::Mesh mh = rf::meshOf(half, how, bw.stack, 0);
+            rf::FullWaveControl wall;
+            wall.symmetry.axis = 2;
+            wall.symmetry.at = 0;
+            wall.symmetry.magnetic = true;
+            const rf::FullWave halved = rf::fullWaveOf(mh, half, bw.stack, ports, {fr}, 1e-6, &wall);
+            QVERIFY2(halved.ok(), qPrintable(why(halved)));
+            const Complex zw = whole.z.at(0).at(0).at(0), zh = halved.z.at(0).at(0).at(0);
+            // (An edge port on the plane: the half's Z the whole's.)
+            QVERIFY2(std::abs(zh.real() / zw.real() - 1) < 0.02 && std::abs(zh.imag() / zw.imag() - 1) < 0.02,
+                     qPrintable(QStringLiteral("the half %1 + j%2 Ohm, the whole %3 + j%4").arg(zh.real()).arg(zh.imag()).arg(zw.real()).arg(zw.imag())));
+        }
     }
 
     void aBondWireIsItsArc()
@@ -5409,7 +5501,7 @@ private slots:
         rf::BondWire gold = wire;
         gold.sigma = 4.1e7;
         gold.height = 30e-6;
-        const double fr = 1e9, rs = std::sqrt(M_PI * fr * 4e-7 * M_PI / gold.sigma);
+        const double fr = 1e9;
         QList<double> z;
         {
             const rf::BondWired bw = rf::withBondWires(base, pads, {gold});
@@ -5429,7 +5521,11 @@ private slots:
             legs = std::abs(fitted.first() - za) + std::abs(fitted.last() - za);
             for (int i = 0; i + 1 < fitted.size(); ++i) legs += std::abs(fitted.at(i + 1) - fitted.at(i));
         }
-        const double r = solved(gold, fr).real(), want = rs / (2 * M_PI * a) * (1e-3 + legs);
+        // (A round wire's, its skin a cylinder's: 10.7 % over the thin-skin
+        //  R, rs/(2 pi a), here.
+        //  Meshed without the bond-wired stack, its runs are not cut with a
+        //  cell under each leg, and read some 8 % over it.)
+        const double r = solved(gold, fr).real(), want = rf::roundWireImpedance(gold.sigma, a, fr).real() * (1e-3 + legs);
         qWarning("a gold bond wire's R at 1 GHz: %.4g Ohm, a round wire's along its span and its legs %.4g", r, want);
         QVERIFY2(std::abs(r / want - 1) < 0.1, qPrintable(QStringLiteral("%1 Ohm against %2").arg(r).arg(want)));
         // And the strip's edges crowd no loss to them: with them, R was 1.7

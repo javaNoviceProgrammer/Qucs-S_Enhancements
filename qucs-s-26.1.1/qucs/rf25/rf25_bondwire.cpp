@@ -262,6 +262,7 @@ BondWired withBondWires(const Stack& stack, const QList<Conductor>& conductors, 
         QString metal;
         double sigma, thickness;
         QString wire;
+        double radius, wireSigma;
     };
     QList<Level> levels;
     QList<Layer> vias;
@@ -347,7 +348,7 @@ BondWired withBondWires(const Stack& stack, const QList<Conductor>& conductors, 
             //  solve, and two strips over each other are not one.)
             const bool same = i > 0 && std::abs(z.at(i) - z.at(i - 1)) <= 1e-9 * z.at(i);
             const QString name = same ? names.last() : QStringLiteral("%1_%2").arg(wire.name).arg(i + 1);
-            if (!same) levels << Level{z.at(i), name, sigma, thickness, wire.name};
+            if (!same) levels << Level{z.at(i), name, sigma, thickness, wire.name, a, wire.sigma};
             names << name;
         }
         for (int i = 0; i < z.size();) {
@@ -374,6 +375,8 @@ BondWired withBondWires(const Stack& stack, const QList<Conductor>& conductors, 
             via.sigma = legSigma;
             via.standsFor = wire.name;
             via.roundWire = true;   // (one cell, as its strips: rf25_mesh.cpp)
+            via.wireRadius = a;
+            via.wireSigma = wire.sigma;
             vias << via;
             const double across = side * 1e6;
             Conductor square;
@@ -403,8 +406,8 @@ BondWired withBondWires(const Stack& stack, const QList<Conductor>& conductors, 
         else if (wire.fit && span > 0)
             out.lines << tr("%1's runs could not be fitted to its profile's inductance: they are at its mean ln heights.").arg(wire.name);
         if (wire.sigma > 0)
-            out.lines << tr("%1's legs are the round wire's resistance with the skin thin; at direct current, 4/pi of it, and its "
-                            "runs' ends run on over them: its resistance there is a little high.")
+            out.lines << tr("%1's runs and legs carry the round wire's own impedance in the full-wave solve, its skin a "
+                            "cylinder's at every frequency. Its runs' ends run on over its legs.")
                              .arg(wire.name);
     }
     // The levels from the bottom up, each an air slab to it and its metal;
@@ -431,6 +434,8 @@ BondWired withBondWires(const Stack& stack, const QList<Conductor>& conductors, 
         metal.thickness = lv.thickness;
         metal.sigma = lv.sigma;
         metal.roundWire = true;
+        metal.wireRadius = lv.radius;
+        metal.wireSigma = lv.wireSigma;
         metal.standsFor = lv.wire;
         added << metal;
     }
