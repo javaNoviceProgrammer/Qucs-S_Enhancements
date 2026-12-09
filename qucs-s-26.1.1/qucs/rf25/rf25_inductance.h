@@ -109,6 +109,12 @@ struct Filament {
     /// thickness. Nought: a sheet, as the full wave's runs are, the field of
     /// a metal's thickness there its surface impedance's and its faces'.
     double bar = 0;
+    /// The radius of the round wire it stands for a share of, m - a bond
+    /// wire's run or leg (Layer::wireRadius) -: the loop's solve gives it the
+    /// wire's own inductance by its share, the wire's outside field and its
+    /// internal mu0/8pi per length, as the full wave gives it the wire's
+    /// impedance (roundWireImpedance()). Nought: none.
+    double wireRadius = 0;
 
     /// Its length, m.
     double length() const;

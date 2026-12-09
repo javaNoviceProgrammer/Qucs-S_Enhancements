@@ -5378,6 +5378,174 @@ private slots:
         }
     }
 
+    // A bond wire in the loop's solve (inductanceOf()): its R at direct
+    // current a round wire's along its path, its L the path's own as a round
+    // wire's - its outside field by Neumann's integral (wireLoopInductance())
+    // and mu0/8pi per length inside -, over short and long spans and two
+    // heights, one cell across at two largest cells. Its R the full wave's at
+    // 0 Hz, and held compressed its L the dense one's. Its legs bars of a
+    // sigma that has the wire's R with the skin thin, the loop read its R up
+    // to 22 % over the wire's (over 150 µm, 300 µm high); its runs bars of
+    // their layers' thickness, its legs strips, its L 9.5 % under over 1.5 mm
+    // and 13 % over at 150 µm.
+    void aBondWiresLoopIsTheRoundWiresAtDirectCurrent()
+    {
+        const auto automatic = qScopeGuard([] { rf::setLoopDenseLimit(0); });
+        const double a = 12.5e-6, za = 254e-6, sigma = 4.1e7;
+        // (Its pads near perfect, their cells centred under its legs.)
+        const rf::Stack base = grounded(1, za, 0, 10e-6, 5.8e10);
+        for (const double span : {150.0, 300.0, 1500.0})
+            for (const double height : {150e-6, 300e-6}) {
+                const QList<rf::Conductor> pads{strip(-37.5, -37.5, 75, 75), strip(span - 37.5, -37.5, 75, 75)};
+                rf::BondWire gold;
+                gold.name = QStringLiteral("W1");
+                gold.fromMetal = gold.toMetal = QStringLiteral("M1");
+                gold.to = QPointF(span, 0);
+                gold.diameter = 2 * a;
+                gold.sigma = sigma;
+                gold.height = height;
+                const rf::BondWired bw = rf::withBondWires(base, pads, {gold});
+                QVERIFY2(bw.ok(), qPrintable(bw.problems.join(" | ")));
+                // (Its path: up each leg, along each run - the steps at its
+                //  legs' places, between their metals' heights.)
+                QHash<QString, double> heightOf;
+                double h = 0;
+                for (const rf::Layer& layer : bw.stack.layers) {
+                    if (layer.kind == rf::Layer::Metal) heightOf.insert(layer.name, h);
+                    if (layer.kind == rf::Layer::Dielectric || layer.kind == rf::Layer::Substrate) h += layer.thickness;
+                }
+                QList<QPair<double, QPair<double, double>>> legs;
+                for (const rf::Conductor& c : bw.conductors)
+                    if (const rf::Layer* via = bw.stack.named(c.layer); via != nullptr && via->kind == rf::Layer::Via && via->roundWire)
+                        legs << qMakePair(c.outline.boundingRect().center().x() * 1e-6, qMakePair(heightOf.value(via->from), heightOf.value(via->to)));
+                QCOMPARE(legs.size(), 4);
+                std::sort(legs.begin(), legs.end());
+                QList<QPointF> path{QPointF(0, za)};
+                for (const auto& leg : std::as_const(legs)) {
+                    const double now = path.last().y(), next = std::abs(leg.second.first - now) < 1e-9 ? leg.second.second : leg.second.first;
+                    path << QPointF(leg.first, now) << QPointF(leg.first, next);
+                }
+                QVERIFY(std::abs(path.last().y() - za) < 1e-12 && std::abs(path.last().x() - span * 1e-6) < 1e-9);
+                double length = 0;
+                for (int k = 0; k + 1 < path.size(); ++k) length += std::hypot(path.at(k + 1).x() - path.at(k).x(), path.at(k + 1).y() - path.at(k).y());
+                const double rWire = length / (sigma * M_PI * a * a);
+                const double lWire = rf::wireLoopInductance(path, a, false) + 4e-7 / 8 * length;
+                for (const double maximum : {25e-6, 10e-6}) {
+                    rf::MeshSettings how;
+                    how.maximum = maximum;
+                    how.cellsAcross = 1;
+                    const rf::Mesh mesh = rf::meshOf(bw.conductors, how, bw.stack, 0);
+                    const rf::Inductance loop = rf::inductanceOf(mesh, bw.conductors, bw.stack, QPointF(0, 0), QPointF(span, 0), 1e-6, 0, nullptr,
+                                                                 QStringLiteral("M1"), QStringLiteral("M1"));
+                    QVERIFY2(loop.ok(), qPrintable(loop.problems.join(" | ")));
+                    const QString said = QStringLiteral("span %1 µm, %2 µm high, cells up to %3 µm: R %4 Ohm against %5, L %6 pH against %7")
+                                             .arg(span).arg(height * 1e6).arg(maximum * 1e6).arg(loop.rDc).arg(rWire).arg(loop.lDc * 1e12)
+                                             .arg(lWire * 1e12);
+                    QVERIFY2(std::abs(loop.rDc / rWire - 1) < 1e-3, qPrintable(said));
+                    QVERIFY2(std::abs(loop.lDc / lWire - 1) < 0.015, qPrintable(said));
+                    if (maximum != 25e-6 || height != 150e-6 || span == 300.0) continue;
+                    // (Its R at 0 Hz in the full wave, its ports on its pads'
+                    //  far edges: series, between them, Z0 ((1 + S11)(1 + S22)
+                    //  - S12 S21) / 2 S12.)
+                    const QList<rf::FullWavePort> ports{edgePort(QPointF(-37.5, 0), QStringLiteral("M1"), QPointF(-1, 0)),
+                                                        edgePort(QPointF(span + 37.5, 0), QStringLiteral("M1"), QPointF(1, 0))};
+                    const rf::FullWave w = rf::fullWaveOf(mesh, bw.conductors, bw.stack, ports, {0});
+                    QVERIFY2(w.ok(), qPrintable(why(w)));
+                    const auto& sp = w.s.at(0);
+                    const Complex series = 50.0 * ((1.0 + sp.at(0).at(0)) * (1.0 + sp.at(1).at(1)) - sp.at(0).at(1) * sp.at(1).at(0)) / (2.0 * sp.at(0).at(1));
+                    QVERIFY2(std::abs(series.real() / loop.rDc - 1) < 1e-3,
+                             qPrintable(QStringLiteral("span %1 µm: the full wave's R at 0 Hz %2 Ohm, the loop's %3").arg(span).arg(series.real()).arg(loop.rDc)));
+                    // (Held compressed: each run's own term the dense one's.)
+                    rf::setLoopDenseLimit(10);
+                    const rf::Inductance held = rf::inductanceOf(mesh, bw.conductors, bw.stack, QPointF(0, 0), QPointF(span, 0), 1e-6, 0, nullptr,
+                                                                 QStringLiteral("M1"), QStringLiteral("M1"));
+                    rf::setLoopDenseLimit(0);
+                    QVERIFY2(held.ok() && held.compressed, qPrintable(held.problems.join(" | ")));
+                    QVERIFY2(std::abs(held.l / loop.l - 1) < 1e-4,
+                             qPrintable(QStringLiteral("span %1 µm: L held compressed %2 pH, dense %3").arg(span).arg(held.l * 1e12).arg(loop.l * 1e12)));
+                }
+            }
+    }
+
+    // A round wire cut several ways in the loop's solve: each run its share
+    // of the wire's strip, e^1.5 a wide, and each leg's cell its share of the
+    // square a/0.44705 a side, keep the wire's R and L between them - its
+    // internal mu0/8pi as resistances in parallel, a leg's mean distance the
+    // square's. A straight wire 500 µm long, one, three and five cells across;
+    // a leg 200 µm tall alone between two pads, in one, four and sixteen
+    // cells.
+    void aRoundWireCutSeveralWaysKeepsItsLoop()
+    {
+        const double a = 12.5e-6, za = 254e-6, sigma = 4.1e7, side = a / 0.44705;
+        {
+            const double length = 500e-6;
+            rf::Stack stack = grounded(1, za);
+            rf::Layer& wire = stack.layers.last();
+            wire.thickness = std::exp(1.5) * a / M_PI;
+            wire.sigma = sigma * M_PI * M_PI / std::exp(3.0);
+            wire.roundWire = true;
+            wire.wireRadius = a;
+            wire.wireSigma = sigma;
+            const double w = std::exp(1.5) * a * 1e6;
+            const QList<rf::Conductor> line{strip(0, -w / 2, length * 1e6, w)};
+            const double rWire = length / (sigma * M_PI * a * a);
+            const double lWire = rf::wireLoopInductance({QPointF(0, za), QPointF(length, za)}, a, false) + 4e-7 / 8 * length;
+            for (const int across : {1, 3, 5}) {
+                const rf::Mesh mesh = evenly(line, across, across == 1 ? 100e-6 : 25e-6);
+                QSet<double> centres;
+                for (const rf::MeshCell& cell : mesh.cells) centres.insert(std::round(cell.centre.y() * 1e6));
+                QCOMPARE(int(centres.size()), across);
+                const rf::Inductance loop = rf::inductanceOf(mesh, line, stack, QPointF(0, 0), QPointF(length * 1e6, 0), 1e-6, 0, nullptr,
+                                                             QStringLiteral("M1"), QStringLiteral("M1"));
+                QVERIFY2(loop.ok(), qPrintable(loop.problems.join(" | ")));
+                const QString said = QStringLiteral("%1 across: R %2 Ohm against %3, L %4 pH against %5")
+                                         .arg(across).arg(loop.rDc).arg(rWire).arg(loop.lDc * 1e12).arg(lWire * 1e12);
+                QVERIFY2(std::abs(loop.rDc / rWire - 1) < 1e-3, qPrintable(said));
+                QVERIFY2(std::abs(loop.lDc / lWire - 1) < 5e-3, qPrintable(said));
+            }
+        }
+        {
+            const double h = 200e-6;
+            rf::Stack stack = grounded(1, za, 0, 10e-6, 5.8e10);
+            rf::Layer air;
+            air.kind = rf::Layer::Dielectric;
+            air.name = QStringLiteral("AIR");
+            air.thickness = h;
+            air.epsr = 1;
+            rf::Layer top = stack.layers.last();
+            top.name = QStringLiteral("M2");
+            stack.layers << air << top;
+            stack = withVia(stack, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("M2"));
+            rf::Layer& via = stack.layers.last();
+            via.sigma = sigma * M_PI * M_PI * a * a / (4 * side * side);
+            via.roundWire = true;
+            via.wireRadius = a;
+            via.wireSigma = sigma;
+            const double s = side * 1e6;
+            const QList<rf::Conductor> parts{strip(-1.5 * s, -1.5 * s, 3 * s, 3 * s), on(QStringLiteral("M2"), -1.5 * s, -1.5 * s, 3 * s, 3 * s),
+                                             on(QStringLiteral("V1"), -s / 2, -s / 2, s, s)};
+            const double rWire = h / (sigma * M_PI * a * a);
+            const double lWire = rf::wireLoopInductance({QPointF(0, za), QPointF(0, za + h)}, a, false) + 4e-7 / 8 * h;
+            for (const int cut : {1, 2, 4}) {
+                const rf::Mesh mesh = evenly(parts, 1, side / cut * 1.0001, 1);
+                int cells = 0;
+                for (const rf::MeshCell& cell : mesh.cells) cells += cell.layer == QStringLiteral("V1") ? 1 : 0;
+                QCOMPARE(cells, cut * cut);
+                // (Its ends a fifth of its side off its middle: at it, a leg of
+                //  one cell and its pads' middle cells, the loop's solve at
+                //  direct current does not hold - a stub of no length.)
+                const QPointF end(0.2 * s, 0);
+                const rf::Inductance loop =
+                    rf::inductanceOf(mesh, parts, stack, end, end, 1e-6, 0, nullptr, QStringLiteral("M1"), QStringLiteral("M2"));
+                QVERIFY2(loop.ok(), qPrintable(loop.problems.join(" | ")));
+                const QString said = QStringLiteral("a leg in %1 cells: R %2 Ohm against %3, L %4 pH against %5")
+                                         .arg(cells).arg(loop.rDc).arg(rWire).arg(loop.lDc * 1e12).arg(lWire * 1e12);
+                QVERIFY2(std::abs(loop.rDc / rWire - 1) < 1e-3, qPrintable(said));
+                QVERIFY2(std::abs(loop.lDc / lWire - 1) < 0.03, qPrintable(said));
+            }
+        }
+    }
+
     void aBondWireIsItsArc()
     {
         rf::Stack base = grounded(1, 10e-6);

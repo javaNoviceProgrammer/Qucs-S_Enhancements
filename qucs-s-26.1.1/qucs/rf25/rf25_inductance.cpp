@@ -393,6 +393,38 @@ double selfDistance(double width, double thickness)
     return std::exp(lng);
 }
 
+namespace {
+
+/*!
+ * What a run standing for a share of a round wire (Filament::wireRadius)
+ * adds to its own partial inductance, H, for the wire's own: its internal
+ * inductance, mu0/8pi along it - the wire's current even through it, as the
+ * loop's is solved for -, over its share of the wire; and a leg the square's
+ * mean distance, 0.447 of its side, the full wave's (viaRunsOf()), where a
+ * via's own is a strip's (partialInductance()).
+ *
+ * Its share: a run's width of the strip e^1.5 a wide, whose mean distance is
+ * a, the wire's outside field's; a leg's section of the square a/0.44705 a
+ * side, whose mean distance is a too. Several of them side by side carry the
+ * wire's mu0/8pi between them, as resistances in parallel do. Without it a
+ * wire's runs were bars of the strip's width by its layer's thickness, their
+ * mean distance 1.32 a, and its legs strips, 0.5 a: a 25 µm wire's L read 5
+ * to 13 % over the wire's over a 150 µm span, its legs most of it, and 9.5 %
+ * under over 1.5 mm, its runs most of it.
+ */
+double roundWireOwn(const Filament& f)
+{
+    const double a = f.wireRadius, length = f.length();
+    if (!(a > 0) || !(f.width > 0) || !(length > 0)) return 0;
+    const double inside = kMu0 / (8 * M_PI) * length;
+    if (f.z0 == f.z1) return inside * std::exp(1.5) * a / f.width;
+    const double side = a / 0.44705, w = f.width;
+    const double square = kMu0 / (4 * M_PI) * (parallelPair(length, length, 0, selfDistance(w, w)) - parallelPair(length, length, 0, w * std::exp(-1.5)));
+    return square + inside * side * side / (w * w);
+}
+
+} // namespace
+
 double partialInductance(const Filament& a, const Filament& b)
 {
     const double la = a.length(), lb = b.length();
@@ -804,6 +836,10 @@ QList<Filament> runsOf(const Mesh& mesh, const QList<Conductor>& conductors, con
         f.width = edge * micrometre;
         f.thickness = metal != nullptr ? metal->thickness : 0.0;
         f.sigma = metal != nullptr ? metal->sigma : 0.0;
+        // (A bond wire's run: its own inductance the wire's (roundWireOwn()).
+        //  Its resistance its layer's scaled sigma's, the wire's at direct
+        //  current by its share of the strip.)
+        if (metal != nullptr && metal->roundWire && metal->wireRadius > 0) f.wireRadius = metal->wireRadius;
         if (metal != nullptr) {
             f.roughness = metal->roughness;
             if (metal->huray) {
@@ -836,7 +872,7 @@ QList<Filament> runsOf(const Mesh& mesh, const QList<Conductor>& conductors, con
     std::optional<CellBins> binned;
     struct ViaGroup {
         int tail = -1, head = -1;
-        double metal = 0, z0 = 0, z1 = 0, sigma = 0;
+        double metal = 0, z0 = 0, z1 = 0, sigma = 0, wireRadius = 0;
     };
     QList<ViaGroup> groups;
     QHash<QString, int> grouped;
@@ -898,6 +934,15 @@ QList<Filament> runsOf(const Mesh& mesh, const QList<Conductor>& conductors, con
         g.z0 = std::min(za, zb);
         g.z1 = std::max(za, zb);
         g.sigma = via->sigma;
+        // (A bond wire's leg: the wire's resistance by its share of the
+        //  square a/0.44705 a side, sigma pi a^2 over the square's area. Its
+        //  layer's scaled sigma is the bar's that has the wire's resistance
+        //  with the skin thin, 4/pi of it at direct current: a 25 µm wire's
+        //  loop read 18 % over the wire's R over a 150 µm span.)
+        if (via->roundWire && via->wireRadius > 0 && via->wireSigma > 0) {
+            g.wireRadius = via->wireRadius;
+            g.sigma = via->wireSigma * M_PI * 0.44705 * 0.44705;
+        }
         groups << g;
     }
     for (const ViaGroup& g : std::as_const(groups)) {
@@ -914,6 +959,7 @@ QList<Filament> runsOf(const Mesh& mesh, const QList<Conductor>& conductors, con
         // (Its resistance its height's: where it leans, the way across is in
         //  the metals, whose own runs have it.)
         f.sigma = g.sigma * f.length() / (g.z1 - g.z0);
+        f.wireRadius = g.wireRadius;
         if (!(f.length() > 0) || !(f.width > 0)) continue;
         runs << f;
         if (ends != nullptr) ends->append({g.tail, g.head});
@@ -1325,7 +1371,7 @@ struct LoopL {
 /// of the three parts it is held in.
 double loopKernel(const Filament& a, const Filament& b)
 {
-    return alignedInductance(a, b);
+    return alignedInductance(a, b) + (&a == &b ? roundWireOwn(a) : 0.0);
 }
 
 /// \a runs' L held compressed into \a l, filled; false (and why) where it
@@ -1642,6 +1688,9 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
         const Layer* m = stack.named(mesh.cells.at(cell).layer);
         f.thickness = m != nullptr ? m->thickness : 0.0;
         f.sigma = m != nullptr ? m->sigma : 0.0;
+        // (On a bond wire, the wire's own inductance as its runs': without
+        //  it a wire's stubs half a 100 µm cell long read its L 1.4 % low.)
+        if (m != nullptr && m->roundWire && m->wireRadius > 0) f.wireRadius = m->wireRadius;
         return f;
     };
     // (Numbered past every cell of the mesh: they are keys among the cells'
@@ -1806,7 +1855,10 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
         for (int b = 0; b < out.runs.size(); ++b) {
             Filament& f = out.runs[b];
             const bool stub = ends.at(b).first == portIn || ends.at(b).second == portOut;
-            if (!stub && f.z0 == f.z1 && !(f.rise > 0) && f.thickness > 0 && thick.contains(f.z0)) f.bar = f.thickness;
+            // (Nor a bond wire's runs: the strip e^1.5 a wide, its mean
+            //  distance the wire's radius, as the full wave has it -
+            //  roundWireOwn().)
+            if (!stub && f.z0 == f.z1 && !(f.rise > 0) && f.thickness > 0 && !(f.wireRadius > 0) && thick.contains(f.z0)) f.bar = f.thickness;
         }
     }
 
@@ -1909,6 +1961,7 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
     // singular.
     const auto solveDense = [&]() -> bool {
         lp = partialInductances(out.runs);
+        for (int i = 0; i < nb; ++i) lp[i][i] += roundWireOwn(out.runs.at(i));
         // L in its own scale, as the compressed solve has it below: its
         // entries are picohenries and A's ones, and the LU's test of
         // whether it is invertible - against its largest pivot - took L's
