@@ -17,6 +17,7 @@
  * (at your option) any later version.
  */
 #include <QtTest>
+#include <QComboBox>
 
 #include <QFontDatabase>
 #include <QJsonArray>
@@ -57,7 +58,8 @@ namespace {
 
 // TOP: pads (6 µm, on 1/0) for two nets crossing, P1's labelled, a pad of
 // no net, and an obstacle on 30/0; a placed cell of metal in the way.
-void writeChip(const QString& file, bool withRoutesCell = false)
+// (With twoP1, the pad of no net labelled P1 too.)
+void writeChip(const QString& file, bool withRoutesCell = false, bool twoP1 = false)
 {
     gdstk::Library lib = {};
     lib.init("CHIP", 1e-6, 1e-9);
@@ -76,6 +78,14 @@ void writeChip(const QString& file, bool withRoutesCell = false)
     label->tag = gdstk::make_tag(1, 0);
     label->magnification = 1;
     top->label_array.append(label);
+    if (twoP1) {
+        auto* again = static_cast<gdstk::Label*>(gdstk::allocate_clear(sizeof(gdstk::Label)));
+        again->init("P1");
+        again->origin = gdstk::Vec2{150, 50};
+        again->tag = gdstk::make_tag(1, 0);
+        again->magnification = 1;
+        top->label_array.append(again);
+    }
     auto* block = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
     block->init("BLOCK");
     rect(block, 0, 0, 8, 8, 1);
@@ -567,6 +577,39 @@ private slots:
         QVERIFY(f.value("technology").toObject().contains("rules"));
         QVERIFY(f.value("net").toObject().contains("vias"));
         QVERIFY(!f.value("example technology").toObject().value("rules").toArray().isEmpty());
+    }
+
+    // A net or a class named with a "%2": the next value went into its name -
+    // the count of labels in a warning, the width in the panel's list.
+    void aNameWithAPercentIsSaidAsItIs()
+    {
+        MainGuard guard(app);
+        const QString chip = path("percent.gds");
+        writeChip(chip, false, true);
+        QJsonArray pads;
+        pads.append(QJsonObject{{"text", "P1"}});
+        const QJsonArray nets{QJsonObject{{"name", "h%2"}, {"start", xy(0, 50)}, {"pads", pads}}};
+        QJsonObject tech = technology();
+        tech.insert("classes", QJsonArray{QJsonObject{{"name", "sig%2nal"}, {"width", 2}}, QJsonObject{{"name", "power"}, {"width", 4}}});
+        const QJsonObject r = call("route_setup", {{"path", chip}, {"technology", tech}, {"nets", nets}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QByteArray warnings = QJsonDocument(json(r).value("warnings").toArray()).toJson();
+        QVERIFY2(warnings.contains("Net h%2: 2 labels read P1"), warnings.constData());
+        {
+            QFile t(path("percent.json"));
+            QVERIFY(t.open(QIODevice::WriteOnly));
+            t.write(QJsonDocument(tech).toJson());
+        }
+        LayoutDoc* doc = open(chip);
+        QVERIFY(doc);
+        doc->routeButton()->click();
+        auto* panel = doc->routerPanel();
+        QVERIFY(panel);
+        QCOMPARE(panel->setTechnology("percent.json"), QString());
+        QVERIFY(panel->netTable()->rowCount() >= 1);
+        auto* classes = qobject_cast<QComboBox*>(panel->netTable()->cellWidget(0, 1));
+        QVERIFY(classes);
+        QCOMPARE(classes->itemText(0), QStringLiteral("sig%2nal (2 µm)"));
     }
 
     // The tab's Route panel: technology, nets clicked, a pen ring a
