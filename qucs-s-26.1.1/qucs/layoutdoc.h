@@ -327,6 +327,8 @@ public:
     /// counted again: the last picture's.
     bool drawnInPart() const;
     int renders() const { return a_renders; }
+    /// How often the lit nets were drawn for the screen (the tests).
+    int netRenders() const { return a_netRenders; }
     /// The view drawn now, as the screen shows it.
     QImage picture();
     /// The view as it stands - the grid, the layout, what is selected, the
@@ -360,6 +362,8 @@ public:
 
 signals:
     void viewChanged();
+    /// What drawnInPart() says changed, as the view was drawn.
+    void drawnInPartChanged();
     /// The pointer is at \a point (µm); \a inside false when it left.
     void pointerMoved(QPointF point, bool inside);
     void selectionChanged();
@@ -410,7 +414,10 @@ private:
     void invalidate();
     /// What is drawn over the layout's picture: the scale, the selection,
     /// the overlays and their legend, the rulers, the pen's strokes.
-    void paintOver(QPainter& p, const Colors& c);
+    /// \a screen: the view's own picture, its lit nets from their cache;
+    /// else (a print, an export) drawn afresh.
+    void paintOver(QPainter& p, const Colors& c, bool screen = false);
+    void paintNets(QPainter& p, const Colors& c) const;
     void paintGrid(QPainter& p, const Colors& c) const;
     void paintLabels(QPainter& p, const Colors& c, const Overlay& overlay) const;
     /// \a overlays drawn in order: only what is in sight, and no more than
@@ -445,7 +452,10 @@ private:
     Mode a_mode = Mode::Select;
 
     QImage a_cache;             // the layout drawn, under the overlays
+    QImage a_netCache;          // the lit nets and the veil under them, drawn over it
+    bool a_netsStale = true;
     bool a_dirty = true;
+    bool a_wasInPart = false;   // drawnInPart() as the view was last drawn
     LayoutGpu* a_canvas = nullptr;
     bool a_gpuBroken = false;
     gpu::Viewer a_gpuViewer = gpu::Viewer::Layout;
@@ -454,6 +464,7 @@ private:
     mutable bool a_countStale = true;
     mutable QSize a_countedSize;
     int a_renders = 0;
+    int a_netRenders = 0;
     /// The CPU's drawing of the view as it stands.
     RenderOptions renderOptions() const;
 
@@ -734,6 +745,8 @@ private:
     /// \a apply to this tab and to every other layout tab.
     void everyLayoutTab(const std::function<void(LayoutDoc*)>& apply);
     void updateInfo();
+    /// The last ruler, in words (the info line's, and Copy's).
+    QString rulerSaid() const;
     /// The pen's menu as the drawing is.
     void updatePen();
     void showProblem(const QString& text);

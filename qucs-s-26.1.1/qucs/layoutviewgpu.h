@@ -62,6 +62,12 @@ struct Flattened {
 };
 Flattened flatten(const Layout& layout, int cell, int depth, const QVector<LayerStyle>& styles, bool labels, quint64 budget);
 
+/// Whether the GPU's floats place every point of \a region (µm) within a
+/// quarter of a device pixel, at \a pixels device pixels a µm: they hold
+/// each point from \a origin (the cell's middle) in 24 bits - far from it,
+/// zoomed in deep, a point was off by pixels, an edge from its neighbour's.
+bool floatsSuffice(const QRectF& region, QPointF origin, double pixels);
+
 /*!
  * The GPU's canvas over a LayoutView, its size: it paints through the
  * view's own painting (LayoutView::paintFrame), which hands it the layers
@@ -89,16 +95,22 @@ public:
     int layersAdded() const { return a_layersAdded; }
     /// The texts its last frame drew (for the tests).
     int textsDrawn() const { return a_textsDrawn; }
+    /// Its last frame had more texts in sight than it draws (5000): the
+    /// drawing in part, as the CPU's.
+    bool textsCut() const { return a_textsCut; }
     /// The vertices the CPU still holds (the GPU has them: none, for the
     /// tests).
     std::size_t heldFloats() const;
     /// Past its budget: the CPU draws (its picture shown here).
     bool tooLarge() const { return a_flat.tooLarge; }
+    /// Past its budget, or zoomed in too deep for its floats
+    /// (floatsSuffice()): the CPU draws.
+    bool cpuDraws() const;
     const Flattened& flattened() const { return a_flat; }
 
     /// The layers, frames, their names and the texts drawn now, in the
     /// view's painting; \a stats what it drew. False, nothing drawn, past
-    /// its budget (the view draws the CPU's picture then).
+    /// its budget or its floats (the view draws the CPU's picture then).
     bool drawLayout(QPainter& p, RenderStats* stats);
 
 protected:
@@ -124,6 +136,7 @@ private:
 
     LayoutView* a_view;
     int a_builds = 0, a_layersAdded = 0, a_textsDrawn = 0;
+    bool a_textsCut = false;
     QRhi* a_rhi = nullptr;
     std::vector<std::unique_ptr<LayerBatches>> a_layers;
     Batch a_frameLines, a_frameDots;

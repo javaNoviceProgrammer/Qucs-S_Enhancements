@@ -92,6 +92,40 @@ bool layerOf(const QJsonValue& v, uint32_t* layer, uint32_t* type, QString* why)
     return false;
 }
 
+// \a key's number, \a fallback when it is not given; false, and why, for
+// one that is not a number: a placement's "rotation": "90" was read as 0,
+// its "magnification": "2" as 1 - placed, and nothing said.
+bool numberAt(const QJsonObject& edit, const char* key, double fallback, double* out, QString* why)
+{
+    const QJsonValue v = edit.value(QLatin1String(key));
+    if (v.isUndefined()) {
+        *out = fallback;
+        return true;
+    }
+    if (!v.isDouble() || !std::isfinite(v.toDouble())) {
+        *why = QObject::tr("'%1' is a number").arg(QLatin1String(key));
+        return false;
+    }
+    *out = v.toDouble();
+    return true;
+}
+
+// \a key's true or false likewise ("mirrored": "true" was false).
+bool flagAt(const QJsonObject& edit, const char* key, bool fallback, bool* out, QString* why)
+{
+    const QJsonValue v = edit.value(QLatin1String(key));
+    if (v.isUndefined()) {
+        *out = fallback;
+        return true;
+    }
+    if (!v.isBool()) {
+        *why = QObject::tr("'%1' is true or false").arg(QLatin1String(key));
+        return false;
+    }
+    *out = v.toBool();
+    return true;
+}
+
 bool pointOf(const QJsonValue& v, QPointF* out)
 {
     const QJsonArray xy = v.toArray();
@@ -476,7 +510,9 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
                 return false;
             }
             c->polygon_array.append(p);
-            *done = QObject::tr("added a polygon on %1 to %2: %3 points, its box %4").arg(tagSaid(tag), cellName).arg(points.size()).arg(boxSaid(points.boundingRect()));
+            // (In one arg(): a cell named with "%3" took the count in.)
+            *done = QObject::tr("added a polygon on %1 to %2: %3 points, its box %4")
+                        .arg(tagSaid(tag), cellName, QString::number(points.size()), boxSaid(points.boundingRect()));
             return true;
         }
         case Kind::Path: {
@@ -494,9 +530,7 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
             if (!endsOf(edit.value(QLatin1String("ends")), &ends, why)) return false;
             c->flexpath_array.append(newPath(points, width, ends, tag));
             *done = QObject::tr("added a path on %1 to %2: %3 points from %4 to %5, %6 µm wide")
-                        .arg(tagSaid(tag), cellName)
-                        .arg(points.size())
-                        .arg(pointSaid(points.first()), pointSaid(points.last()), numberSaid(width));
+                        .arg(tagSaid(tag), cellName, QString::number(points.size()), pointSaid(points.first()), pointSaid(points.last()), numberSaid(width));
             return true;
         }
         case Kind::Text: {
@@ -533,7 +567,11 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
                 *why = QObject::tr("a placement has 'at' [x, y] in µm");
                 return false;
             }
-            const double magnification = edit.value(QLatin1String("magnification")).toDouble(1);
+            double magnification = 1, rotation = 0;
+            bool mirrored = false;
+            if (!numberAt(edit, "magnification", 1, &magnification, why) || !numberAt(edit, "rotation", 0, &rotation, why)
+                || !flagAt(edit, "mirrored", false, &mirrored, why))
+                return false;
             if (!(magnification > 0) || magnification > 1e6) {
                 *why = QObject::tr("a placement's 'magnification' is more than 0");
                 return false;
@@ -541,8 +579,8 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
             auto* r = static_cast<gdstk::Reference*>(gdstk::allocate_clear(sizeof(gdstk::Reference)));
             r->init(placed);
             r->origin = a_e.user(at);
-            r->rotation = edit.value(QLatin1String("rotation")).toDouble(0) * M_PI / 180;
-            r->x_reflection = edit.value(QLatin1String("mirrored")).toBool(false);
+            r->rotation = rotation * M_PI / 180;
+            r->x_reflection = mirrored;
             r->magnification = magnification;
             c->reference_array.append(r);
             *done = QObject::tr("placed %1 in %2 at %3").arg(of, cellName, pointSaid(at));
@@ -690,10 +728,14 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
             }
             r->origin = a_e.user(to);
         }
-        if (edit.contains(QLatin1String("rotation"))) r->rotation = edit.value(QLatin1String("rotation")).toDouble() * M_PI / 180;
-        if (edit.contains(QLatin1String("mirrored"))) r->x_reflection = edit.value(QLatin1String("mirrored")).toBool();
+        double rotation = r->rotation * 180 / M_PI, m = r->magnification;
+        bool mirrored = r->x_reflection;
+        if (!numberAt(edit, "rotation", rotation, &rotation, why) || !flagAt(edit, "mirrored", mirrored, &mirrored, why)
+            || !numberAt(edit, "magnification", m, &m, why))
+            return false;
+        if (edit.contains(QLatin1String("rotation"))) r->rotation = rotation * M_PI / 180;
+        r->x_reflection = mirrored;
         if (edit.contains(QLatin1String("magnification"))) {
-            const double m = edit.value(QLatin1String("magnification")).toDouble(-1);
             if (!(m > 0) || m > 1e6) {
                 *why = QObject::tr("a placement's 'magnification' is more than 0");
                 return false;
@@ -880,10 +922,15 @@ QJsonObject differences(const Layout& before, const Layout& after, int most)
                                                                pointSaid(QPointF(std::round(l.origin.x() / dbu) * dbu, std::round(l.origin.y() / dbu) * dbu)))];
             else
                 for (const Instance& i : cell.instances)
-                    ++out[QStringLiteral("%1 at %2%3%4").arg(i.cell >= 0 ? layout.cells.at(i.cell).name : QStringLiteral("?"),
-                                                             pointSaid(QPointF(std::round(i.origin.x() / dbu) * dbu, std::round(i.origin.y() / dbu) * dbu)),
-                                                             i.rotation != 0 ? QStringLiteral(", turned %1°").arg(numberSaid(i.rotation)) : QString(),
-                                                             i.mirrored ? QStringLiteral(", mirrored") : QString())];
+                    // (Its magnification and copies too: a placement only
+                    // magnified was "nothing, as read back".)
+                    ++out[QStringLiteral("%1 at %2%3%4%5%6")
+                              .arg(i.cell >= 0 ? layout.cells.at(i.cell).name : QStringLiteral("?"),
+                                   pointSaid(QPointF(std::round(i.origin.x() / dbu) * dbu, std::round(i.origin.y() / dbu) * dbu)),
+                                   i.rotation != 0 ? QStringLiteral(", turned %1°").arg(numberSaid(i.rotation)) : QString(),
+                                   i.mirrored ? QStringLiteral(", mirrored") : QString(),
+                                   i.magnification != 1 ? QStringLiteral(", magnified %1").arg(numberSaid(i.magnification)) : QString(),
+                                   i.repetition >= 0 ? QStringLiteral(", %1 copies").arg(cell.repetitions.at(i.repetition).count()) : QString())];
             return out;
         };
         for (const bool texts : {true, false}) {

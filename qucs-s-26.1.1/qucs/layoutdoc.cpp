@@ -527,6 +527,7 @@ LayoutView::Colors LayoutView::colors() const
 void LayoutView::invalidate()
 {
     a_dirty = true;
+    a_netsStale = true;
     a_countStale = true;
     update();
 }
@@ -562,7 +563,7 @@ const RenderStats& LayoutView::lastStats() const
 bool LayoutView::drawnInPart() const
 {
 #ifdef QUCS_GPU_VIEW
-    if (a_canvas && !a_canvas->failed() && !a_canvas->tooLarge()) return false;
+    if (a_canvas && !a_canvas->failed() && !a_canvas->cpuDraws()) return a_canvas->textsCut();
 #endif
     return a_stats.incomplete;
 }
@@ -1028,12 +1029,20 @@ void LayoutView::paintFrame(QPainter& p, LayoutGpu* gl)
         a_dirty = false;
     }
     if (!drawn) p.drawImage(QPointF(0, 0), a_cache);
-    paintOver(p, c);
+    paintOver(p, c, true);
+    // (Told as it is drawn: the info line asked when the view changed,
+    // before it was drawn, and said what the drawing before it was - "drawn
+    // in part" kept once zoomed in, left out once zoomed out.)
+    if (const bool part = drawnInPart(); part != a_wasInPart) {
+        a_wasInPart = part;
+        emit drawnInPartChanged();
+    }
 }
 
 void LayoutView::setHighlights(const QList<NetHighlight>& nets)
 {
     a_highlights = nets;
+    a_netsStale = true;
     update();
     emit highlightsChanged();
 }
@@ -1109,29 +1118,53 @@ void LayoutView::paintUnderlays(QPainter& p, const Colors& c) const
     p.restore();
 }
 
-void LayoutView::paintOver(QPainter& p, const Colors& c)
+void LayoutView::paintNets(QPainter& p, const Colors& c) const
+{
+    // Nets lit: the layout dimmed under them, each net in its colour.
+    QColor veil = c.background;
+    veil.setAlpha(170);
+    p.fillRect(rect(), veil);
+    const QRectF seen = visibleRegion();
+    for (const NetHighlight& net : std::as_const(a_highlights)) {
+        QColor fill = net.color;
+        fill.setAlpha(150);
+        p.setPen(QPen(net.color, 1.5));
+        p.setBrush(fill);
+        for (const QPolygonF& shape : net.shapes) {
+            if (shape.size() < 2 || !shape.boundingRect().intersects(seen)) continue;
+            QPolygonF shown;
+            shown.reserve(shape.size());
+            for (const QPointF& pt : shape) shown << toPixel(pt);
+            p.drawPolygon(shown);
+        }
+    }
+}
+
+void LayoutView::paintOver(QPainter& p, const Colors& c, bool screen)
 {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
-    // Nets lit: the layout dimmed under them, each net in its colour.
-    if (!a_highlights.isEmpty()) {
-        QColor veil = c.background;
-        veil.setAlpha(170);
-        p.fillRect(rect(), veil);
-        const QRectF seen = visibleRegion();
-        for (const NetHighlight& net : std::as_const(a_highlights)) {
-            QColor fill = net.color;
-            fill.setAlpha(150);
-            p.setPen(QPen(net.color, 1.5));
-            p.setBrush(fill);
-            for (const QPolygonF& shape : net.shapes) {
-                if (shape.size() < 2 || !shape.boundingRect().intersects(seen)) continue;
-                QPolygonF shown;
-                shown.reserve(shape.size());
-                for (const QPointF& pt : shape) shown << toPixel(pt);
-                p.drawPolygon(shown);
-            }
+    // The lit nets: on the screen drawn again only when the view or the nets
+    // change - a ruler dragged over a net of 100,000 shapes drew them all at
+    // each move, a fifth of a second.
+    if (!a_highlights.isEmpty() && screen) {
+        const qreal ratio = devicePixelRatioF();
+        const QSize pixels = (QSizeF(size()) * ratio).toSize();
+        if (a_netsStale || a_netCache.size() != pixels || a_netCache.devicePixelRatio() != ratio) {
+            a_netCache = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+            a_netCache.setDevicePixelRatio(ratio);
+            a_netCache.fill(Qt::transparent);
+            QPainter nets(&a_netCache);
+            nets.setRenderHint(QPainter::Antialiasing);
+            paintNets(nets, c);
+            a_netsStale = false;
+            ++a_netRenders;
         }
+        p.drawImage(QPointF(0, 0), a_netCache);
+    } else if (!a_highlights.isEmpty()) {
+        paintNets(p, c);
+    } else {
+        a_netCache = QImage();
     }
     if (a_grid && a_layout && a_cell >= 0) paintScale(p, c);
     // What is selected.
@@ -1626,8 +1659,10 @@ void LayoutView::mouseDoubleClickEvent(QMouseEvent* event)
     const QRectF here(at - QPointF(near, near), QSizeF(2 * near, 2 * near));
     int best = -1;
     double bestArea = 0;
-    for (const Instance& inst : cell.instances) {
-        if (inst.cell < 0) continue;
+    // (The placements near it from the cell's index.)
+    instancesMeeting(cell, here, [&](int i) {
+        const Instance& inst = cell.instances.at(i);
+        if (inst.cell < 0) return true;
         const QRectF one = inst.transform().mapRect(a_layout->cells.at(inst.cell).bounds);
         const auto check = [&](QPointF off) {
             const QRectF b = one.translated(off);
@@ -1639,7 +1674,8 @@ void LayoutView::mouseDoubleClickEvent(QMouseEvent* event)
         };
         if (inst.repetition < 0) check(QPointF());
         else cell.repetitions.at(inst.repetition).forEach(one, here, check);
-    }
+        return true;
+    });
     if (best >= 0) emit cellRequested(best);
 }
 
@@ -2100,7 +2136,8 @@ void LayoutDoc::buildUi()
     connect(a_penButton, &markup::PenButton::clearAllRequested, this, [this] { a_view->clearDrawing(true); });
     connect(a_view, &LayoutView::drawingChanged, this, &LayoutDoc::updatePen);
     connect(a_view, &LayoutView::drawingNotKept, this, [this](const QString& why) { a_info->setText(why); });
-    connect(a_view, &LayoutView::drawingKept, this, [this] { a_info->clear(); });
+    // (Kept again: what the line says otherwise - it was left empty.)
+    connect(a_view, &LayoutView::drawingKept, this, &LayoutDoc::updateInfo);
     connect(a_view, &LayoutView::modeChanged, this, [this](LayoutView::Mode mode) {
         const QSignalBlocker block(a_rulerButton), blockPen(a_penButton);
         a_rulerButton->setChecked(mode == LayoutView::Mode::Ruler);
@@ -2163,6 +2200,7 @@ void LayoutDoc::buildUi()
         if (layer >= 0) {
             menu->addAction(tr("Show Only This"), this, [this, layer] { showOnly(layer); });
             menu->addAction(tr("Colour…"), this, [this, layer] {
+                const InADialog inADialog(this);   // (not freed under its own dialog)
                 QVector<LayerStyle> styles = a_view->styles();
                 const QColor c = QColorDialog::getColor(styles[layer].frame, this, tr("The Colour of %1").arg(a_layout->layers.at(layer).key.text()));
                 if (c.isValid()) setLayerColour(layer, c);
@@ -2187,9 +2225,7 @@ void LayoutDoc::buildUi()
     });
     connect(a_view, &LayoutView::selectionChanged, this, &LayoutDoc::updateInfo);
     connect(a_view, &LayoutView::rulersChanged, this, &LayoutDoc::updateInfo);
-    connect(a_view, &LayoutView::viewChanged, this, [this] {
-        if (a_view->drawnInPart()) updateInfo();
-    });
+    connect(a_view, &LayoutView::drawnInPartChanged, this, &LayoutDoc::updateInfo);
     connect(a_view, &LayoutView::cellRequested, this, [this](int cell) { showCell(cell); });
     // The nets lit: taken away in the view (Escape, another cell, the file
     // read again), gone from the list too.
@@ -2212,7 +2248,8 @@ void LayoutDoc::buildUi()
         auto* menu = new QMenu(this);
         const int i = a_nets->indexOfTopLevelItem(a_nets->itemAt(at));
         if (i >= 0 && i < a_lit.size())
-            menu->addAction(tr("Take %1 Away").arg(highlightedNetName(i)), this, [this, i] {
+            // (A name's & doubled: a menu took it for a shortcut's mark.)
+            menu->addAction(tr("Take %1 Away").arg(QString(highlightedNetName(i)).replace(QLatin1Char('&'), QStringLiteral("&&"))), this, [this, i] {
                 if (i >= a_lit.size()) return;
                 a_lit.removeAt(i);
                 a_litNumbers.removeAt(i);
@@ -2222,13 +2259,15 @@ void LayoutDoc::buildUi()
         qucs_s::popUp(menu, a_nets->viewport()->mapToGlobal(at));
     });
     connect(a_view, &LayoutView::menuRequested, this, [this](QPoint at) {
+        // The shape right-clicked selected, when nothing was - before the
+        // menu is made: selected after it, it had no Zoom to the Selection.
+        if (!a_view->selection()) a_view->selectAt(a_view->mapFromGlobal(at));
         auto* menu = new QMenu(this);
         QAction* copy = menu->addAction(tr("Copy"), this, &LayoutDoc::copySelection);
         copy->setShortcut(QKeySequence::Copy);
         menu->addAction(tr("Show the Whole Cell"), this, [this] { a_view->fit(); });
         if (a_view->selection()) menu->addAction(tr("Zoom to the Selection"), this, &LayoutDoc::zoomToSelection);
-        // The net of the shape right-clicked (selected, when nothing was).
-        if (!a_view->selection()) a_view->selectAt(a_view->mapFromGlobal(at));
+        // The net of the shape selected.
         QAction* net = menu->addAction(tr("Highlight Net"), this, [this] { highlightSelectedNet(); });
         net->setEnabled(a_view->selection() && !a_view->selection()->isText());
         net->setToolTip(tr("The metal joined to the shape selected, through the vias, lit over the layout"));
@@ -2254,7 +2293,8 @@ void LayoutDoc::buildUi()
         menu->addAction(tr("Find a Cell…"), this, &LayoutDoc::showSearch);
         if (a_layout && shownCell() >= 0 && a_layout->cells.at(shownCell()).parents > 0) {
             const int top = a_layout->mainCell();
-            menu->addAction(tr("Show %1").arg(a_layout->cells.at(top).name), this, [this, top] { showCell(top); });
+            menu->addAction(tr("Show %1").arg(QString(a_layout->cells.at(top).name).replace(QLatin1Char('&'), QStringLiteral("&&"))), this,
+                            [this, top] { showCell(top); });
         }
         qucs_s::popUp(menu, at);
     });
@@ -3006,6 +3046,7 @@ void LayoutDoc::setRoutingShown(bool shown)
 
 void LayoutDoc::chooseLayerProperties()
 {
+    const InADialog inADialog(this);   // (not freed under its own dialogs)
     const QString path = QFileDialog::getOpenFileName(this, tr("Layer Properties"), QFileInfo(a_DocName).absolutePath(),
                                                       tr("KLayout Layer Properties") + QStringLiteral(" (*.lyp);;") + tr("Any File") + QStringLiteral(" (*)"));
     if (path.isEmpty()) return;
@@ -3040,10 +3081,11 @@ QString LayoutDoc::describe(const Found& found) const
         // (Its width as placed, as its points are: a magnified placement's
         // path was said as wide as in its cell.)
         const double width = path.width * std::sqrt(std::abs(found.transform.determinant()));
-        text = tr("Path on %1 %2: %3 points, %4 µm wide%5").arg(layerText(sh.layer), where).arg(path.count).arg(um(width))
-                   .arg(path.ends.isEmpty() ? QString() : tr(", ends %1").arg(path.ends));
+        // (In one arg(): a cell or a layer named with "%3" took the count in.)
+        text = tr("Path on %1 %2: %3 points, %4 µm wide%5")
+                   .arg(layerText(sh.layer), where, QString::number(path.count), um(width), path.ends.isEmpty() ? QString() : tr(", ends %1").arg(path.ends));
     } else {
-        text = tr("Polygon on %1 %2: %3 points").arg(layerText(sh.layer), where).arg(sh.count);
+        text = tr("Polygon on %1 %2: %3 points").arg(layerText(sh.layer), where, QString::number(sh.count));
     }
     text += tr(", %1 × %2 µm from %3, %4 to %5, %6")
                 .arg(um(b.width()), um(b.height()), um(b.left()), um(b.top()), um(b.right()), um(b.bottom()));
@@ -3055,15 +3097,28 @@ QString LayoutDoc::describe(const Found& found) const
     return text;
 }
 
+QString LayoutDoc::rulerSaid() const
+{
+    if (!a_layout || a_view->rulers().isEmpty()) return QString();
+    const QLineF r = a_view->rulers().last();
+    const QPointF d = r.p2() - r.p1();
+    return tr("Ruler: %1 µm (dx %2, dy %3) from %4, %5 to %6, %7")
+        .arg(micrometres(*a_layout, std::hypot(d.x(), d.y())), micrometres(*a_layout, d.x()), micrometres(*a_layout, d.y()),
+             micrometres(*a_layout, r.p1().x()), micrometres(*a_layout, r.p1().y()), micrometres(*a_layout, r.p2().x()))
+        .arg(micrometres(*a_layout, r.p2().y()));
+}
+
 void LayoutDoc::updateInfo()
 {
     if (!a_layout) {
         a_info->clear();
+        a_info->setToolTip(QString());
         return;
     }
     // A net being traced: said, with how to stop it.
     if (!a_tracing.isEmpty()) {
         a_info->setText(tr("Tracing the net… (Escape stops it)"));
+        a_info->setToolTip(QString());   // (not the selection's, from before)
         return;
     }
     if (a_view->selection()) {
@@ -3103,12 +3158,7 @@ void LayoutDoc::updateInfo()
         return;
     }
     if (!a_view->rulers().isEmpty()) {
-        const QLineF r = a_view->rulers().last();
-        const QPointF d = r.p2() - r.p1();
-        a_info->setText(tr("Ruler: %1 µm (dx %2, dy %3) from %4, %5 to %6, %7")
-                            .arg(micrometres(*a_layout, std::hypot(d.x(), d.y())), micrometres(*a_layout, d.x()), micrometres(*a_layout, d.y()),
-                                 micrometres(*a_layout, r.p1().x()), micrometres(*a_layout, r.p1().y()), micrometres(*a_layout, r.p2().x()))
-                            .arg(micrometres(*a_layout, r.p2().y())));
+        a_info->setText(rulerSaid());
         a_info->setToolTip(QString());
         return;
     }
@@ -3207,7 +3257,9 @@ void LayoutDoc::copySelection()
         return;
     }
     if (!a_view->rulers().isEmpty()) {
-        QApplication::clipboard()->setText(a_info->text());
+        // (The ruler's own words: the info line's were the trace's, or the
+        // pen's strokes not kept, while those were said.)
+        QApplication::clipboard()->setText(rulerSaid());
         return;
     }
     QApplication::clipboard()->setImage(a_view->picture());
@@ -3220,6 +3272,7 @@ void LayoutDoc::openExternally()
 
 void LayoutDoc::openInKLayout()
 {
+    const InADialog inADialog(this);
     const QString program = kLayoutProgram();
     if (program.isEmpty()) {
         QMessageBox::information(this, tr("Open in KLayout"), tr("KLayout is not installed here (klayout.de)."));
@@ -3366,8 +3419,13 @@ void LayoutDoc::fillNetList()
         QStringList texts, layers;
         for (const qucs_s::layout::NetLabel& l : net.labels)
             if (!texts.contains(l.text)) texts << l.text;
+        // (Each layer once, by its index: its name made and looked for in
+        // the list for every shape took a while for a net of 200,000.)
+        QVector<bool> onLayer(a_layout->layers.size(), false);
         for (const qucs_s::layout::NetShape& s : net.shapes)
-            if (!layers.contains(a_layout->layers.at(s.layer).key.text())) layers << a_layout->layers.at(s.layer).key.text();
+            if (s.layer >= 0 && s.layer < onLayer.size()) onLayer[s.layer] = true;
+        for (int l = 0; l < onLayer.size(); ++l)
+            if (onLayer.at(l)) layers << a_layout->layers.at(l).key.text();
         QString tip = tr("%n shape(s) on %1", "", int(net.shapes.size())).arg(layers.join(QStringLiteral(", ")));
         if (!texts.isEmpty()) tip += QLatin1Char('\n') + tr("Texts: %1").arg(texts.join(QStringLiteral(", ")));
         if (texts.size() > 1) tip += QLatin1Char('\n') + tr("More than one text on it: joined on purpose, or a short.");
@@ -3504,6 +3562,7 @@ bool askStack(QWidget* parent, const QString& title, QList<qucs_s::fem::StackRow
 
 void LayoutDoc::crossSectionFromRuler()
 {
+    const InADialog inADialog(this);
     if (a_view->rulers().isEmpty()) {
         QMessageBox::information(this, tr("Cross-Section"), tr("Draw a ruler across the layout first: the cut is along it."));
         return;
@@ -3515,6 +3574,7 @@ void LayoutDoc::crossSectionFromRuler()
 
 void LayoutDoc::processFlowFromRuler()
 {
+    const InADialog inADialog(this);
     if (a_view->rulers().isEmpty()) {
         QMessageBox::information(this, tr("Process Flow"), tr("Draw a ruler across the layout first: the flow's cut is along it."));
         return;
@@ -3599,6 +3659,9 @@ MultiphysicsDoc* LayoutDoc::crossSection(const QLineF& cut, const QList<qucs_s::
                                                                                QRectF(cut.p1(), cut.p2()).normalized().adjusted(-1e-3, -1e-3, 1e-3, 1e-3));
         if (!shapes.error.isEmpty()) return fail(shapes.error);
         rows = qucs_s::fem::suggestedStack(shapes, cut);
+        // (Its dialog the tab's child, on the stack: the tab freed under it -
+        // closed by a tool, or with every document - freed the dialog twice.)
+        const InADialog inADialog(this);
         if (!askStack(this, tr("Cross-Section of %1 to Multiphysics").arg(cell), rows)) return fail(QString());
     }
     if (a_App == nullptr) return fail(tr("no window to open the model in"));
