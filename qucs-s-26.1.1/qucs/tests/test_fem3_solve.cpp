@@ -24,6 +24,7 @@
 #include "fem3_problem.h"
 #include "fem3_results.h"
 #include "fem3_solver.h"
+#include "fem3_wave.h"
 
 #include <QJsonDocument>
 #include <QLocale>
@@ -2045,6 +2046,91 @@ private slots:
         QVERIFY(two[1].nonzeros > two[0].nonzeros);
         QCOMPARE(peakBytes(two), std::max(two[0].bytes(), two[1].bytes()));
         QVERIFY(physicalMemory() > 1e9);
+    }
+
+    // A physics on one of two boxes: its estimate the unknowns its equations
+    // number - its own domains' degrees of freedom - and their pairs, not
+    // the whole mesh's; before a solve and in the solver's. A magnetic
+    // field's alike: the edges and nodes of its domains' prisms.
+    void estimatesOfTheirOwnDomains()
+    {
+        Model m = model3d(0.25);
+        addBox(m, QStringLiteral("a"), 0, 0, 0, 1, 1, 1);
+        addBox(m, QStringLiteral("b"), 1, 0, 0, 2, 1, 1);
+        const QString ht = addPhysics(m, QStringLiteral("heat"), 2, QStringLiteral("1[W/(m*K)]"));
+        m.find(ht)->props.insert(QStringLiteral("selection"), objects(QStringLiteral("a")));
+        addFeature(m, ht, QStringLiteral("heat/temperature"), ofSide(QStringLiteral("a"), QStringLiteral("left")), QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K]")}});
+        addFeature(m, ht, QStringLiteral("heat/flux"), ofSide(QStringLiteral("a"), QStringLiteral("right")), QJsonObject{{QStringLiteral("q0"), QStringLiteral("1[W/m^2]")}});
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+        QVERIFY(mb.mesh);
+        const StudyResult3 r = solveStudy3(m, ps, mb.mesh, {}, {}, SolveAsked3());
+        QVERIFY2(r.solution, qPrintable(r.error));
+        const Field3& f = r.solution->fields().front();
+        const Space3& sp = *f.space;
+        const Mesh3& mesh = *mb.mesh;
+        const auto mine = [&](int e) {
+            const int d = mesh.domain[std::size_t(e)];
+            return d >= 0 && f.domains[std::size_t(d)];
+        };
+        std::set<int> dofs;
+        std::set<std::pair<int, int>> pairs;
+        qint64 prisms = 0;
+        for (int e = 0; e < sp.elements(); ++e) {
+            if (!mine(e)) continue;
+            ++prisms;
+            for (int i = 0; i < sp.perElement(); ++i) {
+                dofs.insert(sp.dofs(e)[i]);
+                for (int j = 0; j < sp.perElement(); ++j) pairs.insert({sp.dofs(e)[i], sp.dofs(e)[j]});
+            }
+        }
+        QVERIFY2(qint64(dofs.size()) < sp.size() && prisms < sp.elements(), qPrintable(QStringLiteral("%1 of %2").arg(dofs.size()).arg(sp.size())));
+        for (const Estimate3& e : {r.estimates.front(), estimate3(m, mb.mesh).front()}) {
+            QCOMPARE(e.physics, ht);
+            QCOMPARE(e.unknowns, qint64(dofs.size()));
+            QCOMPARE(e.nonzeros, qint64(pairs.size()));
+            QCOMPARE(e.elements, prisms);
+        }
+        const Pattern3 own = patternOn(sp, f.domains, 5);
+        QVERIFY(own.dofs == qint64(dofs.size()) && own.nonzeros == qint64(pairs.size()) && own.elements == prisms);
+        QCOMPARE(domainsOf(m, mesh, *m.find(ht)), f.domains);
+        // Another of the same order on the other box: its own counted, not
+        // the first's.
+        const QString ec = addPhysics(m, QStringLiteral("currents"), 2, QStringLiteral("1[S/m]"));
+        m.find(ec)->props.insert(QStringLiteral("selection"), objects(QStringLiteral("b")));
+        std::vector<char> other(f.domains.size(), 0);
+        for (std::size_t d = 0; d < other.size(); ++d) other[d] = f.domains[d] ? 0 : 1;
+        std::set<int> theirs;
+        for (int e = 0; e < sp.elements(); ++e)
+            if (!mine(e))
+                for (int i = 0; i < sp.perElement(); ++i) theirs.insert(sp.dofs(e)[i]);
+        const std::vector<Estimate3> two = estimate3(m, mb.mesh);
+        QVERIFY(two.size() == 2 && two[1].physics == ec);
+        QCOMPARE(two[0].unknowns, qint64(dofs.size()));
+        QCOMPARE(two[1].unknowns, qint64(theirs.size()));
+        QCOMPARE(two[1].nonzeros, patternOn(sp, other).nonzeros);
+        // (Every domain: the whole space's.)
+        const Pattern3 all = patternOn(sp, std::vector<char>(f.domains.size(), 1));
+        QVERIFY(all.dofs == sp.size() && all.nonzeros == patternNonzeros(sp) && all.elements == sp.elements());
+        // A magnetic field on its domains: their edges and nodes.
+        for (int order : {1, 2}) {
+            const EdgeSpace3 es(mb.mesh, order);
+            const Space3 ns(mb.mesh, order);
+            std::set<int> edges, nodes;
+            for (int e = 0; e < es.elements(); ++e) {
+                if (!mine(e)) continue;
+                for (int i = 0; i < es.perElement(); ++i)
+                    if (es.dofs(e)[i] >= 0) edges.insert(es.dofs(e)[i]);
+                for (int i = 0; i < ns.perElement(); ++i) nodes.insert(ns.dofs(e)[i]);
+            }
+            const Estimate3 em = estimateMagnetic3(mb.mesh, order, 0, QString(), 0, f.domains);
+            QCOMPARE(em.unknowns, qint64(edges.size() + nodes.size()));
+            QCOMPARE(em.elements, prisms);
+            const Estimate3 whole = estimateMagnetic3(mb.mesh, order), every = estimateMagnetic3(mb.mesh, order, 0, QString(), 0, std::vector<char>(f.domains.size(), 1));
+            QVERIFY(whole.unknowns == qint64(es.size()) + ns.size() && every.unknowns == whole.unknowns && whole.elements == es.elements() && em.unknowns < whole.unknowns);
+        }
     }
 
     void refusals()

@@ -34,6 +34,7 @@
 #include "fem_solver.h"
 
 #include <QJsonDocument>
+#include <QLocale>
 #include <QtTest>
 
 #include <algorithm>
@@ -41,6 +42,7 @@
 #include <cmath>
 #include <complex>
 #include <functional>
+#include <set>
 #include <tuple>
 
 using namespace qucs_s::fem;
@@ -1564,6 +1566,136 @@ private slots:
         };
         check(sv.r.estimates, "the solver's");
         check(estimate3(m, sv.mesh, QString()), "before a solve");
+    }
+
+    // A solid and the water of its Acoustic-Structure Boundary: each one's
+    // estimate on its own domains' unknowns alone, and their one system's
+    // after them - its unknowns theirs together, its nonzeros theirs and
+    // the coupling's, both triangles, by a complex LDLᵀ at each frequency -,
+    // the study's peak; the same before a solve and in the solver's, said
+    // in its log. With no frequency above nought, or the boundary off, no
+    // such system.
+    void anEstimateOfTheCoupledSystem()
+    {
+        const auto model = [](const QString& frequencies, bool coupled) {
+            Model m = model3d(1);
+            addBox(m, QStringLiteral("slab"), 0, 0, 0, 3, 2, 2);
+            addBox(m, QStringLiteral("water"), 0, 0, 2, 3, 2, 6);
+            zDivisions(m, QStringLiteral("slab"), 2);
+            zDivisions(m, QStringLiteral("water"), 6);
+            const QString solid = addSolid(m, 2, only({QStringLiteral("slab")}), QStringLiteral("200[GPa]"), QStringLiteral("0.3"), QStringLiteral("7850[kg/m^3]"));
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("slab"), QStringLiteral("bottom")));
+            // (Both of order 2: each counted on its own domains, not on the
+            // other's of the same space.)
+            const QString ac = addAcoustics(m, 2, QString(), only({QStringLiteral("water")}));
+            setFluid(m, ac, QStringLiteral("998[kg/m^3]"), QStringLiteral("1481[m/s]"));
+            addFeature(m, ac, QStringLiteral("acoustics/structure"), ofSide(QStringLiteral("slab"), QStringLiteral("top")), {{QStringLiteral("solid"), solid}});
+            addFeature(m, ac, QStringLiteral("acoustics/velocity"), ofSide(QStringLiteral("water"), QStringLiteral("top")), {{QStringLiteral("vn"), QStringLiteral("1[mm/s]")}});
+            onlyStep(m, frequencies);
+            if (!coupled)
+                for (Node& f : m.find(ac)->children)
+                    if (f.type == QLatin1String("acoustics/structure")) f.enabled = false;
+            return std::tuple{m, solid, ac};
+        };
+        const auto [m, solid, ac] = model(QStringLiteral("5[kHz], 7[kHz]"), true);
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+        QVERIFY2(sv.r.log.join(QLatin1Char('\n')).contains(QStringLiteral("with %1").arg(ac)), qPrintable(why(sv)));
+        const Mesh3& mesh = *sv.mesh;
+        // Each one's own: the degrees of freedom of its domains' prisms (its
+        // solution's domains), and the pairs of them sharing one.
+        struct Own {
+            qint64 dofs = 0, pairs = 0, prisms = 0;
+            const Space3* space = nullptr;
+            std::vector<char> domains;
+        };
+        const auto own = [&](const QString& tag) {
+            Own o;
+            for (const Field3& f : sv.s().fields())
+                if (f.tag == tag) {
+                    o.space = f.space.get();
+                    o.domains = f.domains;
+                }
+            if (!o.space) return o;
+            std::set<int> dofs;
+            std::set<std::pair<int, int>> pairs;
+            for (int e = 0; e < o.space->elements(); ++e) {
+                const int d = mesh.domain[std::size_t(e)];
+                if (d < 0 || !o.domains[std::size_t(d)]) continue;
+                ++o.prisms;
+                const int* q = o.space->dofs(e);
+                for (int i = 0; i < o.space->perElement(); ++i) {
+                    dofs.insert(q[i]);
+                    for (int j = 0; j < o.space->perElement(); ++j) pairs.insert({q[i], q[j]});
+                }
+            }
+            o.dofs = qint64(dofs.size());
+            o.pairs = qint64(pairs.size());
+            return o;
+        };
+        const Own os = own(solid), of = own(ac);
+        QVERIFY(os.space && of.space && os.dofs > 0 && of.dofs > 0);
+        // (Neither the whole mesh's: each a share of it.)
+        QVERIFY2(os.dofs < os.space->size() && of.dofs < of.space->size(),
+                 qPrintable(QStringLiteral("%1 of %2, %3 of %4").arg(os.dofs).arg(os.space->size()).arg(of.dofs).arg(of.space->size())));
+        // The coupling: each of the solid's degrees of freedom on the face
+        // between them with each of the water's, along z alone (the face's
+        // normal).
+        std::set<std::pair<int, int>> coupling;
+        for (int fi = 0; fi < int(mesh.faces.size()); ++fi) {
+            const Topology3::Face& tf = mesh.topology->faces[std::size_t(mesh.faces[std::size_t(fi)].face)];
+            const auto in = [](const std::vector<char>& v, int d) { return d >= 0 && v[std::size_t(d)]; };
+            if (!((in(os.domains, tf.back) && in(of.domains, tf.front)) || (in(os.domains, tf.front) && in(of.domains, tf.back)))) continue;
+            for (int i : os.space->faceDofs(fi))
+                for (int j : of.space->faceDofs(fi)) coupling.insert({i, j});
+        }
+        QVERIFY(!coupling.empty());
+        const auto check = [&](const std::vector<Estimate3>& estimates, const char* which) {
+            const QString where = QString::fromLatin1(which);
+            QVERIFY2(estimates.size() == 3, qPrintable(QStringLiteral("%1: %2 estimates").arg(where).arg(estimates.size())));
+            const Estimate3 &es = estimates[0], &ef = estimates[1], &ec = estimates[2];
+            QCOMPARE(es.physics, solid);
+            QCOMPARE(ef.physics, ac);
+            QCOMPARE(es.unknowns, 3 * os.dofs);
+            QCOMPARE(es.nonzeros, 9 * os.pairs);
+            QCOMPARE(es.elements, os.prisms);
+            QCOMPARE(ef.unknowns, of.dofs);
+            QCOMPARE(ef.nonzeros, of.pairs);
+            QCOMPARE(ef.elements, of.prisms);
+            QCOMPARE(ec.physics, QStringLiteral("%1 + %2").arg(solid, ac));
+            QCOMPARE(ec.order, 2);
+            QCOMPARE(ec.unknowns, es.unknowns + ef.unknowns);
+            QCOMPARE(ec.nonzeros, es.nonzeros + ef.nonzeros + 2 * qint64(coupling.size()));
+            QCOMPARE(ec.method, QStringLiteral("direct"));
+            // (Its time a complex LDLᵀ's at each of the two frequencies:
+            // eight times a real one's - its assembly the elements' of both.)
+            const double entries = double(os.prisms) * 54 * 54 + double(of.prisms) * 18 * 18;
+            const double real = assemblySeconds(entries) + directSolverSeconds(double(ec.unknowns), double(ec.nonzeros));
+            QVERIFY2(std::abs(ec.directSeconds / (8 * real) - 1) < 1e-12,
+                     qPrintable(QStringLiteral("%1: %2 s, a real system's %3").arg(where).arg(ec.directSeconds).arg(real)));
+            QVERIFY2(ec.directBytes > 2 * directSolverBytes(double(ec.unknowns), double(ec.nonzeros)) && ec.bytes() > es.bytes() && ec.bytes() > ef.bytes(),
+                     qPrintable(QStringLiteral("%1: %2, %3 and %4 bytes").arg(where).arg(ec.bytes()).arg(es.bytes()).arg(ef.bytes())));
+            QCOMPARE(peakBytes(estimates), ec.bytes());
+        };
+        check(sv.r.estimates, "the solver's");
+        check(estimate3(m, sv.mesh, QString()), "before a solve");
+        const QString said = QStringLiteral("Estimated: %1 + %2 (order 2): %3 unknowns").arg(solid, ac, QLocale().toString(sv.r.estimates.back().unknowns));
+        QVERIFY2(sv.r.log.join(QLatin1Char('\n')).contains(said), qPrintable(said + QStringLiteral("\n") + sv.r.log.join(QLatin1Char('\n'))));
+        // At rest, or the boundary off: each on its own.
+        for (const auto& [frequencies, coupled] : {std::pair{QStringLiteral("0[Hz]"), true}, std::pair{QStringLiteral("5[kHz]"), false}}) {
+            const auto [m2, s2, a2] = model(frequencies, coupled);
+            const std::vector<Estimate3> e = estimate3(m2, sv.mesh, QString());
+            QVERIFY2(e.size() == 2 && e[0].physics == s2 && e[1].physics == a2, qPrintable(frequencies));
+        }
+        // A hard wall after it on its face: that face the wall's (a later
+        // condition over an earlier), no coupling counted.
+        {
+            Model m3 = m;
+            addFeature(m3, ac, QStringLiteral("acoustics/hard"), ofSide(QStringLiteral("slab"), QStringLiteral("top")));
+            const std::vector<Estimate3> e = estimate3(m3, sv.mesh, QString());
+            QVERIFY(e.size() == 3);
+            QCOMPARE(e[2].nonzeros, e[0].nonzeros + e[1].nonzeros);
+        }
     }
 
     // What is refused: a Stationary step; an Acoustic-Structure Boundary

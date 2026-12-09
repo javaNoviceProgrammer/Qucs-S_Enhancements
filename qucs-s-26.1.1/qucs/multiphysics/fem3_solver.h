@@ -410,9 +410,10 @@ std::vector<std::vector<int>> solveOrder3(const std::vector<int>& subset, const 
 /// order of what they read - once each, those of a cycle in turn till they
 /// agree (solveOrder3()) -, and its Time Dependent ones - heat by BDF (its ρ Cp ∂T/∂t),
 /// the other physics at rest at each step, kept at the output times; a step
-/// of another kind is refused, said. Each physics' estimate is said in its
-/// log first; past \a asked's limit it is not solved unless forced, and what
-/// would bring it under is said.
+/// of another kind is refused, said. Each physics' estimate (its own
+/// domains' unknowns) is said in its log first, and that of each system of
+/// physics solved together; past \a asked's limit it is not solved unless
+/// forced, and what would bring it under is said.
 StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> parameters, std::shared_ptr<const Mesh3> mesh,
                          const QString& studyTag = {}, const Progress& progress = {}, const SolveAsked3& asked = {});
 

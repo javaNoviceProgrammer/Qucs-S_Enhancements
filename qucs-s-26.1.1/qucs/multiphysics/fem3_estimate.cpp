@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <thread>
 
 #if defined(Q_OS_MACOS)
@@ -47,6 +48,14 @@ constexpr double kMatrixPerNonzero = 12, kMatrixPerColumn = 4, kTriplet = 16;
 constexpr double kVectors = 6 * 8;
 // The largest a matrix factorizes at on its own (System3::factorize).
 constexpr qint64 kAutoDirectAtMost = 300000;
+
+/// A prism of \a domains' (empty: every one).
+bool inDomains(const Mesh3& mesh, const std::vector<char>& domains, int e)
+{
+    if (domains.empty()) return true;
+    const int d = mesh.domain[std::size_t(e)];
+    return d >= 0 && d < int(domains.size()) && domains[std::size_t(d)];
+}
 
 } // namespace
 
@@ -165,7 +174,8 @@ void solidHarmonic(Estimate3& e, int frequencies)
     e.iterativeSeconds = e.directSeconds;
 }
 
-Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int frequencies, const QString& solver, int solves)
+Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int frequencies, const QString& solver, int solves,
+                            const std::vector<char>& domains)
 {
     Estimate3 e;
     e.order = order;
@@ -173,10 +183,24 @@ Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int fr
     if (!mesh || mesh->prisms.empty()) return e;
     const EdgeSpace3 space(mesh, order);
     const Space3 nodes(mesh, order);
-    // (Every edge and node: those held - on insulated faces - are not
-    // unknowns, some 10 % fewer in the solves measured.)
-    e.unknowns = qint64(space.size()) + nodes.size();
-    e.elements = space.elements();
+    // (Every edge and node of its domains' prisms: those held - on insulated
+    // faces - are not unknowns, some 10 % fewer in the solves measured.)
+    const auto touched = [&mesh, &domains](const auto& sp) {
+        qint64 count = 0;
+        std::vector<char> seen(std::size_t(sp.size()), 0);
+        for (int el = 0; el < sp.elements(); ++el) {
+            if (!inDomains(*mesh, domains, el)) continue;
+            const int* d = sp.dofs(el);
+            for (int i = 0; i < sp.perElement(); ++i)
+                if (d[i] >= 0 && !seen[std::size_t(d[i])]) {
+                    seen[std::size_t(d[i])] = 1;
+                    ++count;
+                }
+        }
+        return count;
+    };
+    e.unknowns = touched(space) + touched(nodes);
+    for (int el = 0; el < space.elements(); ++el) e.elements += inDomains(*mesh, domains, el) ? 1 : 0;
     e.perElement = space.perElement() + nodes.perElement();
     // (The whole matrix's nonzeros a row, both triangles: 99 to 104 of order
     // 2, 37 of order 1, in the solves measured.)
@@ -233,21 +257,31 @@ double Estimate3::seconds() const
     return method == QLatin1String("direct") ? directSeconds : iterativeSeconds;
 }
 
-qint64 patternNonzeros(const Space3& space, int threads)
+namespace {
+
+/// patternOn() of a nodal or an edge space.
+template <class S>
+Pattern3 patternOf(const S& space, const std::vector<char>& domains, int threads)
 {
     // Each degree of freedom's elements, then the degrees of freedom they
     // hold: its row's nonzeros.
+    const Mesh3& mesh = space.mesh();
     const int n = space.size(), per = space.perElement(), elements = space.elements();
+    Pattern3 out;
     std::vector<int> start(std::size_t(n) + 1, 0);
     for (int e = 0; e < elements; ++e) {
+        if (!inDomains(mesh, domains, e)) continue;
+        ++out.elements;
         const int* d = space.dofs(e);
         for (int i = 0; i < per; ++i)
             if (d[i] >= 0) ++start[std::size_t(d[i]) + 1];
     }
+    for (int i = 0; i < n; ++i) out.dofs += start[std::size_t(i) + 1] > 0 ? 1 : 0;
     for (int i = 0; i < n; ++i) start[std::size_t(i) + 1] += start[std::size_t(i)];
     std::vector<int> of(std::size_t(start.back()), 0);
     std::vector<int> at(start.begin(), start.end() - 1);
     for (int e = 0; e < elements; ++e) {
+        if (!inDomains(mesh, domains, e)) continue;
         const int* d = space.dofs(e);
         for (int i = 0; i < per; ++i)
             if (d[i] >= 0) of[std::size_t(at[std::size_t(d[i])]++)] = e;
@@ -277,9 +311,30 @@ qint64 patternNonzeros(const Space3& space, int threads)
         pool.emplace_back([&part, &count, t, threads, n] { part[std::size_t(t)] = count(int(qint64(n) * t / threads), int(qint64(n) * (t + 1) / threads)); });
     part[0] = count(0, int(qint64(n) / threads));
     for (std::thread& th : pool) th.join();
-    qint64 total = 0;
-    for (qint64 v : part) total += v;
-    return total;
+    for (qint64 v : part) out.nonzeros += v;
+    return out;
+}
+
+} // namespace
+
+Pattern3 patternOn(const Space3& space, const std::vector<char>& domains, int threads)
+{
+    return patternOf(space, domains, threads);
+}
+
+qint64 patternNonzeros(const Space3& space, int threads)
+{
+    return patternOf(space, {}, threads).nonzeros;
+}
+
+std::vector<char> domainsOf(const Model& model, const Mesh3& mesh, const Node& physics)
+{
+    if (!mesh.topology) return {};
+    const std::size_t D = mesh.topology->domains.size();
+    std::vector<char> out(D, 0);
+    for (int d : resolveSelection3(*mesh.topology, model, Level::Domain, physics.selection()))
+        if (d >= 0 && d < int(D)) out[std::size_t(d)] = 1;
+    return out;
 }
 
 int componentsOf(const QString& type)
@@ -287,17 +342,13 @@ int componentsOf(const QString& type)
     return type == QLatin1String("flow") ? 4 : type == QLatin1String("solid") || type == QLatin1String("semiconductor") ? 3 : 1;
 }
 
-Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components)
+namespace {
+
+/// \a e's memory, time and method from its counts - its unknowns, nonzeros
+/// and its elements' \a entries (elements x per element²).
+void fromCounts(Estimate3& e, double entries, const QString& solver)
 {
-    Estimate3 e;
-    const int c = std::max(1, components);
-    e.order = space.order();
-    e.unknowns = qint64(space.size()) * c;
-    e.nonzeros = nonzeros * c * c;
-    e.elements = space.elements();
-    e.perElement = space.perElement() * c;
-    const double nnz = double(nonzeros), n = double(e.unknowns);
-    const double entries = double(e.elements) * e.perElement * e.perElement;
+    const double nnz = double(e.nonzeros), n = double(e.unknowns);
     const double matrix = kMatrixPerNonzero * nnz + kMatrixPerColumn * n;
     // Its assembly: the triplets, and the matrix made of them (Eigen sorts
     // them into a transposed one first).
@@ -314,7 +365,31 @@ Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver
     else if (solver != QLatin1String("iterative") && threadedCholesky() && e.unknowns <= kAutoDirectAtMost)
         e.method = QStringLiteral("auto");
     else e.method = QStringLiteral("iterative");
+}
+
+} // namespace
+
+Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& solver, int components)
+{
+    Estimate3 e;
+    const int c = std::max(1, components);
+    e.order = space.order();
+    e.unknowns = own.dofs * c;
+    e.nonzeros = own.nonzeros * c * c;
+    e.elements = own.elements;
+    e.perElement = space.perElement() * c;
+    // (Its elements' entries: the nonzeros' own fill, c² of a scalar's.)
+    fromCounts(e, double(e.elements) * e.perElement * e.perElement, solver);
     return e;
+}
+
+Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components)
+{
+    Pattern3 all;
+    all.dofs = space.size();
+    all.nonzeros = nonzeros;
+    all.elements = space.elements();
+    return estimateOn(space, all, solver, components);
 }
 
 std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver, const Node* study)
@@ -340,26 +415,127 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
         return most;
     };
     std::shared_ptr<const Space3> spaces[3];
-    qint64 nonzeros[3] = {0, 0, 0};
+    // (Each order's patterns by the domains counted: physics on the same
+    // domains counted once.)
+    std::map<std::pair<int, std::vector<char>>, Pattern3> patterns;
     for (const Node* p : model.physics()) {
         if (!p->enabled) continue;
         const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor") ? 2 : 1;
+        // Its own domains' unknowns: those its equations number.
+        const std::vector<char> own = domainsOf(model, *mesh, *p);
         // (A magnetic field's from the mesh's counts: no space made for it -
         // on 8 million nodes, a gigabyte and more.)
-        if (!spaces[order] && p->type != QLatin1String("magnetic")) {
-            spaces[order] = std::make_shared<Space3>(mesh, order);
-            nonzeros[order] = patternNonzeros(*spaces[order]);
+        if (!spaces[order] && p->type != QLatin1String("magnetic")) spaces[order] = std::make_shared<Space3>(mesh, order);
+        Estimate3 e;
+        if (p->type == QLatin1String("magnetic")) {
+            e = estimateMagnetic3(mesh, order, frequencies, solver, solvesOf(p), own);
+        } else {
+            const auto key = std::make_pair(order, own);
+            auto it = patterns.find(key);
+            if (it == patterns.end()) it = patterns.emplace(key, patternOn(*spaces[order], own)).first;
+            e = estimateOn(*spaces[order], it->second, p->type == QLatin1String("flow") ? QStringLiteral("direct") : solver, componentsOf(p->type));
         }
-        Estimate3 e = p->type == QLatin1String("magnetic") ? estimateMagnetic3(mesh, order, frequencies, solver, solvesOf(p))
-                                                           : estimateOn(*spaces[order], nonzeros[order], p->type == QLatin1String("flow") ? QStringLiteral("direct") : solver,
-                                                                        componentsOf(p->type));
         if (p->type == QLatin1String("solid")) solidHarmonic(e, frequencies);
         else if (p->type == QLatin1String("acoustics")) solidHarmonic(e, std::max(1, frequencies));
         e.physics = p->tag;
         e.name = p->name();
         out.push_back(e);
     }
+    coupledEstimates3(out, model, *mesh, spaces, frequencies);
     return out;
+}
+
+void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, const Mesh3& mesh, const std::shared_ptr<const Space3>* spaces, int frequencies)
+{
+    // (At rest, or with no Frequency Domain step, each solves alone.)
+    if (frequencies <= 0 || !mesh.topology) return;
+    const Topology3& topo = *mesh.topology;
+    const auto estimateOf = [&estimates](const QString& tag) -> const Estimate3* {
+        for (const Estimate3& e : estimates)
+            if (e.physics == tag) return &e;
+        return nullptr;
+    };
+    const auto orderOf = [](const Node& p) { return p.text(QStringLiteral("order")) == QLatin1String("2") ? 2 : 1; };
+    std::vector<Estimate3> added;
+    for (const Node* s : model.physics()) {
+        if (!s->enabled || s->type != QLatin1String("solid")) continue;
+        const Estimate3* se = estimateOf(s->tag);
+        const std::shared_ptr<const Space3>& ss = spaces[orderOf(*s)];
+        if (!se || !ss) continue;
+        const std::vector<char> solidDomains = domainsOf(model, mesh, *s);
+        Estimate3 c;
+        c.physics = s->tag;
+        c.name = s->name();
+        c.order = se->order;
+        c.unknowns = se->unknowns;
+        c.nonzeros = se->nonzeros;
+        c.elements = se->elements;
+        double entries = double(se->elements) * se->perElement * se->perElement;
+        int fluids = 0;
+        // The fluids that name it (as SolidProblem3::solvesWith()): each
+        // face whose last condition is its Acoustic-Structure Boundary (as
+        // the fluid's setup takes them, a later one's over an earlier one's).
+        for (const Node* p : model.physics()) {
+            if (!p->enabled || p->type != QLatin1String("acoustics")) continue;
+            std::vector<char> structure(topo.faces.size(), 0);
+            bool names = false;
+            for (const Node& f : p->children) {
+                if (!f.enabled) continue;
+                const NodeKind* k = f.kind();
+                if (!k || k->selection != Level::Boundary) continue;
+                static const QStringList conditions = {QStringLiteral("acoustics/soft"),      QStringLiteral("acoustics/pressure"),
+                                                       QStringLiteral("acoustics/velocity"),  QStringLiteral("acoustics/impedance"),
+                                                       QStringLiteral("acoustics/radiation"), QStringLiteral("acoustics/structure"),
+                                                       QStringLiteral("acoustics/hard")};
+                if (!conditions.contains(f.type)) continue;
+                const bool mine = f.type == QLatin1String("acoustics/structure") && f.text(QStringLiteral("solid")).trimmed() == s->tag;
+                names = names || mine;
+                for (int b : resolveSelection3(topo, model, Level::Boundary, f.selection()))
+                    if (b >= 0 && b < int(structure.size())) structure[std::size_t(b)] = mine ? 1 : 0;
+            }
+            const Estimate3* fe = estimateOf(p->tag);
+            const std::shared_ptr<const Space3>& fs = spaces[orderOf(*p)];
+            if (!names || !fe || !fs) continue;
+            const std::vector<char> fluidDomains = domainsOf(model, mesh, *p);
+            const auto in = [](const std::vector<char>& v, int d) { return d >= 0 && d < int(v.size()) && v[std::size_t(d)]; };
+            // The coupling's pairs: each component the face's normal has
+            // (a plane face's, those not nought; a curved face's all three)
+            // of each of the solid's degrees of freedom on it, with each of
+            // the fluid's - counted once over the faces that share them.
+            const qint64 ns = ss->size(), nf = fs->size();
+            std::vector<qint64> pairs;
+            for (int fi = 0; fi < int(mesh.faces.size()); ++fi) {
+                const int face = mesh.faces[std::size_t(fi)].face;
+                if (face < 0 || face >= int(structure.size()) || !structure[std::size_t(face)]) continue;
+                const Topology3::Face& tf = topo.faces[std::size_t(face)];
+                if (!((in(fluidDomains, tf.back) && in(solidDomains, tf.front)) || (in(fluidDomains, tf.front) && in(solidDomains, tf.back)))) continue;
+                const double nv[3] = {tf.normal.x, tf.normal.y, tf.normal.z};
+                const std::vector<int> sd = ss->faceDofs(fi), fd = fs->faceDofs(fi);
+                for (int a = 0; a < 3; ++a) {
+                    if (tf.planar && std::abs(nv[a]) < 1e-12) continue;
+                    for (int i : sd)
+                        for (int j : fd)
+                            if (i >= 0 && j >= 0) pairs.push_back((a * ns + i) * nf + j);
+                }
+            }
+            std::sort(pairs.begin(), pairs.end());
+            const qint64 coupling = std::unique(pairs.begin(), pairs.end()) - pairs.begin();
+            c.physics += QStringLiteral(" + ") + p->tag;
+            c.name += QStringLiteral(" + ") + p->name();
+            c.order = std::max(c.order, fe->order);
+            c.unknowns += fe->unknowns;
+            c.nonzeros += fe->nonzeros + 2 * coupling;
+            c.elements += fe->elements;
+            entries += double(fe->elements) * fe->perElement * fe->perElement;
+            ++fluids;
+        }
+        if (fluids == 0) continue;
+        c.perElement = c.elements > 0 ? int(std::lround(std::sqrt(entries / double(c.elements)))) : se->perElement;
+        fromCounts(c, entries, QStringLiteral("direct"));
+        solidHarmonic(c, frequencies);
+        added.push_back(c);
+    }
+    for (Estimate3& e : added) estimates.push_back(std::move(e));
 }
 
 double peakBytes(const std::vector<Estimate3>& estimates)
