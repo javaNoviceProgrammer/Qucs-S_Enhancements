@@ -55,6 +55,9 @@ struct Estimate3 {
     /// choice, which may factorize a matrix of many right-hand sides (no
     /// more than 300,000 unknowns, on macOS).
     QString method = QStringLiteral("iterative");
+    /// Its method direct because the direct solver was asked - not because
+    /// it solves no other way (an LU's physics, a complex LDLᵀ, a full wave).
+    bool directAsked = false;
     /// Its peak (bytes): the method's, auto's the larger of the two.
     double bytes() const;
     double seconds() const;
@@ -90,6 +93,13 @@ std::vector<char> domainsOf(const Model& model, const Mesh3& mesh, const Node& p
 Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver, int components = 1);
 /// The same on a physics' own system, \a own (patternOn() of its domains).
 Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& solver, int components = 1);
+/// A physics' own estimate on \a space over its own system \a own (patternOn()
+/// of its domains): of type \a type, solved by \a solver - a laminar flow
+/// and a semiconductor by LU alone (luAlone()), with componentsOf() its
+/// unknowns a node -, a solid at a study's \a frequencies above nought and
+/// sound always by a complex LDLᵀ (solidHarmonic()). estimate3() and the
+/// solver's own estimates both make it so.
+Estimate3 physicsEstimate3(const Space3& space, const Pattern3& own, const QString& type, const QString& solver, int frequencies);
 /// Whether physics type \a type solves by LU alone, whatever the solver
 /// asked (a laminar flow, a semiconductor): its estimate's solver "lu".
 bool luAlone(const QString& type);
@@ -120,7 +130,9 @@ void coupledEstimates3(std::vector<Estimate3>& estimates, const Model& model, co
 double peakBytes(const std::vector<Estimate3>& estimates);
 
 /// "ht (order 1): 28,830 unknowns, 410,248 nonzeros - by multigrid some 52 MB
-/// and 0.1 s, by a direct solve some 160 MB and 0.2 s".
+/// and 0.1 s, by a direct solve some 160 MB and 0.2 s" - and, solved
+/// directly, " (direct asked)" where the direct solver was asked, " (by a
+/// direct solve alone)" where it solves no other way.
 QString estimateText(const Estimate3& e);
 /// A size: "350 MB", "1.2 GB" (2^20 and 2^30 bytes).
 QString bytesText(double bytes);

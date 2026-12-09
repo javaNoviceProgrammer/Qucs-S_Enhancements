@@ -617,6 +617,22 @@ void TestFem3Flow::anEstimateAsAnLusIs()
     QCOMPARE(sv.r.estimates.front().method, QStringLiteral("direct"));
     QCOMPARE(sv.r.estimates.front().directBytes, before.front().directBytes);
     QCOMPARE(sv.r.estimates.front().directSeconds, before.front().directSeconds);
+    // Said solved by a direct solve alone - no solver asked -, where heat
+    // with the direct solver asked says so, and iterating says neither.
+    const QString log = sv.r.log.join(QLatin1Char('\n'));
+    QVERIFY2(log.contains(QStringLiteral("(by a direct solve alone)")) && !log.contains(QStringLiteral("(direct asked)")), qPrintable(log));
+    Model mh = model3d(1);
+    addBox(mh, QStringLiteral("box"), 0, 0, 0, 4, 4, 2);
+    addPhysics(mh, QStringLiteral("heat"));
+    const std::shared_ptr<ParameterScope> ps = evaluateParameters(mh);
+    const GeometryBuild3 g = buildGeometry3(mh, *ps);
+    QVERIFY(g.ok());
+    const Mesh3Build mb = buildMesh3(mh, *ps, g.topology);
+    QVERIFY(mb.mesh);
+    const QString asked = estimateText(estimate3(mh, mb.mesh, QStringLiteral("direct")).front());
+    const QString iterated = estimateText(estimate3(mh, mb.mesh, QStringLiteral("iterative")).front());
+    QVERIFY2(asked.endsWith(QStringLiteral(" (direct asked)")), qPrintable(asked));
+    QVERIFY2(!iterated.contains(QStringLiteral("direct asked")) && !iterated.contains(QStringLiteral("alone")), qPrintable(iterated));
 }
 
 QTEST_GUILESS_MAIN(TestFem3Flow)
