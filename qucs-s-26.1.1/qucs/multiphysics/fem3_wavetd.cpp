@@ -1489,13 +1489,21 @@ Wave3TimeAsk wave3TimeAsk(const Model& model, const Scope& scope, const Topology
         a.fHi = hi;
     }
     // The light's way through and back: the plan's longest side, its
-    // materials' largest index at the band's middle.
+    // domains' largest index at the band's middle - each domain's material
+    // the last enabled one that has it, as the solve takes it (a material
+    // no domain has not counted).
     const double lambda = 2 * C0 / (a.fLo + a.fHi);
-    double n = 1;
+    std::vector<const Node*> material(topology.domains.size(), nullptr);
     for (const Node& m : model.materials().children) {
         if (!m.enabled || m.type != QLatin1String("material")) continue;
-        n = std::max(n, std::sqrt(std::max(0.0, relativePermittivity(m, lambda, scope).real())));
+        QString why;
+        for (int d : resolveSelection3(topology, model, Level::Domain, m.selection(), &why))
+            if (d >= 0 && d < int(material.size())) material[std::size_t(d)] = &m;
     }
+    double n = 1;
+    std::set<const Node*> seen;
+    for (const Node* m : material)
+        if (m && seen.insert(m).second) n = std::max(n, std::sqrt(std::max(0.0, relativePermittivity(*m, lambda, scope).real())));
     const Box3& b = topology.bounds;
     a.transit = 2 * std::max(b.x1 - b.x0, b.y1 - b.y0) * topology.unitScale * n / C0;
     return a;

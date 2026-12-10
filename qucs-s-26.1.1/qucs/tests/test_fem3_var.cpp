@@ -25,6 +25,7 @@
 #include "fem3_mesh.h"
 #include "fem3_solver.h"
 #include "fem3_var.h"
+#include "fem3_wave.h"
 #include "fem_solver.h"
 
 #include <QJsonArray>
@@ -1147,6 +1148,110 @@ private slots:
         QCOMPARE(int(estimate3(m, run.mesh, {}, copy).size()), 1);
         QCOMPARE(int(estimate3(m, run.mesh, {}, m.studies().front()).size()), 1);
         QCOMPARE(int(estimate3(m, run.mesh).size()), 2);
+    }
+
+    /// Its studies where a Wavelength Domain step names no physics (as a new
+    /// study's does, solving every enabled light physics): copied, the copy
+    /// naming the twin and the other light the step solved; the original,
+    /// and every other study's such step, naming what it solved before - the
+    /// twin added to none. A second twin's copy labelled apart. A full wave
+    /// disabled: its study, naming none, not copied.
+    void aTwinOfAStudyNamingNone()
+    {
+        auto make = [](bool enabled, QString* fw, QString* eme) {
+            Model m = model3d(0.6);
+            addBox(m, QStringLiteral("ox"), 0, 2, -1.5, 1.5, -1.2, 1.42);
+            addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox")});
+            Node ewfd = m.make(QStringLiteral("waves3"));
+            ewfd.enabled = enabled;
+            *fw = ewfd.tag;
+            m.add(m.component().tag, ewfd);
+            Node port = m.make(QStringLiteral("waves3/port"));
+            port.props.insert(QStringLiteral("name"), QStringLiteral("1"));
+            port.props.insert(QStringLiteral("selection"), plane("x", 0.0));
+            m.add(*fw, port);
+            Node e = m.make(QStringLiteral("eme"));
+            *eme = e.tag;
+            m.add(m.component().tag, e);
+            // (Two studies: one naming none, one naming the expansion alone.)
+            for (Node& c : m.root.children)
+                if (c.type == QLatin1String("study")) {
+                    c.children.clear();
+                    Node step = m.make(QStringLiteral("wavelength"));
+                    step.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1550[nm]"));
+                    c.children.push_back(step);
+                }
+            Node other = m.make(QStringLiteral("study"));
+            other.label = QStringLiteral("Expansion");
+            other.children.clear();
+            m.add(m.root.tag, other);
+            Node step = m.make(QStringLiteral("wavelength"));
+            step.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1550[nm]"));
+            step.props.insert(QStringLiteral("physics"), QJsonArray{*eme});
+            m.add(m.studies().back()->tag, step);
+            return m;
+        };
+        QString fw, eme, why;
+        Model m = make(true, &fw, &eme);
+        QCOMPARE(int(m.studies().size()), 2);
+        const QString first = m.studies().front()->name();
+        QStringList said;
+        const QString twin = addWave25Twin(m, fw, &said, &why);
+        QVERIFY2(!twin.isEmpty(), qPrintable(why));
+        qInfo("%s", qPrintable(said.join(QLatin1String("; "))));
+        QCOMPARE(int(m.studies().size()), 3);
+        auto chosen = [](const Node* st) { return st->children.front().list(QStringLiteral("physics")); };
+        // (The original: what it solved, the twin not; its copy: the twin in
+        // the full wave's place; the expansion's study as it was.)
+        QCOMPARE(chosen(m.studies()[0]), (QStringList{fw, eme}));
+        // (Written as the step had it: a new step's an empty list.)
+        QVERIFY(m.studies()[0]->children.front().value(QStringLiteral("physics")).isArray());
+        QCOMPARE(chosen(m.studies()[1]), QStringList{eme});
+        QVERIFY(m.studies()[1]->children.front().value(QStringLiteral("physics")).isArray());
+        const Node* copy = m.studies()[2];
+        QCOMPARE(copy->label, first + QStringLiteral(" - 2.5D"));
+        QCOMPARE(chosen(copy), (QStringList{twin, eme}));
+        QVERIFY(!copy->tag.isEmpty() && copy->tag != m.studies()[0]->tag);
+        QVERIFY(!copy->children.front().tag.isEmpty() && copy->children.front().tag != m.studies()[0]->children.front().tag);
+        QVERIFY(said.join(QLatin1Char(' ')).contains(QStringLiteral("1 Wavelength Domain steps naming no physics now name")));
+        // A second twin: its own copy of the full wave's study, labelled
+        // apart; nothing left naming none.
+        said.clear();
+        const QString twin2 = addWave25Twin(m, fw, &said, &why);
+        QVERIFY2(!twin2.isEmpty(), qPrintable(why));
+        QCOMPARE(int(m.studies().size()), 4);
+        QCOMPARE(m.studies()[3]->label, first + QStringLiteral(" - 2.5D (2)"));
+        QCOMPARE(chosen(m.studies()[3]), (QStringList{twin2, eme}));
+        QCOMPARE(chosen(m.studies()[2]), (QStringList{twin, eme}));
+        QVERIFY(!said.join(QLatin1Char(' ')).contains(QLatin1String("naming no physics")));
+        // A disabled full wave: its study naming none solves it not - not
+        // copied; named what it solved (the expansion), the twin not.
+        Model d = make(false, &fw, &eme);
+        const QString twin3 = addWave25Twin(d, fw, nullptr, &why);
+        QVERIFY2(!twin3.isEmpty(), qPrintable(why));
+        QCOMPARE(int(d.studies().size()), 2);
+        QCOMPARE(chosen(d.studies()[0]), QStringList{eme});
+    }
+
+    // The time domain's transit: the largest index of a material a domain
+    // has - one no domain has (another taking its domain after it) not
+    // counted.
+    void theTransitIsTheDomains()
+    {
+        Model m = model3d(0.6);
+        addBox(m, QStringLiteral("ox"), 0, 2, -1.5, 1.5, -1.2, 1.42);
+        addMaterial(m, QStringLiteral("unused"), 4, {QStringLiteral("ox")});
+        addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox")});
+        Node ewt = m.make(QStringLiteral("waves3t"));
+        m.add(m.component().tag, ewt);
+        auto ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Wave3TimeAsk ask = wave3TimeAsk(m, ps->scope, *g.topology, *m.find(ewt.tag));
+        const Box3& b = g.topology->bounds;
+        const double across = 2 * std::max(b.x1 - b.x0, b.y1 - b.y0) * g.topology->unitScale / C0;
+        qInfo("transit %.4g fs, %.4f times vacuum's", ask.transit * 1e15, ask.transit / across);
+        QVERIFY(std::abs(ask.transit / across - nOx) < 1e-9);
     }
 
     void aWavelengthStepSolvesIt()
