@@ -88,6 +88,10 @@ public:
     explicit GraphicsView(QWidget* parent = nullptr);
     ~GraphicsView() override;
 
+    /// Ray \a ray's colour at its point \a point, as \a rays are coloured
+    /// (a 3D view's ray plot too).
+    static QColor rayColor(const PlotScene::Rays& rays, std::size_t ray, std::size_t point);
+
     enum class Show { Geometry, Mesh, Results };
     Show show() const { return a_show; }
     void setShow(Show show);
@@ -250,7 +254,6 @@ private:
     /// Domain \a d's own colour (invalid: none).
     QColor ownColor(int d) const;
     static QColor qualityColor(double quality);
-    static QColor rayColor(const PlotScene::Rays& rays, std::size_t ray, std::size_t point);
     void paintStrokes(QPainter& p);
     void eraseAt(QPointF pixel);
     /// A stroke being drawn let go, what an eraser took kept.

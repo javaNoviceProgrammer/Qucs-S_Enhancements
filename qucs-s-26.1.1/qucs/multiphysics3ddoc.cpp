@@ -1345,6 +1345,36 @@ bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fie
         const Node* physics = m.find(f.tag);
         const QString name = physics && physics->kind() ? physics->kind()->title : f.type;
         const QString variable = shownVariable(f);
+        if (f.type == QLatin1String("rays")) {
+            // Its rays, by wavelength; where the media absorbed some, that
+            // power's density on the boundaries with the rays over it.
+            const QString t = f.tag;
+            Node g = m.make(QStringLiteral("plotgroup3d"));
+            g.label = tr("Ray Trajectories (%1)").arg(t);
+            if (const Node* added = m.add(results, g)) {
+                Node rays = m.make(QStringLiteral("rayplot"));
+                rays.props.insert(QStringLiteral("physics"), t);
+                m.add(added->tag, rays);
+                any = true;
+            }
+            const bool absorbed = std::any_of(f.values.begin(), f.values.end(), [](double v) { return v > 0; });
+            if (absorbed) {
+                Node g2 = m.make(QStringLiteral("plotgroup3d"));
+                g2.label = tr("Absorbed Power (%1)").arg(t);
+                if (const Node* added = m.add(results, g2)) {
+                    Node plot = m.make(QStringLiteral("surface"));
+                    plot.props.insert(QStringLiteral("expression"), t + QStringLiteral(".Q"));
+                    plot.props.insert(QStringLiteral("colors"), QStringLiteral("thermal"));
+                    m.add(added->tag, plot);
+                    Node rays = m.make(QStringLiteral("rayplot"));
+                    rays.props.insert(QStringLiteral("physics"), t);
+                    rays.props.insert(QStringLiteral("by"), QStringLiteral("single"));
+                    rays.props.insert(QStringLiteral("color"), QStringLiteral("white"));
+                    m.add(added->tag, rays);
+                }
+            }
+            continue;
+        }
         if (f.type == QLatin1String("solid")) {
             // Its stress and displacement on its boundaries, drawn where it
             // has moved (as the plane's are). A frequency domain's: the peak
@@ -2284,6 +2314,8 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
     std::optional<Coloured> first;
     // (A streamline plot's after it: a second legend.)
     std::optional<Coloured> lineColours;
+    // (A ray plot's by power or release: its own.)
+    std::optional<View3D::Legend> rayLegend;
     // A coloured plot's range: its values', or its own given.
     auto rangeOf = [this, &sol](const Node& p, const DisplayUnit& unit, const std::vector<double>& values) {
         double lo = std::numeric_limits<double>::infinity(), hi = -lo;
@@ -2409,6 +2441,61 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                     scene.lines.push_back({tip, Vec3{tip.x - h * d.x + side * 0.5 * h * across.x, tip.y - h * d.y + side * 0.5 * h * across.y,
                                                      tip.z - h * d.z + side * 0.5 * h * across.z},
                                            colour, 1.5f, -1});
+            }
+            continue;
+        }
+        if (type == QLatin1String("rayplot")) {
+            // A geometrical optics' traced rays, each a polyline coloured by
+            // its wavelength, its power along it, its release, or one colour.
+            const QString tag = p.text(QStringLiteral("physics"));
+            const Field3* rf = nullptr;
+            for (const Field3& f : sol->fields())
+                if (f.type == QLatin1String("rays") && (tag.isEmpty() || f.tag == tag) && !rf) rf = &f;
+            if (!rf) {
+                a_plotProblems << tr("%1: there is no geometrical optics %2 solved").arg(p.name(), tag);
+                continue;
+            }
+            PlotScene::Rays r;
+            r.by = p.text(QStringLiteral("by"));
+            r.colors = p.text(QStringLiteral("colors")).isEmpty() ? QStringLiteral("rainbow") : p.text(QStringLiteral("colors"));
+            r.single = QColor(p.text(QStringLiteral("color")));
+            if (!r.single.isValid()) r.single = QColor(Qt::red);
+            const std::vector<RayPath3> paths = rayPaths3(*rf);
+            double most = 0;
+            int releases = 1;
+            for (const RayPath3& path : paths) {
+                std::vector<double> power;
+                for (const auto& pt : path.points) {
+                    power.push_back(pt[3]);
+                    most = std::max(most, pt[3]);
+                }
+                r.power.push_back(std::move(power));
+                r.lambda.push_back(path.lambda);
+                r.release.push_back(path.index);
+                releases = std::max(releases, path.index);
+            }
+            r.min = r.by == QLatin1String("release") ? 1 : 0;
+            r.max = r.by == QLatin1String("release") ? releases : most;
+            const double unit = m.unitScale > 0 ? m.unitScale : 1;
+            // (Two pixels wide: over the geometry's edges.)
+            const float width = 2;
+            for (std::size_t k = 0; k < paths.size(); ++k)
+                for (std::size_t i = 0; i + 1 < paths[k].points.size(); ++i) {
+                    const auto& a = paths[k].points[i];
+                    const auto& b = paths[k].points[i + 1];
+                    scene.lines.push_back({Vec3{a[0] / unit, a[1] / unit, a[2] / unit}, Vec3{b[0] / unit, b[1] / unit, b[2] / unit},
+                                           GraphicsView::rayColor(r, k, i), width, -1});
+                }
+            if (paths.empty()) a_plotProblems << tr("%1: %2 traced no ray").arg(p.name(), rf->tag);
+            // (Coloured by power or release: a legend of their own.)
+            if ((r.by == QLatin1String("power") || r.by == QLatin1String("release")) && !rayLegend) {
+                View3D::Legend l;
+                l.low = formatNumber(r.min, 3);
+                l.high = formatNumber(r.max, 3);
+                l.title = r.by == QLatin1String("power") ? tr("power (W)") : tr("release");
+                l.table = colorTable(r.colors);
+                l.shown = true;
+                rayLegend = std::move(l);
             }
             continue;
         }
@@ -2637,6 +2724,10 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                             colourIn(*first->table, first->lo, first->hi, st.value[2])};
                 scene.triangles.push_back(c);
             }
+    }
+    if (rayLegend) {
+        if (legend.shown) legend.more.push_back(std::move(*rayLegend));
+        else legend = std::move(*rayLegend);
     }
     if (t) {
         // The geometry's edges where it is at rest: faint under a deformed

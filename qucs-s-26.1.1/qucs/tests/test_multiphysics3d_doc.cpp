@@ -3623,8 +3623,8 @@ private slots:
     }
 
     /// A 3D model's physics through the panel: heat, electrostatics,
-    /// currents, solid mechanics, magnetic fields and semiconductors offered
-    /// on its component (not the plane's alone: rays) - a solid of order 2, its z components shown and
+    /// currents, solid mechanics, magnetic fields, semiconductors and rays
+    /// offered on its component (not the plane's alone: quantum wells) - a solid of order 2, its z components shown and
     /// the plane's approximation not; its study's step without the plane's
     /// adaptive refinement, its nonlinear methods Newton's and Picard's.
     void physicsThroughThePanel()
@@ -3634,7 +3634,7 @@ private slots:
         QVERIFY2(adds.contains(QStringLiteral("Heat Transfer in Solids")) && adds.contains(QStringLiteral("Electrostatics"))
                      && adds.contains(QStringLiteral("Electric Currents")) && adds.contains(QStringLiteral("Solid Mechanics"))
                      && adds.contains(QStringLiteral("Magnetic Fields")) && adds.contains(QStringLiteral("Semiconductor"))
-                     && !adds.contains(QStringLiteral("Geometrical Optics")),
+                     && adds.contains(QStringLiteral("Geometrical Optics")) && !adds.contains(QStringLiteral("Quantum Wells (Schrödinger)")),
                  qPrintable(adds.join(QStringLiteral(", "))));
         {
             const QString sm = panel()->addNode(doc->model().component().tag, QStringLiteral("solid"));
@@ -4229,6 +4229,133 @@ private slots:
         }
         QCOMPARE(labels, (QStringList{"Velocity (spf)", "Pressure (spf)"}));
         QCOMPARE(kinds, (QStringList{"slice:spf.U", "streamline:spf.u,spf.v,spf.w", "surface:spf.p"}));
+    }
+
+    /// Geometrical optics' default plots: its rays; where the media absorbed
+    /// some, that power's density with the rays over it - not where none did.
+    void raysDefaultPlots()
+    {
+        for (int absorbing = 0; absorbing < 2; ++absorbing) {
+            Model m = Model::blank3d();
+            qucs_s::fem::Field3 rays;
+            rays.tag = QStringLiteral("gop");
+            rays.type = QStringLiteral("rays");
+            rays.variable = QStringLiteral("Q");
+            rays.values = {0, absorbing ? 2.0 : 0.0, 0};
+            QVERIFY(Multiphysics3DDoc::addDefaultPlots(m, {rays}));
+            QStringList labels, kinds;
+            for (const FNode& g : m.results().children) {
+                if (g.type != QLatin1String("plotgroup3d")) continue;
+                labels << g.label;
+                for (const FNode& p : g.children)
+                    kinds << p.type + QLatin1Char(':')
+                                 + (p.type == QLatin1String("rayplot") ? p.text(QStringLiteral("physics")) + QLatin1Char(',') + p.text(QStringLiteral("by"))
+                                                                       : p.text(QStringLiteral("expression")));
+            }
+            if (!absorbing) {
+                QCOMPARE(labels, (QStringList{"Ray Trajectories (gop)"}));
+                QCOMPARE(kinds, (QStringList{"rayplot:gop,wavelength"}));
+            } else {
+                QCOMPARE(labels, (QStringList{"Ray Trajectories (gop)", "Absorbed Power (gop)"}));
+                QCOMPARE(kinds, (QStringList{"rayplot:gop,wavelength", "surface:gop.Q", "rayplot:gop,single"}));
+            }
+        }
+    }
+
+    /// Rays traced in a 3D model through the tools (a beam at two wavelengths
+    /// through an absorbing glass block): its default groups; its rays drawn
+    /// as lines two pixels wide, each wavelength its colour, along the beam;
+    /// by power, a legend of its own; the absorbed power's surface under
+    /// them.
+    void raysTracedAndDrawn()
+    {
+        Model m = Model::blank3d();
+        m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
+        auto box = [&m](const QString& label, double x0, double x1) {
+            FNode b = m.make(QStringLiteral("box"));
+            b.label = label;
+            b.props.insert(QStringLiteral("position"), QJsonArray{QString::number(x0), QStringLiteral("-5")});
+            b.props.insert(QStringLiteral("size"), QJsonArray{QString::number(x1 - x0), QStringLiteral("10")});
+            b.props.insert(QStringLiteral("z"), QStringLiteral("-5"));
+            b.props.insert(QStringLiteral("height"), QStringLiteral("10"));
+            m.add(m.geometry().tag, b);
+        };
+        box(QStringLiteral("air"), 0, 20);
+        box(QStringLiteral("block"), 8, 12);
+        FNode air = m.make(QStringLiteral("material"));
+        air.props.insert(QStringLiteral("n"), QStringLiteral("1"));
+        air.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), QJsonArray{QStringLiteral("air")}}});
+        m.add(m.materials().tag, air);
+        FNode rays = m.make(QStringLiteral("rays"));
+        const QString gop = rays.tag;
+        QVERIFY(m.add(m.component().tag, rays));
+        FNode medium = m.make(QStringLiteral("rays/medium"));
+        medium.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), QJsonArray{QStringLiteral("block")}}});
+        medium.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+        medium.props.insert(QStringLiteral("n"), QStringLiteral("1.5"));
+        medium.props.insert(QStringLiteral("kappa"), QStringLiteral("1e-5"));
+        QVERIFY(m.add(gop, medium));
+        FNode beam = m.make(QStringLiteral("rays/beam"));
+        beam.props.insert(QStringLiteral("origin"), QStringLiteral("1, 0, 0"));
+        beam.props.insert(QStringLiteral("direction"), QStringLiteral("1, 0, 0.2"));
+        beam.props.insert(QStringLiteral("radius"), QStringLiteral("2[mm]"));
+        beam.props.insert(QStringLiteral("count"), 7);
+        beam.props.insert(QStringLiteral("lambda0"), QStringLiteral("450[nm], 650[nm]"));
+        QVERIFY(m.add(gop, beam));
+        m.mesh().props.insert(QStringLiteral("custom"), true);
+        m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("3"));
+        const QString file = path(QStringLiteral("rays3d.qfem3d"));
+        QFile::remove(file);
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", QJsonDocument::fromJson(m.toJson()).object()}, {"path", "rays3d"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_solve"), {{"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Multiphysics3DDoc* doc = front();
+        QVERIFY(doc);
+        QTRY_VERIFY(doc->solution() && !doc->solutionStale());
+        QString trajectories, absorbed;
+        for (const FNode& c : doc->model().results().children) {
+            if (c.type != QLatin1String("plotgroup3d")) continue;
+            if (c.name() == QStringLiteral("Ray Trajectories (%1)").arg(gop)) trajectories = c.tag;
+            if (c.name() == QStringLiteral("Absorbed Power (%1)").arg(gop)) absorbed = c.tag;
+        }
+        QVERIFY(!trajectories.isEmpty() && !absorbed.isEmpty());
+        QVERIFY(doc->showPlotGroup(trajectories));
+        QVERIFY2(doc->plotProblems().isEmpty(), qPrintable(doc->plotProblems().join(QStringLiteral("; "))));
+        auto rayLines = [doc] {
+            std::vector<View3D::Line> out;
+            for (const View3D::Line& l : doc->view()->scene().lines)
+                if (l.width == 2 && l.id < 0) out.push_back(l);
+            return out;
+        };
+        QSet<QRgb> colours;
+        double reach = 0;
+        for (const View3D::Line& l : rayLines()) {
+            colours.insert(l.color.rgb());
+            reach = std::max({reach, l.a.x, l.b.x});
+        }
+        // (Each of the 14 rays at least three pieces: to the block, through
+        // it, beyond; each wavelength its colour; to the far face.)
+        QVERIFY2(rayLines().size() >= 42 && colours.size() == 2, qPrintable(QStringLiteral("%1 pieces, %2 colours").arg(rayLines().size()).arg(colours.size())));
+        QVERIFY2(std::abs(reach - 20) < 1e-9, qPrintable(QString::number(reach)));
+        QVERIFY(!doc->view()->legend().shown);
+        if (qEnvironmentVariableIsSet("QUCS_MP3_PICTURES"))   // (a picture to look at)
+            QVERIFY(doc->view()->picture(2).save(QDir(qEnvironmentVariable("QUCS_MP3_PICTURES")).filePath(QStringLiteral("rays.png"))));
+        // By power: its own legend.
+        Model byPower = doc->model();
+        for (FNode& p : byPower.find(trajectories)->children)
+            if (p.type == QLatin1String("rayplot")) p.props.insert(QStringLiteral("by"), QStringLiteral("power"));
+        QVERIFY(doc->setModel(byPower, QStringLiteral("rays by power")));
+        QVERIFY(doc->showPlotGroup(trajectories));
+        QVERIFY2(doc->view()->legend().shown && doc->view()->legend().title == QStringLiteral("power (W)"), qPrintable(doc->view()->legend().title));
+        // The absorbed power's group: its surface coloured, the rays white over
+        // it, the surface's legend.
+        QVERIFY(doc->showPlotGroup(absorbed));
+        QVERIFY2(doc->plotProblems().isEmpty(), qPrintable(doc->plotProblems().join(QStringLiteral("; "))));
+        QSet<QRgb> over;
+        for (const View3D::Line& l : rayLines()) over.insert(l.color.rgb());
+        QCOMPARE(over, (QSet<QRgb>{QColor(Qt::white).rgb()}));
+        QVERIFY2(doc->view()->legend().shown && doc->view()->legend().title.startsWith(gop + QStringLiteral(".Q")), qPrintable(doc->view()->legend().title));
     }
 
     /// A part's visibility by the tools - fem_edit set 'visibility', fem_describe
