@@ -334,7 +334,7 @@ QList<NodeKind> makeKinds()
          {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
           QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
           QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
-          QStringLiteral("waves3t"), QStringLiteral("rf3")},
+          QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")},
          {}, true, true, QString(), tr("The model's 2D space: its geometry, materials, physics and mesh.")});
     add({QStringLiteral("selections"), tr("Definitions"), QString(), QStringLiteral("definitions"), Level::None, {},
          {QStringLiteral("selection")}, {}, true, true, QString(), tr("Named selections, which the physics may use.")});
@@ -2382,6 +2382,70 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("pml"),
          tr("Domains that absorb what reaches them, as the frequency domain's (s = 1 + σ/(jk0), σ the same at every frequency): boxes "
             "round the device and behind each port.")});
+
+    // Light through a layered 3D device in 2.5D (fem3_var.h): each column of
+    // its plan weighed by the reference column's slab mode into a 2D problem
+    // in the plan - the variational effective-index method -, solved at each
+    // wavelength by the plane's frequency-domain wave solver.
+    add({QStringLiteral("waves25"), tr("Electromagnetic Waves, 2.5D (variational)"), QStringLiteral("physics"), QStringLiteral("ewv"), Level::None,
+         {choice(QStringLiteral("polarization"), tr("Polarization"), {QStringLiteral("te"), QStringLiteral("tm")},
+                 {tr("Slab-TE: E along the layers (the plan's Hz)"), tr("Slab-TM: E across the layers (the plan's Ez)")}, QStringLiteral("te"),
+                 tr("Of the reference column's slab mode - a silicon wire's TE0 is slab-TE")),
+          choice(QStringLiteral("method"), tr("Effective index"), {QStringLiteral("variational"), QStringLiteral("plain")},
+                 {tr("Variational: each column weighed by the reference column's mode"), tr("Plain: each column's own slab index")},
+                 QStringLiteral("variational"),
+                 tr("Variational (Hammer and Ivanova 2009): defined for every column - a silicon wire's cladding near or below nought, "
+                    "its field dying there. Plain: kept for comparison with the literature; a column that guides no slab mode of its own "
+                    "(a wire's oxide) has no plain index. A 500 by 220 nm silicon wire's TE0 at 1550 nm: 2.39 by the one, some 2.49 by "
+                    "the other, 2.44 in 3D")),
+          choice(QStringLiteral("reference"), tr("Reference column"), {QStringLiteral("auto"), QStringLiteral("point")},
+                 {tr("The fed port's core"), tr("At a point of the plan")}, QStringLiteral("auto"),
+                 tr("The column whose slab mode X(z) the others are weighed by: the fed port's most guiding column, or the one at a point")),
+          shownIf(expr(QStringLiteral("refx"), tr("Its x"), QStringLiteral("length"), QStringLiteral("0")), QStringLiteral("reference=point")),
+          shownIf(expr(QStringLiteral("refy"), tr("Its y"), QStringLiteral("length"), QStringLiteral("0")), QStringLiteral("reference=point")),
+          choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")}, {tr("Linear"), tr("Quadratic")},
+                 QStringLiteral("2"), tr("Of the plan's elements: the 2D problem small enough for quadratic")),
+          expr(QStringLiteral("resolution"), tr("Elements per wavelength"), QString(), QStringLiteral("10"),
+               tr("Of the plan: λ0/N over this in each plan domain (N one at least), at the shortest wavelength - the plan meshed once "
+                  "for the whole sweep, of its own sizes, not the 3D mesh's")),
+          expr(QStringLiteral("zmesh"), tr("Slab's elements"), QStringLiteral("length"), QString(),
+               tr("The reference column's slab mode's elements along z (quadratic); empty: λ0/(40 n) in the largest index"))},
+         {QStringLiteral("waves25/port"), QStringLiteral("waves25/pml"), QStringLiteral("waves25/pec"), QStringLiteral("waves25/pmc")}, {}, false, false,
+         QStringLiteral("ewv"),
+         tr("Light through a layered 3D device in 2.5D at each wavelength of a Wavelength Domain step - an MMI, a crossing, a Y-junction, "
+            "a directional coupler, a ring in the plane - in seconds a wavelength, not the full wave's minutes. The variational "
+            "effective-index method (Hammer and Ivanova, Opt. Quantum Electron. 41, 267 (2009); what varFDTD solves): the reference "
+            "column's fundamental slab mode X(z) found along z, each column of the plan weighed by it into the permittivity N² of a 2D "
+            "problem in the plan (slab-TM: its permeability too), which the plane's frequency-domain wave solver solves - Hz for "
+            "slab-TE, Ez for slab-TM; each wavelength's N² its own (the slab's dispersion). Its ports, PMLs and walls take the full "
+            "wave's selections, so one model holds both, a study's Physics choosing; its globals the full wave's names with its own tag: "
+            "ewv.S21, ewv.S21dB, ewv.R, ewv.T, ewv.L; its field E = X(z) E(x, y) (ewv.normE...). What it does not capture: radiation "
+            "out of the plane - into the substrate and the cladding, most of a well-made crossing's insertion loss -, so its loss is "
+            "too low, and must not be quoted as the device's; stacks that change gradually in z (vertical tapers, grating couplers); "
+            "coupling between slab polarizations (TE to TM, slanted sidewalls); several guiding layers (SiN over silicon) - its one "
+            "reference mode cannot hold them. Check a design it finds by a 3D solve.")});
+    add({QStringLiteral("waves25/port"), tr("Optical Port"), QStringLiteral("ewv"), QStringLiteral("terminal"), Level::Boundary,
+         {selectionProp(none), text(QStringLiteral("name"), tr("Port name"), QStringLiteral("1")),
+          flag(QStringLiteral("excite"), tr("Fed"), true, tr("Its mode fed: its column of the S-matrix"))},
+         {}, {}, false, false, QStringLiteral("op"),
+         tr("The end of a waveguide: its faces in one vertical plane on the geometry's outside - their line in the plan the 2D port, "
+            "its first mode (TE0 of the plan's guide, or TM0) fed at 1 W and taken out matched. Its β/k0 in the log, beside a full "
+            "wave's port's neff on the same plane: how near the reduction is for that guide.")});
+    add({QStringLiteral("waves25/pml"), tr("Perfectly Matched Layer"), QStringLiteral("ewv"), QStringLiteral("pml"), Level::Domain,
+         {selectionProp(none),
+          expr(QStringLiteral("reflection"), tr("Its reflection"), QString(), QStringLiteral("1e-6"),
+               tr("Of a wave at normal incidence, from its outside and back: its stretching's strength"))},
+         {}, {}, false, false, QStringLiteral("pml"),
+         tr("Domains that absorb what reaches them - the plan domains whose whole column is a PML's. One above or below the device "
+            "alone (a floor's) is no region of the plan: its cells taken as their material, said once.")});
+    add({QStringLiteral("waves25/pec"), tr("Perfect Electric Conductor"), QStringLiteral("ewv"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none)}, {}, {}, false, false, QStringLiteral("pec"),
+         tr("Walls (vertical faces) whose line in the plan is metal - the geometry's outside's by default: a half model's symmetry "
+            "plane where E is normal to it (a slab-TE wire's TE0 cut along its middle).")});
+    add({QStringLiteral("waves25/pmc"), tr("Perfect Magnetic Conductor"), QStringLiteral("ewv"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none)}, {}, {}, false, false, QStringLiteral("pmc"),
+         tr("Walls whose line in the plan is a magnetic wall: a half model's symmetry plane where E lies in it (a slab-TM wire's "
+            "TM0 cut along its middle).")});
 
     // A 3D model's RF structure by the finite element method in full
     // (fem3_rf.h): E on edge elements of its prism mesh at each frequency of
@@ -4924,6 +4988,8 @@ QList<NodeKind> makeKinds()
                                   QStringLiteral("mesh/zdistribution"), QStringLiteral("eme"), QStringLiteral("eme/port"), QStringLiteral("eme/periodic"),
                                   QStringLiteral("waves3"), QStringLiteral("waves3/port"), QStringLiteral("waves3/pml"), QStringLiteral("waves3t"),
                                   QStringLiteral("waves3t/port"), QStringLiteral("waves3t/pml"), QStringLiteral("wavelength"),
+                                  QStringLiteral("waves25"), QStringLiteral("waves25/port"), QStringLiteral("waves25/pml"),
+                                  QStringLiteral("waves25/pec"), QStringLiteral("waves25/pmc"),
                                   QStringLiteral("rf3"), QStringLiteral("rf3/lumpedport"), QStringLiteral("rf3/port"), QStringLiteral("rf3/pec"),
                                   QStringLiteral("rf3/metal"), QStringLiteral("rf3/pmc"), QStringLiteral("rf3/impedance"),
                                   QStringLiteral("rf3/scattering"), QStringLiteral("rf3/lumpedelement"), QStringLiteral("rf3/pml")};
@@ -5102,7 +5168,7 @@ QStringList physicsTypes()
     return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
             QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
             QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
-            QStringLiteral("waves3t"), QStringLiteral("rf3")};
+            QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")};
 }
 
 // ------------------------------------------------------------------ Node
@@ -5515,9 +5581,11 @@ Node Model::make(const QString& type) const
     // (A 3D model's physics of order 1: a quadratic prism has some eight
     // times as many unknowns - order 2 its own choice. A solid's of order 2:
     // a linear prism locks in bending, a cantilever of one layer far too
-    // stiff.)
+    // stiff. A 2.5D solve's of order 2 too: its elements the plan's, a 2D
+    // problem's.)
     if (k->group == QLatin1String("physics") && is3D() && k->property(QStringLiteral("order")))
-        n.props.insert(QStringLiteral("order"), k->type == QLatin1String("solid") ? QStringLiteral("2") : QStringLiteral("1"));
+        n.props.insert(QStringLiteral("order"),
+                       k->type == QLatin1String("solid") || k->type == QLatin1String("waves25") ? QStringLiteral("2") : QStringLiteral("1"));
     return n;
 }
 
@@ -6100,13 +6168,15 @@ std::optional<Model> Model::fromJson(const QByteArray& json, QString* error)
     m.root.children.push_back(results);
 
     m.normalise(&problems);
-    // A 3D model's physics without an order: order 1 (a solid's 2), as one
-    // made in it.
+    // A 3D model's physics without an order: order 1 (a solid's and a 2.5D
+    // solve's 2), as one made in it.
     if (m.is3D())
         for (Node& c : m.component().children)
             if (c.kind() && c.kind()->group == QLatin1String("physics") && c.kind()->property(QStringLiteral("order"))
                 && !c.props.contains(QStringLiteral("order")))
-                c.props.insert(QStringLiteral("order"), c.type == QLatin1String("solid") ? QStringLiteral("2") : QStringLiteral("1"));
+                c.props.insert(QStringLiteral("order"), c.type == QLatin1String("solid") || c.type == QLatin1String("waves25")
+                                                            ? QStringLiteral("2")
+                                                            : QStringLiteral("1"));
     if (error) *error = problems.join(QLatin1String("; "));
     return m;
 }
