@@ -489,7 +489,11 @@ public:
     /// HFSS™ 3D Layout XML stackup, .proc an EMX process file
     /// (rf25_stackfile.h). False and why in \a error; what was written, and
     /// where it is not what RF 2.5D solves, in \a written.
-    bool exportStack(const QString& path, qucs_s::rf25::StackWritten* written = nullptr, QString* error = nullptr) const;
+    /// \a ended: a drawing's (.pdf) dielectrics with shapes drawn as there
+    /// only inside them, what is beyond them beside; false, every layer
+    /// without end. The files (.xml, .proc) say no extent either way.
+    bool exportStack(const QString& path, qucs_s::rf25::StackWritten* written = nullptr, QString* error = nullptr,
+                     bool ended = true) const;
     /// \a path, an XML stackup or a process file, read as the stack: the
     /// Stack's children in place of these, and the layer map's rows for its
     /// layers, one step of Undo. False and why in \a error; what was read in

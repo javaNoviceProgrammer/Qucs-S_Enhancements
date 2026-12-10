@@ -1757,7 +1757,9 @@ QJsonObject QucsControl::rf25StackExport(const QJsonObject& args)
     if (const QString no = aboutToWrite(where); !no.isEmpty()) return errorResult(no);
     StackWritten written;
     QString why;
-    if (!model->exportStack(where, &written, &why)) return errorResult(why);
+    if (args.contains(QLatin1String("extents")) && !args.value(QLatin1String("extents")).isBool())
+        return errorResult(tr("'extents' is true or false."));
+    if (!model->exportStack(where, &written, &why, args.value(QLatin1String("extents")).toBool(true))) return errorResult(why);
     return jsonResult(QJsonObject{{QStringLiteral("file"), where},
                                   {QStringLiteral("format"), stackFormatName(*format)},
                                   {QStringLiteral("layers"), written.layers},
