@@ -1341,10 +1341,12 @@ QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, 
     // (The light a step naming none solved before the twin: every enabled
     // eigenmode expansion, full wave and 2.5D but the twin. Such a step
     // named them all from now on - in every study, copied or not -, the twin
-    // added to none of them.)
+    // added to none of them; the disabled ones named too, the solve passing
+    // them by, so that one enabled later is solved as before - and the step
+    // of a disabled full wave alone never left naming none.)
     QStringList light;
     for (const Node* p : model.physics())
-        if (p->enabled && p->tag != tag
+        if (p->tag != tag
             && (p->type == QLatin1String("eme") || p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t")
                 || p->type == QLatin1String("waves25")))
             light << p->tag;
@@ -1393,9 +1395,13 @@ QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, 
         copies.push_back(std::move(copy));
     }
     if (said && pinned > 0)
-        *said << tr("%1 Wavelength Domain steps naming no physics now name the light physics they solved (%2): the twin added to none of them")
-                     .arg(pinned)
-                     .arg(light.join(QLatin1String(", ")));
+        *said << (pinned == 1 ? tr("a Wavelength Domain step naming no physics now names the light physics it solved (%1, disabled ones "
+                                   "too): the twin not added to it")
+                                    .arg(light.join(QLatin1String(", ")))
+                              : tr("%1 Wavelength Domain steps naming no physics now name the light physics they solved (%2, disabled "
+                                   "ones too): the twin added to none of them")
+                                    .arg(pinned)
+                                    .arg(light.join(QLatin1String(", "))));
     for (Node& c : copies) {
         const QString label = c.label;
         const Node* study = model.add(model.root.tag, c, -1, &why);
