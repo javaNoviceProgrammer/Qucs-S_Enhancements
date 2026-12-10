@@ -347,6 +347,34 @@ private slots:
         QVERIFY2(!says(beside.warnings, "inductance at a low frequency reads high"), qPrintable(beside.warnings.join(" | ")));
     }
 
+    // A part far narrower than its own conductor - a spike 10 nm wide and
+    // 50 µm tall on a strip 200 by 20 µm, as a Boolean operation or an
+    // import leaves one - sets the cells of the whole mesh: said, with where
+    // it is. The strip alone, and a pad with a feed some tens of times
+    // narrower drawn with it, say nothing of it.
+    void aSliverThatSetsTheMeshIsSaidWithWhereItIs()
+    {
+        rf::Model m = stacked();
+        const rf::Stack stack = m.stack();
+        rf::MeshSettings how;
+        how.maximum = 25e-6;
+        rf::Conductor spiked;
+        spiked.layer = QStringLiteral("M1");
+        spiked.outline = QPolygonF({QPointF(0, 0), QPointF(200, 0), QPointF(200, 20), QPointF(100.01, 20), QPointF(100.01, 70),
+                                    QPointF(100, 70), QPointF(100, 20), QPointF(0, 20)});
+        const rf::Mesh spike = rf::meshOf({spiked}, how, stack, 1e9);
+        QVERIFY2(says(spike.warnings, "times narrower than its conductor") && says(spike.warnings, "x 100 to 100.01, y 20 to 70 "),
+                 qPrintable(spike.warnings.join(" | ")));
+        const rf::Mesh plain = rf::meshOf({on(QStringLiteral("M1"), 0, 0, 200, 20)}, how, stack, 1e9);
+        QVERIFY2(!says(plain.warnings, "times narrower"), qPrintable(plain.warnings.join(" | ")));
+        rf::Conductor fed;
+        fed.layer = QStringLiteral("M1");
+        fed.outline = QPolygonF({QPointF(0, 0), QPointF(200, 0), QPointF(200, 200), QPointF(102, 200), QPointF(102, 400),
+                                 QPointF(98, 400), QPointF(98, 200), QPointF(0, 200)});
+        const rf::Mesh pad = rf::meshOf({fed}, how, stack, 1e9);
+        QVERIFY2(!says(pad.warnings, "times narrower"), qPrintable(pad.warnings.join(" | ")));
+    }
+
     void theMeshSettingsAreReadAndChecked()
     {
         rf::Model m = stacked();
@@ -366,6 +394,14 @@ private slots:
         QCOMPARE(given.perWavelength, 30);
         QVERIFY(!given.edges);
         QCOMPARE(given.maximum, 2e-6);
+        // (The flag as a file written by a script gives it, a text: read as
+        //  the model reads a flag. "false" was no JSON false, and left the
+        //  edges refined with nothing said.)
+        set(node, "edges", QStringLiteral("false"));
+        QVERIFY(!rf::meshSettingsOf(node, m.parameters(), &problems).edges);
+        set(node, "edges", QStringLiteral("true"));
+        QVERIFY(rf::meshSettingsOf(node, m.parameters(), &problems).edges);
+        set(node, "edges", false);
 
         // Too few cells to a wavelength, a negative largest cell, and a
         // largest cell that is no number: each said, each put right.

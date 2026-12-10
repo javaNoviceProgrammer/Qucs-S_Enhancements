@@ -513,7 +513,9 @@ QString setUpSolve(SolveJob& job, const Model& model, const Processed& processed
                       : request.matrix == QLatin1String("compressed") ? FullWaveControl::Matrix::Compressed
                                                                       : FullWaveControl::Matrix::Automatic;
         const Node* study = model.root.child(QStringLiteral("rf_study"));
-        const bool studyAdaptive = study != nullptr && study->props.value(QStringLiteral("adaptive")).toBool();
+        // (As the model reads a flag, and the HFSS export this one: a "true"
+        //  of a file written by a script was no JSON true here.)
+        const bool studyAdaptive = study != nullptr && flagOf(*study, QStringLiteral("adaptive"));
         job.adaptive = request.frequencies.isEmpty() && job.levels.isEmpty()
                         && (request.adaptive < 0 ? studyAdaptive : request.adaptive > 0);
         // (A sweep of so few points that adding them saves nothing is solved

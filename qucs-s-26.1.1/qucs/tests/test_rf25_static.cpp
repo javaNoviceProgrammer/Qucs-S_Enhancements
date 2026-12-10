@@ -17,6 +17,8 @@
 #include "rf25/rf25_sparams.h"
 #include "rf25/rf25_solve.h"
 #include "rf25/rf25_static.h"
+#include "rf25/rf25_model.h"
+#include "layout.h"
 
 #include <Eigen/Dense>
 
@@ -507,6 +509,114 @@ private slots:
         }
     }
 
+    // A curve's walls facing across a narrow gap hold their charge too - a
+    // curve's cells clipped to it, their sides slanted. A disc of 32 µm in a
+    // ring of 36 to 60 µm, 3 µm thick on 100 µm of eps_r 4 over a ground, as
+    // the tab solves it: its C within 1.5 % of an axisymmetric 2D
+    // finite-element solve's (21.54, 12.36 and 9.94 fF, refined to 0.2 µm
+    // on the metal). Its walls paired along the layout's axes alone, it
+    // stood none and read 3.2, 4.8 and 6.0 % low; and the walls stood only
+    // where the drawn outline was not just beyond a cell's side - a curve's
+    // cells up to its tolerance within it -, along 511 µm of the 804.
+    void aCurvesWallsFacingAcrossANarrowGapHoldTheirCharge()
+    {
+        const QByteArray json = R"({"format": "qucs-s rf 2.5d 1", "tree": {"type": "rf_model", "tag": "model", "label": "Model", "children": [
+            {"type": "rf_stack", "tag": "stack", "label": "Stack", "children": [
+                {"type": "rf_ground", "tag": "gnd", "label": "Ground", "properties": {"kind": "perfect"}},
+                {"type": "rf_substrate", "tag": "sub", "label": "Sub", "properties": {"epsr": "4", "sigma": "0", "tand": "0", "thickness": "100[um]"}},
+                {"type": "rf_metal", "tag": "m1", "label": "M1", "properties": {"model": "faces", "sigma": "5.8e7", "thickness": "3[um]"}},
+                {"type": "rf_cover", "tag": "cov", "label": "Cover", "properties": {"kind": "open"}}]},
+            {"type": "rf_layout", "tag": "lay", "label": "Layout", "properties": {"unit": "1[um]"}, "children": [
+                {"type": "rf_processing", "tag": "proc", "label": "Processing"},
+                {"type": "rf_shapes", "tag": "shapes", "label": "Shapes", "children": [
+                    {"type": "rf_shape", "tag": "disc", "label": "Disc", "properties": {"layer": "M1", "shape": "circle", "x": "0", "y": "0",
+                        "radius": "32[um]"}},
+                    {"type": "rf_shape", "tag": "ring", "label": "Ring", "properties": {"layer": "M1", "shape": "ring", "x": "0", "y": "0",
+                        "radius": "60[um]", "inner_radius": "36[um]"}}]}]},
+            {"type": "rf_ports", "tag": "ports", "label": "Ports"},
+            {"type": "rf_mesh", "tag": "mesh", "label": "Mesh"},
+            {"type": "rf_study", "tag": "study", "label": "Study", "properties": {"kind": "quasi_static", "from": "1[GHz]", "to": "1[GHz]",
+                "points": "1"}}]}})";
+        QString error;
+        const std::optional<rf::Model> model = rf::Model::fromJson(json, &error);
+        QVERIFY2(model.has_value(), qPrintable(error));
+        // (Its own shapes alone: the one empty cell a tab gives such a model.)
+        qucs_s::layout::Layout none;
+        qucs_s::layout::Cell top;
+        top.name = QStringLiteral("TOP");
+        none.cells << top;
+        none.topCells << 0;
+        none.byName.insert(top.name, 0);
+        rf::SolveJob job;
+        rf::SolveRequest quasi;
+        quasi.solver = QStringLiteral("quasi_static");
+        const rf::ModelSolution solved = rf::solveModel(job, *model, none, QString(), QDir::tempPath(), quasi);
+        QVERIFY2(solved.extraction != nullptr && solved.extraction->ok(), qPrintable(solved.problem));
+        const rf::Extraction& e = *solved.extraction;
+        QVERIFY2(says(e.lines, "facing across the narrow gaps hold their charge on cells of their own"), qPrintable(e.lines.join(" | ")));
+        // (The nets named by their layer: the ring the larger.)
+        QCOMPARE(e.maxwell.size(), 2);
+        const int ring = e.maxwell.at(0).at(0) > e.maxwell.at(1).at(1) ? 0 : 1, disc = 1 - ring;
+        const double cRing = e.maxwell.at(ring).at(ring), cDisc = e.maxwell.at(disc).at(disc), mutual = -e.maxwell.at(ring).at(disc);
+        const QString said = QStringLiteral("the ring %1, the disc %2, between them %3 fF").arg(cRing * 1e15).arg(cDisc * 1e15).arg(mutual * 1e15);
+        QVERIFY2(std::abs(cRing / 21.54e-15 - 1) < 0.015 && std::abs(cDisc / 12.36e-15 - 1) < 0.015 && std::abs(mutual / 9.94e-15 - 1) < 0.015,
+                 qPrintable(said));
+        // Its facing walls the disc's edge and the ring's inner one, 3 µm
+        // tall: 2 pi (32 + 36) 3 = 1,282 µm² within 5 % - not the ring's
+        // outer edge, which faces nothing (a ray from a cell's side crossing
+        // its own drawn outline, a curve's tolerance beyond it, took it for
+        // one: 2,012), nor the walls only where the drawn outline was not
+        // just beyond a side (1,134).
+        QVERIFY(solved.mesh != nullptr && solved.processed != nullptr);
+        const rf::Thickened thick = rf::thickened(model->solveStack(), solved.processed->conductors, *solved.mesh);
+        QVERIFY(thick.any);
+        const std::function<double(int)> zOf = [&thick](int c) {
+            const QString& metal = thick.mesh.cells.at(c).layer;
+            double z = 0;
+            for (const rf::Layer& l : thick.stack.layers) {
+                if (l.name == metal || l.tag == metal) return l.kind == rf::Layer::Metal ? z : -1.0;
+                if (l.kind == rf::Layer::Dielectric || l.kind == rf::Layer::Substrate) z += l.thickness;
+            }
+            return -1.0;
+        };
+        const rf::ViaWalls walls = rf::facingWalls(thick, 1e-6, zOf, 0, std::numeric_limits<qsizetype>::max());
+        double area = 0;
+        for (const rf::MeshCell& c : walls.cells) area += c.area;
+        QVERIFY2(std::abs(area / (2 * M_PI * (32 + 36) * 3) - 1) < 0.05, qPrintable(QStringLiteral("%1 µm² of facing walls").arg(area)));
+    }
+
+    // A pair's walls facing across a narrow gap, the pair turned 30 degrees
+    // - slanted, meshed in parts along them -, hold the charge they hold
+    // along the layout's axes: its C within 1 % of the pair's unturned.
+    // (Paired along the axes alone, the turned pair's walls stood none.)
+    void aTurnedPairsFacingWallsHoldTheirCharge()
+    {
+        rf::Stack st = grounded(4, 100e-6);
+        st.layers.last().thickness = 3e-6;
+        st.layers.last().sigma = 5.8e7;
+        st.layers.last().twoSheets = true;
+        QList<double> c11, c12;
+        for (const double degrees : {0.0, 30.0}) {
+            QTransform turn;
+            turn.rotate(degrees);
+            QList<rf::Conductor> pair{strip(0, 0, 300, 20), strip(0, 23.87, 300, 20)};
+            for (rf::Conductor& c : pair) c.outline = turn.map(c.outline);
+            rf::MeshSettings how;
+            how.cellsAcross = 10;
+            how.maximum = 100e-6;
+            const rf::Mesh mesh = rf::meshOf(pair, how, rf::Stack(), 0);
+            QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
+            const rf::Extraction e = rf::extract(mesh, pair, st);
+            QVERIFY2(e.ok(), qPrintable(e.problems.join(" | ")));
+            QVERIFY2(says(e.lines, "facing across the narrow gaps hold their charge on cells of their own"), qPrintable(e.lines.join(" | ")));
+            c11 << e.maxwell.at(0).at(0);
+            c12 << e.maxwell.at(0).at(1);
+        }
+        QVERIFY2(std::abs(c11.at(1) / c11.at(0) - 1) < 0.01 && std::abs(c12.at(1) / c12.at(0) - 1) < 0.01,
+                 qPrintable(QStringLiteral("C11 %1 and %2, C12 %3 and %4 fF")
+                                .arg(c11.at(0) * 1e15).arg(c11.at(1) * 1e15).arg(c12.at(0) * 1e15).arg(c12.at(1) * 1e15)));
+    }
+
     // A metal's walls facing across a narrow gap take what the solve leaves
     // once the vias' walls have theirs - a via's walls without room carry no
     // charge at all, where the facing walls' is still spread with their
@@ -723,6 +833,39 @@ private slots:
     // build's own 8,000, a coplanar sheet in air is its conformal map's
     // within 0.5 %; and a layer that ends, whose correction is between every
     // two cells, is refused compressed, by name.
+    // A compressed charge solve that does not converge is said, and the
+    // answer ends there - read on, every net's row of its empty matrix was
+    // taken, and a coplanar line of faces over no ground crashed the
+    // program. One that stalls short of GMRES's 1e-8 but within the 1e-6
+    // its P is compressed to is taken, and said: as close as P is held.
+    void aCompressedSolveThatComesToNothingIsSaidAndOneThatStallsIsTaken()
+    {
+        const rf::Stack stack = grounded(4, 100e-6);
+        const QList<rf::Conductor> line{strip(0, -25, 600, 50), strip(0, 35, 600, 100), strip(0, -135, 600, 100)};
+        const rf::Mesh mesh = meshed(line, 10);
+        rf::ExtractControl held;
+        held.mostDense = 200;
+        const rf::Extraction whole = rf::extract(mesh, line, stack, 1e-6, {}, &held);
+        QVERIFY2(whole.ok(), qPrintable(whole.problems.join(" | ")));
+        const QRegularExpressionMatch at = QRegularExpression(QStringLiteral("GMRES at most (\\d+) iteration")).match(whole.lines.join(' '));
+        QVERIFY2(at.hasMatch() && at.captured(1).toInt() > 3, qPrintable(whole.lines.join(" | ")));
+        held.mostIterations = 1;
+        const rf::Extraction none = rf::extract(mesh, line, stack, 1e-6, {}, &held);
+        QVERIFY2(!none.ok() && says(none.problems, "did not converge") && none.c.isEmpty(), qPrintable(none.problems.join(" | ")));
+        // (An iteration short of converging: some four times its 1e-8.)
+        held.mostIterations = at.captured(1).toInt() - 1;
+        const rf::Extraction stalled = rf::extract(mesh, line, stack, 1e-6, {}, &held);
+        QVERIFY2(stalled.ok() && says(stalled.lines, "GMRES stopped short of its residual"),
+                 qPrintable((stalled.problems + stalled.lines).join(" | ")));
+        double apart = 0, largest = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                apart = std::max(apart, std::abs(stalled.c.at(i).at(j) - whole.c.at(i).at(j)));
+                largest = std::max(largest, std::abs(whole.c.at(i).at(j)));
+            }
+        QVERIFY2(apart < 1e-4 * largest, qPrintable(QStringLiteral("%1 apart, of %2").arg(apart).arg(largest)));
+    }
+
     void theChargePastTheDenseLimitIsSolvedCompressed()
     {
         const rf::Stack stack = grounded(4, 100e-6);
@@ -3597,7 +3740,6 @@ private slots:
                      && grown.problems.join(' ').contains(QStringLiteral("F3")),
                  qPrintable(grown.problems.join(" | ")));
     }
-
 };
 
 QTEST_MAIN(TestRf25Static)

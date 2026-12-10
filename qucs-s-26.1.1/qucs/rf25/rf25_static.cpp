@@ -655,6 +655,11 @@ Eigen::MatrixXd inductance2D(const QList<Box2D>& boxes, const QList<int>& signal
 /// int indices run out past 2,147 million.
 constexpr qint64 kMostNearFill = 100000000;
 
+/// The relative error the compressed charge solve holds P's far blocks to,
+/// and so the most residual a GMRES that stalls short of its own 1e-8 is
+/// taken at.
+constexpr double kCompressedTolerance = 1e-6;
+
 /*!
  * The entries an LU of the \a n by \a n near field of \a pairs (each
  * (i, j) with i <= j, its (j, i) too) would hold, estimated before it is
@@ -1039,20 +1044,85 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
         const double across = (sides & 3) ? box.height() : box.width();
         narrowest[layer] = std::min(narrowest.value(layer, across), across);
     }
-    if (edges.isEmpty()) return out;
+    // And each slanted wall - a curve's, cut along it, or a slanted side's -
+    // that faces metal of its layer across a gap no wider than sixteen
+    // thicknesses, along its outward normal: its edge cell's own edge.
+    // (wallGapsOf() pairs the walls of the layout's axes alone: a disc in a
+    //  ring 3.87 µm apart, 3 µm thick, stood no wall up, its C 3 to 6 %
+    //  low against a 2D solve of it, where a straight pair of the same
+    //  cross-section was within 0.3 %.)
+    struct Slanted {
+        int cell;
+        QPointF a, b;   // µm, the edge, the metal to its left looking from a to b or its right
+        double lo, hi;  // m
+    };
+    QList<Slanted> slanted;
+    {
+        // (The metal it faces, the mesh's own cells of its layer: the drawn
+        //  outline is a curve's tolerance off them, and a ray from a cell's
+        //  side crossed its own conductor's outline there - a ring's outer
+        //  wall, facing nothing, taken for one facing a gap.)
+        QHash<QString, QList<int>> cellsOn;
+        for (int c = 0; c < thick.cells; ++c) cellsOn[thick.mesh.cells.at(c).layer] << c;
+        QList<int> walls = thick.wallOn.keys();
+        std::sort(walls.begin(), walls.end());
+        for (const int w : std::as_const(walls)) {
+            const int m = thick.wallOn.value(w);
+            const MeshCell& wall = thick.mesh.cells.at(w);
+            const MeshCell& cell = thick.mesh.cells.at(m);
+            if (cell.turned() || wall.outline.size() < 4 || !thick.topOf.contains(m)) continue;
+            const QPointF a = wall.outline.at(0), b = wall.outline.at(1), in = wall.outline.at(2) - wall.outline.at(1);
+            const QPointF d = b - a;
+            const double len = std::hypot(d.x(), d.y()), inward = std::hypot(in.x(), in.y());
+            if (!(len > 0) || !(inward > 0) || std::abs(d.x()) <= 1e-9 * len || std::abs(d.y()) <= 1e-9 * len) continue;
+            const Layer* metal = thick.stack.named(cell.layer);
+            if (metal == nullptr || !(metal->thickness > 0)) continue;
+            const double t = metal->thickness / micrometre;   // µm
+            const QPointF out = -in / inward, from = (a + b) / 2 + out * (1e-6 * len), to = (a + b) / 2 + out * (16 * t);
+            const QRectF reach = QRectF(from, to).normalized();
+            bool faces = false;
+            for (const int s : cellsOn.value(cell.layer)) {
+                if (s == m) continue;
+                const QPolygonF& shape = thick.mesh.cells.at(s).outline;
+                if (!shape.boundingRect().intersects(reach.adjusted(-1e-9, -1e-9, 1e-9, 1e-9))) continue;
+                faces = shape.containsPoint(from, Qt::OddEvenFill);
+                for (int k = 0; k < shape.size() && !faces; ++k) {
+                    const QPointF p = shape.at(k), q = shape.at((k + 1) % shape.size());
+                    const QPointF r = to - from, e = q - p;
+                    const double den = r.x() * e.y() - r.y() * e.x();
+                    if (std::abs(den) <= 1e-12 * std::hypot(r.x(), r.y()) * std::hypot(e.x(), e.y())) continue;
+                    const QPointF f = p - from;
+                    const double u = (f.x() * e.y() - f.y() * e.x()) / den, v = (f.x() * r.y() - f.y() * r.x()) / den;
+                    faces = u >= 0 && u <= 1 && v >= 0 && v <= 1;
+                }
+                if (faces) break;
+            }
+            if (!faces) continue;
+            const double lo = zOf(m), hi = zOf(thick.topOf.value(m));
+            if (!(hi > lo)) continue;
+            slanted << Slanted{m, a, b, lo, hi};
+            const QRectF box = cell.outline.boundingRect();
+            const double across = std::min(box.width(), box.height());
+            narrowest[cell.layer] = std::min(narrowest.value(cell.layer, across), across);
+        }
+    }
+    if (edges.isEmpty() && slanted.isEmpty()) return out;
     // How many up each metal's walls: as thick as its narrowest edge cell
     // is wide, each slice.
     const auto sidesOf = [](int sides) { return int((sides & 1) != 0) + int((sides & 2) != 0) + int((sides & 4) != 0) + int((sides & 8) != 0); };
     QHash<QString, int> ups;
-    for (const Edge& e : std::as_const(edges)) {
-        const QString& layer = thick.mesh.cells.at(e.cell).layer;
-        if (ups.contains(layer)) continue;
-        const double t = (e.hi - e.lo) / micrometre;
+    const auto slicesFor = [&](int cell, double lo, double hi) {
+        const QString& layer = thick.mesh.cells.at(cell).layer;
+        if (ups.contains(layer)) return;
+        const double t = (hi - lo) / micrometre;
         ups.insert(layer, up > 0 ? up : std::clamp(int(std::lround(t / std::max(narrowest.value(layer), 1e-12))), 2, kMostFacingSlices));
-    }
+    };
+    for (const Edge& e : std::as_const(edges)) slicesFor(e.cell, e.lo, e.hi);
+    for (const Slanted& e : std::as_const(slanted)) slicesFor(e.cell, e.lo, e.hi);
     const auto countOf = [&](const QHash<QString, int>& u) {
         qsizetype count = 0;
         for (const Edge& e : std::as_const(edges)) count += qsizetype(sidesOf(e.sides)) * u.value(thick.mesh.cells.at(e.cell).layer);
+        for (const Slanted& e : std::as_const(slanted)) count += u.value(thick.mesh.cells.at(e.cell).layer);
         return count;
     };
     const QString bound = why.isEmpty() ? tr("the most this solve gives them") : why;
@@ -1109,6 +1179,38 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
                 out.beside.insert(index, e.cell);
                 out.cells << wall;
             }
+        }
+    }
+    // A slanted wall's slices: panels along its edge, turned its way (as a
+    // via's walls are, viaWalls()), each cell a square as wide as the
+    // longer of its length and its height, for its nearness.
+    for (const Slanted& e : std::as_const(slanted)) {
+        const MeshCell& cell = thick.mesh.cells.at(e.cell);
+        const int slices = ups.value(cell.layer);
+        const QPointF d = e.b - e.a, middle = (e.a + e.b) / 2;
+        const double len = std::hypot(d.x(), d.y());   // µm
+        for (int k = 0; k < slices; ++k) {
+            const double lo = e.lo + (e.hi - e.lo) * (1 - std::cos(M_PI * k / slices)) / 2;
+            const double hi = e.lo + (e.hi - e.lo) * (1 - std::cos(M_PI * (k + 1) / slices)) / 2;
+            const QString layer = tr("%1 (facing walls, %2 of %3)").arg(cell.layer).arg(k + 1).arg(slices);
+            out.height.insert(layer, 0.5 * (lo + hi));
+            const double side = std::max(len, (hi - lo) / micrometre);
+            MeshCell wall;
+            wall.layer = layer;
+            wall.centre = middle;
+            wall.outline = QPolygonF(QRectF(middle.x() - side / 2, middle.y() - side / 2, side, side));
+            wall.area = len * (hi - lo) / micrometre;
+            ChargePart panel;
+            panel.plane = 3;
+            panel.at = std::atan2(d.y(), d.x());
+            panel.x = middle.x() * micrometre;
+            panel.y = middle.y() * micrometre;
+            panel.z = 0.5 * (lo + hi);
+            panel.rect = QRectF(-len * micrometre / 2, lo, len * micrometre, hi - lo);
+            const int index = first + int(out.cells.size());
+            out.parts.insert(index, {panel});
+            out.beside.insert(index, e.cell);
+            out.cells << wall;
         }
     }
     QStringList metals = ups.keys();
@@ -2287,7 +2389,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         HMatrixReal h(&tree, &tree, false, 1.0);
         const int threads = std::max(1, QThread::idealThreadCount());
         const std::atomic_bool* stop = control != nullptr ? control->stop : nullptr;
-        if (!h.fill([&entry](int r, int c) { return entry(r, c); }, 1e-6, threads, stop)) {
+        if (!h.fill([&entry](int r, int c) { return entry(r, c); }, kCompressedTolerance, threads, stop)) {
             out.problems << tr("Stopped.");
             return false;
         }
@@ -2376,22 +2478,28 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             }
         };
         q->resize(size, heldAt.cols());
-        int most = 0;
+        int most = 0, stalled = 0;
         double worst = 0;
         for (int c = 0; c < heldAt.cols(); ++c) {
             const VectorC b = heldAt.col(c).cast<Complex>();
             VectorC x = VectorC::Zero(size);
-            const Gmres g = gmres(apply, precondition, b, x, 1e-8, 80, 3000, stop);
+            const Gmres g = gmres(apply, precondition, b, x, 1e-8, 80,
+                                  control != nullptr && control->mostIterations > 0 ? control->mostIterations : 3000, stop);
             if (g.stopped) {
                 out.problems << tr("Stopped.");
                 return false;
             }
-            if (!g.converged) {
+            // (Short of its 1e-8 but within the compression's own error, the
+            //  answer is as good as P is held: taken, and said. A coplanar
+            //  line of faces over no ground stalled at 1.4e-7 after 3,000
+            //  iterations and was refused.)
+            if (!g.converged && !(g.residual <= kCompressedTolerance)) {
                 out.problems << tr("The charge on %1 cells, solved compressed, did not converge: GMRES left a residual of %2 "
                                    "after %3 iterations. Ask for fewer cells across a conductor, or a larger largest cell.")
                                     .arg(size).arg(g.residual, 0, 'g', 2).arg(g.iterations);
                 return false;
             }
+            if (!g.converged) ++stalled;
             most = std::max(most, g.iterations);
             worst = std::max(worst, g.residual);
             q->col(c) = x.real();
@@ -2410,6 +2518,11 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                          .arg(worst, 0, 'g', 2)
                          .arg(heldAt.cols())
                          .arg(clock.elapsed() / 1000.0, 0, 'f', 1);
+        if (stalled > 0)
+            out.lines << tr("GMRES stopped short of its residual of 1e-8 for %1 net(s), within the %2 P is compressed to: "
+                            "their charge as close as P is held.")
+                             .arg(stalled)
+                             .arg(kCompressedTolerance, 0, 'g', 2);
         if (reach < 2.0) {
             // (Which bound it met within two sides: the pairs', or its LU's.)
             const QString past = pairsFirst ? tr("The near field past its cap of %1 pairs within two sides of each cell").arg(mostPairs)
@@ -2499,11 +2612,20 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     };
 
     if (control != nullptr) control->at(ExtractControl::Charge);
+    // (A solve that came to nothing - the compressed one not converging -
+    //  leaves its matrix empty and says why: the answer ends there. Read on,
+    //  every net's row of the empty matrix was taken, and a coplanar line
+    //  of faces over no ground crashed the program.)
+    const auto unsolved = [&](const QList<QList<double>>& matrix) {
+        if (matrix.size() == nets.size()) return false;
+        if (out.problems.isEmpty()) out.problems << tr("The charge solve came to no answer.");
+        return true;
+    };
     out.conditionHint = solve(fromStack, &out.maxwell, &crowding, true);
-    if (stopped()) return out;
+    if (stopped() || unsolved(out.maxwell)) return out;
     if (control != nullptr) control->at(ExtractControl::Vacuum);
     solve(fromVacuum, &out.maxwell0);
-    if (stopped()) return out;
+    if (stopped() || unsolved(out.maxwell0)) return out;
     out.crowding = crowding;
     out.grounded = layers0.groundBelow;
     if (uniform) {
