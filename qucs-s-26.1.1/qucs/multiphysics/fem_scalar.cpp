@@ -109,6 +109,7 @@ private:
     bool a_unpolarized = false;               // its element matrices without it (a coupled solve's)
     double a_coupledW = 0;                    // solved with a solid at this angular frequency (0: on its own)
     int a_mover = -1;                         // the solid whose Electrostatic Force moves its gap (its field), -1 none
+    bool a_heldSaid = false;                  // its dielectrics held (moved) said in the log
     /// A heat transfer's thermoelectric effect, by domain: the currents
     /// whose current carries its heat (-1: none), the Seebeck coefficient
     /// (xx, xy, yx, yy), and whether the current's Joule heat is made here.
@@ -690,6 +691,7 @@ bool ScalarProblem::setup(QString* error)
         a_reads.insert(a_mover);
         a_matrixVaries = a_sourcesVary = true;
     }
+    a_heldSaid = false;
     if (!a_problems.isEmpty()) {
         *error = a_problems.join(QLatin1Char('\n'));
         return false;
@@ -1481,13 +1483,57 @@ bool ScalarProblem::moveMesh(QString* error)
         const int d = domainOf(t);
         return d >= 0 && d < int(solid.domains.size()) && solid.domains[std::size_t(d)];
     };
-    // Its air: its domains the solid is not on - they move.
+    // Its dielectrics other than air (εr not 1) that do not touch the solid
+    // are held where they are drawn: a capacitive switch's film on its far
+    // electrode squeezed with the gap left the air wider - its travel 14 %
+    // short at 0.9 of its pull-in voltage. One beside the solid moves with
+    // the air, as a fluid's would (said: attached to it, it is the solid's).
+    std::vector<char> held(topo.domains.size(), 0);
+    {
+        std::vector<char> solidNode(mesh.nodes.size(), 0);
+        for (int t = 0; t < int(mesh.triangles.size()); ++t)
+            if (onSolid(t))
+                for (int v : mesh.triangles[std::size_t(t)]) solidNode[std::size_t(v)] = 1;
+        std::vector<char> touches(topo.domains.size(), 0);
+        for (int t = 0; t < int(mesh.triangles.size()); ++t)
+            for (int v : mesh.triangles[std::size_t(t)])
+                if (solidNode[std::size_t(v)] && domainOf(t) >= 0) touches[std::size_t(domainOf(t))] = 1;
+        const auto& eps = a_s.coefficients()[std::size_t(a_fi)].named;
+        for (int dd = 0; dd < int(topo.domains.size()); ++dd) {
+            if (!fld.domains[std::size_t(dd)] || (dd < int(solid.domains.size()) && solid.domains[std::size_t(dd)])) continue;
+            bool air = true;
+            for (const char* part : {"cxx", "cxy", "cyx", "cyy"}) {
+                const auto it = eps.find(QString::fromLatin1(part));
+                const Expression* e = it == eps.end() || dd >= int(it->second.size()) ? nullptr : &it->second[std::size_t(dd)];
+                const double want = part[1] == part[2] ? 1 : 0;
+                air = air && e && e->isValid() && e->isConstant() && std::abs(e->constant() - want) <= 1e-3;
+            }
+            if (air) continue;
+            held[std::size_t(dd)] = !touches[std::size_t(dd)];
+            if (!a_heldSaid) {
+                const QString object = topo.objectNames.value(topo.domains[std::size_t(dd)].owner);
+                a_s.log << (held[std::size_t(dd)]
+                                ? tr("%1: domain %2 (%3), a dielectric not touching %4, held where it is drawn - the air alone stretched")
+                                      .arg(a_node->name())
+                                      .arg(dd + 1)
+                                      .arg(object, solid.tag)
+                                : tr("Warning: %1: domain %2 (%3), a dielectric beside %4, moves with the air - squeezed as a fluid would "
+                                     "be (attached to %4, make it part of it)")
+                                      .arg(a_node->name())
+                                      .arg(dd + 1)
+                                      .arg(object, solid.tag));
+            }
+        }
+        a_heldSaid = true;
+    }
+    // Its air: its domains the solid is not on, nor a dielectric held - they
+    // move.
     auto inAir = [&](int t) {
         const int d = domainOf(t);
-        return d >= 0 && fld.domains[std::size_t(d)] && !onSolid(t);
+        return d >= 0 && fld.domains[std::size_t(d)] && !onSolid(t) && !held[std::size_t(d)];
     };
     std::vector<double> d(std::size_t(2 * n), 0.0);
-    // By dof: 0 not moved, 1 the solid's, 2 the air's.
+    // By dof: 0 not moved, 1 the solid's, 2 the air's, 3 a held dielectric's.
     std::vector<char> state(std::size_t(n), 0);
     // On the solid: its displacement (none yet before it is solved).
     const bool solidSolved = solid.space && solid.values.size() >= std::size_t(2 * solid.space->size());
@@ -1510,6 +1556,14 @@ bool ScalarProblem::moveMesh(QString* error)
                 d[std::size_t(n + k)] = uy;
             }
         }
+    }
+    // (A dielectric held: its nodes too, the air's by it among them.)
+    for (int t = 0; t < nt; ++t) {
+        const int dd = domainOf(t);
+        if (dd < 0 || !held[std::size_t(dd)]) continue;
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i)
+            if (state[std::size_t(dofs[i])] == 0) state[std::size_t(dofs[i])] = 3;
     }
     bool anyAir = false;
     for (int t = 0; t < nt; ++t) {
@@ -1650,8 +1704,9 @@ bool ScalarProblem::moveMesh(QString* error)
             double F[2][2];
             fld.motion(t, sh, m, F);
             if (!(F[0][0] * F[1][1] - F[0][1] * F[1][0] > 0)) {
-                *error = tr("%1: its gap has closed under %2 - its air turned inside out (past the pull-in voltage, or %2 moved further "
-                            "than the gap)")
+                *error = tr("%1: its gap has closed under %2 - its air turned inside out: past its pull-in voltage, %2 moved "
+                            "further than the gap, or (within a few tenths of a percent of pull-in) the solve in turn ran away from "
+                            "where they balance - a looser tolerance stops it there")
                              .arg(a_node->name(), solid.tag);
                 return false;
             }
