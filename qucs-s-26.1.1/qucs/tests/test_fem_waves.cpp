@@ -1041,18 +1041,61 @@ private slots:
             QVERIFY(std::abs(s21 - expected) < 2e-3);
             QVERIFY(std::abs(s11) < 2e-3);
         }
-        // (PMLs of another medium behind: each port's mode the guide's, its
-        // medium read on the guide's side of its line, however drawn.)
+        // (PMLs of another medium behind: refused - the mode reflected at the
+        // port's line as at a facet; however drawn.)
         for (bool first : {false, true}) {
             const Run r = run(modelOf(guide(QStringLiteral("ez"), 10, first, QStringLiteral("1.4"))));
-            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-            const double beta = std::sqrt(k0 * k0 - std::pow(M_PI / 10e-3, 2));
-            for (const char* b : {"ewfd.beta_1", "ewfd.beta_2"})
-                QVERIFY2(std::abs(global(*r.solution, QLatin1String(b)) / beta - 1) < 1e-4,
-                         qPrintable(QStringLiteral("%1 %2 against %3").arg(QLatin1String(b)).arg(global(*r.solution, QLatin1String(b))).arg(beta)));
+            QVERIFY2(r.error.contains(QLatin1String("port 1 is before a PML of another medium on ")), qPrintable(r.error));
+            QVERIFY2(r.error.contains(QLatin1String("the guide must run on into the PML")), qPrintable(r.error));
         }
         const Run half = run(modelOf(guide(QStringLiteral("ez"), 5)));
         QVERIFY2(half.error.contains(QLatin1String("port 2 is partly on the model's edge and partly before a PML")), qPrintable(half.error));
+    }
+
+    void portLinesAcrossPmls()
+    {
+        // A slab of n 1.5, 0.6 µm thick, in 5 µm of air, 5 µm long, at
+        // 1.55 µm, framed by PMLs (2 µm deep at its ends: a backed port reads
+        // what the PML behind the other reflects - 1 µm, some 1 %); each port's line across the whole frame,
+        // its edges in the PMLs above and below (between two, and on one's
+        // outer edge) left out - the slab's mode read, not a PML's. Its end
+        // PMLs plain air, the slab not run on into them: refused. A port on
+        // PMLs alone refused.
+        auto slab = [](bool slabThroughEnds, const QString& ports) {
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "um",
+                "geometry": [{"type": "rectangle", "name": "frame", "position": ["-2", "-3.5"], "size": ["9", "7"]},
+                             {"type": "rectangle", "name": "box", "position": ["0", "-2.5"], "size": ["5", "5"]},
+                             {"type": "rectangle", "name": "west", "position": ["-2", "-3.5"], "size": ["2", "7"]},
+                             {"type": "rectangle", "name": "east", "position": ["5", "-3.5"], "size": ["2", "7"]},
+                             {"type": "rectangle", "name": "core", "position": ["%1", "-0.3"], "size": ["%2", "0.6"]},
+                             {"type": "form union"}],
+                "materials": [{"label": "air", "n": "1", "selection": {"all": true}},
+                              {"label": "glass", "n": "1.5", "selection": {"only": ["core"]}}],
+                "physics": [{"type": "waves", "tag": "ewfd", "polarization": "ez", "features": [
+                  {"type": "pml", "selection": {"all": true, "except": {"box": [0, -2.5, 5, 2.5]}}} %3]}],
+                "mesh": {"size": "fine", "custom": true, "hmax": "0.08"}}],
+              "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "193.414[THz]"}]}]})json")
+                .arg(slabThroughEnds ? QStringLiteral("-2") : QStringLiteral("0"), slabThroughEnds ? QStringLiteral("9") : QStringLiteral("5"), ports)
+                .toUtf8();
+        };
+        const QString across = QStringLiteral(R"(, {"type": "port", "name": "1", "selection": {"box": [0, -3.5, 0, 3.5]}},
+                  {"type": "port", "name": "2", "selection": {"box": [5, -3.5, 5, 3.5]}})");
+        const Run r = run(modelOf(slab(true, across)));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        const double n1 = global(s, QStringLiteral("ewfd.beta_1")) * 1.55e-6 / (2 * M_PI), n2 = global(s, QStringLiteral("ewfd.beta_2")) * 1.55e-6 / (2 * M_PI);
+        const double a21 = global(s, QStringLiteral("ewfd.S21_abs")), a11 = global(s, QStringLiteral("ewfd.S11_abs"));
+        qInfo("across the frame: beta/k0 %.6f %.6f, |S21| %.6f, |S11| %.2e", n1, n2, a21, a11);
+        QVERIFY(n1 > 1 && n1 < 1.5 && std::abs(n1 - n2) < 1e-6);
+        QVERIFY(std::abs(a21 - 1) < 1e-3 && a11 < 1e-3);
+        // The slab ending at the ports, the PMLs behind plain air.
+        const Run facet = run(modelOf(slab(false, across)));
+        QVERIFY2(facet.error.contains(QLatin1String("is before a PML of another medium")), qPrintable(facet.error));
+        // A port on the PMLs alone: the west one's outer edge.
+        const QString inPml = QStringLiteral(R"(, {"type": "port", "name": "1", "selection": {"box": [-2, -3.5, -2, 3.5]}})");
+        const Run alone = run(modelOf(slab(true, inPml)));
+        QVERIFY2(alone.error.contains(QLatin1String("port 1 is on PMLs alone")), qPrintable(alone.error));
     }
 
     // ---- Point sources: a line current, a dipole

@@ -1334,9 +1334,11 @@ QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, 
                      .arg(model.find(tag)->name(), tag, source.name())
                      .arg(ports)
                      .arg(pmls);
-    // Its studies: each one with a Wavelength Domain step solving the full
-    // wave - naming it, or naming none (every enabled light physics) -
-    // copied, solving the twin instead.
+    // Its studies: each one with a Wavelength Domain step for the full wave
+    // - naming it, or naming none (every enabled light physics) - copied,
+    // solving the twin instead; the full wave disabled too (the twin made to
+    // be solved in its place), so each twin of it has its study, the first
+    // as the second.
     //
     // (The light a step naming none solved before the twin: every enabled
     // eigenmode expansion, full wave and 2.5D but the twin. Such a step
@@ -1367,7 +1369,7 @@ QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, 
         for (const Node& step : st.children) {
             if (step.type != QLatin1String("wavelength")) continue;
             const QStringList chosen = step.list(QStringLiteral("physics"));
-            if (chosen.contains(fullWave) || (chosen.isEmpty() && source.enabled)) solves = true;
+            if (chosen.contains(fullWave) || chosen.isEmpty()) solves = true;
         }
         for (Node& step : st.children)
             if (step.type == QLatin1String("wavelength") && step.list(QStringLiteral("physics")).isEmpty()) {

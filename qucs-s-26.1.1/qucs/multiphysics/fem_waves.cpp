@@ -2763,29 +2763,61 @@ bool WaveProblem::setup(QString* error)
     }
     for (const Port& p : a_ports)
         if (p.edges.empty()) problem(tr("port %1 is on no boundary").arg(p.name));
+    // A port's edges in PMLs alone - between two, or on one's outer edge -
+    // left out: the PMLs' own modes along them otherwise taken for the
+    // guide's (a port line across a frame of PMLs). A port on such edges
+    // alone refused.
+    //
     // A port before a PML - each of its edges between a domain and a PML -
     // is backed: its mode fed on its line, the PML behind taking what
-    // passes, the outgoing amplitude cᵀu as an absorbing port's. Half on
+    // passes, the outgoing amplitude cᵀu as an absorbing port's. That holds
+    // where the guide runs on into the PML, its materials the same: a PML of
+    // another medium behind reflects the mode at the line as a facet does,
+    // and what the line reads is no longer what leaves - refused. Half on
     // the model's edge and half before a PML is neither.
     for (Port& p : a_ports) {
-        int before = 0, edge = 0;
+        if (p.edges.empty()) continue;
+        int before = 0, edge = 0, otherMedium = 0;
+        std::vector<int> kept;
         for (int e : p.edges) {
             const Mesh::Edge& me = mesh.edges[std::size_t(e)];
-            int on = 0, inPml = 0;
+            int on = 0, inPml = 0, guide = -1, pml = -1;
             for (int side : {me.left, me.right}) {
                 if (side < 0) continue;
                 const std::size_t d = std::size_t(mesh.domain[std::size_t(side)]);
                 if (!f.domains[d]) continue;
                 ++on;
-                if (d < a_media.domains.size() && a_media.domains[d].pml) ++inPml;
+                if (d < a_media.domains.size() && a_media.domains[d].pml) {
+                    ++inPml;
+                    pml = int(d);
+                } else {
+                    guide = int(d);
+                }
             }
-            if (on == 2 && inPml == 1) ++before;
-            else if (on == 1 && inPml == 0) ++edge;
+            if (on > 0 && inPml == on) continue;
+            kept.push_back(e);
+            if (on == 2 && inPml == 1) {
+                ++before;
+                if (!a_media.oneMaterial(guide, pml)) ++otherMedium;
+            } else if (on == 1 && inPml == 0) {
+                ++edge;
+            }
         }
+        if (kept.empty()) {
+            problem(tr("port %1 is on PMLs alone: put it where the guide is, before the PML").arg(p.name));
+            continue;
+        }
+        p.edges = std::move(kept);
         p.backed = before > 0;
         if (before > 0 && edge > 0)
             problem(tr("port %1 is partly on the model's edge and partly before a PML: one or the other (its line ends where the PML does, "
                        "or the PML runs all along it)").arg(p.name));
+        else if (otherMedium > 0)
+            problem(tr("port %1 is before a PML of another medium on %2 of its %3 edges: the guide must run on into the PML, its materials "
+                       "the same - else the mode is reflected at the port's line as at a facet, and what is read there is not what leaves")
+                        .arg(p.name)
+                        .arg(otherMedium)
+                        .arg(before));
     }
     for (const PeriodicPort& p : a_pports)
         if (p.edges.empty()) problem(tr("periodic port %1 is on no boundary").arg(p.name));
