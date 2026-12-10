@@ -1774,6 +1774,44 @@ private slots:
         QCOMPARE(beside.outLayer, QStringLiteral("M1"));
     }
 
+    // The study's Adaptive read as the model reads a flag: a file written
+    // by a script gives it as a text, and "true" was no JSON true - the
+    // sweep solved whole, nothing said.
+    void theStudysAdaptiveIsReadAsAFlag()
+    {
+        rf::Model m = rf::Model::blank();
+        rf::Node* ports = nullptr;
+        rf::Node* study = nullptr;
+        for (rf::Node& n : m.root.children) {
+            if (n.type == QStringLiteral("rf_ports")) ports = &n;
+            if (n.type == QStringLiteral("rf_study")) study = &n;
+        }
+        QVERIFY(ports != nullptr && study != nullptr);
+        ports->children.clear();
+        rf::Node edge = m.make(QStringLiteral("rf_edge_port"));
+        edge.label = QStringLiteral("P1");
+        edge.props.insert(QStringLiteral("conductor"), QStringLiteral("M1"));
+        edge.props.insert(QStringLiteral("x"), QStringLiteral("-10[um]"));
+        edge.props.insert(QStringLiteral("y"), QStringLiteral("5[um]"));
+        ports->children.push_back(edge);
+        study->props.insert(QStringLiteral("kind"), QStringLiteral("full_wave"));
+        study->props.insert(QStringLiteral("from"), QStringLiteral("1[GHz]"));
+        study->props.insert(QStringLiteral("to"), QStringLiteral("41[GHz]"));
+        study->props.insert(QStringLiteral("points"), 41);
+        rf::Processed processed;
+        processed.conductors << strip(-10, 0, 110, 10);
+        rf::SolveRequest wave;
+        wave.solver = QStringLiteral("full_wave");
+        for (const auto& [given, adaptive] : QList<std::pair<QJsonValue, bool>>{
+                 {QJsonValue(true), true}, {QJsonValue(QStringLiteral("true")), true}, {QJsonValue(QStringLiteral("false")), false}}) {
+            study->props.insert(QStringLiteral("adaptive"), given);
+            rf::SolveJob job;
+            const QString problem = rf::setUpSolve(job, m, processed, rf::Mesh(), wave, QString());
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            QVERIFY2(job.adaptive == adaptive, qPrintable(given.isString() ? given.toString() : QStringLiteral("JSON true")));
+        }
+    }
+
     // A via farm merged feeds its plate across its area in the full wave too
     // (a capacitor's plate fed by 544
     // vias read 1.21 Ohm in series merged, 0.774 unmerged): the vias' runs

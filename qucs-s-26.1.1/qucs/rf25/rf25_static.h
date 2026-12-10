@@ -343,6 +343,9 @@ struct ExtractControl {
     /// (nought: the build's, kMostNearFill in rf25_static.cpp) - tests set
     /// it lower, to reach the bound.
     qint64 mostNearFill = 0;
+    /// The most iterations GMRES takes for each net in the compressed solve
+    /// (nought: the build's 3,000) - tests set it lower, to stop it short.
+    int mostIterations = 0;
     /// The most charges solved compressed (nought, or under the build's
     /// kMostCompressedCells: that): the Mesh node's Most cells, where it asks
     /// for more (MeshSettings::mostCompressedCharges()).

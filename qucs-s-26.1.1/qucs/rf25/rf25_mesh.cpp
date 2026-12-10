@@ -117,6 +117,11 @@ constexpr double kCornersMerged = 0.05;
 /// Lines of two pieces that meet nearer than this share of the finest space
 /// of any piece's own grid are one line (shareLines(), meshOf()).
 constexpr double kMergeShare = 0.25;
+
+/// A conductor's narrowest part this many times narrower than the conductor
+/// (conductorWidthOf()) is warned of as a sliver: a pad and its feed drawn
+/// as one shape are some tens.
+constexpr double kSliverRatio = 100;
 /// The widest wedge a strip's mitre is fanned into about its inner corner
 /// (stripCells()), radians: a bend of 45 degrees, its two wedges, unfanned.
 constexpr double kFanWedge = 22.5 * M_PI / 180 * (1 + 1e-9);
@@ -1772,8 +1777,10 @@ MeshSettings meshSettingsOf(const Node& node, const QList<fem::Model::Parameter>
     else if (per.isString() && !per.toString().trimmed().isEmpty()) how.perWavelength = per.toString().toInt();
     const QJsonValue skin = propertyOf(node, QStringLiteral("skin"));
     if (skin.isDouble()) how.skin = skin.toInt();
-    const QJsonValue edges = propertyOf(node, QStringLiteral("edges"));
-    how.edges = edges.isBool() ? edges.toBool() : how.edges;
+    // (As the model reads a flag, flagOf(): "false" in a file written by a
+    //  script was no JSON false, and left the edges refined with nothing
+    //  said.)
+    how.edges = flagOf(node, QStringLiteral("edges"));
     how.maximum = numberIn(node, QStringLiteral("maximum"), scope, 0, tr("Mesh"), problems);
     const QJsonValue across = propertyOf(node, QStringLiteral("cells_across"));
     if (across.isDouble()) how.cellsAcross = across.toInt();
@@ -2947,6 +2954,10 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 if (!p.grade[k] || p.gap[k] >= reach) p.gap[k] = 0;
     }
     double narrowest = 0, finest = 0;
+    // (Where the narrowest is - its piece's box - and of which conductor,
+    //  for the warning of a sliver below.)
+    QRectF narrowestBox;
+    int narrowestOf = -1;
     QMap<QString, double> narrowestByLayer;
     int strips = 0;
     // The conductors cut with \a perFeature cells across each: false where
@@ -3030,11 +3041,14 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             }
         }
     }
-    const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &narrowestByLayer, &finest, &strips, &facing, &cellConductor,
+    const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &narrowestBox, &narrowestOf, &narrowestByLayer, &finest, &strips,
+                      &facing, &cellConductor,
                       &roundWires, &quadsOf, &legsOn, &turnedFor, &portCorners, size, pieceMost](int perFeature, double* many) {
         mesh.cells.clear();
         cellConductor.clear();
         narrowest = finest = 0;
+        narrowestBox = QRectF();
+        narrowestOf = -1;
         narrowestByLayer.clear();
         strips = 0;
         facing = 0;
@@ -3225,7 +3239,11 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 const double outermost = span / std::max(1, int(std::ceil(span / step - 1e-9))) / 2;
                 if (gap[k] > 0 && how.gapShare * gap[k] < outermost) ++facing;
             }
-            if (narrowest <= 0 || feature < narrowest) narrowest = feature;
+            if (narrowest <= 0 || feature < narrowest) {
+                narrowest = feature;
+                narrowestBox = bounds;
+                narrowestOf = piece.conductor;
+            }
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
         }
@@ -3463,7 +3481,11 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             //  alone, none of the mesh's - it is one cell across, not cut
             //  by the cells asked across.)
             if (round) continue;
-            if (narrowest <= 0 || feature < narrowest) narrowest = feature;
+            if (narrowest <= 0 || feature < narrowest) {
+                narrowest = feature;
+                narrowestBox = conductors.at(c).outline.boundingRect();
+                narrowestOf = c;
+            }
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
         }
@@ -3589,6 +3611,8 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             narrowestByLayer[layer] = t.narrowest;
         if (t.narrowest > 0 && (narrowest <= 0 || t.narrowest < narrowest)) {
             narrowest = t.narrowest;
+            narrowestBox = conductors.at(t.conductor).outline.boundingRect();
+            narrowestOf = t.conductor;
             finest = t.acrossCell;
             acrossThere = t.across > 0 ? t.across : perFeature;
         }
@@ -3604,6 +3628,27 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                           .arg(acrossThere).arg(narrowest, 0, 'g', 4).arg(finest, 0, 'g', 3)
                           .arg(strips > 0 ? tr(", up to %1 times as long along a straight strip").arg(how.stretch, 0, 'g', 3)
                                           : QString());
+    // A part far narrower than the conductor it is of - a sliver a Boolean
+    // operation or an import left - sets the cells of the whole mesh: a
+    // spike 10 nm wide on a strip 20 µm wide made its 326 cells 17,035, and
+    // the note named no place to look. Said, with where it is.
+    if (across > 0 && narrowest > 0 && narrowestOf >= 0) {
+        const double whole = conductorWidthOf(conductors.at(narrowestOf).outline);
+        if (whole > kSliverRatio * narrowest) {
+            const QString w = tr("The narrowest part, %1 µm across in x %2 to %3, y %4 to %5 µm on %6, is %7 times narrower than its "
+                                 "conductor (%8 µm across), and its cells, %9 µm, set the whole mesh's: a sliver a Boolean operation "
+                                 "or an import left? Widen or remove it, or ask for fewer cells across a conductor.")
+                                  .arg(narrowest, 0, 'g', 3)
+                                  .arg(narrowestBox.left(), 0, 'g', 6).arg(narrowestBox.right(), 0, 'g', 6)
+                                  .arg(narrowestBox.top(), 0, 'g', 6).arg(narrowestBox.bottom(), 0, 'g', 6)
+                                  .arg(conductors.at(narrowestOf).layer)
+                                  .arg(whole / narrowest, 0, 'f', 0)
+                                  .arg(whole, 0, 'g', 3)
+                                  .arg(finest, 0, 'g', 3);
+            mesh.lines << w;
+            mesh.warnings << w;
+        }
+    }
     if (how.edges) mesh.lines << tr("The outermost cells of each conductor's sides are half as wide, where its charge "
                                     "crowds.");
     mesh.facing = facing;
@@ -4379,6 +4424,33 @@ Thickened thickened(const Stack& given, const QList<Conductor>& conductors, cons
         out.bottomOf.insert(int(out.mesh.cells.size()), c);
         out.mesh.cells << top;
     }
+    // (Whether a point is in a cell of the mesh's own on \a layer: the cells
+    //  bucketed on a grid of their largest side.)
+    double bucket = 0;
+    for (int c = 0; c < out.cells; ++c) {
+        const QRectF box = mesh.cells.at(c).outline.boundingRect();
+        bucket = std::max(bucket, std::max(box.width(), box.height()));
+    }
+    bucket = std::max(bucket, 1e-9);
+    const auto keyOf = [bucket](double x, double y) {
+        return (qint64(std::floor(x / bucket)) << 32) ^ (qint64(std::floor(y / bucket)) & 0xffffffffLL);
+    };
+    QHash<qint64, QList<int>> buckets;
+    for (int c = 0; c < out.cells; ++c) {
+        const QRectF box = mesh.cells.at(c).outline.boundingRect();
+        for (qint64 i = qint64(std::floor(box.left() / bucket)); i <= qint64(std::floor(box.right() / bucket)); ++i)
+            for (qint64 j = qint64(std::floor(box.top() / bucket)); j <= qint64(std::floor(box.bottom() / bucket)); ++j)
+                buckets[(i << 32) ^ (j & 0xffffffffLL)] << c;
+    }
+    const auto inCell = [&](const QPointF& at, const QString& layer, int besides) {
+        for (const int c : buckets.value(keyOf(at.x(), at.y()))) {
+            const MeshCell& other = mesh.cells.at(c);
+            if (c != besides && other.layer == layer && other.outline.boundingRect().contains(at)
+                && other.outline.containsPoint(at, Qt::OddEvenFill))
+                return true;
+        }
+        return false;
+    };
     for (int c = 0; c < out.cells; ++c) {
         const MeshCell& cell = mesh.cells.at(c);
         const Layer* metal = stack.named(cell.layer);
@@ -4394,17 +4466,24 @@ Thickened thickened(const Stack& given, const QList<Conductor>& conductors, cons
             const QPointF middle = (a + b) / 2;
             if (outline.containsPoint(middle + outward * (1e-3 * length), Qt::OddEvenFill)) outward = -outward;
             const QPointF probe = middle + outward * (1e-4 * size);
+            // A side another cell of its layer is beyond is no edge: the
+            // mesh's own cells say so, not the drawn outline. (A curve's
+            // corners are moved by up to its tolerance, its cells' sides
+            // within the drawn outline by as much, and taken as covered by
+            // it: a disc in a ring 3 µm thick stood walls along 511 µm of
+            // their 804.)
+            const auto inside = [&](const QList<Conductor>& shapes) {
+                for (const Conductor& shape : shapes)
+                    if (shape.layer == cell.layer && shape.outline.boundingRect().contains(probe)
+                        && shape.outline.containsPoint(probe, Qt::OddEvenFill))
+                        return true;
+                return false;
+            };
             // (Of the conductors whole on a plane of symmetry: the cut along
-            //  it is no edge, and walls stood along it - a 50 µm metal's
-            //  half 8e-4 off the whole in its series reactance.)
-            bool covered = false;
-            for (const Conductor& shape : whole != nullptr ? *whole : conductors)
-                if (shape.layer == cell.layer && shape.outline.boundingRect().contains(probe)
-                    && shape.outline.containsPoint(probe, Qt::OddEvenFill)) {
-                    covered = true;
-                    break;
-                }
-            if (covered) continue;
+            //  it is no edge - beyond it the whole and none of the half -,
+            //  and walls stood along it took a 50 µm metal's half 8e-4 off
+            //  the whole in its series reactance.)
+            if (inCell(probe, cell.layer, c) || (whole != nullptr && inside(*whole) && !inside(conductors))) continue;
             double deep = 0;   // (how far the cell reaches in from that side)
             for (const QPointF& p : outline) deep = std::max(deep, -((p - a).x() * outward.x() + (p - a).y() * outward.y()));
             const QPointF in = -outward * (0.1 * deep);
