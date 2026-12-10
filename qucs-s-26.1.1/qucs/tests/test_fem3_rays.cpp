@@ -10,9 +10,15 @@
  *                      linear light elliptical; a cylinder's round wall
  *                      refracting as a circle, not its mesh; Beer-Lambert's
  *                      absorption and its power density's integral; a
- *                      graded index bending a ray on its catenary; a point
+ *                      graded index bending a ray on its catenary, its
+ *                      optical path the integral of n ds, entered and left
+ *                      through air its polarization kept across it; a point
  *                      shining alike every way, a sixth of it on a cube's
- *                      face; rays from a face; what is refused
+ *                      face; rays from a face, evenly over it; a Gaussian
+ *                      beam's spot; each wavelength its own index and the
+ *                      release's whole power; a material's κ; a stopping
+ *                      detector; many levels not stopping a ray, reflections
+ *                      counted; a snapshot's rays its own; what is refused
  *
  * This file is part of Qucs-S.
  *
@@ -97,11 +103,12 @@ void addCylinder(Model& m, const QString& label, double x, double y, double r, d
     m.add(m.geometry().tag, n);
 }
 
-void addMaterial(Model& m, const QString& label, double n, const QStringList& on)
+void addMaterial(Model& m, const QString& label, double n, const QStringList& on, double kappa = 0)
 {
     Node mat = m.make(QStringLiteral("material"));
     mat.label = label;
     mat.props.insert(QStringLiteral("n"), num(n));
+    if (kappa != 0) mat.props.insert(QStringLiteral("kappa"), num(kappa));
     mat.props.insert(QStringLiteral("selection"), objects(on));
     m.add(m.materials().tag, mat);
 }
@@ -406,6 +413,16 @@ private slots:
         const std::vector<RayPath3> paths = rayPaths3(sol.fields().front());
         QCOMPARE(paths.size(), std::size_t(1));
         QCOMPARE(paths[0].points.size(), std::size_t(5));
+        // (Each total reflection an interaction: at most 2, the ray stopped
+        // after its second - its start and two floors.)
+        m.find(tag)->props.insert(QStringLiteral("maxinteractions"), 2);
+        const Solved two = solve(m);
+        QVERIFY2(two.error.isEmpty(), qPrintable(two.error));
+        const std::vector<RayPath3> cut = rayPaths3(two.s().fields().front());
+        QCOMPARE(cut.size(), std::size_t(1));
+        qInfo("at most 2 interactions: %d points, status %d", int(cut[0].points.size()), cut[0].status);
+        QCOMPARE(int(cut[0].points.size()), 3);
+        QCOMPARE(cut[0].status, 0);
     }
 
     /// A ray through a glass cylinder (a round wall, its plan an arc) at
@@ -453,7 +470,7 @@ private slots:
     {
         const double L = 3e-3, lambda = 1e-6, alpha = 1 / L;
         const double kappa = alpha * lambda / (4 * M_PI);
-        Model m = model3d(1);
+        Model m = model3d(0.5);
         addBox(m, QStringLiteral("air"), 0, 10, -5, 5, -5, 5);
         addBox(m, QStringLiteral("block"), 3, 6, -5, 5, -5, 5);
         addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air"), QStringLiteral("block")});
@@ -493,15 +510,21 @@ private slots:
         QVERIFY2(q.isValid(), qPrintable(q.error()));
         const Space3& sp = *sol.fields().front().space;
         PointEvaluator3 ev(sol);
-        double integral = 0;
+        double integral = 0, moment = 0;
         for (int el = 0; el < sp.elements(); ++el) {
             if (t.domains[std::size_t(sol.mesh().domain[std::size_t(el)])].owner != owner) continue;
             for (const auto& p : prismRule(2, 2).points) {
                 const Space3::Map mp = sp.map(el, p[0], p[1], p[2]);
                 ev.at(el, p[0], p[1], p[2], mp.x);
                 integral += p[3] * std::abs(mp.det) * ev.eval(q);
+                moment += p[3] * std::abs(mp.det) * ev.eval(q) * mp.x.x;
             }
         }
+        // (Its spread along the rays: where it is absorbed, by power, 1/α -
+        // L e^-αL/(1 - e^-αL) into the block.)
+        const double depth = moment / integral - 3e-3, wantDepth = 1 / alpha - L * std::exp(-alpha * L) / (1 - std::exp(-alpha * L));
+        qInfo("absorbed %.6g mm into the block by power (Beer-Lambert %.6g mm)", depth * 1e3, wantDepth * 1e3);
+        QVERIFY(std::abs(depth - wantDepth) < 0.02e-3);
         qInfo("absorbed %.12g (Beer-Lambert %.12g), ∫Q dV %.12g W, through %.12g", pabs, absorbed, integral,
               global(sol, tag + QStringLiteral(".P_front")));
         QVERIFY(std::abs(pabs - absorbed) < 1e-9);
@@ -539,9 +562,14 @@ private slots:
         const Solution3& sol = sv.s();
         const double x = 9.5e-3, z = n0 / g * (std::cosh(g * x / n0) - 1);
         const double got = global(sol, tag + QStringLiteral(".z_end"));
-        qInfo("bent %.9g mm (catenary %.9g mm)", got * 1e3, z * 1e3);
+        // (Its optical path ∫ n ds: n cos θ = n0 along it, n = n0 cosh(g x/n0),
+        // ds = cosh(g x/n0) dx.)
+        const double opl = n0 * (x / 2 + n0 / (4 * g) * std::sinh(2 * g * x / n0));
+        qInfo("bent %.9g mm (catenary %.9g mm), its optical path %.12g mm (%.12g)", got * 1e3, z * 1e3, global(sol, tag + QStringLiteral(".opl_end")) * 1e3,
+              opl * 1e3);
         QCOMPARE(global(sol, tag + QStringLiteral(".N_end")), 1.0);
         QVERIFY(std::abs(got - z) < 1e-3 * z);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".opl_end")) - opl) < 2e-8);
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".y_end"))) < 1e-12);
     }
 
@@ -605,6 +633,245 @@ private slots:
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".P_far")) - 1) < 1e-12);
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".y_far")) - 1e-3) < 0.05e-3);
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".z_far")) - 1e-3) < 0.05e-3);
+        // (Evenly over the face's 6 by 4 mm: its rms about the middle
+        // √((6² + 4²)/12).)
+        const double rms = global(sol, tag + QStringLiteral(".rms_far")), want = std::sqrt((36.0 + 16.0) / 12) * 1e-3;
+        qInfo("far: rms %.6g mm (evenly %.6g)", rms * 1e3, want * 1e3);
+        QVERIFY(std::abs(rms - want) < 0.01 * want);
+    }
+
+    /// A Gaussian beam, waist 1 mm, cut at 2 mm: its spot's rms the truncated
+    /// e^(-2r²/w²)'s, √(1/a - R² e^(-aR²)/(1 - e^(-aR²))), a = 2/w².
+    void aGaussianBeamsSpot()
+    {
+        Model m = model3d(2);
+        addBox(m, QStringLiteral("air"), 0, 10, -5, 5, -5, 5);
+        addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air")});
+        const QString tag = addRays(m);
+        addBeam(m, tag, triple(1, 0, 0), triple(1, 0, 0), 2, 4000);
+        for (Node& c : m.find(tag)->children)
+            if (c.type == QLatin1String("rays/beam")) {
+                c.props.insert(QStringLiteral("profile"), QStringLiteral("gaussian"));
+                c.props.insert(QStringLiteral("waist"), QStringLiteral("1[mm]"));
+            }
+        addDetector(m, tag, QStringLiteral("screen"), plane("x", 10));
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const double a = 2.0, R2 = 4.0;   // (mm)
+        const double want = std::sqrt(1 / a - R2 * std::exp(-a * R2) / (1 - std::exp(-a * R2))) * 1e-3;
+        const double rms = global(sv.s(), tag + QStringLiteral(".rms_screen"));
+        qInfo("a Gaussian beam's spot: rms %.7g mm (the truncated Gaussian's %.7g)", rms * 1e3, want * 1e3);
+        QVERIFY(std::abs(rms - want) < 2e-4 * want);
+        QVERIFY(std::abs(global(sv.s(), tag + QStringLiteral(".P_screen")) - 1) < 1e-12);
+    }
+
+    /// Two wavelengths through a dispersive slab at 30° (n = 1.5 + 0.004
+    /// µm²/λ0²): each its own index - the screen's centroid the exits'
+    /// power-weighted mean, its optical path too -, each the release's
+    /// whole power.
+    void eachWavelengthItsOwnIndex()
+    {
+        const double theta = 30 * M_PI / 180, c = std::cos(theta), s = std::sin(theta);
+        Model m = model3d();
+        addBox(m, QStringLiteral("air"), 0, 10, -20, 20, -20, 20);
+        addBox(m, QStringLiteral("glass"), 3, 6, -20, 20, -20, 20);
+        addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air"), QStringLiteral("glass")});
+        const QString tag = addRays(m, false);
+        Node medium = m.make(QStringLiteral("rays/medium"));
+        medium.props.insert(QStringLiteral("selection"), objects({QStringLiteral("glass")}));
+        medium.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+        medium.props.insert(QStringLiteral("n"), QStringLiteral("1.5 + 0.004[um^2]/lambda0^2"));
+        m.add(tag, medium);
+        addBeam(m, tag, triple(1, 0, -10), triple(c, 0, s));
+        for (Node& b : m.find(tag)->children)
+            if (b.type == QLatin1String("rays/beam")) b.props.insert(QStringLiteral("lambda0"), QStringLiteral("0.5[um], 1[um]"));
+        addDetector(m, tag, QStringLiteral("out"), plane("x", 10));
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Solution3& sol = sv.s();
+        double P = 0, Pz = 0, Popl = 0;
+        for (double lam : {0.5, 1.0}) {
+            const double n = 1.5 + 0.004 / (lam * lam);
+            const double tt = std::asin(s / n);
+            const auto [Rs, Rp] = fresnel(1, n, theta);
+            const double through = 0.5 * ((1 - Rs) * (1 - Rs) + (1 - Rp) * (1 - Rp));
+            const double z = -10e-3 + (6 * std::tan(theta) + 3 * std::tan(tt)) * 1e-3;
+            const double opl = (6 / c + 3 * n / std::cos(tt)) * 1e-3;
+            P += through;
+            Pz += through * z;
+            Popl += through * opl;
+        }
+        qInfo("two wavelengths: power in %.12g, out %.12g (%.12g), z %.12g mm (%.12g)", global(sol, tag + QStringLiteral(".Pin")),
+              global(sol, tag + QStringLiteral(".P_out")), P, global(sol, tag + QStringLiteral(".z_out")) * 1e3, Pz / P * 1e3);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".Pin")) - 2) < 1e-12);
+        QCOMPARE(global(sol, tag + QStringLiteral(".N_out")), 2.0);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".P_out")) - P) < 1e-12);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".z_out")) - Pz / P) < 1e-12);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".opl_out")) - Popl / P) < 1e-12);
+        // (Its paths: each wavelength its own.)
+        const std::vector<RayPath3> paths = rayPaths3(sol.fields().front());
+        QCOMPARE(paths.size(), std::size_t(2));
+        QVERIFY(std::abs(paths[0].lambda - paths[1].lambda) > 0.4e-6);
+    }
+
+    /// A block of a material whose κ is its own (no Medium Properties): its
+    /// power absorbed Beer-Lambert's.
+    void aMaterialsKappaAbsorbs()
+    {
+        const double L = 3e-3, lambda = 1e-6, alpha = 1 / L;
+        Model m = model3d(1);
+        addBox(m, QStringLiteral("air"), 0, 10, -5, 5, -5, 5);
+        addBox(m, QStringLiteral("block"), 3, 6, -5, 5, -5, 5);
+        addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air")});
+        addMaterial(m, QStringLiteral("Dark"), 1, {QStringLiteral("block")}, alpha * lambda / (4 * M_PI));
+        const QString tag = addRays(m);
+        addBeam(m, tag, triple(1, 0, 0), triple(1, 0, 0));
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const double pabs = global(sv.s(), tag + QStringLiteral(".Pabs"));
+        qInfo("a material's kappa: absorbed %.12g (Beer-Lambert %.12g)", pabs, 1 - std::exp(-alpha * L));
+        QVERIFY(std::abs(pabs - (1 - std::exp(-alpha * L))) < 1e-6);
+    }
+
+    /// A graded block (n = 1.5 + 20 z/m) between air on either side, entered
+    /// along x at z = 0 and left at an angle, E along z: in at Fresnel's
+    /// 0.96, its catenary, out at Fresnel's p transmittance there (E turned
+    /// with the ray across the block, p still), on through the air as Snell
+    /// says.
+    void aGradedBlockEnteredAndLeft()
+    {
+        const double n0 = 1.5, g = 20, X = 9e-3;
+        Model m = model3d(1);
+        addBox(m, QStringLiteral("air"), 0, 12, -5, 5, -5, 5);
+        addBox(m, QStringLiteral("block"), 1, 10, -5, 5, -5, 5);
+        addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air")});
+        addMaterial(m, QStringLiteral("Glass"), n0, {QStringLiteral("block")});
+        const QString tag = addRays(m, false);
+        Node medium = m.make(QStringLiteral("rays/medium"));
+        medium.props.insert(QStringLiteral("selection"), objects({QStringLiteral("block")}));
+        medium.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+        medium.props.insert(QStringLiteral("n"), QStringLiteral("%1 + %2[1/m]*z").arg(num(n0), num(g)));
+        m.add(tag, medium);
+        addBeam(m, tag, triple(0.5, 0, 0), triple(1, 0, 0), 0, 1, triple(0, 0, 1));
+        addDetector(m, tag, QStringLiteral("screen"), plane("x", 12));
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Solution3& sol = sv.s();
+        const double u = g * X / n0, ze = n0 / g * (std::cosh(u) - 1), ne = n0 * std::cosh(u);
+        const double si = std::tanh(u), ci = 1 / std::cosh(u), st = ne * si, ct = std::sqrt(1 - st * st);
+        const double rp = (1 * ci - ne * ct) / (1 * ci + ne * ct);
+        const double in = 1 - std::pow((n0 - 1) / (n0 + 1), 2), want = in * (1 - rp * rp);
+        const double zWant = ze + 2e-3 * st / ct;
+        const double P = global(sol, tag + QStringLiteral(".P_screen")), z = global(sol, tag + QStringLiteral(".z_screen"));
+        qInfo("a graded block entered and left: power %.9g (Fresnel's %.9g), z %.9g mm (%.9g), dop %.9g", P, want, z * 1e3, zWant * 1e3,
+              global(sol, tag + QStringLiteral(".dop_screen")));
+        QCOMPARE(global(sol, tag + QStringLiteral(".N_screen")), 1.0);
+        QVERIFY(std::abs(P - want) < 1e-5);
+        QVERIFY(std::abs(z - zWant) < 1e-3 * zWant);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".dop_screen")) - 1) < 1e-9);
+    }
+
+    /// A detector that stops the rays across the middle (a face between
+    /// two domains alike): nothing beyond it; one that lets them by: all of
+    /// it beyond too.
+    void aStoppingDetectorStops()
+    {
+        for (bool stopping : {true, false}) {
+            Model m = model3d(2);
+            addBox(m, QStringLiteral("a"), 0, 5, -5, 5, -5, 5);
+            addBox(m, QStringLiteral("b"), 5, 10, -5, 5, -5, 5);
+            addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("a"), QStringLiteral("b")});
+            const QString tag = addRays(m);
+            addBeam(m, tag, triple(1, 0, 0), triple(1, 0, 0), 2, 20);
+            addDetector(m, tag, QStringLiteral("mid"), plane("x", 5), stopping);
+            addDetector(m, tag, QStringLiteral("far"), plane("x", 10));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Solution3& sol = sv.s();
+            qInfo("a detector %s: mid %.12g W, far %.12g W", stopping ? "stopping" : "letting by", global(sol, tag + QStringLiteral(".P_mid")),
+                  global(sol, tag + QStringLiteral(".P_far")));
+            QVERIFY(std::abs(global(sol, tag + QStringLiteral(".P_mid")) - 1) < 1e-12);
+            QCOMPARE(global(sol, tag + QStringLiteral(".N_far")), stopping ? 0.0 : 20.0);
+            QVERIFY(std::abs(global(sol, tag + QStringLiteral(".P_far")) - (stopping ? 0.0 : 1.0)) < 1e-12);
+        }
+    }
+
+    /// A ray up through air beside 50 thin plates - 100 levels - meets
+    /// nothing but the top: not stopped by the most interactions (100),
+    /// which counts what it is reflected or split at. Between two mirrors
+    /// it is stopped after that many reflections.
+    void manyLevelsDoNotStopARay()
+    {
+        {
+            Model m = model3d(2);
+            addBox(m, QStringLiteral("air"), 0, 10, 0, 10, 0, 102);
+            QStringList plates;
+            for (int k = 0; k < 50; ++k) {
+                const QString name = QStringLiteral("plate%1").arg(k);
+                addBox(m, name, 6, 9, 0, 10, 2 * k + 0.5, 2 * k + 1.5);
+                plates << name;
+            }
+            addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air")});
+            addMaterial(m, QStringLiteral("Glass"), nGlass, plates);
+            const QString tag = addRays(m);
+            addBeam(m, tag, triple(2, 5, 0.2), triple(0, 0, 1));
+            addDetector(m, tag, QStringLiteral("top"), plane("z", 102));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            QVERIFY(sv.s().topology().levels.size() >= 100);
+            const std::vector<RayPath3> paths = rayPaths3(sv.s().fields().front());
+            QCOMPARE(paths.size(), std::size_t(1));
+            qInfo("up beside 50 plates (%d levels): at the top %g ray, %.12g W; its path %d points, its end at z %.6g mm, status %d",
+                  int(sv.s().topology().levels.size()), global(sv.s(), tag + QStringLiteral(".N_top")), global(sv.s(), tag + QStringLiteral(".P_top")),
+                  int(paths[0].points.size()), paths[0].points.back()[2] * 1e3, paths[0].status);
+            QCOMPARE(global(sv.s(), tag + QStringLiteral(".N_top")), 1.0);
+            QVERIFY(std::abs(global(sv.s(), tag + QStringLiteral(".P_top")) - 1) < 1e-12);
+        }
+        {
+            Model m = model3d(2);
+            addBox(m, QStringLiteral("air"), 0, 10, -5, 5, -5, 5);
+            addMaterial(m, QStringLiteral("Air"), 1, {QStringLiteral("air")});
+            const QString tag = addRays(m);
+            m.find(tag)->props.insert(QStringLiteral("maxinteractions"), 7);
+            addBeam(m, tag, triple(5, 0, 0), triple(1, 0, 0));
+            for (double x : {0.0, 10.0}) {
+                Node mirror = m.make(QStringLiteral("rays/mirror"));
+                mirror.props.insert(QStringLiteral("selection"), plane("x", x));
+                mirror.props.insert(QStringLiteral("R"), QStringLiteral("1"));
+                m.add(tag, mirror);
+            }
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const std::vector<RayPath3> paths = rayPaths3(sv.s().fields().front());
+            QCOMPARE(paths.size(), std::size_t(1));
+            qInfo("between two mirrors, at most 7: %d points, status %d", int(paths[0].points.size()), paths[0].status);
+            // (Its start and its 7 reflections.)
+            QCOMPARE(int(paths[0].points.size()), 8);
+            QCOMPARE(paths[0].status, 0);
+        }
+    }
+
+    /// A snapshot's rays its own: two snapshots - the rays, then none -
+    /// each selected gives back its own.
+    void snapshotsKeepTheirRays()
+    {
+        QString tag;
+        Model m = slabInAir(6, &tag, false);
+        addBeam(m, tag, triple(1, 0, 0), triple(1, 0, 0));
+        Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        Solution3& sol = *sv.r.solution;
+        const std::size_t traced = rayPaths3(sol.fields().front()).size();
+        QVERIFY(traced > 0);
+        sol.addSnapshot();
+        sol.fields().front().extra.clear();
+        sol.addSnapshot();
+        sol.select(0);
+        QCOMPARE(rayPaths3(sol.fields().front()).size(), traced);
+        sol.select(1);
+        QCOMPARE(rayPaths3(sol.fields().front()).size(), std::size_t(0));
+        sol.select(0);
+        QCOMPARE(rayPaths3(sol.fields().front()).size(), traced);
     }
 
     /// What is refused: s or p light (a plane's) in 3D, a direction of

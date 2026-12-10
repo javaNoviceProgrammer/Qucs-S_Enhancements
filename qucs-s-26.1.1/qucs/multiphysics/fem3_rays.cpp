@@ -47,6 +47,9 @@ namespace {
 using cd = std::complex<double>;
 const double NaN = std::numeric_limits<double>::quiet_NaN();
 const double Inf = std::numeric_limits<double>::infinity();
+/// A ray's plain crossings at most (its length bounds it too): what a ray
+/// caught going nowhere - on an edge, by a step of nought - meets.
+constexpr int MaxCrossings = 1000000;
 
 double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 Vec3 cross(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
@@ -751,7 +754,12 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
         Vec3 p, d;
         Polarization pol;
         double opl = 0, length = 0;
-        int pd = -1, k = -1, interactions = 0;
+        // (Its interactions - where it is reflected or split, at a mirror,
+        // an index step, a coating - against the physics' most; its plain
+        // crossings - a level or a wall with the same index each side, a
+        // detector that lets it by - apart, against a bound of their own: a
+        // ray up beside many layers not stopped short by them.)
+        int pd = -1, k = -1, interactions = 0, crossings = 0;
     };
     std::vector<Ray> stack;
     Ray first;
@@ -792,11 +800,11 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                 status = 4;
                 break;
             }
-            if (ray.interactions >= a_maxInteractions || ray.length >= a_maxLength) {
+            if (ray.interactions >= a_maxInteractions || ray.crossings >= MaxCrossings || ray.length >= a_maxLength) {
                 status = 0;
                 break;
             }
-            if ((ray.interactions & 63) == 63 && stop()) {
+            if (((ray.interactions + ray.crossings) & 63) == 63 && stop()) {
                 status = 0;
                 break;
             }
@@ -914,7 +922,7 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
             }
             ray.length += travelled;
             mark();
-            ++ray.interactions;
+            ++ray.crossings;
             // Into the next cell: across a level, or a wall.
             int npd = ray.pd, nk = ray.k, face = -1;
             if (exit.floor) {
@@ -993,6 +1001,7 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
             if (rule.kind == Rule::Mirror) {
                 // (A perfect conductor's: E's tangent reversed - rs -1, rp +1
                 // with p = k × s on each side.)
+                ++ray.interactions;
                 const double r = std::sqrt(rule.reflectance);
                 out.absorbedWalls += ray.pol.power() * (1 - rule.reflectance);
                 ray.pol = through(-r, r, 1);
@@ -1017,6 +1026,7 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                 ray.k = nk;
                 continue;
             }
+            ++ray.interactions;
             const double eta = n1 / n2;
             const double sin2t = eta * eta * (1 - cosi * cosi);
             if (sin2t >= 1) {
