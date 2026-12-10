@@ -5742,6 +5742,32 @@ private slots:
         rf::SolveJob fiveLoopJob, fiveWaveJob;
         const rf::ModelSolution fiveLoop = rf::solveModel(fiveLoopJob, *fiveModel, none, QString(), QDir::tempPath(), quasi);
         const rf::ModelSolution fiveWave = rf::solveModel(fiveWaveJob, *fiveModel, none, QString(), QDir::tempPath(), wave);
+        // On pads of a metal with no thickness, a sheet: the wire is laid
+        // as on any, its R the full wave's. (The stack's "M1 has no
+        // thickness" kept its layers out: the wire left out without a word
+        // but that its layers were none of the stack's, the pads solved
+        // apart - the loop "in pieces that nothing joins", the full wave's
+        // series R infinite.)
+        {
+            QByteArray sheet = json;
+            sheet.replace(R"("model": "sheet", "sigma": "4.1e7", "thickness": "10[um]")", R"("model": "sheet", "sigma": "4.1e7", "thickness": "0")");
+            QVERIFY(sheet != json);
+            const std::optional<rf::Model> sheetModel = rf::Model::fromJson(sheet, &error);
+            QVERIFY2(sheetModel.has_value(), qPrintable(error));
+            QVERIFY(says(sheetModel->stack().problems, "M1 has no thickness"));
+            rf::SolveJob sheetLoopJob, sheetWaveJob;
+            const rf::ModelSolution sheetLoop = rf::solveModel(sheetLoopJob, *sheetModel, none, QString(), QDir::tempPath(), quasi);
+            QVERIFY2(sheetLoop.inductance != nullptr && sheetLoop.inductance->ok(),
+                     qPrintable(sheetLoop.problem + (sheetLoop.inductance ? sheetLoop.inductance->problems.join(' ') : QString())));
+            const rf::ModelSolution sheetWave = rf::solveModel(sheetWaveJob, *sheetModel, none, QString(), QDir::tempPath(), wave);
+            QVERIFY2(sheetWave.wave != nullptr && sheetWave.wave->ok(), qPrintable(sheetWave.problem));
+            const auto& ss = sheetWave.wave->s.at(0);
+            const Complex sheetSeries = 50.0 * ((1.0 + ss.at(0).at(0)) * (1.0 + ss.at(1).at(1)) - ss.at(0).at(1) * ss.at(1).at(0)) / (2.0 * ss.at(0).at(1));
+            QVERIFY2(std::isfinite(sheetSeries.real()) && std::abs(sheetLoop.inductance->rDc / sheetSeries.real() - 1) < 0.02,
+                     qPrintable(QStringLiteral("the loop's R %1 Ohm, the full wave's at 0 Hz %2").arg(sheetLoop.inductance->rDc).arg(sheetSeries.real())));
+            for (const QString& w : std::as_const(sheetLoop.mesh->warnings))
+                QVERIFY2(!w.contains(QStringLiteral("is no layer of the stack")), qPrintable(w));
+        }
         for (const rf::ModelSolution* s : {&fiveLoop, &fiveWave}) {
             // (A loop alone's refusal is its inductance's, as the tab shows it.)
             const QString said = s->problem + (s->inductance ? s->inductance->problems.join(QLatin1Char(' ')) : QString());

@@ -382,6 +382,47 @@ void TestRf25StackDrawing::aLayerThatEndsIsDrawnWhereItIs()
     };
     QVERIFY(says(s));
     QVERIFY(!says(flat));
+    // In room of its own under the scale: over every level, shape and
+    // other line of words, and as far above the drawing's top as the scale
+    // is where nothing ends. (With no room made, it overlapped nothing,
+    // the top layer's words 2 pt under it where the scale has 13.)
+    const auto textOf = [](const StackSheet& sheet, const QString& start) -> const StackSheet::Text* {
+        for (const StackSheet::Text& t : sheet.pages.first().texts)
+            if (t.text.startsWith(start)) return &t;
+        return nullptr;
+    };
+    const StackSheet::Text* note = textOf(s, QStringLiteral("Shaded: a layer there only inside its shapes"));
+    QVERIFY(note != nullptr);
+    for (const StackSheet::Text& t : page.texts)
+        if (&t != note) QVERIFY2(!t.rect.intersects(note->rect), qPrintable(t.text));
+    for (const StackSheet::Line& l : page.lines)
+        QVERIFY2(std::min(l.line.y1(), l.line.y2()) >= note->rect.bottom(),
+                 qPrintable(QStringLiteral("a line at %1, the note to %2").arg(std::min(l.line.y1(), l.line.y2())).arg(note->rect.bottom())));
+    for (const StackSheet::Shape& sh : page.shapes) QVERIFY2(sh.rect.top() >= note->rect.bottom(), qPrintable(sh.name));
+    const StackSheet::Text* topWords = textOf(s, d.top);
+    const StackSheet::Text* flatTop = textOf(flat, plain.top);
+    const StackSheet::Text* flatScale = textOf(flat, QStringLiteral("Lengths in"));
+    QVERIFY(topWords != nullptr && flatTop != nullptr && flatScale != nullptr);
+    QVERIFY2(topWords->rect.top() - note->rect.bottom() >= flatTop->rect.top() - flatScale->rect.bottom() - 1e-9,
+             qPrintable(QStringLiteral("%1 pt under the note, %2 under the scale where nothing ends")
+                            .arg(topWords->rect.top() - note->rect.bottom())
+                            .arg(flatTop->rect.top() - flatScale->rect.bottom())));
+    // Painted a pale blue, not the metals' grey: beside the metals, inside
+    // the region.
+    {
+        QImage image(int(kA4.width() * 2), int(kA4.height() * 2), QImage::Format_RGB32);
+        image.fill(Qt::white);
+        {
+            QPainter p(&image);
+            p.scale(2, 2);
+            paintStackPage(p, page);
+        }
+        for (const int r : std::as_const(regions)) {
+            const QRectF& at = page.shapes.at(r).rect;
+            const QColor c(image.pixel(int((at.left() + 4) * 2), int(at.center().y() * 2)));
+            QVERIFY2(c.blue() - c.red() > 10 && c.lightness() > 200, qPrintable(c.name()));
+        }
+    }
     // The PDF says which, of the layers themselves.
     const StackWritten w = stackPdfOf(m, QStringLiteral("two"), QStringLiteral("a test"), {QStringLiteral("Ox2")});
     QVERIFY2(w.ok(), qPrintable(w.problems.join(' ')));

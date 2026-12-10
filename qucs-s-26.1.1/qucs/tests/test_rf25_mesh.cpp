@@ -1200,6 +1200,38 @@ private slots:
         for (rf::Layer& l : stack.layers)
             if (l.name == QLatin1String("M1")) l.twoSheets = false;
         QVERIFY(rf::wallGapsOf(rf::thickened(stack, strips, mesh), 1e-6).isEmpty());
+        // Walls stand along every side a cell of the metal's own layer does
+        // not cover: another layer's strip just past a side, above it in
+        // the stack, leaves that side's wall standing.
+        {
+            rf::Model two = stacked();
+            rf::Node& ild2 = add(two.stackNode(), "rf_dielectric", QStringLiteral("d2"), QStringLiteral("ILD2"));
+            set(ild2, "thickness", QStringLiteral("1[um]"));
+            set(ild2, "epsr", QStringLiteral("4"));
+            rf::Node& m2 = add(two.stackNode(), "rf_metal", QStringLiteral("m2"), QStringLiteral("M2"));
+            set(m2, "thickness", QStringLiteral("0.6[um]"));
+            rf::Stack layered = two.stack();
+            QVERIFY2(layered.ok(), qPrintable(layered.problems.join(" | ")));
+            for (rf::Layer& l : layered.layers)
+                if (l.name == QLatin1String("M1")) {
+                    l.thickness = 1e-6;
+                    l.twoSheets = true;
+                }
+            const auto wallLength = [&](const QList<rf::Conductor>& shapes) {
+                const rf::Thickened t = rf::thickened(layered, shapes, rf::meshOf(shapes, how, layered, 30e9));
+                double along = 0;
+                for (auto it = t.wallOn.cbegin(); it != t.wallOn.cend(); ++it) {
+                    const QPolygonF& o = t.mesh.cells.at(it.key()).outline;
+                    along += std::hypot(o.at(1).x() - o.at(0).x(), o.at(1).y() - o.at(0).y());
+                }
+                return along;
+            };
+            const rf::Conductor strip = on(QStringLiteral("M1"), 0, 0, 40, 10);
+            const double alone = wallLength({strip});
+            const double beside = wallLength({strip, on(QStringLiteral("M2"), 0, 10, 40, 10)});
+            QVERIFY2(std::abs(alone - 100) < 1e-6 && std::abs(beside - alone) < 1e-6,
+                     qPrintable(QStringLiteral("walls along %1 um alone, %2 um beside M2's strip, of 100").arg(alone).arg(beside)));
+        }
     }
 
     // As many across as asked - or as many as the solver takes, said: a

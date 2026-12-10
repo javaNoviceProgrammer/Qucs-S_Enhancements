@@ -2364,6 +2364,9 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
 
     QList<double> crowding;
     const QHash<int, QList<ChargePart>>& charges_ = charges;   // (the cells' parts: the solve's own "charges" are its answer)
+    // The most iterations GMRES takes for each net: the build's, else as
+    // the control asks - the vacuum's solve its own where it asks that.
+    int mostIterations = control != nullptr && control->mostIterations > 0 ? control->mostIterations : 3000;
     // Past the dense limit: P held compressed - its far blocks of low rank by
     // adaptive cross approximation (rf25_fast.h), its near ones dense -, and
     // each net's charge found by GMRES, preconditioned by the near field's
@@ -2484,7 +2487,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             const VectorC b = heldAt.col(c).cast<Complex>();
             VectorC x = VectorC::Zero(size);
             const Gmres g = gmres(apply, precondition, b, x, 1e-8, 80,
-                                  control != nullptr && control->mostIterations > 0 ? control->mostIterations : 3000, stop);
+                                  mostIterations, stop);
             if (g.stopped) {
                 out.problems << tr("Stopped.");
                 return false;
@@ -2624,6 +2627,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     out.conditionHint = solve(fromStack, &out.maxwell, &crowding, true);
     if (stopped() || unsolved(out.maxwell)) return out;
     if (control != nullptr) control->at(ExtractControl::Vacuum);
+    if (control != nullptr && control->mostVacuumIterations > 0) mostIterations = control->mostVacuumIterations;
     solve(fromVacuum, &out.maxwell0);
     if (stopped() || unsolved(out.maxwell0)) return out;
     out.crowding = crowding;

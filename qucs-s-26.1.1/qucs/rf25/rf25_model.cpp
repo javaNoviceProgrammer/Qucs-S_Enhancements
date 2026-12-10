@@ -1427,12 +1427,16 @@ Stack Model::stack() const
 
 Stack Model::solveStack() const
 {
-    // (Its bond wires' air slabs, metals and legs with it: rf25_bondwire.h.)
+    // (Its bond wires' air slabs, metals and legs with it: rf25_bondwire.h.
+    //  Laid on a stack whose values all read, whatever else it says - a
+    //  metal of no thickness is solved as a sheet: kept off a stack with
+    //  any problem, a wire on such pads was left out with no word of why.)
     Stack s = stack();
     QStringList unread;
     const QList<BondWire> wires = bondWiresOf(*this, &unread);
+    const bool read = s.unread.isEmpty();
     s.problems += unread;
-    if (!wires.isEmpty() && s.ok()) {
+    if (!wires.isEmpty() && read) {
         const BondWired bw = withBondWires(s, {}, wires);
         if (bw.ok()) s.layers = bw.stack.layers;
         else s.problems += bw.problems;
