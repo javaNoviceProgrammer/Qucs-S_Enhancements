@@ -2741,6 +2741,42 @@ private slots:
             const QStringList did = taken.value("what it did").toVariant().toStringList();
             QVERIFY2(did.join(QLatin1Char(' ')).contains(QStringLiteral("returning through T1: the loop is taken from the port to T1")),
                      qPrintable(did.join(QStringLiteral(" | "))));
+            // The same beside its full wave: the loop's L taken beside it,
+            // and which ends it took still said. (The port on the wire's
+            // corner, its facing given for the full wave.)
+            qucs_s::rf25::Model faced = through;
+            for (qucs_s::rf25::Node& p : faced.ports().children)
+                if (p.type == QLatin1String("rf_edge_port") && p.enabled) p.props.insert(QStringLiteral("facing"), QStringLiteral("-y"));
+            QVERIFY(put(ws + "/rf/faced.qrf25", faced.toJson()));
+            const QJsonObject waved = call("rf25_solve", {{"path", ws + "/rf/faced.qrf25"}, {"solver", "full_wave"},
+                                                          {"frequency", "1[GHz]"}, {"brief", true}}, 300000);
+            QVERIFY2(!failed(waved), qPrintable(text(waved)));
+            const QJsonObject besideWave = call("rf25_inductance", {{"path", ws + "/rf/faced.qrf25"}}, 300000);
+            QVERIFY2(!failed(besideWave), qPrintable(text(besideWave)));
+            const QStringList didBeside = json(besideWave).toObject().value("what it did").toVariant().toStringList();
+            QVERIFY2(didBeside.join(QLatin1Char(' ')).contains(QStringLiteral("the loop is taken from the port to T1")),
+                     qPrintable(didBeside.join(QStringLiteral(" | "))));
+            {
+                auto* tab = dynamic_cast<RF25Doc*>(app->getDoc());
+                QVERIFY(tab != nullptr && tab->fullWave() && tab->fullWave()->ok());
+            }
+            // A full wave that failed is not kept beside the loop: the loop
+            // in its place, its failure no longer said beside the loop's L.
+            qucs_s::rf25::Model refused = faced;
+            for (qucs_s::rf25::Node& p : refused.ports().children)
+                if (p.type == QLatin1String("rf_edge_port") && p.enabled) p.props.insert(QStringLiteral("returns"), QStringLiteral("T1, T1"));
+            QVERIFY(put(ws + "/rf/refused.qrf25", refused.toJson()));
+            const QJsonObject noWave = call("rf25_solve", {{"path", ws + "/rf/refused.qrf25"}, {"solver", "full_wave"},
+                                                           {"frequency", "1[GHz]"}}, 300000);
+            QVERIFY2(failed(noWave), qPrintable(text(noWave)));
+            const QJsonObject afterNoWave = call("rf25_inductance", {{"path", ws + "/rf/refused.qrf25"}}, 300000);
+            QVERIFY2(!failed(afterNoWave), qPrintable(text(afterNoWave)));
+            {
+                auto* tab = dynamic_cast<RF25Doc*>(app->getDoc());
+                QVERIFY(tab != nullptr);
+                QVERIFY2(!tab->fullWave() && tab->solveProblem().isEmpty() && tab->inductance() && tab->inductance()->ok(),
+                         qPrintable(tab->solveProblem()));
+            }
             // And rf25_solve's own L is the other quantity, of the
             // cross-section, which is nothing like the loop's.
             const QJsonObject line = json(call("rf25_solve", {{"path", ws + "/rf/wire.qrf25"}}, 300000)).toObject()
@@ -3513,6 +3549,9 @@ private slots:
             QVERIFY(!failed(call("open_document", {{"path", endedModel}})));
             auto* endedDoc = dynamic_cast<RF25Doc*>(app->getDoc());
             QVERIFY(endedDoc != nullptr && endedDoc->waitForLayout(60000));
+            // (Its layout processed too, which gives the substrate's shapes:
+            //  read alone, a loaded machine drew it before they were there.)
+            QTRY_VERIFY_WITH_TIMEOUT(endedDoc->processed() != nullptr && !endedDoc->isPreparing(), 60000);
             const QJsonObject drawn = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_stack.pdf"}});
             QVERIFY2(!failed(drawn), qPrintable(text(drawn)));
             const QString notes = QJsonDocument(json(drawn).toObject().value("notes").toArray()).toJson();

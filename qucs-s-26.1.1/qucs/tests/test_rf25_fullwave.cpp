@@ -1772,6 +1772,38 @@ private slots:
         QVERIFY(beside.loop);
         QCOMPARE(beside.inLayer, QStringLiteral("M1"));
         QCOMPARE(beside.outLayer, QStringLiteral("M1"));
+        // (A port between two metals neither of which the other port
+        //  reaches - M1 to M2, beside one up from the ground to M3 -: its
+        //  end on the metal it goes to, M2.)
+        for (const char* name : {"M2", "M3"}) {
+            QVERIFY(m.add(m.stackNode().tag, m.make(QStringLiteral("rf_dielectric"))) != nullptr);
+            rf::Node metal = m.make(QStringLiteral("rf_metal"));
+            metal.label = QString::fromLatin1(name);
+            QVERIFY(m.add(m.stackNode().tag, metal) != nullptr);
+        }
+        rf::Node across = m.make(QStringLiteral("rf_internal_port"));
+        across.label = QStringLiteral("P1");
+        across.props.insert(QStringLiteral("from"), QStringLiteral("M1"));
+        across.props.insert(QStringLiteral("to"), QStringLiteral("M2"));
+        across.props.insert(QStringLiteral("x"), QStringLiteral("0"));
+        across.props.insert(QStringLiteral("y"), QStringLiteral("5[um]"));
+        rf::Node up = m.make(QStringLiteral("rf_internal_port"));
+        up.label = QStringLiteral("P2");
+        up.props.insert(QStringLiteral("from"), QStringLiteral("ground"));
+        up.props.insert(QStringLiteral("to"), QStringLiteral("M3"));
+        up.props.insert(QStringLiteral("x"), QStringLiteral("90[um]"));
+        up.props.insert(QStringLiteral("y"), QStringLiteral("5[um]"));
+        ports->children.clear();
+        ports->children.push_back(across);
+        ports->children.push_back(up);
+        QStringList metals;
+        for (const rf::Layer& l : m.stack().layers)
+            if (l.kind == rf::Layer::Metal) metals << l.name;
+        QCOMPARE(metals, (QStringList{QStringLiteral("M1"), QStringLiteral("M2"), QStringLiteral("M3")}));
+        rf::SolveJob apart;
+        rf::setUpSolve(apart, m, processed, rf::Mesh(), quasi, QString());
+        QCOMPARE(apart.inLayer, QStringLiteral("M2"));
+        QCOMPARE(apart.outLayer, QStringLiteral("M3"));
     }
 
     // The study's Adaptive read as the model reads a flag: a file written
@@ -5700,6 +5732,23 @@ private slots:
         QVERIFY2(std::abs(loop.inductance->rDc / series.real() - 1) < 0.01,
                  qPrintable(QStringLiteral("the loop's R %1 Ohm, the full wave's at 0 Hz %2: %3")
                                 .arg(loop.inductance->rDc).arg(series.real()).arg(loop.inductance->lines.join(" | "))));
+        // Cut into five pieces, more than is solved yet: each solve says
+        // so, the loop as the full wave - it said only that the layout was
+        // in pieces that nothing joins, its wire left out.
+        QByteArray five = json;
+        five.replace(R"("pieces": "3")", R"("pieces": "5")");
+        const std::optional<rf::Model> fiveModel = rf::Model::fromJson(five, &error);
+        QVERIFY2(fiveModel.has_value(), qPrintable(error));
+        rf::SolveJob fiveLoopJob, fiveWaveJob;
+        const rf::ModelSolution fiveLoop = rf::solveModel(fiveLoopJob, *fiveModel, none, QString(), QDir::tempPath(), quasi);
+        const rf::ModelSolution fiveWave = rf::solveModel(fiveWaveJob, *fiveModel, none, QString(), QDir::tempPath(), wave);
+        for (const rf::ModelSolution* s : {&fiveLoop, &fiveWave}) {
+            // (A loop alone's refusal is its inductance's, as the tab shows it.)
+            const QString said = s->problem + (s->inductance ? s->inductance->problems.join(QLatin1Char(' ')) : QString());
+            QVERIFY2(said.contains(QStringLiteral("Wire is cut into 5 pieces: more than four is not solved yet"))
+                         && !said.contains(QStringLiteral("nothing joins")),
+                     qPrintable(said));
+        }
     }
 
     void aBondWireIsItsArc()
