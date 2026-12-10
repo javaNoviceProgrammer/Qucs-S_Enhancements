@@ -3367,7 +3367,9 @@ QList<NodeKind> makeKinds()
     // Geometrical optics.
     add({QStringLiteral("rays"), tr("Geometrical Optics"), QStringLiteral("physics"), QStringLiteral("gop"), Level::Domain,
          {selectionProp(),
-          integer(QStringLiteral("maxinteractions"), tr("Most boundaries a ray meets"), 100),
+          integer(QStringLiteral("maxinteractions"), tr("Most boundaries a ray meets"), 100,
+                  tr("The boundaries a ray is reflected or refracted at before it is stopped. In 3D a level or a wall with the same "
+                     "index each side - a ray going up beside many layers - is not counted")),
           expr(QStringLiteral("threshold"), tr("Power threshold"), QString(), QStringLiteral("1e-4"),
                tr("A ray ends below this part of its release's power")),
           flag(QStringLiteral("reflections"), tr("Release reflected rays"), true,
