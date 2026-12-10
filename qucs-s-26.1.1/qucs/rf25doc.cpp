@@ -4008,7 +4008,7 @@ HfssExport RF25Doc::hfssExport(const HfssOptions& options) const
                         QStringLiteral("Qucs-S %1").arg(misc::buildName()), returnShapes());
 }
 
-bool RF25Doc::exportStack(const QString& path, StackWritten* written, QString* error) const
+bool RF25Doc::exportStack(const QString& path, StackWritten* written, QString* error, bool ended) const
 {
     const std::optional<StackFormat> format = stackFormatOf(path);
     if (!format) {
@@ -4017,9 +4017,22 @@ bool RF25Doc::exportStack(const QString& path, StackWritten* written, QString* e
     }
     const QString name = getDocName().isEmpty() ? QString() : QFileInfo(getDocName()).completeBaseName();
     const QString madeBy = QStringLiteral("Qucs-S %1").arg(misc::buildName());
-    const StackWritten w = *format == StackFormat::Hfss ? hfssStackupOf(a_model, name, madeBy)
-                           : *format == StackFormat::Emx ? emxProcessOf(a_model, name, madeBy)
-                                                         : stackPdfOf(a_model, name, madeBy);
+    // The layers that end: those the layout gives shapes (Processed::
+    // extents). A drawing showed every layer without end, a die's oxide
+    // over a board as wide as the board.
+    QStringList ends;
+    if (a_processed)
+        for (auto it = a_processed->extents.cbegin(); it != a_processed->extents.cend(); ++it)
+            if (!it.value().isEmpty()) ends << it.key();
+    StackWritten w = *format == StackFormat::Hfss ? hfssStackupOf(a_model, name, madeBy)
+                     : *format == StackFormat::Emx ? emxProcessOf(a_model, name, madeBy)
+                                                   : stackPdfOf(a_model, name, madeBy, ended ? ends : QStringList());
+    if (*format == StackFormat::Pdf && w.ok()) {
+        if (!ended && !ends.isEmpty())
+            w.notes << tr("%1 drawn without end, as asked: in the model each is there only inside its shapes.").arg(ends.join(QStringLiteral(", ")));
+        else if (ended && !a_processed)
+            w.notes << tr("Its layout is not read yet: any layer with shapes is drawn without end.");
+    }
     if (written != nullptr) *written = w;
     if (!w.ok()) {
         if (error != nullptr) *error = tr("The stack cannot be written as it stands: %1").arg(w.problems.join(QLatin1Char(' ')));

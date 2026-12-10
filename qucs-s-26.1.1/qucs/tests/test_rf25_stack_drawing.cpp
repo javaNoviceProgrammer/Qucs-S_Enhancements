@@ -13,7 +13,8 @@
  * columns, the key), where it goes on the page, the PDF, and the pixels of
  * a page painted. With QUCS_STACK_DRAWING_OF naming a model (.qrf25) and
  * QUCS_STACK_DRAWING_TO a folder, that model's drawing is written there as
- * a PDF and a PNG of each page, to be looked at.
+ * a PDF and a PNG of each page, to be looked at - QUCS_STACK_DRAWING_ENDED,
+ * given, the layers that end, by name and comma apart.
  */
 #include <QtTest>
 
@@ -134,6 +135,7 @@ private slots:
     void viasStandInColumns();
     void itIsLaidOutOnThePage();
     void aTallStackPutsItsKeyApart();
+    void aLayerThatEndsIsDrawnWhereItIs();
     void thePdfIsWrittenAndNotRead();
     void aPageIsPainted();
     void aModelDrawnToLookAt();
@@ -314,6 +316,83 @@ void TestRf25StackDrawing::aTallStackPutsItsKeyApart()
                          [](const StackSheet::Text& t) { return t.text.startsWith(QLatin1String("M60: t=")); }));
 }
 
+// A layer that ends - a dielectric the layout gives shapes, there only
+// inside them - drawn so: said beside it with what is beyond, shaded round
+// the metals with a margin of what is beyond either side, and a metal's room
+// it fills ending with it. None named, none ends: the model alone runs every
+// layer on without end, as the drawing did for every model.
+void TestRf25StackDrawing::aLayerThatEndsIsDrawnWhereItIs()
+{
+    const Model m = modelOf(twoMetals());
+    const StackDrawing plain = stackDrawingOf(m, QStringLiteral("two"));
+    QVERIFY(!plain.anyEnded());
+    const StackSheet flat = stackSheetOf(plain, kA4);
+    for (const StackSheet::Shape& sh : flat.pages.first().shapes) QVERIFY(sh.kind != StackSheet::Shape::Region);
+
+    // (By its name or its tag.)
+    for (const QString& named : {QStringLiteral("Ox2"), QStringLiteral("d2")}) {
+        const StackDrawing d = stackDrawingOf(m, QStringLiteral("two"), {named});
+        QVERIFY(d.anyEnded());
+        QStringList ended;
+        for (const StackDrawing::Band& b : d.bands) {
+            if (!b.ended) continue;
+            ended << b.name;
+            QCOMPARE(b.beyond, 1.0);
+            QVERIFY2(b.words.contains(QStringLiteral("there only inside its shapes, ε=1 beyond")), qPrintable(b.words.join(", ")));
+        }
+        // Ox2, and M1's room, which Ox2 fills; M2's, of the passivation, not.
+        QCOMPARE(ended, (QStringList{QStringLiteral("M1"), QStringLiteral("Ox2")}));
+    }
+    const StackDrawing d = stackDrawingOf(m, QStringLiteral("two"), {QStringLiteral("Ox2")});
+    const StackSheet s = stackSheetOf(d, kA4, QStringLiteral("Drawn by a test."));
+    checkSheet(d, s);
+    const StackSheet::Page& page = s.pages.first();
+    QList<int> regions;
+    int firstBox = -1;
+    for (int i = 0; i < page.shapes.size(); ++i) {
+        if (page.shapes.at(i).kind == StackSheet::Shape::Region) regions << i;
+        if (firstBox < 0 && (page.shapes.at(i).kind == StackSheet::Shape::Metal || page.shapes.at(i).kind == StackSheet::Shape::Via)) firstBox = i;
+    }
+    QCOMPARE(regions.size(), 2);
+    // Each in its band's rows, narrower than the band, under the metals
+    // (painted first), the metals and vias within it across.
+    for (const int r : std::as_const(regions)) {
+        const StackSheet::Shape& region = page.shapes.at(r);
+        QVERIFY(r < firstBox);
+        int band = -1;
+        for (int i = 0; i < d.bands.size(); ++i)
+            if (d.bands.at(i).name == region.name && d.bands.at(i).ended) band = i;
+        QVERIFY2(band >= 0, qPrintable(region.name));
+        const QRectF rows = s.bandRects.at(band);
+        QVERIFY(near(region.rect.top(), rows.top(), 1e-6) && near(region.rect.bottom(), rows.bottom(), 1e-6));
+        QVERIFY2(region.rect.left() >= rows.left() + 20, qPrintable(QStringLiteral("%1 from %2").arg(region.rect.left()).arg(rows.left())));
+        for (const StackSheet::Shape& sh : page.shapes)
+            if (sh.kind == StackSheet::Shape::Metal || sh.kind == StackSheet::Shape::Via)
+                QVERIFY2(sh.rect.left() > region.rect.left() && sh.rect.right() < region.rect.right(), qPrintable(sh.name));
+        // (The words beside it, right of it.)
+        for (const StackSheet::Text& t : page.texts)
+            if (t.text.contains(QLatin1String("there only inside its shapes")) && near(t.rect.top(), rows.top(), 1e-6))
+                QVERIFY(t.rect.left() > region.rect.right());
+    }
+    // What the shading is, said; not where nothing ends.
+    const auto says = [](const StackSheet& sheet) {
+        for (const StackSheet::Text& t : sheet.pages.first().texts)
+            if (t.text.startsWith(QLatin1String("Shaded: a layer there only inside its shapes"))) return true;
+        return false;
+    };
+    QVERIFY(says(s));
+    QVERIFY(!says(flat));
+    // The PDF says which, of the layers themselves.
+    const StackWritten w = stackPdfOf(m, QStringLiteral("two"), QStringLiteral("a test"), {QStringLiteral("Ox2")});
+    QVERIFY2(w.ok(), qPrintable(w.problems.join(' ')));
+    QVERIFY2(w.notes.contains(QStringLiteral("Ox2 drawn as there only inside its shapes, what is beyond them beside.")),
+             qPrintable(w.notes.join(" | ")));
+    QVERIFY(stackPdfOf(m, QStringLiteral("two"), QStringLiteral("a test")).notes.join(' ').indexOf(QLatin1String("only inside")) < 0);
+    // The substrate too.
+    const StackDrawing si = stackDrawingOf(m, {}, {QStringLiteral("Si")});
+    QVERIFY(si.bands.first().ended && si.bands.first().kind == StackDrawing::Band::Substrate);
+}
+
 void TestRf25StackDrawing::thePdfIsWrittenAndNotRead()
 {
     QCOMPARE(stackFormatOf(QStringLiteral("a/b.PDF")), std::optional<StackFormat>(StackFormat::Pdf));
@@ -384,12 +463,13 @@ void TestRf25StackDrawing::aModelDrawnToLookAt()
     const std::optional<Model> m = Model::fromJson(f.readAll(), &why);
     QVERIFY2(m, qPrintable(why));
     const QString base = QDir(to).filePath(QFileInfo(of).completeBaseName());
-    const StackWritten w = stackPdfOf(*m, QFileInfo(of).completeBaseName(), QStringLiteral("test_rf25_stack_drawing"));
+    const QStringList ended = qEnvironmentVariable("QUCS_STACK_DRAWING_ENDED").split(QLatin1Char(','), Qt::SkipEmptyParts);
+    const StackWritten w = stackPdfOf(*m, QFileInfo(of).completeBaseName(), QStringLiteral("test_rf25_stack_drawing"), ended);
     QVERIFY2(w.ok(), qPrintable(w.problems.join(QLatin1Char(' '))));
     QFile pdf(base + QStringLiteral(".pdf"));
     QVERIFY(pdf.open(QIODevice::WriteOnly));
     pdf.write(w.data);
-    const StackDrawing d = stackDrawingOf(*m, QFileInfo(of).completeBaseName());
+    const StackDrawing d = stackDrawingOf(*m, QFileInfo(of).completeBaseName(), ended);
     const StackSheet s = stackSheetOf(d, kA4, QStringLiteral("Drawn by test_rf25_stack_drawing."));
     checkSheet(d, s);
     for (int i = 0; i < s.pages.size(); ++i) {

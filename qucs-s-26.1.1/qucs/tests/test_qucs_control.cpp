@@ -36,6 +36,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCheckBox>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -3486,6 +3487,48 @@ private slots:
             QVERIFY(f.read(5) == "%PDF-");
         }
         QVERIFY(failed(call("rf25_stack_import", {{"path", model}, {"file", "line_stack.pdf"}})));
+        // A substrate the layout gives a shape is drawn there only inside
+        // it, said; with 'extents' false every layer without end, said too.
+        {
+            qucs_s::rf25::Model ended = hfssLineModel();
+            QString substrate;
+            for (const qucs_s::rf25::Layer& l : ended.stack().layers)
+                if (l.kind == qucs_s::rf25::Layer::Substrate) substrate = l.name;
+            QVERIFY(!substrate.isEmpty());
+            qucs_s::rf25::Node shape = ended.make(QStringLiteral("rf_shape"));
+            shape.props.insert(QStringLiteral("layer"), substrate);
+            shape.props.insert(QStringLiteral("shape"), QStringLiteral("polygon"));
+            QJsonArray points;
+            for (const QPointF& at : {QPointF(-100, -100), QPointF(1100, -100), QPointF(1100, 150), QPointF(-100, 150)})
+                points.append(QJsonArray{QString::number(at.x()), QString::number(at.y())});
+            shape.props.insert(QStringLiteral("points"), points);
+            const qucs_s::rf25::Node* shapes = ended.add(ended.layout().tag, ended.make(QStringLiteral("rf_shapes")));
+            QVERIFY(shapes != nullptr);
+            const QString shapesTag = shapes->tag;
+            QVERIFY(ended.add(shapesTag, shape) != nullptr);
+            QFile f(ws + "/stackfiles/ended.qrf25");
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(ended.toJson()) > 0);
+            f.close();
+            const QString endedModel = ws + "/stackfiles/ended.qrf25";
+            QVERIFY(!failed(call("open_document", {{"path", endedModel}})));
+            auto* endedDoc = dynamic_cast<RF25Doc*>(app->getDoc());
+            QVERIFY(endedDoc != nullptr && endedDoc->waitForLayout(60000));
+            const QJsonObject drawn = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_stack.pdf"}});
+            QVERIFY2(!failed(drawn), qPrintable(text(drawn)));
+            const QString notes = QJsonDocument(json(drawn).toObject().value("notes").toArray()).toJson();
+            QVERIFY2(notes.contains(substrate + QStringLiteral(" drawn as there only inside its shapes")), qPrintable(notes));
+            const QJsonObject flat = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_flat.pdf"}, {"extents", false}});
+            QVERIFY2(!failed(flat), qPrintable(text(flat)));
+            const QString flatNotes = QJsonDocument(json(flat).toObject().value("notes").toArray()).toJson();
+            QVERIFY2(flatNotes.contains(substrate + QStringLiteral(" drawn without end, as asked")) && !flatNotes.contains(QLatin1String("only inside its shapes, what")),
+                     qPrintable(flatNotes));
+            QVERIFY(failed(call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_bad.pdf"}, {"extents", "no"}})));
+            QVERIFY(!QFileInfo::exists(ws + "/stackfiles/ended_bad.pdf"));
+            QVERIFY(!failed(call("close_document", {{"path", endedModel}, {"unsaved", "discard"}})));
+            QVERIFY(!failed(call("open_document", {{"path", model}})));
+            doc = dynamic_cast<RF25Doc*>(app->getDoc());
+            QVERIFY(doc != nullptr);
+        }
         for (const QJsonObject& bad : {QJsonObject{{"path", model}}, QJsonObject{{"path", model}, {"file", "a.txt"}}, QJsonObject{{"path", model}, {"file", "nofolder/a.xml"}},
                                        QJsonObject{{"path", ws + "/stackfiles/strip.gds"}, {"file", "a.xml"}}})
             QVERIFY2(failed(call("rf25_stack_export", bad)), qPrintable(QString::fromUtf8(QJsonDocument(bad).toJson())));
@@ -3598,6 +3641,12 @@ private slots:
         QPushButton* exportButton = nullptr;
         QTRY_VERIFY((addMetal = panel->settingsArea()->findChild<QPushButton*>(QStringLiteral("rfStackAdd_rf_metal"))) != nullptr);
         QVERIFY(panel->settingsArea()->findChild<QPushButton*>(QStringLiteral("rfStackAdd_rf_dielectric")) != nullptr);
+        // (Beside Export, whether a drawing's dielectrics with shapes end
+        //  where they do: on to begin with.)
+        {
+            auto* ends = panel->settingsArea()->findChild<QCheckBox*>(QStringLiteral("rfStackEndedCheck"));
+            QVERIFY(ends != nullptr && ends->isChecked());
+        }
         QVERIFY(panel->settingsArea()->findChild<QPushButton*>(QStringLiteral("rfStackAdd_rf_via")) != nullptr);
         QVERIFY(panel->settingsArea()->findChild<QPushButton*>(QStringLiteral("rfImportStackButton")) != nullptr);
         const int layersBefore = int(doc->model().stack().layers.size());

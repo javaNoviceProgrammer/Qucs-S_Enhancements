@@ -130,6 +130,9 @@ private:
     QString a_exportSaid;   // what the shown export's Write said, kept when its form is made again
     QString a_focusKey;
     bool a_rebuilding = false;
+    /// Export Stack's drawing: its dielectrics with shapes drawn as there
+    /// only inside them (the Stack form's box; the menu's Export too).
+    bool a_stackEnded = true;
     bool a_settingsPending = false;
     QList<QMetaObject::Connection> a_connections;
 };

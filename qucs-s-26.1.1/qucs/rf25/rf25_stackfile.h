@@ -114,6 +114,11 @@ struct StackDrawing {
         QString name;
         double z0 = 0, z1 = 0;
         QStringList words;    ///< what is said of it beside it: "h=2 µm", "ε=3.9"
+        /// There only inside its shapes, its "beyond" beyond them (Extent,
+        /// rf25_dielectric.h): a dielectric or the substrate drawn so, or a
+        /// metal's room of what fills it, which ends with it.
+        bool ended = false;
+        double beyond = 1;    ///< the relative permittivity beyond its shapes, where it ends
     };
     /// A metal or a via, in its column.
     struct Box {
@@ -132,10 +137,14 @@ struct StackDrawing {
     QStringList metals, vias; ///< the key, top first
     QStringList problems;     ///< why it cannot be drawn
     bool ok() const { return problems.isEmpty(); }
+    bool anyEnded() const;
 };
 
-/// \a model's stack drawn. \a name is the model's.
-StackDrawing stackDrawingOf(const Model& model, const QString& name = {});
+/// \a model's stack drawn. \a name is the model's. \a ended names the
+/// layers that end - a dielectric or the substrate with shapes, there only
+/// inside them (Processed::extents) -, drawn so; none named, every layer
+/// runs on without end, as the model alone says.
+StackDrawing stackDrawingOf(const Model& model, const QString& name = {}, const QStringList& ended = {});
 
 /*!
  * A drawing laid out on pages of a size in points (y down, as a painter
@@ -151,7 +160,7 @@ struct StackSheet {
         bool bold = false, grey = false;
     };
     struct Shape {
-        enum Kind { Metal, Via, Ground, Lid };
+        enum Kind { Metal, Via, Ground, Lid, Region };   ///< Region: a layer that ends, inside its shapes
         Kind kind = Metal;
         QRectF rect;
         QString name;
@@ -181,8 +190,9 @@ StackSheet stackSheetOf(const StackDrawing& drawing, const QSizeF& size, const Q
 void paintStackPage(QPainter& painter, const StackSheet::Page& page);
 
 /// \a model's stack drawn as a PDF, on A4, or US Letter where the locale
-/// measures in inches. \a name is the model's, \a madeBy what drew it.
-StackWritten stackPdfOf(const Model& model, const QString& name = {}, const QString& madeBy = {});
+/// measures in inches. \a name is the model's, \a madeBy what drew it,
+/// \a ended the layers that end (stackDrawingOf()).
+StackWritten stackPdfOf(const Model& model, const QString& name = {}, const QString& madeBy = {}, const QStringList& ended = {});
 
 // ---- Shared with the HFSS 3D Layout import (rf25_hfss_import.cpp) ----
 

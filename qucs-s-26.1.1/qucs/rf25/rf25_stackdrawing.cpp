@@ -106,7 +106,12 @@ double fitted(const QString& text, double points, double width, double smallest,
 
 // ============================================================ What is drawn
 
-StackDrawing stackDrawingOf(const Model& model, const QString& name)
+bool StackDrawing::anyEnded() const
+{
+    return std::any_of(bands.cbegin(), bands.cend(), [](const Band& b) { return b.ended; });
+}
+
+StackDrawing stackDrawingOf(const Model& model, const QString& name, const QStringList& ended)
 {
     StackDrawing out;
     const QString label = model.root.label.trimmed();
@@ -136,6 +141,10 @@ StackDrawing stackDrawingOf(const Model& model, const QString& name)
 
     // The layers between the levels: a metal's room is a layer of what
     // fills it, the dielectric above it, as the files written have it.
+    // A layer that ends is there only inside its shapes, its "beyond"
+    // beyond them, said; a room ends with what fills it (roomsEnded()).
+    const auto ends = [&ended](const Layer* l) { return l != nullptr && (ended.contains(l->name) || (!l->tag.isEmpty() && ended.contains(l->tag))); };
+    const auto endedWords = [](double beyond) { return tr("there only inside its shapes, %1 beyond").arg(epsWords(beyond)); };
     for (int i = 0; i < stack.layers.size(); ++i) {
         const Layer& l = stack.layers.at(i);
         StackDrawing::Band b;
@@ -153,6 +162,7 @@ StackDrawing stackDrawingOf(const Model& model, const QString& name)
             if (l.mur != 1) b.words << QStringLiteral("μr=%1").arg(g(l.mur, 4));
             if (l.mtand > 0) b.words << QStringLiteral("tan δm=%1").arg(g(l.mtand, 4));
             if (l.sigma > 0) b.words << sigmaWords(l.sigma) << QStringLiteral("ρ=%1 Ω-cm").arg(g(100 / l.sigma, 4));
+            if ((b.ended = ends(&l))) b.words << endedWords(b.beyond = l.beyond);
             break;
         case Layer::Dielectric:
             b.kind = StackDrawing::Band::Dielectric;
@@ -163,6 +173,7 @@ StackDrawing stackDrawingOf(const Model& model, const QString& name)
             if (l.averaged()) b.words << tr("εx=%1, εy=%2 (their mean taken)").arg(g(l.epsx, 4), g(l.epsy, 4));
             if (l.mur != 1) b.words << QStringLiteral("μr=%1").arg(g(l.mur, 4));
             if (l.mtand > 0) b.words << QStringLiteral("tan δm=%1").arg(g(l.mtand, 4));
+            if ((b.ended = ends(&l))) b.words << endedWords(b.beyond = l.beyond);
             break;
         case Layer::Metal: {
             b.kind = StackDrawing::Band::Room;
@@ -170,6 +181,7 @@ StackDrawing stackDrawingOf(const Model& model, const QString& name)
             b.words << heightWords(l.thickness)
                     << (fill != nullptr ? tr("%1 (%2)").arg(epsWords(fill->epsr), fill->name) : tr("%1 (air)").arg(epsWords(1)));
             if (fill != nullptr && fill->tand > 0) b.words << QStringLiteral("tan δ=%1").arg(g(fill->tand, 4));
+            if ((b.ended = ends(fill))) b.words << endedWords(b.beyond = fill->beyond);
             break;
         }
         case Layer::Cover:
@@ -321,13 +333,25 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
     text(first, QRectF(m, m, W - 2 * m, 16), d.title, fitted(d.title, 12, W - 2 * m, 7, true), left, true);
     const QString scale = tr("Lengths in µm, z from the ground plane up. Not to scale: each layer is drawn by the cube root of its thickness.");
     text(first, QRectF(m, m + 16, W - 2 * m, 11), scale, fitted(scale, 7, W - 2 * m, 4.5), left, false, true);
+    // (A layer that ends: what its shading is, said under the scale.)
+    const bool anyEnded = d.anyEnded();
+    const double noteH = anyEnded ? 11 : 0;
+    if (anyEnded) {
+        const QString note = tr("Shaded: a layer there only inside its shapes, round the metals; the rest of its row is what is beyond "
+                                "them, as its words say.");
+        text(first, QRectF(m, m + 27, W - 2 * m, 11), note, fitted(note, 7, W - 2 * m, 4.5), left, false, true);
+    }
 
     // Across: the levels' z, the boxes' columns, what is said of each layer.
     const double zw = 46, lineX = m + zw + 4, right = W - m;
     const double rw = std::min(180.0, (W - 2 * m) * 0.34), labelX = right - rw;
-    const double boxX0 = lineX + 10, boxX1 = labelX - 10;
+    // (Where a layer ends, its shapes drawn round the metals, a margin of
+    //  what is beyond them either side.)
+    const double beyondW = anyEnded ? 26 : 0;
+    const double regionX0 = lineX + beyondW, regionX1 = labelX - beyondW;
+    const double boxX0 = regionX0 + 10, boxX1 = regionX1 - 10;
     // Down: the title, the air or the lid, the layers, the ground, the key.
-    const double topLine = m + 16 + 11 + 8 + 18;
+    const double topLine = m + 16 + 11 + noteH + 8 + 18;
     const double bottom = H - m - (footer.isEmpty() ? 0 : 12);
     const double groundH = 18;
     const qsizetype keyRows = std::max(d.metals.size(), d.vias.size()) + 1;
@@ -396,6 +420,13 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
             text(first, where, line, fitted(line, std::clamp(r.height() * 0.78, 3.5, 8.0), rw - 4, 3.5), left);
         }
     }
+    // A layer that ends: its shapes, shaded, under the metals.
+    for (int i = 0; i < n; ++i)
+        if (d.bands.at(i).ended) {
+            const QRectF r = s.bandRects.at(i);
+            first.shapes << StackSheet::Shape{StackSheet::Shape::Region, QRectF(regionX0, r.top(), regionX1 - regionX0, r.height()),
+                                              d.bands.at(i).name};
+        }
     // The metals and vias.
     const double cw = std::min(110.0, (boxX1 - boxX0) / std::max(1, d.columns));
     for (const StackDrawing::Box& b : d.boxes) {
@@ -465,7 +496,10 @@ void paintStackPage(QPainter& p, const StackSheet::Page& page)
     for (const StackSheet::Shape& s : page.shapes) {
         const bool plane = s.kind == StackSheet::Shape::Ground || s.kind == StackSheet::Shape::Lid;
         p.setPen(plane ? Qt::NoPen : QPen(Qt::black, 0.5));
-        p.setBrush(plane ? QColor(70, 70, 70) : s.kind == StackSheet::Shape::Via ? QColor(242, 242, 242) : QColor(222, 222, 222));
+        p.setBrush(plane                                    ? QColor(70, 70, 70)
+                   : s.kind == StackSheet::Shape::Via    ? QColor(242, 242, 242)
+                   : s.kind == StackSheet::Shape::Region ? QColor(226, 236, 246)
+                                                         : QColor(222, 222, 222));
         p.drawRect(s.rect);
     }
     p.setBrush(Qt::NoBrush);
@@ -477,10 +511,10 @@ void paintStackPage(QPainter& p, const StackSheet::Page& page)
     p.restore();
 }
 
-StackWritten stackPdfOf(const Model& model, const QString& name, const QString& madeBy)
+StackWritten stackPdfOf(const Model& model, const QString& name, const QString& madeBy, const QStringList& ended)
 {
     StackWritten out;
-    const StackDrawing d = stackDrawingOf(model, name);
+    const StackDrawing d = stackDrawingOf(model, name, ended);
     if (!d.ok()) {
         out.problems = d.problems;
         return out;
@@ -507,6 +541,11 @@ StackWritten stackPdfOf(const Model& model, const QString& name, const QString& 
     out.pages = int(sheet.pages.size());
     out.layers = int(d.bands.size());
     out.vias = int(d.vias.size());
+    QStringList endedNames;
+    for (const StackDrawing::Band& b : d.bands)
+        if (b.ended && b.kind != StackDrawing::Band::Room) endedNames << b.name;
+    if (!endedNames.isEmpty())
+        out.notes << tr("%1 drawn as there only inside its shapes, what is beyond them beside.").arg(endedNames.join(QStringLiteral(", ")));
     if (out.pages > 1)
         out.notes << tr("The key of the metals and vias is on a page of its own: the %1 layers fill the first.").arg(out.layers);
     return out;

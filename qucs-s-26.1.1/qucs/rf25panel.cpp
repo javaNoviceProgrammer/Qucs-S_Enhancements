@@ -625,7 +625,7 @@ void RF25Panel::exportStackFile()
                                                            : QStringLiteral(".xml");
     QString why;
     StackWritten written;
-    if (!a_doc->exportStack(file, &written, &why)) {
+    if (!a_doc->exportStack(file, &written, &why, a_stackEnded)) {
         QMessageBox::warning(this, title, why);
         return;
     }
@@ -957,6 +957,16 @@ void RF25Panel::showSettings()
         connect(out, &QPushButton::clicked, this, &RF25Panel::exportStackFile);
         f->addWidget(in);
         f->addWidget(out);
+        // (A drawing's dielectrics with shapes: where they are, or without
+        //  end as the files have them.)
+        auto* ends = new QCheckBox(tr("Draw dielectrics with shapes where they end"), fileRow);
+        ends->setObjectName(QStringLiteral("rfStackEndedCheck"));
+        ends->setToolTip(tr("In a drawing (.pdf) of the stack, a dielectric the layout gives shapes is drawn there only "
+                            "inside them, shaded round the metals, what is beyond them beside. Off, every layer is drawn "
+                            "without end. The stack files (.xml, .proc) say no extent either way."));
+        ends->setChecked(a_stackEnded);
+        connect(ends, &QCheckBox::toggled, this, [this](bool on) { a_stackEnded = on; });
+        f->addWidget(ends);
         f->addStretch(1);
         v->addWidget(fileRow);
     }
