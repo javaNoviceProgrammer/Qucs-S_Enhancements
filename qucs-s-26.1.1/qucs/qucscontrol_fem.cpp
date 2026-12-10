@@ -14,6 +14,7 @@
 #include "qucscontrol.h"
 #include "qucscontrol_p.h"
 
+#include "fem3_var.h"
 #include "fem_adapt.h"
 #include "fem_lumerical.h"
 #include "fem_optimize.h"
@@ -1885,8 +1886,20 @@ QJsonObject QucsControl::femEdit(const QJsonObject& args)
             values.append(po);
         }
         answer.insert(QStringLiteral("parameters"), values);
+    } else if (action == QLatin1String("twin")) {
+        // A 2.5D twin beside a 3D model's full wave: its ports and PMLs, its
+        // studies copied naming the twin.
+        if (!three) return errorResult(tr("'twin' is a 3D model's: a 2.5D solve beside its full wave (Electromagnetic Waves, Frequency or Time Domain)."));
+        const QString tag = args.value(QLatin1String("tag")).toString();
+        QStringList said;
+        QString why;
+        const QString twin = addWave25Twin(m, tag, &said, &why);
+        if (twin.isEmpty()) return errorResult(tr("%1 The model is unchanged.").arg(why));
+        answer.insert(QStringLiteral("added"), nodeJson(*m.find(twin), 2));
+        answer.insert(QStringLiteral("twin"), QJsonArray::fromStringList(said));
+        what = tr("Add 2.5D Twin of %1").arg(m.find(tag) ? m.find(tag)->name() : tag);
     } else {
-        return errorResult(tr("'action' is add, set, delete, move or parameters."));
+        return errorResult(tr("'action' is add, set, delete, move, parameters or twin."));
     }
     // A sweep's rows checked as they are written, not only when solved (a
     // length swept without its unit).

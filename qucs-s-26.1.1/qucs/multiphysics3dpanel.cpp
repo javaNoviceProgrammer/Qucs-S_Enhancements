@@ -11,6 +11,7 @@
  */
 #include "multiphysics3dpanel.h"
 
+#include "fem3_var.h"
 #include "fem_materials.h"
 #include "main.h"
 #include "multiphysicspanel.h"
@@ -425,6 +426,20 @@ QMenu* Multiphysics3DPanel::menuFor(const QString& tag)
         });
         spectrum->setEnabled(a_doc->solution() && a_doc->solution()->spectral && a_doc->solution()->snapshotCount() > 1);
     }
+    // A full wave's 2.5D twin: its ports and PMLs, its studies copied.
+    if (n->type == QLatin1String("waves3") || n->type == QLatin1String("waves3t"))
+        menu->addAction(tr("Add 2.5D Twin"), this, [this, tag] {
+            Model m = a_doc->model();
+            QStringList said;
+            QString why;
+            const QString twin = addWave25Twin(m, tag, &said, &why);
+            if (twin.isEmpty()) {
+                QMessageBox::information(this, tr("Add 2.5D Twin"), why);
+                return;
+            }
+            a_doc->setModel(m, tr("Add 2.5D Twin"));
+            selectNode(twin);
+        });
     if (k && !k->fixed && n->type != QLatin1String("model")) {
         menu->addSeparator();
         if (!n->isDefault) menu->addAction(tr("Duplicate"), this, [this, tag] { duplicateNode(tag); });

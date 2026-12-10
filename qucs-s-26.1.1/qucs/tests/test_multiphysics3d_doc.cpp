@@ -1530,6 +1530,23 @@ private slots:
         // A 2D model's tab stays the 2D tools': a 3D one is not made of it.
         r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "set"}, {"tag", doc->model().component().tag}, {"props", QJsonObject{{"space", "2D"}}}});
         QVERIFY2(failed(r) && doc->model().is3D(), qPrintable(text(r)));
+        // A 2.5D twin: beside a full wave alone - a heat transfer refused,
+        // the model unchanged -; beside one its port copied, one Undo step.
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "twin"}, {"tag", "ht"}});
+        QVERIFY2(failed(r) && text(r).contains(QStringLiteral("unchanged")), qPrintable(text(r)));
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", "component"}, {"type", "waves3"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QString fw = json(r).value(QStringLiteral("added")).toObject().value(QStringLiteral("tag")).toString();
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "add"}, {"parent", fw}, {"type", "waves3/port"}, {"props", QJsonObject{{"name", "7"}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const int undo = doc->undoStack()->count();
+        r = call(QStringLiteral("fem_edit"), {{"path", file}, {"action", "twin"}, {"tag", fw}});
+        QVERIFY2(!failed(r) && json(r).value(QStringLiteral("twin")).toArray().size() == 1, qPrintable(text(r)));
+        const QJsonObject twin = json(r).value(QStringLiteral("added")).toObject();
+        QCOMPARE(twin.value(QStringLiteral("type")).toString(), QStringLiteral("waves25"));
+        QVERIFY2(text(r).contains(QStringLiteral("\"7\"")), qPrintable(text(r)));
+        QCOMPARE(doc->undoStack()->count(), undo + 1);
+        QVERIFY(doc->model().find(twin.value(QStringLiteral("tag")).toString()));
         // Saved, as another file.
         r = call(QStringLiteral("fem_model"), {{"path", file}, {"action", "save"}, {"as", "tools3d_copy"}});
         QVERIFY2(!failed(r) && QFileInfo::exists(path(QStringLiteral("tools3d_copy.qfem3d"))), qPrintable(text(r)));
@@ -4087,6 +4104,38 @@ private slots:
         QCOMPARE(QSet<QString>(labels.begin(), labels.end()).size(), 4);
         QCOMPARE(expressions, (QStringList{"ewfd.normE", "ewfd.normE", "ht.T", "ht.T"}));
         QVERIFY(!Multiphysics3DDoc::addDefaultPlots(m, fields));
+    }
+
+    /// A 2.5D solve's default plots: |E| on the boundaries, a slice across
+    /// x, and its field in the plan - across z at the height its solve gave
+    /// (where its reference slab mode is largest), else through the middle.
+    void wave25DefaultPlots()
+    {
+        for (bool known : {true, false}) {
+            Model m = Model::blank3d();
+            qucs_s::fem::Field3 f;
+            f.tag = QStringLiteral("ewv");
+            f.type = QStringLiteral("waves25");
+            f.variable = QStringLiteral("normE");
+            std::map<QString, double> heights;
+            if (known) heights[QStringLiteral("ewv")] = 0.11;
+            QVERIFY(Multiphysics3DDoc::addDefaultPlots(m, {f}, heights));
+            const FNode* plan = nullptr;
+            int groups = 0;
+            for (const FNode& g : m.results().children)
+                if (g.type == QLatin1String("plotgroup3d")) {
+                    ++groups;
+                    if (g.label.contains(QLatin1String("in the plan"))) plan = &g;
+                }
+            QCOMPARE(groups, 3);
+            QVERIFY(plan && plan->children.size() == 1);
+            const FNode& slice = plan->children.front();
+            QCOMPARE(slice.type, QStringLiteral("slice"));
+            QCOMPARE(slice.text(QStringLiteral("plane")), QStringLiteral("z"));
+            QCOMPARE(slice.text(QStringLiteral("expression")), QStringLiteral("ewv.normE"));
+            QCOMPARE(slice.text(QStringLiteral("entry")), known ? QStringLiteral("values") : QStringLiteral("count"));
+            if (known) QCOMPARE(slice.text(QStringLiteral("at")), QStringLiteral("0.11"));
+        }
     }
 
     /// Pressure acoustics' default plots: its pressure, then its sound

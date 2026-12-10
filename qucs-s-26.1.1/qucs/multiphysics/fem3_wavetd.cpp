@@ -909,7 +909,8 @@ Wave3TimeResult solveWave3Time(const Model& model, std::shared_ptr<ParameterScop
     const double wLo = *std::min_element(omega.begin(), omega.end()), wHi = *std::max_element(omega.begin(), omega.end());
     const double wc = 0.5 * (wLo + wHi), half = std::max(0.5 * (wHi - wLo), 0.1 * wc);
     const double tau = std::sqrt(2 * std::log(10.0)) / half, t0 = std::sqrt(30.0) * tau;
-    int sourceSteps = int(std::ceil(2 * t0 / dt));
+    int sourceSteps = wave3PulseSteps(fLo, fHi, dt);
+    out.pulseSteps = sourceSteps;
     // (Its samples' sum and first moment made nought - the envelope's own
     // shape and its moment's taken off: what the curl's null space, static
     // fields, integrates twice left nought after it, not a field at rest
@@ -1443,12 +1444,84 @@ Wave3TimeResult solveWave3Time(const Model& model, std::shared_ptr<ParameterScop
     return out;
 }
 
-Estimate3 estimateWave3Time(std::shared_ptr<const Mesh3> mesh, int order)
+int wave3PulseSteps(double fLo, double fHi, double dt)
+{
+    // (As the run's: its angular frequencies those whose transforms are the
+    // ones asked.)
+    const double wLo = 2.0 / dt * std::atan(2 * M_PI * fLo * dt / 2), wHi = 2.0 / dt * std::atan(2 * M_PI * fHi * dt / 2);
+    const double wc = 0.5 * (wLo + wHi), half = std::max(0.5 * (wHi - wLo), 0.1 * wc);
+    const double tau = std::sqrt(2 * std::log(10.0)) / half, t0 = std::sqrt(30.0) * tau;
+    return int(std::ceil(2 * t0 / dt));
+}
+
+Wave3TimeAsk wave3TimeAsk(const Model& model, const Scope& scope, const Topology3& topology, const Node& physics, const Node* study)
+{
+    Wave3TimeAsk a;
+    {
+        const Expression e = Expression::compile(physics.text(QStringLiteral("stepsperperiod")), scope);
+        if (e.isValid() && e.isConstant() && e.constant() >= 4) a.stepsPerPeriod = e.constant();
+        const Expression d = Expression::compile(physics.text(QStringLiteral("decay")), scope);
+        if (d.isValid() && d.isConstant() && d.constant() > 0 && d.constant() < 1) a.decay = d.constant();
+    }
+    // Its band: the Wavelength Domain steps' that solve it.
+    double lo = 0, hi = 0;
+    for (const Node& c : model.root.children) {
+        if (c.type != QLatin1String("study") || (study && &c != study && (study->tag.isEmpty() || c.tag != study->tag))) continue;
+        for (const Node& st : c.children) {
+            if (!st.enabled || st.type != QLatin1String("wavelength")) continue;
+            const QStringList chosen = st.list(QStringLiteral("physics"));
+            if (!chosen.isEmpty() && !chosen.contains(physics.tag)) continue;
+            Dim dim;
+            const std::optional<std::vector<double>> v = valueList(st.text(QStringLiteral("wavelengths")), scope, &dim);
+            if (!v) continue;
+            // (As the step reads them: a length a wavelength, else - a plain
+            // number too - a frequency in Hz.)
+            for (double x : *v) {
+                const double f = dim == Dim::length() ? (x > 0 ? C0 / x : 0) : x;
+                if (!(f > 0)) continue;
+                lo = lo > 0 ? std::min(lo, f) : f;
+                hi = std::max(hi, f);
+            }
+        }
+    }
+    if (lo > 0) {
+        a.fLo = lo;
+        a.fHi = hi;
+    }
+    // The light's way through and back: the plan's longest side, its
+    // materials' largest index at the band's middle.
+    const double lambda = 2 * C0 / (a.fLo + a.fHi);
+    double n = 1;
+    for (const Node& m : model.materials().children) {
+        if (!m.enabled || m.type != QLatin1String("material")) continue;
+        n = std::max(n, std::sqrt(std::max(0.0, relativePermittivity(m, lambda, scope).real())));
+    }
+    const Box3& b = topology.bounds;
+    a.transit = 2 * std::max(b.x1 - b.x0, b.y1 - b.y0) * topology.unitScale * n / C0;
+    return a;
+}
+
+Estimate3 estimateWave3Time(std::shared_ptr<const Mesh3> mesh, int order, const Wave3TimeAsk& ask)
 {
     Estimate3 e = estimateWave3(mesh, order);
     const double n = double(e.unknowns);
     e.directBytes = 1.2e4 * n;
-    e.directSeconds = 0.4 * e.directSeconds + 700 * 2e-7 * n * std::pow(std::max(1.0, n / 6e4), 0.3);
+    // Its steps: the solver's step and pulse; after the pulse its ringing
+    // down until the ports' fields fall to the decay asked - three pulses and
+    // the light's way through and back at 1e-5, longer for a smaller decay
+    // (a junction's took four to six pulses, a straight guide's a few
+    // steps).
+    const double fMid = 0.5 * (ask.fLo + ask.fHi);
+    e.dt = 1.0 / (fMid * std::max(4.0, ask.stepsPerPeriod));
+    e.pulseSteps = wave3PulseSteps(ask.fLo, ask.fHi, e.dt);
+    const double ring = (3.0 * e.pulseSteps + ask.transit / e.dt) * std::log(1 / std::clamp(ask.decay, 1e-300, 0.5)) / std::log(1e5);
+    e.steps = e.pulseSteps + 1 + qint64(std::ceil(ring));
+    // Its seconds: the Cholesky's and the steps' - each a solve with its
+    // factors and the PMLs' points, two port modes fed (Accelerate's, by
+    // runs of 44,000 to 110,000 unknowns: 0.3 to 2.5 s, 8 to 52 ms a step).
+    const double r = std::max(1e-3, n / 43614);
+    const double factor = 0.30 * std::pow(r, 2.3), perStep = 8.0e-3 * std::pow(r, 1.9);
+    e.directSeconds = 2 + factor + double(e.steps) * perStep;
     e.iterativeBytes = e.directBytes;
     e.iterativeSeconds = e.directSeconds;
     return e;

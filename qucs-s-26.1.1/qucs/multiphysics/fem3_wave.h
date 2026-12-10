@@ -257,10 +257,33 @@ Estimate3 estimateWave3(std::shared_ptr<const Mesh3> mesh, int order);
 Estimate3 estimateMagnetic3(std::shared_ptr<const Mesh3> mesh, int order, int frequencies = 0, const QString& solver = QString(), int solves = 0,
                             const std::vector<char>& domains = {});
 
+/// The run a time-domain solve will make: its band (Hz), its steps a
+/// period at the band's middle, the decay it settles at, and the light's
+/// way through the device and back (s; 0 not known).
+struct Wave3TimeAsk {
+    double fLo = 299792458.0 / 1.6e-6, fHi = 299792458.0 / 1.5e-6;
+    double stepsPerPeriod = 6;
+    double decay = 1e-5;
+    double transit = 0;
+};
+/// What \a physics (an Electromagnetic Waves, Time Domain) of 3D \a model
+/// asks: its band the Wavelength Domain steps' that solve it (of \a study
+/// alone where given; else 1500 to 1600 nm), its steps a period and decay,
+/// its transit the plan's longest side twice through the largest index of
+/// its materials at the band's middle.
+Wave3TimeAsk wave3TimeAsk(const Model& model, const Scope& scope, const Topology3& topology, const Node& physics, const Node* study = nullptr);
 /// What a time-domain solve of \a order on \a mesh will hold and take: a
-/// real Cholesky's factors (half a frequency domain's), its PMLs' states;
-/// its steps some 700, each a solve with the factors.
-Estimate3 estimateWave3Time(std::shared_ptr<const Mesh3> mesh, int order);
+/// real Cholesky's factors and its PMLs' states; its steps those of \a ask
+/// - the step the solver's (1/(f stepsPerPeriod) at the band's middle: an
+/// implicit scheme's, no element's size bounds it), the pulse's steps the
+/// solver's, its ringing down after the pulse a guess (three times the pulse
+/// and the transit: what a junction's took; a straight guide settles sooner,
+/// a resonance later) -, each a solve with the factors.
+Estimate3 estimateWave3Time(std::shared_ptr<const Mesh3> mesh, int order, const Wave3TimeAsk& ask = Wave3TimeAsk());
+/// The steps of a time-domain solve's pulse at time step \a dt (s) over
+/// \a fLo to \a fHi (Hz): its spectrum a tenth of its peak at the band's
+/// edges (the band 10 % about its middle at least), from e^-15 to e^-15.
+int wave3PulseSteps(double fLo, double fHi, double dt);
 
 /// \a mesh's device of 3D \a model at \a frequency (Hz).
 Wave3Result solveWave3(const Model& model, std::shared_ptr<ParameterScope> parameters, const Topology3& topology, std::shared_ptr<const Mesh3> mesh,
@@ -272,6 +295,8 @@ Wave3Result solveWave3(const Model& model, std::shared_ptr<ParameterScope> param
 /// run's frequencies whose transforms are those asked (Hz: (2/Δt)
 /// atan(πfΔt)/(2π) of each f asked), whether its fields settled.
 struct Wave3TimeResult {
+    /// Its pulse's steps (wave3PulseSteps()).
+    int pulseSteps = 0;
     std::vector<Wave3Result> at;
     double dt = 0;
     int steps = 0;

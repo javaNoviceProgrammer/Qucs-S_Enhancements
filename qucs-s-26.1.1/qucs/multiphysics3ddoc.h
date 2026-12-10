@@ -236,7 +236,10 @@ public:
     /// \a model's default 3D Plot Groups for a solution's \a fields, where it
     /// has none: two a physics - its first field on the boundaries, and on
     /// a slice through the middle across x. Whether any was added.
-    static bool addDefaultPlots(qucs_s::fem::Model& model, const std::vector<qucs_s::fem::Field3>& fields);
+    /// \a planeHeights: a 2.5D solve's height its plan's field is seen at
+    /// (the geometry's unit), by its physics' tag.
+    static bool addDefaultPlots(qucs_s::fem::Model& model, const std::vector<qucs_s::fem::Field3>& fields,
+                                const std::map<QString, double>& planeHeights = {});
     /// ... in model \a model (fem_edit's, before it is set).
     static bool canHide(const qucs_s::fem::Model& model, const QString& tag);
     /// How node \a tag is drawn (shown where it may not be hidden).

@@ -30,8 +30,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -664,6 +666,51 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
         r.warnings << tr("the reference slab mode is %1 of its largest at the column's ends (metal there): the stack's top or bottom "
                          "cladding too thin for it")
                           .arg(ref.edge, 0, 'g', 2);
+    // Several guiding layers in a column - silicon nitride over silicon, a
+    // vertical slot -, each guiding a slab mode alone: one reference mode
+    // cannot carry light that moves from one to another. A guiding layer: a
+    // run of slabs above the column's lowest index that guides a slab mode
+    // with the other runs lowered to it.
+    for (int c = 0; c < r.classes; ++c) {
+        const SlabColumn& col = columns[std::size_t(c)];
+        int first = -1, last = -1;
+        for (int k = 0; k < S; ++k)
+            if (col.solid[std::size_t(k)]) {
+                if (first < 0) first = k;
+                last = k;
+            }
+        if (first < 0) continue;
+        double low = std::numeric_limits<double>::infinity();
+        for (int k = first; k <= last; ++k)
+            if (col.solid[std::size_t(k)]) low = std::min(low, col.eps[std::size_t(k)].real());
+        auto above = [&](int k) { return col.solid[std::size_t(k)] && col.eps[std::size_t(k)].real() > low * (1 + 1e-9); };
+        std::vector<std::pair<int, int>> runs;
+        for (int k = first; k <= last; ++k) {
+            if (!above(k)) continue;
+            int e = k;
+            while (e + 1 <= last && above(e + 1)) ++e;
+            runs.push_back({k, e});
+            k = e;
+        }
+        if (runs.size() < 2) continue;
+        QStringList guiding;
+        for (const auto& [k0r, k1r] : runs) {
+            // (This run alone: the others lowered to the column's lowest.)
+            SlabColumn alone = col;
+            for (int k = first; k <= last; ++k)
+                if (above(k) && (k < k0r || k > k1r)) alone.eps[std::size_t(k)] = low;
+            QString why;
+            const SlabMode m = solveSlabMode(levels, alone, k0, settings.tm, 2, h, &why);
+            if (why.isEmpty() && m.guided)
+                guiding << tr("%1 to %2").arg(formatQuantity(levels[std::size_t(k0r)], Dim::length()), formatQuantity(levels[std::size_t(k1r) + 1], Dim::length()));
+        }
+        if (guiding.size() >= 2)
+            r.warnings << tr("plan domains %1: %2 layers that each guide light alone (z %3) - one reference mode cannot carry light that moves "
+                             "from one to another; an eigenmode expansion or the full wave where it does")
+                              .arg(domainsOfClass(c).join(QLatin1String(", ")))
+                              .arg(guiding.size())
+                              .arg(guiding.join(QLatin1String("; ")));
+    }
     return true;
 }
 
@@ -759,6 +806,70 @@ std::optional<Model> planModel(const Model& model, const Topology3& topology, co
     std::optional<Model> m2 = Model::fromJson(QJsonDocument(json).toJson(QJsonDocument::Compact), &why);
     if (!m2) *error = tr("the plan's model: %1").arg(why);
     return m2;
+}
+
+/// The cut a full wave's port on \a faces makes, as its solve makes it:
+/// its walls' window across the line they lie on, seen from the device -
+/// the side away from the outside, or from a PML behind it (\a pml); faces
+/// on a PML left out unless \a throughPmls, those between PMLs always.
+std::optional<CrossSection> fullWaveCut(const Topology3& topology, const std::vector<int>& faces, const std::set<int>& pml, bool throughPmls,
+                                        QString* why)
+{
+    const Topology& plan = *topology.plan;
+    std::vector<int> kept;
+    for (int f : faces) {
+        if (f < 0 || f >= int(topology.faces.size())) continue;
+        const Topology3::Face& tf = topology.faces[std::size_t(f)];
+        if (tf.floor) continue;
+        const bool backPml = pml.count(tf.back) != 0, frontPml = pml.count(tf.front) != 0;
+        if (tf.exterior() ? (!throughPmls && (backPml || frontPml)) : (backPml == frontPml)) continue;
+        if (!tf.planar) {
+            *why = tr("its faces are not flat");
+            return std::nullopt;
+        }
+        kept.push_back(f);
+    }
+    if (kept.empty()) {
+        *why = tr("no face of it off the PMLs");
+        return std::nullopt;
+    }
+    // Into the device: the face's normal points from its back into its front.
+    const Topology3::Face& f0 = topology.faces[std::size_t(kept.front())];
+    const bool frontIsDevice = f0.front >= 0 && !pml.count(f0.front);
+    QPointF s(f0.normal.x, f0.normal.y);
+    const double sl = std::hypot(s.x(), s.y());
+    if (!(sl > 0)) {
+        *why = tr("its faces are not walls");
+        return std::nullopt;
+    }
+    s /= frontIsDevice ? sl : -sl;
+    const QPointF across(-s.y(), s.x());
+    QPointF origin;
+    bool first = true;
+    double u0 = 1e300, u1 = -1e300, z0 = 1e300, z1 = -1e300;
+    for (int f : kept) {
+        const Topology3::Face& tf = topology.faces[std::size_t(f)];
+        z0 = std::min(z0, tf.bounds.z0);
+        z1 = std::max(z1, tf.bounds.z1);
+        for (const auto& [b, k] : tf.atoms) {
+            if (b < 0 || b >= int(plan.boundaries.size())) continue;
+            for (const QPointF& p : plan.boundaries[std::size_t(b)].polyline(plan)) {
+                if (first) origin = p, first = false;
+                const QPointF d = p - origin;
+                const double u = d.x() * across.x() + d.y() * across.y();
+                u0 = std::min(u0, u);
+                u1 = std::max(u1, u);
+            }
+        }
+    }
+    const double inward = 1e-6 * std::max(u1 - u0, z1 - z0);
+    QString cutWhy;
+    CrossSection cut = cutAcross(topology, origin + s * inward, across, u0, u1, z0, z1, &cutWhy);
+    if (!cutWhy.isEmpty()) {
+        *why = cutWhy;
+        return std::nullopt;
+    }
+    return cut;
 }
 
 } // namespace
@@ -929,6 +1040,67 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
                 r.log << tr("Port %1's first mode in the plan: β/k0 %2").arg(settings.ports[std::size_t(i)].name).arg(r.portModes[std::size_t(i)].neff.real(), 0, 'f', 5);
         if (w == 0 && !s.fields().empty()) run.unknowns = s.fields().front().space->size();
     }
+    // A full wave's port on a 2.5D port's plane (an Electromagnetic Waves,
+    // Frequency or Time Domain's): its first mode's neff at the first
+    // wavelength beside the plan's β/k0 - how near the reduction is for that
+    // guide.
+    for (const Node* p : model.physics()) {
+        if (!p->enabled || (p->type != QLatin1String("waves3") && p->type != QLatin1String("waves3t"))) continue;
+        Wave3Settings ws;
+        QString wwhy;
+        if (!readWave3Settings(model, *p, topology, *parameters, &ws, &wwhy)) continue;
+        const std::set<int> pml(ws.pmlDomains.begin(), ws.pmlDomains.end());
+        for (const Wave3Port& wp : ws.ports) {
+            const std::vector<int> theirs = planBoundaries(topology, wp.faces, nullptr);
+            for (int i = 0; i < N; ++i) {
+                const std::vector<int>& mine = settings.ports[std::size_t(i)].boundaries;
+                if (std::none_of(theirs.begin(), theirs.end(), [&](int b) { return std::binary_search(mine.begin(), mine.end(), b); })) continue;
+                const double plan = run.results.front().portModes[std::size_t(i)].neff.real();
+                QString cwhy;
+                const std::optional<CrossSection> cut = fullWaveCut(topology, wp.faces, pml, ws.portsThroughPmls, &cwhy);
+                EmeModes modes;
+                if (cut) {
+                    EmeSettings es;
+                    es.modes = 6;
+                    es.resolution = ws.portResolution;
+                    es.order = ws.order;
+                    es.sides = es.floors = QStringLiteral("pec");
+                    if (ws.portsThroughPmls) es.pmlDomains = ws.pmlDomains;
+                    es.metalDomains = ws.metalDomains;
+                    es.permittivity = ws.permittivity;
+                    es.across = std::max(1, ws.portAcross);
+                    es.pmlReflection = ws.pmlReflection;
+                    modes = solveSectionModes(model, parameters, topology, *cut, frequencies.front(), es, &cwhy);
+                }
+                int m = -1;
+                for (int k = 0; cwhy.isEmpty() && k < modes.count() && m < 0; ++k)
+                    if (k < int(modes.te.size()) && (settings.tm ? modes.te[std::size_t(k)] < 0.5 : modes.te[std::size_t(k)] >= 0.5)) m = k;
+                QStringList& log = run.results.front().log;
+                if (m < 0) {
+                    log << tr("Port %1: the full wave's port %2 (%3) on its plane - its first %4 mode not found%5")
+                               .arg(settings.ports[std::size_t(i)].name, wp.name, p->name(), settings.tm ? QStringLiteral("TM") : QStringLiteral("TE"),
+                                    cwhy.isEmpty() ? QString() : QStringLiteral(": ") + cwhy);
+                    continue;
+                }
+                const double full = modes.neff(m).real();
+                log << tr("Port %1: the full wave's port %2 (%3) on its plane - its %4 neff %5, the plan's β/k0 %6: %7 apart")
+                           .arg(settings.ports[std::size_t(i)].name, wp.name, p->name(), modes.label(m))
+                           .arg(full, 0, 'f', 5)
+                           .arg(plan, 0, 'f', 5)
+                           .arg(plan - full, 0, 'f', 5);
+            }
+        }
+    }
+    // Where its plan's field is seen: the reference mode at its largest.
+    if (!run.reductions.empty()) {
+        const SlabMode& X = run.reductions.front().reference;
+        double most = -1;
+        for (std::size_t i = 0; i < X.z.size() && i < X.X.size(); ++i)
+            if (std::abs(X.X[i]) > most) {
+                most = std::abs(X.X[i]);
+                run.planeHeight = X.z[i];
+            }
+    }
     // The first fed port's field on the 3D mesh's nodes, of 1 W fed (X real,
     // ∫ X² dz 1: the plan's of 1 W a metre of z, in the reference column):
     // slab-TE E = X(z) (Ex, Ey, 0) of the plan's; slab-TM - X the field H
@@ -1016,6 +1188,89 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
         }
     }
     return run;
+}
+
+// ------------------------------------------------------------------- twin
+
+QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, QString* error)
+{
+    const Node* found = model.find(fullWave);
+    if (!found || (found->type != QLatin1String("waves3") && found->type != QLatin1String("waves3t"))) {
+        *error = tr("%1 is not an Electromagnetic Waves, Frequency or Time Domain: a 2.5D twin is made beside one").arg(fullWave);
+        return {};
+    }
+    const Node source = *found;
+    Node twin = model.make(QStringLiteral("waves25"));
+    if (source.props.contains(QStringLiteral("selection"))) twin.props.insert(QStringLiteral("selection"), source.props.value(QStringLiteral("selection")));
+    QString why;
+    const Node* added = model.add(model.component().tag, twin, -1, &why);
+    if (!added) {
+        *error = why;
+        return {};
+    }
+    const QString tag = added->tag;
+    const QString prefix = source.type + QLatin1Char('/');
+    int ports = 0, pmls = 0;
+    for (const Node& c : source.children) {
+        const bool port = c.type == prefix + QStringLiteral("port"), pml = c.type == prefix + QStringLiteral("pml");
+        if (!port && !pml) continue;
+        Node n = model.make(port ? QStringLiteral("waves25/port") : QStringLiteral("waves25/pml"));
+        n.enabled = c.enabled;
+        n.props.insert(QStringLiteral("selection"), c.props.value(QStringLiteral("selection")));
+        if (port) {
+            n.props.insert(QStringLiteral("name"), c.text(QStringLiteral("name")));
+            n.props.insert(QStringLiteral("excite"), c.flag(QStringLiteral("excite")));
+        } else if (c.props.contains(QStringLiteral("reflection"))) {
+            n.props.insert(QStringLiteral("reflection"), c.props.value(QStringLiteral("reflection")));
+        }
+        if (!model.add(tag, n, -1, &why)) {
+            *error = tr("%1 of %2: %3").arg(c.name(), source.name(), why);
+            return {};
+        }
+        ++(port ? ports : pmls);
+    }
+    if (said)
+        *said << tr("%1 (%2) beside %3: %4 ports, %5 PMLs, their selections the full wave's")
+                     .arg(model.find(tag)->name(), tag, source.name())
+                     .arg(ports)
+                     .arg(pmls);
+    // Its studies: each one whose Wavelength Domain step names the full wave
+    // copied, naming the twin instead.
+    std::vector<Node> copies;
+    for (const Node& st : model.root.children) {
+        if (st.type != QLatin1String("study")) continue;
+        const bool names = std::any_of(st.children.begin(), st.children.end(), [&](const Node& step) {
+            return step.type == QLatin1String("wavelength") && step.list(QStringLiteral("physics")).contains(fullWave);
+        });
+        if (!names) continue;
+        Node copy = st;
+        std::function<void(Node&)> clearTags = [&](Node& n) {
+            n.tag.clear();
+            for (Node& c : n.children) clearTags(c);
+        };
+        clearTags(copy);
+        copy.label = tr("%1 - 2.5D").arg(st.name());
+        for (Node& step : copy.children) {
+            QStringList chosen = step.list(QStringLiteral("physics"));
+            if (chosen.isEmpty()) continue;
+            for (QString& c : chosen)
+                if (c == fullWave) c = tag;
+            // (Written as it was: a text, or a list.)
+            if (step.value(QStringLiteral("physics")).isString()) step.props.insert(QStringLiteral("physics"), chosen.join(QLatin1String(", ")));
+            else step.props.insert(QStringLiteral("physics"), QJsonArray::fromStringList(chosen));
+        }
+        copies.push_back(std::move(copy));
+    }
+    for (Node& c : copies) {
+        const QString label = c.label;
+        const Node* study = model.add(model.root.tag, c, -1, &why);
+        if (!study) {
+            *error = tr("study %1: %2").arg(label, why);
+            return {};
+        }
+        if (said) *said << tr("Study %1 (%2): its Wavelength Domain solving %3").arg(label, study->tag, tag);
+    }
+    return tag;
 }
 
 // --------------------------------------------------------------- estimate

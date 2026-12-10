@@ -30,6 +30,7 @@
 #include <array>
 #include <complex>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -157,6 +158,9 @@ struct Wave25Run {
     std::vector<std::vector<std::array<std::complex<double>, 3>>> fields;
     std::vector<PlanReduction> reductions;
     qint64 unknowns = 0;
+    /// Where the first wavelength's reference slab mode is largest (m): the
+    /// height its plan's field is seen at.
+    double planeHeight = std::numeric_limits<double>::quiet_NaN();
     QStringList log, warnings;
     QString error;
     bool ok() const { return error.isEmpty(); }
@@ -174,6 +178,18 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
 /// its memory that of \a atOnce wavelengths solved side by side.
 Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Node& physics, double lambda,
                          int atOnce = 1);
+/*!
+ * Adds to 3D \a model, beside its full-wave physics \a fullWave (an
+ * Electromagnetic Waves, Frequency or Time Domain, by its tag), a 2.5D one
+ * of the same selection: each Optical Port its port (its faces, name and
+ * whether fed), each Perfectly Matched Layer its PML (its domains and
+ * reflection). Each study whose Wavelength Domain step names the full
+ * wave's physics copied, the copy naming the 2.5D one instead - one model
+ * holding both, a study choosing. Its tag, what it added in \a said; empty
+ * and why in \a error.
+ */
+QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, QString* error);
+
 /// The shortest wavelength (m) the Wavelength Domain steps of \a model's
 /// studies ask for (\a study's alone where given, found by its tag in a
 /// copy of its model too): a length a wavelength, else - a plain number

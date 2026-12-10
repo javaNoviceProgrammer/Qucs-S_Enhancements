@@ -68,6 +68,10 @@ struct Estimate3 {
     /// its own factorization (its bytes all of theirs).
     bool plan = false;
     int atOnce = 1;
+    /// A time-domain solve's step (s) and its steps - the pulse's and all
+    /// (0: not one).
+    double dt = 0;
+    qint64 pulseSteps = 0, steps = 0;
     /// Its peak (bytes): the method's, auto's the larger of the two.
     double bytes() const;
     double seconds() const;

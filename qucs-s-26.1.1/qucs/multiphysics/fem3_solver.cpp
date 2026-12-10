@@ -1620,6 +1620,8 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
     std::vector<std::vector<std::vector<std::array<std::complex<double>, 3>>>> waveFields(static_cast<std::size_t>(WP));
     std::shared_ptr<const Space3> nodes;
     if (WP > 0) nodes = std::make_shared<Space3>(s.meshPtr(), 1);
+    // (A 2.5D solve's height its plan's field is seen at.)
+    std::vector<double> planeHeights(static_cast<std::size_t>(WP), std::numeric_limits<double>::quiet_NaN());
     {
         const double share = physics.empty() ? 1.0 : 0.5;
         bool stopped = false;
@@ -1644,6 +1646,7 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
                     *error = stopped ? tr("cancelled") : tr("%1: %2").arg(name, run.error);
                     return false;
                 }
+                planeHeights[std::size_t(k)] = run.planeHeight / topology.unitScale;
                 for (int w = 0; w < Wn; ++w) {
                     waveFields[std::size_t(k)].push_back(w < int(run.fields.size()) ? std::move(run.fields[std::size_t(w)])
                                                                                      : std::vector<std::array<std::complex<double>, 3>>());
@@ -1757,6 +1760,7 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
             o.physics = waves[std::size_t(k)]->tag;
             o.device = deviceOfPorts(waveSettings[std::size_t(k)]);
             o.fullWave = true;
+            o.planeHeight = planeHeights[std::size_t(k)];
             s.optics.push_back(o);
         }
         const std::size_t opticsFrom = s.optics.size() - std::size_t(WP);
@@ -2862,7 +2866,12 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         for (const Node* p : s->model().physics()) {
             if (!p->enabled || (p->type != QLatin1String("waves3") && p->type != QLatin1String("waves3t") && p->type != QLatin1String("rf3"))) continue;
             const int order = p->text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
-            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order)
+            // (A time domain's steps: its band's - the study's, found in the
+            // caller's model -, its transit's.)
+            const Wave3TimeAsk ask = p->type == QLatin1String("waves3t") && mesh->topology
+                                         ? wave3TimeAsk(model, s->parameters().scope, *mesh->topology, *p, study)
+                                         : Wave3TimeAsk();
+            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order, ask)
                           : p->type == QLatin1String("rf3")   ? estimateRf3(mesh, order)
                                                                : estimateWave3(mesh, order);
             e.physics = p->tag;
