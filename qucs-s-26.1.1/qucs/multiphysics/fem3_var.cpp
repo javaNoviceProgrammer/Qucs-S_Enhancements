@@ -145,6 +145,27 @@ cd SlabMode::at(double zz) const
     return v;
 }
 
+cd SlabMode::derivative(double zz) const
+{
+    if (z.size() < 2 || zz < z.front() || zz > z.back()) return 0.0;
+    const int per = order;
+    const int elements = (int(z.size()) - 1) / per;
+    int lo = 0, hi = elements - 1;
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (z[std::size_t((mid + 1) * per)] < zz) lo = mid + 1;
+        else hi = mid;
+    }
+    const double z0 = z[std::size_t(lo * per)], z1 = z[std::size_t((lo + 1) * per)];
+    if (!(z1 > z0)) return 0.0;
+    const double t = std::clamp((zz - z0) / (z1 - z0), 0.0, 1.0);
+    double phi[3], dphi[3];
+    shapes(order, t, phi, dphi);
+    cd v = 0;
+    for (int i = 0; i <= per; ++i) v += dphi[i] / (z1 - z0) * X[std::size_t(lo * per + i)];
+    return v;
+}
+
 SlabMode solveSlabMode(const std::vector<double>& levels, const SlabColumn& column, double k0, bool tm, int order, double h, QString* error)
 {
     SlabMode m;
@@ -247,17 +268,24 @@ SlabMode solveSlabMode(const std::vector<double>& levels, const SlabColumn& colu
         const int e = std::min(E - 1, n / order);
         x(d) = std::max(0.0, column.eps[std::size_t(slabOf[std::size_t(e)])].real()) + 1e-3;
     }
-    cd lambda = 0, before = 0;
+    // (Until X itself is still, not β² alone: β² settles as X's error
+    // squared, and the reduction's ∫ (ε - ε_r) X² is X's own - N² would be
+    // some 1e-7 off, noise from one wavelength to the next.)
+    cd lambda = 0;
     for (int it = 0; it < 2000; ++it) {
         Eigen::VectorXcd y = lu.solve(M * x);
         const double size = y.norm();
         if (!(size > 0) || !std::isfinite(size)) break;
-        x = y / size;
+        y /= size;
+        // (Its phase as the last one's, to compare them.)
+        const cd overlap = x.dot(y);
+        if (std::abs(overlap) > 0) y *= std::abs(overlap) / overlap;
+        const double moved = (y - x / x.norm()).norm();
+        x = y;
         const cd num = x.transpose() * (A * x), den = x.transpose() * (M * x);
-        before = lambda;
         lambda = num / den;
         m.iterations = it + 1;
-        if (it >= 3 && std::abs(lambda - before) <= 1e-14 * std::abs(lambda)) break;
+        if (it >= 3 && moved <= 1e-13) break;
     }
     if (!std::isfinite(std::abs(lambda)) || m.iterations == 0) {
         *error = tr("its slab's mode was not found");
@@ -515,9 +543,24 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
             return false;
         }
     }
-    const SlabMode& ref = own[std::size_t(r.referenceClass)];
-    if (!ownWhy[std::size_t(r.referenceClass)].isEmpty()) {
-        *error = tr("the reference column (plan domain %1): %2").arg(r.referenceDomain + 1).arg(ownWhy[std::size_t(r.referenceClass)]);
+    const SlabColumn& rc = columns[std::size_t(r.referenceClass)];
+    // The weights: the reference column's mode without its losses - real,
+    // so that each column's N² takes its own losses alone, to first order
+    // (∫ Im ε X² dz: none gains); its complex mode's would give a lossless
+    // column an imaginary part of either sign, from its shape's.
+    bool lossy = false;
+    for (int k = 0; k < S; ++k) lossy = lossy || (rc.solid[std::size_t(k)] && rc.eps[std::size_t(k)].imag() != 0);
+    SlabMode lossless;
+    QString losslessWhy;
+    if (lossy) {
+        SlabColumn real = rc;
+        for (cd& e : real.eps) e = e.real();
+        lossless = solveSlabMode(levels, real, k0, settings.tm, 2, h, &losslessWhy);
+    }
+    const SlabMode& ref = lossy ? lossless : own[std::size_t(r.referenceClass)];
+    const QString& refWhy = lossy ? losslessWhy : ownWhy[std::size_t(r.referenceClass)];
+    if (!refWhy.isEmpty()) {
+        *error = tr("the reference column (plan domain %1): %2").arg(r.referenceDomain + 1).arg(refWhy);
         return false;
     }
     if (!ref.guided) {
@@ -528,7 +571,6 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
     }
     r.reference = ref;
     r.nRef = ref.neff();
-    const SlabColumn& rc = columns[std::size_t(r.referenceClass)];
     // Each class's ε and µ in the plan.
     std::vector<cd> classEps(std::size_t(r.classes)), classMu(std::size_t(r.classes), 1.0);
     r.classIndex.assign(std::size_t(r.classes), 0.0);
@@ -554,7 +596,7 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
                 if (!solid && rc.solid[std::size_t(k)]) voidShare += std::abs(I0);
                 C += I0;
                 if (!rc.solid[std::size_t(k)]) continue;
-                sumE += (eps - rc.eps[std::size_t(k)]) * I0;
+                sumE += (eps - rc.eps[std::size_t(k)].real()) * I0;
                 A += I0 / eps;
                 B += I1 / eps;
             }
@@ -601,6 +643,10 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
                  .arg(shownIndex(r.nRef))
                  .arg((int(ref.z.size()) - 1) / ref.order)
                  .arg(ref.edge, 0, 'g', 2);
+    if (lossy && !settings.plain)
+        r.log << tr("Its stack lossy: each column weighed by the reference's mode without its losses, n_r %1 - a column's loss its own, to "
+                    "first order")
+                     .arg(shownIndex(ref.neff()));
     for (int c = 0; c < r.classes; ++c) {
         const QString ownText = r.classOwn[std::size_t(c)] == cd(0) ? tr("none") : shownIndex(r.classOwn[std::size_t(c)]);
         const cd n2 = classEps[std::size_t(c)] * classMu[std::size_t(c)];
@@ -649,6 +695,8 @@ std::optional<Model> planModel(const Model& model, const Topology3& topology, co
         // (ε (1 - j tan δ): a loss's.)
         if (eps.imag() != 0) w.insert(QStringLiteral("tand"), num(-eps.imag() / eps.real()));
         if (mu != cd(1.0)) w.insert(QStringLiteral("mur"), num(mu.real()));
+        // (µ (1 - j tan δm): slab-TM's of a lossy stack.)
+        if (mu.imag() != 0) w.insert(QStringLiteral("tandm"), num(-mu.imag() / mu.real()));
         features.append(w);
     }
     auto numbersOf = [](const std::vector<int>& v) {
@@ -790,7 +838,6 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
     std::vector<QString> errors(static_cast<std::size_t>(W));
     std::atomic<int> next{0}, done{0};
     std::atomic<bool> stop{false};
-    std::atomic<qint64> unknowns{0};
     std::mutex telling;
     const int cores = std::max(1, int(std::thread::hardware_concurrency()));
     const int atOnce = std::clamp(settings.threads > 0 ? settings.threads : std::max(1, cores / 4), 1, W);
@@ -882,46 +929,89 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
                 r.log << tr("Port %1's first mode in the plan: β/k0 %2").arg(settings.ports[std::size_t(i)].name).arg(r.portModes[std::size_t(i)].neff.real(), 0, 'f', 5);
         if (w == 0 && !s.fields().empty()) run.unknowns = s.fields().front().space->size();
     }
-    // The first fed port's field on the 3D mesh's nodes: E = X(z) E(x, y),
-    // X over √∫|X|² dz - of 1 W fed, as the plan's of 1 W a metre of z.
+    // The first fed port's field on the 3D mesh's nodes, of 1 W fed (X real,
+    // ∫ X² dz 1: the plan's of 1 W a metre of z, in the reference column):
+    // slab-TE E = X(z) (Ex, Ey, 0) of the plan's; slab-TM - X the field H
+    // along the layers, H = X (Hx, Hy, 0) - E = ∇×H/(jωε0 ε): (X' ∂x Ez,
+    // X' ∂y Ez)/(k0² µ2 ε) along the layers and X ε2 Ez/ε across them, ε the
+    // device's own (its D across the layers whole, its E jumping as ε does)
+    // and ε2, µ2 the plan's. Each prism's corners in its own material and
+    // plan domain, a node the mean of its prisms' (as a full wave's nodal
+    // field).
     if (nodes && nodes->order() == 1) {
+        const Mesh3& mesh3 = nodes->mesh();
         const Locator locate(*planMesh);
-        const int M = nodes->size();
-        std::vector<int> tri(std::size_t(M), -1);
-        std::vector<double> xi(static_cast<std::size_t>(M)), eta(static_cast<std::size_t>(M)), zz(static_cast<std::size_t>(M));
-        for (int i = 0; i < M; ++i) {
-            const Vec3 p = nodes->point(i);
-            zz[std::size_t(i)] = p.z;
+        const int E3 = nodes->elements(), M = nodes->size();
+        // Each prism's corners: located in the plan a hair inside the prism
+        // (its plan domain's, not a neighbour's), its height for X' too.
+        struct Corner {
             int t = -1;
-            double a = 0, b = 0;
-            if (locate.locate(QPointF(p.x / topology.unitScale, p.y / topology.unitScale), &t, &a, &b)) {
-                tri[std::size_t(i)] = t;
-                xi[std::size_t(i)] = a;
-                eta[std::size_t(i)] = b;
+            double xi = 0, eta = 0, z = 0, zIn = 0;
+        };
+        std::vector<Corner> corners(std::size_t(E3) * 6);
+        for (int e = 0; e < E3; ++e) {
+            const int* nd = nodes->dofs(e);
+            Vec3 c{0, 0, 0};
+            for (int k = 0; k < 6; ++k) {
+                const Vec3 p = nodes->point(nd[k]);
+                c.x += p.x / 6, c.y += p.y / 6, c.z += p.z / 6;
+            }
+            for (int k = 0; k < 6; ++k) {
+                const Vec3 p = nodes->point(nd[k]);
+                const double inward = 1e-4;
+                Corner& o = corners[std::size_t(e) * 6 + std::size_t(k)];
+                o.z = p.z;
+                o.zIn = p.z + inward * (c.z - p.z);
+                const QPointF q((p.x + inward * (c.x - p.x)) / topology.unitScale, (p.y + inward * (c.y - p.y)) / topology.unitScale);
+                if (!locate.locate(q, &o.t, &o.xi, &o.eta)) o.t = -1;
             }
         }
+        const std::vector<const Node*> materials = materialsOf(model, topology);
         for (int w = 0; w < W; ++w) {
             Solution& s = *solutions[std::size_t(w)];
             s.select(0);
-            const SlabMode& X = run.reductions[std::size_t(w)].reference;
-            double norm = 0;
-            {
-                // ∫ |X|² dz by its nodes' trapezoids (its own ∫ X² is 1 where real).
-                for (std::size_t n = 1; n < X.z.size(); ++n) norm += 0.5 * (std::norm(X.X[n]) + std::norm(X.X[n - 1])) * (X.z[n] - X.z[n - 1]);
-            }
-            const double scale = norm > 0 ? 1 / std::sqrt(norm) : 0;
+            const PlanReduction& red = run.reductions[std::size_t(w)];
+            const SlabMode& X = red.reference;
+            const double lambda = C0 / frequencies[std::size_t(w)], k0 = 2 * M_PI / lambda;
+            std::vector<cd> epsOf(topology.domains.size(), 1.0);
+            for (std::size_t d = 0; d < materials.size() && d < epsOf.size(); ++d)
+                if (materials[d]) epsOf[d] = relativePermittivity(*materials[d], lambda, parameters->scope);
             std::vector<std::array<cd, 3>> E(std::size_t(M), std::array<cd, 3>{0.0, 0.0, 0.0});
+            std::vector<int> count(std::size_t(M), 0);
             if (!s.fields().empty()) {
                 PointEvaluator ev(s);
-                for (int i = 0; i < M; ++i) {
-                    if (tri[std::size_t(i)] < 0) continue;
-                    ev.moveTo(tri[std::size_t(i)], xi[std::size_t(i)], eta[std::size_t(i)]);
-                    const detail::WaveFields wf = detail::waveFieldsAt(ev, 0);
-                    if (!wf.defined) continue;
-                    const cd x = X.at(zz[std::size_t(i)]) * scale;
-                    for (int c = 0; c < 3; ++c) E[std::size_t(i)][std::size_t(c)] = wf.E[c] * x;
+                for (int e = 0; e < E3; ++e) {
+                    const int* nd = nodes->dofs(e);
+                    const int dom = e < int(mesh3.domain.size()) ? mesh3.domain[std::size_t(e)] : -1;
+                    const cd eps = dom >= 0 && dom < int(epsOf.size()) ? epsOf[std::size_t(dom)] : cd(1.0);
+                    for (int k = 0; k < 6; ++k) {
+                        const Corner& o = corners[std::size_t(e) * 6 + std::size_t(k)];
+                        if (o.t < 0) continue;
+                        ev.moveTo(o.t, o.xi, o.eta);
+                        const detail::WaveFields wf = detail::waveFieldsAt(ev, 0);
+                        if (!wf.defined) continue;
+                        const cd x = X.at(o.z);
+                        std::array<cd, 3> v{0.0, 0.0, 0.0};
+                        if (settings.tm) {
+                            const int pd = planMesh->domain[std::size_t(o.t)];
+                            const cd eps2 = red.epsilon[std::size_t(pd)], mu2 = red.mu[std::size_t(pd)];
+                            const cd dx = X.derivative(o.zIn);
+                            v[0] = dx * wf.ux / (k0 * k0 * mu2 * eps);
+                            v[1] = dx * wf.uy / (k0 * k0 * mu2 * eps);
+                            v[2] = x * eps2 * wf.u / eps;
+                        } else {
+                            v[0] = x * wf.E[0];
+                            v[1] = x * wf.E[1];
+                        }
+                        auto& out = E[std::size_t(nd[k])];
+                        for (int c = 0; c < 3; ++c) out[std::size_t(c)] += v[std::size_t(c)];
+                        ++count[std::size_t(nd[k])];
+                    }
                 }
             }
+            for (int i = 0; i < M; ++i)
+                if (count[std::size_t(i)] > 1)
+                    for (cd& v : E[std::size_t(i)]) v /= double(count[std::size_t(i)]);
             run.fields.push_back(std::move(E));
         }
     }
@@ -930,31 +1020,42 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
 
 // --------------------------------------------------------------- estimate
 
-double shortestWavelength(const Model& model, const Scope& scope, const Node* study)
+double shortestWavelength(const Model& model, const Scope& scope, const Node* study, int* atOnce)
 {
     double shortest = 0;
+    int most = 1;
+    const int cores = std::max(1, int(std::thread::hardware_concurrency()));
     for (const Node& c : model.root.children) {
-        if (c.type != QLatin1String("study") || (study && &c != study)) continue;
+        // (The study by its tag too: a copy of the model's is the same.)
+        if (c.type != QLatin1String("study") || (study && &c != study && (study->tag.isEmpty() || c.tag != study->tag))) continue;
         for (const Node& st : c.children) {
             if (!st.enabled || st.type != QLatin1String("wavelength")) continue;
             Dim dim;
             const std::optional<std::vector<double>> v = valueList(st.text(QStringLiteral("wavelengths")), scope, &dim);
             if (!v) continue;
+            // (As the step reads them: a length a wavelength, else - a plain
+            // number too - a frequency in Hz.)
             for (double x : *v) {
-                const double l = dim == Dim::of(0, 0, -1) ? (x > 0 ? C0 / x : 0) : x;
+                const double l = dim == Dim::length() ? x : (x > 0 ? C0 / x : 0);
                 if (l > 0 && (shortest == 0 || l < shortest)) shortest = l;
             }
+            // (Its wavelengths side by side, as solveWave25() takes them.)
+            const int asked = st.integer(QStringLiteral("parallel"));
+            most = std::max(most, std::clamp(asked > 0 ? asked : std::max(1, cores / 4), 1, std::max(1, int(v->size()))));
         }
     }
+    if (atOnce) *atOnce = most;
     return shortest;
 }
 
-Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Node& physics, double lambda)
+Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Node& physics, double lambda, int atOnce)
 {
     Estimate3 e;
     e.order = physics.text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
     e.method = QStringLiteral("direct");
     e.directAlone = true;
+    e.plan = true;
+    e.atOnce = std::max(1, atOnce);
     e.perElement = e.order == 1 ? 3 : 6;
     if (!topology.plan || !(lambda > 0)) return e;
     double resolution = 10;
@@ -986,7 +1087,8 @@ Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, c
     e.nonzeros = e.unknowns * (e.order == 2 ? 19 : 7);
     const double n = double(e.unknowns);
     // A 2D complex LU's: its fill some n log n.
-    e.directBytes = 16.0 * 30 * n * std::max(1.0, std::log2(std::max(2.0, n)) / 4) + 2e3 * n;
+    // (Each wavelength solved at once its own factorization.)
+    e.directBytes = e.atOnce * (16.0 * 30 * n * std::max(1.0, std::log2(std::max(2.0, n)) / 4) + 2e3 * n);
     e.directSeconds = 3e-8 * std::pow(n, 1.2) + 2e-6 * n;
     e.iterativeBytes = e.directBytes;
     e.iterativeSeconds = e.directSeconds;

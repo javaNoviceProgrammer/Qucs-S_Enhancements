@@ -113,6 +113,7 @@ public:
         // each, or εr's tensor (invalid: nought) with tan δ along each and σ.
         Expression n[3], kappa[3], eps[3][3], tand[3], sigma[3][3];
         Expression mur[3];          // the model's axes
+        Expression tandm;           // its magnetic loss: µ = µr (1 - j tan δm)
         Rotation rotation;          // the crystal's axes in the model's
         Expression dndT[3], T, Tref;   // warmed: all three (dn/dT along each axis)
         Expression dkdT;               // warmed: κ's change, its material's κ at Tref ± 0.5 K (where it is of T)
@@ -461,8 +462,9 @@ public:
             out.epsT[b][a] -= J * g;
         }
         const double mur[3] = {value(m.mur[0], 1.0), value(m.mur[1].isValid() ? m.mur[1] : m.mur[0], 1.0), value(m.mur[2].isValid() ? m.mur[2] : m.mur[0], 1.0)};
+        const double tandm = value(m.tandm, 0.0);
         for (int k = 0; k < 3; ++k) {
-            out.mu[k] = mur[k];
+            out.mu[k] = mur[k] * cd(1.0, -tandm);
             out.eps[k] = out.epsT[k][k];
         }
         out.own[0] = out.epsT[2][2] * out.mu[1];
@@ -697,6 +699,8 @@ public:
                 if (!user) *t = rotated(*t, m.rotation);
                 for (int k = 0; k < (t->items == 1 ? 1 : 3); ++k) m.mur[k] = c.compile(t->c[k][k], from, QStringLiteral("mur"));
             }
+            if (user && !feat->text(QStringLiteral("tandm")).trimmed().isEmpty())
+                m.tandm = c.compile(feat->text(QStringLiteral("tandm")), *feat, QStringLiteral("tandm"));
             // Free carriers: the plasma dispersion, their absorption, band filling.
             const bool plasma = feat->flag(QStringLiteral("plasma")), fca = feat->flag(QStringLiteral("fca")),
                        filling = feat->flag(QStringLiteral("bandfilling"));

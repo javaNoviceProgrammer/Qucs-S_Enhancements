@@ -2,10 +2,12 @@
  * test_fem3_var.cpp - light through a layered 3D device in 2.5D by the
  *                     variational effective-index method, against what is
  *                     known: a slab's modes against their equations, a
- *                     uniform stack's index its slab's, a wire's power
- *                     kept, its S reciprocal, a half of it the whole; its
- *                     refusals; the model's own way - a Wavelength Domain
- *                     step, its globals and field
+ *                     uniform stack's index its slab's (slab-TM's plan
+ *                     between both kinds of wall), a wire's power kept, its
+ *                     S reciprocal, a half of it the whole; a lossy stack's
+ *                     loss, a column of a void slab, a PML's; its refusals
+ *                     and Cancel; the model's own way - a Wavelength Domain
+ *                     step, its estimate, globals and field
  *
  * This file is part of Qucs-S.
  *
@@ -14,6 +16,8 @@
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  */
+#include "fem3_estimate.h"
+#include "fem3_fe.h"
 #include "fem3_geometry.h"
 #include "fem3_mesh.h"
 #include "fem3_solver.h"
@@ -25,6 +29,7 @@
 
 #include <cmath>
 #include <complex>
+#include <map>
 
 using namespace qucs_s::fem;
 
@@ -33,6 +38,7 @@ namespace {
 using cd = std::complex<double>;
 constexpr double C0 = 299792458.0;
 constexpr double nSi = 3.476, nOx = 1.444;
+const double NaN = std::numeric_limits<double>::quiet_NaN();
 
 QJsonArray pairOf(double a, double b)
 {
@@ -72,11 +78,12 @@ void addBox(Model& m, const QString& label, double x0, double x1, double y0, dou
     m.add(m.geometry().tag, n);
 }
 
-void addMaterial(Model& m, const QString& label, double n, const QStringList& on)
+void addMaterial(Model& m, const QString& label, double n, const QStringList& on, double kappa = 0)
 {
     Node mat = m.make(QStringLiteral("material"));
     mat.label = label;
     mat.props.insert(QStringLiteral("n"), QString::number(n, 'g', 17));
+    if (kappa != 0) mat.props.insert(QStringLiteral("kappa"), QString::number(kappa, 'g', 17));
     mat.props.insert(QStringLiteral("selection"), objects(on));
     m.add(m.materials().tag, mat);
 }
@@ -131,6 +138,42 @@ Model wire(double L, double w, bool half, const QString& polarization, const QSt
     return m;
 }
 
+/// A stack alike everywhere - 220 nm of silicon (its κ \a kappa) in
+/// oxide, x 0 to \a L, y -1 to 1 µm -, ports at its ends, walls at y = ±1
+/// of \a walls ("pmc"; else the outside's, metal).
+Model uniformStack(double L, const QString& polarization, const QString& walls = QString(), double kappa = 0)
+{
+    Model m = model3d(0.8);
+    addBox(m, QStringLiteral("ox"), 0, L, -1, 1, -1.2, 1.42);
+    addBox(m, QStringLiteral("slab"), 0, L, -1, 1, 0, 0.22);
+    addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox")});
+    addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("slab")}, kappa);
+    Node ewv = m.make(QStringLiteral("waves25"));
+    ewv.props.insert(QStringLiteral("polarization"), polarization);
+    const QString tag = ewv.tag;
+    m.add(m.component().tag, ewv);
+    for (int k = 0; k < 2; ++k) {
+        Node port = m.make(QStringLiteral("waves25/port"));
+        port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+        port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : L));
+        m.add(tag, port);
+    }
+    if (!walls.isEmpty())
+        for (double y : {-1.0, 1.0}) {
+            Node wall = m.make(QStringLiteral("waves25/") + walls);
+            wall.props.insert(QStringLiteral("selection"), plane("y", y));
+            m.add(tag, wall);
+        }
+    return m;
+}
+
+Node* physicsIn(Model& m)
+{
+    for (Node& p : m.component().children)
+        if (p.type == QLatin1String("waves25")) return &p;
+    return nullptr;
+}
+
 const Node* physicsOf(const Model& m)
 {
     for (const Node* p : m.physics())
@@ -146,7 +189,7 @@ struct Solved {
     QString error;   ///< its settings'
 };
 
-Solved solve(const Model& m, const std::vector<double>& lambdas)
+Solved solve(const Model& m, const std::vector<double>& lambdas, const std::function<void(Wave25Settings&)>& adjust = {})
 {
     Solved s;
     s.parameters = evaluateParameters(m);
@@ -154,6 +197,7 @@ Solved solve(const Model& m, const std::vector<double>& lambdas)
     if (!g.ok()) qFatal("geometry: %s", qPrintable(QStringList(g.errors.values()).join(QLatin1String("; "))));
     s.topology = g.topology;
     if (!readWave25Settings(m, *physicsOf(m), *s.topology, *s.parameters, &s.settings, &s.error)) return s;
+    if (adjust) adjust(s.settings);
     std::vector<double> f;
     for (double l : lambdas) f.push_back(C0 / l);
     s.run = solveWave25(m, s.parameters, *s.topology, s.settings, f, nullptr);
@@ -194,6 +238,12 @@ private slots:
                 QVERIFY(m.I0[1].real() > 0.5);
                 QVERIFY(std::abs(m.I0[0] - m.I0[2]) < 1e-9);
                 QVERIFY(std::abs(m.at(0).real()) > std::abs(m.at(d)));
+                // (X' its slope: a central difference within its elements.)
+                for (double z : {-d / 2 - 0.3013e-6, 0.0307e-6, d / 2 + 0.2011e-6}) {   // (off the elements' ends)
+                    const double dz = 1e-13;
+                    const cd slope = (m.at(z + dz) - m.at(z - dz)) / (2 * dz);
+                    QVERIFY(std::abs(m.derivative(z) - slope) < 1e-5 * std::abs(slope) + 1e-3);
+                }
                 QVERIFY(m.edge < (tm ? 1e-6 : 1e-9));   // (slab-TM's dies slower: e^-12 there)
             }
         }
@@ -221,7 +271,7 @@ private slots:
     void aUniformStackIsItsSlab()
     {
         const double L = 3;
-        for (const QString pol : {QStringLiteral("te"), QStringLiteral("tm")}) {
+        for (const QString& pol : {QStringLiteral("te"), QStringLiteral("tm")}) {
             Model m = model3d(0.8);
             addBox(m, QStringLiteral("ox"), 0, L, -1, 1, -1.2, 1.42);
             addBox(m, QStringLiteral("slab"), 0, L, -1, 1, 0, 0.22);
@@ -314,7 +364,7 @@ private slots:
         }
         // A half, slab-TE (an electric wall at y = 0) and slab-TM (a
         // magnetic one): the whole's S and port index.
-        for (const QString pol : {QStringLiteral("te"), QStringLiteral("tm")}) {
+        for (const QString& pol : {QStringLiteral("te"), QStringLiteral("tm")}) {
             const Solved whole = pol == QLatin1String("te") ? full : solve(wire(L, w, false, pol), {1.55e-6});
             const Solved half = solve(wire(L, w, true, pol), {1.55e-6});
             QVERIFY2(whole.run.ok(), qPrintable(whole.run.error));
@@ -334,7 +384,7 @@ private slots:
     {
         const double L = 2, w = 1.5;
         std::vector<double> n;
-        for (const QString method : {QStringLiteral("variational"), QStringLiteral("plain")}) {
+        for (const QString& method : {QStringLiteral("variational"), QStringLiteral("plain")}) {
             Model m = model3d(0.6);
             addBox(m, QStringLiteral("ox"), 0, L, -w, w, -1.2, 1.42);
             addBox(m, QStringLiteral("slab"), 0, L, -w, w, 0, 0.09);
@@ -372,7 +422,10 @@ private slots:
     }
 
     // What it refuses, said: a port on a floor, a reference point in no
-    // plan domain, a variational permittivity at or below nought.
+    // plan domain, a reference column guiding no mode; a variational
+    // permittivity of nought (the wire's cladding's N² crossing it near
+    // 1567 nm, found by bisection) - a hair to either side solved, below
+    // nought too.
     void itRefusesWhatItCannot()
     {
         {
@@ -416,6 +469,393 @@ private slots:
             QVERIFY(!s.run.ok());
             QVERIFY2(s.run.error.contains(QLatin1String("reference column")), qPrintable(s.run.error));
         }
+        {
+            Model m = wire(2, 1.5, false, QStringLiteral("te"));
+            // (Its slab's elements fixed: N² smooth in λ.)
+            physicsIn(m)->props.insert(QStringLiteral("zmesh"), QStringLiteral("0.005"));
+            auto ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            Wave25Settings st;
+            QString why;
+            QVERIFY2(readWave25Settings(m, *physicsOf(m), *g.topology, *ps, &st, &why), qPrintable(why));
+            auto cladding = [&](double lambda, QString* error) -> cd {
+                PlanReduction r;
+                error->clear();
+                if (!reducePlan(m, *ps, *g.topology, st, C0 / lambda, &r, error)) return NaN;
+                return r.epsilon[std::size_t(r.columnClass[0] == r.referenceClass ? 1 : 0)];
+            };
+            double lo = 1.55e-6, hi = 1.6e-6;
+            QString error;
+            QVERIFY(cladding(lo, &error).real() > 0 && cladding(hi, &error).real() < 0);
+            double at = 0;
+            for (int i = 0; i < 200 && at == 0; ++i) {
+                const double mid = 0.5 * (lo + hi);
+                const cd n2 = cladding(mid, &error);
+                if (!error.isEmpty()) at = mid;
+                else (n2.real() > 0 ? lo : hi) = mid;
+            }
+            qInfo("the cladding's N² nought at %.9f nm: %s", at * 1e9, qPrintable(error));
+            QVERIFY(at > 0);
+            QVERIFY2(error.contains(QLatin1String("is nought")), qPrintable(error));
+            for (double side : {1 - 1e-7, 1 + 1e-7}) {
+                const cd n2 = cladding(at * side, &error);
+                QVERIFY2(error.isEmpty(), qPrintable(error));
+                QVERIFY(std::abs(n2) > 1e-9 && std::abs(n2) < 1e-4);
+            }
+        }
+    }
+
+    // Slab-TM's plan of a uniform stack: ε2 µ2 = n_r², its µ2 below one - its
+    // TEM between magnetic walls e^-j k0 n_r L, between electric ones (Ez
+    // nought there) the plan's first mode, β² = k0² ε2 µ2 - (π/W)² - each
+    // only where the plan has its µ2.
+    void slabTmPlanIsItsSlab()
+    {
+        const double L = 3, W = 2e-6, lambda = 1.55e-6, k0 = 2 * M_PI / lambda;
+        const double nr = slabIndex(nOx, nSi, 0.22e-6, lambda, true);
+        for (const QString& walls : {QStringLiteral("pmc"), QString()}) {
+            const Solved s = solve(uniformStack(L, QStringLiteral("tm"), walls), {lambda});
+            QVERIFY2(s.error.isEmpty(), qPrintable(s.error));
+            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+            const PlanReduction& r = s.run.reductions.front();
+            const EmeResult& e = s.run.results.front();
+            const double want = walls.isEmpty() ? std::sqrt(nr * nr - std::pow(M_PI / (W * k0), 2)) : nr;
+            const cd s21 = e.S(1, 0), wantS = std::exp(cd(0, -k0 * L * 1e-6 * want));
+            qInfo("slab-TM between %s walls: port beta/k0 %.7f, want %.7f (eps2 %.6f, mu2 %.6f); |S21| %.6f, phase error %.1e rad",
+                  walls.isEmpty() ? "electric" : "magnetic", e.portModes[0].neff.real(), want, r.epsilon[0].real(), r.mu[0].real(), std::abs(s21),
+                  std::abs(std::arg(s21 / wantS)));
+            QVERIFY(r.mu[0].real() < 0.99);
+            QVERIFY(std::abs(e.portModes[0].neff.real() - want) < 1e-5);
+            QVERIFY(std::abs(std::abs(s21) - 1) < 1e-3);
+            QVERIFY(std::abs(std::arg(s21 / wantS)) < 1e-2);
+        }
+    }
+
+    // A lossy core (κ 1e-3): each column's N² takes its own loss - the
+    // reference's Im N² = Im ε ∫core X², the oxide's none (no gain) -; a
+    // uniform stack's S21 e^-j k0 N L, its loss too (slab-TM's in ε2 and
+    // µ2 both); a wire's power lost, not gained.
+    void aLossyStackLosesItsColumnsLoss()
+    {
+        const double L = 3, lambda = 1.55e-6, k0 = 2 * M_PI / lambda, kappa = 1e-3;
+        const cd epsSi = cd(nSi, -kappa) * cd(nSi, -kappa);
+        for (const QString& pol : {QStringLiteral("te"), QStringLiteral("tm")}) {
+            const Solved s = solve(uniformStack(L, pol, pol == QLatin1String("tm") ? QStringLiteral("pmc") : QString(), kappa), {lambda});
+            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+            const PlanReduction& r = s.run.reductions.front();
+            const EmeResult& e = s.run.results.front();
+            // (Its weights the lossless slab's.)
+            QVERIFY(std::abs(r.nRef.real() - slabIndex(nOx, nSi, 0.22e-6, lambda, pol == QLatin1String("tm"))) < 1e-6);
+            QVERIFY(std::abs(r.nRef.imag()) < 1e-12);
+            QVERIFY(r.log.join(QLatin1Char('\n')).contains(QLatin1String("without its losses")));
+            const cd N = r.classIndex[0];
+            if (pol == QLatin1String("te")) QVERIFY(std::abs((r.epsilon[0] - r.nRef * r.nRef) - cd(0, epsSi.imag()) * r.reference.I0[1]) < 1e-12);
+            else {
+                QVERIFY(r.epsilon[0].imag() < 0);
+                QVERIFY(r.mu[0].imag() < 0);
+            }
+            const double lossWanted = k0 * L * 1e-6 * N.imag(), loss = std::log(std::abs(e.S(1, 0)));
+            qInfo("lossy slab-%s: N %.7f%+.3ej; ln|S21| %.6f, want %.6f; |S11| %.1e", qPrintable(pol), N.real(), N.imag(), loss, lossWanted, std::abs(e.S(0, 0)));
+            QVERIFY(N.imag() < -1e-4);
+            QVERIFY(std::abs(loss - lossWanted) < 0.03 * std::abs(lossWanted));
+        }
+        // The wire: its cladding lossless, its power lost.
+        Model m = wire(2, 1.5, false, QStringLiteral("te"));
+        for (Node& mat : m.materials().children)
+            if (mat.label == QLatin1String("silicon")) mat.props.insert(QStringLiteral("kappa"), QString::number(kappa));
+        const Solved s = solve(m, {lambda});
+        QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+        const PlanReduction& r = s.run.reductions.front();
+        const int clad = 1 - r.referenceClass;
+        const EmeResult& e = s.run.results.front();
+        const double balance = std::norm(e.S(0, 0)) + std::norm(e.S(1, 0));
+        qInfo("lossy wire: cladding N² %.6f%+.1ej, core N² %.6f%+.3ej; |S21| %.6f, balance %.6f", r.epsilon[std::size_t(clad == r.columnClass[0] ? 0 : 1)].real(),
+              r.classIndex[std::size_t(clad)].imag(), (r.classIndex[std::size_t(r.referenceClass)] * r.classIndex[std::size_t(r.referenceClass)]).real(),
+              (r.classIndex[std::size_t(r.referenceClass)] * r.classIndex[std::size_t(r.referenceClass)]).imag(), std::abs(e.S(1, 0)), balance);
+        QVERIFY(std::abs(r.classIndex[std::size_t(clad)].imag()) < 1e-12);
+        QVERIFY((r.classIndex[std::size_t(r.referenceClass)] * r.classIndex[std::size_t(r.referenceClass)]).imag() < -1e-3);
+        QVERIFY(balance < 0.999 && balance > 0.97);
+        QVERIFY(std::abs(e.S(1, 0)) < 0.999);
+    }
+
+    // A column with no solid where the reference has one (the wire's top
+    // oxide over its core alone): taken as the reference there - its N² the
+    // wire's, n_r² + (ε_ox - ε_Si) ∫core X² -, said.
+    void aVoidSlabIsTakenAsTheReference()
+    {
+        Model m = model3d(0.6);
+        addBox(m, QStringLiteral("ox"), 0, 2, -1.5, 1.5, -1.2, 0.22);
+        addBox(m, QStringLiteral("core"), 0, 2, -0.25, 0.25, 0, 0.22);
+        addBox(m, QStringLiteral("top"), 0, 2, -0.25, 0.25, 0.22, 1.42);
+        addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox"), QStringLiteral("top")});
+        addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
+        Node ewv = m.make(QStringLiteral("waves25"));
+        const QString tag = ewv.tag;
+        m.add(m.component().tag, ewv);
+        for (int k = 0; k < 2; ++k) {
+            Node port = m.make(QStringLiteral("waves25/port"));
+            port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+            port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 2.0));
+            m.add(tag, port);
+        }
+        auto ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        Wave25Settings st;
+        QString why;
+        QVERIFY2(readWave25Settings(m, *physicsOf(m), *g.topology, *ps, &st, &why), qPrintable(why));
+        PlanReduction r;
+        QVERIFY2(reducePlan(m, *ps, *g.topology, st, C0 / 1.55e-6, &r, &why), qPrintable(why));
+        QCOMPARE(r.classes, 2);
+        QCOMPARE(int(r.reference.I0.size()), 3);
+        const int clad = 1 - r.referenceClass;
+        cd n2 = 0;
+        for (int d = 0; d < int(r.columnClass.size()); ++d)
+            if (r.columnClass[std::size_t(d)] == clad) n2 = r.epsilon[std::size_t(d)];
+        const cd want = r.nRef * r.nRef + (nOx * nOx - nSi * nSi) * r.reference.I0[1];
+        qInfo("a void over the cladding: N² %.9f, the reference's there %.9f (the top's share of X² %.4f)", n2.real(), want.real(), r.reference.I0[2].real());
+        QVERIFY(r.reference.I0[2].real() > 0.01);
+        QVERIFY(std::abs(n2 - want) < 1e-9);
+        QVERIFY2(r.warnings.join(QLatin1Char('\n')).contains(QLatin1String("have no solid where")), qPrintable(r.warnings.join(QLatin1Char('\n'))));
+    }
+
+    // A rib ending in its slab, one port: a PML through the far columns' whole
+    // height takes what leaves - |S11| well below one -; one above the slab
+    // alone is no region of the plan (said), the plan closed and lossless,
+    // |S11| one.
+    void aPmlTakesWhatLeaves()
+    {
+        std::vector<double> back;
+        for (bool whole : {true, false}) {
+            Model m = model3d(0.8);
+            addBox(m, QStringLiteral("ox"), 0, 5, -2, 2, -1.2, 1.42);
+            addBox(m, QStringLiteral("slab"), 0, 5, -2, 2, 0, 0.09);
+            addBox(m, QStringLiteral("core"), 0, 2, -0.25, 0.25, 0, 0.22);
+            addBox(m, QStringLiteral("pml"), 4, 5, -2, 2, whole ? -1.2 : 0.5, 1.42);
+            addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox"), QStringLiteral("pml")});
+            addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("slab"), QStringLiteral("core")});
+            Node ewv = m.make(QStringLiteral("waves25"));
+            const QString tag = ewv.tag;
+            m.add(m.component().tag, ewv);
+            Node port = m.make(QStringLiteral("waves25/port"));
+            port.props.insert(QStringLiteral("name"), QStringLiteral("1"));
+            port.props.insert(QStringLiteral("selection"), plane("x", 0.0));
+            m.add(tag, port);
+            Node pml = m.make(QStringLiteral("waves25/pml"));
+            pml.props.insert(QStringLiteral("selection"), objects({QStringLiteral("pml")}));
+            m.add(tag, pml);
+            const Solved s = solve(m, {1.55e-6});
+            QVERIFY2(s.error.isEmpty(), qPrintable(s.error));
+            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+            const EmeResult& e = s.run.results.front();
+            const QString log = s.run.log.join(QLatin1Char('\n'));
+            qInfo("a rib's end, its PML %s: |S11| %.6f", whole ? "through the whole height" : "above the slab alone", std::abs(e.S(0, 0)));
+            QCOMPARE(log.contains(QLatin1String("no region of the plan")), !whole);
+            back.push_back(std::abs(e.S(0, 0)));
+        }
+        QVERIFY(back[0] < 0.8);
+        QVERIFY(std::abs(back[1] - 1) < 2e-3);
+    }
+
+    // Cancel: asked after the first wavelength, the rest not solved - said
+    // "cancelled".
+    void cancelStopsIt()
+    {
+        bool asked = false;
+        int told = 0;
+        const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), {1.5e-6, 1.55e-6, 1.6e-6}, [&](Wave25Settings& st) {
+            st.threads = 1;
+            st.cancelled = [&] { return asked; };
+            st.progress = [&](double, const QString&) {
+                ++told;
+                asked = true;
+            };
+        });
+        QVERIFY(s.error.isEmpty());
+        QCOMPARE(s.run.error, QStringLiteral("cancelled"));
+        QCOMPARE(told, 1);
+        QVERIFY(s.run.results.empty() || s.run.fields.empty());
+    }
+
+    // The estimate the study's: its shortest wavelength - a length as one, a
+    // plain number or a frequency as one in Hz, as the step reads them -,
+    // the study found by its tag in a copy of the model; its memory that of
+    // its wavelengths at once; past the limit, the plan's advice.
+    void theEstimateIsTheStudys()
+    {
+        Model m = wire(2, 1.5, false, QStringLiteral("te"));
+        Node* study = nullptr;
+        for (Node& c : m.root.children)
+            if (c.type == QLatin1String("study")) study = &c;
+        QVERIFY(study);
+        auto ps = evaluateParameters(m);
+        auto shortest = [&](const QString& list, int parallel, int* atOnce = nullptr) {
+            study->children.clear();
+            Node step = m.make(QStringLiteral("wavelength"));
+            step.props.insert(QStringLiteral("wavelengths"), list);
+            step.props.insert(QStringLiteral("parallel"), parallel);
+            study->children.push_back(step);
+            return shortestWavelength(m, ps->scope, study, atOnce);
+        };
+        QVERIFY(std::abs(shortest(QStringLiteral("1500[nm], 1600[nm]"), 0) - 1.5e-6) < 1e-15);
+        QVERIFY(std::abs(shortest(QStringLiteral("193.41449e12"), 0) - C0 / 193.41449e12) < 1e-15);
+        QVERIFY(std::abs(shortest(QStringLiteral("193.41449[THz]"), 0) - C0 / 193.41449e12) < 1e-15);
+        int atOnce = 0;
+        shortest(QStringLiteral("1500[nm], 1520[nm], 1540[nm], 1560[nm], 1580[nm], 1600[nm]"), 3, &atOnce);
+        QCOMPARE(atOnce, 3);
+        shortest(QStringLiteral("1500[nm], 1600[nm]"), 5, &atOnce);
+        QCOMPARE(atOnce, 2);
+        // (The study of a copy of the model: found by its tag.)
+        const Model copy = m;
+        QVERIFY(std::abs(shortestWavelength(copy, ps->scope, study) - 1.5e-6) < 1e-15);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Estimate3 one = estimateWave25(m, *ps, *g.topology, *physicsOf(m), 1.5e-6, 1);
+        const Estimate3 three = estimateWave25(m, *ps, *g.topology, *physicsOf(m), 1.5e-6, 3);
+        QVERIFY(one.unknowns > 1000);
+        QCOMPARE(three.unknowns, one.unknowns);
+        QVERIFY(std::abs(three.directBytes - 3 * one.directBytes) < 1e-6 * three.directBytes);
+        QVERIFY(estimateText(three).contains(QLatin1String("3 wavelengths at once")));
+        const QString past = pastTheLimit({three}, three.bytes() / 4);
+        qInfo("past the limit: %s", qPrintable(past));
+        QVERIFY(past.contains(QLatin1String("Elements per wavelength")));
+        QVERIFY(past.contains(QLatin1String("Wavelengths at once: 3")));
+        QVERIFY(!past.contains(QLatin1String("Distribution in z")));
+    }
+
+    // The 3D field of slab-TM, H = X(z) H(x, y): its E across the layers X
+    // ε2 Ez/ε - ε Ez / X alike up a column, inside the core and in the oxide
+    // over it, its jump at the core's top ε_Si/ε_ox -; slab-TE's E = X E(x,
+    // y) - E / X alike up a column, through the levels -, nought across the
+    // layers.
+    void theFieldIsTheMethods()
+    {
+        for (const QString& pol : {QStringLiteral("tm"), QStringLiteral("te")}) {
+            const bool tm = pol == QLatin1String("tm");
+            Model m = wire(2, 1.5, false, pol);
+            // (The 3D mesh fine enough for nodes inside the core: 0.1 µm.)
+            m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("0.1"));
+            auto ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+            QVERIFY2(mb.mesh, qPrintable(mb.error));
+            const Space3 nodes(mb.mesh, 1);
+            Wave25Settings st;
+            QString why;
+            QVERIFY2(readWave25Settings(m, *physicsOf(m), *g.topology, *ps, &st, &why), qPrintable(why));
+            const Wave25Run run = solveWave25(m, ps, *g.topology, st, {C0 / 1.55e-6}, &nodes);
+            QVERIFY2(run.ok(), qPrintable(run.error));
+            QCOMPARE(int(run.fields.size()), 1);
+            const auto& E = run.fields.front();
+            const PlanReduction& r = run.reductions.front();
+            const SlabMode& X = r.reference;
+            const Mesh& plan = *mb.mesh->plan;
+            const double scale = mb.mesh->unitScale;
+            // The plan node nearest a point (of those \a allowed), its nodes up
+            // the column.
+            auto column = [&](double x, double y, const std::function<bool(QPointF)>& allowed = {}) {
+                int best = -1;
+                for (int i = 0; i < int(plan.nodes.size()); ++i)
+                    if ((!allowed || allowed(plan.nodes[std::size_t(i)]))
+                        && (best < 0 || std::hypot(plan.nodes[std::size_t(i)].x() - x, plan.nodes[std::size_t(i)].y() - y)
+                                            < std::hypot(plan.nodes[std::size_t(best)].x() - x, plan.nodes[std::size_t(best)].y() - y)))
+                        best = i;
+                std::map<double, int> up;
+                for (int i = 0; i < nodes.size(); ++i)
+                    if (mb.mesh->nodeOrigin[std::size_t(i)].first == best) up[nodes.point(i).z] = i;
+                return std::make_pair(plan.nodes[std::size_t(best)], up);
+            };
+            auto onLevel = [&](double z) {
+                for (double l : g.topology->levels)
+                    if (std::abs(z - l * scale) < 1e-12) return true;
+                return false;
+            };
+            if (tm) {
+                // ε Ez / X up the core's middle column, off the levels.
+                const auto [at, up] = column(1.0, 0.0);
+                QVERIFY(std::abs(at.y()) < 0.2);
+                std::vector<cd> d;
+                cd below = 0, above = 0;
+                for (const auto& [z, i] : up) {
+                    if (onLevel(z) || std::abs(X.at(z)) < 1e-2 * std::abs(X.at(0.11e-6))) continue;
+                    const bool core = z > 0 && z < 0.22e-6;
+                    const double eps = core ? nSi * nSi : nOx * nOx;
+                    d.push_back(eps * E[std::size_t(i)][2] / X.at(z));
+                    QVERIFY(std::abs(E[std::size_t(i)][0]) < std::abs(E[std::size_t(i)][2]));
+                    if (core) below = E[std::size_t(i)][2] / X.at(z);
+                    else if (z > 0.22e-6 && above == cd(0)) above = E[std::size_t(i)][2] / X.at(z);
+                }
+                QVERIFY(d.size() >= 4);
+                double spread = 0;
+                for (const cd& v : d) spread = std::max(spread, std::abs(v / d.front() - 1.0));
+                qInfo("slab-TM: eps Ez / X alike up the column to %.1e (%d nodes); Ez/X over the core's top over under it %.4f (eps ratio %.4f)",
+                      spread, int(d.size()), std::abs(above / below), nSi * nSi / (nOx * nOx));
+                QVERIFY(spread < 1e-3);
+                QVERIFY(std::abs(std::abs(above / below) / (nSi * nSi / (nOx * nOx)) - 1) < 1e-6);
+                // Its E along the layers X' ∂x Ez/(k0² µ2 ε): ε Ex / X' alike
+                // up the column (X' each side's mean, as the prisms').
+                std::vector<cd> a;
+                double steepest = 0;
+                for (const auto& [z, i] : up) steepest = std::max(steepest, std::abs(X.derivative(z)));
+                for (const auto& [z, i] : up) {
+                    const cd dx = 0.5 * (X.derivative(z - 1e-12) + X.derivative(z + 1e-12));
+                    if (onLevel(z) || std::abs(dx) < 1e-2 * steepest) continue;
+                    const double eps = z > 0 && z < 0.22e-6 ? nSi * nSi : nOx * nOx;
+                    a.push_back(eps * E[std::size_t(i)][0] / dx);
+                }
+                QVERIFY(a.size() >= 4);
+                QVERIFY(std::abs(a.front()) > 0);
+                double alongSpread = 0;
+                for (const cd& v : a) alongSpread = std::max(alongSpread, std::abs(v / a.front() - 1.0));
+                // At the core's top - a level, X' jumping there (X'/ε whole) -
+                // the mean of each side's prisms, each its own X' and ε.
+                int topNode = -1;
+                for (const auto& [z, i] : up)
+                    if (std::abs(z - 0.22e-6) < 1e-12) topNode = i;
+                QVERIFY(topNode >= 0);
+                const cd top = E[std::size_t(topNode)][0];
+                const cd want = a.front() * 0.5 * (X.derivative(0.22e-6 - 1e-12) / (nSi * nSi) + X.derivative(0.22e-6 + 1e-12) / (nOx * nOx));
+                qInfo("slab-TM: eps Ex / X' alike up the column to %.1e (%d nodes); Ex at the core's top %.6g, its sides' mean %.6g", alongSpread,
+                      int(a.size()), std::abs(top), std::abs(want));
+                QVERIFY(alongSpread < 1e-3);
+                QVERIFY(std::abs(top / want - 1.0) < 1e-3);
+            } else {
+                // E / X alike up the core's middle column, through the
+                // levels too (no ε in it); its E across the layers nought.
+                const auto [at, up] = column(1.0, 0.0);
+                std::vector<cd> d;
+                for (const auto& [z, i] : up) {
+                    if (std::abs(X.at(z)) < 1e-2 * std::abs(X.at(0.11e-6))) continue;
+                    d.push_back(E[std::size_t(i)][1] / X.at(z));
+                }
+                QVERIFY(d.size() >= 8);
+                double spread = 0, across = 0;
+                for (const cd& v : d) spread = std::max(spread, std::abs(v / d.front() - 1.0));
+                for (const auto& e : E) across = std::max(across, std::abs(e[2]));
+                // (Across the sidewall, at the nodes nearest it each side: the
+                // plan's Ey jumps by its N² ratio at the wall itself, but its
+                // cladding's N² near nought - Hz nearly nought there - leaves
+                // both sides' alike a few tens of nm off it.)
+                const int clad = 1 - r.referenceClass;
+                cd n2Core = 0, n2Clad = 0;
+                for (int dd = 0; dd < int(r.columnClass.size()); ++dd)
+                    (r.columnClass[std::size_t(dd)] == clad ? n2Clad : n2Core) = r.epsilon[std::size_t(dd)];
+                const auto [inAt, inUp] = column(1.0, 0.25, [](QPointF p) { return p.y() < 0.25 - 1e-6; });
+                const auto [outAt, outUp] = column(1.0, 0.25, [](QPointF p) { return p.y() > 0.25 + 1e-6; });
+                double zMid = 0;
+                for (const auto& [z, i] : inUp)
+                    if (z > 0 && z < 0.22e-6 && std::abs(z - 0.11e-6) < std::abs(zMid - 0.11e-6)) zMid = z;
+                QVERIFY(inUp.count(zMid) && outUp.count(zMid));
+                qInfo("slab-TE: Ey / X alike up the column to %.1e (%d nodes), Ez %.1g; Ey outside the sidewall (y %.3f um) over inside (y %.3f um) %.3f, "
+                      "the plan's N² ratio %.0f at the wall itself",
+                      spread, int(d.size()), across, outAt.y(), inAt.y(), std::abs(E[std::size_t(outUp.at(zMid))][1] / E[std::size_t(inUp.at(zMid))][1]),
+                      std::abs(n2Core / n2Clad));
+                QVERIFY(spread < 1e-3);
+                QCOMPARE(across, 0.0);
+            }
+        }
     }
 
     // The model's own way: a Wavelength Domain step of two wavelengths over
@@ -440,7 +880,14 @@ private slots:
         QVERIFY(g.ok());
         const StudyRun3 run = runStudy3(m, ps, g.topology, nullptr, QString(), {});
         QVERIFY2(run.ok(), qPrintable(run.error));
-        QVERIFY2(run.log.join(QLatin1Char('\n')).contains(QLatin1String("Estimated: ewv")), qPrintable(run.log.join(QLatin1Char('\n'))));
+        // (Its estimate at the step's shortest wavelength, 1500 nm - not
+        // 1550 nm, where none is found.)
+        int atOnce = 1;
+        QVERIFY(std::abs(shortestWavelength(m, ps->scope, nullptr, &atOnce) - 1.5e-6) < 1e-15);
+        Estimate3 e = estimateWave25(m, *ps, *g.topology, *physicsOf(m), 1.5e-6, atOnce);
+        e.physics = QStringLiteral("ewv");
+        QVERIFY(e.unknowns != estimateWave25(m, *ps, *g.topology, *physicsOf(m), 1.55e-6, atOnce).unknowns);
+        QVERIFY2(run.log.join(QLatin1Char('\n')).contains(QStringLiteral("Estimated: ") + estimateText(e)), qPrintable(run.log.join(QLatin1Char('\n'))));
         const std::shared_ptr<Solution3> s = run.solutions.back();
         QVERIFY(s->spectral);
         QCOMPARE(s->snapshotCount(), 2);
