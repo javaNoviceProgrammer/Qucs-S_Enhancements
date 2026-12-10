@@ -3096,7 +3096,13 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                                                                                         : (perimeter > 0 ? 2 * area / perimeter : narrow);
             const bool round = roundWires.contains(conductor.layer);
             double across = size;
-            if (round && feature > 0) across = feature * (1 + 1e-9);
+            // (A round wire's one cell across with a part in a thousand to
+            //  spare: a leg's square, its corners on the layout's grid of a
+            //  nanometre, is a nanometre longer one way where its middle is
+            //  off the grid - by its shorter side exactly, two cells, the leg
+            //  split in halves, and a bond wire turned 30 degrees read its
+            //  loop's R 2.2 % over the full wave's where at 20 it read 0.6.)
+            if (round && feature > 0) across = feature * (1 + 1e-3);
             else if (perFeature > 0 && feature > 0) across = std::min(across, feature / perFeature);
             // (Its length the way its slab says, where it says: a rectangle
             //  cut thin between two slabs is no strip along its thin side.)
