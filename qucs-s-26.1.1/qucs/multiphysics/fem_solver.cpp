@@ -2739,12 +2739,57 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
 {
     const bool loop = coupled(st, subset);
     const int iterations = loop ? st.maxIterations : 1;
+    // Each round's change. Solved in turn, the two feed each other: the
+    // change falls by their loop gain a round - a thermoelectric under a
+    // voltage drive's (S/R)(I R - S Tc)/(S I + K) - and past 1 grows: S
+    // 2.8e-4 in a leg whose current is 0.24 A ended its 50 rounds at 2.9 A
+    // and 473 K, and was kept with a warning as a slow solve's last round is.
+    std::vector<double> changes;
+    auto ranAway = [&](bool now) {
+        const std::size_t n = changes.size();
+        if (n < 3) return false;
+        const double least = *std::min_element(changes.begin() + 1, changes.end());
+        // Its last rounds' changes all more than twice its least, and not
+        // each less than the one before - growing, swinging between two
+        // states, or wandering (S 3.2e-4: 0.15 at its second round, then
+        // from 0.4 to 8 till its last, at 1905 A); a solve that failed, its
+        // last two.
+        const std::size_t m = now ? 2 : 5;
+        if (n < m + 1) return false;
+        bool falling = true;
+        for (std::size_t k = n - m; k < n; ++k) {
+            if (changes[k] <= 2 * least) return false;
+            falling = falling && changes[k] < changes[k - 1];
+        }
+        return now || !falling;
+    };
+    auto ranAwayWhy = [&] {
+        const std::size_t least = std::size_t(std::min_element(changes.begin() + 1, changes.end()) - changes.begin());
+        return tr("%1: the coupled physics ran away - solved in turn, they did not settle: their change grew "
+                  "from %2 at iteration %3 to %4 at %5, and what they reached is not kept. A thermoelectric does so under a voltage drive "
+                  "where its S²T is large beside its resistance and its conductance of heat (its ZT about 1 or more): drive it by a current")
+            .arg(st.node.name())
+            .arg(changes[least], 0, 'g', 3)
+            .arg(least + 1)
+            .arg(changes.back(), 0, 'g', 3)
+            .arg(changes.size());
+    };
     for (int it = 0; it < iterations; ++it) {
         double change = 0;
         for (int i : subset) {
             Field& f = st.s.fields()[std::size_t(st.which[std::size_t(i)])];
             const std::vector<double> before = f.values;
-            if (!st.problems[std::size_t(i)]->solve(optionsOf(i), error)) return false;
+            if (!st.problems[std::size_t(i)]->solve(optionsOf(i), error)) {
+                // (Its own failing - a Newton's method stopped, a solution
+                // not finite - after the change grew: the runaway's. Not
+                // said as "did not converge": that is kept, a warning.)
+                if (loop && ranAway(true)) {
+                    QString why = *error;
+                    why.replace(QLatin1String("did not converge"), QLatin1String("stopped")).replace(QLatin1String("failed to converge"), QLatin1String("stopped"));
+                    *error = ranAwayWhy() + QStringLiteral(" (at iteration %1: %2)").arg(it + 1).arg(why);
+                }
+                return false;
+            }
             double num = 0, den = 0;
             for (std::size_t k = 0; k < f.values.size() && k < before.size(); ++k) {
                 const double d = f.values[k] - before[k];
@@ -2757,6 +2802,11 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
         if (!loop) return true;
         if (log) st.s.log << tr("%1, iteration %2: relative change %3").arg(st.node.name()).arg(it + 1).arg(change, 0, 'g', 3);
         if (change < st.tolerance && it > 0) return true;
+        changes.push_back(change);
+    }
+    if (ranAway(false)) {
+        *error = ranAwayWhy();
+        return false;
     }
     *error = tr("%1: the coupled physics did not converge in %2 iterations").arg(st.node.name()).arg(st.maxIterations);
     return false;

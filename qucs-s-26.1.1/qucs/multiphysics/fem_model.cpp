@@ -1183,7 +1183,9 @@ QList<NodeKind> makeKinds()
                 "voltage (ec.V_<name>, a terminal fed no current) and power, a thermocouple's EMF: at its junctions the heat S T "
                 "J changes with S - the Peltier heat. ec.Jx, ec.Jy, ec.Qrh and ec.P its current's; ec.Jsx, ec.Jsy the Seebeck "
                 "part, -σ S ∇T; ht.qPx, ht.qPy the heat it carries. A heat transfer's Heat Flux on a boundary of it is the "
-                "whole flux in, the heat carried too. In the plane or about an axis; at rest or in time.")});
+                "whole flux in, the heat carried too. Driven by a voltage, the two solved in turn change by about its ZT "
+                "times the last round's change (at a small current): slowly near 1, and past it they run away - refused: drive "
+                "such a one by a current. In the plane or about an axis; at rest or in time.")});
     }
 
     // Heat transfer.
