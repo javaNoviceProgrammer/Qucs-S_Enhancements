@@ -1225,34 +1225,48 @@ private slots:
         QCOMPARE(chosen(m.studies()[3]), (QStringList{twin2, eme}));
         QCOMPARE(chosen(m.studies()[2]), (QStringList{twin, eme}));
         QVERIFY(!said.join(QLatin1Char(' ')).contains(QLatin1String("naming no physics")));
-        // A disabled full wave: its study naming none solves it not - not
-        // copied; named the light it passed by or solved (the full wave
-        // disabled, the expansion), the twin not.
+        // A disabled full wave (the twin made to be solved in its place): its
+        // study copied all the same, the copy solving the twin; the original
+        // named the light it passed by or solved, the twin not.
         Model d = make(false, &fw, &eme);
         const QString twin3 = addWave25Twin(d, fw, nullptr, &why);
         QVERIFY2(!twin3.isEmpty(), qPrintable(why));
-        QCOMPARE(int(d.studies().size()), 2);
+        QCOMPARE(int(d.studies().size()), 3);
         QCOMPARE(chosen(d.studies()[0]), (QStringList{fw, eme}));
-        // The disabled full wave the only light: its step naming it, not
-        // left naming none (where it would solve the twin); two such steps
-        // said as two.
+        QCOMPARE(d.studies()[2]->label, first + QStringLiteral(" - 2.5D"));
+        QCOMPARE(chosen(d.studies()[2]), (QStringList{twin3, eme}));
+        // The disabled full wave the only light: its steps naming it, not
+        // left naming none (where they would solve the twin); two such steps
+        // said as two; each study copied for the twin, and a second twin's
+        // copies the first's.
         {
             Model alone = make(false, &fw, &eme);
             QVERIFY(alone.remove(eme));
+            for (Node& st : alone.root.children)
+                if (st.type == QLatin1String("study") && st.label == QLatin1String("Expansion")) st.children.front().props.insert(QStringLiteral("physics"), QJsonArray{fw});
             Node second = alone.make(QStringLiteral("wavelength"));
             second.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1310[nm]"));
             QVERIFY(alone.add(alone.studies()[1]->tag, second));
             QStringList saidAlone;
             const QString twin4 = addWave25Twin(alone, fw, &saidAlone, &why);
             QVERIFY2(!twin4.isEmpty(), qPrintable(why));
-            QCOMPARE(int(alone.studies().size()), 2);
+            QCOMPARE(int(alone.studies().size()), 4);
             QCOMPARE(chosen(alone.studies()[0]), QStringList{fw});
             QCOMPARE(alone.studies()[1]->children.back().list(QStringLiteral("physics")), QStringList{fw});
             QVERIFY2(saidAlone.join(QLatin1Char(' ')).contains(QStringLiteral("2 Wavelength Domain steps naming no physics now name the light physics they solved (%1, disabled ones too)").arg(fw)),
                      qPrintable(saidAlone.join(QLatin1Char(' '))));
-            for (const Node* st : alone.studies())
-                for (const Node& step : st->children)
+            for (int k = 0; k < 2; ++k)
+                for (const Node& step : alone.studies()[k]->children)
                     if (step.type == QLatin1String("wavelength")) QVERIFY(!step.list(QStringLiteral("physics")).contains(twin4));
+            for (int k = 2; k < 4; ++k)
+                for (const Node& step : alone.studies()[k]->children)
+                    if (step.type == QLatin1String("wavelength")) QCOMPARE(step.list(QStringLiteral("physics")), QStringList{twin4});
+            const QString twin5 = addWave25Twin(alone, fw, nullptr, &why);
+            QVERIFY2(!twin5.isEmpty(), qPrintable(why));
+            QCOMPARE(int(alone.studies().size()), 6);
+            QCOMPARE(chosen(alone.studies()[4]), QStringList{twin5});
+            QCOMPARE(alone.studies()[4]->label, first + QStringLiteral(" - 2.5D (2)"));
+            QCOMPARE(alone.studies()[5]->label, QStringLiteral("Expansion - 2.5D (2)"));
         }
         // An expansion disabled at the twin's moment: named too, so enabled
         // later it is solved as before.
