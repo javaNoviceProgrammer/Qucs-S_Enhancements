@@ -167,6 +167,12 @@ struct Wave25Run {
     bool ok() const { return error.isEmpty(); }
 };
 
+/// What \a results' ports carry out past what is fed - some fed port's
+/// column of S above 1 + \a tolerance in power, no field of a lossless plan
+/// (the plan's cladding near ε = 0) -: at how many wavelengths, the most; or
+/// nothing.
+QString powerGained(const std::vector<EmeResult>& results, double tolerance = 1e-3);
+
 /// \a settings' device of 3D \a model at each of \a frequencies (Hz): the
 /// plan meshed once, at the shortest wavelength (or settings'), each
 /// wavelength reduced and solved.
