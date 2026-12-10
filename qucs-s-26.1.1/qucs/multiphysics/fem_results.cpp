@@ -545,12 +545,22 @@ struct Over {
 };
 
 /// The field whose mesh moved over domain \a d - an electrostatics whose
-/// gap a solid's force moves - or none.
-const Field* movedOver(const Solution& s, int d)
+/// gap a solid's force moves - or none; none too for \a e reading a field
+/// solved where the mesh was drawn (a heat transfer on the gap: integrated
+/// where it was solved - weighed by the air's J, its ∫(T - 300 K) over a
+/// gap 0.9 of the way to pull-in was 0.866 of its own).
+const Field* movedOver(const Solution& s, const Expression& e, int d)
 {
+    const Field* moved = nullptr;
     for (const Field& f : s.fields())
-        if (f.moved && f.space && d >= 0 && d < int(f.domains.size()) && f.domains[std::size_t(d)]) return &f;
-    return nullptr;
+        if (f.moved && f.space && d >= 0 && d < int(f.domains.size()) && f.domains[std::size_t(d)]) {
+            moved = &f;
+            break;
+        }
+    if (!moved) return nullptr;
+    for (int fi = 0; fi < int(s.fields().size()); ++fi)
+        if (!s.fields()[std::size_t(fi)].moved && s.reads(e, fi)) return nullptr;
+    return moved;
 }
 
 /// Field \a f's motion at point (\a xi, \a eta) of element \a t: F, and
@@ -583,9 +593,9 @@ Over overDomains(const Solution& s, const Expression& e, const QVector<int>& dom
         // (Where its mesh moved, over the air as it is now: its values are
         // read where that air went, so weighed by its area's J - the energy
         // density's integral over a gap 0.9 of the way to pull-in was that
-        // gap's g0/(g0 - v) times es.W without. Another field there, read
-        // where the air was drawn, is weighed alike.)
-        const Field* moved = movedOver(s, mesh.domain[std::size_t(t)]);
+        // gap's g0/(g0 - v) times es.W without. Another field there, solved
+        // where the air was drawn, is integrated there.)
+        const Field* moved = movedOver(s, e, mesh.domain[std::size_t(t)]);
         const TriangleRule& rule = triangleRule(sp && sp->curved(t) ? 5 : 4);
         for (const auto& q : rule.points) {
             ev.moveTo(t, q[0], q[1]);
@@ -651,7 +661,7 @@ Over overBoundaries(const Solution& s, const Expression& e, const QVector<int>& 
             // (Where its mesh moved, along the boundary as it is now: its
             // length's stretch |F τ|.)
             for (int tri : {me.left, me.right}) {
-                const Field* moved = tri < 0 ? nullptr : movedOver(s, mesh.domain[std::size_t(tri)]);
+                const Field* moved = tri < 0 ? nullptr : movedOver(s, e, mesh.domain[std::size_t(tri)]);
                 if (!moved) continue;
                 const auto& tv = mesh.triangles[std::size_t(tri)];
                 const int k = Space::localEdge(tv, me.a, me.b);

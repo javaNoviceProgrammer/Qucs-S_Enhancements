@@ -1353,7 +1353,7 @@ void TestFemPhysics::losslessResonance()
 // v = g0/3, V = √(8 E g0³ / 27 ε0 t): past it refused, the gap said closed.
 void TestFemPhysics::electrostaticForce()
 {
-    auto slab = [](double V, int order = 2, double rho = 0) {
+    auto slab = [](double V, int order = 2, double rho = 0, const QString& more = QString()) {
         return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
           "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]},
                        {"type": "rectangle", "name": "gap", "position": ["0", "2"], "size": ["10", "1"]}],
@@ -1366,14 +1366,15 @@ void TestFemPhysics::electrostaticForce()
                          {"type": "fixed", "selection": {"of": ["slab"], "side": "bottom"}},
                          {"type": "roller", "selection": {"of": ["slab"], "side": "left"}},
                          {"type": "roller", "selection": {"of": ["slab"], "side": "right"}},
-                         {"type": "esforce", "es": ["es"], "selection": {"of": ["gap"], "side": "bottom"}}]}],
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["gap"], "side": "bottom"}}]}%4],
           "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
           "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": "200"}]}]})json")
                                  .arg(V, 0, 'g', 17)
                                  .arg(order)
                                  .arg(rho == 0 ? QString()
                                                : QStringLiteral(R"(, {"type": "spacecharge", "rho": "%1[C/m^3]", "selection": {"all": true}})")
-                                                     .arg(rho, 0, 'g', 17))
+                                                     .arg(rho, 0, 'g', 17),
+                                      more)
                                  .toUtf8()));
     };
     const double E = 1e6, t = 2e-6, g0 = 1e-6, k = E / t, w = 10e-6;
@@ -1458,18 +1459,44 @@ void TestFemPhysics::electrostaticForce()
         const double side = integral(r, QStringLiteral("1"), Level::Boundary,
                                      QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("gap")}}, {QStringLiteral("side"), QStringLiteral("left")}});
         QVERIFY2(std::abs(side / (g0 - v) - 1) < 1e-9, qPrintable(QStringLiteral("its side %1 against %2").arg(side).arg(g0 - v)));
+        // The solid's, where it is drawn: its area (the solid's own field
+        // where it was solved).
+        const QJsonObject onSlab{{QStringLiteral("only"), QJsonArray{QStringLiteral("slab")}}};
+        const double area = integral(r, QStringLiteral("1"), Level::Domain, onSlab);
+        QVERIFY2(std::abs(area / (w * t) - 1) < 1e-12, qPrintable(QStringLiteral("the slab's area %1 against %2").arg(area).arg(w * t)));
+        // (Its v over it: the mean of its top's v and its fixed bottom's 0,
+        // uniaxial - v at each height in proportion.)
+        const double vs = integral(r, QStringLiteral("solid.v"), Level::Domain, onSlab);
+        QVERIFY2(std::abs(vs / (0.5 * v * w * t) - 1) < 1e-6, qPrintable(QStringLiteral("∫v over the slab %1 against %2").arg(vs).arg(0.5 * v * w * t)));
+    }
+    // Another physics on the gap, solved where its air was drawn - a heat
+    // transfer, Q in it, 300 K at its top, its bottom insulated: integrated
+    // where it was solved, ∫(T - 300 K) w Q g0³/3k at any voltage.
+    {
+        const QString heat = QStringLiteral(R"(, {"type": "heat", "tag": "ht", "selection": {"only": ["gap"]}, "features": [
+            {"type": "solid", "source": "user", "k": "1[W/(m*K)]", "selection": {"all": true}},
+            {"type": "source", "Q0": "1e12[W/m^3]", "selection": {"all": true}},
+            {"type": "temperature", "T0": "300[K]", "selection": {"of": ["gap"], "side": "top"}}]})");
+        const double expected = w * 1e12 * g0 * g0 * g0 / 3;
+        for (const double share : {0.0, 0.9}) {
+            const Run r = slab(share * pullIn, 2, 0, heat);
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const double got = integral(r, QStringLiteral("T - 300[K]"), Level::Domain, QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("gap")}}});
+            QVERIFY2(std::abs(got / expected - 1) < 1e-9,
+                     qPrintable(QStringLiteral("at %1 of pull-in: ∫(T - 300 K) %2 against %3").arg(share).arg(got).arg(expected)));
+        }
     }
     // A film of εr 7.5 on the far electrode, held where it is drawn - the air
     // alone squeezed: the field in the air V/(g - v + tf/εr), g the air's
     // gap at rest; a film on the slab moves with the air instead (said).
     {
-        auto filmed = [](double V, bool onSlab) {
+        auto filmed = [](double V, bool onSlab, const QString& epsr = QStringLiteral("7.5")) {
             return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
           "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]},
                        {"type": "rectangle", "name": "gap", "position": ["0", "%2"], "size": ["10", "0.8"]},
                        {"type": "rectangle", "name": "film", "position": ["0", "%3"], "size": ["10", "0.2"]}],
           "materials": [{"label": "air", "material": "Air", "selection": {"only": ["gap"]}},
-                        {"label": "film", "epsilonr": "7.5", "selection": {"only": ["film"]}}],
+                        {"label": "film", "epsilonr": "%4", "selection": {"only": ["film"]}}],
           "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["gap", "film"]}, "features": [
                          {"type": "terminal", "name": "1", "V0": "%1[V]", "selection": {"of": ["slab"], "side": "top"}},
                          {"type": "ground", "selection": {"box": [-1, 2.99, 11, 3.01]}}]},
@@ -1482,7 +1509,7 @@ void TestFemPhysics::electrostaticForce()
           "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.1"}]}}],
           "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": "200"}]}]})json")
                                      .arg(V, 0, 'g', 17)
-                                     .arg(onSlab ? QStringLiteral("2.2") : QStringLiteral("2"), onSlab ? QStringLiteral("2") : QStringLiteral("2.8"))
+                                     .arg(onSlab ? QStringLiteral("2.2") : QStringLiteral("2"), onSlab ? QStringLiteral("2") : QStringLiteral("2.8"), epsr)
                                      .toUtf8()));
         };
         const double ge = 0.8e-6 + 0.2e-6 / 7.5, filmPullIn = std::sqrt(8 * k * ge * ge * ge / (27 * Eps0)), V = 0.9 * filmPullIn;
@@ -1498,13 +1525,20 @@ void TestFemPhysics::electrostaticForce()
         QVERIFY2(std::abs(got / v - 1) < 1e-6, qPrintable(QStringLiteral("a film on the electrode: v %1 against %2").arg(got).arg(v)));
         QVERIFY2(std::abs(global(r, QStringLiteral("es.C11")) / (Eps0 * w / (ge - v)) - 1) < 1e-6,
                  qPrintable(QStringLiteral("C11 %1 against %2").arg(global(r, QStringLiteral("es.C11"))).arg(Eps0 * w / (ge - v))));
-        QVERIFY2(r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("held where it is drawn")), qPrintable(r.solution->log.join(QLatin1Char('\n'))));
+        // (Said once, not each round.)
+        QVERIFY2(r.solution->log.filter(QLatin1String("held where it is drawn")).size() == 1, qPrintable(r.solution->log.join(QLatin1Char('\n'))));
         QVERIFY(!r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("Warning")));
         const Run onSlab = filmed(0.5 * filmPullIn, true);
         QVERIFY2(onSlab.error.isEmpty(), qPrintable(onSlab.error));
         QVERIFY2(onSlab.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("Warning")) &&
                      onSlab.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("moves with the air")),
                  qPrintable(onSlab.solution->log.join(QLatin1Char('\n'))));
+        // A film of εr 1.0006 typed by hand: air (to 1e-3), moving with the
+        // rest of it - neither held nor warned.
+        const Run nearAir = filmed(0.5 * filmPullIn, false, QStringLiteral("1.0006"));
+        QVERIFY2(nearAir.error.isEmpty(), qPrintable(nearAir.error));
+        const QString said = nearAir.solution->log.join(QLatin1Char('\n'));
+        QVERIFY2(!said.contains(QLatin1String("held where it is drawn")) && !said.contains(QLatin1String("Warning")), qPrintable(said));
     }
     // A slab of εr 4 half into a parallel plate, the field on both its sides:
     // drawn in by V² Δ(C per length)/2 - the field singular at its corners,
@@ -1895,7 +1929,7 @@ void TestFemPhysics::thermoelectric()
     // gain (S/R)(I R - S Tc)/(S I + K) a round - its sign alternating, 0.61
     // at S 2e-4, 0.91 at 2.4e-4 - and past 1 grows: refused, not kept.
     {
-        auto driven = [](double S, int maxiter = 50) {
+        auto driven = [](double S, int maxiter = 50, double tolerance = 1e-6, const QString& step = QString()) {
             return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]",
               "geometry": [{"type": "rectangle", "name": "leg", "size": ["2", "1"]}],
               "physics": [{"type": "currents", "tag": "ec", "features": [
@@ -1904,13 +1938,17 @@ void TestFemPhysics::thermoelectric()
                              {"type": "ground", "selection": {"of": ["leg"], "side": "right"}},
                              {"type": "thermoelectric", "source": "user", "S": "%1[V/K]", "selection": {"all": true}}]},
                           {"type": "heat", "tag": "ht", "features": [
-                             {"type": "solid", "source": "user", "k": "1.5[W/(m*K)]", "selection": {"all": true}},
+                             {"type": "solid", "source": "user", "k": "1.5[W/(m*K)]", "rho": "7000[kg/m^3]", "Cp": "160[J/(kg*K)]", "selection": {"all": true}},
+                             {"type": "init", "T0": "300[K]", "selection": {"all": true}},
                              {"type": "temperature", "T0": "300[K]", "selection": {"of": ["leg"], "side": "right"}},
                              {"type": "flux", "kind": "general", "q0": "5000[W/m^2]", "selection": {"of": ["leg"], "side": "left"}}]}],
               "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
-              "studies": [{"type": "study", "steps": [{"type": "stationary", "maxiter": "%2"}]}]})json")
+              "studies": [{"type": "study", "steps": [%2]}]})json")
                                      .arg(S, 0, 'g', 17)
-                                     .arg(maxiter)
+                                     .arg(step.isEmpty() ? QStringLiteral(R"({"type": "stationary", "maxiter": "%1", "tolerance": "%2"})")
+                                                               .arg(maxiter)
+                                                               .arg(tolerance, 0, 'g', 17)
+                                                         : step)
                                      .toUtf8()));
         };
         auto rounds = [](const Run& r) {
@@ -1933,6 +1971,33 @@ void TestFemPhysics::thermoelectric()
         QVERIFY2(rounds(fine) <= 30, qPrintable(QString::number(rounds(fine))));
         QVERIFY2(std::abs(global(fine, QStringLiteral("ec.I_1")) / current(2e-4) - 1) < 1e-4,
                  qPrintable(QStringLiteral("I %1 against %2").arg(global(fine, QStringLiteral("ec.I_1"))).arg(current(2e-4))));
+        // In time, at a step where its rounds run away: that step taken
+        // again, smaller (as one not converged is).
+        {
+            const Run r = driven(2.8e-4, 50, 1e-6, QStringLiteral(R"({"type": "transient", "times": "0, 0.01"})"));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const QStringList taken = r.solution->log.filter(QLatin1String("taken again with a smaller one"));
+            QVERIFY2(taken.size() == 1 && !taken[0].contains(QLatin1String(" 0 taken again")), qPrintable(taken.join(QLatin1String("; "))));
+        }
+        // Another physics run away - a heat transfer alone, k falling as
+        // T⁻³, by Picard's iterations: refused, a thermoelectric's way out
+        // not said.
+        {
+            const Run h = run(modelOf(QByteArray(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+              "geometry": [{"type": "rectangle", "name": "r", "size": ["2", "1"]}],
+              "physics": [{"type": "heat", "tag": "ht", "features": [
+                             {"type": "solid", "source": "user", "k": "1[W/(m*K)]*(300[K]/T)^3", "selection": {"all": true}},
+                             {"type": "source", "Q0": "1e8[W/m^3]", "selection": {"all": true}},
+                             {"type": "temperature", "T0": "300[K]", "selection": {"of": ["r"], "side": "right"}}]}]}],
+              "studies": [{"type": "study", "steps": [{"type": "stationary", "nonlinear": "picard"}]}]})json")));
+            QVERIFY2(h.error.contains(QLatin1String("ran away")) && !h.error.contains(QLatin1String("thermoelectric")), qPrintable(h.error));
+        }
+        // Asked for more than its rounding gives: its change at last
+        // wandering between 5e-15 and 3e-14 - its rounding's, not grown:
+        // kept with its warning.
+        const Run tight = driven(2e-4, 80, 1e-17);
+        QVERIFY2(tight.error.isEmpty(), qPrintable(tight.error));
+        QVERIFY2(tight.study.warnings.join(QLatin1String("; ")).contains(QLatin1String("did not converge")), qPrintable(tight.study.warnings.join(QLatin1String("; "))));
         // Slow, its change still falling: kept, said.
         const Run slow = driven(2.4e-4);
         QVERIFY2(slow.error.isEmpty(), qPrintable(slow.error));
