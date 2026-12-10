@@ -2135,14 +2135,15 @@ private slots:
             QCOMPARE(em.elements, prisms);
             const Estimate3 whole = estimateMagnetic3(mb.mesh, order), every = estimateMagnetic3(mb.mesh, order, 0, QString(), 0, std::vector<char>(f.domains.size(), 1));
             QVERIFY(whole.unknowns == qint64(es.size()) + ns.size() && every.unknowns == whole.unknowns && whole.elements == es.elements() && em.unknowns < whole.unknowns);
-            // Said solved by a direct solve alone at rest; at a frequency
+            // Said solved by a direct solve alone at rest, whatever is asked
+            // (no iterative solve there); at a frequency
             // as asked - direct, iterating, or nothing said with nothing
             // asked (it may iterate).
             const auto ending = [&](int frequencies, const QString& solver) {
                 const QString t = estimateText(estimateMagnetic3(mb.mesh, order, frequencies, solver));
                 return t.endsWith(QStringLiteral(" (direct asked)")) ? 1 : t.endsWith(QStringLiteral(" (by a direct solve alone)")) ? 2 : t.endsWith(QLatin1Char(')')) ? 3 : 0;
             };
-            QVERIFY(ending(0, QString()) == 2 && ending(0, QStringLiteral("direct")) == 2);
+            QVERIFY(ending(0, QString()) == 2 && ending(0, QStringLiteral("direct")) == 2 && ending(0, QStringLiteral("iterative")) == 2);
             QVERIFY(ending(3, QStringLiteral("direct")) == 1 && ending(3, QString()) == 0 && ending(3, QStringLiteral("iterative")) == 0);
             // Iterating offered past a limit its iterative estimate would
             // fit at a frequency, never at rest (no iterative solve there).
