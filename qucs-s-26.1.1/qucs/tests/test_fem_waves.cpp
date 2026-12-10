@@ -1104,7 +1104,9 @@ private slots:
             for (const QString& l : log)
                 if (l.contains(QLatin1String("deepen it"))) {
                     qInfo("%s", qPrintable(l));
-                    QVERIFY2(l.contains(QStringLiteral("the PML behind port ")) && l.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.55 µm)")), qPrintable(l));
+                    QVERIFY2(l.contains(QStringLiteral("the PML behind port ")) && l.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.55 µm)"))
+                                 && l.contains(QStringLiteral("little for a strongly guided mode (a silicon wire in oxide, under 0.1 % at a third")),
+                             qPrintable(l));
                     ++said;
                 }
             QCOMPARE(said, 2);

@@ -3742,13 +3742,15 @@ bool WaveProblem::solve(const SolveOptions& o, QString* error)
     for (Port& port : a_ports) {
         if (!portMode(port, omega, k0, error)) return false;
         // A backed port reads, as its own, what the PML behind the other
-        // ports reflects: under a wavelength deep, some 1 % at two-thirds of
-        // one (a glass slab in air: |S21| 0.988 at 1 µm and 1.55 µm, 0.9998
-        // at 2 µm). Said once.
+        // ports reflects. How much depends on the guide: a glass slab in air
+        // at 1.55 µm, |S21| 0.988 with PMLs 1 µm deep, 0.9998 at 2 µm; a
+        // silicon wire in oxide, under 0.1 % at a third of a wavelength.
+        // Said once, under a wavelength.
         if (port.backed && !port.shallowSaid && port.pmlDepth < 2 * M_PI / k0) {
             port.shallowSaid = true;
-            a_s.log << tr("Warning: %1: the PML behind port %2 is %3 deep, under a wavelength (%4): what it reflects is read at the ports, some "
-                          "1 % at two-thirds of a wavelength - deepen it to a wavelength or more")
+            a_s.log << tr("Warning: %1: the PML behind port %2 is %3 deep, under a wavelength (%4): what it reflects is read at the ports as the device's - "
+                          "little for a strongly guided mode (a silicon wire in oxide, under 0.1 % at a third of a wavelength), up to some 1 % for a weakly "
+                          "guided one (a glass slab in air, at two-thirds) - deepen it to a wavelength or more")
                            .arg(a_node->name(), port.name, formatQuantity(port.pmlDepth, Dim::length()), formatQuantity(2 * M_PI / k0, Dim::length()));
         }
         if (port.backed) continue;
