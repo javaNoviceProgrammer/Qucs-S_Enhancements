@@ -1285,7 +1285,9 @@ QList<NodeKind> makeKinds()
                           QStringLiteral("planestrain")),
                    Spaces::TwoD),
           choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")}, {tr("Linear"), tr("Quadratic")},
-                 QStringLiteral("2")),
+                 QStringLiteral("2"),
+                 tr("Linear elements lock where a thin part bends - too stiff: a bridge 1 µm thick on elements of 0.5 µm moved 40 % "
+                    "short of the quadratic ones' (5 % on elements a quarter that size)")),
           inSpaces(flag(QStringLiteral("large"), tr("Large deformation"), false,
                         tr("Geometric nonlinearity: the Green-Lagrange strain, Saint Venant-Kirchhoff's stress of it, by Newton's "
                            "method in load steps - large rotations and stretches (its loads dead: the body at rest's area and "
@@ -1384,10 +1386,17 @@ QList<NodeKind> makeKinds()
                 "air between them stretched to follow. The two solved in turn till they agree, at rest: a MEMS actuator's "
                 "travel, a capacitive switch's or varactor's capacitance at its voltage (es.C11, es.Q_<name>), the force "
                 "solid.Fesx, solid.Fesy (about an axis solid.Fesz). Its field is shown where its air was: at each point, the "
-                "field where that air has gone (beside the solid, at its boundary as it is now). Past its pull-in voltage the "
-                "gap closes: refused, so said. The air's sides that are straight along x or y slide along themselves; its other "
-                "sides, and corners, hold. In plane strain, plane stress or about an axis; at rest alone (a Frequency Domain or "
-                "Eigenfrequency step's solid does not feel it).")});
+                "field where that air has gone (beside the solid, at its boundary as it is now); integrals and averages over its "
+                "domains are over the air as it is now. Past its pull-in voltage the gap closes: refused, so said. Within a few "
+                "tenths of a percent of it the two solved in turn come slowly to where they balance and may then run away from "
+                "it (refused alike): a looser tolerance stops them there. The air's sides that are straight along x "
+                "or y slide along themselves; its other sides, and corners, hold. A dielectric of the electrostatics other than "
+                "air that does not touch the solid (a film on the far electrode) is held where it is drawn; one beside it moves "
+                "with the air, as a fluid would (said in the log). At a corner of a dielectric the field is singular and the "
+                "pull converges slowly with the elements there: a slab drawn into a capacitor came 8 % short on elements a tenth "
+                "of its gap, 0.6 % with a Size at its corners' points a thousandth of it - refine at them. In plane strain, "
+                "plane stress or about an axis; at rest alone (a Frequency Domain or Eigenfrequency step's solid does not feel "
+                "it).")});
     }
     add({QStringLiteral("solid/free"), tr("Free"), QStringLiteral("solid"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp()}, {}, {}, false, false, QStringLiteral("free"), tr("No load, no constraint: where no other condition is.")});

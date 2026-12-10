@@ -544,6 +544,32 @@ struct Over {
     bool any = false;
 };
 
+/// The field whose mesh moved over domain \a d - an electrostatics whose
+/// gap a solid's force moves - or none.
+const Field* movedOver(const Solution& s, int d)
+{
+    for (const Field& f : s.fields())
+        if (f.moved && f.space && d >= 0 && d < int(f.domains.size()) && f.domains[std::size_t(d)]) return &f;
+    return nullptr;
+}
+
+/// Field \a f's motion at point (\a xi, \a eta) of element \a t: F, and
+/// (revolved about the axis) (r + dr)/r in \a hoop.
+void motionAt(const Field& f, int t, double xi, double eta, bool revolved, double F[2][2], double* hoop)
+{
+    Shape sh;
+    shapeAt(f.space->order(), xi, eta, sh);
+    const Space::Map m = f.space->map(t, xi, eta);
+    f.motion(t, sh, m, F);
+    *hoop = 1;
+    if (revolved && m.x.x() > 0) {
+        double dr = 0;
+        const int* dofs = f.space->dofs(t);
+        for (int i = 0; i < sh.count; ++i) dr += sh.n[i] * (*f.moved)[std::size_t(dofs[i])];
+        *hoop = (m.x.x() + dr) / m.x.x();
+    }
+}
+
 Over overDomains(const Solution& s, const Expression& e, const QVector<int>& domains, bool revolved)
 {
     Over o;
@@ -554,13 +580,24 @@ Over overDomains(const Solution& s, const Expression& e, const QVector<int>& dom
     static const double corners[3][2] = {{0, 0}, {1, 0}, {0, 1}};
     for (int t = 0; t < int(mesh.triangles.size()); ++t) {
         if (!set.contains(mesh.domain[std::size_t(t)])) continue;
+        // (Where its mesh moved, over the air as it is now: its values are
+        // read where that air went, so weighed by its area's J - the energy
+        // density's integral over a gap 0.9 of the way to pull-in was that
+        // gap's g0/(g0 - v) times es.W without. Another field there, read
+        // where the air was drawn, is weighed alike.)
+        const Field* moved = movedOver(s, mesh.domain[std::size_t(t)]);
         const TriangleRule& rule = triangleRule(sp && sp->curved(t) ? 5 : 4);
         for (const auto& q : rule.points) {
             ev.moveTo(t, q[0], q[1]);
             const double v = ev.eval(e);
             if (!std::isfinite(v)) continue;
             const Space::Map m = sp ? sp->map(t, q[0], q[1]) : Space::Map();
-            const double det = std::abs(m.det) * (revolved ? 2 * M_PI * m.x.x() : 1);
+            double det = std::abs(m.det) * (revolved ? 2 * M_PI * m.x.x() : 1);
+            if (moved) {
+                double F[2][2], hoop = 1;
+                motionAt(*moved, t, q[0], q[1], revolved, F, &hoop);
+                det *= (F[0][0] * F[1][1] - F[0][1] * F[1][0]) * hoop;
+            }
             o.integral += q[2] * det * v;
             o.measure += q[2] * det;
             o.max = std::max(o.max, v);
@@ -611,6 +648,26 @@ Over overBoundaries(const Solution& s, const Expression& e, const QVector<int>& 
                 }
             }
             if (sides == 0) continue;
+            // (Where its mesh moved, along the boundary as it is now: its
+            // length's stretch |F τ|.)
+            for (int tri : {me.left, me.right}) {
+                const Field* moved = tri < 0 ? nullptr : movedOver(s, mesh.domain[std::size_t(tri)]);
+                if (!moved) continue;
+                const auto& tv = mesh.triangles[std::size_t(tri)];
+                const int k = Space::localEdge(tv, me.a, me.b);
+                const double sl = tv[std::size_t(k)] == me.a ? q[0] : 1 - q[0];
+                const double xi = k == 0 ? sl : k == 1 ? 1 - sl : 0;
+                const double eta = k == 0 ? 0 : k == 1 ? sl : 1 - sl;
+                double F[2][2], hoop = 1;
+                motionAt(*moved, tri, xi, eta, revolved, F, &hoop);
+                const QPointF a = mesh.nodes[std::size_t(me.a)], b = mesh.nodes[std::size_t(me.b)];
+                const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+                if (len > 0) {
+                    const double tx = (b.x() - a.x()) / len, ty = (b.y() - a.y()) / len;
+                    jac *= std::hypot(F[0][0] * tx + F[0][1] * ty, F[1][0] * tx + F[1][1] * ty) * hoop;
+                }
+                break;
+            }
             const double v = sum / sides;
             o.integral += q[1] * jac * v;
             o.measure += q[1] * jac;

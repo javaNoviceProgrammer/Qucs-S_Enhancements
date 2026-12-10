@@ -1378,6 +1378,16 @@ void TestFemPhysics::electrostaticForce()
     };
     const double E = 1e6, t = 2e-6, g0 = 1e-6, k = E / t, w = 10e-6;
     const double pullIn = std::sqrt(8 * k * g0 * g0 * g0 / (27 * Eps0));
+    auto integral = [](const Run& r, const QString& expression, Level level, const QJsonObject& selection, bool revolved = false) {
+        Node node;
+        node.type = QStringLiteral("integral");
+        node.props.insert(QStringLiteral("expression"), expression);
+        node.props.insert(QStringLiteral("level"), level == Level::Boundary ? QStringLiteral("boundary") : QStringLiteral("domain"));
+        node.props.insert(QStringLiteral("selection"), selection);
+        if (revolved) node.props.insert(QStringLiteral("revolved"), true);
+        const DerivedResult d = evaluateDerived(*r.solution, node);
+        return d.error.isEmpty() && d.values.size() == 1 ? d.values[0].value : NAN;
+    };
     // v where k v = ε0 V² / 2 (g0 - v)², below g0/3.
     auto exact = [&](double V) {
         double lo = 0, hi = g0 / 3;
@@ -1434,6 +1444,176 @@ void TestFemPhysics::electrostaticForce()
     QVERIFY(!past.error.isEmpty());
     QVERIFY2(past.error.contains(QLatin1String("closed")) && past.error.contains(QLatin1String("pull-in")), qPrintable(past.error));
 
+    // Integrals over the gap as it is now: its energy density's the gap's
+    // energy, its left side's length g0 - v (moved, without its stretch,
+    // g0/(g0 - v) times and g0).
+    {
+        const double V = 0.9 * pullIn, v = exact(V);
+        const Run r = slab(V);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double W = global(r, QStringLiteral("es.W")), We = integral(r, QStringLiteral("es.We"), Level::Domain,
+                                                                            QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("gap")}}});
+        QVERIFY2(std::abs(We / W - 1) < 1e-9, qPrintable(QStringLiteral("∫We %1 against W %2").arg(We).arg(W)));
+        // (Per metre of its thickness: the side's length in m².)
+        const double side = integral(r, QStringLiteral("1"), Level::Boundary,
+                                     QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("gap")}}, {QStringLiteral("side"), QStringLiteral("left")}});
+        QVERIFY2(std::abs(side / (g0 - v) - 1) < 1e-9, qPrintable(QStringLiteral("its side %1 against %2").arg(side).arg(g0 - v)));
+    }
+    // A film of εr 7.5 on the far electrode, held where it is drawn - the air
+    // alone squeezed: the field in the air V/(g - v + tf/εr), g the air's
+    // gap at rest; a film on the slab moves with the air instead (said).
+    {
+        auto filmed = [](double V, bool onSlab) {
+            return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+          "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]},
+                       {"type": "rectangle", "name": "gap", "position": ["0", "%2"], "size": ["10", "0.8"]},
+                       {"type": "rectangle", "name": "film", "position": ["0", "%3"], "size": ["10", "0.2"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"only": ["gap"]}},
+                        {"label": "film", "epsilonr": "7.5", "selection": {"only": ["film"]}}],
+          "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["gap", "film"]}, "features": [
+                         {"type": "terminal", "name": "1", "V0": "%1[V]", "selection": {"of": ["slab"], "side": "top"}},
+                         {"type": "ground", "selection": {"box": [-1, 2.99, 11, 3.01]}}]},
+                      {"type": "solid", "tag": "solid", "selection": {"only": ["slab"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "1[MPa]", "nu": "0", "selection": {"all": true}},
+                         {"type": "fixed", "selection": {"of": ["slab"], "side": "bottom"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "left"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "right"}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["slab"], "side": "top"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.1"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": "200"}]}]})json")
+                                     .arg(V, 0, 'g', 17)
+                                     .arg(onSlab ? QStringLiteral("2.2") : QStringLiteral("2"), onSlab ? QStringLiteral("2") : QStringLiteral("2.8"))
+                                     .toUtf8()));
+        };
+        const double ge = 0.8e-6 + 0.2e-6 / 7.5, filmPullIn = std::sqrt(8 * k * ge * ge * ge / (27 * Eps0)), V = 0.9 * filmPullIn;
+        double lo = 0, hi = ge / 3;
+        for (int i = 0; i < 200; ++i) {
+            const double v = 0.5 * (lo + hi);
+            (k * v < Eps0 * V * V / (2 * (ge - v) * (ge - v)) ? lo : hi) = v;
+        }
+        const double v = 0.5 * (lo + hi);
+        const Run r = filmed(V, false);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double got = at(r, QStringLiteral("solid.v"), top);
+        QVERIFY2(std::abs(got / v - 1) < 1e-6, qPrintable(QStringLiteral("a film on the electrode: v %1 against %2").arg(got).arg(v)));
+        QVERIFY2(std::abs(global(r, QStringLiteral("es.C11")) / (Eps0 * w / (ge - v)) - 1) < 1e-6,
+                 qPrintable(QStringLiteral("C11 %1 against %2").arg(global(r, QStringLiteral("es.C11"))).arg(Eps0 * w / (ge - v))));
+        QVERIFY2(r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("held where it is drawn")), qPrintable(r.solution->log.join(QLatin1Char('\n'))));
+        QVERIFY(!r.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("Warning")));
+        const Run onSlab = filmed(0.5 * filmPullIn, true);
+        QVERIFY2(onSlab.error.isEmpty(), qPrintable(onSlab.error));
+        QVERIFY2(onSlab.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("Warning")) &&
+                     onSlab.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("moves with the air")),
+                 qPrintable(onSlab.solution->log.join(QLatin1Char('\n'))));
+    }
+    // A slab of εr 4 half into a parallel plate, the field on both its sides:
+    // drawn in by V² Δ(C per length)/2 - the field singular at its corners,
+    // refined there.
+    {
+        const Run r = run(modelOf(QByteArray(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+          "geometry": [{"type": "rectangle", "name": "box", "size": ["30", "2"]},
+                       {"type": "rectangle", "name": "slab", "position": ["10", "0.5"], "size": ["20", "1"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"only": ["box"]}},
+                        {"label": "d", "epsilonr": "4", "selection": {"only": ["slab"]}}],
+          "physics": [{"type": "electrostatics", "tag": "es", "features": [
+                         {"type": "terminal", "name": "1", "V0": "10[V]", "selection": {"of": ["box"], "side": "bottom"}},
+                         {"type": "ground", "selection": {"of": ["box"], "side": "top"}}]},
+                      {"type": "solid", "tag": "solid", "selection": {"only": ["slab"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "1[GPa]", "nu": "0", "selection": {"all": true}},
+                         {"type": "fixed", "selection": {"of": ["slab"], "side": "right"}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["slab"], "side": "left"}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["slab"], "side": "top"}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["slab"], "side": "bottom"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.1"},
+                                                  {"type": "size", "level": "point", "selection": {"box": [9.99, 0.49, 10.01, 0.51]}, "hmax": "0.001"},
+                                                  {"type": "size", "level": "point", "selection": {"box": [9.99, 1.49, 10.01, 1.51]}, "hmax": "0.001"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-11", "maxiter": "50"}]}]})json")));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double pull = -0.5 * 100 * Eps0 * (1 / 1.25e-6 - 1 / 2e-6), fx = global(r, QStringLiteral("solid.Fesx"));
+        QVERIFY2(std::abs(fx / pull - 1) < 0.015, qPrintable(QStringLiteral("a dielectric drawn in: Fesx %1 against %2").arg(fx).arg(pull)));
+        QVERIFY(std::abs(global(r, QStringLiteral("solid.Fesy"))) < 1e-3 * std::abs(pull));
+    }
+    // Under an electrode at 20° to it, from an apex at its origin, the field
+    // on a beam is V/(θ0 x) - its pull ε0 V²/(2 θ0² x²) along it, as a
+    // Boundary Load of that pull bends it alike. (The air an annular
+    // sector, its arcs along the field.)
+    {
+        auto wedge = [](bool byField) {
+            return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+          "geometry": [{"type": "circle", "name": "outer", "radius": "30", "sector": "20"},
+                       {"type": "circle", "name": "inner", "radius": "10", "sector": "20"},
+                       {"type": "difference", "name": "air", "input": ["outer"], "tools": ["inner"]},
+                       {"type": "rectangle", "name": "beam", "position": ["10", "-2"], "size": ["20", "2"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"only": ["air"]}}],
+          "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["air"]}, "features": [
+                         {"type": "terminal", "name": "1", "V0": "10[V]", "selection": {"of": ["beam"], "side": "top"}},
+                         {"type": "ground", "selection": {"box": [9.3, 3.3, 28.3, 10.3]}}]},
+                      {"type": "solid", "tag": "solid", "selection": {"only": ["beam"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "10[GPa]", "nu": "0.3", "selection": {"all": true}},
+                         {"type": "fixed", "selection": {"of": ["beam"], "side": "left"}},
+                         %1]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.2"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-11", "maxiter": "50"}]}]})json")
+                                     .arg(byField ? QStringLiteral(R"({"type": "esforce", "es": ["es"], "selection": {"of": ["beam"], "side": "top"}})")
+                                                  : QStringLiteral(R"({"type": "load", "Fy": "%1[N]/x^2", "selection": {"of": ["beam"], "side": "top"}})")
+                                                        .arg(0.5 * Eps0 * 100 / std::pow(M_PI / 9, 2), 0, 'g', 17))
+                                     .toUtf8()));
+        };
+        const Run field = wedge(true), load = wedge(false);
+        QVERIFY2(field.error.isEmpty() && load.error.isEmpty(), qPrintable(field.error + load.error));
+        for (const double x : {10.2, 11.0, 15.0, 29.8}) {
+            const double a = at(field, QStringLiteral("solid.v"), {x, -1e-9}), b = at(load, QStringLiteral("solid.v"), {x, -1e-9});
+            QVERIFY2(std::abs(a / b - 1) < 6e-5, qPrintable(QStringLiteral("a pull varying along it: v at %1 µm %2 against %3").arg(x).arg(a).arg(b)));
+        }
+    }
+    // What it is refused: no electrostatics, a boundary off the solid or
+    // without the field, a gap moved by two solids; and what it is not
+    // felt in (a frequency response, modes) said.
+    {
+        auto refused = [](const QString& physics, const QString& study = QStringLiteral(R"({"type": "stationary"})")) {
+            return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+          "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]},
+                       {"type": "rectangle", "name": "gap", "position": ["0", "2"], "size": ["10", "1"]},
+                       {"type": "rectangle", "name": "top", "position": ["0", "3"], "size": ["10", "1"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"only": ["gap"]}}],
+          "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["gap"]}, "features": [
+                         {"type": "terminal", "name": "1", "V0": "1[V]", "selection": {"of": ["gap"], "side": "bottom"}},
+                         {"type": "ground", "selection": {"of": ["gap"], "side": "top"}}]}, %1],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}]}}],
+          "studies": [{"type": "study", "steps": [%2]}]})json")
+                                     .arg(physics, study)
+                                     .toUtf8()));
+        };
+        auto solid = [](const QString& tag, const QString& on, const QString& es, const QString& at) {
+            return QStringLiteral(R"({"type": "solid", "tag": "%1", "selection": {"only": ["%2"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "1[GPa]", "nu": "0.3", "selection": {"all": true}},
+                         {"type": "fixed", "selection": {"of": ["%2"], "side": "%5"}},
+                         {"type": "esforce", "es": ["%3"], "selection": {"of": ["gap"], "side": "%4"}}]})")
+                .arg(tag, on, es, at, on == QLatin1String("slab") ? QStringLiteral("bottom") : QStringLiteral("top"));
+        };
+        struct Refusal {
+            QString physics, said;
+        };
+        for (const Refusal& c : {Refusal{solid("solid", "slab", "nothing", "bottom"), "no electrostatics nothing"},
+                                 Refusal{solid("solid", "slab", "es", "top"), "is not on the solid"},
+                                 Refusal{solid("solid", "slab", "es", "bottom") + "," + solid("lid", "top", "es", "top"), "two solids"}}) {
+            const Run r = refused(c.physics);
+            QVERIFY2(r.error.contains(c.said), qPrintable(c.said + QStringLiteral(": ") + r.error));
+        }
+        {
+            const Run r = refused(QStringLiteral(R"({"type": "solid", "tag": "solid", "selection": {"only": ["slab", "top"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "1[GPa]", "nu": "0.3", "selection": {"all": true}},
+                         {"type": "fixed", "selection": {"of": ["slab"], "side": "bottom"}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["top"], "side": "top"}}]})"));
+            QVERIFY2(r.error.contains(QLatin1String("has no es on either side")), qPrintable(r.error));
+        }
+        for (const QString& study : {QStringLiteral(R"({"type": "frequency", "frequencies": "1[MHz]"})"), QStringLiteral(R"({"type": "eigenfrequency", "count": 2})")}) {
+            const Run r = refused(solid("solid", "slab", "es", "bottom"), study);
+            const QString log = r.solution ? r.solution->log.join(QLatin1Char('\n')) : QString();
+            QVERIFY2(log.contains(QLatin1String("felt at rest alone")), qPrintable(r.error + QLatin1Char('\n') + log));
+        }
+    }
+
     // A block in a box, its sides moved by (1, 2) µm, against one drawn
     // there (all its sides, a ring about the axis moved out with its hoop
     // stretched): the gap's capacitance and the pull on the block alike,
@@ -1475,6 +1655,16 @@ void TestFemPhysics::electrostaticForce()
         QVERIFY2(std::abs(f / fThere - 1) < 0.03, qPrintable(said));
         QVERIFY2(std::abs(ex / exThere - 1) < 2e-3, qPrintable(said));
         QVERIFY2(std::abs(e / eThere - 1) < 2e-3, qPrintable(said));
+        // Its energy integrated over the air as it is now (about the axis,
+        // its rings' radii as they are now).
+        const QJsonObject box{{QStringLiteral("only"), QJsonArray{QStringLiteral("box")}}};
+        const double we = integral(moved, QStringLiteral("es.We"), Level::Domain, box, axi), weThere = integral(there, QStringLiteral("es.We"), Level::Domain, box, axi);
+        QVERIFY2(std::abs(we / weThere - 1) < 2e-4, qPrintable(QStringLiteral("%1, ∫We %2 / %3").arg(said).arg(we).arg(weThere)));
+        // Its sides' area as they are now, along the air moved (about the
+        // axis, their radii as they are now).
+        const QJsonObject sides{{QStringLiteral("of"), QJsonArray{QStringLiteral("block")}}};
+        const double area = integral(moved, QStringLiteral("1"), Level::Boundary, sides, axi), areaThere = integral(there, QStringLiteral("1"), Level::Boundary, sides, axi);
+        QVERIFY2(std::abs(area / areaThere - 1) < 1e-9, qPrintable(QStringLiteral("%1, its sides %2 / %3").arg(said).arg(area).arg(areaThere)));
         // Held on all its sides, the pull on them is what holds it. (Its ν
         // 0: a ring moved out stretches round, and with ν that pushes along
         // the axis too. Its E no more than it needs: at 1e15 Pa, K u, nought,
