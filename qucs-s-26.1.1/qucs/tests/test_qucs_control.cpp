@@ -3674,6 +3674,41 @@ private slots:
         QVERIFY2(QFileInfo::exists(ws + "/stackfiles/bymenu.pdf"), qPrintable(boxes.join(QLatin1Char('\n'))));
         QVERIFY2(boxes.value(0).contains(QLatin1String("bymenu.pdf written: a drawing of")), qPrintable(boxes.join(QLatin1Char('\n'))));
         boxes.clear();
+        // The Stack form's box beside Export: unticked, Export draws the
+        // model's layer with shapes without end, and says so; ticked again,
+        // where it ends.
+        {
+            const QString endedModel = ws + "/stackfiles/ended.qrf25";
+            QVERIFY(!failed(call("open_document", {{"path", endedModel}})));
+            auto* endedDoc = dynamic_cast<RF25Doc*>(app->getDoc());
+            QVERIFY(endedDoc != nullptr && endedDoc->waitForLayout(60000));
+            QTRY_VERIFY_WITH_TIMEOUT(endedDoc->processed() != nullptr && !endedDoc->isPreparing(), 60000);
+            panel->selectNode(QStringLiteral("stack"));
+            QCheckBox* ends = nullptr;
+            QTRY_VERIFY((ends = panel->settingsArea()->findChild<QCheckBox*>(QStringLiteral("rfStackEndedCheck"))) != nullptr);
+            QVERIFY(ends->isChecked());
+            ends->click();
+            QVERIFY(!ends->isChecked());
+            chosen = ws + "/stackfiles/boxoff.pdf";
+            panel->exportStackFile();
+            QVERIFY2(QFileInfo::exists(chosen), qPrintable(boxes.join(QLatin1Char('\n'))));
+            QVERIFY2(boxes.join(QLatin1Char(' ')).contains(QLatin1String("drawn without end, as asked")), qPrintable(boxes.join(QLatin1Char('\n'))));
+            boxes.clear();
+            // (The form made again since, its box as it was left.)
+            QTRY_VERIFY((ends = panel->settingsArea()->findChild<QCheckBox*>(QStringLiteral("rfStackEndedCheck"))) != nullptr);
+            QVERIFY(!ends->isChecked());
+            ends->click();
+            QVERIFY(ends->isChecked());
+            chosen = ws + "/stackfiles/boxon.pdf";
+            panel->exportStackFile();
+            QVERIFY2(QFileInfo::exists(chosen), qPrintable(boxes.join(QLatin1Char('\n'))));
+            QVERIFY2(boxes.join(QLatin1Char(' ')).contains(QLatin1String("drawn as there only inside its shapes")),
+                     qPrintable(boxes.join(QLatin1Char('\n'))));
+            boxes.clear();
+            QVERIFY(!failed(call("close_document", {{"path", endedModel}, {"unsaved", "discard"}})));
+            QVERIFY(!failed(call("open_document", {{"path", model}})));
+            QCOMPARE(dynamic_cast<RF25Doc*>(app->getDoc()), doc);
+        }
         // The Stack's form: the same as buttons - Add, Import, Export.
         panel->selectNode(QStringLiteral("stack"));
         QPushButton* addMetal = nullptr;

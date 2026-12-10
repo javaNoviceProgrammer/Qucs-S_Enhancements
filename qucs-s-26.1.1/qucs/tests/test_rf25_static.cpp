@@ -611,6 +611,41 @@ private slots:
             QVERIFY2(says(e.lines, "facing across the narrow gaps hold their charge on cells of their own"), qPrintable(e.lines.join(" | ")));
             c11 << e.maxwell.at(0).at(0);
             c12 << e.maxwell.at(0).at(1);
+            if (degrees == 0) continue;
+            // Its slanted walls' panels run the way the walls do, 30 degrees
+            // from x - within half a degree, but for slivers under 0.1 µm
+            // long: the mesh's corners slide up to its tolerance -, and are
+            // sliced up thinner at the faces than between them. (C barely
+            // tells either: panels turned 30 degrees off about their
+            // middles kept C11 0.13 % and C12 0.21 % from the unturned
+            // pair's, nearer than the right ones' 0.33 and 0.54 %.)
+            const rf::Thickened thick = rf::thickened(st, pair, mesh);
+            const std::function<double(int)> zOf = [&thick](int c) {
+                const QString& metal = thick.mesh.cells.at(c).layer;
+                double z = 0;
+                for (const rf::Layer& l : thick.stack.layers) {
+                    if (l.name == metal || l.tag == metal) return l.kind == rf::Layer::Metal ? z : -1.0;
+                    if (l.kind == rf::Layer::Dielectric || l.kind == rf::Layer::Substrate) z += l.thickness;
+                }
+                return -1.0;
+            };
+            const rf::ViaWalls walls = rf::facingWalls(thick, 1e-6, zOf, 0, std::numeric_limits<qsizetype>::max());
+            int slanted = 0;
+            QMap<double, double> thickest, thinnest;   // (by a wall's middle's x: its slices' heights)
+            for (auto it = walls.parts.cbegin(); it != walls.parts.cend(); ++it)
+                for (const rf::ChargePart& p : it.value()) {
+                    if (p.plane != 3) continue;
+                    ++slanted;
+                    const double off = std::remainder(p.at - M_PI / 6, M_PI);
+                    QVERIFY2(p.rect.width() < 0.1e-6 || std::abs(off) < 0.5 * M_PI / 180, qPrintable(QStringLiteral("a panel at %1 degrees").arg(p.at * 180 / M_PI)));
+                    const double key = std::round(p.x * 1e9);
+                    thickest[key] = std::max(thickest.value(key, 0.0), p.rect.height());
+                    thinnest[key] = std::min(thinnest.value(key, 1.0), p.rect.height());
+                }
+            QVERIFY2(slanted > 0, "no slanted panel");
+            for (auto it = thickest.cbegin(); it != thickest.cend(); ++it)
+                QVERIFY2(thinnest.value(it.key()) < 0.6 * it.value(),
+                         qPrintable(QStringLiteral("slices %1 to %2 um up").arg(thinnest.value(it.key()) * 1e6).arg(it.value() * 1e6)));
         }
         QVERIFY2(std::abs(c11.at(1) / c11.at(0) - 1) < 0.01 && std::abs(c12.at(1) / c12.at(0) - 1) < 0.01,
                  qPrintable(QStringLiteral("C11 %1 and %2, C12 %3 and %4 fF")
@@ -852,6 +887,19 @@ private slots:
         held.mostIterations = 1;
         const rf::Extraction none = rf::extract(mesh, line, stack, 1e-6, {}, &held);
         QVERIFY2(!none.ok() && says(none.problems, "did not converge") && none.c.isEmpty(), qPrintable(none.problems.join(" | ")));
+        // Each of its two solves' coming to nothing ends it, the other solved:
+        // the stack's alone, and the vacuum's alone after the stack's.
+        held.mostVacuumIterations = 3000;
+        const rf::Extraction stackAlone = rf::extract(mesh, line, stack, 1e-6, {}, &held);
+        QVERIFY2(!stackAlone.ok() && says(stackAlone.problems, "did not converge") && stackAlone.maxwell.isEmpty() && stackAlone.c.isEmpty(),
+                 qPrintable(stackAlone.problems.join(" | ")));
+        held.mostIterations = 0;
+        held.mostVacuumIterations = 1;
+        const rf::Extraction vacuumAlone = rf::extract(mesh, line, stack, 1e-6, {}, &held);
+        QVERIFY2(!vacuumAlone.ok() && says(vacuumAlone.problems, "did not converge") && vacuumAlone.maxwell.size() == 3
+                     && vacuumAlone.maxwell0.isEmpty() && vacuumAlone.c.isEmpty(),
+                 qPrintable(vacuumAlone.problems.join(" | ")));
+        held.mostVacuumIterations = 0;
         // (An iteration short of converging: some four times its 1e-8.)
         held.mostIterations = at.captured(1).toInt() - 1;
         const rf::Extraction stalled = rf::extract(mesh, line, stack, 1e-6, {}, &held);

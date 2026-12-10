@@ -346,6 +346,9 @@ struct ExtractControl {
     /// The most iterations GMRES takes for each net in the compressed solve
     /// (nought: the build's 3,000) - tests set it lower, to stop it short.
     int mostIterations = 0;
+    /// Tests: the vacuum's solve's most iterations alone (nought: as the
+    /// stack's), to leave one of the two matrices unsolved and the other not.
+    int mostVacuumIterations = 0;
     /// The most charges solved compressed (nought, or under the build's
     /// kMostCompressedCells: that): the Mesh node's Most cells, where it asks
     /// for more (MeshSettings::mostCompressedCharges()).
