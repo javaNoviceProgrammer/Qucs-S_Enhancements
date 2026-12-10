@@ -897,14 +897,16 @@ QString powerGained(const std::vector<EmeResult>& results, double tolerance)
     int over = 0;
     double worst = 0, worstLambda = 0;
     for (const EmeResult& e : results) {
+        // (A wavelength counted once, by its largest fed column.)
+        double most = 0;
         for (int j = 0; j < int(e.S.cols()); ++j) {
             double out = 0;
             for (int i = 0; i < int(e.S.rows()); ++i) out += std::norm(e.S(i, j));
-            if (!(out > 1 + tolerance) || !std::isfinite(out)) continue;  // (NaN, infinity: no balance to say)
-            if (out > worst) worst = out, worstLambda = e.frequency > 0 ? C0 / e.frequency : 0;
-            ++over;
-            break;
+            if (std::isfinite(out)) most = std::max(most, out);  // (NaN, infinity: no balance to say)
         }
+        if (!(most > 1 + tolerance)) continue;
+        if (most > worst) worst = most, worstLambda = e.frequency > 0 ? C0 / e.frequency : 0;
+        ++over;
     }
     if (over == 0) return {};
     return tr("at %1 of the %2 wavelengths the ports carry out more power than is fed (most: %3 times, at %4) - no field of the device, "

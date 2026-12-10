@@ -569,6 +569,20 @@ private slots:
         QVERIFY(powerGained(results, 0.3).isEmpty());
         results[1].S(0, 0) = std::numeric_limits<double>::quiet_NaN();
         QVERIFY(powerGained(results, 0.3).isEmpty());
+        // A wavelength's columns unequal, the smaller first: its most the
+        // larger, still one wavelength.
+        results[1].S(0, 0) = 0;
+        results[1].S(1, 0) = 1.005;
+        results[1].S(1, 1) = std::sqrt(0.5);
+        const QString unequal = powerGained(results);
+        qInfo("%s", qPrintable(unequal));
+        QVERIFY2(unequal.startsWith(QLatin1String("at 3 of the 3 wavelengths")), qPrintable(unequal));
+        QVERIFY2(unequal.contains(QStringLiteral("most: 1.500 times, at 1.55 µm")), qPrintable(unequal));
+        // (The larger first.)
+        results[1].S(1, 0) = std::sqrt(1.5);
+        results[1].S(0, 1) = 1.005;
+        results[1].S(1, 1) = 0;
+        QVERIFY2(powerGained(results).contains(QStringLiteral("most: 1.500 times, at 1.55 µm")), qPrintable(powerGained(results)));
     }
 
     // Slab-TM's plan of a uniform stack: ε2 µ2 = n_r², its µ2 below one - its
