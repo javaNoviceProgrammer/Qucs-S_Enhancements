@@ -1,0 +1,61 @@
+{
+    "format": "qucs-s multiphysics 1",
+    "title": "A Peltier cooler's couple: how cold its top gets against the current",
+    "description": "One couple of a thermoelectric cooler: a p-type and an n-type bismuth telluride leg, 1.6 mm tall and 1 mm square (1 mm the plane's thickness), joined at the top by a copper bridge - the cold side, carrying a 10 mW load - and standing on copper pads held at 300 K. The current goes in at the n-leg's pad, up it, across the bridge and down the p-leg: both legs carry the Peltier heat S T J down, away from the bridge, while their Joule heat and the heat conducted back up work against it. The currents and the heat solved in turn, each reading the other (the Thermoelectric Effect: J = σ (E - S ∇T), the heat flux -k ∇T + S T J, the Joule heat J·E). Swept from 0.5 to 5 A: the bridge is coldest near 3 A, at 234.6 K (-38.5 °C), half a kelvin above the textbook couple's Tc = (Q + I² R/2 + K Th)/(S I + K) - 234.1 K, its copper left out; past that the Joule heat wins and it warms again (253 K at 5 A). Its voltage is the legs' I R and their Seebeck voltage S ΔT, 0.117 V at 3 A, so the cooler's coefficient of performance, the load over the power fed it I V, falls as the current grows: 0.85 at 0.5 A, 0.03 at 3 A.",
+    "parameters": [
+        {"name": "Iin", "expression": "3[A]", "description": "The current through the couple"},
+        {"name": "Qload", "expression": "10[mW]", "description": "The heat load on its cold side"}
+    ],
+    "components": [{
+        "unit": "mm",
+        "thickness": "1[mm]",
+        "geometry": [
+            {"type": "rectangle", "label": "padP", "position": ["0", "0"], "size": ["1", "0.2"]},
+            {"type": "rectangle", "label": "padN", "position": ["2", "0"], "size": ["1", "0.2"]},
+            {"type": "rectangle", "label": "legP", "position": ["0", "0.2"], "size": ["1", "1.6"]},
+            {"type": "rectangle", "label": "legN", "position": ["2", "0.2"], "size": ["1", "1.6"]},
+            {"type": "rectangle", "label": "bridge", "position": ["0", "1.8"], "size": ["3", "0.2"]},
+            {"type": "form union"}
+        ],
+        "materials": [
+            {"material": "Copper", "selection": {"only": ["padP", "padN", "bridge"]}},
+            {"material": "Bismuth telluride (p-type)", "selection": {"only": ["legP"]}},
+            {"material": "Bismuth telluride (n-type)", "selection": {"only": ["legN"]}}
+        ],
+        "physics": [
+            {"type": "currents", "tag": "ec", "features": [
+                {"type": "terminal", "label": "In at the n-leg", "name": "1", "drive": "current", "I0": "Iin", "selection": {"of": ["padN"], "side": "bottom"}},
+                {"type": "ground", "label": "Out at the p-leg", "selection": {"of": ["padP"], "side": "bottom"}},
+                {"type": "thermoelectric", "label": "Thermoelectric Effect", "heat": ["ht"], "selection": {"all": true}}
+            ]},
+            {"type": "heat", "tag": "ht", "features": [
+                {"type": "temperature", "label": "The hot side", "T0": "300[K]", "selection": {"of": ["padP", "padN"], "side": "bottom"}},
+                {"type": "flux", "label": "The load", "kind": "general", "q0": "Qload/(3[mm]*1[mm])", "selection": {"of": ["bridge"], "side": "top"}}
+            ]}
+        ],
+        "mesh": {"size": "normal", "features": [
+            {"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.1"}
+        ]}
+    }],
+    "studies": [{"type": "study", "tag": "std1", "label": "Study 1", "steps": [
+        {"type": "sweep", "parameters": [["Iin", "0.5, 1, 2, 3, 4, 5", "A"]]},
+        {"type": "stationary", "tolerance": "1e-8"}
+    ]}],
+    "results": {
+        "plots": [
+            {"type": "plotgroup", "label": "Temperature", "plots": [
+                {"type": "surface", "expression": "T", "unit": "degC", "colors": "thermal"},
+                {"type": "contour", "expression": "T", "unit": "degC", "levels": 12, "color": "white"}
+            ]},
+            {"type": "plotgroup", "label": "Current and the heat it carries", "plots": [
+                {"type": "surface", "expression": "ec.normJ", "unit": "A/mm^2"},
+                {"type": "arrow", "x": "ht.qPx", "y": "ht.qPy", "points": ["12", "20"], "scaling": "normalized"}
+            ]}
+        ],
+        "derived": [
+            {"type": "pointeval", "label": "The cold side", "where": "coordinates", "coordinates": [["1.5", "2"]], "expression": "T", "unit": "K", "solutions": "all"},
+            {"type": "global", "label": "Its voltage and the power fed it", "expression": "ec.V_1; ec.P", "solutions": "all"},
+            {"type": "global", "label": "Its coefficient of performance", "expression": "Qload/ec.P", "solutions": "all"}
+        ]
+    }
+}

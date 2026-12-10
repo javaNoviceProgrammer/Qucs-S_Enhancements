@@ -954,6 +954,8 @@ QList<NodeKind> makeKinds()
                   "C12=55[GPa]; C13=65[GPa]; C33=227[GPa]; C44=60[GPa]; ... (each Cij named once, Cji alike; those not named "
                   "nought). Given, it is what solid mechanics uses over E and ν")),
           spatial(QStringLiteral("alpha"), tr("Thermal expansion α"), QStringLiteral("1/K"), QString(), tensor),
+          spatial(QStringLiteral("S"), tr("Seebeck coefficient S"), QStringLiteral("V/K"), QString(),
+                  tr("A thermoelectric's: E = J/σ + S ∇T, its Peltier coefficient S T (a p-type's above 0, an n-type's below). %1").arg(tensor)),
           text(QStringLiteral("e"), tr("Piezoelectric stress constants eij"), QString(),
                tr("C/m², Voigt's, the crystal's axes: e15=3.7[C/m^2]; e22=2.4[C/m^2]; e31=0.2[C/m^2]; e33=1.3[C/m^2]; ... - D = e S + "
                   "ε E, σ = C S - eᵀ E (each eij named, the rest nought; a crystal's symmetry gives each that is the same: e16 = "
@@ -1117,7 +1119,7 @@ QList<NodeKind> makeKinds()
                  QStringLiteral("2"))},
          {QStringLiteral("currents/conservation"), QStringLiteral("currents/source"), QStringLiteral("currents/insulation"),
           QStringLiteral("currents/ground"), QStringLiteral("currents/potential"), QStringLiteral("currents/terminal"),
-          QStringLiteral("currents/normalcurrent"), QStringLiteral("currents/floating")},
+          QStringLiteral("currents/normalcurrent"), QStringLiteral("currents/floating"), QStringLiteral("currents/thermoelectric")},
          {QStringLiteral("currents/conservation"), QStringLiteral("currents/insulation")}, false, false, QStringLiteral("ec"),
          tr("Steady currents in conductors: -∇·(σ ∇V) = Qj. Terminals give a conductance matrix and resistances.")});
     add({QStringLiteral("currents/conservation"), tr("Current Conservation"), QStringLiteral("ec"), QStringLiteral("domainfeature"),
@@ -1157,6 +1159,32 @@ QList<NodeKind> makeKinds()
          Level::Boundary,
          {selectionProp(none), expr(QStringLiteral("I0"), tr("Current"), QStringLiteral("A"), QStringLiteral("0"))},
          {}, {}, false, false, QStringLiteral("fp"), tr("A contact of one potential, fed the current given (none: a floating one).")});
+
+    {
+        P heat;
+        heat.key = QStringLiteral("heat");
+        heat.label = tr("Heat transfer");
+        heat.kind = P::Physics;
+        heat.defaultValue = QJsonArray{QStringLiteral("ht")};
+        heat.tooltip = tr("The heat transfer whose temperature drives the Seebeck current, and whose heat the current carries");
+        add({QStringLiteral("currents/thermoelectric"), tr("Thermoelectric Effect"), QStringLiteral("ec"), QStringLiteral("domainfeature"),
+             Level::Domain,
+             QList<P>{selectionProp(none), heat, source,
+                      shownIf(spatial(QStringLiteral("S"), tr("Seebeck coefficient S"), QStringLiteral("V/K"), QStringLiteral("200e-6[V/K]")),
+                              QStringLiteral("source=user&anisotropy=isotropic"))}
+                 + planeTensor(QStringLiteral("S"), tr("S"), QStringLiteral("V/K"), QStringLiteral("200e-6[V/K]"))
+                 + QList<P>{flag(QStringLiteral("joule"), tr("Joule heating"), true,
+                                 tr("The heat J·E on its domains, in the heat transfer (do not give it a Heat Source of ec.Qrh there "
+                                    "too)"))},
+             {}, {}, false, false, QStringLiteral("te"),
+             tr("The Seebeck and Peltier effects on its domains, the currents and a heat transfer solved in turn till they agree: "
+                "J = σ (E - S ∇T), the heat flux q = -k ∇T + S T J, and (Joule heating) the heat J·E. S from their material or "
+                "as given - a tensor too (Peltier's then T Sᵀ). A Peltier cooler's cold side, a thermoelectric generator's "
+                "voltage (ec.V_<name>, a terminal fed no current) and power, a thermocouple's EMF: at its junctions the heat S T "
+                "J changes with S - the Peltier heat. ec.Jx, ec.Jy, ec.Qrh and ec.P its current's; ec.Jsx, ec.Jsy the Seebeck "
+                "part, -σ S ∇T; ht.qPx, ht.qPy the heat it carries. A heat transfer's Heat Flux on a boundary of it is the "
+                "whole flux in, the heat carried too. In the plane or about an axis; at rest or in time.")});
+    }
 
     // Heat transfer.
     add({QStringLiteral("heat"), tr("Heat Transfer in Solids"), QStringLiteral("physics"), QStringLiteral("ht"), Level::Domain,
@@ -5038,6 +5066,8 @@ QList<NodeKind> makeKinds()
         if (kind.type == QLatin1String("solid/contact") || kind.type == QLatin1String("magnetic/force")) kind.spaces = Spaces::ThreeD;
         // (An electrostatic force on a solid, the plane's alone.)
         if (kind.type == QLatin1String("solid/esforce")) kind.spaces = Spaces::TwoD;
+        // (A thermoelectric effect, the plane's alone.)
+        if (kind.type == QLatin1String("currents/thermoelectric")) kind.spaces = Spaces::TwoD;
         // Derived values of a 3D solution: globals, integrals, averages and
         // extrema over its domains, faces or edges, values at points - an
         // axisymmetric model's revolution the plane's.

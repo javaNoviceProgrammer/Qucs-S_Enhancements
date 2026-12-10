@@ -145,6 +145,7 @@ private slots:
     void pulsatingCylinder();
     void losslessResonance();
     void electrostaticForce();
+    void thermoelectric();
     void solidInWater();
     void thickCylinder();
     void thermalExpansion();
@@ -1499,6 +1500,213 @@ void TestFemPhysics::electrostaticForce()
         for (std::size_t k = 1; k < v.size(); ++k) QVERIFY(v[k] > v[k - 1] && c[k] > c[k - 1] && fy[k] > fy[k - 1]);
         const QString said = QStringLiteral("travel %1, %2, %3 µm at 10, 20, 23.5 V").arg(v[1] * 1e6).arg(v[3] * 1e6).arg(v[7] * 1e6);
         QVERIFY2(std::abs(v[1] / 0.045e-6 - 1) < 0.02 && std::abs(v[3] / 0.23e-6 - 1) < 0.02 && std::abs(v[7] / 0.44e-6 - 1) < 0.02, qPrintable(said));
+    }
+}
+
+void TestFemPhysics::thermoelectric()
+{
+    // A leg 2 mm long, 1 mm across, 1 mm thick: a current I in at its left
+    // end, out at its right, kept at Th; its left end fed q0 of heat. With
+    // S, σ and k constant, -k T'' = J²/σ (the Peltier heat S T J flows on
+    // through it): T a parabola, quadratic elements exact. Its cold end
+    // Tc = (Q + I² R/2 + K Th)/(S I + K) - the heat Q = q0 A pumped off it,
+    // R = L/σA, K = kA/L - and its voltage I R + S (Th - Tc).
+    auto leg = [](double I, double q0, int order = 2, bool upright = false, bool axi = false, bool inTime = false, bool joule = true) {
+        // (Upright: along y, S a tensor - its yy the leg's, its xx another.
+        // Without its Joule heating: a Heat Source of ec.Qrh instead.)
+        const QString thermo = upright ? QStringLiteral(R"("anisotropy": "diagonal", "Sxx": "5e-5[V/K]", "Syy": "1.5e-4[V/K]")")
+                                       : joule ? QStringLiteral(R"("S": "2e-4[V/K]")") : QStringLiteral(R"("S": "2e-4[V/K]", "joule": false)");
+        const QString source = joule ? QString() : QStringLiteral(R"({"type": "source", "Q0": "ec.Qrh", "selection": {"all": true}},)");
+        const QString in = upright || axi ? QStringLiteral("bottom") : QStringLiteral("left");
+        const QString out = upright || axi ? QStringLiteral("top") : QStringLiteral("right");
+        const QString size = upright ? QStringLiteral(R"(["1", "2"])") : axi ? QStringLiteral(R"(["0.5", "2"])") : QStringLiteral(R"(["2", "1"])");
+        return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", %7
+          "geometry": [{"type": "rectangle", "name": "leg", "size": %6}],
+          "physics": [{"type": "currents", "tag": "ec", "order": "%3", "features": [
+                         {"type": "conservation", "source": "user", "sigma": "1e5[S/m]", "selection": {"all": true}},
+                         {"type": "terminal", "name": "1", "drive": "current", "I0": "%1[A]", "selection": {"of": ["leg"], "side": "%4"}},
+                         {"type": "ground", "selection": {"of": ["leg"], "side": "%5"}},
+                         {"type": "thermoelectric", "source": "user", %8, "selection": {"all": true}}]},
+                      {"type": "heat", "tag": "ht", "order": "%3", "features": [ %10
+                         {"type": "solid", "source": "user", "k": "1.5[W/(m*K)]", "rho": "7000[kg/m^3]", "Cp": "160[J/(kg*K)]", "selection": {"all": true}},
+                         {"type": "init", "T0": "300[K]", "selection": {"all": true}},
+                         {"type": "temperature", "T0": "300[K]", "selection": {"of": ["leg"], "side": "%5"}},
+                         {"type": "flux", "kind": "general", "q0": "%2[W/m^2]", "selection": {"of": ["leg"], "side": "%4"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
+          "studies": [{"type": "study", "steps": [%9]}]})json")
+                                 .arg(I, 0, 'g', 17)
+                                 .arg(q0, 0, 'g', 17)
+                                 .arg(order)
+                                 .arg(in, out, size)
+                                 .arg(axi ? QStringLiteral(R"("space": "axisymmetric",)") : QString(), thermo,
+                                      inTime ? QStringLiteral(R"x({"type": "transient", "times": "0, 1, 2, 4, 8, 16, 32", "rtol": "1e-5"})x")
+                                             : QStringLiteral(R"x({"type": "stationary", "tolerance": "1e-10", "maxiter": "200"})x"))
+                                 .arg(source)
+                                 .toUtf8()));
+    };
+    const double L = 2e-3, sigma = 1e5, k = 1.5, Th = 300;
+    struct Case {
+        const char* what;
+        double I, q0;
+        bool upright, axi, joule;
+    };
+    for (const Case& c : {Case{"a cooler", 1, 5000, false, false, true}, Case{"a cooler, upright, S a tensor", 1, 5000, true, false, true},
+                          Case{"a generator, open", 0, 5000, false, false, true}, Case{"a cooler about an axis", 0.8, 5000, false, true, true},
+                          Case{"a cooler, its Joule heat ec.Qrh's", 1, 5000, false, false, false}}) {
+        const double S = c.upright ? 1.5e-4 : 2e-4;
+        const double A = c.axi ? M_PI * 0.25e-6 : 1e-6;
+        const double J = c.I / A, R = L / (sigma * A), K = k * A / L, Q = c.q0 * A;
+        const double Tc = (Q + 0.5 * c.I * c.I * R + K * Th) / (S * c.I + K);
+        const double V = c.I * R + S * (Th - Tc);
+        // T along it, from its cold end.
+        const double a = (S * Tc * J - c.q0) / k;
+        auto T = [&](double x) { return Tc + a * x - J * J * x * x / (2 * k * sigma); };
+        const Run r = leg(c.I, c.q0, 2, c.upright, c.axi, false, c.joule);
+        QVERIFY2(r.error.isEmpty(), qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(c.what), r.error)));
+        // Each round of the two, the heat solved with the currents' J held:
+        // they agree in three (with a Heat Source of ec.Qrh instead of its
+        // Joule heating, J of T as it is, in 16).
+        int rounds = 0;
+        for (const QString& line : r.solution->log) rounds += line.contains(QLatin1String(", iteration ")) ? 1 : 0;
+        QVERIFY2(rounds <= (c.joule ? 3 : 30), qPrintable(QStringLiteral("%1: %2 rounds").arg(QLatin1String(c.what)).arg(rounds)));
+        auto point = [&](double x) { return c.upright || c.axi ? QPointF(0.25, x * 1e3) : QPointF(x * 1e3, 0.5); };
+        for (const double x : {0.0, 0.5e-3, 1e-3, 1.5e-3}) {
+            const double got = at(r, QStringLiteral("T"), point(x));
+            QVERIFY2(std::abs(got - T(x)) < 1e-7 * Th,
+                     qPrintable(QStringLiteral("%1: T %2 K at %3 mm, against %4").arg(QLatin1String(c.what)).arg(got, 0, 'g', 12).arg(x * 1e3).arg(T(x), 0, 'g', 12)));
+        }
+        const double got = global(r, QStringLiteral("ec.V_1"));
+        QVERIFY2(std::abs(got - V) < 1e-7 * std::abs(S * Th) + 1e-9 * std::abs(V),
+                 qPrintable(QStringLiteral("%1: V %2 against %3").arg(QLatin1String(c.what)).arg(got, 0, 'g', 12).arg(V, 0, 'g', 12)));
+        // The current: the terminal's, and J along it, its Seebeck part in.
+        QVERIFY(std::abs(at(r, c.upright || c.axi ? QStringLiteral("ec.Jy") : QStringLiteral("ec.Jx"), point(1e-3)) - J) < 1e-6 * (std::abs(J) + 1e3));
+        // The power fed it, I V, its current's J·E in all - ec.P, and the
+        // Joule heat the heat transfer is given (ht.P: with the heat fed
+        // its cold end).
+        if (c.I != 0) {
+            QVERIFY2(std::abs(global(r, QStringLiteral("ec.P")) / (c.I * V) - 1) < 1e-6,
+                     qPrintable(QStringLiteral("%1: ec.P %2 against I V %3").arg(QLatin1String(c.what)).arg(global(r, QStringLiteral("ec.P"))).arg(c.I * V)));
+            QVERIFY2(std::abs(global(r, QStringLiteral("ht.P")) / (c.I * V + Q) - 1) < 1e-6,
+                     qPrintable(QStringLiteral("%1: ht.P %2 against I V + Q %3").arg(QLatin1String(c.what)).arg(global(r, QStringLiteral("ht.P"))).arg(c.I * V + Q)));
+            // The heat its current carries at the middle, S T J.
+            QVERIFY(std::abs(at(r, c.upright || c.axi ? QStringLiteral("ht.qPy") : QStringLiteral("ht.qPx"), point(1e-3)) / (S * T(1e-3) * J) - 1) < 1e-6);
+        } else {
+            // Open: no current, the Seebeck voltage of its ends' difference.
+            QVERIFY(std::abs(global(r, QStringLiteral("ec.P"))) < 1e-12);
+            QVERIFY(std::abs(at(r, QStringLiteral("ec.Jsx"), point(1e-3)) - S * sigma * c.q0 / k) < 1e-6 * S * sigma * c.q0 / k);
+        }
+    }
+    // In time, from 300 K: its cold end cooling to the steady Tc (L² ρ Cp
+    // / k 3 s).
+    {
+        const double S = 2e-4, A = 1e-6, R = L / (sigma * A), K = k * A / L, Q = 5000 * A;
+        const double Tc = (Q + 0.5 * R + K * Th) / (S + K);
+        const Run r = leg(1, 5000, 2, false, false, true);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& ts = *r.solution;
+        QCOMPARE(ts.snapshotCount(), 7);
+        double before = Th + 1e-9;
+        for (int i = 1; i < ts.snapshotCount(); ++i) {
+            ts.select(i);
+            const double t = evaluateAt(ts, Locator(*ts.meshPtr()), QStringLiteral("T"), {0, 0.5}, nullptr).value_or(NAN);
+            // (Its steps' error, 1e-5 of a step's change: 3e-5 K under the
+            // steady Tc at 16 s, on it at 32.)
+            QVERIFY2(t <= before + 1e-4, qPrintable(QStringLiteral("Tc %1 after %2").arg(t).arg(before)));
+            before = t;
+        }
+        QVERIFY2(std::abs(before - Tc) < 1e-3, qPrintable(QStringLiteral("in time: Tc %1 after 32 s against %2").arg(before, 0, 'g', 10).arg(Tc, 0, 'g', 10)));
+    }
+    // Linear elements: nearer as they are finer.
+    {
+        const double S = 2e-4, A = 1e-6, R = L / (sigma * A), K = k * A / L, Q = 5000 * A;
+        const double Tc = (Q + 0.5 * R + K * Th) / (S + K);
+        const double got = at(leg(1, 5000, 1), QStringLiteral("T"), {0, 0.5});
+        QVERIFY2(std::abs(got - Tc) < 0.05, qPrintable(QStringLiteral("linear: Tc %1 against %2").arg(got).arg(Tc)));
+    }
+
+    // A p-type leg on an n-type one, their materials' S, σ and k: at the
+    // junction the Peltier heat (S2 - S1) T J. Each half a parabola, the
+    // flux on through the junction: Tc and the junction's Tj from those.
+    {
+        const Run r = run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]",
+          "geometry": [{"type": "rectangle", "name": "p", "size": ["1", "1"]}, {"type": "rectangle", "name": "n", "position": ["1", "0"], "size": ["1", "1"]}],
+          "materials": [{"material": "Bismuth telluride (p-type)", "selection": {"only": ["p"]}},
+                        {"material": "Bismuth telluride (n-type)", "selection": {"only": ["n"]}}],
+          "physics": [{"type": "currents", "tag": "ec", "features": [
+                         {"type": "terminal", "name": "1", "drive": "current", "I0": "1.5[A]", "selection": {"of": ["p"], "side": "left"}},
+                         {"type": "ground", "selection": {"of": ["n"], "side": "right"}},
+                         {"type": "thermoelectric", "selection": {"all": true}}]},
+                      {"type": "heat", "tag": "ht", "features": [
+                         {"type": "temperature", "T0": "300[K]", "selection": {"of": ["n"], "side": "right"}},
+                         {"type": "flux", "kind": "general", "q0": "2000[W/m^2]", "selection": {"of": ["p"], "side": "left"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-10", "maxiter": "200"}]}]})json")
+                                      .toUtf8()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double h = 1e-3, J = 1.5e6, q0 = 2000, S1 = 200e-6, s1 = 1.0e5, k1 = 1.4, S2 = -180e-6, s2 = 1.1e5, k2 = 1.5;
+        const double b1 = J * J / (2 * k1 * s1), b2 = J * J / (2 * k2 * s2);
+        // The flux's jump at the junction, as Tc is: linear in it.
+        auto tj = [&](double tc) { return tc + h * (S1 * J * tc - q0) / k1 - b1 * h * h; };
+        auto jump = [&](double tc) {
+            const double Tj = tj(tc), a1 = (S1 * J * tc - q0) / k1, a2 = (Th - Tj + b2 * h * h) / h;
+            return (-k1 * (a1 - 2 * b1 * h) + S1 * J * Tj) - (-k2 * a2 + S2 * J * Tj);
+        };
+        const double Tc = -jump(0) / (jump(1) - jump(0)), Tj = tj(Tc);
+        const double V = J * 1e-6 * (h / (s1 * 1e-6) + h / (s2 * 1e-6)) + S1 * (Tj - Tc) + S2 * (Th - Tj);
+        const double gc = at(r, QStringLiteral("T"), {0, 0.5}), gj = at(r, QStringLiteral("T"), {1, 0.5});
+        QVERIFY2(std::abs(gc - Tc) < 1e-7 * Th && std::abs(gj - Tj) < 1e-7 * Th,
+                 qPrintable(QStringLiteral("Tc %1, Tj %2 against %3, %4").arg(gc, 0, 'g', 12).arg(gj, 0, 'g', 12).arg(Tc, 0, 'g', 12).arg(Tj, 0, 'g', 12)));
+        QVERIFY2(std::abs(global(r, QStringLiteral("ec.V_1")) - V) < 1e-7 * std::abs(V),
+                 qPrintable(QStringLiteral("V %1 against %2").arg(global(r, QStringLiteral("ec.V_1")), 0, 'g', 12).arg(V, 0, 'g', 12)));
+    }
+
+    {
+        QFile f(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/peltier_cooler.qfem"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const Run r = run(modelOf(f.readAll(), f.fileName()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY2(r.study.stopped.isEmpty(), qPrintable(r.study.stopped));
+        QCOMPARE(int(r.study.solutions.size()), 6);
+        // The example: coldest at 3 A, as its description says, each
+        // current's cold side near the textbook couple's - its legs alone,
+        // their S, σ and k, the copper left out - and the power fed it I V.
+        const double I[6] = {0.5, 1, 2, 3, 4, 5};
+        const double Sc = 380e-6, Rc = 1.6e-3 / (1e5 * 1e-6) + 1.6e-3 / (1.1e5 * 1e-6), Kc = 2.9e-6 / 1.6e-3, Q = 0.01;
+        std::vector<double> tc;
+        for (int k = 0; k < 6; ++k) {
+            const Solution& s = *r.study.solutions[std::size_t(k)];
+            tc.push_back(evaluateAt(s, Locator(*s.meshPtr()), QStringLiteral("T"), {1.5, 2 - 1e-9}, nullptr).value_or(NAN));
+            const double textbook = (Q + I[k] * I[k] * Rc / 2 + Kc * Th) / (Sc * I[k] + Kc);
+            QVERIFY2(std::abs(tc.back() - textbook) < 0.03 * (Th - textbook),
+                     qPrintable(QStringLiteral("at %1 A: Tc %2 against the textbook's %3").arg(I[k]).arg(tc.back()).arg(textbook)));
+            const double V = s.global(QStringLiteral("ec.V_1")).value_or(NAN), P = s.global(QStringLiteral("ec.P")).value_or(NAN);
+            QVERIFY(std::abs(P / (I[k] * V) - 1) < 1e-6);
+        }
+        for (int k = 0; k < 6; ++k)
+            if (k != 3) QVERIFY(tc[3] < tc[std::size_t(k)]);
+        QVERIFY2(std::abs(tc[3] - 234.6) < 0.1 && std::abs(tc[5] - 253) < 0.5, qPrintable(QStringLiteral("Tc %1 at 3 A, %2 at 5 A").arg(tc[3]).arg(tc[5])));
+    }
+    // Refused: its Joule heat given twice; a material without S.
+    {
+        auto refused = [](const QString& heat, const QString& material) {
+            return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+              "geometry": [{"type": "rectangle", "name": "leg", "size": ["2", "1"]}],
+              "materials": [{"label": "m", "sigma": "1e5[S/m]", "k": "1.5[W/(m*K)]"%2, "selection": {"all": true}}],
+              "physics": [{"type": "currents", "tag": "ec", "features": [
+                             {"type": "terminal", "name": "1", "V0": "0.01[V]", "selection": {"of": ["leg"], "side": "left"}},
+                             {"type": "ground", "selection": {"of": ["leg"], "side": "right"}},
+                             {"type": "thermoelectric", "selection": {"all": true}}]},
+                          {"type": "heat", "tag": "ht", "features": [
+                             {"type": "temperature", "T0": "300[K]", "selection": {"of": ["leg"], "side": "right"}}%1]}]}],
+              "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+                                     .arg(heat, material)
+                                     .toUtf8()));
+        };
+        const Run twice = refused(QStringLiteral(R"(, {"type": "source", "Q0": "ec.Qrh", "selection": {"all": true}})"), QStringLiteral(R"(, "S": "2e-4[V/K]")"));
+        QVERIFY2(twice.error.contains(QLatin1String("twice")), qPrintable(twice.error));
+        const Run noS = refused(QString(), QString());
+        QVERIFY2(noS.error.contains(QLatin1String("Seebeck")), qPrintable(noS.error));
+        QVERIFY2(refused(QString(), QStringLiteral(R"(, "S": "2e-4[V/K]")")).error.isEmpty(), "with S, not refused");
     }
 }
 

@@ -463,7 +463,8 @@ std::vector<const Node*> Problem::materials()
 const QStringList& Problem::tensorKeys()
 {
     static const QStringList keys = {QStringLiteral("epsilonr"), QStringLiteral("sigma"), QStringLiteral("k"),     QStringLiteral("tand"), QStringLiteral("mur"),
-                                     QStringLiteral("alpha"),    QStringLiteral("n"),     QStringLiteral("kappa"), QStringLiteral("dndT")};
+                                     QStringLiteral("alpha"),    QStringLiteral("n"),     QStringLiteral("kappa"), QStringLiteral("dndT"),
+                                     QStringLiteral("S")};
     return keys;
 }
 
@@ -1902,10 +1903,19 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             } else {
                 coefficient(p + QStringLiteral("sigma"), Dim::of(-3, -1, 3, 2), tr("electrical conductivity (where it is a tensor, the mean of its xx and yy)"), f, QString());
                 const std::array<int, 4> sg = tensor(QStringLiteral("sigma"), Dim::of(-3, -1, 3, 2), tr("electrical conductivity"));
+                // (A thermoelectric's Seebeck current, -σ S ∇T: in J too.)
+                const int jsx = coefficient(p + QStringLiteral("Jsx"), jfield, tr("Seebeck current density, x component (-σ S ∇T, a thermoelectric's)"),
+                                            f, QStringLiteral("Jsx"));
+                const int jsy = coefficient(p + QStringLiteral("Jsy"), jfield, tr("Seebeck current density, y component (-σ S ∇T, a thermoelectric's)"),
+                                            f, QStringLiteral("Jsy"));
                 const int jx = define(p + QStringLiteral("Jx"), jfield, tr("current density, x component"), K::Derived, f,
-                                      [sg, ex, ey](PointEvaluator& e) { return e.value(sg[0]) * e.value(ex) + e.value(sg[1]) * e.value(ey); });
+                                      [sg, ex, ey, jsx, zeroIfNaN](PointEvaluator& e) {
+                                          return e.value(sg[0]) * e.value(ex) + e.value(sg[1]) * e.value(ey) + zeroIfNaN(e.value(jsx));
+                                      });
                 const int jy = define(p + QStringLiteral("Jy"), jfield, tr("current density, y component"), K::Derived, f,
-                                      [sg, ex, ey](PointEvaluator& e) { return e.value(sg[2]) * e.value(ex) + e.value(sg[3]) * e.value(ey); });
+                                      [sg, ex, ey, jsy, zeroIfNaN](PointEvaluator& e) {
+                                          return e.value(sg[2]) * e.value(ex) + e.value(sg[3]) * e.value(ey) + zeroIfNaN(e.value(jsy));
+                                      });
                 define(p + QStringLiteral("normJ"), jfield, tr("current density, norm"), K::Derived, f,
                        [jx, jy](PointEvaluator& e) { return std::hypot(e.value(jx), e.value(jy)); });
                 define(p + QStringLiteral("Qrh"), power, tr("resistive (Joule) heating"), K::Derived, f,
@@ -1925,6 +1935,9 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                                   [k, gx, gy](PointEvaluator& e) { return -(e.value(k[2]) * e.value(gx) + e.value(k[3]) * e.value(gy)); });
             define(p + QStringLiteral("normq"), heatFlux, tr("conductive heat flux, norm"), K::Derived, f,
                    [qx, qy](PointEvaluator& e) { return std::hypot(e.value(qx), e.value(qy)); });
+            // (The heat a thermoelectric's current carries, T Sᵀ J.)
+            coefficient(p + QStringLiteral("qPx"), heatFlux, tr("Peltier heat flux, x component (S T J, a thermoelectric's)"), f, QStringLiteral("qPx"));
+            coefficient(p + QStringLiteral("qPy"), heatFlux, tr("Peltier heat flux, y component (S T J, a thermoelectric's)"), f, QStringLiteral("qPy"));
         }
     }
 }
