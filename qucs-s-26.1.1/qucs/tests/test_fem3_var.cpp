@@ -417,6 +417,8 @@ private slots:
             QVERIFY(e.portModes[0].neff.real() > red.classOwn[std::size_t(clad)].real());
             QVERIFY(e.portModes[0].neff.real() < red.nRef.real());
             QVERIFY(std::abs(std::abs(e.S(1, 0)) - 1) < 2e-3);
+            // (Its cladding's N² some 5: not near nought, nothing said.)
+            QVERIFY2(!e.warnings.join(QLatin1Char('\n')).contains(QLatin1String("near nought")), qPrintable(e.warnings.join(QLatin1Char('\n'))));
             n.push_back(e.portModes[0].neff.real());
         }
         // (2.540 and 2.600: the variational one below - its cladding's N
@@ -509,6 +511,66 @@ private slots:
         }
     }
 
+    // The wire's cladding's N² near nought over 1500-1600 nm (0.035 down to
+    // -0.013, crossing it near 1567 nm): said once, its band and its
+    // crossing; a band short of it, the band near it alone. A port column
+    // carrying out more than is fed said, its wavelengths and its worst.
+    void aPlanNearEpsilonZeroIsSaid()
+    {
+        auto said = [](const Solved& s) {
+            QStringList near;
+            for (const EmeResult& e : s.run.results)
+                for (const QString& w : e.warnings)
+                    if (w.contains(QLatin1String("near nought"))) near << w;
+            return near;
+        };
+        {
+            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), {1.5e-6, 1.55e-6, 1.6e-6});
+            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+            const QStringList near = said(s);
+            QCOMPARE(near.size(), 1);
+            qInfo("%s", qPrintable(near.front()));
+            QVERIFY(s.run.results.front().warnings.contains(near.front()));
+            QVERIFY(near.front().startsWith(QLatin1String("plan domains ")));
+            QVERIFY(near.front().contains(QStringLiteral(" over 1.5 µm to 1.6 µm")));
+            const int at = near.front().indexOf(QLatin1String("crossing it near "));
+            QVERIFY(at > 0);
+            const double crossing = near.front().mid(at + 17).section(QLatin1Char(' '), 0, 0).toDouble();
+            QVERIFY2(crossing > 1.56 && crossing < 1.575, qPrintable(near.front()));
+            // (Each of the band's N² in it: below nought, above it.)
+            QVERIFY(near.front().contains(QLatin1String("(-0.0")));
+            QVERIFY(near.front().contains(QLatin1String(" to 0.0")));
+        }
+        {
+            // Short of the crossing: near it, no crossing said.
+            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), {1.5e-6, 1.52e-6});
+            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+            const QStringList near = said(s);
+            QCOMPARE(near.size(), 1);
+            QVERIFY(!near.front().contains(QLatin1String("crossing")));
+            QVERIFY(near.front().contains(QStringLiteral(" over 1.5 µm to 1.52 µm")));
+        }
+        // Power: some fed column past one, at two of three wavelengths.
+        std::vector<EmeResult> results(3);
+        for (int w = 0; w < 3; ++w) {
+            results[std::size_t(w)].frequency = C0 / (1.5e-6 + 0.05e-6 * w);
+            results[std::size_t(w)].S = Eigen::MatrixXcd::Zero(2, 2);
+            results[std::size_t(w)].S(1, 0) = 1;
+            results[std::size_t(w)].S(0, 1) = 1;
+        }
+        QVERIFY(powerGained(results).isEmpty());
+        results[0].S(0, 1) = 1.002;
+        results[2].S(1, 1) = 0.5;
+        results[2].S(0, 0) = 0.5;  // (two columns over: one wavelength)
+        const QString gained = powerGained(results);
+        qInfo("%s", qPrintable(gained));
+        QVERIFY2(gained.startsWith(QLatin1String("at 2 of the 3 wavelengths")), qPrintable(gained));
+        QVERIFY2(gained.contains(QStringLiteral("most: 1.250 times, at 1.6 µm")), qPrintable(gained));
+        QVERIFY(powerGained(results, 0.3).isEmpty());
+        results[1].S(0, 0) = std::numeric_limits<double>::quiet_NaN();
+        QVERIFY(powerGained(results, 0.3).isEmpty());
+    }
+
     // Slab-TM's plan of a uniform stack: ε2 µ2 = n_r², its µ2 below one - its
     // TEM between magnetic walls e^-j k0 n_r L, between electric ones (Ez
     // nought there) the plan's first mode, β² = k0² ε2 µ2 - (π/W)² - each
@@ -580,6 +642,13 @@ private slots:
         QVERIFY((r.classIndex[std::size_t(r.referenceClass)] * r.classIndex[std::size_t(r.referenceClass)]).imag() < -1e-3);
         QVERIFY(balance < 0.999 && balance > 0.97);
         QVERIFY(std::abs(e.S(1, 0)) < 0.999);
+        auto gainSaid = [](const EmeResult& r) {
+            for (const QString& w : r.warnings)
+                if (w.contains(QLatin1String("more power than is fed"))) return true;
+            return false;
+        };
+        // (What it loses not said as power gained.)
+        QVERIFY(!gainSaid(e));
     }
 
     // A column with no solid where the reference has one (the wire's top

@@ -892,6 +892,29 @@ std::optional<CrossSection> fullWaveCut(const Topology3& topology, const std::ve
 
 } // namespace
 
+QString powerGained(const std::vector<EmeResult>& results, double tolerance)
+{
+    int over = 0;
+    double worst = 0, worstLambda = 0;
+    for (const EmeResult& e : results) {
+        for (int j = 0; j < int(e.S.cols()); ++j) {
+            double out = 0;
+            for (int i = 0; i < int(e.S.rows()); ++i) out += std::norm(e.S(i, j));
+            if (!(out > 1 + tolerance) || !std::isfinite(out)) continue;  // (NaN, infinity: no balance to say)
+            if (out > worst) worst = out, worstLambda = e.frequency > 0 ? C0 / e.frequency : 0;
+            ++over;
+            break;
+        }
+    }
+    if (over == 0) return {};
+    return tr("at %1 of the %2 wavelengths the ports carry out more power than is fed (most: %3 times, at %4) - no field of the device, "
+              "whose materials have no gain")
+        .arg(over)
+        .arg(results.size())
+        .arg(worst, 0, 'f', 3)
+        .arg(formatQuantity(worstLambda, Dim::length()));
+}
+
 Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parameters, const Topology3& topology, const Wave25Settings& settings,
                       const std::vector<double>& frequencies, const Space3* nodes)
 {
@@ -1061,6 +1084,59 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
                 r.log << tr("Port %1's first mode in the plan: β/k0 %2").arg(settings.ports[std::size_t(i)].name).arg(r.portModes[std::size_t(i)].neff.real(), 0, 'f', 5);
         }
         if (w == 0 && !s.fields().empty()) run.unknowns = s.fields().front().space->size();
+    }
+    // A class whose plan N² comes near nought - below 1 % of the reference's
+    // n_r², a plan contrast past 100 to 1 - or crosses it: the plan's
+    // cladding nearly ε = 0, where its field resonates as the device does
+    // not (220 nm of silicon over oxide: the oxide's N² 0.035 at 1500 nm,
+    // nought near 1571 nm). Said once, over the band.
+    if (W > 0 && !run.reductions.empty() && !run.results.empty()) {
+        QStringList& said = run.results.front().warnings;
+        const PlanReduction& r0 = run.reductions.front();
+        for (int c = 0; c < r0.classes; ++c) {
+            int d0 = -1;
+            QStringList domains;
+            for (int d = 0; d < P; ++d)
+                if (r0.columnClass[std::size_t(d)] == c && !pmlPlan[std::size_t(d)]) {
+                    if (d0 < 0) d0 = d;
+                    domains << QString::number(d + 1);
+                }
+            if (d0 < 0) continue;
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo, lambdaLo = 0, lambdaHi = 0, crossing = NaN;
+            int near = 0;
+            for (int w = 0; w < W; ++w) {
+                const PlanReduction& r = run.reductions[std::size_t(w)];
+                if (std::size_t(d0) >= r.epsilon.size()) continue;
+                const double n2 = r.epsilon[std::size_t(d0)].real(), ref = std::norm(r.nRef);
+                if (!(std::abs(n2) < 0.01 * ref)) continue;
+                const double lambda = C0 / frequencies[std::size_t(w)];
+                if (near == 0 || lambda < lambdaLo) lambdaLo = lambda;
+                if (near == 0 || lambda > lambdaHi) lambdaHi = lambda;
+                lo = std::min(lo, n2);
+                hi = std::max(hi, n2);
+                ++near;
+            }
+            // (Its crossing: between two wavelengths of either sign, by the
+            // line through them.)
+            std::vector<std::pair<double, double>> curve;
+            for (int w = 0; w < W; ++w)
+                if (std::size_t(d0) < run.reductions[std::size_t(w)].epsilon.size())
+                    curve.push_back({C0 / frequencies[std::size_t(w)], run.reductions[std::size_t(w)].epsilon[std::size_t(d0)].real()});
+            std::sort(curve.begin(), curve.end());
+            for (std::size_t k = 1; k < curve.size() && !std::isfinite(crossing); ++k)
+                if ((curve[k - 1].second < 0) != (curve[k].second < 0))
+                    crossing = curve[k - 1].first + (curve[k].first - curve[k - 1].first) * curve[k - 1].second / (curve[k - 1].second - curve[k].second);
+            if (near == 0 && !std::isfinite(crossing)) continue;
+            said << tr("plan domains %1: the plan's permittivity N² near nought (%2 to %3%4)%5 - the plan's medium there nearly ε = 0, the "
+                       "spectrum resonating where the device does not; the reduction does not hold (a full wave, or an eigenmode expansion, "
+                       "where it does not)")
+                        .arg(domains.join(QLatin1String(", ")))
+                        .arg(near > 0 ? QString::number(lo, 'g', 3) : QStringLiteral("-"), near > 0 ? QString::number(hi, 'g', 3) : QStringLiteral("-"),
+                             near > 0 ? tr(" over %1 to %2").arg(formatQuantity(lambdaLo, Dim::length()), formatQuantity(lambdaHi, Dim::length())) : QString(),
+                             std::isfinite(crossing) ? tr(", crossing it near %1").arg(formatQuantity(crossing, Dim::length())) : QString());
+        }
+        // (Power: the ports carrying out more than is fed.)
+        if (const QString gained = powerGained(run.results); !gained.isEmpty()) said << gained;
     }
     // A full wave's port on a 2.5D port's plane (an Electromagnetic Waves,
     // Frequency or Time Domain's): its first mode's neff at the first
