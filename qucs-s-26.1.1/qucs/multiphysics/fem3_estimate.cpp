@@ -512,7 +512,13 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
         }
         if (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("rf3")) {
             const int order = p->text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
-            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order)
+            // (A time domain's steps: its band's, its transit's.)
+            Wave3TimeAsk ask;
+            if (p->type == QLatin1String("waves3t")) {
+                if (!ps) ps = evaluateParameters(model);
+                if (ps && mesh->topology) ask = wave3TimeAsk(model, ps->scope, *mesh->topology, *p, study);
+            }
+            Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order, ask)
                           : p->type == QLatin1String("rf3")   ? estimateRf3(mesh, order)
                                                                : estimateWave3(mesh, order);
             e.physics = p->tag;
@@ -678,7 +684,12 @@ QString estimateText(const Estimate3& e)
              : e.directAsked                   ? tr(" (direct asked)")
              : e.directAlone                   ? tr(" (by a direct solve alone)")
                                                : QString())
-        + (e.atOnce > 1 ? tr(" - %1 wavelengths at once, each its own factorization").arg(e.atOnce) : QString());
+        + (e.atOnce > 1 ? tr(" - %1 wavelengths at once, each its own factorization").arg(e.atOnce) : QString())
+        + (e.steps > 0 ? tr(" - its step %1 fs, some %2 steps: the pulse's %3, then its ringing down (a guess: a straight guide settles "
+                            "sooner, a resonance later)")
+                             .arg(e.dt * 1e15, 0, 'g', 3)
+                             .arg(c.toString(e.steps), c.toString(e.pulseSteps))
+                       : QString());
 }
 
 QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit)

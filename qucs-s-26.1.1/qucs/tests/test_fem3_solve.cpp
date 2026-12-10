@@ -2198,15 +2198,36 @@ private slots:
                 tags << p.tag;
                 QVERIFY2(mw.add(mw.component().tag, p), type);
             }
+            // (A Wavelength Domain step of the frequency domain's alone.)
+            Node other = mw.make(QStringLiteral("wavelength"));
+            other.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1300[nm]"));
+            other.props.insert(QStringLiteral("physics"), tags[0]);
+            QVERIFY(mw.add(mw.studies().front()->tag, other));
+            Node own = mw.make(QStringLiteral("wavelength"));
+            own.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1520[nm], 1580[nm]"));
+            own.props.insert(QStringLiteral("physics"), tags[1]);
+            QVERIFY(mw.add(mw.studies().front()->tag, own));
             const std::vector<Estimate3> e = estimate3(mw, mb.mesh);
             QCOMPARE(int(e.size()), 3);
-            const Estimate3 wants[3] = {estimateWave3(mb.mesh, 1), estimateWave3Time(mb.mesh, 2), estimateWave3(mb.mesh, 2)};
+            // (The time domain's by its band and transit: its own step's
+            // wavelengths, not the other's; twice across the longer side of
+            // the plan, in vacuum.)
+            const Wave3TimeAsk ask = wave3TimeAsk(mw, evaluateParameters(mw)->scope, *mb.mesh->topology, *mw.find(tags[1]));
+            QCOMPARE(ask.fLo, 299792458.0 / 1.58e-6);
+            QCOMPARE(ask.fHi, 299792458.0 / 1.52e-6);
+            const Box3& bounds = mb.mesh->topology->bounds;
+            QCOMPARE(ask.transit, 2 * std::max(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) * mb.mesh->topology->unitScale / 299792458.0);
+            const Estimate3 wants[3] = {estimateWave3(mb.mesh, 1), estimateWave3Time(mb.mesh, 2, ask), estimateWave3(mb.mesh, 2)};
             for (int i = 0; i < 3; ++i) {
                 QCOMPARE(e[std::size_t(i)].physics, tags[i]);
                 QCOMPARE(e[std::size_t(i)].unknowns, qint64(EdgeSpace3(mb.mesh, i == 0 ? 1 : 2).size()));
                 QVERIFY2(e[std::size_t(i)].directBytes == wants[i].directBytes && e[std::size_t(i)].directSeconds == wants[i].directSeconds, qPrintable(tags[i]));
-                // (Said solved by a direct solve alone.)
-                QVERIFY2(estimateText(e[std::size_t(i)]).endsWith(QStringLiteral(" (by a direct solve alone)")), qPrintable(estimateText(e[std::size_t(i)])));
+                // (Said solved by a direct solve alone; the time domain's
+                // steps after it.)
+                const QString said = estimateText(e[std::size_t(i)]);
+                QVERIFY2(i == 1 ? said.contains(QStringLiteral(" (by a direct solve alone) - its step "))
+                                : said.endsWith(QStringLiteral(" (by a direct solve alone)")),
+                         qPrintable(said));
             }
             QVERIFY(e[1].directBytes != e[2].directBytes);
         }

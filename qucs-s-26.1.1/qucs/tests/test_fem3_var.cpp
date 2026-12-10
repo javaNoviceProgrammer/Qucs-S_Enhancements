@@ -7,7 +7,10 @@
  *                     S reciprocal, a half of it the whole; a lossy stack's
  *                     loss, a column of a void slab, a PML's; its refusals
  *                     and Cancel; the model's own way - a Wavelength Domain
- *                     step, its estimate, globals and field
+ *                     step, its estimate, globals and field, the height its
+ *                     plan's field is seen at; two guiding layers said (a
+ *                     substrate not one); a twin beside a full wave, its
+ *                     ports compared with the full wave's on their plane
  *
  * This file is part of Qucs-S.
  *
@@ -862,6 +865,123 @@ private slots:
     // a 2.5D physics, solved as a 3D study is - its globals (ewv.S21,
     // ewv.T), its estimate, its field |E| = |X(z) E(x, y)| in the core of 1 W
     // fed, nought in the oxide far out.
+    /// Silicon nitride 1 µm over a silicon slab, each guiding a slab mode
+    /// alone: said, the two layers' heights given. The silicon alone not;
+    /// nor nitride as the column's top, guiding nothing alone (no mode's
+    /// index above its own).
+    void twoGuidingLayersAreSaid()
+    {
+        for (int variant : {0, 1, 2}) {
+            const bool nitride = variant != 1, cap = variant == 2;
+            Model m = model3d(0.8);
+            addBox(m, QStringLiteral("ox"), 0, 2, -1, 1, -1.2, 2.6);
+            addBox(m, QStringLiteral("slab"), 0, 2, -1, 1, 0, 0.22);
+            addBox(m, QStringLiteral("sin"), 0, 2, -1, 1, cap ? 2.2 : 1.0, cap ? 2.6 : 1.4);
+            addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox")});
+            addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("slab")});
+            addMaterial(m, QStringLiteral("nitride"), nitride ? 2.0 : nOx, {QStringLiteral("sin")});
+            Node ewv = m.make(QStringLiteral("waves25"));
+            const QString tag = ewv.tag;
+            m.add(m.component().tag, ewv);
+            for (int k = 0; k < 2; ++k) {
+                Node port = m.make(QStringLiteral("waves25/port"));
+                port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+                port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 2.0));
+                m.add(tag, port);
+            }
+            const Solved s = solve(m, {1.55e-6});
+            QVERIFY2(s.run.ok(), qPrintable(s.error + s.run.error));
+            const QString said = s.run.reductions.front().warnings.join(QLatin1Char('\n'));
+            qInfo("%s: %s", cap ? "a nitride cap" : nitride ? "nitride over silicon" : "silicon alone", qPrintable(said));
+            QCOMPARE(said.contains(QLatin1String("layers that each guide light alone")), variant == 0);
+            if (variant == 0) QVERIFY2(said.contains(QStringLiteral("0 m to 220 nm")) && said.contains(QStringLiteral("1 µm to 1.4 µm")), qPrintable(said));
+        }
+    }
+
+    /// A 2.5D twin beside a full wave: its ports (names, faces, fed) and PML
+    /// the full wave's, the study that solves the full wave copied to solve
+    /// it; solved, each port's β/k0 beside the full wave's TE0 neff on its
+    /// plane - a 500 by 220 nm wire's, 2.39 in the plan against some 2.44.
+    void aTwinBesideAFullWave()
+    {
+        Model m = model3d(0.6);
+        addBox(m, QStringLiteral("ox"), 0, 2, -1.5, 1.5, -1.2, 1.42);
+        addBox(m, QStringLiteral("core"), 0, 2, -0.25, 0.25, 0, 0.22);
+        addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox")});
+        addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
+        Node ewfd = m.make(QStringLiteral("waves3"));
+        const QString fw = ewfd.tag;
+        m.add(m.component().tag, ewfd);
+        for (int k = 0; k < 2; ++k) {
+            Node port = m.make(QStringLiteral("waves3/port"));
+            port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+            port.props.insert(QStringLiteral("excite"), k == 0);
+            port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 2.0));
+            m.add(fw, port);
+        }
+        Node pml = m.make(QStringLiteral("waves3/pml"));
+        pml.props.insert(QStringLiteral("selection"), objects({QStringLiteral("ox")}));
+        pml.props.insert(QStringLiteral("reflection"), QStringLiteral("1e-5"));
+        pml.enabled = false;
+        m.add(fw, pml);
+        for (Node& c : m.root.children)
+            if (c.type == QLatin1String("study")) {
+                c.children.clear();
+                Node step = m.make(QStringLiteral("wavelength"));
+                step.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1550[nm]"));
+                step.props.insert(QStringLiteral("physics"), fw);
+                c.children.push_back(step);
+            }
+        const int studies = int(m.studies().size());
+        QStringList said;
+        QString why;
+        QVERIFY(addWave25Twin(m, QStringLiteral("nothing"), &said, &why).isEmpty());
+        QVERIFY2(why.contains(QLatin1String("not an Electromagnetic Waves")), qPrintable(why));
+        const QString twin = addWave25Twin(m, fw, &said, &why);
+        QVERIFY2(!twin.isEmpty(), qPrintable(why));
+        qInfo("%s", qPrintable(said.join(QLatin1String("; "))));
+        const Node* t = m.find(twin);
+        QVERIFY(t && t->type == QLatin1String("waves25"));
+        QStringList kinds;
+        for (const Node& c : t->children) {
+            kinds << c.type;
+            if (c.type == QLatin1String("waves25/port")) {
+                const bool first = c.text(QStringLiteral("name")) == QLatin1String("1");
+                QCOMPARE(c.flag(QStringLiteral("excite")), first);
+                QCOMPARE(c.props.value(QStringLiteral("selection")).toObject(), plane("x", first ? 0.0 : 2.0));
+            } else {
+                QCOMPARE(c.text(QStringLiteral("reflection")), QStringLiteral("1e-5"));
+                QVERIFY(!c.enabled);
+            }
+        }
+        QCOMPARE(kinds, (QStringList{"waves25/port", "waves25/port", "waves25/pml"}));
+        QCOMPARE(int(m.studies().size()), studies + 1);
+        const Node* copy = m.studies().back();
+        QVERIFY(copy->label.endsWith(QLatin1String(" - 2.5D")));
+        QCOMPARE(copy->children.front().list(QStringLiteral("physics")), QStringList{twin});
+        QVERIFY(copy->children.front().value(QStringLiteral("physics")).isString());   // (written as it was)
+        QCOMPARE(m.studies().front()->children.front().list(QStringLiteral("physics")), QStringList{fw});
+        // Solved: each port's β/k0 beside the full wave's TE0 on its plane.
+        const Solved s = solve(m, {1.55e-6});
+        QVERIFY2(s.run.ok(), qPrintable(s.error + s.run.error));
+        const QStringList log = s.run.results.front().log;
+        int compared = 0;
+        for (const QString& l : log)
+            if (l.contains(QLatin1String("the full wave's port"))) {
+                // (Each port beside the full wave's on its own plane.)
+                const QString n = QString::number(compared + 1);
+                QVERIFY2(l.startsWith(QStringLiteral("Port %1: the full wave's port %1 ").arg(n)), qPrintable(l));
+                qInfo("%s", qPrintable(l));
+                QVERIFY2(l.contains(QLatin1String("TE0 neff 2.4")) && l.contains(QStringLiteral("the plan's β/k0 2.3")) && l.endsWith(QLatin1String("apart"))
+                         && l.contains(QLatin1String(": -0.0")), qPrintable(l));
+                ++compared;
+            }
+        QCOMPARE(compared, 2);
+        // (Its plan's field seen at the core's middle.)
+        qInfo("the plan's height %.4g µm", s.run.planeHeight * 1e6);
+        QVERIFY(std::abs(s.run.planeHeight - 0.11e-6) < 0.015e-6);
+    }
+
     void aWavelengthStepSolvesIt()
     {
         Model m = wire(2, 1.5, false, QStringLiteral("te"));
@@ -891,6 +1011,9 @@ private slots:
         const std::shared_ptr<Solution3> s = run.solutions.back();
         QVERIFY(s->spectral);
         QCOMPARE(s->snapshotCount(), 2);
+        // (Its plan's field seen at the core's middle, in µm.)
+        QCOMPARE(int(s->optics.size()), 1);
+        QVERIFY2(std::abs(s->optics.front().planeHeight - 0.11) < 0.015, qPrintable(QString::number(s->optics.front().planeHeight)));
         const Solved direct = solve(m, {1.5e-6, 1.6e-6});
         QVERIFY2(direct.run.ok(), qPrintable(direct.run.error));
         for (int k = 0; k < 2; ++k) {

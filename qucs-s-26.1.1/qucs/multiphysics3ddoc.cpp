@@ -1324,10 +1324,13 @@ void Multiphysics3DDoc::addDefaultPlots()
 {
     if (!a_solution) return;
     Model m = a_model;
-    if (addDefaultPlots(m, a_solution->fields())) setModel(m, tr("Default Plots"));
+    std::map<QString, double> heights;
+    for (const Solution3::Optics& o : a_solution->optics)
+        if (std::isfinite(o.planeHeight)) heights[o.physics] = o.planeHeight;
+    if (addDefaultPlots(m, a_solution->fields(), heights)) setModel(m, tr("Default Plots"));
 }
 
-bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fields)
+bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fields, const std::map<QString, double>& planeHeights)
 {
     for (const Node& c : m.results().children)
         if (c.type == QLatin1String("plotgroup3d")) return false;
@@ -1471,6 +1474,24 @@ bool Multiphysics3DDoc::addDefaultPlots(Model& m, const std::vector<Field3>& fie
             if (type == QLatin1String("slice")) plot.props.insert(QStringLiteral("plane"), QStringLiteral("x"));
             m.add(added->tag, plot);
             any = true;
+        }
+        // A 2.5D solve's field in the plan: across z where its reference
+        // slab mode is largest (the core's middle), as a varFDTD user looks
+        // at it - |E| there the plan's field times X there.
+        if (f.type == QLatin1String("waves25")) {
+            Node g = m.make(QStringLiteral("plotgroup3d"));
+            g.label = tr("%1, in the plan (%2)").arg(name, f.tag);
+            if (const Node* added = m.add(results, g)) {
+                Node plot = m.make(QStringLiteral("slice"));
+                plot.props.insert(QStringLiteral("expression"), variable);
+                plot.props.insert(QStringLiteral("plane"), QStringLiteral("z"));
+                const auto at = planeHeights.find(f.tag);
+                if (at != planeHeights.end() && std::isfinite(at->second)) {
+                    plot.props.insert(QStringLiteral("entry"), QStringLiteral("values"));
+                    plot.props.insert(QStringLiteral("at"), QString::number(at->second, 'g', 12));
+                }
+                m.add(added->tag, plot);
+            }
         }
     }
     return any;

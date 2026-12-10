@@ -22,6 +22,7 @@
 #include "fem_model.h"
 #include "fem_solver.h"
 
+#include <limits>
 #include <array>
 #include <functional>
 #include <map>
@@ -210,6 +211,10 @@ public:
         /// An RF solve's (Electromagnetic Waves, RF): its ports lumped (their
         /// reference impedance) or waveguide ports, over frequencies.
         bool rf = false;
+        /// A 2.5D solve's: where its reference slab mode is largest (the
+        /// geometry's unit) - the height its plan's field is seen at; NaN
+        /// for the others.
+        double planeHeight = std::numeric_limits<double>::quiet_NaN();
     };
     std::vector<Optics> optics;
 

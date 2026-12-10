@@ -426,6 +426,16 @@ private slots:
         const StudyRun3 run = runStudy3(m, ps, g.topology, nullptr, QString(), {});
         QVERIFY2(run.ok(), qPrintable(run.error));
         QVERIFY(run.log.join(QLatin1Char('\n')).contains(QLatin1String("Estimated: ewtd")));
+        // (Its estimate's steps of the step's band: the solver's step, 1/(6
+        // f) at 1500 to 1600 nm's middle, said.)
+        {
+            const auto e = std::find_if(run.estimates.begin(), run.estimates.end(), [&](const Estimate3& x) { return x.physics == tag; });
+            QVERIFY(e != run.estimates.end());
+            const double fMid = 0.5 * (C0 / 1.5e-6 + C0 / 1.6e-6);
+            QVERIFY2(std::abs(e->dt * fMid * 6 - 1) < 1e-12, qPrintable(estimateText(*e)));
+            QCOMPARE(e->pulseSteps, qint64(wave3PulseSteps(C0 / 1.6e-6, C0 / 1.5e-6, e->dt)));
+            QVERIFY2(e->steps > e->pulseSteps && estimateText(*e).contains(QLatin1String("the pulse's")), qPrintable(estimateText(*e)));
+        }
         QVERIFY2(run.log.join(QLatin1Char('\n')).contains(QLatin1String("Time-domain solve")), qPrintable(run.log.join(QLatin1Char('\n'))));
         const std::shared_ptr<Solution3> s = run.solutions.back();
         QVERIFY(s->spectral);
@@ -554,6 +564,18 @@ private slots:
               "balance %.6f %.6f",
               t, std::norm(r.S(0, 0)), std::norm(r.S(1, 1)), std::abs(r.S(1, 0) - r.S(0, 1)), r.balance[0], r.balance[1]);
         QVERIFY2(std::abs(t / 0.9006 - 1) < 4e-3, qPrintable(QString::number(t)));
+        // Its estimate's step and pulse the run's, its steps within a factor
+        // of two of the run's (its ringing down a guess).
+        {
+            Wave3TimeAsk ask;
+            ask.transit = 2 * (2 * L + 2 * d) * 1e-6 * 3.48 / C0;
+            const Estimate3 e = estimateWave3Time(b.mesh, 2, ask);
+            qInfo("estimated: step %.6g fs, %lld steps (the pulse's %lld); run: %.6g fs, %d steps (%d)", e.dt * 1e15, (long long)e.steps,
+                  (long long)e.pulseSteps, td.dt * 1e15, td.steps, td.pulseSteps);
+            QVERIFY(std::abs(e.dt / td.dt - 1) < 1e-12);
+            QCOMPARE(e.pulseSteps, qint64(td.pulseSteps));
+            QVERIFY(e.steps > td.steps / 2 && e.steps < 2 * td.steps);
+        }
         QVERIFY(std::abs(r.S(1, 0) - r.S(0, 1)) < 1e-3);
         QVERIFY(std::abs(r.balance[0] - 1) < 2e-3 && std::abs(r.balance[1] - 1) < 2e-3);
         const QString noLu = leftOut("97,000 unknowns' frequency-domain solve takes minutes");
