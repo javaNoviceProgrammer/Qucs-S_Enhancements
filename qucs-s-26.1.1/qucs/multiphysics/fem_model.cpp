@@ -3375,11 +3375,16 @@ QList<NodeKind> makeKinds()
          tr("Rays traced through the domains, a Stationary step tracing them: straight where the refractive index is uniform, "
             "bent by the ray equation where it varies; refracted by Snell's law and split by Fresnel's coefficients at each "
             "boundary between media, wholly reflected past the critical angle; absorbed as they go where n - jκ has a κ, that "
-            "power gop.Q per volume (a heat source). They stop on the physics' outside.")});
+            "power gop.Q per volume (a heat source). They stop on the physics' outside. In 3D they are traced through the "
+            "layered geometry exactly - its floors planes, its walls the plan's lines and arcs (a lens's or a fibre's round wall a "
+            "true cylinder) -, each ray's polarization carried as a coherency matrix and split in its own plane of incidence "
+            "(total internal reflection's phase kept: linear light turned elliptical, as in a Fresnel rhomb); a material's index at each "
+            "wavelength from its dispersion, a Medium Properties' n of x, y, z, lambda0 or another field (ht.T: a thermal lens).")});
     add({QStringLiteral("rays/medium"), tr("Medium Properties"), QStringLiteral("gop"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(spatial(QStringLiteral("n"), tr("Refractive index n"), QString(), QStringLiteral("1.5"),
-                          tr("Of x and y (a graded index), of lambda0 (dispersion), of another physics' field (T: a thermal lens)")),
+                          tr("Of x and y - and z in 3D - (a graded index), of lambda0 (dispersion), of another physics' field (T: a "
+                             "thermal lens)")),
                   QStringLiteral("source=user")),
           shownIf(spatial(QStringLiteral("kappa"), tr("Extinction coefficient κ"), QString(), QStringLiteral("0"),
                           tr("Its absorption: α = 4πκ/λ")),
@@ -3390,30 +3395,53 @@ QList<NodeKind> makeKinds()
     const P raysCount = integer(QStringLiteral("count"), tr("Rays"), 21);
     const P raysPower = expr(QStringLiteral("P0"), tr("Power"), QStringLiteral("W"), QStringLiteral("1[W]"),
                              tr("Of all its rays, each wavelength's"));
-    const P polarization = choice(QStringLiteral("polarization"), tr("Polarization"),
-                                  {QStringLiteral("unpolarized"), QStringLiteral("s"), QStringLiteral("p")},
-                                  {tr("Unpolarized"), tr("s (E out of the plane)"), tr("p (E in the plane)")}, QStringLiteral("unpolarized"));
+    P polarization = choice(QStringLiteral("polarization"), tr("Polarization"),
+                            {QStringLiteral("unpolarized"), QStringLiteral("s"), QStringLiteral("p"), QStringLiteral("linear")},
+                            {tr("Unpolarized"), tr("s (E out of the plane)"), tr("p (E in the plane)"), tr("Linear (E as given)")},
+                            QStringLiteral("unpolarized"));
+    // (s and p a plane's; in 3D linear light's E given.)
+    polarization.choiceSpaces = {Spaces::All, Spaces::TwoD, Spaces::TwoD, Spaces::ThreeD};
+    const P eVector = inSpaces(shownIf(text(QStringLiteral("evector"), tr("E along"), QStringLiteral("0, 0, 1"),
+                                            tr("x, y, z: its part across each ray its electric field's direction")),
+                                       QStringLiteral("polarization=linear")),
+                               Spaces::ThreeD);
+    const P origin3 = inSpaces(text(QStringLiteral("origin"), tr("At"), QStringLiteral("0, 0, 0"), tr("x, y, z in the geometry's unit")),
+                               Spaces::ThreeD);
+    const P direction3 = inSpaces(text(QStringLiteral("direction"), tr("Direction"), QStringLiteral("1, 0, 0"), tr("x, y, z: its axis")),
+                                  Spaces::ThreeD);
     add({QStringLiteral("rays/point"), tr("Release from Point"), QStringLiteral("gop"), QStringLiteral("point"), Level::None,
-         {pair(QStringLiteral("position"), tr("Position"), QStringLiteral("length"), QStringLiteral("0"), QStringLiteral("0")),
-          expr(QStringLiteral("angle"), tr("Direction"), QStringLiteral("angle"), QStringLiteral("0"), tr("Degrees from the x axis")),
+         {inSpaces(pair(QStringLiteral("position"), tr("Position"), QStringLiteral("length"), QStringLiteral("0"), QStringLiteral("0")),
+                   Spaces::TwoD),
+          inSpaces(expr(QStringLiteral("angle"), tr("Direction"), QStringLiteral("angle"), QStringLiteral("0"), tr("Degrees from the x axis")),
+                   Spaces::TwoD),
+          origin3, direction3,
           expr(QStringLiteral("spread"), tr("Half-angle"), QStringLiteral("angle"), QStringLiteral("10"),
-               tr("Degrees each side of the direction (180: all round)")),
-          raysCount, raysPower, wavelengths, polarization},
-         {}, {}, false, false, QStringLiteral("relp"), tr("A fan of rays from a point, evenly in angle.")});
+               tr("Degrees each side of the direction (180: all round) - in 3D a cone's")),
+          raysCount, raysPower, wavelengths, polarization, eVector},
+         {}, {}, false, false, QStringLiteral("relp"),
+         tr("A fan of rays from a point, evenly in angle; in 3D a cone of them, evenly in solid angle (each the same power: a "
+            "point that shines alike every way).")});
     add({QStringLiteral("rays/beam"), tr("Release Beam"), QStringLiteral("gop"), QStringLiteral("beam"), Level::None,
-         {pair(QStringLiteral("start"), tr("From"), QStringLiteral("length"), QStringLiteral("0"), QStringLiteral("-1")),
-          pair(QStringLiteral("end"), tr("To"), QStringLiteral("length"), QStringLiteral("0"), QStringLiteral("1")),
-          expr(QStringLiteral("angle"), tr("Direction"), QStringLiteral("angle"), QStringLiteral("0"), tr("Degrees from the x axis")),
+         {inSpaces(pair(QStringLiteral("start"), tr("From"), QStringLiteral("length"), QStringLiteral("0"), QStringLiteral("-1")), Spaces::TwoD),
+          inSpaces(pair(QStringLiteral("end"), tr("To"), QStringLiteral("length"), QStringLiteral("0"), QStringLiteral("1")), Spaces::TwoD),
+          inSpaces(expr(QStringLiteral("angle"), tr("Direction"), QStringLiteral("angle"), QStringLiteral("0"), tr("Degrees from the x axis")),
+                   Spaces::TwoD),
+          origin3, direction3,
+          inSpaces(expr(QStringLiteral("radius"), tr("Radius"), QStringLiteral("m"), QStringLiteral("1[mm]"),
+                        tr("Of the disc across the direction the rays start on")),
+                   Spaces::ThreeD),
           choice(QStringLiteral("profile"), tr("Intensity"), {QStringLiteral("uniform"), QStringLiteral("gaussian")},
                  {tr("Uniform"), tr("Gaussian")}, QStringLiteral("uniform")),
           shownIf(expr(QStringLiteral("waist"), tr("Beam radius w"), QStringLiteral("m"), QStringLiteral("1[mm]"),
-                       tr("Its intensity exp(-2r²/w²) about the line's middle")),
+                       tr("Its intensity exp(-2r²/w²) about the line's middle (in 3D the disc's centre)")),
                   QStringLiteral("profile=gaussian")),
-          raysCount, raysPower, wavelengths, polarization},
-         {}, {}, false, false, QStringLiteral("relb"), tr("Parallel rays released along a line: a collimated beam.")});
+          raysCount, raysPower, wavelengths, polarization, eVector},
+         {}, {}, false, false, QStringLiteral("relb"),
+         tr("Parallel rays released along a line: a collimated beam. In 3D over a disc across its direction, evenly by area.")});
     add({QStringLiteral("rays/boundary"), tr("Release from Boundary"), QStringLiteral("gop"), QStringLiteral("boundaryfeature"), Level::Boundary,
-         {selectionProp(none), raysCount, raysPower, wavelengths, polarization},
-         {}, {}, false, false, QStringLiteral("relbd"), tr("Rays released evenly along boundaries, normal to them, into the physics.")});
+         {selectionProp(none), raysCount, raysPower, wavelengths, polarization, eVector},
+         {}, {}, false, false, QStringLiteral("relbd"),
+         tr("Rays released evenly along boundaries, normal to them, into the physics - in 3D over faces, evenly by area.")});
     add({QStringLiteral("rays/mirror"), tr("Mirror"), QStringLiteral("gop"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp(none), expr(QStringLiteral("R"), tr("Reflectance"), QString(), QStringLiteral("1"), tr("The rest absorbed"))},
          {}, {}, false, false, QStringLiteral("mir"), tr("Specular reflection.")});
@@ -3426,8 +3454,9 @@ QList<NodeKind> makeKinds()
          {selectionProp(none), text(QStringLiteral("name"), tr("Detector name"), QStringLiteral("1")),
           flag(QStringLiteral("stop"), tr("Stops the rays"), false)},
          {}, {}, false, false, QStringLiteral("det"),
-         tr("Counts the rays that cross it: gop.N_<name>, their power gop.P_<name>, centroid gop.x_<name>, gop.y_<name>, rms "
-            "spot gop.rms_<name>, mean optical path gop.opl_<name>.")});
+         tr("Counts the rays that cross it: gop.N_<name>, their power gop.P_<name>, centroid gop.x_<name>, gop.y_<name> (and "
+            "gop.z_<name> in 3D), rms spot gop.rms_<name>, mean optical path gop.opl_<name>; in 3D their degree of linear "
+            "polarization gop.dop_<name>.")});
 
     // Quantum wells.
     add({QStringLiteral("quantum"), tr("Quantum Wells (Schrödinger)"), QStringLiteral("physics"), QStringLiteral("qw"), Level::Domain,
@@ -4511,7 +4540,7 @@ QList<NodeKind> makeKinds()
                         "solid.misespeak at any")),
               shownIf(expr(QStringLiteral("phase"), tr("Phase φ"), QString(), QStringLiteral("0"), tr("In degrees")), QStringLiteral("phasemode=fixed"))},
              {QStringLiteral("surface"), QStringLiteral("slice"), QStringLiteral("isosurface"), QStringLiteral("arrowvolume"),
-              QStringLiteral("streamline"), QStringLiteral("meshplot"), QStringLiteral("deformation")},
+              QStringLiteral("streamline"), QStringLiteral("meshplot"), QStringLiteral("deformation"), QStringLiteral("rayplot")},
              {}, false, false, QStringLiteral("pg3d"),
              tr("Plots of a 3D solution shown together in its tab's view: its boundaries coloured, slices, isosurfaces, arrows, "
                 "streamlines, the mesh - at the tab's time and point, or the group's own.")});
@@ -5026,7 +5055,7 @@ QList<NodeKind> makeKinds()
         {QStringLiteral("semiconductor/impact"), {QStringLiteral("currents"), QStringLiteral("driving"), QStringLiteral("model"), QStringLiteral("an"), QStringLiteral("bn"), QStringLiteral("ap"), QStringLiteral("bp"), QStringLiteral("an2"), QStringLiteral("bn2"), QStringLiteral("ap2"), QStringLiteral("bp2"), QStringLiteral("E0"), QStringLiteral("betan"), QStringLiteral("betap"), QStringLiteral("Eph")}}};
     auto solvedIn3D = [](const QString& type) {
         if (semi3.count(type)) return true;
-        for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic", "flow", "acoustics"})
+        for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic", "flow", "acoustics", "rays"})
             if (type == QLatin1String(p) || type.startsWith(QLatin1String(p) + QLatin1Char('/'))) return true;
         return type == QLatin1String("study") || type == QLatin1String("stationary") || type == QLatin1String("transient")
                || type == QLatin1String("sweep") || type == QLatin1String("eigenfrequency") || type == QLatin1String("frequency");
@@ -5079,7 +5108,8 @@ QList<NodeKind> makeKinds()
         if (kind.type == QLatin1String("plotgroup3d") || kind.type == QLatin1String("slice") || kind.type == QLatin1String("isosurface")
             || kind.type == QLatin1String("arrowvolume") || kind.type == QLatin1String("streamline"))
             kind.spaces = Spaces::ThreeD;
-        if (kind.type == QLatin1String("surface") || kind.type == QLatin1String("meshplot") || kind.type == QLatin1String("deformation"))
+        if (kind.type == QLatin1String("surface") || kind.type == QLatin1String("meshplot") || kind.type == QLatin1String("deformation")
+            || kind.type == QLatin1String("rayplot"))
             kind.spaces = Spaces::All;
         // (A solid's contact and a magnetic force are a 3D model's alone.)
         if (kind.type == QLatin1String("solid/contact") || kind.type == QLatin1String("magnetic/force")) kind.spaces = Spaces::ThreeD;

@@ -68,6 +68,7 @@ const std::vector<FieldKind>& fieldKinds()
                                                  {"flow", "u", Dim::of(1, 0, -1), 0},
                                                  {"acoustics", "p", Dim::of(-1, 1, -2), 0},
                                                  {"magnetic", "A", Dim::of(1, 1, -2, -1), 0},
+                                                 {"rays", "Q", Dim::of(-1, 1, -3), 0},
                                                  {"semiconductor", "V", Dim::voltage(), 0}};
     return kinds;
 }
@@ -228,6 +229,12 @@ void Solution3::defineVariables()
                     return e.eval(it->second[std::size_t(d)]);
                 });
             }
+            continue;
+        }
+        if (field.type == QLatin1String("rays")) {
+            // (What the rays leave in the media: a power density, a heat
+            // source.)
+            define(p + QStringLiteral("Q"), field.dim, tr("power absorbed from the rays, per volume"), K::Value, f);
             continue;
         }
         define(p + field.variable, field.dim, tr("the dependent variable"), K::Value, f);
@@ -782,6 +789,7 @@ Solution3::Snapshot Solution3::snapshotNow() const
         s.terminals.push_back(f.terminals);
         s.matrices.push_back(f.matrix);
         s.internals.push_back(f.internal);
+        s.extras.push_back(f.extra);
         s.modes.push_back(f.mode ? 1 : 0);
     }
     s.globals = a_globals;
@@ -817,6 +825,7 @@ void Solution3::select(int i)
         a_fields[f].terminals = s.terminals[f];
         a_fields[f].matrix = s.matrices[f];
         if (f < s.internals.size()) a_fields[f].internal = s.internals[f];
+        if (f < s.extras.size()) a_fields[f].extra = s.extras[f];
         if (f < s.modes.size()) a_fields[f].mode = s.modes[f] != 0;
     }
     for (const auto& [name, g] : s.globals) {
@@ -2785,7 +2794,11 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                             QStringLiteral("Tp")};
         f.dim = k->dim;
         f.initial = k->initial;
-        const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor") ? 2 : 1;
+        // (Rays' absorbed power on the linear prism: by prism, made nodal.)
+        const int order = (p->text(QStringLiteral("order")) == QLatin1String("2") || p->type == QLatin1String("flow")) && p->type != QLatin1String("semiconductor")
+                                  && p->type != QLatin1String("rays")
+                              ? 2
+                              : 1;
         if (!spaces[order]) spaces[order] = std::make_shared<Space3>(mesh, order);
         f.space = spaces[order];
         f.values.assign(std::size_t(f.space->size()) * std::size_t(f.count()), f.initial);
@@ -2909,6 +2922,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                            : type == QLatin1String("flow")          ? detail3::makeFlowProblem3(*s, i)
                            : type == QLatin1String("magnetic")      ? detail3::makeMagneticProblem3(*s, i)
                            : type == QLatin1String("semiconductor") ? detail3::makeSemiconductorProblem3(*s, i)
+                           : type == QLatin1String("rays")          ? detail3::makeRayProblem3(*s, i)
                                                                     : detail3::makeScalarProblem3(*s, i));
         QString why;
         if (!problems.back()->setup(&why)) errors << why;

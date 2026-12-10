@@ -115,6 +115,19 @@ struct Streamline3 {
 std::vector<Streamline3> streamlines3(const Solution3& solution, const std::array<Expression, 3>& v, const std::vector<Seed3>& seeds,
                                       int direction, const Expression& colour);
 
+/// A geometrical optics' traced ray: its points - x, y, z (m), its power
+/// (W), its optical path (m) -, its wavelength (m), its release (from 1) and
+/// how it ended (0 a limit, 1 a wall or absorber, 2 a stopping detector, 3
+/// lost - outside the physics -, 4 under the power threshold).
+struct RayPath3 {
+    std::vector<std::array<double, 5>> points;
+    double lambda = 0;
+    int index = 0;
+    int status = 0;
+};
+/// A geometrical optics field's rays (its snapshot's, as selected).
+std::vector<RayPath3> rayPaths3(const Field3& field);
+
 /// Plots drawn where a solid has moved: each node's displacement (m), the
 /// x, y and z of a Deformation plot's expressions, times a scale - asked (0:
 /// drawn at rest; less than 0, the other way), or (none) the largest a

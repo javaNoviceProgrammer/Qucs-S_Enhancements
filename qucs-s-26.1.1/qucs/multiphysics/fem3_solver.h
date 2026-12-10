@@ -82,6 +82,9 @@ struct Field3 {
     /// pressure - an extra value after its 4n (-1: its node's own). Null:
     /// none.
     std::shared_ptr<const std::vector<int>> sides;
+    /// What else it keeps of a solve, by its type: a geometrical optics'
+    /// traced rays (rayPaths3()).
+    std::vector<double> extra;
 };
 
 class PointEvaluator3;
@@ -317,6 +320,7 @@ private:
         std::vector<std::vector<Field3::Terminal>> terminals;     // by field
         std::vector<std::vector<std::vector<double>>> matrices;   // by field
         std::vector<std::vector<double>> internals;               // by field
+        std::vector<std::vector<double>> extras;                  // by field
         std::vector<char> modes;                                  // by field: Field3::mode
         std::map<QString, Global> globals;
     };

@@ -262,6 +262,8 @@ std::unique_ptr<Problem3> makeScalarProblem3(Solution3& solution, int field);
 std::unique_ptr<Problem3> makeSolidProblem3(Solution3& solution, int field);
 /// A pressure acoustics' (fem3_acoustics.cpp).
 std::unique_ptr<Problem3> makeAcousticProblem3(Solution3& solution, int field);
+/// A geometrical optics' (fem3_rays.cpp): its rays traced, no system.
+std::unique_ptr<Problem3> makeRayProblem3(Solution3& solution, int field);
 /// A laminar flow's (fem3_flow.cpp).
 std::unique_ptr<Problem3> makeFlowProblem3(Solution3& solution, int field);
 

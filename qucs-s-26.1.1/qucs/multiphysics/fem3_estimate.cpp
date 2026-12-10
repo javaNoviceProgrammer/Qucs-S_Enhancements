@@ -436,6 +436,18 @@ Estimate3 estimateOn(const Space3& space, const Pattern3& own, const QString& so
 
 Estimate3 physicsEstimate3(const Space3& space, const Pattern3& own, const QString& type, const QString& solver, int frequencies)
 {
+    // (Rays traced, no system: their absorbed power's values alone.)
+    if (type == QLatin1String("rays")) {
+        Estimate3 e;
+        e.order = 1;
+        e.unknowns = own.dofs;
+        e.elements = own.elements;
+        e.method = QStringLiteral("direct");
+        e.directAlone = true;
+        e.directBytes = e.iterativeBytes = 8.0 * double(space.elements()) * 4 + 2e7;
+        e.directSeconds = e.iterativeSeconds = 1e-7 * double(space.elements()) + 0.1;
+        return e;
+    }
     // (A laminar flow's saddle point, a semiconductor's Newton steps, by LU
     // alone; a solid in the frequency domain, and sound always, complex, by
     // LDLᵀ.)
