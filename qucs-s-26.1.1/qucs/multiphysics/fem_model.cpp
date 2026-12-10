@@ -1183,7 +1183,9 @@ QList<NodeKind> makeKinds()
                 "voltage (ec.V_<name>, a terminal fed no current) and power, a thermocouple's EMF: at its junctions the heat S T "
                 "J changes with S - the Peltier heat. ec.Jx, ec.Jy, ec.Qrh and ec.P its current's; ec.Jsx, ec.Jsy the Seebeck "
                 "part, -σ S ∇T; ht.qPx, ht.qPy the heat it carries. A heat transfer's Heat Flux on a boundary of it is the "
-                "whole flux in, the heat carried too. In the plane or about an axis; at rest or in time.")});
+                "whole flux in, the heat carried too. Driven by a voltage, the two solved in turn change by about its ZT "
+                "times the last round's change (at a small current): slowly near 1, and past it they run away - refused: drive "
+                "such a one by a current. In the plane or about an axis; at rest or in time.")});
     }
 
     // Heat transfer.
@@ -1387,8 +1389,8 @@ QList<NodeKind> makeKinds()
                 "travel, a capacitive switch's or varactor's capacitance at its voltage (es.C11, es.Q_<name>), the force "
                 "solid.Fesx, solid.Fesy (about an axis solid.Fesz). Its field is shown where its air was: at each point, the "
                 "field where that air has gone (beside the solid, at its boundary as it is now); integrals and averages over its "
-                "domains are over the air as it is now. Past its pull-in voltage the gap closes: refused, so said. Within a few "
-                "tenths of a percent of it the two solved in turn come slowly to where they balance and may then run away from "
+                "domains are over the air as it is now (of another physics there, solved where the air was drawn: over it as "
+                "drawn). Past its pull-in voltage the gap closes: refused, so said. Within a few tenths of a percent of it the two solved in turn come slowly to where they balance and may then run away from "
                 "it (refused alike): a looser tolerance stops them there. The air's sides that are straight along x "
                 "or y slide along themselves; its other sides, and corners, hold. A dielectric of the electrostatics other than "
                 "air that does not touch the solid (a film on the far electrode) is held where it is drawn; one beside it moves "
