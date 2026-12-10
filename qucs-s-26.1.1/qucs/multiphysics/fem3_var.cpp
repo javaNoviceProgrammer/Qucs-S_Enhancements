@@ -404,13 +404,31 @@ bool readWave25Settings(const Model& model, const Node& physics, const Topology3
             names.insert(port.name);
             for (int f : resolveSelection3(topology, model, Level::Boundary, c.selection(), &why)) port.faces.push_back(f);
             if (!why.isEmpty()) problems << tr("port %1: %2").arg(port.name, why);
-            int floors = 0;
-            port.boundaries = planBoundaries(topology, port.faces, &floors);
-            if (floors > 0) problems << tr("port %1: on a floor - a 2.5D port is the end of a waveguide, its faces walls (vertical)").arg(port.name);
-            if (port.boundaries.empty() && floors == 0) problems << tr("port %1 is on no face: select the end of its waveguide").arg(port.name);
             port.excite = c.flag(QStringLiteral("excite"));
             st.ports.push_back(port);
         }
+    }
+    // Each port's plan boundaries: its faces between two PMLs left out, as a
+    // full wave's are - the PMLs' own modes along them otherwise taken for
+    // the waveguide's (a port across a PML's corners, β/k0 above any slab's).
+    for (Wave25Port& port : st.ports) {
+        std::vector<int> kept;
+        for (int f : port.faces) {
+            if (f >= 0 && f < int(topology.faces.size())) {
+                const Topology3::Face& tf = topology.faces[std::size_t(f)];
+                if (!tf.exterior() && pmls.count(tf.back) && pmls.count(tf.front)) {
+                    ++port.betweenPmls;
+                    continue;
+                }
+            }
+            kept.push_back(f);
+        }
+        int floors = 0;
+        port.boundaries = planBoundaries(topology, kept, &floors);
+        if (floors > 0) problems << tr("port %1: on a floor - a 2.5D port is the end of a waveguide, its faces walls (vertical)").arg(port.name);
+        if (port.boundaries.empty() && floors == 0)
+            problems << (port.betweenPmls > 0 ? tr("port %1 is on PMLs alone: select the end of its waveguide").arg(port.name)
+                                              : tr("port %1 is on no face: select the end of its waveguide").arg(port.name));
     }
     st.pmlDomains.assign(pmls.begin(), pmls.end());
     if (reflection > 0) st.pmlReflection = reflection;
@@ -1035,9 +1053,13 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
             r.log << tr("The plan's solve: %1 unknowns").arg(s.fields().empty() ? 0 : s.fields().front().space->size());
         }
         r.warnings = red.warnings;
-        for (int i = 0; i < N; ++i)
-            if (std::isfinite(r.portModes[std::size_t(i)].neff.real()) && w == 0)
+        for (int i = 0; i < N; ++i) {
+            if (w != 0) continue;
+            if (settings.ports[std::size_t(i)].betweenPmls > 0)
+                r.log << tr("Port %1: %2 of its faces between PMLs left out").arg(settings.ports[std::size_t(i)].name).arg(settings.ports[std::size_t(i)].betweenPmls);
+            if (std::isfinite(r.portModes[std::size_t(i)].neff.real()))
                 r.log << tr("Port %1's first mode in the plan: β/k0 %2").arg(settings.ports[std::size_t(i)].name).arg(r.portModes[std::size_t(i)].neff.real(), 0, 'f', 5);
+        }
         if (w == 0 && !s.fields().empty()) run.unknowns = s.fields().front().space->size();
     }
     // A full wave's port on a 2.5D port's plane (an Electromagnetic Waves,

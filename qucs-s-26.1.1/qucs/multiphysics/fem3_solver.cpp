@@ -2861,10 +2861,14 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         const std::size_t own = out.estimates.size();
         coupledEstimates3(out.estimates, s->model(), *mesh, spaces, frequencies);
         for (std::size_t i = own; i < out.estimates.size(); ++i) s->log << tr("Estimated: %1").arg(estimateText(out.estimates[i]));
+        // (A light solve's estimated where the study solves it: a 2.5D
+        // twin's study not refused for the full wave beside it.)
+        auto solvedHere = [&](const Node& p) { return studySolvesLight(study, p); };
         // A full-wave solve's: its edge elements' unknowns, its factorization's
         // memory.
         for (const Node* p : s->model().physics()) {
             if (!p->enabled || (p->type != QLatin1String("waves3") && p->type != QLatin1String("waves3t") && p->type != QLatin1String("rf3"))) continue;
+            if (p->type != QLatin1String("rf3") && !solvedHere(*p)) continue;
             const int order = p->text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
             // (A time domain's steps: its band's - the study's, found in the
             // caller's model -, its transit's.)
@@ -2881,7 +2885,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         }
         // A 2.5D solve's: its plan's, a wavelength.
         for (const Node* p : s->model().physics()) {
-            if (!p->enabled || p->type != QLatin1String("waves25")) continue;
+            if (!p->enabled || p->type != QLatin1String("waves25") || !solvedHere(*p)) continue;
             // (The study is the caller's model's, found in it.)
             int atOnce = 1;
             const double shortest = shortestWavelength(model, s->parameters().scope, study, &atOnce);

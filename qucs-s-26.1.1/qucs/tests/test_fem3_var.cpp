@@ -661,6 +661,80 @@ private slots:
         QVERIFY(std::abs(back[1] - 1) < 2e-3);
     }
 
+    /// Ports before PMLs, as a crossing's: fed on their planes, the PMLs
+    /// behind taking what passes (|S21| 1, |S11| nought). One whose plane
+    /// also crosses a face between two PMLs - a side PML meeting the corner
+    /// one -: that face left out, as a full wave leaves it, its mode the
+    /// waveguide's (β/k0 port 1's), not one of the PMLs'.
+    void aPortLeavesOutFacesBetweenPmls()
+    {
+        Model m = model3d(0.6);
+        addBox(m, QStringLiteral("ox"), 0, 3, -1.5, 1.5, -1.2, 1.42);
+        addBox(m, QStringLiteral("core"), -1, 4, -0.25, 0.25, 0, 0.22);
+        addBox(m, QStringLiteral("pmlW"), -1, 0, -1.5, 1.5, -1.2, 1.42);
+        addBox(m, QStringLiteral("pmlE"), 3, 4, -1.5, 1.5, -1.2, 1.42);
+        addBox(m, QStringLiteral("pmlN"), -1, 3, 1.5, 2, -1.2, 1.42);
+        addBox(m, QStringLiteral("pmlNE"), 3, 4, 1.5, 2, -1.2, 1.42);
+        const QStringList pmls{QStringLiteral("pmlW"), QStringLiteral("pmlE"), QStringLiteral("pmlN"), QStringLiteral("pmlNE")};
+        addMaterial(m, QStringLiteral("oxide"), nOx, QStringList{QStringLiteral("ox")} + pmls);
+        addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
+        Node ewv = m.make(QStringLiteral("waves25"));
+        const QString tag = ewv.tag;
+        m.add(m.component().tag, ewv);
+        for (int k = 0; k < 2; ++k) {
+            Node port = m.make(QStringLiteral("waves25/port"));
+            port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+            port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 3.0));
+            m.add(tag, port);
+        }
+        Node pml = m.make(QStringLiteral("waves25/pml"));
+        pml.props.insert(QStringLiteral("selection"), objects(pmls));
+        m.add(tag, pml);
+        const Solved s = solve(m, {1.55e-6});
+        QVERIFY2(s.error.isEmpty() && s.run.ok(), qPrintable(s.error + s.run.error));
+        QCOMPARE(s.settings.ports[0].betweenPmls, 0);
+        QCOMPARE(s.settings.ports[1].betweenPmls, 1);
+        const EmeResult& e = s.run.results.front();
+        const QString log = e.log.join(QLatin1Char('\n'));
+        QVERIFY2(log.contains(QLatin1String("Port 2: 1 of its faces between PMLs left out")), qPrintable(log));
+        const double n1 = e.portModes[0].neff.real(), n2 = e.portModes[1].neff.real();
+        qInfo("ports' β/k0 %.6f, %.6f; |S21| %.6f", n1, n2, std::abs(e.S(1, 0)));
+        QVERIFY(std::abs(n1 - n2) < 1e-3);
+        // (Both ports before PMLs - fed there, the PML behind taking what
+        // passes -: all through, nothing back.)
+        qInfo("|S11| %.3g", std::abs(e.S(0, 0)));
+        QVERIFY(std::abs(e.S(1, 0)) > 0.999);
+        QVERIFY(std::abs(e.S(0, 0)) < 1e-2);
+    }
+
+    /// A port half on the model's edge and half before a PML - a PML ending
+    /// short of the port's far end -: refused, as neither.
+    void aPortHalfBeforeAPmlIsRefused()
+    {
+        Model m = model3d(0.6);
+        addBox(m, QStringLiteral("ox"), 0, 3, -1.5, 1.5, -1.2, 1.42);
+        addBox(m, QStringLiteral("core"), 0, 4, -0.25, 0.25, 0, 0.22);
+        addBox(m, QStringLiteral("pmlE"), 3, 4, -1.5, 0.5, -1.2, 1.42);
+        addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox"), QStringLiteral("pmlE")});
+        addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
+        Node ewv = m.make(QStringLiteral("waves25"));
+        const QString tag = ewv.tag;
+        m.add(m.component().tag, ewv);
+        for (int k = 0; k < 2; ++k) {
+            Node port = m.make(QStringLiteral("waves25/port"));
+            port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+            port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 3.0));
+            m.add(tag, port);
+        }
+        Node pml = m.make(QStringLiteral("waves25/pml"));
+        pml.props.insert(QStringLiteral("selection"), objects({QStringLiteral("pmlE")}));
+        m.add(tag, pml);
+        const Solved s = solve(m, {1.55e-6});
+        QVERIFY2(s.error.isEmpty(), qPrintable(s.error));
+        QVERIFY2(!s.run.ok() && s.run.error.contains(QLatin1String("port 2 is partly on the model's edge and partly before a PML")),
+                 qPrintable(s.run.error));
+    }
+
     // Cancel: asked after the first wavelength, the rest not solved - said
     // "cancelled".
     void cancelStopsIt()
@@ -980,6 +1054,16 @@ private slots:
         // (Its plan's field seen at the core's middle.)
         qInfo("the plan's height %.4g µm", s.run.planeHeight * 1e6);
         QVERIFY(std::abs(s.run.planeHeight - 0.11e-6) < 0.015e-6);
+        // Its study run: estimated, and limited, by the twin alone - not the
+        // full wave beside it, which it does not solve.
+        const StudyRun3 run = runStudy3(m, s.parameters, s.topology, nullptr, copy->tag, {});
+        QVERIFY2(run.ok(), qPrintable(run.error));
+        QStringList estimated;
+        for (const Estimate3& e : run.estimates) estimated << e.physics;
+        QCOMPARE(estimated, QStringList{twin});
+        QCOMPARE(int(estimate3(m, run.mesh, {}, copy).size()), 1);
+        QCOMPARE(int(estimate3(m, run.mesh, {}, m.studies().front()).size()), 1);
+        QCOMPARE(int(estimate3(m, run.mesh).size()), 2);
     }
 
     void aWavelengthStepSolvesIt()

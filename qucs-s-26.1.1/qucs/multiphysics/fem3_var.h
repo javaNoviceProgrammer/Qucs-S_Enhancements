@@ -87,6 +87,7 @@ struct Wave25Port {
     QString name;
     std::vector<int> faces;         ///< its 3D faces
     std::vector<int> boundaries;    ///< their plan boundaries
+    int betweenPmls = 0;            ///< its faces between two PMLs, left out
     bool excite = true;
 };
 

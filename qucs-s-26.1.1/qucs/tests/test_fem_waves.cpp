@@ -998,6 +998,63 @@ private slots:
         QVERIFY2(s11 < 0.02, qPrintable(QString::number(s11)));
     }
 
+    void portsBeforePmls()
+    {
+        // The parallel-plate guide with a PML behind each port, as a full
+        // wave's ports are: each port fed on its line, the PML behind taking
+        // what passes - S21 = e^-jβL, S11 nought, as with the ports at the
+        // ends; the medium the guide's, not the PML's (β its own) - the PMLs
+        // drawn before the guide or after it, its ports' edges seen from
+        // either side. A port half before a PML and half on the edge refused.
+        auto guide = [](const QString& pol, double absorberTo, bool pmlsFirst = false, const QString& pmlIndex = QStringLiteral("1")) {
+            const QString guideItem = QStringLiteral(R"({"type": "rectangle", "name": "guide", "size": ["30", "10"]})");
+            const QString pmls = QStringLiteral(R"({"type": "rectangle", "name": "west", "position": ["-15", "0"], "size": ["15", "10"]},
+                             {"type": "rectangle", "name": "east", "position": ["30", "0"], "size": ["15", "%1"]})").arg(absorberTo);
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "mm",
+                "geometry": [%2],
+                "materials": [{"label": "air", "n": "1", "selection": {"all": true}},
+                              {"label": "behind", "n": "%3", "selection": {"only": ["west", "east"]}}],
+                "physics": [{"type": "waves", "tag": "ewfd", "polarization": "%1", "features": [
+                  {"type": "pml", "selection": {"only": ["west", "east"]}},
+                  {"type": "port", "name": "1", "selection": {"of": ["guide"], "side": "left"}},
+                  {"type": "port", "name": "2", "selection": {"of": ["guide"], "side": "right"}}]}],
+                "mesh": {"size": "fine", "custom": true, "hmax": "0.6"}}],
+              "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "20[GHz]"}]}]})json")
+                .arg(pol, pmlsFirst ? pmls + QStringLiteral(", ") + guideItem : guideItem + QStringLiteral(", ") + pmls, pmlIndex)
+                .toUtf8();
+        };
+        const double k0 = 2 * M_PI * 20e9 / C0;
+        for (const char* pol : {"ez", "hz", "ez first", "hz first"}) {
+            const bool first = QByteArray(pol).endsWith("first");
+            const Run r = run(modelOf(guide(QString::fromLatin1(pol).left(2), 10, first)));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            Solution& s = *r.solution;
+            const bool ez = QByteArray(pol).startsWith("ez");
+            const double beta = ez ? std::sqrt(k0 * k0 - std::pow(M_PI / 10e-3, 2)) : k0;
+            QVERIFY(std::abs(global(s, QStringLiteral("ewfd.beta_2")) / beta - 1) < 1e-4);
+            const cd s21(global(s, QStringLiteral("ewfd.S21")), global(s, QStringLiteral("ewfd.S21_im")));
+            const cd s11(global(s, QStringLiteral("ewfd.S11")), global(s, QStringLiteral("ewfd.S11_im")));
+            const cd expected = std::exp(cd(0, -beta * 30e-3));
+            qInfo("ports before PMLs, %s: S21 %.5f%+.5fj (e^-jβL %.5f%+.5fj), |S11| %.2e", pol, s21.real(), s21.imag(), expected.real(),
+                  expected.imag(), std::abs(s11));
+            QVERIFY(std::abs(s21 - expected) < 2e-3);
+            QVERIFY(std::abs(s11) < 2e-3);
+        }
+        // (PMLs of another medium behind: each port's mode the guide's, its
+        // medium read on the guide's side of its line, however drawn.)
+        for (bool first : {false, true}) {
+            const Run r = run(modelOf(guide(QStringLiteral("ez"), 10, first, QStringLiteral("1.4"))));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const double beta = std::sqrt(k0 * k0 - std::pow(M_PI / 10e-3, 2));
+            for (const char* b : {"ewfd.beta_1", "ewfd.beta_2"})
+                QVERIFY2(std::abs(global(*r.solution, QLatin1String(b)) / beta - 1) < 1e-4,
+                         qPrintable(QStringLiteral("%1 %2 against %3").arg(QLatin1String(b)).arg(global(*r.solution, QLatin1String(b))).arg(beta)));
+        }
+        const Run half = run(modelOf(guide(QStringLiteral("ez"), 5)));
+        QVERIFY2(half.error.contains(QLatin1String("port 2 is partly on the model's edge and partly before a PML")), qPrintable(half.error));
+    }
+
     // ---- Point sources: a line current, a dipole
 
     /// A box \a across µm wide of index \a n, a PML a quarter as deep round
