@@ -5667,15 +5667,20 @@ private slots:
     // degrees its joints' middles fell on whole micrometres one way and not
     // the other, its legs' squares a nanometre longer one way on the
     // layout's grid, and each was meshed as two cells: its loop's R 2.2 %
-    // over the full wave's, where at 20 degrees it was 0.6.
+    // over the full wave's, where at 20 degrees it was 0.6. And a wire 50 µm
+    // across turned 10 degrees, its far pad's corners given to the digit:
+    // the joint on a corner of four of the pad's cells, the leg landed by its
+    // centre on the layout's grid and the loop's end, under a nanometre off
+    // it, in the cell across the corner - the loop's R 7.5 % over the full
+    // wave's, against 2.4 % turned 30 degrees.
     void aTurnedBondWireIsSolvedAsAnyTurnedOne()
     {
-        QList<double> loops, waves;
-        for (const double deg : {20.0, 30.0}) {
+        QMap<double, QList<double>> loops, waves;
+        for (const auto& [diameter, deg] : {std::pair{25.0, 20.0}, {25.0, 30.0}, {50.0, 10.0}, {50.0, 30.0}}) {
             const double th = deg * M_PI / 180;
             const double bx = 1500 * std::cos(th), by = 1500 * std::sin(th);
             const QString padB = QStringLiteral("[[\"%1\", \"%2\"], [\"%3\", \"%2\"], [\"%3\", \"%4\"], [\"%1\", \"%4\"]]")
-                                     .arg(bx - 75).arg(by - 75).arg(bx + 75).arg(by + 75);
+                                     .arg(bx - 75, 0, 'g', 12).arg(by - 75, 0, 'g', 12).arg(bx + 75, 0, 'g', 12).arg(by + 75, 0, 'g', 12);
             const QString json = QStringLiteral(R"({"format": "qucs-s rf 2.5d 1", "tree": {"type": "rf_model", "tag": "model", "label": "Model", "children": [
             {"type": "rf_stack", "tag": "stack", "label": "Stack", "children": [
                 {"type": "rf_ground", "tag": "gnd", "label": "Ground", "properties": {"kind": "perfect"}},
@@ -5689,7 +5694,7 @@ private slots:
                     {"type": "rf_shape", "tag": "padA", "label": "padA", "properties": {"layer": "M1", "shape": "polygon",
                         "points": [["-75", "-75"], ["75", "-75"], ["75", "75"], ["-75", "75"]]}},
                     {"type": "rf_shape", "tag": "padB", "label": "padB", "properties": {"layer": "M1", "shape": "polygon", "points": PADB}},
-                    {"type": "rf_bondwire", "tag": "bw", "label": "Wire", "properties": {"diameter": "25[um]", "fit": false,
+                    {"type": "rf_bondwire", "tag": "bw", "label": "Wire", "properties": {"diameter": "DIAM[um]", "fit": false,
                         "from_metal": "M1", "to_metal": "M1", "height": "150[um]", "pieces": "3", "profile": "arc", "sigma": "4.1e7",
                         "x0": "0", "y0": "0", "x1": "BX[um]", "y1": "BY[um]"}}]},
                 {"type": "rf_cutout", "tag": "cutout", "label": "Cutout"}]},
@@ -5700,7 +5705,7 @@ private slots:
                     "height": "50[um]", "x": "BX[um]", "y": "BY[um]"}}]},
             {"type": "rf_mesh", "tag": "mesh", "label": "Mesh", "properties": {"cells_across": "24", "maximum": "25[um]"}},
             {"type": "rf_study", "tag": "study", "label": "Study", "properties": {"kind": "full_wave", "from": "0[GHz]", "to": "5[GHz]", "points": "2"}}]}})")
-                                     .replace(QStringLiteral("PADB"), padB).replace(QStringLiteral("BX"), QString::number(bx, 'g', 12))
+                                     .replace(QStringLiteral("PADB"), padB).replace(QStringLiteral("DIAM"), QString::number(diameter)).replace(QStringLiteral("BX"), QString::number(bx, 'g', 12))
                                      .replace(QStringLiteral("BY"), QString::number(by, 'g', 12));
             QString error;
             const std::optional<rf::Model> model = rf::Model::fromJson(json.toUtf8(), &error);
@@ -5730,14 +5735,19 @@ private slots:
             QCOMPARE(legCells.size(), 4);
             for (auto it = legCells.cbegin(); it != legCells.cend(); ++it)
                 QVERIFY2(it.value() == 1, qPrintable(QStringLiteral("%1 degrees: %2 in %3 cells").arg(deg).arg(it.key()).arg(it.value())));
-            QVERIFY2(std::abs(loop.inductance->rDc / rw - 1) < 0.01,
-                     qPrintable(QStringLiteral("%1 degrees: the loop's R %2 Ohm, the full wave's %3").arg(deg).arg(loop.inductance->rDc).arg(rw)));
-            loops << loop.inductance->rDc;
-            waves << rw;
+            // (The loop over the full wave by more as the wire is thicker:
+            //  0.6 % at 25 µm, 2.4 % at 50.)
+            QVERIFY2(std::abs(loop.inductance->rDc / rw - 1) < (diameter < 30 ? 0.01 : 0.03),
+                     qPrintable(QStringLiteral("%1 µm, %2 degrees: the loop's R %3 Ohm, the full wave's %4").arg(diameter).arg(deg).arg(loop.inductance->rDc).arg(rw)));
+            loops[diameter] << loop.inductance->rDc;
+            waves[diameter] << rw;
         }
-        QVERIFY2(std::abs(loops.at(1) / loops.at(0) - 1) < 1e-4 && std::abs(waves.at(1) / waves.at(0) - 1) < 1e-4,
-                 qPrintable(QStringLiteral("the loop's R %1 and %2, the full wave's %3 and %4 Ohm at 20 and 30 degrees")
-                                .arg(loops.at(0)).arg(loops.at(1)).arg(waves.at(0)).arg(waves.at(1))));
+        for (const double diameter : loops.keys())
+            QVERIFY2(std::abs(loops.value(diameter).at(1) / loops.value(diameter).at(0) - 1) < 1e-4
+                         && std::abs(waves.value(diameter).at(1) / waves.value(diameter).at(0) - 1) < 1e-4,
+                     qPrintable(QStringLiteral("%1 µm: the loop's R %2 and %3, the full wave's %4 and %5 Ohm at its two headings")
+                                    .arg(diameter).arg(loops.value(diameter).at(0)).arg(loops.value(diameter).at(1))
+                                    .arg(waves.value(diameter).at(0)).arg(waves.value(diameter).at(1))));
     }
 
     // A model of a bond wire as the tab solves it (solveModel()): 25 µm of
@@ -5845,6 +5855,69 @@ private slots:
                      qPrintable(QStringLiteral("the loop's R %1 Ohm, the full wave's at 0 Hz %2").arg(sheetLoop.inductance->rDc).arg(sheetSeries.real())));
             for (const QString& w : std::as_const(sheetLoop.mesh->warnings))
                 QVERIFY2(!w.contains(QStringLiteral("is no layer of the stack")), qPrintable(w));
+        }
+        // On a substrate of no thickness, M1 on the ground: every solve
+        // refuses it. (The wire's air a dielectric to solve in, the charge
+        // solve took M1 on its own image: C11 -5.7e18 fF, nothing said.)
+        {
+            QByteArray flat = json;
+            flat.replace(R"("thickness": "254[um]")", R"("thickness": "0")");
+            QVERIFY(flat != json);
+            const std::optional<rf::Model> flatModel = rf::Model::fromJson(flat, &error);
+            QVERIFY2(flatModel.has_value(), qPrintable(error));
+            rf::SolveRequest charge;
+            charge.solver = QStringLiteral("quasi_static");
+            for (const rf::SolveRequest& request : {charge, quasi, wave}) {
+                rf::SolveJob flatJob;
+                const rf::ModelSolution s = rf::solveModel(flatJob, *flatModel, none, QString(), QDir::tempPath(), request);
+                const QString said = s.problem + (s.inductance ? s.inductance->problems.join(QLatin1Char(' ')) : QString());
+                QVERIFY2(said.contains(QStringLiteral("M1 lies on the ground with no dielectric between")),
+                         qPrintable(request.solver + QStringLiteral(": ") + said));
+            }
+            // And under a metal lid of no height, as on the ground; a lid
+            // above it, nothing.
+            for (const QString& height : {QStringLiteral("0"), QStringLiteral("100[um]")}) {
+                QByteArray lidded = json;
+                lidded.replace(R"("label": "Cover", "properties": {"kind": "open"})",
+                               QStringLiteral(R"("label": "Cover", "properties": {"kind": "perfect", "height": "%1"})").arg(height).toUtf8());
+                QVERIFY(lidded != json);
+                const std::optional<rf::Model> lidModel = rf::Model::fromJson(lidded, &error);
+                QVERIFY2(lidModel.has_value(), qPrintable(error));
+                const QString said = rf::valueProblemsOf(lidModel->stack()).join(QLatin1Char(' '));
+                QVERIFY2(said.contains(QStringLiteral("M1 lies under the metal lid with no dielectric between")) == (height == QLatin1String("0")),
+                         qPrintable(height + QStringLiteral(": ") + said));
+            }
+        }
+        // Beside a wire that does not read, the wire is laid and solved as
+        // alone, the other said; on a stack whose values do not read, no
+        // wire is laid.
+        {
+            QByteArray beside = json;
+            beside.replace(R"({"type": "rf_bondwire", "tag": "bw", "label": "Wire",)",
+                           R"({"type": "rf_bondwire", "tag": "bad", "label": "Bad", "properties": {"diameter": "x[um]", "fit": false,
+                        "from_metal": "M1", "to_metal": "M1", "height": "150[um]", "pieces": "3", "profile": "arc", "sigma": "4.1e7",
+                        "x0": "0", "y0": "0", "x1": "1500[um]", "y1": "0"}},
+                    {"type": "rf_bondwire", "tag": "bw", "label": "Wire",)");
+            QVERIFY(beside != json);
+            const std::optional<rf::Model> besideModel = rf::Model::fromJson(beside, &error);
+            QVERIFY2(besideModel.has_value(), qPrintable(error));
+            const rf::Stack laid = besideModel->solveStack();
+            QVERIFY2(says(laid.problems, "the bond wire Bad is not read"), qPrintable(laid.problems.join(' ')));
+            QVERIFY(std::any_of(laid.layers.cbegin(), laid.layers.cend(), [](const rf::Layer& l) { return l.name.startsWith(QLatin1String("Wire_")); }));
+            rf::SolveJob besideJob;
+            const rf::ModelSolution besideLoop = rf::solveModel(besideJob, *besideModel, none, QString(), QDir::tempPath(), quasi);
+            QVERIFY2(besideLoop.inductance != nullptr && besideLoop.inductance->ok(), qPrintable(besideLoop.problem));
+            QVERIFY2(std::abs(besideLoop.inductance->rDc / loop.inductance->rDc - 1) < 1e-9,
+                     qPrintable(QStringLiteral("beside the wire that does not read %1 Ohm, alone %2").arg(besideLoop.inductance->rDc).arg(loop.inductance->rDc)));
+            QByteArray unreadStack = json;
+            unreadStack.replace(R"("epsr": "9.8")", R"("epsr": "x")");
+            QVERIFY(unreadStack != json);
+            const std::optional<rf::Model> unreadModel = rf::Model::fromJson(unreadStack, &error);
+            QVERIFY2(unreadModel.has_value(), qPrintable(error));
+            const rf::Stack bare = unreadModel->solveStack();
+            QVERIFY(!bare.unread.isEmpty());
+            QVERIFY2(std::none_of(bare.layers.cbegin(), bare.layers.cend(), [](const rf::Layer& l) { return l.name.startsWith(QLatin1String("Wire_")); }),
+                     "a wire laid on a stack whose values do not read");
         }
         for (const rf::ModelSolution* s : {&fiveLoop, &fiveWave}) {
             // (A loop alone's refusal is its inductance's, as the tab shows it.)
