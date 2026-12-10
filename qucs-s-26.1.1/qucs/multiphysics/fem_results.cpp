@@ -542,14 +542,16 @@ namespace {
 struct Over {
     double integral = 0, measure = 0, max = -INFINITY, min = INFINITY;
     bool any = false;
+    QString mixed;   // a moved field it reads beside one solved where the mesh was drawn
 };
 
 /// The field whose mesh moved over domain \a d - an electrostatics whose
 /// gap a solid's force moves - or none; none too for \a e reading a field
 /// solved where the mesh was drawn (a heat transfer on the gap: integrated
 /// where it was solved - weighed by the air's J, its ∫(T - 300 K) over a
-/// gap 0.9 of the way to pull-in was 0.866 of its own).
-const Field* movedOver(const Solution& s, const Expression& e, int d)
+/// gap 0.9 of the way to pull-in was 0.866 of its own). \a mixed: the
+/// moved field's tag, where \a e reads it too.
+const Field* movedOver(const Solution& s, const Expression& e, int d, QString* mixed)
 {
     const Field* moved = nullptr;
     for (const Field& f : s.fields())
@@ -559,7 +561,11 @@ const Field* movedOver(const Solution& s, const Expression& e, int d)
         }
     if (!moved) return nullptr;
     for (int fi = 0; fi < int(s.fields().size()); ++fi)
-        if (!s.fields()[std::size_t(fi)].moved && s.reads(e, fi)) return nullptr;
+        if (!s.fields()[std::size_t(fi)].moved && s.reads(e, fi)) {
+            for (int mi = 0; mi < int(s.fields().size()); ++mi)
+                if (&s.fields()[std::size_t(mi)] == moved && s.reads(e, mi)) *mixed = moved->tag;
+            return nullptr;
+        }
     return moved;
 }
 
@@ -595,7 +601,7 @@ Over overDomains(const Solution& s, const Expression& e, const QVector<int>& dom
         // density's integral over a gap 0.9 of the way to pull-in was that
         // gap's g0/(g0 - v) times es.W without. Another field there, solved
         // where the air was drawn, is integrated there.)
-        const Field* moved = movedOver(s, e, mesh.domain[std::size_t(t)]);
+        const Field* moved = movedOver(s, e, mesh.domain[std::size_t(t)], &o.mixed);
         const TriangleRule& rule = triangleRule(sp && sp->curved(t) ? 5 : 4);
         for (const auto& q : rule.points) {
             ev.moveTo(t, q[0], q[1]);
@@ -661,7 +667,7 @@ Over overBoundaries(const Solution& s, const Expression& e, const QVector<int>& 
             // (Where its mesh moved, along the boundary as it is now: its
             // length's stretch |F τ|.)
             for (int tri : {me.left, me.right}) {
-                const Field* moved = tri < 0 ? nullptr : movedOver(s, e, mesh.domain[std::size_t(tri)]);
+                const Field* moved = tri < 0 ? nullptr : movedOver(s, e, mesh.domain[std::size_t(tri)], &o.mixed);
                 if (!moved) continue;
                 const auto& tv = mesh.triangles[std::size_t(tri)];
                 const int k = Space::localEdge(tv, me.a, me.b);
@@ -1315,6 +1321,15 @@ DerivedResult evaluateDerived(const Solution& solution, const Node& node)
                         break;
                     }
                 }
+        // (Of a moved field and one solved where its mesh was drawn: over
+        // the mesh as drawn - the moved field's part weighed as its air
+        // was, es.We T/T 1.22 times es.W at 0.9 of pull-in; said.)
+        if (!o.mixed.isEmpty() && (type == QLatin1String("integral") || type == QLatin1String("average"))) {
+            const QString said = tr("%1 reads %2, whose mesh moved, and a field solved where that mesh was drawn: integrated where it "
+                                    "was drawn - %2's part weighed as its air was, not as it is now (integrate the two apart)")
+                                     .arg(text, o.mixed);
+            out.note = out.note.isEmpty() ? said : out.note + QStringLiteral("; ") + said;
+        }
         if (type == QLatin1String("integral")) add(text, o.integral, e.dim() * measure);
         else if (type == QLatin1String("average")) add(text, o.integral / o.measure, e.dim());
         else if (type == QLatin1String("maximum")) add(text, o.max, e.dim());

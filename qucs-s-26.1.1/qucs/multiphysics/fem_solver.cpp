@@ -675,6 +675,26 @@ std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
     return makeScalarProblem(solution, field);
 }
 
+bool ranAway(const std::vector<double>& changes, double tolerance, bool failed)
+{
+    // Grown, swinging between two states, or wandering (a thermoelectric's
+    // S 3.2e-4: 0.15 at its second round, then from 0.4 to 8 till its
+    // last, at 1905 A) - not falling however slowly. Each above 1e-6 and
+    // ten times the tolerance: a dielectric drawn into a capacitor, asked
+    // for 1e-11, wandered between 1.1e-11 and 3.2e-11 - its rounding's,
+    // refused now and then.
+    const std::size_t n = changes.size(), m = failed ? 2 : 5;
+    if (n < m + 1 || n < 3) return false;
+    const double least = *std::min_element(changes.begin() + 1, changes.end());
+    const double above = std::max({2 * least, 1e-6, 10 * tolerance});
+    bool falling = true;
+    for (std::size_t k = n - m; k < n; ++k) {
+        if (changes[k] <= above) return false;
+        falling = falling && changes[k] < changes[k - 1];
+    }
+    return failed || !falling;
+}
+
 } // namespace detail
 
 using detail::NaN;
@@ -2745,43 +2765,27 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
     // 2.8e-4 in a leg whose current is 0.24 A ended its 50 rounds at 2.9 A
     // and 473 K, and was kept with a warning as a slow solve's last round is.
     std::vector<double> changes;
-    auto ranAway = [&](bool now) {
-        const std::size_t n = changes.size();
-        if (n < 3) return false;
-        const double least = *std::min_element(changes.begin() + 1, changes.end());
-        // Its last rounds' changes all more than twice its least, and not
-        // each less than the one before - growing, swinging between two
-        // states, or wandering (S 3.2e-4: 0.15 at its second round, then
-        // from 0.4 to 8 till its last, at 1905 A); a solve that failed, its
-        // last two. Each above 1e-6 and ten times the tolerance too: a
-        // dielectric drawn into a capacitor, asked for 1e-11, wandered
-        // between 1.1e-11 and 3.2e-11 - its rounding's, refused now and then.
-        const std::size_t m = now ? 2 : 5;
-        if (n < m + 1) return false;
-        const double above = std::max({2 * least, 1e-6, 10 * st.tolerance});
-        bool falling = true;
-        for (std::size_t k = n - m; k < n; ++k) {
-            if (changes[k] <= above) return false;
-            falling = falling && changes[k] < changes[k - 1];
-        }
-        return now || !falling;
-    };
     // (Said as not converged - a step in time takes a smaller step, a
     // laser's sweep keeps its points before - and as run away: a step at
     // rest or in frequency refuses it, where one not converged is a
-    // warning. A thermoelectric's way out said where there is one.)
+    // warning. A thermoelectric's way out said where the physics solved
+    // have one - not another of the model's.)
     auto ranAwayWhy = [&] {
         const std::size_t least = std::size_t(std::min_element(changes.begin() + 1, changes.end()) - changes.begin());
         bool thermo = false;
-        for (const Node* p : st.s.model().physics())
-            for (const Node& f : p->children) thermo = thermo || (p->enabled && f.enabled && f.type == QLatin1String("currents/thermoelectric"));
-        return tr("%1: the coupled physics did not converge - they ran away: solved in turn, their change grew from %2 at iteration %3 "
-                  "to %4 at %5, and what they reached is not kept")
-                   .arg(st.node.name())
-                   .arg(changes[least], 0, 'g', 3)
-                   .arg(least + 1)
-                   .arg(changes.back(), 0, 'g', 3)
-                   .arg(changes.size())
+        for (int i : subset)
+            if (const Node* p = st.problems[std::size_t(i)]->node())
+                for (const Node& f : p->children) thermo = thermo || (f.enabled && f.type == QLatin1String("currents/thermoelectric"));
+        const QString grew = (subset.size() == 1 ? tr("its change grew from %1 at iteration %2 to %3 at %4, and what it reached is not kept")
+                                                 : tr("their change grew from %1 at iteration %2 to %3 at %4, and what they reached is not kept"))
+                                 .arg(changes[least], 0, 'g', 3)
+                                 .arg(least + 1)
+                                 .arg(changes.back(), 0, 'g', 3)
+                                 .arg(changes.size());
+        detail::Problem& one = *st.problems[std::size_t(subset.front())];
+        return (subset.size() == 1 ? tr("%1: %2 did not converge - it ran away: by Picard's iterations, %3")
+                                         .arg(st.node.name(), one.node() ? one.node()->name() : one.field().tag, grew)
+                                   : tr("%1: the coupled physics did not converge - they ran away: solved in turn, %2").arg(st.node.name(), grew))
             + (thermo ? tr(". A thermoelectric does so under a voltage drive where its S²T is large beside its resistance and its conductance "
                            "of heat (its ZT about 1 or more): drive it by a current")
                       : QString());
@@ -2794,7 +2798,8 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
             if (!st.problems[std::size_t(i)]->solve(optionsOf(i), error)) {
                 // (Its own failing - a Newton's method stopped, a solution
                 // not finite - after the change grew: the runaway's.)
-                if (loop && ranAway(true)) *error = ranAwayWhy() + QStringLiteral(" (at iteration %1: %2)").arg(it + 1).arg(*error);
+                if (loop && detail::ranAway(changes, st.tolerance, true))
+                    *error = ranAwayWhy() + QStringLiteral(" (at iteration %1: %2)").arg(it + 1).arg(*error);
                 return false;
             }
             double num = 0, den = 0;
@@ -2811,7 +2816,7 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
         if (change < st.tolerance && it > 0) return true;
         changes.push_back(change);
     }
-    if (ranAway(false)) {
+    if (detail::ranAway(changes, st.tolerance, false)) {
         *error = ranAwayWhy();
         return false;
     }
