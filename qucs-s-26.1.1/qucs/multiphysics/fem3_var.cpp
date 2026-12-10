@@ -1334,33 +1334,68 @@ QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, 
                      .arg(model.find(tag)->name(), tag, source.name())
                      .arg(ports)
                      .arg(pmls);
-    // Its studies: each one whose Wavelength Domain step names the full wave
-    // copied, naming the twin instead.
+    // Its studies: each one with a Wavelength Domain step solving the full
+    // wave - naming it, or naming none (every enabled light physics) -
+    // copied, solving the twin instead.
+    //
+    // (The light a step naming none solved before the twin: every enabled
+    // eigenmode expansion, full wave and 2.5D but the twin. Such a step
+    // named them all from now on - in every study, copied or not -, the twin
+    // added to none of them.)
+    QStringList light;
+    for (const Node* p : model.physics())
+        if (p->enabled && p->tag != tag
+            && (p->type == QLatin1String("eme") || p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t")
+                || p->type == QLatin1String("waves25")))
+            light << p->tag;
+    auto write = [](Node& step, const QStringList& chosen) {
+        // (Written as it was: a text, or a list; a text where it was none.)
+        if (step.value(QStringLiteral("physics")).isArray()) step.props.insert(QStringLiteral("physics"), QJsonArray::fromStringList(chosen));
+        else step.props.insert(QStringLiteral("physics"), chosen.join(QLatin1String(", ")));
+    };
+    // (Each copy's label its own: a second twin's "... - 2.5D (2)".)
+    QStringList labels;
+    for (const Node& st : model.root.children)
+        if (st.type == QLatin1String("study")) labels << st.name();
     std::vector<Node> copies;
-    for (const Node& st : model.root.children) {
+    int pinned = 0;
+    for (Node& st : model.root.children) {
         if (st.type != QLatin1String("study")) continue;
-        const bool names = std::any_of(st.children.begin(), st.children.end(), [&](const Node& step) {
-            return step.type == QLatin1String("wavelength") && step.list(QStringLiteral("physics")).contains(fullWave);
-        });
-        if (!names) continue;
+        bool solves = false;
+        for (const Node& step : st.children) {
+            if (step.type != QLatin1String("wavelength")) continue;
+            const QStringList chosen = step.list(QStringLiteral("physics"));
+            if (chosen.contains(fullWave) || (chosen.isEmpty() && source.enabled)) solves = true;
+        }
+        for (Node& step : st.children)
+            if (step.type == QLatin1String("wavelength") && step.list(QStringLiteral("physics")).isEmpty()) {
+                write(step, light);
+                ++pinned;
+            }
+        if (!solves) continue;
         Node copy = st;
         std::function<void(Node&)> clearTags = [&](Node& n) {
             n.tag.clear();
             for (Node& c : n.children) clearTags(c);
         };
         clearTags(copy);
-        copy.label = tr("%1 - 2.5D").arg(st.name());
+        QString label = tr("%1 - 2.5D").arg(st.name());
+        for (int k = 2; labels.contains(label); ++k) label = tr("%1 - 2.5D (%2)").arg(st.name()).arg(k);
+        labels << label;
+        copy.label = label;
         for (Node& step : copy.children) {
+            if (step.type != QLatin1String("wavelength")) continue;
             QStringList chosen = step.list(QStringLiteral("physics"));
-            if (chosen.isEmpty()) continue;
             for (QString& c : chosen)
                 if (c == fullWave) c = tag;
-            // (Written as it was: a text, or a list.)
-            if (step.value(QStringLiteral("physics")).isString()) step.props.insert(QStringLiteral("physics"), chosen.join(QLatin1String(", ")));
-            else step.props.insert(QStringLiteral("physics"), QJsonArray::fromStringList(chosen));
+            write(step, chosen);
         }
         copies.push_back(std::move(copy));
     }
+    if (said && pinned > 0)
+        *said << tr("%1 Wavelength Domain steps naming no physics now name the light physics they solved (%2): the twin added to none of them")
+                     .arg(pinned)
+                     .arg(light.join(QLatin1String(", ")));
     for (Node& c : copies) {
         const QString label = c.label;
         const Node* study = model.add(model.root.tag, c, -1, &why);
@@ -1368,7 +1403,7 @@ QString addWave25Twin(Model& model, const QString& fullWave, QStringList* said, 
             *error = tr("study %1: %2").arg(label, why);
             return {};
         }
-        if (said) *said << tr("Study %1 (%2): its Wavelength Domain solving %3").arg(label, study->tag, tag);
+        if (said) *said << tr("%1 (%2): its Wavelength Domain solving %3").arg(label, study->tag, tag);
     }
     return tag;
 }
