@@ -12,6 +12,7 @@
 #include "fem3_estimate.h"
 #include "fem3_mesh.h"
 #include "fem3_rf.h"
+#include "fem3_var.h"
 #include "fem3_wave.h"
 #include "fem_solver.h"
 #include "fem_sparse.h"
@@ -485,6 +486,17 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
         // own -; a full wave's on edge elements of its own, everywhere: each
         // as the solver estimates it.)
         if (p->type == QLatin1String("eme")) continue;
+        // (A 2.5D solve's on its plan's mesh of its own, a wavelength.)
+        if (p->type == QLatin1String("waves25")) {
+            if (!ps) ps = evaluateParameters(model);
+            if (!ps || !mesh->topology) continue;
+            const double shortest = shortestWavelength(model, ps->scope, study);
+            Estimate3 e = estimateWave25(model, *ps, *mesh->topology, *p, shortest > 0 ? shortest : 1.55e-6);
+            e.physics = p->tag;
+            e.name = p->name();
+            out.push_back(e);
+            continue;
+        }
         if (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("rf3")) {
             const int order = p->text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
             Estimate3 e = p->type == QLatin1String("waves3t") ? estimateWave3Time(mesh, order)

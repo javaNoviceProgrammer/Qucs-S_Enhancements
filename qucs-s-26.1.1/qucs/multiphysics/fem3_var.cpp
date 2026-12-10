@@ -1,0 +1,996 @@
+/*
+ * fem3_var.cpp - light through a layered 3D device in 2.5D by the
+ *                variational effective-index method (fem3_var.h)
+ *
+ * This file is part of Qucs-S.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+#include "fem3_var.h"
+
+#include "fem3_fe.h"
+#include "fem3_mesh.h"
+#include "fem3_wave.h"
+#include "fem_geometry.h"
+#include "fem_mesh.h"
+#include "fem_problem.h"
+#include "fem_results.h"
+#include "fem_solver.h"
+
+#include <Eigen/Sparse>
+
+#include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+
+namespace qucs_s::fem {
+
+namespace {
+
+using cd = std::complex<double>;
+constexpr double C0 = 299792458.0;
+const double NaN = std::numeric_limits<double>::quiet_NaN();
+
+QString tr(const char* text)
+{
+    return QCoreApplication::translate("Wave25", text);
+}
+
+QString num(double v)
+{
+    return QString::number(v, 'g', 17);
+}
+
+QString shownIndex(cd n)
+{
+    if (std::abs(n.imag()) <= 1e-9 * std::abs(n)) return QString::number(n.real(), 'f', 4);
+    return QStringLiteral("%1 %2 %3j").arg(n.real(), 0, 'f', 4).arg(n.imag() < 0 ? QLatin1Char('-') : QLatin1Char('+')).arg(std::abs(n.imag()), 0, 'g', 3);
+}
+
+/// \a text a length in the geometry's unit (\a unitScale metres; a plain
+/// number in it); NaN and why in \a why.
+double lengthIn(const QString& text, double unitScale, const Scope& scope, QString* why)
+{
+    Expression::Options o;
+    o.lengthUnit = unitScale;
+    o.numbersAreLengths = true;
+    const Expression e = Expression::compile(text, scope, o);
+    if (!e.isValid() || !e.isConstant()) {
+        *why = e.isValid() ? tr("not a constant") : e.error();
+        return NaN;
+    }
+    return e.constant();
+}
+
+/// Each 3D domain's material node: the last enabled material whose
+/// selection has it (null: none).
+std::vector<const Node*> materialsOf(const Model& model, const Topology3& topology)
+{
+    std::vector<const Node*> out(topology.domains.size(), nullptr);
+    for (const Node& m : model.materials().children) {
+        if (!m.enabled || m.type != QLatin1String("material")) continue;
+        QString why;
+        for (int d : resolveSelection3(topology, model, Level::Domain, m.selection(), &why))
+            if (d >= 0 && d < int(out.size())) out[std::size_t(d)] = &m;
+    }
+    return out;
+}
+
+// Lagrange's shape functions on [0, 1] (order 1: its ends; 2: its ends and
+// middle) and their derivatives.
+void shapes(int order, double t, double phi[3], double dphi[3])
+{
+    if (order == 1) {
+        phi[0] = 1 - t, phi[1] = t;
+        dphi[0] = -1, dphi[1] = 1;
+        return;
+    }
+    phi[0] = 2 * (t - 0.5) * (t - 1), phi[1] = -4 * t * (t - 1), phi[2] = 2 * t * (t - 0.5);
+    dphi[0] = 4 * t - 3, dphi[1] = 4 - 8 * t, dphi[2] = 4 * t - 1;
+}
+
+const double gaussT[3] = {0.5 - 0.5 * 0.7745966692414834, 0.5, 0.5 + 0.5 * 0.7745966692414834};
+const double gaussW[3] = {5.0 / 18, 8.0 / 18, 5.0 / 18};
+
+/// The plan boundaries of 3D faces (walls'); the floors among them counted.
+std::vector<int> planBoundaries(const Topology3& topology, const std::vector<int>& faces, int* floors)
+{
+    std::set<int> out;
+    for (int f : faces) {
+        if (f < 0 || f >= int(topology.faces.size())) continue;
+        const Topology3::Face& tf = topology.faces[std::size_t(f)];
+        if (tf.floor) {
+            if (floors) ++*floors;
+            continue;
+        }
+        for (const auto& [b, k] : tf.atoms) out.insert(b);
+    }
+    return std::vector<int>(out.begin(), out.end());
+}
+
+} // namespace
+
+// ------------------------------------------------------------- slab mode
+
+cd SlabMode::at(double zz) const
+{
+    if (z.size() < 2 || zz < z.front() || zz > z.back()) return 0.0;
+    const int per = order;   // (nodes an element, but its first)
+    const int elements = (int(z.size()) - 1) / per;
+    // The element: its ends are nodes 0, per, 2 per...
+    int lo = 0, hi = elements - 1;
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (z[std::size_t((mid + 1) * per)] < zz) lo = mid + 1;
+        else hi = mid;
+    }
+    const double z0 = z[std::size_t(lo * per)], z1 = z[std::size_t((lo + 1) * per)];
+    const double t = z1 > z0 ? std::clamp((zz - z0) / (z1 - z0), 0.0, 1.0) : 0.0;
+    double phi[3], dphi[3];
+    shapes(order, t, phi, dphi);
+    cd v = 0;
+    for (int i = 0; i <= per; ++i) v += phi[i] * X[std::size_t(lo * per + i)];
+    return v;
+}
+
+SlabMode solveSlabMode(const std::vector<double>& levels, const SlabColumn& column, double k0, bool tm, int order, double h, QString* error)
+{
+    SlabMode m;
+    m.k0 = k0;
+    m.order = order = order == 1 ? 1 : 2;
+    const int S = int(levels.size()) - 1;
+    if (S < 1 || int(column.eps.size()) != S || int(column.solid.size()) != S) {
+        *error = tr("a column of no slab");
+        return m;
+    }
+    double most = 0;
+    int first = -1, last = -1;
+    for (int k = 0; k < S; ++k)
+        if (column.solid[std::size_t(k)]) {
+            most = std::max(most, column.eps[std::size_t(k)].real());
+            if (first < 0) first = k;
+            last = k;
+        }
+    if (first < 0) {
+        *error = tr("a column of no solid");
+        return m;
+    }
+    if (!(most > 0)) {
+        *error = tr("a column whose permittivity is nowhere above nought");
+        return m;
+    }
+    // Its elements: each slab's, no longer than h, two at least.
+    std::vector<int> slabOf;
+    std::vector<double> ends{levels.front()};
+    for (int k = 0; k < S; ++k) {
+        const double t = levels[std::size_t(k + 1)] - levels[std::size_t(k)];
+        const int n = std::max(2, int(std::ceil(t / h - 1e-9)));
+        for (int i = 1; i <= n; ++i) {
+            ends.push_back(levels[std::size_t(k)] + t * i / n);
+            slabOf.push_back(k);
+        }
+    }
+    const int E = int(slabOf.size()), N = E * order + 1;
+    m.z.resize(static_cast<std::size_t>(N));
+    for (int e = 0; e < E; ++e)
+        for (int i = 0; i <= order; ++i)
+            m.z[std::size_t(e * order + i)] = ends[std::size_t(e)] + (ends[std::size_t(e + 1)] - ends[std::size_t(e)]) * i / order;
+    // Free: not at the column's ends, nor on a slab of no solid.
+    std::vector<int> dof(std::size_t(N), 0);
+    for (int e = 0; e < E; ++e)
+        if (!column.solid[std::size_t(slabOf[std::size_t(e)])])
+            for (int i = 0; i <= order; ++i) dof[std::size_t(e * order + i)] = -1;
+    dof.front() = dof.back() = -1;
+    int free = 0;
+    for (int& d : dof)
+        if (d == 0) d = free++;
+        else d = -1;
+    if (free < 2) {
+        *error = tr("a column too thin for its mode");
+        return m;
+    }
+    // A X = β² M X: slab-TE -X'' - k0² ε X = -β² X; slab-TM -(X'/ε)' - k0² X
+    // = -β² X/ε - each weakly, its sign such that β² is A's largest
+    // eigenvalue against M.
+    std::vector<Eigen::Triplet<cd>> ta, tm_;
+    for (int e = 0; e < E; ++e) {
+        const int k = slabOf[std::size_t(e)];
+        if (!column.solid[std::size_t(k)]) continue;
+        const cd eps = column.eps[std::size_t(k)];
+        const cd a = tm ? 1.0 / eps : cd(1.0), b = tm ? cd(1.0) : eps, c = tm ? 1.0 / eps : cd(1.0);
+        const double L = ends[std::size_t(e + 1)] - ends[std::size_t(e)];
+        for (int q = 0; q < 3; ++q) {
+            double phi[3], dphi[3];
+            shapes(order, gaussT[q], phi, dphi);
+            const double w = gaussW[q] * L;
+            for (int i = 0; i <= order; ++i) {
+                const int di = dof[std::size_t(e * order + i)];
+                if (di < 0) continue;
+                for (int j = 0; j <= order; ++j) {
+                    const int dj = dof[std::size_t(e * order + j)];
+                    if (dj < 0) continue;
+                    ta.emplace_back(di, dj, w * (-a * dphi[i] * dphi[j] / (L * L) + k0 * k0 * b * phi[i] * phi[j]));
+                    tm_.emplace_back(di, dj, w * c * phi[i] * phi[j]);
+                }
+            }
+        }
+    }
+    Eigen::SparseMatrix<cd> A(free, free), M(free, free);
+    A.setFromTriplets(ta.begin(), ta.end());
+    M.setFromTriplets(tm_.begin(), tm_.end());
+    // The largest by inverse iteration about a shift above every one (β²
+    // below k0² ε's largest): the nearest the shift is the fundamental.
+    const double sigma = k0 * k0 * most * (1 + 1e-4);
+    Eigen::SparseMatrix<cd> K = A - sigma * M;
+    Eigen::SparseLU<Eigen::SparseMatrix<cd>> lu;
+    lu.compute(K);
+    if (lu.info() != Eigen::Success) {
+        *error = tr("its slab's mode: the shifted system could not be factorized");
+        return m;
+    }
+    Eigen::VectorXcd x(free);
+    for (int n = 0; n < N; ++n) {
+        const int d = dof[std::size_t(n)];
+        if (d < 0) continue;
+        const int e = std::min(E - 1, n / order);
+        x(d) = std::max(0.0, column.eps[std::size_t(slabOf[std::size_t(e)])].real()) + 1e-3;
+    }
+    cd lambda = 0, before = 0;
+    for (int it = 0; it < 2000; ++it) {
+        Eigen::VectorXcd y = lu.solve(M * x);
+        const double size = y.norm();
+        if (!(size > 0) || !std::isfinite(size)) break;
+        x = y / size;
+        const cd num = x.transpose() * (A * x), den = x.transpose() * (M * x);
+        before = lambda;
+        lambda = num / den;
+        m.iterations = it + 1;
+        if (it >= 3 && std::abs(lambda - before) <= 1e-14 * std::abs(lambda)) break;
+    }
+    if (!std::isfinite(std::abs(lambda)) || m.iterations == 0) {
+        *error = tr("its slab's mode was not found");
+        return m;
+    }
+    m.beta2 = lambda;
+    m.X.assign(std::size_t(N), 0.0);
+    for (int n = 0; n < N; ++n)
+        if (dof[std::size_t(n)] >= 0) m.X[std::size_t(n)] = x(dof[std::size_t(n)]);
+    // Its largest real, positive; ∫ X² dz = 1.
+    int at = 0;
+    for (int n = 0; n < N; ++n)
+        if (std::abs(m.X[std::size_t(n)]) > std::abs(m.X[std::size_t(at)])) at = n;
+    const cd phase = std::abs(m.X[std::size_t(at)]) / m.X[std::size_t(at)];
+    for (cd& v : m.X) v *= phase;
+    m.I0.assign(std::size_t(S), 0.0);
+    m.I1.assign(std::size_t(S), 0.0);
+    for (int e = 0; e < E; ++e) {
+        const double L = ends[std::size_t(e + 1)] - ends[std::size_t(e)];
+        for (int q = 0; q < 3; ++q) {
+            double phi[3], dphi[3];
+            shapes(order, gaussT[q], phi, dphi);
+            cd v = 0, dv = 0;
+            for (int i = 0; i <= order; ++i) {
+                v += phi[i] * m.X[std::size_t(e * order + i)];
+                dv += dphi[i] / L * m.X[std::size_t(e * order + i)];
+            }
+            m.I0[std::size_t(slabOf[std::size_t(e)])] += gaussW[q] * L * v * v;
+            m.I1[std::size_t(slabOf[std::size_t(e)])] += gaussW[q] * L * dv * dv;
+        }
+    }
+    cd total = 0;
+    for (const cd& v : m.I0) total += v;
+    const cd scale = 1.0 / std::sqrt(total);
+    for (cd& v : m.X) v *= scale;
+    for (cd& v : m.I0) v *= scale * scale;
+    for (cd& v : m.I1) v *= scale * scale;
+    // Guided: β² above k0² ε of its first and last solid slabs.
+    m.guided = m.beta2.real() > k0 * k0 * column.eps[std::size_t(first)].real() && m.beta2.real() > k0 * k0 * column.eps[std::size_t(last)].real();
+    double largest = 0;
+    for (const cd& v : m.X) largest = std::max(largest, std::abs(v));
+    if (largest > 0 && N > 2) m.edge = std::max(std::abs(m.X[1]), std::abs(m.X[std::size_t(N - 2)])) / largest;
+    return m;
+}
+
+// --------------------------------------------------------------- settings
+
+bool readWave25Settings(const Model& model, const Node& physics, const Topology3& topology, const ParameterScope& parameters,
+                        Wave25Settings* out, QString* error)
+{
+    QStringList problems;
+    Wave25Settings& st = *out;
+    st = Wave25Settings();
+    st.tm = physics.text(QStringLiteral("polarization")) == QLatin1String("tm");
+    st.plain = physics.text(QStringLiteral("method")) == QLatin1String("plain");
+    st.order = physics.text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
+    auto number = [&](const Node& n, const QString& key, double fallback, const QString& what) {
+        const QString text = n.text(key).trimmed();
+        if (text.isEmpty()) return fallback;
+        const Expression e = Expression::compile(text, parameters.scope);
+        const double v = e.isValid() && e.isConstant() ? e.constant() : NaN;
+        if (!std::isfinite(v)) problems << tr("%1: %2 is a number, not %3").arg(n.name(), what, text);
+        return v;
+    };
+    auto length = [&](const Node& n, const QString& key, const QString& what) {
+        const QString text = n.text(key).trimmed();
+        if (text.isEmpty()) return NaN;
+        QString why;
+        const double v = lengthIn(text, topology.unitScale, parameters.scope, &why);
+        if (!why.isEmpty()) problems << tr("%1: %2: %3").arg(n.name(), what, why);
+        return v;
+    };
+    st.resolution = number(physics, QStringLiteral("resolution"), 10, tr("its elements per wavelength"));
+    if (!(st.resolution >= 4)) problems << tr("%1: its elements per wavelength four at least").arg(physics.name());
+    const double dz = length(physics, QStringLiteral("zmesh"), tr("its slab's elements"));
+    if (std::isfinite(dz)) {
+        if (!(dz > 0)) problems << tr("%1: its slab's elements more than nought long").arg(physics.name());
+        else st.zStep = dz * topology.unitScale;
+    }
+    st.autoReference = physics.text(QStringLiteral("reference")) != QLatin1String("point");
+    if (!st.autoReference) {
+        const double x = length(physics, QStringLiteral("refx"), tr("its reference column's x")), y = length(physics, QStringLiteral("refy"), tr("its reference column's y"));
+        if (!std::isfinite(x) || !std::isfinite(y)) problems << tr("%1: give its reference column's point (x, y)").arg(physics.name());
+        st.reference = QPointF(x, y);
+    }
+    const QString p = physics.type + QLatin1Char('/');
+    std::set<int> pmls;
+    double reflection = 0;
+    std::set<int> pec, pmc;
+    QSet<QString> names;
+    for (const Node& c : physics.children) {
+        if (!c.enabled) continue;
+        QString why;
+        if (c.type == p + QStringLiteral("pml")) {
+            const QVector<int> picked = resolveSelection3(topology, model, Level::Domain, c.selection(), &why);
+            if (!why.isEmpty()) problems << tr("%1: %2").arg(c.name(), why);
+            if (picked.isEmpty()) problems << tr("%1 has no domain").arg(c.name());
+            for (int d : picked) pmls.insert(d);
+            const double R = number(c, QStringLiteral("reflection"), 1e-6, tr("its reflection"));
+            if (!(R > 0 && R < 1)) problems << tr("%1: its reflection is a number between 0 and 1 (1e-6: e^-13.8)").arg(c.name());
+            else reflection = std::max(reflection, R);
+        } else if (c.type == p + QStringLiteral("pec") || c.type == p + QStringLiteral("pmc")) {
+            std::vector<int> faces;
+            for (int f : resolveSelection3(topology, model, Level::Boundary, c.selection(), &why)) faces.push_back(f);
+            if (!why.isEmpty()) problems << tr("%1: %2").arg(c.name(), why);
+            int floors = 0;
+            for (int b : planBoundaries(topology, faces, &floors)) (c.type == p + QStringLiteral("pec") ? pec : pmc).insert(b);
+            if (floors > 0 && faces.size() == std::size_t(floors)) problems << tr("%1 is on floors alone: a 2.5D wall is on walls (vertical faces)").arg(c.name());
+        } else if (c.type == p + QStringLiteral("port")) {
+            Wave25Port port;
+            port.name = c.text(QStringLiteral("name")).trimmed();
+            if (port.name.isEmpty()) problems << tr("%1: a port without a name").arg(c.name());
+            if (names.contains(port.name)) problems << tr("two ports named %1: each its own").arg(port.name);
+            names.insert(port.name);
+            for (int f : resolveSelection3(topology, model, Level::Boundary, c.selection(), &why)) port.faces.push_back(f);
+            if (!why.isEmpty()) problems << tr("port %1: %2").arg(port.name, why);
+            int floors = 0;
+            port.boundaries = planBoundaries(topology, port.faces, &floors);
+            if (floors > 0) problems << tr("port %1: on a floor - a 2.5D port is the end of a waveguide, its faces walls (vertical)").arg(port.name);
+            if (port.boundaries.empty() && floors == 0) problems << tr("port %1 is on no face: select the end of its waveguide").arg(port.name);
+            port.excite = c.flag(QStringLiteral("excite"));
+            st.ports.push_back(port);
+        }
+    }
+    st.pmlDomains.assign(pmls.begin(), pmls.end());
+    if (reflection > 0) st.pmlReflection = reflection;
+    st.pecBoundaries.assign(pec.begin(), pec.end());
+    st.pmcBoundaries.assign(pmc.begin(), pmc.end());
+    if (st.ports.empty()) problems << tr("%1 has no Optical Port").arg(physics.name());
+    if (!problems.isEmpty()) {
+        *error = problems.join(QLatin1String("; "));
+        return false;
+    }
+    return true;
+}
+
+// -------------------------------------------------------------- reduction
+
+bool reducePlan(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Wave25Settings& settings,
+                double frequency, PlanReduction* out, QString* error)
+{
+    PlanReduction& r = *out;
+    r = PlanReduction();
+    if (!topology.plan) {
+        *error = tr("the geometry has no plan");
+        return false;
+    }
+    const Topology& plan = *topology.plan;
+    const int P = int(plan.domains.size()), S = topology.slabs();
+    if (P == 0 || S == 0) {
+        *error = tr("the geometry has no plan domain or no slab");
+        return false;
+    }
+    const double lambda = C0 / frequency, k0 = 2 * M_PI / lambda;
+    std::vector<double> levels(topology.levels.size());
+    for (std::size_t i = 0; i < levels.size(); ++i) levels[i] = topology.levels[i] * topology.unitScale;
+    // Each 3D domain's permittivity at this wavelength.
+    const std::vector<const Node*> materials = materialsOf(model, topology);
+    std::map<const Node*, cd> epsOf;
+    for (std::size_t d = 0; d < materials.size(); ++d) {
+        const Node* mat = materials[d];
+        if (!mat) continue;
+        if (!epsOf.count(mat)) epsOf[mat] = relativePermittivity(*mat, lambda, parameters.scope);
+    }
+    // The columns' classes: alike in their slabs' materials.
+    std::map<std::vector<const Node*>, int> classOf;
+    std::vector<SlabColumn> columns;
+    std::vector<std::vector<const Node*>> stacks;
+    r.columnClass.assign(std::size_t(P), -1);
+    for (int d = 0; d < P; ++d) {
+        std::vector<const Node*> stack(std::size_t(S), nullptr);
+        for (int k = 0; k < S; ++k) {
+            const int dom = topology.cellDomain[std::size_t(d * S + k)];
+            if (dom < 0) continue;
+            const Node* mat = dom < int(materials.size()) ? materials[std::size_t(dom)] : nullptr;
+            if (!mat) {
+                *error = tr("domain %1 has no material: give it one (its refractive index)").arg(dom + 1);
+                return false;
+            }
+            stack[std::size_t(k)] = mat;
+        }
+        auto it = classOf.find(stack);
+        if (it == classOf.end()) {
+            it = classOf.emplace(stack, int(columns.size())).first;
+            SlabColumn c;
+            c.eps.assign(std::size_t(S), 1.0);
+            c.solid.assign(std::size_t(S), 0);
+            for (int k = 0; k < S; ++k)
+                if (stack[std::size_t(k)]) {
+                    c.eps[std::size_t(k)] = epsOf[stack[std::size_t(k)]];
+                    c.solid[std::size_t(k)] = 1;
+                }
+            columns.push_back(c);
+            stacks.push_back(stack);
+        }
+        r.columnClass[std::size_t(d)] = it->second;
+    }
+    r.classes = int(columns.size());
+    r.classArea.assign(std::size_t(r.classes), 0.0);
+    for (int d = 0; d < P; ++d) r.classArea[std::size_t(r.columnClass[std::size_t(d)])] += plan.domains[std::size_t(d)].area;
+    // The slab's elements: λ0/(40 n) in the largest index, or as asked.
+    double nMost = 1;
+    for (const auto& [mat, eps] : epsOf) nMost = std::max(nMost, std::sqrt(std::max(0.0, eps.real())));
+    const double h = settings.zStep > 0 ? settings.zStep : lambda / (40 * nMost);
+    // Each class's own slab mode.
+    std::vector<SlabMode> own(std::size_t(r.classes));
+    std::vector<QString> ownWhy(std::size_t(r.classes));
+    r.classOwn.assign(std::size_t(r.classes), 0.0);
+    for (int c = 0; c < r.classes; ++c) {
+        own[std::size_t(c)] = solveSlabMode(levels, columns[std::size_t(c)], k0, settings.tm, 2, h, &ownWhy[std::size_t(c)]);
+        if (ownWhy[std::size_t(c)].isEmpty() && own[std::size_t(c)].guided) r.classOwn[std::size_t(c)] = own[std::size_t(c)].neff();
+    }
+    auto domainsOfClass = [&](int c) {
+        QStringList ds;
+        for (int d = 0; d < P; ++d)
+            if (r.columnClass[std::size_t(d)] == c) ds << QString::number(d + 1);
+        return ds;
+    };
+    // The reference column: the point asked for's, or the fed port's most
+    // guiding (its core).
+    if (!settings.autoReference) {
+        const int d = plan.domainAt(settings.reference);
+        if (d < 0) {
+            *error = tr("the reference column's point (%1, %2) is in no plan domain").arg(settings.reference.x()).arg(settings.reference.y());
+            return false;
+        }
+        r.referenceDomain = d;
+        r.referenceClass = r.columnClass[std::size_t(d)];
+    } else {
+        const Wave25Port* fed = nullptr;
+        for (const Wave25Port& p : settings.ports)
+            if (p.excite) {
+                fed = &p;
+                break;
+            }
+        if (!fed && !settings.ports.empty()) fed = &settings.ports.front();
+        double best = -1;
+        if (fed)
+            for (int b : fed->boundaries) {
+                if (b < 0 || b >= int(plan.boundaries.size())) continue;
+                for (int d : {plan.boundaries[std::size_t(b)].up, plan.boundaries[std::size_t(b)].down}) {
+                    if (d < 0) continue;
+                    const int c = r.columnClass[std::size_t(d)];
+                    if (r.classOwn[std::size_t(c)] == cd(0)) continue;
+                    if (r.classOwn[std::size_t(c)].real() > best) {
+                        best = r.classOwn[std::size_t(c)].real();
+                        r.referenceClass = c;
+                        r.referenceDomain = d;
+                    }
+                }
+            }
+        if (r.referenceClass < 0) {
+            *error = tr("no column at port %1 guides a slab mode at %2: choose the reference column (a point in the plan)")
+                         .arg(fed ? fed->name : QString(), formatQuantity(lambda, Dim::length()));
+            return false;
+        }
+    }
+    const SlabMode& ref = own[std::size_t(r.referenceClass)];
+    if (!ownWhy[std::size_t(r.referenceClass)].isEmpty()) {
+        *error = tr("the reference column (plan domain %1): %2").arg(r.referenceDomain + 1).arg(ownWhy[std::size_t(r.referenceClass)]);
+        return false;
+    }
+    if (!ref.guided) {
+        *error = tr("the reference column (plan domain %1) guides no slab mode at %2: choose another")
+                     .arg(r.referenceDomain + 1)
+                     .arg(formatQuantity(lambda, Dim::length()));
+        return false;
+    }
+    r.reference = ref;
+    r.nRef = ref.neff();
+    const SlabColumn& rc = columns[std::size_t(r.referenceClass)];
+    // Each class's ε and µ in the plan.
+    std::vector<cd> classEps(std::size_t(r.classes)), classMu(std::size_t(r.classes), 1.0);
+    r.classIndex.assign(std::size_t(r.classes), 0.0);
+    for (int c = 0; c < r.classes; ++c) {
+        const SlabColumn& col = columns[std::size_t(c)];
+        if (settings.plain) {
+            if (r.classOwn[std::size_t(c)] == cd(0)) {
+                *error = tr("plan domains %1 guide no slab mode of their own at %2: the plain method has no index for them - take the variational one")
+                             .arg(domainsOfClass(c).join(QLatin1String(", ")), formatQuantity(lambda, Dim::length()));
+                return false;
+            }
+            classEps[std::size_t(c)] = own[std::size_t(c)].beta2 / (k0 * k0);
+        } else {
+            // (A slab of no solid in this column where the reference has
+            // one: taken as the reference's, nothing to add - said where its
+            // mode is.)
+            cd sumE = 0, A = 0, B = 0, C = 0;
+            double voidShare = 0;
+            for (int k = 0; k < S; ++k) {
+                const cd I0 = ref.I0[std::size_t(k)], I1 = ref.I1[std::size_t(k)];
+                const bool solid = col.solid[std::size_t(k)];
+                const cd eps = solid ? col.eps[std::size_t(k)] : rc.eps[std::size_t(k)];
+                if (!solid && rc.solid[std::size_t(k)]) voidShare += std::abs(I0);
+                C += I0;
+                if (!rc.solid[std::size_t(k)]) continue;
+                sumE += (eps - rc.eps[std::size_t(k)]) * I0;
+                A += I0 / eps;
+                B += I1 / eps;
+            }
+            if (voidShare > 1e-3 * std::abs(C))
+                r.warnings << tr("plan domains %1 have no solid where %2 of the reference mode's power is: taken as the reference column there")
+                                  .arg(domainsOfClass(c).join(QLatin1String(", ")))
+                                  .arg(QStringLiteral("%1 %").arg(100 * voidShare / std::abs(C), 0, 'g', 2));
+            if (settings.tm) {
+                classEps[std::size_t(c)] = C / A;
+                classMu[std::size_t(c)] = 1.0 - B / (k0 * k0 * C);
+            } else
+                classEps[std::size_t(c)] = ref.beta2 / (k0 * k0) + sumE / C;
+        }
+        // (Below nought is allowed: a high-contrast stack's cladding weighed
+        // by its core's mode - silicon's - takes N² near or below nought,
+        // a region where the plan's field dies as in a metal (Hammer and
+        // Ivanova found the method sound there). At nought itself the
+        // plan's problem has no 1/ε.)
+        if (std::abs(classEps[std::size_t(c)]) < 1e-9 || std::abs(classMu[std::size_t(c)]) < 1e-9) {
+            *error = tr("plan domains %1: the variational %2 is nought at %3 - the plan's problem undefined there: take a wavelength a "
+                        "little to one side")
+                         .arg(domainsOfClass(c).join(QLatin1String(", ")))
+                         .arg(std::abs(classEps[std::size_t(c)]) < 1e-9 ? tr("permittivity") : tr("permeability"))
+                         .arg(formatQuantity(lambda, Dim::length()));
+            return false;
+        }
+        r.classIndex[std::size_t(c)] = std::sqrt(classEps[std::size_t(c)] * classMu[std::size_t(c)]);
+    }
+    r.epsilon.resize(static_cast<std::size_t>(P));
+    r.mu.resize(static_cast<std::size_t>(P));
+    for (int d = 0; d < P; ++d) {
+        r.epsilon[std::size_t(d)] = classEps[std::size_t(r.columnClass[std::size_t(d)])];
+        r.mu[std::size_t(d)] = classMu[std::size_t(r.columnClass[std::size_t(d)])];
+    }
+    // What it said: the reference, each class.
+    double planArea = 0;
+    for (double a : r.classArea) planArea += a;
+    r.log << tr("%1 at %2, the %3 method: the reference column plan domain %4 (%5), its slab mode n_r %6 - %7 elements along z, |X| %8 of its "
+                "largest at the column's ends")
+                 .arg(settings.tm ? tr("Slab-TM") : tr("Slab-TE"), formatQuantity(lambda, Dim::length()),
+                      settings.plain ? tr("plain") : tr("variational"))
+                 .arg(r.referenceDomain + 1)
+                 .arg(settings.autoReference ? tr("the fed port's core") : tr("the point asked"))
+                 .arg(shownIndex(r.nRef))
+                 .arg((int(ref.z.size()) - 1) / ref.order)
+                 .arg(ref.edge, 0, 'g', 2);
+    for (int c = 0; c < r.classes; ++c) {
+        const QString ownText = r.classOwn[std::size_t(c)] == cd(0) ? tr("none") : shownIndex(r.classOwn[std::size_t(c)]);
+        const cd n2 = classEps[std::size_t(c)] * classMu[std::size_t(c)];
+        r.log << tr("Column class %1 (plan domains %2, %3 % of the plan): N² %4%5, its own slab index %6")
+                     .arg(c + 1)
+                     .arg(domainsOfClass(c).join(QLatin1String(", ")))
+                     .arg(planArea > 0 ? 100 * r.classArea[std::size_t(c)] / planArea : 0.0, 0, 'f', 1)
+                     .arg(shownIndex(n2), n2.real() < 0 ? tr(" (below nought: the plan's field dies there, as in a metal)") : QString(), ownText);
+        if (!settings.plain && r.classOwn[std::size_t(c)] != cd(0) && std::abs(r.classOwn[std::size_t(c)] - r.classIndex[std::size_t(c)]) > 0.3)
+            r.warnings << tr("plan domains %1: N %2 against their own slab index %3 - the variational form doing most of the work here, "
+                             "where a 3D check matters most")
+                              .arg(domainsOfClass(c).join(QLatin1String(", ")), shownIndex(r.classIndex[std::size_t(c)]), ownText);
+    }
+    if (ref.edge > 1e-3)
+        r.warnings << tr("the reference slab mode is %1 of its largest at the column's ends (metal there): the stack's top or bottom "
+                         "cladding too thin for it")
+                          .arg(ref.edge, 0, 'g', 2);
+    return true;
+}
+
+// ------------------------------------------------------------------ solve
+
+namespace {
+
+/// The plan's 2D model of \a reduction at \a frequency: a frequency-domain
+/// wave solve of each class's ε (and µ), the ports, PMLs and walls of \a
+/// settings; meshed at \a lambdaMesh by \a meshEps (each plan domain's
+/// ε µ there).
+std::optional<Model> planModel(const Model& model, const Topology3& topology, const Wave25Settings& settings, const PlanReduction& reduction,
+                               double frequency, const std::vector<cd>& meshIndex, double lambdaMesh, const std::vector<char>& pmlPlan,
+                               QString* error)
+{
+    const Topology& plan = *topology.plan;
+    const int P = int(plan.domains.size());
+    QJsonArray features;
+    std::map<int, QJsonArray> ofClass;
+    for (int d = 0; d < P; ++d) ofClass[reduction.columnClass[std::size_t(d)]].append(d + 1);
+    for (const auto& [c, numbers] : ofClass) {
+        const int d0 = numbers.first().toInt() - 1;
+        const cd eps = reduction.epsilon[std::size_t(d0)], mu = reduction.mu[std::size_t(d0)];
+        QJsonObject w{{QStringLiteral("type"), QStringLiteral("wave")},
+                      {QStringLiteral("source"), QStringLiteral("user")},
+                      {QStringLiteral("constitutive"), QStringLiteral("epsilonr")},
+                      {QStringLiteral("epsilonr"), num(eps.real())},
+                      {QStringLiteral("selection"), QJsonObject{{QStringLiteral("numbers"), numbers}}}};
+        // (ε (1 - j tan δ): a loss's.)
+        if (eps.imag() != 0) w.insert(QStringLiteral("tand"), num(-eps.imag() / eps.real()));
+        if (mu != cd(1.0)) w.insert(QStringLiteral("mur"), num(mu.real()));
+        features.append(w);
+    }
+    auto numbersOf = [](const std::vector<int>& v) {
+        QJsonArray a;
+        for (int i : v) a.append(i + 1);
+        return a;
+    };
+    if (!settings.pecBoundaries.empty())
+        features.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("pec")},
+                                    {QStringLiteral("selection"), QJsonObject{{QStringLiteral("numbers"), numbersOf(settings.pecBoundaries)}}}});
+    if (!settings.pmcBoundaries.empty())
+        features.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("pmc")},
+                                    {QStringLiteral("selection"), QJsonObject{{QStringLiteral("numbers"), numbersOf(settings.pmcBoundaries)}}}});
+    {
+        std::vector<int> pml;
+        for (int d = 0; d < P; ++d)
+            if (pmlPlan[std::size_t(d)]) pml.push_back(d);
+        if (!pml.empty())
+            features.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("pml")},
+                                        {QStringLiteral("reflection"), num(settings.pmlReflection)},
+                                        {QStringLiteral("selection"), QJsonObject{{QStringLiteral("numbers"), numbersOf(pml)}}}});
+    }
+    // (Its ports named by their number: S21 as the full wave's.)
+    for (std::size_t i = 0; i < settings.ports.size(); ++i)
+        features.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("port")},
+                                    {QStringLiteral("name"), QString::number(i + 1)},
+                                    {QStringLiteral("excite"), settings.ports[i].excite},
+                                    {QStringLiteral("selection"), QJsonObject{{QStringLiteral("numbers"), numbersOf(settings.ports[i].boundaries)}}}});
+    // Its mesh: each plan domain λ0/(resolution n) at the mesh's wavelength,
+    // n its index there (one at least).
+    QJsonArray sizes;
+    double hAll = 0;
+    for (int d = 0; d < P; ++d) {
+        const double n = std::max(1.0, meshIndex[std::size_t(d)].real());
+        const double h = lambdaMesh / topology.unitScale / (settings.resolution * n);
+        hAll = std::max(hAll, h);
+        sizes.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("size")},
+                                 {QStringLiteral("level"), QStringLiteral("domain")},
+                                 {QStringLiteral("selection"), QJsonObject{{QStringLiteral("numbers"), QJsonArray{d + 1}}}},
+                                 {QStringLiteral("hmax"), num(h)}});
+    }
+    const QString unit = model.component().text(QStringLiteral("unit"));
+    QJsonObject physics{{QStringLiteral("type"), QStringLiteral("waves")},
+                        {QStringLiteral("tag"), QStringLiteral("ewfd")},
+                        {QStringLiteral("polarization"), settings.tm ? QStringLiteral("ez") : QStringLiteral("hz")},
+                        {QStringLiteral("order"), QString::number(settings.order)},
+                        {QStringLiteral("features"), features}};
+    QJsonObject component{{QStringLiteral("unit"), unit.isEmpty() ? QStringLiteral("um") : unit},
+                          {QStringLiteral("geometry"), QJsonArray()},
+                          {QStringLiteral("physics"), QJsonArray{physics}},
+                          {QStringLiteral("mesh"), QJsonObject{{QStringLiteral("size"), QStringLiteral("normal")},
+                                                               {QStringLiteral("custom"), true},
+                                                               {QStringLiteral("hmax"), num(hAll)},
+                                                               {QStringLiteral("features"), sizes}}}};
+    QJsonObject step{{QStringLiteral("type"), QStringLiteral("frequency")}, {QStringLiteral("frequencies"), QStringLiteral("%1[Hz]").arg(num(frequency))}};
+    QJsonObject json{{QStringLiteral("format"), QStringLiteral("qucs-s multiphysics 1")},
+                     {QStringLiteral("components"), QJsonArray{component}},
+                     {QStringLiteral("studies"), QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("study")}, {QStringLiteral("steps"), QJsonArray{step}}}}}};
+    QString why;
+    std::optional<Model> m2 = Model::fromJson(QJsonDocument(json).toJson(QJsonDocument::Compact), &why);
+    if (!m2) *error = tr("the plan's model: %1").arg(why);
+    return m2;
+}
+
+} // namespace
+
+Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parameters, const Topology3& topology, const Wave25Settings& settings,
+                      const std::vector<double>& frequencies, const Space3* nodes)
+{
+    Wave25Run run;
+    if (frequencies.empty()) {
+        run.error = tr("no wavelength to solve");
+        return run;
+    }
+    if (!topology.plan) {
+        run.error = tr("the geometry has no plan");
+        return run;
+    }
+    if (!parameters) parameters = evaluateParameters(model);
+    const Topology& plan = *topology.plan;
+    const int P = int(plan.domains.size()), S = topology.slabs();
+    // The plan's PMLs: the plan domains whose every cell is a PML's; one
+    // above or below alone (a floor's) no region of the plan, said.
+    std::vector<char> pmlPlan(std::size_t(P), 0);
+    {
+        const std::set<int> pmls(settings.pmlDomains.begin(), settings.pmlDomains.end());
+        bool floorsOnly = false;
+        for (int d = 0; d < P; ++d) {
+            int cells = 0, inPml = 0;
+            for (int k = 0; k < S; ++k) {
+                const int dom = topology.cellDomain[std::size_t(d * S + k)];
+                if (dom < 0) continue;
+                ++cells;
+                if (pmls.count(dom)) ++inPml;
+            }
+            if (cells > 0 && inPml == cells) pmlPlan[std::size_t(d)] = 1;
+            else if (inPml > 0) floorsOnly = true;
+        }
+        if (floorsOnly)
+            run.log << tr("A PML above or below the device (not through its whole height) is no region of the plan: its cells taken as their "
+                          "material");
+    }
+    // The mesh's wavelength: the shortest, or as asked - its reduction's
+    // indices size the plan's elements.
+    const double fMesh = settings.meshWavelength > 0 ? C0 / settings.meshWavelength : *std::max_element(frequencies.begin(), frequencies.end());
+    PlanReduction meshReduction;
+    QString why;
+    if (!reducePlan(model, *parameters, topology, settings, fMesh, &meshReduction, &why)) {
+        run.error = why;
+        return run;
+    }
+    std::vector<cd> meshIndex(static_cast<std::size_t>(P));
+    for (int d = 0; d < P; ++d) meshIndex[std::size_t(d)] = std::sqrt(meshReduction.epsilon[std::size_t(d)] * meshReduction.mu[std::size_t(d)]);
+    std::shared_ptr<const Mesh> planMesh;
+    {
+        std::optional<Model> m2 = planModel(model, topology, settings, meshReduction, fMesh, meshIndex, C0 / fMesh, pmlPlan, &why);
+        if (!m2) {
+            run.error = why;
+            return run;
+        }
+        static std::mutex building;
+        std::lock_guard<std::mutex> lock(building);
+        MeshBuild mb = buildMesh(*m2, *parameters, topology.plan);
+        if (!mb.mesh) {
+            run.error = tr("the plan's mesh: %1").arg(mb.error);
+            return run;
+        }
+        planMesh = mb.mesh;
+    }
+    run.log << tr("The plan meshed at %1: %2 triangles, order %3")
+                   .arg(formatQuantity(C0 / fMesh, Dim::length()))
+                   .arg(planMesh->triangles.size())
+                   .arg(settings.order);
+    // Each wavelength reduced and solved, side by side.
+    const int W = int(frequencies.size());
+    run.results.assign(std::size_t(W), EmeResult());
+    run.reductions.assign(std::size_t(W), PlanReduction());
+    std::vector<std::shared_ptr<Solution>> solutions(static_cast<std::size_t>(W));
+    std::vector<QString> errors(static_cast<std::size_t>(W));
+    std::atomic<int> next{0}, done{0};
+    std::atomic<bool> stop{false};
+    std::atomic<qint64> unknowns{0};
+    std::mutex telling;
+    const int cores = std::max(1, int(std::thread::hardware_concurrency()));
+    const int atOnce = std::clamp(settings.threads > 0 ? settings.threads : std::max(1, cores / 4), 1, W);
+    auto work = [&] {
+        for (int w = next++; w < W && !stop; w = next++) {
+            if (settings.cancelled && settings.cancelled()) {
+                stop = true;
+                break;
+            }
+            const double f = frequencies[std::size_t(w)];
+            QString err;
+            PlanReduction red;
+            if (!reducePlan(model, *parameters, topology, settings, f, &red, &err)) {
+                errors[std::size_t(w)] = err;
+                stop = true;
+                break;
+            }
+            std::optional<Model> m2 = planModel(model, topology, settings, red, f, meshIndex, C0 / fMesh, pmlPlan, &err);
+            if (!m2) {
+                errors[std::size_t(w)] = err;
+                stop = true;
+                break;
+            }
+            Progress progress;
+            if (settings.cancelled) progress = [c = settings.cancelled](double, const QString&) { return !c(); };
+            const StudyRun sr = runStudy(*m2, parameters, topology.plan, planMesh, QString(), progress);
+            if (!sr.ok()) {
+                errors[std::size_t(w)] = sr.error.isEmpty() ? tr("the plan's solve gave nothing") : sr.error;
+                stop = true;
+                break;
+            }
+            solutions[std::size_t(w)] = sr.solutions.back();
+            run.reductions[std::size_t(w)] = std::move(red);
+            ++done;
+            std::lock_guard<std::mutex> lock(telling);
+            if (settings.progress) settings.progress(double(done) / W, tr("%1 of %2 wavelengths").arg(int(done)).arg(W));
+        }
+    };
+    {
+        std::vector<std::thread> pool;
+        for (int t = 1; t < atOnce; ++t) pool.emplace_back(work);
+        work();
+        for (std::thread& t : pool) t.join();
+    }
+    for (int w = 0; w < W; ++w)
+        if (!errors[std::size_t(w)].isEmpty()) {
+            run.error = tr("at %1: %2").arg(formatQuantity(C0 / frequencies[std::size_t(w)], Dim::length()), errors[std::size_t(w)]);
+            return run;
+        }
+    if (stop || done < W) {
+        run.error = tr("cancelled");
+        return run;
+    }
+    // Each one's S between the ports' first modes; the first's log.
+    const int N = int(settings.ports.size());
+    for (int w = 0; w < W; ++w) {
+        Solution& s = *solutions[std::size_t(w)];
+        s.select(0);
+        const double f = frequencies[std::size_t(w)], k0 = 2 * M_PI * f / C0;
+        EmeResult& r = run.results[std::size_t(w)];
+        r.frequency = f;
+        r.S = Eigen::MatrixXcd::Zero(N, N);
+        for (int i = 0; i < N; ++i) {
+            EmeResult::PortMode pm;
+            pm.port = i;
+            pm.label = settings.tm ? QStringLiteral("TM0") : QStringLiteral("TE0");
+            const std::optional<double> beta = s.global(QStringLiteral("ewfd.beta_%1").arg(i + 1));
+            pm.neff = beta ? cd(*beta / k0, 0) : cd(NaN, 0);
+            pm.te = settings.tm ? 0.0 : 1.0;
+            r.portModes.push_back(pm);
+        }
+        for (int j = 0; j < N; ++j) {
+            if (!settings.ports[std::size_t(j)].excite) continue;
+            for (int i = 0; i < N; ++i) {
+                const QString a = QString::number(i + 1), b = QString::number(j + 1);
+                const QString base = a.size() == 1 && b.size() == 1 ? QStringLiteral("ewfd.S") + a + b : QStringLiteral("ewfd.S_") + a + QLatin1Char('_') + b;
+                const std::optional<double> re = s.global(base), im = s.global(base + QStringLiteral("_im"));
+                r.S(i, j) = cd(re ? *re : NaN, im ? *im : NaN);
+            }
+        }
+        const PlanReduction& red = run.reductions[std::size_t(w)];
+        if (w == 0) {
+            r.log = run.log + red.log;
+            r.log << tr("The plan's solve: %1 unknowns").arg(s.fields().empty() ? 0 : s.fields().front().space->size());
+        }
+        r.warnings = red.warnings;
+        for (int i = 0; i < N; ++i)
+            if (std::isfinite(r.portModes[std::size_t(i)].neff.real()) && w == 0)
+                r.log << tr("Port %1's first mode in the plan: β/k0 %2").arg(settings.ports[std::size_t(i)].name).arg(r.portModes[std::size_t(i)].neff.real(), 0, 'f', 5);
+        if (w == 0 && !s.fields().empty()) run.unknowns = s.fields().front().space->size();
+    }
+    // The first fed port's field on the 3D mesh's nodes: E = X(z) E(x, y),
+    // X over √∫|X|² dz - of 1 W fed, as the plan's of 1 W a metre of z.
+    if (nodes && nodes->order() == 1) {
+        const Locator locate(*planMesh);
+        const int M = nodes->size();
+        std::vector<int> tri(std::size_t(M), -1);
+        std::vector<double> xi(static_cast<std::size_t>(M)), eta(static_cast<std::size_t>(M)), zz(static_cast<std::size_t>(M));
+        for (int i = 0; i < M; ++i) {
+            const Vec3 p = nodes->point(i);
+            zz[std::size_t(i)] = p.z;
+            int t = -1;
+            double a = 0, b = 0;
+            if (locate.locate(QPointF(p.x / topology.unitScale, p.y / topology.unitScale), &t, &a, &b)) {
+                tri[std::size_t(i)] = t;
+                xi[std::size_t(i)] = a;
+                eta[std::size_t(i)] = b;
+            }
+        }
+        for (int w = 0; w < W; ++w) {
+            Solution& s = *solutions[std::size_t(w)];
+            s.select(0);
+            const SlabMode& X = run.reductions[std::size_t(w)].reference;
+            double norm = 0;
+            {
+                // ∫ |X|² dz by its nodes' trapezoids (its own ∫ X² is 1 where real).
+                for (std::size_t n = 1; n < X.z.size(); ++n) norm += 0.5 * (std::norm(X.X[n]) + std::norm(X.X[n - 1])) * (X.z[n] - X.z[n - 1]);
+            }
+            const double scale = norm > 0 ? 1 / std::sqrt(norm) : 0;
+            std::vector<std::array<cd, 3>> E(std::size_t(M), std::array<cd, 3>{0.0, 0.0, 0.0});
+            if (!s.fields().empty()) {
+                PointEvaluator ev(s);
+                for (int i = 0; i < M; ++i) {
+                    if (tri[std::size_t(i)] < 0) continue;
+                    ev.moveTo(tri[std::size_t(i)], xi[std::size_t(i)], eta[std::size_t(i)]);
+                    const detail::WaveFields wf = detail::waveFieldsAt(ev, 0);
+                    if (!wf.defined) continue;
+                    const cd x = X.at(zz[std::size_t(i)]) * scale;
+                    for (int c = 0; c < 3; ++c) E[std::size_t(i)][std::size_t(c)] = wf.E[c] * x;
+                }
+            }
+            run.fields.push_back(std::move(E));
+        }
+    }
+    return run;
+}
+
+// --------------------------------------------------------------- estimate
+
+double shortestWavelength(const Model& model, const Scope& scope, const Node* study)
+{
+    double shortest = 0;
+    for (const Node& c : model.root.children) {
+        if (c.type != QLatin1String("study") || (study && &c != study)) continue;
+        for (const Node& st : c.children) {
+            if (!st.enabled || st.type != QLatin1String("wavelength")) continue;
+            Dim dim;
+            const std::optional<std::vector<double>> v = valueList(st.text(QStringLiteral("wavelengths")), scope, &dim);
+            if (!v) continue;
+            for (double x : *v) {
+                const double l = dim == Dim::of(0, 0, -1) ? (x > 0 ? C0 / x : 0) : x;
+                if (l > 0 && (shortest == 0 || l < shortest)) shortest = l;
+            }
+        }
+    }
+    return shortest;
+}
+
+Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Node& physics, double lambda)
+{
+    Estimate3 e;
+    e.order = physics.text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
+    e.method = QStringLiteral("direct");
+    e.directAlone = true;
+    e.perElement = e.order == 1 ? 3 : 6;
+    if (!topology.plan || !(lambda > 0)) return e;
+    double resolution = 10;
+    {
+        const Expression x = Expression::compile(physics.text(QStringLiteral("resolution")), parameters.scope);
+        if (x.isValid() && x.isConstant() && x.constant() >= 4) resolution = x.constant();
+    }
+    const Topology& plan = *topology.plan;
+    const int P = int(plan.domains.size()), S = topology.slabs();
+    const std::vector<const Node*> materials = materialsOf(model, topology);
+    std::map<const Node*, double> nOf;
+    double triangles = 0;
+    for (int d = 0; d < P; ++d) {
+        double n = 1;
+        for (int k = 0; k < S; ++k) {
+            const int dom = topology.cellDomain[std::size_t(d * S + k)];
+            const Node* mat = dom >= 0 && dom < int(materials.size()) ? materials[std::size_t(dom)] : nullptr;
+            if (!mat) continue;
+            if (!nOf.count(mat)) nOf[mat] = std::sqrt(std::max(0.0, relativePermittivity(*mat, lambda, parameters.scope).real()));
+            n = std::max(n, nOf[mat]);
+        }
+        const double h = lambda / topology.unitScale / (resolution * n);
+        // (An equilateral triangle h on a side: √3/4 h².)
+        triangles += plan.domains[std::size_t(d)].area / (0.433 * h * h);
+    }
+    e.elements = qint64(triangles);
+    // (Order 2: its nodes and edges, some 2 a triangle; order 1 a half.)
+    e.unknowns = qint64(triangles * (e.order == 2 ? 2.0 : 0.5));
+    e.nonzeros = e.unknowns * (e.order == 2 ? 19 : 7);
+    const double n = double(e.unknowns);
+    // A 2D complex LU's: its fill some n log n.
+    e.directBytes = 16.0 * 30 * n * std::max(1.0, std::log2(std::max(2.0, n)) / 4) + 2e3 * n;
+    e.directSeconds = 3e-8 * std::pow(n, 1.2) + 2e-6 * n;
+    e.iterativeBytes = e.directBytes;
+    e.iterativeSeconds = e.directSeconds;
+    return e;
+}
+
+} // namespace qucs_s::fem

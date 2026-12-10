@@ -12,6 +12,7 @@
  */
 #include "fem3_problem.h"
 #include "fem3_rf.h"
+#include "fem3_var.h"
 
 #include "fem3_mesh.h"
 #include "fem_problem.h"
@@ -1265,7 +1266,7 @@ QStringList unsolvedPhysics3(const Model& model)
     QStringList out;
     for (const Node* p : model.physics())
         if (p->enabled && !fieldKind(p->type) && p->type != QLatin1String("eme") && p->type != QLatin1String("waves3")
-            && p->type != QLatin1String("waves3t") && p->type != QLatin1String("rf3"))
+            && p->type != QLatin1String("waves3t") && p->type != QLatin1String("waves25") && p->type != QLatin1String("rf3"))
             out << p->name();
     return out;
 }
@@ -1560,11 +1561,11 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
     for (const Node* p : s.model().physics()) {
         if (!p->enabled || !(chosen.isEmpty() || chosen.contains(p->tag))) continue;
         if (p->type == QLatin1String("eme")) physics.push_back(p);
-        if (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t")) waves.push_back(p);
+        if (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("waves25")) waves.push_back(p);
     }
     if (physics.empty() && waves.empty()) {
-        *error = tr("%1: there is no eigenmode expansion or full-wave solve (Electromagnetic Waves, Eigenmode Expansion, Frequency "
-                    "Domain or Time Domain) for it to solve")
+        *error = tr("%1: there is no eigenmode expansion, full-wave or 2.5D solve (Electromagnetic Waves, Eigenmode Expansion, Frequency "
+                    "Domain, Time Domain or 2.5D) for it to solve")
                      .arg(step.name());
         return false;
     }
@@ -1574,8 +1575,27 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
     // mesh's nodes kept, of the first port mode fed.
     const int WP = int(waves.size());
     std::vector<Wave3Settings> waveSettings(static_cast<std::size_t>(WP));
+    // (A 2.5D solve's own: its ports kept as a full wave's, their first mode.)
+    std::vector<Wave25Settings> planSettings(static_cast<std::size_t>(WP));
     for (int k = 0; k < WP; ++k) {
         QString why;
+        if (waves[std::size_t(k)]->type == QLatin1String("waves25")) {
+            Wave25Settings& st = planSettings[std::size_t(k)];
+            if (!readWave25Settings(s.model(), *waves[std::size_t(k)], topology, s.parameters(), &st, &why)) {
+                *error = tr("%1: %2").arg(waves[std::size_t(k)]->name(), why);
+                return false;
+            }
+            st.meshWavelength = C0 / *std::max_element(frequencies.begin(), frequencies.end());
+            st.threads = step.integer(QStringLiteral("parallel"));
+            for (const Wave25Port& p : st.ports) {
+                Wave3Port wp;
+                wp.name = p.name;
+                wp.modes = QStringList{st.tm ? QStringLiteral("TM0") : QStringLiteral("TE0")};
+                wp.excite = p.excite;
+                waveSettings[std::size_t(k)].ports.push_back(wp);
+            }
+            continue;
+        }
         if (!readWave3Settings(s.model(), *waves[std::size_t(k)], topology, s.parameters(), &waveSettings[std::size_t(k)], &why)) {
             *error = tr("%1: %2").arg(waves[std::size_t(k)]->name(), why);
             return false;
@@ -1595,6 +1615,33 @@ bool wavelengthStep3(Solution3& s, const Node& step, const std::function<bool(do
         const double share = physics.empty() ? 1.0 : 0.5;
         bool stopped = false;
         for (int k = 0; k < WP && !stopped; ++k) {
+            // A 2.5D solve's: its plan meshed once, each wavelength reduced
+            // and solved, side by side.
+            if (waves[std::size_t(k)]->type == QLatin1String("waves25")) {
+                Wave25Settings st = planSettings[std::size_t(k)];
+                const double from = share * double(k) / double(WP), span = share / double(WP);
+                const QString name = waves[std::size_t(k)]->name();
+                // (Told from its threads, one at a time.)
+                std::mutex telling;
+                std::atomic<bool> halt{false};
+                st.progress = [&](double f, const QString& what) {
+                    std::lock_guard<std::mutex> lock(telling);
+                    if (tell && !tell(from + span * std::clamp(f, 0.0, 1.0), tr("%1: %2").arg(name, what))) halt = true;
+                };
+                st.cancelled = [&] { return bool(halt); };
+                Wave25Run run = solveWave25(s.model(), s.parametersPtr(), topology, st, frequencies, nodes.get());
+                if (halt) stopped = true;
+                if (!run.ok()) {
+                    *error = stopped ? tr("cancelled") : tr("%1: %2").arg(name, run.error);
+                    return false;
+                }
+                for (int w = 0; w < Wn; ++w) {
+                    waveFields[std::size_t(k)].push_back(w < int(run.fields.size()) ? std::move(run.fields[std::size_t(w)])
+                                                                                     : std::vector<std::array<std::complex<double>, 3>>());
+                    waveResults[std::size_t(k)].push_back(run.results[std::size_t(w)]);
+                }
+                continue;
+            }
             // A time domain's: one run for every wavelength.
             if (waves[std::size_t(k)]->type == QLatin1String("waves3t")) {
                 Wave3Settings st = waveSettings[std::size_t(k)];
@@ -2719,7 +2766,7 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         // solved by a Wavelength Domain step.)
         if (!k) {
             optics = optics || p->type == QLatin1String("eme") || p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t")
-                     || p->type == QLatin1String("rf3");
+                     || p->type == QLatin1String("waves25") || p->type == QLatin1String("rf3");
             continue;
         }
         Field3 f;
@@ -2810,6 +2857,16 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
             s->log << tr("Estimated: %1").arg(estimateText(e));
             out.estimates.push_back(e);
         }
+        // A 2.5D solve's: its plan's, a wavelength.
+        for (const Node* p : s->model().physics()) {
+            if (!p->enabled || p->type != QLatin1String("waves25")) continue;
+            const double shortest = shortestWavelength(s->model(), s->parameters().scope, study);
+            Estimate3 e = estimateWave25(s->model(), s->parameters(), *mesh->topology, *p, shortest > 0 ? shortest : 1.55e-6);
+            e.physics = p->tag;
+            e.name = p->name();
+            s->log << tr("Estimated: %1").arg(estimateText(e));
+            out.estimates.push_back(e);
+        }
         if (const QString past = pastTheLimit(out.estimates, asked.limit); !past.isEmpty()) {
             if (!asked.force) {
                 out.error = past;
@@ -2828,10 +2885,11 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                 const Node* p = model.find(f.tag);
                 not3 << (p ? p->name() : f.tag);
             }
-        // (Light's - a full-wave solve's, an eigenmode expansion's - neither.)
+        // (Light's - a full-wave solve's, an eigenmode expansion's, a 2.5D
+        // one's field - neither.)
         for (const Node* p : model.physics())
             if (p->enabled && (p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t") || p->type == QLatin1String("eme")
-                               || p->type == QLatin1String("rf3")))
+                               || p->type == QLatin1String("waves25") || p->type == QLatin1String("rf3")))
                 not3 << p->name();
         if (!not3.isEmpty()) {
             out.error = tr("%1: not solved on a mesh by band of layers yet (electrostatics, electric currents and heat are) - set the mesh's "
