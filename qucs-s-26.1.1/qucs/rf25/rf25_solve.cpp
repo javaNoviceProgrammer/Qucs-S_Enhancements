@@ -11,6 +11,7 @@
 #include "rf25_solve.h"
 
 #include "layout.h"
+#include "rf25_bondwire.h"
 #include "rf25_deembed.h"
 #include "rf25_sparams.h"
 #include "rf25_trl.h"
@@ -426,6 +427,18 @@ QString setUpSolve(SolveJob& job, const Model& model, const Processed& processed
     // eps_eff 0.884). The loop's solve reads no
     // layersOf(), and took a metal's roughness below nought as smooth.
     if (const QStringList wrong = valueProblemsOf(job.stack); !wrong.isEmpty()) return said(wrong.join(QLatin1Char(' ')));
+    // Its bond wires, read but not solved yet, said: a wire cut into more
+    // pieces than are solved yet was left out of the layout, and the loop's
+    // solve said only that its pads were in pieces that nothing joins. (One
+    // that would not read is left out and said among the model's problems,
+    // its pads solved.)
+    {
+        const QList<BondWire> wires = bondWiresOf(model);
+        if (!wires.isEmpty()) {
+            const BondWired bw = withBondWires(model.stack(), {}, wires);
+            if (!bw.ok()) return said(bw.problems.join(QLatin1Char(' ')));
+        }
+    }
     // (The Cutout's, as processing kept them: matched by their text, they
     //  held only while nothing was translated - the review of 26ff2805.)
     job.processWarnings << processed.cutoutProblems << processed.leftOut;

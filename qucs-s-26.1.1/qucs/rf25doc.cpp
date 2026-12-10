@@ -2820,8 +2820,10 @@ void RF25Doc::solveDone()
     // shown, kept or just solved: its L and R taken beside it, the full wave
     // left shown and kept as it was. (Taken in its place, rf25_inductance
     // after a full-wave solve left the tab with no solution - rf25_export
-    // said nothing was solved - and the next save kept none.)
-    if (!job->fullWave && job->loopOnly && a_fullWave && !a_solvedModel.isEmpty() && job->modelStamp == a_solvedModel
+    // said nothing was solved - and the next save kept none.) A full wave
+    // that failed is not kept beside it: the loop takes its place, or the
+    // failure stayed shown beside the loop's L and R.
+    if (!job->fullWave && job->loopOnly && a_fullWave && a_fullWave->ok() && !a_solvedModel.isEmpty() && job->modelStamp == a_solvedModel
         && job->layoutStamp == a_solvedLayout && int(job->mesh.cells.size()) == a_solvedCells) {
         a_inductance = job->inductance;
         a_portsSaid = job->portsSaid;
