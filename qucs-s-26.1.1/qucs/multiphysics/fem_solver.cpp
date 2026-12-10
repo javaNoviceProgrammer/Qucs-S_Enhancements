@@ -2367,6 +2367,16 @@ void PointEvaluator::component(int f, int comp, double& u, double& gx, double& g
                 c.u[k] = uu;
                 Space::gradient(m, rx, ry, c.gx[k], c.gy[k]);
             }
+            // Solved where its mesh had moved: the gradient there, F⁻ᵀ ∇.
+            double F[2][2];
+            if (field.motion(a_t, s, m, F)) {
+                const double J = F[0][0] * F[1][1] - F[0][1] * F[1][0];
+                for (int k = 0; k < std::min(int(std::size(c.u)), field.count()); ++k) {
+                    const double gx = c.gx[k], gy = c.gy[k];
+                    c.gx[k] = (F[1][1] * gx - F[1][0] * gy) / J;
+                    c.gy[k] = (-F[0][1] * gx + F[0][0] * gy) / J;
+                }
+            }
             // Solved along a line of its own (a semiconductor in 1D, every
             // h1d): its V, n and p read there, not from this mesh's nodes,
             // up to some nm apart - V

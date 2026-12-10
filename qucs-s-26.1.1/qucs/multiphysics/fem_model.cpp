@@ -1273,7 +1273,7 @@ QList<NodeKind> makeKinds()
                    Spaces::ThreeD)},
          {QStringLiteral("solid/elastic"), QStringLiteral("solid/free"), QStringLiteral("solid/fixed"), QStringLiteral("solid/displacement"),
           QStringLiteral("solid/roller"), QStringLiteral("solid/load"), QStringLiteral("solid/bodyload"), QStringLiteral("solid/piezo"),
-          QStringLiteral("solid/damping"), QStringLiteral("solid/contact")},
+          QStringLiteral("solid/damping"), QStringLiteral("solid/contact"), QStringLiteral("solid/esforce")},
          {QStringLiteral("solid/elastic"), QStringLiteral("solid/free")}, false, false, QStringLiteral("solid"),
          tr("The displacement (u, v) of a linear elastic solid: -∇·σ = f, σ = D (ε - ε0), ε0 a thermal strain. In the plane, "
             "in plane strain or plane stress; about an axis, axisymmetric (the component's space); in 3D (u, v, w) on prisms, "
@@ -1341,6 +1341,25 @@ QList<NodeKind> makeKinds()
                 "solid's mass and damping (a resonator's resonance and antiresonance): the potential complex, es.V_im and "
                 "es.Ex_im its imaginary parts, each terminal's current es.I_<name> = jω Q and admittance es.Y_<name> = I / V, "
                 "with their _im parts.")});
+    }
+    {
+        P es;
+        es.key = QStringLiteral("es");
+        es.label = tr("Electrostatics");
+        es.kind = P::Physics;
+        es.defaultValue = QJsonArray{QStringLiteral("es")};
+        es.tooltip = tr("The electrostatics whose field pulls on these boundaries, and whose gap moves with the solid");
+        add({QStringLiteral("solid/esforce"), tr("Electrostatic Force"), QStringLiteral("solid"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none), es}, {}, {}, false, false, QStringLiteral("esf"),
+             tr("An electrostatics' field pulling on the solid's boundaries chosen - Maxwell's stress, ε (E E - |E|²/2 I), on each "
+                "side - and its gap moving with the solid: the electrostatics solved where the solid has put its boundaries, the "
+                "air between them stretched to follow. The two solved in turn till they agree, at rest: a MEMS actuator's "
+                "travel, a capacitive switch's or varactor's capacitance at its voltage (es.C11, es.Q_<name>), the force "
+                "solid.Fesx, solid.Fesy (about an axis solid.Fesz). Its field is shown where its air was: at each point, the "
+                "field where that air has gone (beside the solid, at its boundary as it is now). Past its pull-in voltage the "
+                "gap closes: refused, so said. The air's sides that are straight along x or y slide along themselves; its other "
+                "sides, and corners, hold. In plane strain, plane stress or about an axis; at rest alone (a Frequency Domain or "
+                "Eigenfrequency step's solid does not feel it).")});
     }
     add({QStringLiteral("solid/free"), tr("Free"), QStringLiteral("solid"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp()}, {}, {}, false, false, QStringLiteral("free"), tr("No load, no constraint: where no other condition is.")});
@@ -5083,6 +5102,8 @@ QList<NodeKind> makeKinds()
             kind.spaces = Spaces::All;
         // (A solid's contact and a magnetic force are a 3D model's alone.)
         if (kind.type == QLatin1String("solid/contact") || kind.type == QLatin1String("magnetic/force")) kind.spaces = Spaces::ThreeD;
+        // (An electrostatic force on a solid, the plane's alone.)
+        if (kind.type == QLatin1String("solid/esforce")) kind.spaces = Spaces::TwoD;
         // Derived values of a 3D solution: globals, integrals, averages and
         // extrema over its domains, faces or edges, values at points - an
         // axisymmetric model's revolution the plane's.

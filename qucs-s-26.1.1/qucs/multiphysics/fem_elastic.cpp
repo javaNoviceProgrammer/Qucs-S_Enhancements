@@ -134,6 +134,10 @@ private:
     void geometricStiffness(std::vector<double>& Kg, std::vector<double>& Khoop) const;
     /// The strain energy ∫ Ws of the field as it is.
     void strainEnergy();
+    /// Its Electrostatic Forces' loads on the boundaries (a_esLoads) and
+    /// their sums: Maxwell's stress on each side, pulled back where the gap
+    /// moved.
+    void electrostaticLoads();
     bool buildEquations(QString* error);
     void constrainedValues();
     int n() const { return field().space->size(); }
@@ -192,6 +196,15 @@ private:
     double a_rxIm = 0, a_ryIm = 0;
     std::vector<double> a_modeFrequencies;      // Hz, its modes found (below 0: ω² below 0)
     std::vector<std::vector<double>> a_modes;   // their values, the field's layout
+    /// An Electrostatic Force: its boundaries, and its electrostatics'
+    /// field.
+    struct EsForce {
+        std::vector<char> boundaries;
+        int field = -1;
+    };
+    std::vector<EsForce> a_esForces;
+    std::vector<EdgeLoad> a_esLoads;            // at rest alone
+    double a_fesx = 0, a_fesy = 0;              // their sum (N)
 };
 
 bool ElasticProblem::setup(QString* error)
@@ -239,6 +252,8 @@ bool ElasticProblem::setup(QString* error)
     a_damping.assign(nd, Damping());
     a_constraints.assign(topo.boundaries.size(), Constraint());
     a_loads.assign(topo.boundaries.size(), {});
+    a_esForces.clear();
+    a_esLoads.clear();
     std::vector<const Node*> elasticOf(nd, nullptr), piezoOf(nd, nullptr);
     for (const Node& feature : a_node->children) {
         if (!feature.enabled) continue;
@@ -301,6 +316,21 @@ bool ElasticProblem::setup(QString* error)
                 if (!c.x && !c.y) continue;
             }
             for (int b : picked) a_constraints[std::size_t(b)] = c;
+        } else if (t == QLatin1String("solid/esforce")) {
+            const QStringList tags = feature.list(QStringLiteral("es"));
+            const QString es = tags.isEmpty() ? QStringLiteral("es") : tags.first();
+            const int fi = a_s.fieldIndex(es);
+            if (fi < 0 || a_s.fields()[std::size_t(fi)].type != QLatin1String("electrostatics")) {
+                problem(tr("%1: there is no electrostatics %2 (enabled) whose field it feels").arg(feature.name(), es));
+                continue;
+            }
+            EsForce ef;
+            ef.field = fi;
+            ef.boundaries.assign(topo.boundaries.size(), 0);
+            for (int b : picked)
+                if (b >= 0 && b < int(topo.boundaries.size())) ef.boundaries[std::size_t(b)] = 1;
+            a_reads.insert(fi);
+            a_esForces.push_back(ef);
         } else if (t == QLatin1String("solid/load")) {
             Load l;
             l.pressure = feature.text(QStringLiteral("kind")) == QLatin1String("pressure");
@@ -480,6 +510,25 @@ bool ElasticProblem::setup(QString* error)
         for (const auto& [fx, fy] : a_body[std::size_t(d)]) a_varies = a_varies || a_s.varies(fx) || a_s.varies(fy);
     }
     if (a_emax == 0) a_emax = 1e11;
+    // An Electrostatic Force on the solid's boundaries: each one chosen a
+    // side of it, its electrostatics on the other or on both.
+    for (const Node& feature : a_node->children) {
+        if (!feature.enabled || feature.type != QLatin1String("solid/esforce")) continue;
+        const QVector<int> picked = resolveSelection(topo, model, Level::Boundary, feature.selection(), &why);
+        const QStringList tags = feature.list(QStringLiteral("es"));
+        const int fi = a_s.fieldIndex(tags.isEmpty() ? QStringLiteral("es") : tags.first());
+        if (fi < 0) continue;
+        const Field& es = a_s.fields()[std::size_t(fi)];
+        for (int b : picked) {
+            const Topology::Boundary& bd = topo.boundaries[std::size_t(b)];
+            auto on = [](const std::vector<char>& in, int d) { return d >= 0 && d < int(in.size()) && in[std::size_t(d)]; };
+            if (!on(f.domains, bd.up) && !on(f.domains, bd.down))
+                problem(tr("%1: boundary %2 is not on the solid").arg(feature.name()).arg(b + 1));
+            else if (!on(es.domains, bd.up) && !on(es.domains, bd.down))
+                problem(tr("%1: boundary %2 has no %3 on either side (its field is what pulls)").arg(feature.name()).arg(b + 1).arg(es.tag));
+        }
+        if (picked.isEmpty()) problem(tr("%1 is on no boundary").arg(feature.name()));
+    }
     if (!a_problems.isEmpty()) {
         *error = a_problems.join(QLatin1Char('\n'));
         return false;
@@ -841,6 +890,7 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
     }
     if (!piezoFieldsCover(error)) return false;
     elementMatrices();
+    electrostaticLoads();
     constrainedValues();
     a_system.clear();
     const Mesh& mesh = a_s.mesh();
@@ -898,16 +948,17 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
             r[qa] += v;
         }
     }
-    for (const EdgeLoad& el : a_edgeLoads) {
-        const std::array<int, 3> d = sp.edgeDofs(el.edge);
-        for (int i = 0; i < 3; ++i) {
-            if (d[std::size_t(i)] < 0) continue;
-            for (int c = 0; c < 2; ++c) {
-                const int q = eqOf(d[std::size_t(i)], c);
-                if (q >= 0) r[q] += el.F[2 * i + c];
+    for (const std::vector<EdgeLoad>* loads : {&a_edgeLoads, &a_esLoads})
+        for (const EdgeLoad& el : *loads) {
+            const std::array<int, 3> d = sp.edgeDofs(el.edge);
+            for (int i = 0; i < 3; ++i) {
+                if (d[std::size_t(i)] < 0) continue;
+                for (int c = 0; c < 2; ++c) {
+                    const int q = eqOf(d[std::size_t(i)], c);
+                    if (q >= 0) r[q] += el.F[2 * i + c];
+                }
             }
         }
-    }
     Eigen::VectorXd delta;
     if (!a_system.solve(r, delta, a_node->name(), error)) return false;
     for (std::size_t k = 0; k < u.size(); ++k)
@@ -936,13 +987,14 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
             reaction[ka] += v;
         }
     }
-    for (const EdgeLoad& el : a_edgeLoads) {
-        const std::array<int, 3> d = sp.edgeDofs(el.edge);
-        for (int i = 0; i < 3; ++i)
-            for (int c = 0; c < 2; ++c)
-                if (d[std::size_t(i)] >= 0 && a_eq[std::size_t(c * nn + d[std::size_t(i)])] == -3)
-                    reaction[std::size_t(c * nn + d[std::size_t(i)])] -= el.F[2 * i + c];
-    }
+    for (const std::vector<EdgeLoad>* loads : {&a_edgeLoads, &a_esLoads})
+        for (const EdgeLoad& el : *loads) {
+            const std::array<int, 3> d = sp.edgeDofs(el.edge);
+            for (int i = 0; i < 3; ++i)
+                for (int c = 0; c < 2; ++c)
+                    if (d[std::size_t(i)] >= 0 && a_eq[std::size_t(c * nn + d[std::size_t(i)])] == -3)
+                        reaction[std::size_t(c * nn + d[std::size_t(i)])] -= el.F[2 * i + c];
+        }
     for (std::size_t k = 0; k < u.size(); ++k) (int(k) < nn ? a_rx : a_ry) += reaction[k];
     for (const Penalty& p : a_penalties) {
         int local[6];
@@ -957,6 +1009,109 @@ bool ElasticProblem::solve(const SolveOptions& o, QString* error)
     }
     strainEnergy();
     return true;
+}
+
+void ElasticProblem::electrostaticLoads()
+{
+    a_esLoads.clear();
+    a_fesx = a_fesy = 0;
+    if (a_esForces.empty()) return;
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    PointEvaluator ev(a_s);
+    const int ne = sp.order() == 1 ? 2 : 3;
+    const bool axi = a_s.axisymmetric();
+    for (int e = 0; e < int(mesh.edges.size()); ++e) {
+        const Mesh::Edge& me = mesh.edges[std::size_t(e)];
+        if (me.boundary < 0) continue;
+        auto domainOf = [&](int t) { return t < 0 ? -1 : mesh.domain[std::size_t(t)]; };
+        auto in = [](const std::vector<char>& on, int d) { return d >= 0 && d < int(on.size()) && on[std::size_t(d)]; };
+        if (!in(fld.domains, domainOf(me.left)) && !in(fld.domains, domainOf(me.right))) continue;
+        for (const EsForce& ef : a_esForces) {
+            if (me.boundary >= int(ef.boundaries.size()) || !ef.boundaries[std::size_t(me.boundary)]) continue;
+            const Field& es = a_s.fields()[std::size_t(ef.field)];
+            if (!es.solved || es.values.size() < std::size_t(es.space->size())) continue;
+            const Space& esp = *es.space;
+            EdgeLoad el{e, {}};
+            for (const auto& q : lineRule(std::max(sp.order(), esp.order()) + 2)) {
+                double jac = 0;
+                const QPointF x = sp.edgePoint(e, q[0], &jac);
+                // The edge's right-hand normal, as the mesh is: the left
+                // triangle's outward one.
+                const double ds = 1e-6;
+                QPointF tangent = sp.edgePoint(e, std::min(1.0, q[0] + ds)) - sp.edgePoint(e, std::max(0.0, q[0] - ds));
+                const double len = std::hypot(tangent.x(), tangent.y());
+                if (len > 0) tangent /= len;
+                const double nr[2] = {tangent.y(), -tangent.x()};
+                double tx = 0, ty = 0;
+                // Each side's Maxwell stress T = E Dᵀ - (E·D)/2 I, where the
+                // field is, pulled back to the mesh as it is (P = J T F⁻ᵀ):
+                // the boundary pulled by T n out of each side, -P n_out.
+                for (const int side : {me.left, me.right}) {
+                    if (side < 0 || !in(es.domains, domainOf(side))) continue;
+                    const std::array<int, 3>& tv = mesh.triangles[std::size_t(side)];
+                    const int k = Space::localEdge(tv, me.a, me.b);
+                    if (k < 0) continue;
+                    const bool same = tv[std::size_t(k)] == me.a;
+                    const double sq = same ? q[0] : 1 - q[0];
+                    const double xi = k == 0 ? sq : k == 1 ? 1 - sq : 0;
+                    const double eta = k == 0 ? 0 : k == 1 ? sq : 1 - sq;
+                    ev.moveTo(side, xi, eta);
+                    double V = 0, gx = 0, gy = 0;
+                    ev.component(ef.field, 0, V, gx, gy);
+                    const double E[2] = {-gx, -gy};
+                    const double ex[4] = {ev.coefficient(ef.field, QStringLiteral("cxx")), ev.coefficient(ef.field, QStringLiteral("cxy")),
+                                          ev.coefficient(ef.field, QStringLiteral("cyx")), ev.coefficient(ef.field, QStringLiteral("cyy"))};
+                    bool finite = std::isfinite(E[0]) && std::isfinite(E[1]);
+                    for (double v : ex) finite = finite && std::isfinite(v);
+                    if (!finite) continue;
+                    const double D[2] = {Eps0 * (ex[0] * E[0] + ex[1] * E[1]), Eps0 * (ex[2] * E[0] + ex[3] * E[1])};
+                    const double half = 0.5 * (E[0] * D[0] + E[1] * D[1]);
+                    const double T[2][2] = {{E[0] * D[0] - half, E[0] * D[1]}, {E[1] * D[0], E[1] * D[1] - half}};
+                    Shape sh;
+                    shapeAt(esp.order(), xi, eta, sh);
+                    const Space::Map m = esp.map(side, xi, eta);
+                    double F[2][2];
+                    double J = 1;
+                    double mn[2] = {nr[0], nr[1]};
+                    if (es.motion(side, sh, m, F)) {
+                        J = F[0][0] * F[1][1] - F[0][1] * F[1][0];
+                        // F⁻ᵀ n.
+                        mn[0] = (F[1][1] * nr[0] - F[1][0] * nr[1]) / J;
+                        mn[1] = (-F[0][1] * nr[0] + F[0][0] * nr[1]) / J;
+                        if (axi && m.x.x() > 0) {
+                            double dx = 0;
+                            const int* dofs = esp.dofs(side);
+                            for (int i = 0; i < sh.count; ++i) dx += sh.n[i] * (*es.moved)[std::size_t(dofs[i])];
+                            J *= (m.x.x() + dx) / m.x.x();
+                        }
+                    }
+                    const double sign = side == me.left ? -1 : 1;
+                    tx += sign * J * (T[0][0] * mn[0] + T[0][1] * mn[1]);
+                    ty += sign * J * (T[1][0] * mn[0] + T[1][1] * mn[1]);
+                }
+                double N[3];
+                const double sq = q[0];
+                if (ne == 2) {
+                    N[0] = 1 - sq;
+                    N[1] = sq;
+                } else {
+                    N[0] = (1 - sq) * (1 - 2 * sq);
+                    N[1] = sq * (2 * sq - 1);
+                    N[2] = 4 * sq * (1 - sq);
+                }
+                const double w = q[1] * jac * a_s.weight(x);
+                for (int i = 0; i < ne; ++i) {
+                    el.F[2 * i] += w * tx * N[i];
+                    el.F[2 * i + 1] += w * ty * N[i];
+                }
+                a_fesx += w * tx;
+                a_fesy += w * ty;
+            }
+            a_esLoads.push_back(el);
+        }
+    }
 }
 
 void ElasticProblem::strainEnergy()
@@ -1128,6 +1283,10 @@ bool ElasticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     using cd = std::complex<double>;
     Field& fld = field();
     const Space& sp = *fld.space;
+    if (!a_esForces.empty()) {
+        const QString said = tr("Warning: %1: its Electrostatic Force is felt at rest alone - its frequency response without it").arg(a_node->name());
+        if (!a_s.log.contains(said)) a_s.log << said;
+    }
     const Mesh& mesh = a_s.mesh();
     const int nn = n();
     const int per = sp.perElement();
@@ -1447,6 +1606,11 @@ int ElasticProblem::solveModes(const SolveOptions& o, int count, double guess, Q
     Field& fld = field();
     const Space& sp = *fld.space;
     const Mesh& mesh = a_s.mesh();
+    if (!a_esForces.empty()) {
+        const QString said = tr("Warning: %1: its Electrostatic Force is felt at rest alone - its modes without it (no softening by the field)")
+                                 .arg(a_node->name());
+        if (!a_s.log.contains(said)) a_s.log << said;
+    }
     const int nn = n();
     const int per = sp.perElement();
     const int m = 2 * per;
@@ -1665,6 +1829,12 @@ void ElasticProblem::setGlobals()
     a_s.setGlobal(p + (axi ? QStringLiteral("Rz") : QStringLiteral("Ry")), a_ry, Dim::of(1, 1, -2),
                   axi ? tr("reaction force where it is held, along the axis (all round it)")
                       : tr("reaction force where it is held, y component (over the thickness)"));
+    if (!a_esForces.empty()) {
+        if (!axi) a_s.setGlobal(p + QStringLiteral("Fesx"), a_fesx, Dim::of(1, 1, -2), tr("electrostatic force on it, x component (over the thickness)"));
+        a_s.setGlobal(p + (axi ? QStringLiteral("Fesz") : QStringLiteral("Fesy")), a_fesy, Dim::of(1, 1, -2),
+                      axi ? tr("electrostatic force on it, along the axis (all round it)")
+                          : tr("electrostatic force on it, y component (over the thickness)"));
+    }
     if (a_harmonic) {
         if (!axi)
             a_s.setGlobal(p + QStringLiteral("Rx_im"), a_rxIm, Dim::of(1, 1, -2),

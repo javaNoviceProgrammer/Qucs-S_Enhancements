@@ -1,0 +1,52 @@
+{
+    "format": "qucs-s multiphysics 1",
+    "title": "A MEMS bridge pulled down by its electrode: its travel and capacitance against the voltage",
+    "description": "A polysilicon bridge 200 µm long and 1 µm thick, clamped at both ends, 1.5 µm over an electrode under its middle 80 µm; 20 µm wide (the plane's thickness, in plane stress). The voltage between them pulls it down - Maxwell's stress on its underside, solid.Fesy in all - and the gap it closes pulls harder: the solid and the electrostatics solved in turn till they agree, the gap's air stretched to follow the bridge. Swept from 5 to 23.5 V: its middle's travel (solid.v there) grows faster than V² (0.045 µm at 10 V, 0.23 at 20), its capacitance es.C11 with it, and each step nearer pull-in takes the two more turns to agree. At 23.5 V its middle is 0.44 µm down, just short of pull-in: at 24 V the gap closes altogether - refused, so said (a sweep taken there stops, its points before kept). The fields are shown where the air was: at each point, the field where its air has gone.",
+    "parameters": [
+        {"name": "V0", "expression": "20[V]", "description": "The voltage across the gap"}
+    ],
+    "components": [{
+        "unit": "um",
+        "thickness": "20[um]",
+        "geometry": [
+            {"type": "rectangle", "label": "beam", "position": ["0", "1.5"], "size": ["200", "1"]},
+            {"type": "rectangle", "label": "gapL", "position": ["0", "0"], "size": ["60", "1.5"]},
+            {"type": "rectangle", "label": "gapM", "position": ["60", "0"], "size": ["80", "1.5"]},
+            {"type": "rectangle", "label": "gapR", "position": ["140", "0"], "size": ["60", "1.5"]}
+        ],
+        "materials": [
+            {"label": "Air", "material": "Air", "selection": {"only": ["gapL", "gapM", "gapR"]}},
+            {"label": "Polysilicon", "selection": {"only": ["beam"]}}
+        ],
+        "physics": [
+            {"type": "electrostatics", "tag": "es", "selection": {"only": ["gapL", "gapM", "gapR"]}, "features": [
+                {"type": "terminal", "label": "The bridge", "name": "1", "V0": "V0", "selection": {"of": ["beam"], "side": "bottom"}},
+                {"type": "ground", "label": "The electrode", "selection": {"of": ["gapM"], "side": "bottom"}}
+            ]},
+            {"type": "solid", "tag": "solid", "model": "planestress", "selection": {"only": ["beam"]}, "features": [
+                {"type": "elastic", "label": "Polysilicon", "source": "user", "E": "160[GPa]", "nu": "0.22", "selection": {"all": true}},
+                {"type": "fixed", "label": "Its anchors", "selection": {"of": ["beam"], "side": "left"}},
+                {"type": "fixed", "label": "Its anchors", "selection": {"of": ["beam"], "side": "right"}},
+                {"type": "esforce", "label": "The electrode's pull", "es": ["es"], "selection": {"of": ["beam"], "side": "bottom"}}
+            ]}
+        ],
+        "mesh": {"size": "normal", "features": [
+            {"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.5"}
+        ]}
+    }],
+    "studies": [{"type": "study", "tag": "std1", "label": "Study 1", "steps": [
+        {"type": "sweep", "parameters": [["V0", "5, 10, 15, 20, 21, 22, 23, 23.5", "V"]]},
+        {"type": "stationary", "tolerance": "1e-6", "maxiter": "200"}
+    ]}],
+    "results": {
+        "plots": [
+            {"type": "plotgroup", "label": "Displacement", "plots": [{"type": "surface", "expression": "solid.v", "colors": "coolwarm"}]},
+            {"type": "plotgroup", "label": "Electric Field", "plots": [{"type": "surface", "expression": "es.normE", "colors": "rainbow"}]}
+        ],
+        "derived": [
+            {"type": "pointeval", "label": "Its middle's travel", "where": "coordinates", "coordinates": [["100", "1.5"]], "expression": "solid.v", "solutions": "all"},
+            {"type": "global", "label": "Its capacitance", "expression": "es.C11", "solutions": "all"},
+            {"type": "global", "label": "The pull on it", "expression": "solid.Fesy", "solutions": "all"}
+        ]
+    }
+}

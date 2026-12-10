@@ -17,6 +17,8 @@
 #include "fem_materials.h"
 
 #include <Eigen/Dense>
+#include <Eigen/SparseCholesky>
+#include <queue>
 
 #include <QCoreApplication>
 
@@ -87,6 +89,11 @@ private:
     /// Its values \a u (by degree of freedom) as the field's - an
     /// electrostatics' imaginary part after them, nought at rest.
     void store(const std::vector<double>& u);
+    /// An electrostatics whose gap a solid moves (a_mover): where its mesh
+    /// goes (the field's moved) - the solid's displacement on the solid,
+    /// the air between stretched to follow; false, and why, where the air
+    /// turned inside out (the gap closed).
+    bool moveMesh(QString* error);
 
     bool a_vacuum;
     bool a_es = false, a_ec = false, a_heat = false;
@@ -94,6 +101,7 @@ private:
     bool a_polarized = false;                 // a piezoelectric solid's polarization (es)
     bool a_unpolarized = false;               // its element matrices without it (a coupled solve's)
     double a_coupledW = 0;                    // solved with a solid at this angular frequency (0: on its own)
+    int a_mover = -1;                         // the solid whose Electrostatic Force moves its gap (its field), -1 none
     double a_scale = 1;                       // eps0 for electrostatics
     std::vector<Condition> a_conditions;      // by boundary
     std::vector<std::vector<Natural>> a_natural;   // by boundary
@@ -544,6 +552,30 @@ bool ScalarProblem::setup(QString* error)
             for (const Expression& e : coef.named[key]) a_sourcesVary = a_sourcesVary || (e.isValid() && a_s.varies(e));
     for (const auto& list : a_natural)
         for (const Natural& n : list) a_sourcesVary = a_sourcesVary || (n.g.isValid() && a_s.varies(n.g));
+    // A solid whose Electrostatic Force names it moves its gap: solved where
+    // the solid has put its boundaries (in turn with it, reading it), its
+    // matrix made again each time.
+    a_mover = -1;
+    f.moved.reset();
+    if (a_es && !a_vacuum)
+        for (const Node* solid : model.physics()) {
+            if (!solid->enabled || solid->type != QLatin1String("solid")) continue;
+            for (const Node& ef : solid->children) {
+                if (!ef.enabled || ef.type != QLatin1String("solid/esforce")) continue;
+                const QStringList tags = ef.list(QStringLiteral("es"));
+                if ((tags.isEmpty() ? QStringLiteral("es") : tags.first()) != f.tag) continue;
+                const int sf = a_s.fieldIndex(solid->tag);
+                if (sf < 0) continue;
+                if (a_mover >= 0 && a_mover != sf)
+                    problem(tr("%1: its gap moved by two solids, %2 and %3 - by one alone")
+                                .arg(a_node->name(), a_s.fields()[std::size_t(a_mover)].tag, solid->tag));
+                a_mover = sf;
+            }
+        }
+    if (a_mover >= 0) {
+        a_reads.insert(a_mover);
+        a_matrixVaries = a_sourcesVary = true;
+    }
     if (!a_problems.isEmpty()) {
         *error = a_problems.join(QLatin1Char('\n'));
         return false;
@@ -670,6 +702,39 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                 fv *= sourceScale;
                 df *= sourceScale;
                 for (int i = 0; i < per; ++i) Space::gradient(m, s.dxi[i], s.deta[i], gx[i], gy[i]);
+                // Solved where its mesh has moved (a solid's Electrostatic
+                // Force): its equation pulled back onto the mesh as it is -
+                // the coefficient J F⁻¹ C F⁻ᵀ, the charge J ρ, a polarization
+                // J F⁻¹ P (J about an axis r/R of the plane's too). Its
+                // boundaries' charges and fluxes as given, per length as it was.
+                double Fm[2][2], Ji[2][2] = {{1, 0}, {0, 1}}, Jw = 1;
+                if (fld.motion(t, s, m, Fm)) {
+                    const double J = Fm[0][0] * Fm[1][1] - Fm[0][1] * Fm[1][0];
+                    Ji[0][0] = Fm[1][1] / J;
+                    Ji[0][1] = -Fm[0][1] / J;
+                    Ji[1][0] = -Fm[1][0] / J;
+                    Ji[1][1] = Fm[0][0] / J;
+                    Jw = J;
+                    if (a_s.axisymmetric() && m.x.x() > 0) {
+                        double dx = 0;
+                        for (int i = 0; i < per; ++i) dx += s.n[i] * (*fld.moved)[std::size_t(dofs[i])];
+                        Jw *= (m.x.x() + dx) / m.x.x();
+                    }
+                    const double c0[2][2] = {{cv[0], cv[1]}, {cv[2], cv[3]}};
+                    double pc[2][2];
+                    for (int r = 0; r < 2; ++r)
+                        for (int c = 0; c < 2; ++c) {
+                            double v = 0;
+                            for (int a = 0; a < 2; ++a)
+                                for (int b = 0; b < 2; ++b) v += Ji[r][a] * c0[a][b] * Ji[c][b];
+                            pc[r][c] = Jw * v;
+                        }
+                    cv[0] = pc[0][0];
+                    cv[1] = pc[0][1];
+                    cv[2] = pc[1][0];
+                    cv[3] = pc[1][1];
+                    fv *= Jw;
+                }
                 // A fluid's: ∫ N_i ρCp u·∇N_j, and streamline upwind (SUPG)
                 // - the test function N_i + τ u·∇N_i on what is not
                 // diffusion: τ = h/(2 ρCp |u|) (coth Pe - 1/Pe), Pe = ρCp |u|
@@ -742,6 +807,9 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                     py = ev.eval(pys[std::size_t(dom)]);
                     if (!std::isfinite(px)) px = 0;
                     if (!std::isfinite(py)) py = 0;
+                    const double qx = Jw * (Ji[0][0] * px + Ji[0][1] * py), qy = Jw * (Ji[1][0] * px + Ji[1][1] * py);
+                    px = qx;
+                    py = qy;
                 }
                 // ∇N_i · C ∇N_j; the capacity's ∫ cap N_i N_j - at order 1
                 // lumped, each row's sum on its diagonal: consistent, a source
@@ -1179,6 +1247,198 @@ std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool 
 
 // ------------------------------------------------------------------ Solving
 
+bool ScalarProblem::moveMesh(QString* error)
+{
+    Field& fld = field();
+    const Field& solid = a_s.fields()[std::size_t(a_mover)];
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const Topology& topo = a_s.topology();
+    const int n = sp.size(), per = sp.perElement(), nt = sp.elements();
+    auto domainOf = [&](int t) { return t < 0 ? -1 : mesh.domain[std::size_t(t)]; };
+    auto onSolid = [&](int t) {
+        const int d = domainOf(t);
+        return d >= 0 && d < int(solid.domains.size()) && solid.domains[std::size_t(d)];
+    };
+    // Its air: its domains the solid is not on - they move.
+    auto inAir = [&](int t) {
+        const int d = domainOf(t);
+        return d >= 0 && fld.domains[std::size_t(d)] && !onSolid(t);
+    };
+    std::vector<double> d(std::size_t(2 * n), 0.0);
+    // By dof: 0 not moved, 1 the solid's, 2 the air's.
+    std::vector<char> state(std::size_t(n), 0);
+    // On the solid: its displacement (none yet before it is solved).
+    const bool solidSolved = solid.space && solid.values.size() >= std::size_t(2 * solid.space->size());
+    static const double corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {0.5, 0}, {0.5, 0.5}, {0, 0.5}};
+    PointEvaluator ev(a_s);
+    for (int t = 0; t < nt; ++t) {
+        if (!onSolid(t)) continue;
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i) {
+            const int k = dofs[i];
+            if (state[std::size_t(k)] == 1) continue;
+            state[std::size_t(k)] = 1;
+            if (!solidSolved) continue;
+            ev.moveTo(t, corner[i][0], corner[i][1]);
+            double ux = 0, uy = 0, gx = 0, gy = 0;
+            ev.component(a_mover, 0, ux, gx, gy);
+            ev.component(a_mover, 1, uy, gx, gy);
+            if (std::isfinite(ux) && std::isfinite(uy)) {
+                d[std::size_t(k)] = ux;
+                d[std::size_t(n + k)] = uy;
+            }
+        }
+    }
+    bool anyAir = false;
+    for (int t = 0; t < nt; ++t) {
+        if (!inAir(t)) continue;
+        anyAir = true;
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i)
+            if (state[std::size_t(dofs[i])] == 0) state[std::size_t(dofs[i])] = 2;
+    }
+    if (anyAir) {
+        // The air's sides that are not the solid's: straight along x, it
+        // slides along x (its y held); along y, along y; another, or a
+        // corner of two, holds.
+        std::vector<char> side(std::size_t(n), 0);   // 1 along x, 2 along y, 4 another
+        for (const Mesh::Edge& me : mesh.edges) {
+            const bool airL = inAir(me.left), airR = inAir(me.right);
+            if (airL == airR) continue;
+            const int other = airL ? me.right : me.left;
+            if (other >= 0 && onSolid(other)) continue;
+            const QPointF a = mesh.nodes[std::size_t(me.a)], b = mesh.nodes[std::size_t(me.b)];
+            const double dx = std::abs(b.x() - a.x()), dy = std::abs(b.y() - a.y()), len = std::hypot(dx, dy);
+            // (A boundary's edges all lie on its topology's curve; a line's alone are straight.)
+            const bool straight = me.curve < 0 || (me.curve < int(topo.curves.size()) && topo.curves[std::size_t(me.curve)].kind == Curve::Line);
+            const char kind = !straight ? 4 : dy <= 1e-9 * len ? 1 : dx <= 1e-9 * len ? 2 : 4;
+            const int e = int(&me - mesh.edges.data());
+            for (int k : sp.edgeDofs(e))
+                if (k >= 0) side[std::size_t(k)] |= kind;
+        }
+        // Each component its own Laplace equation on the air, ∇·(γ ∇d) = 0,
+        // γ = 1/(δ + δ0), δ the distance to the solid along the mesh's
+        // edges: the air by the solid moves more nearly with it, what it
+        // stretches further from it. Plain, γ 1, d's gradient grows without
+        // bound at a corner of the solid (r^-1/3 by a right angle - a block
+        // moved 2 µm across a gap of 5 turned the air by its corner inside
+        // out); so weighted it vanishes there (r^1/3). (With 1/(δ + δ0)² the
+        // strain gathers at the far side, three times the mean across a
+        // uniform gap - that gap's far side turned inside out; with 1/δ twice.)
+        std::vector<double> dist(mesh.nodes.size(), std::numeric_limits<double>::infinity());
+        {
+            std::vector<std::vector<std::pair<int, double>>> next(mesh.nodes.size());
+            auto link = [&](int a, int b) {
+                const double l = std::hypot(mesh.nodes[std::size_t(a)].x() - mesh.nodes[std::size_t(b)].x(),
+                                            mesh.nodes[std::size_t(a)].y() - mesh.nodes[std::size_t(b)].y());
+                next[std::size_t(a)].emplace_back(b, l);
+                next[std::size_t(b)].emplace_back(a, l);
+            };
+            for (int t = 0; t < nt; ++t) {
+                if (!inAir(t)) continue;
+                const std::array<int, 3>& v = mesh.triangles[std::size_t(t)];
+                link(v[0], v[1]);
+                link(v[1], v[2]);
+                link(v[2], v[0]);
+            }
+            using Item = std::pair<double, int>;
+            std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
+            for (const Mesh::Edge& me : mesh.edges)
+                if ((inAir(me.left) && onSolid(me.right)) || (inAir(me.right) && onSolid(me.left)))
+                    for (int v : {me.a, me.b})
+                        if (dist[std::size_t(v)] > 0) {
+                            dist[std::size_t(v)] = 0;
+                            queue.emplace(0.0, v);
+                        }
+            while (!queue.empty()) {
+                const auto [dv, v] = queue.top();
+                queue.pop();
+                if (dv > dist[std::size_t(v)]) continue;
+                for (const auto& [w, l] : next[std::size_t(v)])
+                    if (dv + l < dist[std::size_t(w)]) {
+                        dist[std::size_t(w)] = dv + l;
+                        queue.emplace(dv + l, w);
+                    }
+            }
+        }
+        const QRectF box = mesh.bounds();
+        const double d0 = 1e-3 * std::max(box.width(), box.height());
+        for (int c = 0; c < 2; ++c) {
+            std::vector<int> eq(std::size_t(n), -1);
+            int neq = 0;
+            for (int k = 0; k < n; ++k) {
+                if (state[std::size_t(k)] != 2) continue;
+                const char sd = side[std::size_t(k)];
+                const bool held = (sd & 4) || (sd & (c == 0 ? 2 : 1));
+                if (!held) eq[std::size_t(k)] = neq++;
+            }
+            if (neq == 0) continue;
+            std::vector<Eigen::Triplet<double>> trip;
+            Eigen::VectorXd rhs = Eigen::VectorXd::Zero(neq);
+            const TriangleRule& rule = triangleRule(sp.order() == 1 ? 1 : 2);
+            for (int t = 0; t < nt; ++t) {
+                if (!inAir(t)) continue;
+                const int* dofs = sp.dofs(t);
+                const std::array<int, 3>& v = mesh.triangles[std::size_t(t)];
+                double far = 0;
+                for (int i = 0; i < 3; ++i) far += dist[std::size_t(v[std::size_t(i)])] / 3;
+                const double gamma = std::isfinite(far) ? 1 / (far + d0) : 1 / d0;
+                double Ke[36] = {};
+                Shape sh;
+                double gx[6], gy[6];
+                for (const auto& q : rule.points) {
+                    shapeAt(sp.order(), q[0], q[1], sh);
+                    const Space::Map m = sp.map(t, q[0], q[1]);
+                    for (int i = 0; i < per; ++i) Space::gradient(m, sh.dxi[i], sh.deta[i], gx[i], gy[i]);
+                    for (int i = 0; i < per; ++i)
+                        for (int j = 0; j < per; ++j) Ke[i * per + j] += q[2] * std::abs(m.det) * gamma * (gx[i] * gx[j] + gy[i] * gy[j]);
+                }
+                for (int i = 0; i < per; ++i) {
+                    const int qi = eq[std::size_t(dofs[i])];
+                    if (qi < 0) continue;
+                    for (int j = 0; j < per; ++j) {
+                        const int qj = eq[std::size_t(dofs[j])];
+                        if (qj >= 0) trip.emplace_back(qi, qj, Ke[i * per + j]);
+                        else rhs[qi] -= Ke[i * per + j] * d[std::size_t(c * n + dofs[j])];
+                    }
+                }
+            }
+            Eigen::SparseMatrix<double> K(neq, neq);
+            K.setFromTriplets(trip.begin(), trip.end());
+            Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(K);
+            const Eigen::VectorXd x = ldlt.info() == Eigen::Success ? Eigen::VectorXd(ldlt.solve(rhs)) : Eigen::VectorXd();
+            if (ldlt.info() != Eigen::Success || !x.allFinite()) {
+                *error = tr("%1: where its air goes with %2 could not be found").arg(a_node->name(), solid.tag);
+                return false;
+            }
+            for (int k = 0; k < n; ++k)
+                if (eq[std::size_t(k)] >= 0) d[std::size_t(c * n + k)] = x[eq[std::size_t(k)]];
+        }
+    }
+    fld.moved = std::make_shared<const std::vector<double>>(std::move(d));
+    // The gap closed: an element of the air turned inside out (its J at a
+    // point 0 or less) - the solid past its pull-in, or moved through it.
+    const TriangleRule& rule = triangleRule(4);
+    for (int t = 0; t < nt; ++t) {
+        if (!inAir(t)) continue;
+        Shape sh;
+        for (const auto& q : rule.points) {
+            shapeAt(sp.order(), q[0], q[1], sh);
+            const Space::Map m = sp.map(t, q[0], q[1]);
+            double F[2][2];
+            fld.motion(t, sh, m, F);
+            if (!(F[0][0] * F[1][1] - F[0][1] * F[1][0] > 0)) {
+                *error = tr("%1: its gap has closed under %2 - its air turned inside out (past the pull-in voltage, or %2 moved further "
+                            "than the gap)")
+                             .arg(a_node->name(), solid.tag);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool ScalarProblem::solve(const SolveOptions& o, QString* error)
 {
     Field& fld = field();
@@ -1195,6 +1455,7 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
     const bool selfReading = a_reads.contains(a_fi);
     const bool newton = selfReading && o.nonlinear != QLatin1String("picard");
     if (!a_patternReady && !buildEquations(error)) return false;
+    if (a_mover >= 0 && !moveMesh(error)) return false;
     dirichletValues();
     a_coupledW = 0;
     // The values to start from: the field's own, the fixed ones as set.
