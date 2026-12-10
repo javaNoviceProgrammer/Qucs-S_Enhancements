@@ -122,6 +122,11 @@ bool luAlone(const QString& type);
 /// laminar flow's velocity and pressure 4, else 1).
 int componentsOf(const QString& type);
 
+/// Whether \a study (any, where null) solves light physics \a physics (an
+/// Electromagnetic Waves, Frequency, Time Domain or 2.5D): a Wavelength
+/// Domain step of it naming it, or naming none.
+bool studySolvesLight(const Node* study, const Node& physics);
+
 /// Each enabled physics of \a model on \a mesh, each on its order's space
 /// (made once an order) over its own domains, solved by \a solver; then
 /// each system of several physics (coupledEstimates3()).

@@ -2475,6 +2475,7 @@ private:
         bool excite = true;
         std::vector<int> edges;     // mesh edges
         cd beta;
+        bool backed = false;        // a PML behind it: its mode fed there, not absorbed (the PML takes what passes)
         Eigen::VectorXcd c;         // ∫ p e N_i ds, by equation
         double out = NaN;           // a point source's power it takes (W/m)
     };
@@ -2762,6 +2763,30 @@ bool WaveProblem::setup(QString* error)
     }
     for (const Port& p : a_ports)
         if (p.edges.empty()) problem(tr("port %1 is on no boundary").arg(p.name));
+    // A port before a PML - each of its edges between a domain and a PML -
+    // is backed: its mode fed on its line, the PML behind taking what
+    // passes, the outgoing amplitude cᵀu as an absorbing port's. Half on
+    // the model's edge and half before a PML is neither.
+    for (Port& p : a_ports) {
+        int before = 0, edge = 0;
+        for (int e : p.edges) {
+            const Mesh::Edge& me = mesh.edges[std::size_t(e)];
+            int on = 0, inPml = 0;
+            for (int side : {me.left, me.right}) {
+                if (side < 0) continue;
+                const std::size_t d = std::size_t(mesh.domain[std::size_t(side)]);
+                if (!f.domains[d]) continue;
+                ++on;
+                if (d < a_media.domains.size() && a_media.domains[d].pml) ++inPml;
+            }
+            if (on == 2 && inPml == 1) ++before;
+            else if (on == 1 && inPml == 0) ++edge;
+        }
+        p.backed = before > 0;
+        if (before > 0 && edge > 0)
+            problem(tr("port %1 is partly on the model's edge and partly before a PML: one or the other (its line ends where the PML does, "
+                       "or the PML runs all along it)").arg(p.name));
+    }
     for (const PeriodicPort& p : a_pports)
         if (p.edges.empty()) problem(tr("periodic port %1 is on no boundary").arg(p.name));
     if (!a_pports.empty() && !a_ports.empty())
@@ -2954,10 +2979,13 @@ void WaveProblem::edgePoint(int e, double s, int* t, double* xi, double* eta) co
     const Field& fld = a_s.fields()[std::size_t(a_fi)];
     const Mesh::Edge& me = mesh.edges[std::size_t(e)];
     *t = -1;
+    // (The side solved, not a PML's where the other is: a port before a PML
+    // has its medium, unstretched.)
     for (int side : {me.left, me.right})
         if (side >= 0 && fld.domains[std::size_t(mesh.domain[std::size_t(side)])]) {
-            *t = side;
-            break;
+            const std::size_t d = std::size_t(mesh.domain[std::size_t(side)]);
+            if (*t < 0 || (d < a_media.domains.size() && !a_media.domains[d].pml)) *t = side;
+            if (d < a_media.domains.size() && !a_media.domains[d].pml) break;
         }
     if (*t < 0) return;
     const std::array<int, 3>& tv = mesh.triangles[std::size_t(*t)];
@@ -3666,10 +3694,12 @@ bool WaveProblem::solve(const SolveOptions& o, QString* error)
             }
         }
     }
-    // Ports: their modes, jβ c cᵀ each.
+    // Ports: their modes, jβ c cᵀ each (one before a PML none: the PML
+    // absorbs).
     if (!placeSources(omega, k0, F, error)) return false;
     for (Port& port : a_ports) {
         if (!portMode(port, omega, k0, error)) return false;
+        if (port.backed) continue;
         std::vector<int> nz;
         for (int i = 0; i < a_neq; ++i)
             if (port.c(i) != cd(0)) nz.push_back(i);

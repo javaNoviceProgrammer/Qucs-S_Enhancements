@@ -466,6 +466,17 @@ Estimate3 estimateOn(const Space3& space, qint64 nonzeros, const QString& solver
     return estimateOn(space, all, solver, components);
 }
 
+bool studySolvesLight(const Node* study, const Node& physics)
+{
+    if (!study) return true;
+    for (const Node& step : study->children) {
+        if (!step.enabled || step.type != QLatin1String("wavelength")) continue;
+        const QStringList chosen = step.list(QStringLiteral("physics"));
+        if (chosen.isEmpty() || chosen.contains(physics.tag)) return true;
+    }
+    return false;
+}
+
 std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3> mesh, const QString& solver, const Node* study)
 {
     std::vector<Estimate3> out;
@@ -499,6 +510,11 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
         // as the solver estimates it.)
         if (p->type == QLatin1String("eme")) continue;
         // (A 2.5D solve's on its plan's mesh of its own, a wavelength.)
+        // (A light solve the study does not solve - a full wave beside its
+        // 2.5D twin - not counted.)
+        if ((p->type == QLatin1String("waves25") || p->type == QLatin1String("waves3") || p->type == QLatin1String("waves3t"))
+            && !studySolvesLight(study, *p))
+            continue;
         if (p->type == QLatin1String("waves25")) {
             if (!ps) ps = evaluateParameters(model);
             if (!ps || !mesh->topology) continue;
