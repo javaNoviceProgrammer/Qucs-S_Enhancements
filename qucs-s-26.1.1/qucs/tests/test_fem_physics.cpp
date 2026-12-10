@@ -144,6 +144,7 @@ private slots:
     void pulsatingSphere();
     void pulsatingCylinder();
     void losslessResonance();
+    void electrostaticForce();
     void solidInWater();
     void thickCylinder();
     void thermalExpansion();
@@ -1341,6 +1342,163 @@ void TestFemPhysics::losslessResonance()
         const Run faint = coupled(resonance, QStringLiteral(R"("eta": "%1", )").arg(QLatin1String(eta)));
         QVERIFY2(faint.error.contains(QLatin1String("its damping, or the losses of acpr, too small to bound")),
                  qPrintable(QStringLiteral("η %1: %2").arg(QLatin1String(eta), faint.error)));
+    }
+}
+
+// A slab 10 x 2 µm (E 1 MPa, ν 0) held at its bottom, sliding at its sides,
+// under a gap of 1 µm to a grounded electrode, its top at V: its top pulled
+// up by ε0 V²/2 (g0 - v)² against the stiffness E/t - v exact where it
+// balances, uniform everywhere (each element's field exact). Its pull-in at
+// v = g0/3, V = √(8 E g0³ / 27 ε0 t): past it refused, the gap said closed.
+void TestFemPhysics::electrostaticForce()
+{
+    auto slab = [](double V, int order = 2, double rho = 0) {
+        return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+          "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]},
+                       {"type": "rectangle", "name": "gap", "position": ["0", "2"], "size": ["10", "1"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"only": ["gap"]}}],
+          "physics": [{"type": "electrostatics", "tag": "es", "order": "%2", "selection": {"only": ["gap"]}, "features": [
+                         {"type": "terminal", "name": "1", "V0": "%1[V]", "selection": {"of": ["gap"], "side": "bottom"}},
+                         {"type": "ground", "selection": {"of": ["gap"], "side": "top"}}%3]},
+                      {"type": "solid", "tag": "solid", "order": "%2", "selection": {"only": ["slab"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "1[MPa]", "nu": "0", "selection": {"all": true}},
+                         {"type": "fixed", "selection": {"of": ["slab"], "side": "bottom"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "left"}},
+                         {"type": "roller", "selection": {"of": ["slab"], "side": "right"}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["gap"], "side": "bottom"}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": "200"}]}]})json")
+                                 .arg(V, 0, 'g', 17)
+                                 .arg(order)
+                                 .arg(rho == 0 ? QString()
+                                               : QStringLiteral(R"(, {"type": "spacecharge", "rho": "%1[C/m^3]", "selection": {"all": true}})")
+                                                     .arg(rho, 0, 'g', 17))
+                                 .toUtf8()));
+    };
+    const double E = 1e6, t = 2e-6, g0 = 1e-6, k = E / t, w = 10e-6;
+    const double pullIn = std::sqrt(8 * k * g0 * g0 * g0 / (27 * Eps0));
+    // v where k v = ε0 V² / 2 (g0 - v)², below g0/3.
+    auto exact = [&](double V) {
+        double lo = 0, hi = g0 / 3;
+        for (int i = 0; i < 200; ++i) {
+            const double v = 0.5 * (lo + hi);
+            (k * v < Eps0 * V * V / (2 * (g0 - v) * (g0 - v)) ? lo : hi) = v;
+        }
+        return 0.5 * (lo + hi);
+    };
+    // (Its top, just inside it: on the boundary the gap's triangle may be found.)
+    const QPointF top(5, 2 - 1e-9);
+    for (const double share : {0.5, 0.9}) {
+        const double V = share * pullIn;
+        const Run r = slab(V);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double v = exact(V);
+        const double got = at(r, QStringLiteral("solid.v"), top);
+        QVERIFY2(std::abs(got / v - 1) < 1e-6, qPrintable(QStringLiteral("at %1 V: v %2 against %3").arg(V).arg(got).arg(v)));
+        // Its pull, and the gap's capacitance, as the gap has closed.
+        const double F = Eps0 * V * V / (2 * (g0 - v) * (g0 - v)) * w, C = Eps0 * w / (g0 - v);
+        QVERIFY2(std::abs(global(r, QStringLiteral("solid.Fesy")) / F - 1) < 1e-6,
+                 qPrintable(QStringLiteral("Fesy %1 against %2").arg(global(r, QStringLiteral("solid.Fesy"))).arg(F)));
+        QVERIFY(std::abs(global(r, QStringLiteral("solid.Fesx"))) < 1e-9 * F);
+        // What holds it: its bottom's reaction that pull's.
+        QVERIFY2(std::abs(global(r, QStringLiteral("solid.Ry")) / F + 1) < 1e-6,
+                 qPrintable(QStringLiteral("Ry %1 against %2").arg(global(r, QStringLiteral("solid.Ry"))).arg(-F)));
+        QVERIFY2(std::abs(global(r, QStringLiteral("es.C11")) / C - 1) < 1e-6,
+                 qPrintable(QStringLiteral("C11 %1 against %2").arg(global(r, QStringLiteral("es.C11"))).arg(C)));
+        // Its field where the gap's air is now: V across what is left.
+        QVERIFY(std::abs(at(r, QStringLiteral("es.Ey"), {5, 2.5}) / (V / (g0 - v)) - 1) < 1e-6);
+    }
+    // Linear elements alike (the field uniform, exact in them too).
+    {
+        const Run r = slab(0.9 * pullIn, 1);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(std::abs(at(r, QStringLiteral("solid.v"), top) / exact(0.9 * pullIn) - 1) < 1e-6);
+    }
+    // A charge in the gap's air, ρ, its density where the air is now: the
+    // field at the slab V/g - ρ g/2ε0, g the gap that is left.
+    {
+        const double V = 0.5 * pullIn, rho = 0.6 * Eps0 * V / (g0 * g0);
+        double lo = 0, hi = g0 / 3;
+        for (int i = 0; i < 200; ++i) {
+            const double v = 0.5 * (lo + hi), g = g0 - v, E = V / g - rho * g / (2 * Eps0);
+            (k * v < Eps0 * E * E / 2 ? lo : hi) = v;
+        }
+        const double v = 0.5 * (lo + hi);
+        const Run r = slab(V, 2, rho);
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double got = at(r, QStringLiteral("solid.v"), top);
+        QVERIFY2(std::abs(got / v - 1) < 1e-3, qPrintable(QStringLiteral("with a space charge: v %1 against %2").arg(got).arg(v)));
+    }
+    const Run past = slab(1.02 * pullIn);
+    QVERIFY(!past.error.isEmpty());
+    QVERIFY2(past.error.contains(QLatin1String("closed")) && past.error.contains(QLatin1String("pull-in")), qPrintable(past.error));
+
+    // A block in a box, its sides moved by (1, 2) µm, against one drawn
+    // there (all its sides, a ring about the axis moved out with its hoop
+    // stretched): the gap's capacitance and the pull on the block alike,
+    // and the field at each point of the air where that air went - in the
+    // plane, and about an axis (the air's radial stretch weighed too).
+    auto block = [](bool axi, double x0, double y0, double dx, double dy) {
+        return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um", %5
+          "geometry": [{"type": "rectangle", "name": "box", "size": ["20", "10"]},
+                       {"type": "rectangle", "name": "block", "position": ["%1", "%2"], "size": ["4", "2"]}],
+          "materials": [{"label": "air", "material": "Air", "selection": {"only": ["box"]}}],
+          "physics": [{"type": "electrostatics", "tag": "es", "selection": {"only": ["box"]}, "features": [
+                         {"type": "terminal", "name": "1", "V0": "10[V]", "selection": {"of": ["block"]}},
+                         {"type": "ground", "selection": {"of": ["box"], "side": "top"}}]},
+                      {"type": "solid", "tag": "solid", "selection": {"only": ["block"]}, "features": [
+                         {"type": "elastic", "source": "user", "E": "1[GPa]", "nu": "0", "selection": {"all": true}},
+                         {"type": "displacement", "u0": "%3[um]", "v0": "%4[um]", "selection": {"of": ["block"]}},
+                         {"type": "esforce", "es": ["es"], "selection": {"of": ["block"]}}]}],
+          "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "0.25"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": "200"}]}]})json")
+                                 .arg(x0)
+                                 .arg(y0)
+                                 .arg(dx)
+                                 .arg(dy)
+                                 .arg(axi ? QStringLiteral(R"("space": "axisymmetric",)") : QString())
+                                 .toUtf8()));
+    };
+    for (const bool axi : {false, true}) {
+        const Run moved = block(axi, 8, 3, 1, 2), there = block(axi, 9, 5, 0, 0);
+        QVERIFY2(moved.error.isEmpty() && there.error.isEmpty(), qPrintable(moved.error + there.error));
+        const QString fy = axi ? QStringLiteral("solid.Fesz") : QStringLiteral("solid.Fesy");
+        const double c = global(moved, QStringLiteral("es.C11")), cThere = global(there, QStringLiteral("es.C11"));
+        const double f = global(moved, fy), fThere = global(there, fy);
+        const double ex = at(moved, QStringLiteral("es.Ex"), {12.02, 4}), exThere = at(there, QStringLiteral("es.Ex"), {13.02, 6});
+        const double e = at(moved, QStringLiteral("es.normE"), {10, 5.02}), eThere = at(there, QStringLiteral("es.normE"), {11, 7.02});
+        const QString said = QStringLiteral("%1: C11 %2 / %3, %4 %5 / %6, Ex %7 / %8, |E| %9 / %10")
+                                 .arg(axi ? QStringLiteral("about an axis") : QStringLiteral("in the plane"))
+                                 .arg(c).arg(cThere).arg(fy).arg(f).arg(fThere).arg(ex).arg(exThere).arg(e).arg(eThere);
+        QVERIFY2(std::abs(c / cThere - 1) < 2e-4, qPrintable(said));
+        QVERIFY2(std::abs(f / fThere - 1) < 0.03, qPrintable(said));
+        QVERIFY2(std::abs(ex / exThere - 1) < 2e-3, qPrintable(said));
+        QVERIFY2(std::abs(e / eThere - 1) < 2e-3, qPrintable(said));
+        // Held on all its sides, the pull on them is what holds it. (Its ν
+        // 0: a ring moved out stretches round, and with ν that pushes along
+        // the axis too. Its E no more than it needs: at 1e15 Pa, K u, nought,
+        // was the sum of terms 1e13 times the pull, rounded to a fifth of it.)
+        const double held = global(moved, axi ? QStringLiteral("solid.Rz") : QStringLiteral("solid.Ry"));
+        QVERIFY2(std::abs(held / f + 1) < 1e-6, qPrintable(QStringLiteral("%1: held by %2 against a pull of %3").arg(said).arg(held).arg(f)));
+    }
+    {
+        QFile f(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/mems_bridge_pull_in.qfem"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const Run r = run(modelOf(f.readAll(), f.fileName()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        // The example: swept to just short of its pull-in, its travel and
+        // capacitance growing ever faster, as its description says.
+        QVERIFY2(r.study.stopped.isEmpty(), qPrintable(r.study.stopped));
+        QCOMPARE(int(r.study.solutions.size()), 8);
+        std::vector<double> v, c, fy;
+        for (const auto& s : r.study.solutions) {
+            v.push_back(-evaluateAt(*s, Locator(*s->meshPtr()), QStringLiteral("solid.v"), {100, 1.5}, nullptr).value_or(NAN));
+            c.push_back(s->global(QStringLiteral("es.C11")).value_or(NAN));
+            fy.push_back(-s->global(QStringLiteral("solid.Fesy")).value_or(NAN));
+        }
+        for (std::size_t k = 1; k < v.size(); ++k) QVERIFY(v[k] > v[k - 1] && c[k] > c[k - 1] && fy[k] > fy[k - 1]);
+        const QString said = QStringLiteral("travel %1, %2, %3 µm at 10, 20, 23.5 V").arg(v[1] * 1e6).arg(v[3] * 1e6).arg(v[7] * 1e6);
+        QVERIFY2(std::abs(v[1] / 0.045e-6 - 1) < 0.02 && std::abs(v[3] / 0.23e-6 - 1) < 0.02 && std::abs(v[7] / 0.44e-6 - 1) < 0.02, qPrintable(said));
     }
 }
 

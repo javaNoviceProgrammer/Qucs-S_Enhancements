@@ -109,6 +109,12 @@ struct Field {
     /// pressure - an extra value after its 3n (-1: its node's own). Null:
     /// none.
     std::shared_ptr<const std::vector<int>> sides;
+    /// Where its mesh was when it was solved - an electrostatics whose
+    /// solid's Electrostatic Force moves its gap: by degree of freedom of
+    /// its space, x's then y's (m), from the mesh as it is. Its gradient
+    /// read there (E = -F⁻ᵀ ∇V, F = I + ∇ of this), at the points they
+    /// moved from. Null: it did not move.
+    std::shared_ptr<const std::vector<double>> moved;
     /// A semiconductor's way to its contacts' voltages, its last step: its
     /// unknowns a step before the solution and its contacts' voltages there
     /// - a sweep's next point starts on their line (empty: no step).
@@ -118,6 +124,30 @@ struct Field {
 
     int count() const { return int(components.size()); }
     double value(int component, int dof) const { return values[std::size_t(component) * std::size_t(space->size()) + std::size_t(dof)]; }
+    /// Of a field that moved (moved): the gradient of where its mesh went
+    /// in element \a t at shape \a s (its space's, at map \a m), F = I +
+    /// ∇d; false, F the identity, where it did not move.
+    bool motion(int t, const Shape& s, const Space::Map& m, double F[2][2]) const
+    {
+        F[0][0] = F[1][1] = 1;
+        F[0][1] = F[1][0] = 0;
+        if (!moved) return false;
+        const int* dofs = space->dofs(t);
+        const std::size_t n = std::size_t(space->size());
+        for (int c = 0; c < 2; ++c) {
+            double rx = 0, ry = 0;
+            for (int i = 0; i < s.count; ++i) {
+                const double v = (*moved)[std::size_t(c) * n + std::size_t(dofs[i])];
+                rx += s.dxi[i] * v;
+                ry += s.deta[i] * v;
+            }
+            double gx = 0, gy = 0;
+            Space::gradient(m, rx, ry, gx, gy);
+            F[c][0] += gx;
+            F[c][1] += gy;
+        }
+        return true;
+    }
 };
 
 /*!
