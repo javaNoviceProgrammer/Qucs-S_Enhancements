@@ -100,6 +100,7 @@ const QStringList BasicKeys = {QStringLiteral("epsilonr"), QStringLiteral("tand"
                                   QStringLiteral("mu"),
                                   QStringLiteral("mur"),      QStringLiteral("BH"),   QStringLiteral("Br"),
                                   QStringLiteral("E"),        QStringLiteral("nu"),   QStringLiteral("alpha"),
+                                  QStringLiteral("S"),
                                   QStringLiteral("n"),        QStringLiteral("kappa"), QStringLiteral("dndT"),
                                   QStringLiteral("Eg"),       QStringLiteral("chi"),  QStringLiteral("Nc"),
                                   QStringLiteral("Nv"),       QStringLiteral("mun"),  QStringLiteral("mup"),
@@ -1206,15 +1207,15 @@ const QList<MaterialEntry>& builtinMaterials()
                     "Annealed copper, the IACS reference; work function 4.65 eV; n and κ from 0.6 to 2 µm (Rakić et al.'s "
                     "Lorentz-Drude fit: n 0.47 at 1550 nm, Johnson and Christy's 0.72, Babar and Weaver's 0.19 - films differ)",
                     {{"epsilonr", "1"}, {"sigma", "5.998e7[S/m]"}, {"k", "400[W/(m*K)]"}, {"rho", "8960[kg/m^3]"}, {"Cp", "385[J/(kg*K)]"},
-                     {"mur", "1"}, {"E", "110[GPa]"}, {"nu", "0.35"}, {"alpha", "17e-6[1/K]"}}),
+                     {"mur", "1"}, {"E", "110[GPa]"}, {"nu", "0.35"}, {"alpha", "17e-6[1/K]"}, {"S", "1.83e-6[V/K]"}}),
               "Cu", 4.65, "0.6[um] 2[um]"),
         metal(entry("Aluminium", "Metals", "Pure aluminium; work function 4.28 eV; n and κ from 0.3 to 2 µm (Rakić's)",
                     {{"epsilonr", "1"}, {"sigma", "3.774e7[S/m]"}, {"k", "238[W/(m*K)]"}, {"rho", "2700[kg/m^3]"}, {"Cp", "900[J/(kg*K)]"},
-                     {"mur", "1"}, {"E", "70[GPa]"}, {"nu", "0.33"}, {"alpha", "23e-6[1/K]"}}),
+                     {"mur", "1"}, {"E", "70[GPa]"}, {"nu", "0.33"}, {"alpha", "23e-6[1/K]"}, {"S", "-1.66e-6[V/K]"}}),
               "Al", 4.28, "0.3[um] 2[um]"),
         metal(entry("Gold", "Metals", "Pure gold; work function 5.1 eV; n and κ from 0.5 to 1.9 µm (Vial et al.'s fit to Johnson and Christy)",
                     {{"epsilonr", "1"}, {"sigma", "4.10e7[S/m]"}, {"k", "317[W/(m*K)]"}, {"rho", "19300[kg/m^3]"}, {"Cp", "129[J/(kg*K)]"},
-                     {"mur", "1"}, {"E", "79[GPa]"}, {"nu", "0.44"}, {"alpha", "14.2e-6[1/K]"}}),
+                     {"mur", "1"}, {"E", "79[GPa]"}, {"nu", "0.44"}, {"alpha", "14.2e-6[1/K]"}, {"S", "1.94e-6[V/K]"}}),
               "Au", 5.1, "0.5[um] 1.9[um]"),
         metal(entry("Silver", "Metals",
                     "Pure silver; work function 4.26 eV; n and κ from 0.4 to 25 µm (a Drude-Lorentz fit to Yang et al.'s, "
@@ -1222,13 +1223,22 @@ const QList<MaterialEntry>& builtinMaterials()
                     "κ within 3.5 %; Johnson and Christy's evaporated films' κ within 4 %, their n, 0.03-0.15 in the visible and "
                     "near infrared, as much as twice lower or higher - the films', not the fit's)",
                     {{"epsilonr", "1"}, {"sigma", "6.30e7[S/m]"}, {"k", "429[W/(m*K)]"}, {"rho", "10490[kg/m^3]"}, {"Cp", "235[J/(kg*K)]"},
-                     {"mur", "1"}, {"E", "83[GPa]"}, {"nu", "0.37"}, {"alpha", "18.9e-6[1/K]"}}),
+                     {"mur", "1"}, {"E", "83[GPa]"}, {"nu", "0.37"}, {"alpha", "18.9e-6[1/K]"}, {"S", "1.51e-6[V/K]"}}),
               "Ag", 4.26, "0.4[um] 25[um]"),
         entry("Solder (SAC305)", "Metals", "Sn96.5 Ag3.0 Cu0.5", {{"epsilonr", "1"}, {"sigma", "7.7e6[S/m]"}, {"k", "58[W/(m*K)]"},
               {"rho", "7400[kg/m^3]"}, {"Cp", "230[J/(kg*K)]"}, {"mur", "1"}, {"E", "50[GPa]"}, {"nu", "0.36"}, {"alpha", "21.7e-6[1/K]"}}),
         entry("Stainless steel (304)", "Metals", "Austenitic stainless steel: all but non-magnetic", {{"epsilonr", "1"}, {"sigma", "1.39e6[S/m]"},
               {"k", "16.2[W/(m*K)]"}, {"rho", "8000[kg/m^3]"}, {"Cp", "500[J/(kg*K)]"}, {"mur", "1.008"}, {"E", "193[GPa]"}, {"nu", "0.29"},
               {"alpha", "17.3e-6[1/K]"}}),
+        // Thermoelectrics: the commercial alloys of Peltier coolers near 300 K
+        // (their S, σ and k move with temperature and doping): ZT = S² σ T / k
+        // about 0.85 and 0.7.
+        entry("Bismuth telluride (p-type)", "Semiconductors", "Bi₀.₅Sb₁.₅Te₃, a Peltier cooler's p-type legs, near 300 K",
+              {{"epsilonr", "1"}, {"sigma", "1.0e5[S/m]"}, {"k", "1.4[W/(m*K)]"}, {"S", "200e-6[V/K]"}, {"rho", "6770[kg/m^3]"},
+               {"Cp", "160[J/(kg*K)]"}}),
+        entry("Bismuth telluride (n-type)", "Semiconductors", "Bi₂Te₂.₇Se₀.₃, a Peltier cooler's n-type legs, near 300 K",
+              {{"epsilonr", "1"}, {"sigma", "1.1e5[S/m]"}, {"k", "1.5[W/(m*K)]"}, {"S", "-180e-6[V/K]"}, {"rho", "7700[kg/m^3]"},
+               {"Cp", "160[J/(kg*K)]"}}),
         // Dielectrics of circuit boards and packages.
         entry("FR-4", "Dielectrics", "Glass-epoxy laminate; εr about 4.4 and loss tangent 0.02 at 1 GHz",
               {{"epsilonr", "4.4"}, {"tand", "0.02"}, {"sigma", "0[S/m]"}, {"k", "0.3[W/(m*K)]"}, {"rho", "1900[kg/m^3]"}, {"Cp", "1150[J/(kg*K)]"},

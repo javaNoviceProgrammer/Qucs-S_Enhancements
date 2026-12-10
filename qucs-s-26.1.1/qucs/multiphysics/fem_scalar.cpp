@@ -1,7 +1,9 @@
 /*
  * fem_scalar.cpp - the scalar physics: electrostatics, electric currents and
  *                  heat transfer, each -∇·(c ∇u) = f (heat in time:
- *                  ρCp ∂T/∂t too), solved for an increment of its field -
+ *                  ρCp ∂T/∂t too; a thermoelectric's Seebeck current and
+ *                  Peltier heat a flux of the other), solved for an
+ *                  increment of its field -
  *                  once when it is linear, by Newton's method when it reads
  *                  its own field
  *
@@ -18,6 +20,7 @@
 
 #include <Eigen/Dense>
 #include <Eigen/SparseCholesky>
+#include <array>
 #include <queue>
 
 #include <QCoreApplication>
@@ -94,6 +97,10 @@ private:
     /// the air between stretched to follow; false, and why, where the air
     /// turned inside out (the gap closed).
     bool moveMesh(QString* error);
+    /// A Thermoelectric Effect's Seebeck coefficient on domain \a d, in the
+    /// model's axes (xx, xy, yx, yy): as given on \a feature, or its
+    /// material's \a m (a crystal's turned); false (said) where it is not.
+    bool seebeckTexts(const Node& feature, const Node* m, int d, QString out[2][2]);
 
     bool a_vacuum;
     bool a_es = false, a_ec = false, a_heat = false;
@@ -102,6 +109,18 @@ private:
     bool a_unpolarized = false;               // its element matrices without it (a coupled solve's)
     double a_coupledW = 0;                    // solved with a solid at this angular frequency (0: on its own)
     int a_mover = -1;                         // the solid whose Electrostatic Force moves its gap (its field), -1 none
+    /// A heat transfer's thermoelectric effect, by domain: the currents
+    /// whose current carries its heat (-1: none), the Seebeck coefficient
+    /// (xx, xy, yx, yy), and whether the current's Joule heat is made here.
+    struct Thermo {
+        int currents = -1;
+        Expression S[4];
+        bool joule = false;
+    };
+    std::vector<Thermo> a_thermo;             // (heat) by domain
+    std::vector<double> a_heldT;              // (heat) T as its currents' were last solved with: their J held
+    bool a_seebeck = false;                   // (currents) a Seebeck current, -σ S ∇T, on some domain
+    std::vector<double> a_Fs;                 // (currents) its part of F, by element: for the power J·E
     double a_scale = 1;                       // eps0 for electrostatics
     std::vector<Condition> a_conditions;      // by boundary
     std::vector<std::vector<Natural>> a_natural;   // by boundary
@@ -168,6 +187,11 @@ bool ScalarProblem::setup(QString* error)
     const QString property = a_es ? QStringLiteral("epsilonr") : a_ec ? QStringLiteral("sigma") : QStringLiteral("k");
     const QString propertyName = a_es ? tr("relative permittivity") : a_ec ? tr("electrical conductivity") : tr("thermal conductivity");
     std::vector<const Node*> modelOf(topo.domains.size(), nullptr);
+    // (A currents' Thermoelectric Effect, by domain - the last; a heat's
+    // domains given a heat source of a current's Joule heat.)
+    std::vector<const Node*> thermoOf(topo.domains.size(), nullptr);
+    std::vector<char> jouleSource(topo.domains.size(), 0);
+    std::vector<std::array<QString, 4>> sigmaText(topo.domains.size());   // (currents) σ's, xx, xy, yx, yy
     Solution::Coefficients& coef = a_s.coefficients()[std::size_t(a_fi)];
     coef.c.assign(topo.domains.size(), Expression());
     coef.sources.assign(topo.domains.size(), {});
@@ -204,6 +228,10 @@ bool ScalarProblem::setup(QString* error)
                 for (int d : picked) modelOf[std::size_t(d)] = &feature;
                 continue;
             }
+            if (feature.type == QLatin1String("currents/thermoelectric")) {
+                for (int d : picked) thermoOf[std::size_t(d)] = &feature;
+                continue;
+            }
             if (feature.type == QLatin1String("heat/init")) {
                 const Expression e = compile(feature.text(QStringLiteral("T0")), feature, QStringLiteral("T0"), false);
                 for (int d : picked) a_init[std::size_t(d)] = e;
@@ -227,6 +255,8 @@ bool ScalarProblem::setup(QString* error)
             } else {
                 const QString key = a_es ? QStringLiteral("rho") : a_ec ? QStringLiteral("Qj") : QStringLiteral("Q0");
                 e = compile(feature.text(key), feature, key);
+                if (a_heat && feature.text(key).contains(QLatin1String(".Qrh")))
+                    for (int d : picked) jouleSource[std::size_t(d)] = 1;
             }
             if (!e.isValid()) continue;
             for (int d : picked) {
@@ -386,6 +416,7 @@ bool ScalarProblem::setup(QString* error)
                 }
             }
         if (bad) continue;
+        sigmaText[std::size_t(d)] = {ct[0][0], ct[0][1], ct[1][0], ct[1][1]};
         Expression e[2][2];
         for (int i = 0; i < 2; ++i)
             for (int j = 0; j < 2; ++j) {
@@ -536,6 +567,87 @@ bool ScalarProblem::setup(QString* error)
             }
         }
     }
+    // A thermoelectric effect - a currents' Thermoelectric Effect naming a
+    // heat transfer: the currents' Seebeck current -σ S ∇T; the heat's flux
+    // S T J (Peltier's, T Sᵀ J of a tensor) and the Joule heat J·E. The two
+    // solved in turn, each reading the other.
+    a_seebeck = false;
+    a_thermo.assign(a_heat ? topo.domains.size() : 0, Thermo());
+    auto seebeckEntries = [](const QString st[2][2]) {
+        return std::array<QString, 4>{QStringLiteral("(") + st[0][0] + QLatin1Char(')'), QStringLiteral("(") + st[0][1] + QLatin1Char(')'),
+                                      QStringLiteral("(") + st[1][0] + QLatin1Char(')'), QStringLiteral("(") + st[1][1] + QLatin1Char(')')};
+    };
+    if (a_ec) {
+        for (const QString& key : {QStringLiteral("Jsx"), QStringLiteral("Jsy")}) coef.named[key].assign(topo.domains.size(), Expression());
+        for (int d = 0; d < int(topo.domains.size()); ++d) {
+            if (!f.domains[std::size_t(d)] || !thermoOf[std::size_t(d)]) continue;
+            const Node& te = *thermoOf[std::size_t(d)];
+            const QStringList tags = te.list(QStringLiteral("heat"));
+            const QString tag = tags.isEmpty() ? QStringLiteral("ht") : tags.first();
+            const int hf = a_s.fieldIndex(tag);
+            if (hf < 0 || a_s.fields()[std::size_t(hf)].type != QLatin1String("heat")) {
+                problem(tr("%1: there is no heat transfer %2 (enabled) - its temperature drives the Seebeck current").arg(te.name(), tag));
+                continue;
+            }
+            QString st[2][2];
+            if (!seebeckTexts(te, material[std::size_t(d)], d, st)) continue;
+            const std::array<QString, 4> S = seebeckEntries(st);
+            // J's Seebeck part, -σ S ∇T (σ this physics' own tensor - its
+            // text: ec.sigmaxx would have it read its own field).
+            const QString gx = tag + QStringLiteral(".gradTx"), gy = tag + QStringLiteral(".gradTy");
+            const QString sx = QStringLiteral("(%1*%2 + %3*%4)").arg(S[0], gx, S[1], gy), sy = QStringLiteral("(%1*%2 + %3*%4)").arg(S[2], gx, S[3], gy);
+            const std::array<QString, 4>& c = sigmaText[std::size_t(d)];
+            if (c[0].isEmpty()) continue;
+            coef.named[QStringLiteral("Jsx")][std::size_t(d)] =
+                compile(QStringLiteral("-((%1)*%2 + (%3)*%4)").arg(c[0], sx, c[1], sy), te, QStringLiteral("S"), true, false);
+            coef.named[QStringLiteral("Jsy")][std::size_t(d)] =
+                compile(QStringLiteral("-((%1)*%2 + (%3)*%4)").arg(c[2], sx, c[3], sy), te, QStringLiteral("S"), true, false);
+            a_reads.insert(hf);
+            a_seebeck = true;
+        }
+    }
+    if (a_heat) {
+        for (const QString& key : {QStringLiteral("qPx"), QStringLiteral("qPy")}) coef.named[key].assign(topo.domains.size(), Expression());
+        for (const Node* cur : model.physics()) {
+            if (!cur->enabled || cur->type != QLatin1String("currents")) continue;
+            const int cf = a_s.fieldIndex(cur->tag);
+            if (cf < 0) continue;
+            const QVector<int> curDomains = resolveSelection(topo, model, Level::Domain, cur->selection(), &why);
+            for (const Node& te : cur->children) {
+                if (!te.enabled || te.type != QLatin1String("currents/thermoelectric")) continue;
+                const QStringList tags = te.list(QStringLiteral("heat"));
+                if ((tags.isEmpty() ? QStringLiteral("ht") : tags.first()) != f.tag) continue;
+                const QVector<int> on = resolveSelection(topo, model, Level::Domain, te.selection(), &why);
+                for (int d : on) {
+                    if (d < 0 || !curDomains.contains(d)) continue;
+                    if (!f.domains[std::size_t(d)]) {
+                        problem(tr("%1: domain %2 is not in %3 - the heat its current carries is that physics'").arg(te.name()).arg(d + 1).arg(a_node->name()));
+                        continue;
+                    }
+                    QString st[2][2];
+                    if (!seebeckTexts(te, material[std::size_t(d)], d, st)) continue;
+                    const std::array<QString, 4> S = seebeckEntries(st);
+                    Thermo th;
+                    th.currents = cf;
+                    for (int k = 0; k < 4; ++k) th.S[k] = compile(S[std::size_t(k)], te, QStringLiteral("S"));
+                    th.joule = te.flag(QStringLiteral("joule"));
+                    if (th.joule && jouleSource[std::size_t(d)])
+                        problem(tr("domain %1: its Joule heat made twice - by %2 (its Joule heating) and by a heat source of %3.Qrh: one of them")
+                                    .arg(d + 1)
+                                    .arg(te.name(), cur->tag));
+                    a_thermo[std::size_t(d)] = th;
+                    // The heat its current carries, T Sᵀ J.
+                    const QString T = f.tag + QStringLiteral(".T"), jx = cur->tag + QStringLiteral(".Jx"), jy = cur->tag + QStringLiteral(".Jy");
+                    coef.named[QStringLiteral("qPx")][std::size_t(d)] =
+                        compile(QStringLiteral("%1*(%2*%3 + %4*%5)").arg(T, S[0], jx, S[2], jy), te, QStringLiteral("S"), true, false);
+                    coef.named[QStringLiteral("qPy")][std::size_t(d)] =
+                        compile(QStringLiteral("%1*(%2*%3 + %4*%5)").arg(T, S[1], jx, S[3], jy), te, QStringLiteral("S"), true, false);
+                    a_reads.insert(cf);
+                    a_reads.insert(a_fi);
+                }
+            }
+        }
+    }
     // Whether its matrix changes with the fields or time.
     a_matrixVaries = false;
     for (const char* part : parts)
@@ -552,6 +664,8 @@ bool ScalarProblem::setup(QString* error)
             for (const Expression& e : coef.named[key]) a_sourcesVary = a_sourcesVary || (e.isValid() && a_s.varies(e));
     for (const auto& list : a_natural)
         for (const Natural& n : list) a_sourcesVary = a_sourcesVary || (n.g.isValid() && a_s.varies(n.g));
+    for (const Thermo& th : a_thermo) a_sourcesVary = a_sourcesVary || th.currents >= 0;
+    a_sourcesVary = a_sourcesVary || a_seebeck;
     // A solid whose Electrostatic Force names it moves its gap: solved where
     // the solid has put its boundaries (in turn with it, reading it), its
     // matrix made again each time.
@@ -582,6 +696,42 @@ bool ScalarProblem::setup(QString* error)
     }
     a_patternReady = false;
     a_factorized = false;
+    return true;
+}
+
+bool ScalarProblem::seebeckTexts(const Node& feature, const Node* m, int d, QString out[2][2])
+{
+    const Topology& topo = a_s.topology();
+    const QString object = topo.objectNames.value(topo.domains[std::size_t(d)].owner);
+    if (feature.text(QStringLiteral("source")) == QLatin1String("user")) {
+        const QString aniso = feature.text(QStringLiteral("anisotropy"));
+        if (aniso == QLatin1String("diagonal") || aniso == QLatin1String("symmetric")) {
+            out[0][0] = feature.text(QStringLiteral("Sxx"));
+            out[1][1] = feature.text(QStringLiteral("Syy"));
+            out[0][1] = out[1][0] = aniso == QLatin1String("symmetric") ? feature.text(QStringLiteral("Sxy")) : QStringLiteral("0");
+        } else {
+            out[0][0] = out[1][1] = feature.text(QStringLiteral("S"));
+            out[0][1] = out[1][0] = QStringLiteral("0");
+        }
+    } else if (!m) {
+        problem(tr("%1: domain %2 (%3) has no material - its Seebeck coefficient is needed").arg(feature.name()).arg(d + 1).arg(object));
+        return false;
+    } else {
+        const std::optional<TensorText> t = materialTensor(*m, QStringLiteral("S"));
+        if (!t) {
+            if (materialText(*m, QStringLiteral("S"), &a_s.parameters().scope).trimmed().isEmpty())
+                problem(tr("%1: domain %2 (%3): its material, %4, has no Seebeck coefficient S").arg(feature.name()).arg(d + 1).arg(object, m->name()));
+            return false;
+        }
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) out[i][j] = t->c[i][j];
+    }
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            if (out[i][j].trimmed().isEmpty()) {
+                problem(tr("%1: domain %2 (%3): its Seebeck coefficient is not given").arg(feature.name()).arg(d + 1).arg(object));
+                return false;
+            }
     return true;
 }
 
@@ -634,6 +784,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
     a_F.assign(std::size_t(nt) * std::size_t(per), 0);
     a_M.assign(mass ? std::size_t(nt) * pp : 0, 0);
     a_J.assign(jacobian ? std::size_t(nt) * pp : 0, 0);
+    a_Fs.assign(a_seebeck ? std::size_t(nt) * std::size_t(per) : 0, 0);
     const bool selfReading = jacobian && a_reads.contains(a_fi);
     const std::vector<Expression>& cxx = coef.named.at(QStringLiteral("cxx"));
     const std::vector<Expression>& cxy = coef.named.at(QStringLiteral("cxy"));
@@ -642,6 +793,8 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
     static const std::vector<Expression> none;
     const std::vector<Expression>& pxs = a_polarized && !a_unpolarized ? coef.named.at(QStringLiteral("Px")) : none;
     const std::vector<Expression>& pys = a_polarized && !a_unpolarized ? coef.named.at(QStringLiteral("Py")) : none;
+    const std::vector<Expression>& jsxs = a_seebeck ? coef.named.at(QStringLiteral("Jsx")) : none;
+    const std::vector<Expression>& jsys = a_seebeck ? coef.named.at(QStringLiteral("Jsy")) : none;
     parallelFor(nt, [&](int begin, int end) {
         PointEvaluator ev(a_s);
         for (int t = begin; t < end; ++t) {
@@ -654,7 +807,17 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
             const double sourceScale = coef.sourceScale[std::size_t(dom)];
             const std::pair<Expression, Expression>& vel = a_velocity[std::size_t(dom)];
             const bool moving = vel.first.isValid();
-            bool constant = (!mass || cap.isConstant()) && !moving;
+            // (A thermoelectric's: its heat's Peltier flux and Joule heat, the
+            // currents' σ; a currents' Seebeck current.)
+            const Thermo* thermo = !a_thermo.empty() && a_thermo[std::size_t(dom)].currents >= 0 ? &a_thermo[std::size_t(dom)] : nullptr;
+            const std::vector<Expression>* sigma[4] = {nullptr, nullptr, nullptr, nullptr};
+            if (thermo) {
+                const Solution::Coefficients& cc = a_s.coefficients()[std::size_t(thermo->currents)];
+                const char* parts[4] = {"cxx", "cxy", "cyx", "cyy"};
+                for (int k = 0; k < 4; ++k) sigma[k] = &cc.named.at(QString::fromLatin1(parts[k]));
+            }
+            const bool seebeck = !jsxs.empty() && jsxs[std::size_t(dom)].isValid();
+            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck;
             for (const Expression* ce : c) constant = constant && ce->isConstant();
             for (const Expression& s : sources) constant = constant && s.isConstant();
             const int degree = sp.curved(t) || a_s.axisymmetric() ? 5 : constant ? (sp.order() == 1 ? 2 : 4) : (sp.order() == 1 ? 2 : 4);
@@ -810,6 +973,64 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                     const double qx = Jw * (Ji[0][0] * px + Ji[0][1] * py), qy = Jw * (Ji[1][0] * px + Ji[1][1] * py);
                     px = qx;
                     py = qy;
+                }
+                // A Seebeck current's: ∫ Js·∇N_i (∇·J = Qj, J = σ E + Js).
+                if (seebeck) {
+                    ev.moveTo(t, q[0], q[1]);
+                    double jx = ev.eval(jsxs[std::size_t(dom)]), jy = ev.eval(jsys[std::size_t(dom)]);
+                    if (!std::isfinite(jx)) jx = 0;
+                    if (!std::isfinite(jy)) jy = 0;
+                    for (int i = 0; i < per; ++i) {
+                        const double v = w * (jx * gx[i] + jy * gy[i]);
+                        F[i] += v;
+                        a_Fs[std::size_t(t) * std::size_t(per) + std::size_t(i)] += v;
+                    }
+                }
+                // A thermoelectric's heat: the flux it carries, P = T Sᵀ J,
+                // ∫ P·∇N_i, and its Joule heat ∫ J·E N_i. J the currents' as
+                // they were solved, σ (E - S ∇T) of the T they were solved
+                // with; E = J/σ + S ∇T of T as it is. (With J of T as it is,
+                // its potential held instead, a leg took 24 to 31 rounds to
+                // agree to 1e-10, each change ZT/(1 + ZT) of the last's;
+                // held, three.) So the heat linear in T, Newton's matrix
+                // their derivatives: P's N_j Sᵀ J, the Joule heat's J·S ∇N_j
+                // (S and σ held).
+                if (thermo) {
+                    ev.moveTo(t, q[0], q[1]);
+                    double S[4], sg[4];
+                    for (int k = 0; k < 4; ++k) {
+                        S[k] = ev.eval(thermo->S[k]);
+                        const Expression& se = (*sigma[k])[std::size_t(dom)];
+                        sg[k] = se.isValid() ? ev.eval(se) : 0;
+                    }
+                    double V = 0, Vx = 0, Vy = 0, T = 0, Tx = 0, Ty = 0;
+                    ev.field(thermo->currents, V, Vx, Vy);
+                    ev.field(a_fi, T, Tx, Ty);
+                    bool finite = std::isfinite(T) && std::isfinite(Tx) && std::isfinite(Ty) && std::isfinite(Vx) && std::isfinite(Vy);
+                    for (int k = 0; k < 4; ++k) finite = finite && std::isfinite(S[k]) && std::isfinite(sg[k]);
+                    if (finite) {
+                        // (The T its currents were solved with, at the point.)
+                        double hx = Tx, hy = Ty;
+                        if (int(a_heldT.size()) == sp.size()) {
+                            hx = hy = 0;
+                            for (int k = 0; k < per; ++k) {
+                                hx += gx[k] * a_heldT[std::size_t(dofs[k])];
+                                hy += gy[k] * a_heldT[std::size_t(dofs[k])];
+                            }
+                        }
+                        const double Vex = -Vx, Vey = -Vy;
+                        const double ex = Vex - (S[0] * hx + S[1] * hy), ey = Vey - (S[2] * hx + S[3] * hy);
+                        const double Jx = sg[0] * ex + sg[1] * ey, Jy = sg[2] * ex + sg[3] * ey;
+                        const double Ex = Vex + S[0] * (Tx - hx) + S[1] * (Ty - hy), Ey = Vey + S[2] * (Tx - hx) + S[3] * (Ty - hy);
+                        const double sjx = S[0] * Jx + S[2] * Jy, sjy = S[1] * Jx + S[3] * Jy;
+                        const double heat = thermo->joule ? Jx * Ex + Jy * Ey : 0;
+                        for (int i = 0; i < per; ++i) F[i] += w * (T * (sjx * gx[i] + sjy * gy[i]) + heat * s.n[i]);
+                        if (selfReading)
+                            for (int j = 0; j < per; ++j) {
+                                const double dheat = thermo->joule ? Jx * (S[0] * gx[j] + S[1] * gy[j]) + Jy * (S[2] * gx[j] + S[3] * gy[j]) : 0;
+                                for (int i = 0; i < per; ++i) J[i * per + j] -= w * (s.n[j] * (sjx * gx[i] + sjy * gy[i]) + dheat * s.n[i]);
+                            }
+                    }
                 }
                 // ∇N_i · C ∇N_j; the capacity's ∫ cap N_i N_j - at order 1
                 // lumped, each row's sum on its diagonal: consistent, a source
@@ -1454,6 +1675,13 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
             }
     const bool selfReading = a_reads.contains(a_fi);
     const bool newton = selfReading && o.nonlinear != QLatin1String("picard");
+    // (A thermoelectric's: the T its currents were last solved with.)
+    a_heldT.clear();
+    for (const Thermo& th : a_thermo)
+        if (th.currents >= 0) {
+            a_heldT = fld.values;
+            break;
+        }
     if (!a_patternReady && !buildEquations(error)) return false;
     if (a_mover >= 0 && !moveMesh(error)) return false;
     dirichletValues();
@@ -1554,6 +1782,12 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
         for (int i = 0; i < per; ++i)
             for (int j = 0; j < per; ++j) energy += u[std::size_t(dofs[i])] * K[i * per + j] * u[std::size_t(dofs[j])];
     }
+    // (A Seebeck current's power too: J·E = σ |E|² + Js·E, Js·E's ∫ -u·Fs.)
+    if (a_seebeck)
+        for (int t = 0; t < sp.elements(); ++t) {
+            const int* dofs = sp.dofs(t);
+            for (int i = 0; i < per; ++i) energy -= u[std::size_t(dofs[i])] * a_Fs[std::size_t(t) * std::size_t(per) + std::size_t(i)];
+        }
     a_energy = energy;
     // The heat made: the sources' integral (F's sum) and the boundaries'
     // (not what a film exchanges with the outside).
