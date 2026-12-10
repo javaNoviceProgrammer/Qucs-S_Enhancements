@@ -2873,8 +2873,10 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
         // A 2.5D solve's: its plan's, a wavelength.
         for (const Node* p : s->model().physics()) {
             if (!p->enabled || p->type != QLatin1String("waves25")) continue;
-            const double shortest = shortestWavelength(s->model(), s->parameters().scope, study);
-            Estimate3 e = estimateWave25(s->model(), s->parameters(), *mesh->topology, *p, shortest > 0 ? shortest : 1.55e-6);
+            // (The study is the caller's model's, found in it.)
+            int atOnce = 1;
+            const double shortest = shortestWavelength(model, s->parameters().scope, study, &atOnce);
+            Estimate3 e = estimateWave25(s->model(), s->parameters(), *mesh->topology, *p, shortest > 0 ? shortest : 1.55e-6, atOnce);
             e.physics = p->tag;
             e.name = p->name();
             s->log << tr("Estimated: %1").arg(estimateText(e));

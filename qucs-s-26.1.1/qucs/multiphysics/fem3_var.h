@@ -72,6 +72,8 @@ struct SlabMode {
     std::complex<double> neff() const { return std::sqrt(beta2) / k0; }
     /// X at \a z (m), by its elements; 0 outside.
     std::complex<double> at(double z) const;
+    /// X' at \a z (m): its element's (at a node, the one below's); 0 outside.
+    std::complex<double> derivative(double z) const;
 };
 
 /// \a column's fundamental mode between \a levels (m, rising) at \a k0
@@ -120,7 +122,9 @@ bool readWave25Settings(const Model& model, const Node& physics, const Topology3
  * from. Slab-TE: ε = N² = n_r² + ∫(ε - ε_r) X² dz / ∫ X² dz, µ 1. Slab-TM:
  * ε = ∫ X² / ∫ X²/ε, µ = 1 - ∫ X'²/ε / (k0² ∫ X²) - in the reference column
  * ε µ = n_r², as N² is slab-TE's. (The plain method: each column's own
- * slab index squared, µ 1.)
+ * slab index squared, µ 1.) A lossy stack's reference mode its column's
+ * without the losses (X real): each column's N² takes its own losses, to
+ * first order - Im N² = ∫ Im ε X² dz slab-TE -, none a gain.
  */
 struct PlanReduction {
     std::vector<std::complex<double>> epsilon;   ///< by plan domain
@@ -146,7 +150,8 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
 /// A 2.5D solve over wavelengths: each one's S-matrix between the ports'
 /// first modes (as an eigenmode expansion's, the full wave's names), and,
 /// given \a nodes (order 1, of the 3D mesh), the first fed port's field
-/// there - E = X(z) E(x, y), of 1 W fed.
+/// there, of 1 W fed - slab-TE E = X(z) E(x, y); slab-TM E of H = X(z) H(x,
+/// y), its part across the layers X ε2 Ez/ε (jumping as the device's ε).
 struct Wave25Run {
     std::vector<EmeResult> results;
     std::vector<std::vector<std::array<std::complex<double>, 3>>> fields;
@@ -165,11 +170,16 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
 
 /// A 2.5D solve's unknowns, memory and time a wavelength, before it is
 /// solved: its plan's domains meshed at \a lambda (m) - each at the
-/// resolution in its column's largest index, an upper bound of its N.
-Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Node& physics, double lambda);
+/// resolution in its column's largest index, an upper bound of its N -,
+/// its memory that of \a atOnce wavelengths solved side by side.
+Estimate3 estimateWave25(const Model& model, const ParameterScope& parameters, const Topology3& topology, const Node& physics, double lambda,
+                         int atOnce = 1);
 /// The shortest wavelength (m) the Wavelength Domain steps of \a model's
-/// studies ask for (\a study's alone where given): 0 none.
-double shortestWavelength(const Model& model, const Scope& scope, const Node* study = nullptr);
+/// studies ask for (\a study's alone where given, found by its tag in a
+/// copy of its model too): a length a wavelength, else - a plain number
+/// too - a frequency in Hz, as the step reads them; 0 none. \a atOnce the
+/// most wavelengths a step solves side by side.
+double shortestWavelength(const Model& model, const Scope& scope, const Node* study = nullptr, int* atOnce = nullptr);
 
 } // namespace qucs_s::fem
 

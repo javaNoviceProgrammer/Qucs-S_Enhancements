@@ -1789,6 +1789,9 @@ QList<NodeKind> makeKinds()
                                  "as a thin layer: σ; 0; σ for one along x and z), no current across it")),
                       QStringLiteral("source=user&constitutive=epsilonr")),
               shownIf(spatial(QStringLiteral("mur"), tr("Relative permeability µr"), QString(), QStringLiteral("1")), QStringLiteral("source=user")),
+              shownIf(spatial(QStringLiteral("tandm"), tr("Magnetic loss tangent tan δm"), QString(), QStringLiteral("0"),
+                              tr("µ = µr (1 - j tan δm): a lossy permeability (a 2.5D solve's slab-TM plan of a lossy stack)")),
+                      QStringLiteral("source=user")),
               flag(QStringLiteral("electrooptic"), tr("Electro-optic (Pockels)"), false,
                    tr("Δ(1/ε)_i = Σ r_ij E_j: its material's r (the crystal's axes, turned by its orientation) or as given, E a "
                       "static field - an electrostatics' (es.Ex, es.Ey) or as given: a lithium niobate modulator's index under its "
@@ -2419,7 +2422,8 @@ QList<NodeKind> makeKinds()
             "problem in the plan (slab-TM: its permeability too), which the plane's frequency-domain wave solver solves - Hz for "
             "slab-TE, Ez for slab-TM; each wavelength's N² its own (the slab's dispersion). Its ports, PMLs and walls take the full "
             "wave's selections, so one model holds both, a study's Physics choosing; its globals the full wave's names with its own tag: "
-            "ewv.S21, ewv.S21dB, ewv.R, ewv.T, ewv.L; its field E = X(z) E(x, y) (ewv.normE...). What it does not capture: radiation "
+            "ewv.S21, ewv.S21dB, ewv.R, ewv.T, ewv.L; its field (ewv.normE...) the method's - slab-TE E = X(z) E(x, y); slab-TM H = X(z) "
+            "H(x, y), its E across the layers jumping as the device's ε does; a lossy stack's loss each column's own. What it does not capture: radiation "
             "out of the plane - into the substrate and the cladding, most of a well-made crossing's insertion loss -, so its loss is "
             "too low, and must not be quoted as the device's; stacks that change gradually in z (vertical tapers, grating couplers); "
             "coupling between slab polarizations (TE to TM, slanted sidewalls); several guiding layers (SiN over silicon) - its one "

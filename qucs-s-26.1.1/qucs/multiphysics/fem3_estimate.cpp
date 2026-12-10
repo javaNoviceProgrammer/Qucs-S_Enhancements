@@ -502,8 +502,9 @@ std::vector<Estimate3> estimate3(const Model& model, std::shared_ptr<const Mesh3
         if (p->type == QLatin1String("waves25")) {
             if (!ps) ps = evaluateParameters(model);
             if (!ps || !mesh->topology) continue;
-            const double shortest = shortestWavelength(model, ps->scope, study);
-            Estimate3 e = estimateWave25(model, *ps, *mesh->topology, *p, shortest > 0 ? shortest : 1.55e-6);
+            int atOnce = 1;
+            const double shortest = shortestWavelength(model, ps->scope, study, &atOnce);
+            Estimate3 e = estimateWave25(model, *ps, *mesh->topology, *p, shortest > 0 ? shortest : 1.55e-6, atOnce);
             e.physics = p->tag;
             e.name = p->name();
             out.push_back(e);
@@ -676,7 +677,8 @@ QString estimateText(const Estimate3& e)
              e.method != QLatin1String("direct") ? QString()
              : e.directAsked                   ? tr(" (direct asked)")
              : e.directAlone                   ? tr(" (by a direct solve alone)")
-                                               : QString());
+                                               : QString())
+        + (e.atOnce > 1 ? tr(" - %1 wavelengths at once, each its own factorization").arg(e.atOnce) : QString());
 }
 
 QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit)
@@ -697,8 +699,25 @@ QString pastTheLimit(const std::vector<Estimate3>& estimates, double limit)
     // (The memory near the unknowns' own growth, a factorization's more:
     // the share errs low.)
     const double share = limit / peak;
-    ways << tr("a coarser mesh - %1 % of the unknowns, or fewer - or fewer divisions in z (the mesh's Distribution in z)")
-                .arg(std::max(1, int(std::floor(100 * share))));
+    const int percent = std::max(1, int(std::floor(100 * share)));
+    // (A 2.5D solve past it: its plan's unknowns its elements per
+    // wavelength's, its memory its wavelengths at once - not the 3D mesh's.)
+    bool mesh3 = false, plan = false;
+    int atOnce = 1;
+    for (const Estimate3& e : estimates) {
+        if (e.bytes() <= limit) continue;
+        (e.plan ? plan : mesh3) = true;
+        if (e.plan) atOnce = std::max(atOnce, e.atOnce);
+    }
+    if (plan)
+        ways << (atOnce > 1 ? tr("fewer elements per wavelength in the 2.5D plan (its Elements per wavelength: %1 % of its unknowns, or fewer), "
+                                 "or fewer wavelengths at once (the step's Wavelengths at once: %2 now)")
+                                  .arg(percent)
+                                  .arg(atOnce)
+                            : tr("fewer elements per wavelength in the 2.5D plan (its Elements per wavelength: %1 % of its unknowns, or fewer)")
+                                  .arg(percent));
+    if (mesh3 || !plan)
+        ways << tr("a coarser mesh - %1 % of the unknowns, or fewer - or fewer divisions in z (the mesh's Distribution in z)").arg(percent);
     return tr("it would take some %1, past the limit of %2 (Multiphysics 3D > Settings): %3. fem_solve's force solves past it all the same.")
         .arg(bytesText(peak), bytesText(limit), ways.join(tr("; or ")));
 }

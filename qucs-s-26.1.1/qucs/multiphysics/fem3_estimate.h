@@ -63,6 +63,11 @@ struct Estimate3 {
     /// a magnetic field at rest. (A magnetic field at a frequency iterates
     /// when asked.)
     bool directAlone = false;
+    /// A 2.5D solve's plan: its unknowns set by its elements per wavelength,
+    /// not by the 3D mesh; \a atOnce wavelengths solved side by side, each
+    /// its own factorization (its bytes all of theirs).
+    bool plan = false;
+    int atOnce = 1;
     /// Its peak (bytes): the method's, auto's the larger of the two.
     double bytes() const;
     double seconds() const;

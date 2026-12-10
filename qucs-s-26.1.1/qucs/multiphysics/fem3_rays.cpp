@@ -45,7 +45,6 @@ namespace qucs_s::fem::detail3 {
 namespace {
 
 using cd = std::complex<double>;
-constexpr double C0 = 299792458.0;
 const double NaN = std::numeric_limits<double>::quiet_NaN();
 const double Inf = std::numeric_limits<double>::infinity();
 
