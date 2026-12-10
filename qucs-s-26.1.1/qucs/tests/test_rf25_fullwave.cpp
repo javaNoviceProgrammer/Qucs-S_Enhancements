@@ -35,6 +35,7 @@
 #include "rf25/rf25_bondwire.h"
 #include "rf25/rf25_hfss.h"
 #include "rf25/rf25_stackfile.h"
+#include "layout.h"
 #include "multiphysics/fem_sparse.h"
 
 #include <Eigen/Dense>
@@ -1726,6 +1727,51 @@ private slots:
         rf::setUpSolve(none, m, processed, rf::Mesh(), quasi, QString());
         QVERIFY(!none.loop);
         QVERIFY2(none.portsSaid.contains(QStringLiteral("One port")), qPrintable(none.portsSaid));
+    }
+
+    // Two internal ports up from the ground to one metal - a bond wire's
+    // pads, each fed from below - end the loop on that metal. Taken for two
+    // ports from that metal's plate, each end was put on the ground, no
+    // layer, and the loop went in at whatever cell was nearest: the wire's
+    // own run over its pad, its legs up from the pads out of its R.
+    void internalPortsUpFromTheGroundEndTheLoopOnTheirMetal()
+    {
+        rf::Model m = rf::Model::blank();
+        rf::Node* ports = nullptr;
+        for (rf::Node& n : m.root.children)
+            if (n.type == QStringLiteral("rf_ports")) ports = &n;
+        QVERIFY(ports != nullptr);
+        ports->children.clear();
+        for (const char* name : {"P1", "P2"}) {
+            rf::Node p = m.make(QStringLiteral("rf_internal_port"));
+            p.label = QString::fromLatin1(name);
+            p.props.insert(QStringLiteral("from"), QStringLiteral("ground"));
+            p.props.insert(QStringLiteral("to"), QStringLiteral("M1"));
+            p.props.insert(QStringLiteral("x"), QString::fromLatin1(name) == QLatin1String("P1") ? QStringLiteral("0") : QStringLiteral("90[um]"));
+            p.props.insert(QStringLiteral("y"), QStringLiteral("5[um]"));
+            ports->children.push_back(p);
+        }
+        rf::Processed processed;
+        processed.conductors << strip(-10, 0, 110, 10);
+        rf::SolveRequest quasi;
+        quasi.solver = QStringLiteral("quasi_static");
+        rf::SolveJob job;
+        rf::setUpSolve(job, m, processed, rf::Mesh(), quasi, QString());
+        QVERIFY(job.loop);
+        QCOMPARE(job.inLayer, QStringLiteral("M1"));
+        QCOMPARE(job.outLayer, QStringLiteral("M1"));
+        // (Beside an edge port on that metal, alike.)
+        rf::Node edge = m.make(QStringLiteral("rf_edge_port"));
+        edge.label = QStringLiteral("P2");
+        edge.props.insert(QStringLiteral("conductor"), QStringLiteral("M1"));
+        edge.props.insert(QStringLiteral("x"), QStringLiteral("100[um]"));
+        edge.props.insert(QStringLiteral("y"), QStringLiteral("5[um]"));
+        ports->children.back() = edge;
+        rf::SolveJob beside;
+        rf::setUpSolve(beside, m, processed, rf::Mesh(), quasi, QString());
+        QVERIFY(beside.loop);
+        QCOMPARE(beside.inLayer, QStringLiteral("M1"));
+        QCOMPARE(beside.outLayer, QStringLiteral("M1"));
     }
 
     // A via farm merged feeds its plate across its area in the full wave too
@@ -5544,6 +5590,78 @@ private slots:
                 QVERIFY2(std::abs(loop.lDc / lWire - 1) < 0.03, qPrintable(said));
             }
         }
+    }
+
+    // A model of a bond wire as the tab solves it (solveModel()): 25 µm of
+    // gold in three pieces over 1.5 mm between two pads 150 µm square of 10
+    // µm gold, each fed by an internal port up from the ground at its
+    // middle, where the wire's leg comes down too - a corner of four cells.
+    // The loop's R at direct current the full wave's at 0 Hz: its two ends
+    // on the pads, not the ground (no layer: the loop went in at the wire's
+    // own run, its legs up from the pads out of it, 10 % low), and each in
+    // the cell its leg lands on (in another of the four, the pad's sheet
+    // between them, 2.7 to 4 % high).
+    void aBondWiresLoopFromItsPadsIsTheFullWavesAtDirectCurrent()
+    {
+        const QByteArray json = R"({"format": "qucs-s rf 2.5d 1", "tree": {"type": "rf_model", "tag": "model", "label": "Model", "children": [
+            {"type": "rf_stack", "tag": "stack", "label": "Stack", "children": [
+                {"type": "rf_ground", "tag": "gnd", "label": "Ground", "properties": {"kind": "perfect"}},
+                {"type": "rf_substrate", "tag": "sub", "label": "Alumina", "properties": {"epsr": "9.8", "sigma": "0", "tand": "0", "thickness": "254[um]"}},
+                {"type": "rf_metal", "tag": "m1", "label": "M1", "properties": {"model": "sheet", "sigma": "4.1e7", "thickness": "10[um]"}},
+                {"type": "rf_cover", "tag": "cov", "label": "Cover", "properties": {"kind": "open"}}]},
+            {"type": "rf_layout", "tag": "lay", "label": "Layout", "properties": {"unit": "1[um]"}, "children": [
+                {"type": "rf_layer_map", "tag": "map", "label": "Layer map", "properties": {"rows": []}},
+                {"type": "rf_processing", "tag": "proc", "label": "Processing"},
+                {"type": "rf_shapes", "tag": "shapes", "label": "Shapes", "children": [
+                    {"type": "rf_shape", "tag": "padA", "label": "padA", "properties": {"layer": "M1", "shape": "polygon",
+                        "points": [["-75", "-75"], ["75", "-75"], ["75", "75"], ["-75", "75"]]}},
+                    {"type": "rf_shape", "tag": "padB", "label": "padB", "properties": {"layer": "M1", "shape": "polygon",
+                        "points": [["1425", "-75"], ["1575", "-75"], ["1575", "75"], ["1425", "75"]]}},
+                    {"type": "rf_bondwire", "tag": "bw", "label": "Wire", "properties": {"diameter": "25[um]", "fit": false,
+                        "from_metal": "M1", "to_metal": "M1", "height": "150[um]", "pieces": "3", "profile": "arc", "sigma": "4.1e7",
+                        "x0": "0", "y0": "0", "x1": "1.5[mm]", "y1": "0"}}]},
+                {"type": "rf_cutout", "tag": "cutout", "label": "Cutout"}]},
+            {"type": "rf_ports", "tag": "ports", "label": "Ports", "children": [
+                {"type": "rf_internal_port", "tag": "P1", "label": "P1", "properties": {"from": "ground", "to": "M1", "width": "50[um]",
+                    "height": "50[um]", "x": "0", "y": "0"}},
+                {"type": "rf_internal_port", "tag": "P2", "label": "P2", "properties": {"from": "ground", "to": "M1", "width": "50[um]",
+                    "height": "50[um]", "x": "1.5[mm]", "y": "0"}}]},
+            {"type": "rf_mesh", "tag": "mesh", "label": "Mesh", "properties": {"cells_across": "24", "maximum": "25[um]"}},
+            {"type": "rf_study", "tag": "study", "label": "Study", "properties": {"kind": "full_wave", "from": "0[GHz]", "to": "5[GHz]", "points": "2"}}]}})";
+        QString error;
+        const std::optional<rf::Model> model = rf::Model::fromJson(json, &error);
+        QVERIFY2(model.has_value(), qPrintable(error));
+        // (Its own shapes alone: the one empty cell a tab gives such a model.)
+        qucs_s::layout::Layout none;
+        qucs_s::layout::Cell top;
+        top.name = QStringLiteral("TOP");
+        none.cells << top;
+        none.topCells << 0;
+        none.byName.insert(top.name, 0);
+        rf::SolveJob loopJob;
+        rf::SolveRequest quasi;
+        quasi.solver = QStringLiteral("quasi_static");
+        quasi.loopOnly = true;
+        const rf::ModelSolution loop = rf::solveModel(loopJob, *model, none, QString(), QDir::tempPath(), quasi);
+        QVERIFY2(loop.inductance != nullptr && loop.inductance->ok(), qPrintable(loop.problem));
+        // (Its runs' layers not warned of as metal thick on narrow
+        //  conductors, whose sheet reads the full wave's L high: each a strip
+        //  the round wire's field needs, its inside the wire's own.)
+        for (const QString& w : std::as_const(loop.mesh->warnings))
+            QVERIFY2(!(w.startsWith(QStringLiteral("Wire_")) && w.contains(QStringLiteral("on conductors as narrow as"))), qPrintable(w));
+        rf::SolveJob waveJob;
+        rf::SolveRequest wave;
+        wave.solver = QStringLiteral("full_wave");
+        wave.frequencies = {0.0};
+        const rf::ModelSolution full = rf::solveModel(waveJob, *model, none, QString(), QDir::tempPath(), wave);
+        QVERIFY2(full.wave != nullptr && full.wave->ok(), qPrintable(full.problem));
+        const auto& sp = full.wave->s.at(0);
+        const Complex series = 50.0 * ((1.0 + sp.at(0).at(0)) * (1.0 + sp.at(1).at(1)) - sp.at(0).at(1) * sp.at(1).at(0)) / (2.0 * sp.at(0).at(1));
+        // (Within 1 %: the loop's ends points, a stub each to its cell's
+        //  middle, the full wave's ports the cells under them.)
+        QVERIFY2(std::abs(loop.inductance->rDc / series.real() - 1) < 0.01,
+                 qPrintable(QStringLiteral("the loop's R %1 Ohm, the full wave's at 0 Hz %2: %3")
+                                .arg(loop.inductance->rDc).arg(series.real()).arg(loop.inductance->lines.join(" | "))));
     }
 
     void aBondWireIsItsArc()
