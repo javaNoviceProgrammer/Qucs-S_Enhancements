@@ -673,9 +673,16 @@ QString setUpSolve(SolveJob& job, const Model& model, const Processed& processed
                 };
                 if (own.first == own.second) return metal(own.first);
                 const QString from = metal(own.first), to = metal(own.second);
-                if (!from.isEmpty() && (from == metal(other.first) || from == metal(other.second))) return to;
-                if (!to.isEmpty() && (to == metal(other.first) || to == metal(other.second))) return from;
-                return to.isEmpty() ? from : to;
+                // (A port up from the ground: the one metal it reaches. Two of
+                //  them reaching the same metal, each was taken for a port
+                //  from that plate, and its end put on the ground - no layer,
+                //  the loop begun at whatever cell was nearest: a bond wire's
+                //  first run over its pad, its legs up from the pads left out
+                //  and its R 10 % low.)
+                if (from.isEmpty() || to.isEmpty()) return from.isEmpty() ? to : from;
+                if (from == metal(other.first) || from == metal(other.second)) return to;
+                if (to == metal(other.first) || to == metal(other.second)) return from;
+                return to;
             };
             job.inLayer = endOn(metals.at(0), metals.at(1));
             job.outLayer = endOn(metals.at(1), metals.at(0));

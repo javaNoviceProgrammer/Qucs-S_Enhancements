@@ -4566,6 +4566,22 @@ private slots:
         const QJsonObject loop = call("rf25_inductance", {{"path", ws + "/rf/wave2.qrf25"}}, 300000);
         QVERIFY2(!failed(loop), qPrintable(text(loop)));
         QVERIFY(json(loop).toObject().value("L").toDouble() > 0);
+        // (The full wave left as it was, beside the loop: the loop taken in
+        //  its place, rf25_export said nothing was solved.)
+        const QJsonObject after = call("rf25_export", {{"path", ws + "/rf/wave2.qrf25"}, {"file", "afterloop.s2p"}}, 120000);
+        QVERIFY2(!failed(after), qPrintable(text(after)));
+        QCOMPARE(json(after).toObject().value("frequencies").toInt(), 2);
+        QVERIFY(QFileInfo::exists(ws + "/rf/afterloop.s2p"));
+        closeUnder(ws + "/rf");
+        // (The solution kept beside it of another version of it, reopened:
+        //  rf25_export says why it was not taken, not only that nothing is
+        //  solved.)
+        study->props.insert(QStringLiteral("points"), 3);
+        QVERIFY(put(ws + "/rf/wave2.qrf25", m.toJson()));
+        const QJsonObject stale = call("rf25_export", {{"path", ws + "/rf/wave2.qrf25"}, {"file", "stale.s2p"}}, 120000);
+        QVERIFY(failed(stale));
+        QVERIFY2(text(stale).contains(QStringLiteral("Nothing is solved yet")) && text(stale).contains(QStringLiteral("another version of it")),
+                 qPrintable(text(stale)));
         closeUnder(ws + "/rf");
     }
 

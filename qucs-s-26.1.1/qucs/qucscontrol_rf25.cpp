@@ -1444,10 +1444,15 @@ QJsonObject QucsControl::rf25Export(const QJsonObject& args)
         return errorResult(tr("%1 is an Equivalent circuit export: rf25_circuit fits and writes it (its 'node').").arg(node));
     const std::shared_ptr<const FullWave> wave = model->fullWave();
     const bool full = wave && wave->ok();
-    if (!full && (!model->extraction() || !model->extraction()->ok()))
-        return errorResult(model->solveProblem().isEmpty()
-                               ? tr("Nothing is solved yet: rf25_solve it first, or press Solve on its tab.")
-                               : model->solveProblem());
+    if (!full && (!model->extraction() || !model->extraction()->ok())) {
+        if (!model->solveProblem().isEmpty()) return errorResult(model->solveProblem());
+        // (A solution kept beside it and not taken: why not, as the tab says
+        //  it - a model opened after the build had changed its mesh was
+        //  "nothing solved", with no word of the solution beside it.)
+        const QString said = tr("Nothing is solved yet: rf25_solve it first, or press Solve on its tab.");
+        const QString kept = model->keptSaid();
+        return errorResult(kept.isEmpty() || model->showsKeptSolution() ? said : said + QLatin1Char(' ') + kept);
+    }
 
     // What to write: the export node named, else what the arguments say.
     RF25Doc::ExportRequest what;

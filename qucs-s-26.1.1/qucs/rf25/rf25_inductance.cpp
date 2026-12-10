@@ -1246,11 +1246,18 @@ QList<int> faceCells(const Mesh& mesh, const QList<Conductor>& conductors, const
     QList<int> cells;
     if (onLine != nullptr) *onLine = where;
     if (alongLine != nullptr) *alongLine = QPointF(0, 0);
+    // (The cell holding it, the lowest where it is on a side or a corner of
+    //  several, as a via lands on its metals (runsOf()); else the one whose
+    //  middle is nearest. Taken by the middles alone, a loop's end at a pad's
+    //  middle - a corner of four cells - went in at one of them and a bond
+    //  wire's leg drawn there came down on another, and the sheet between
+    //  them was in its R: 2.7 to 4 % over the full wave's.)
     const auto nearest = [&mesh, &reached, where, &layer] {
-        int best = -1;
+        int best = -1, holding = -1;
         double closest = 0;
         for (const int c : reached) {
             if (!layer.isEmpty() && mesh.cells.at(c).layer != layer) continue;
+            if ((holding < 0 || c < holding) && mesh.cells.at(c).outline.containsPoint(where, Qt::OddEvenFill)) holding = c;
             const QPointF d = mesh.cells.at(c).centre - where;
             const double far = d.x() * d.x() + d.y() * d.y();
             if (best < 0 || far < closest) {
@@ -1258,7 +1265,7 @@ QList<int> faceCells(const Mesh& mesh, const QList<Conductor>& conductors, const
                 closest = far;
             }
         }
-        return best;
+        return holding >= 0 ? holding : best;
     };
     // The outline edge the point is on, over every shape - of the layer
     // asked for, and facing the way asked for.

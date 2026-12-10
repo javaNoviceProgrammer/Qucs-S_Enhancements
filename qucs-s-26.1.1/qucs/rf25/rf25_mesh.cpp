@@ -3942,6 +3942,12 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
         for (auto it = narrowest.constBegin(); it != narrowest.constEnd(); ++it) {
             const Layer* metal = stack.named(it.key());
             if (metal == nullptr || metal->kind != Layer::Metal || !(metal->thickness > 0)) continue;
+            // (A bond wire's runs, none: a strip as wide as the round wire's
+            //  field outside needs, its inside the wire's own impedance in
+            //  the full wave and the loop's solve alike. Said of each of its
+            //  layers, it read as if the wire's L were 40 % high where the
+            //  two solves agreed within 0.3 %.)
+            if (metal->roundWire) continue;
             const double t = metal->thickness / perUnit, w = it.value();
             if (t < kThickForInductance * w) continue;
             const bool faces = facedMetals.contains(it.key());
