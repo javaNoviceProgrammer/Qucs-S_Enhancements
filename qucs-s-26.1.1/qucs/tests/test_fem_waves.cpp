@@ -1040,6 +1040,8 @@ private slots:
                   expected.imag(), std::abs(s11));
             QVERIFY(std::abs(s21 - expected) < 2e-3);
             QVERIFY(std::abs(s11) < 2e-3);
+            // (Its PMLs 15 mm deep, a wavelength at 20 GHz: nothing said.)
+            QVERIFY(!s.log.join(QLatin1Char('\n')).contains(QLatin1String("deepen it")));
         }
         // (PMLs of another medium behind: refused - the mode reflected at the
         // port's line as at a facet; however drawn.)
@@ -1061,22 +1063,23 @@ private slots:
         // outer edge) left out - the slab's mode read, not a PML's. Its end
         // PMLs plain air, the slab not run on into them: refused. A port on
         // PMLs alone refused.
-        auto slab = [](bool slabThroughEnds, const QString& ports) {
+        auto slab = [](bool slabThroughEnds, const QString& ports, int depth = 2) {
             return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
               "components": [{"unit": "um",
-                "geometry": [{"type": "rectangle", "name": "frame", "position": ["-2", "-3.5"], "size": ["9", "7"]},
+                "geometry": [{"type": "rectangle", "name": "frame", "position": ["-%5", "-3.5"], "size": ["%6", "7"]},
                              {"type": "rectangle", "name": "box", "position": ["0", "-2.5"], "size": ["5", "5"]},
-                             {"type": "rectangle", "name": "west", "position": ["-2", "-3.5"], "size": ["2", "7"]},
-                             {"type": "rectangle", "name": "east", "position": ["5", "-3.5"], "size": ["2", "7"]},
+                             {"type": "rectangle", "name": "west", "position": ["-%5", "-3.5"], "size": ["%5", "7"]},
+                             {"type": "rectangle", "name": "east", "position": ["5", "-3.5"], "size": ["%5", "7"]},
                              {"type": "rectangle", "name": "core", "position": ["%1", "-0.3"], "size": ["%2", "0.6"]},
                              {"type": "form union"}],
                 "materials": [{"label": "air", "n": "1", "selection": {"all": true}},
                               {"label": "glass", "n": "1.5", "selection": {"only": ["core"]}}],
                 "physics": [{"type": "waves", "tag": "ewfd", "polarization": "ez", "features": [
                   {"type": "pml", "selection": {"all": true, "except": {"box": [0, -2.5, 5, 2.5]}}} %3]}],
-                "mesh": {"size": "fine", "custom": true, "hmax": "0.08"}}],
+                "mesh": {"size": "fine", "custom": true, "hmax": "%4"}}],
               "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "193.414[THz]"}]}]})json")
-                .arg(slabThroughEnds ? QStringLiteral("-2") : QStringLiteral("0"), slabThroughEnds ? QStringLiteral("9") : QStringLiteral("5"), ports)
+                .arg(slabThroughEnds ? QString::number(-depth) : QStringLiteral("0"), slabThroughEnds ? QString::number(5 + 2 * depth) : QStringLiteral("5"), ports,
+                     QStringLiteral("0.08"), QString::number(depth), QString::number(5 + 2 * depth))
                 .toUtf8();
         };
         const QString across = QStringLiteral(R"(, {"type": "port", "name": "1", "selection": {"box": [0, -3.5, 0, 3.5]}},
@@ -1089,6 +1092,24 @@ private slots:
         qInfo("across the frame: beta/k0 %.6f %.6f, |S21| %.6f, |S11| %.2e", n1, n2, a21, a11);
         QVERIFY(n1 > 1 && n1 < 1.5 && std::abs(n1 - n2) < 1e-6);
         QVERIFY(std::abs(a21 - 1) < 1e-3 && a11 < 1e-3);
+        // (2 µm behind each port, over a wavelength: nothing said of it.)
+        QVERIFY2(!s.log.join(QLatin1Char('\n')).contains(QLatin1String("deepen it")), qPrintable(s.log.join(QLatin1Char('\n'))));
+        // 1 µm behind each, two-thirds of a wavelength: what the far PML
+        // reflects read at the ports (|S21| 0.988), said of each port once.
+        {
+            const Run shallow = run(modelOf(slab(true, across, 1)));
+            QVERIFY2(shallow.error.isEmpty(), qPrintable(shallow.error));
+            const QStringList log = shallow.solution->log;
+            int said = 0;
+            for (const QString& l : log)
+                if (l.contains(QLatin1String("deepen it"))) {
+                    qInfo("%s", qPrintable(l));
+                    QVERIFY2(l.contains(QStringLiteral("the PML behind port ")) && l.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.55 µm)")), qPrintable(l));
+                    ++said;
+                }
+            QCOMPARE(said, 2);
+            QVERIFY(std::abs(global(*shallow.solution, QStringLiteral("ewfd.S21_abs")) - 1) > 5e-3);
+        }
         // The slab ending at the ports, the PMLs behind plain air.
         const Run facet = run(modelOf(slab(false, across)));
         QVERIFY2(facet.error.contains(QLatin1String("is before a PML of another medium")), qPrintable(facet.error));

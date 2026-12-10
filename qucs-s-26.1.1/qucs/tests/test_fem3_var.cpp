@@ -522,34 +522,55 @@ private slots:
             QStringList near;
             for (const EmeResult& e : s.run.results)
                 for (const QString& w : e.warnings)
-                    if (w.contains(QLatin1String("near nought"))) near << w;
+                    if (w.contains(QStringLiteral("the plan's permittivity N² "))) near << w;
             return near;
         };
-        {
-            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), {1.5e-6, 1.55e-6, 1.6e-6});
-            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+        auto at = [&](const std::vector<double>& lambdas) {
+            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), lambdas);
+            [&] { QVERIFY2(s.run.ok(), qPrintable(s.run.error)); }();
             const QStringList near = said(s);
-            QCOMPARE(near.size(), 1);
-            qInfo("%s", qPrintable(near.front()));
-            QVERIFY(s.run.results.front().warnings.contains(near.front()));
-            QVERIFY(near.front().startsWith(QLatin1String("plan domains ")));
-            QVERIFY(near.front().contains(QStringLiteral(" over 1.5 µm to 1.6 µm")));
-            const int at = near.front().indexOf(QLatin1String("crossing it near "));
-            QVERIFY(at > 0);
-            const double crossing = near.front().mid(at + 17).section(QLatin1Char(' '), 0, 0).toDouble();
-            QVERIFY2(crossing > 1.56 && crossing < 1.575, qPrintable(near.front()));
-            // (Each of the band's N² in it: below nought, above it.)
-            QVERIFY(near.front().contains(QLatin1String("(-0.0")));
-            QVERIFY(near.front().contains(QLatin1String(" to 0.0")));
+            [&] { QCOMPARE(near.size(), 1); }();
+            qInfo("%s", near.isEmpty() ? "-" : qPrintable(near.front()));
+            [&] { QVERIFY(near.isEmpty() || s.run.results.front().warnings.contains(near.front())); }();
+            return near.isEmpty() ? QString() : near.front();
+        };
+        {
+            // Over the band, 50 nm apart: its N² range, its crossing said
+            // between the two wavelengths either side (a line through them
+            // 50 nm apart no estimate of it); its plan domains, counted from
+            // one (the wire's cladding 1 and 3).
+            const QString w = at({1.5e-6, 1.55e-6, 1.6e-6});
+            QVERIFY2(w.startsWith(QStringLiteral("plan domains 1, 3: the plan's permittivity N² near nought (-0.0")), qPrintable(w));
+            QVERIFY2(w.contains(QStringLiteral(" to 0.0")) && w.contains(QStringLiteral(" over 1.5 µm to 1.6 µm), crossing it between 1.55 µm and 1.6 µm - ")),
+                     qPrintable(w));
+        }
+        {
+            // 5 nm apart about it: its crossing near the line's (the
+            // bisection's 1.567 µm).
+            const QString w = at({1.56e-6, 1.565e-6, 1.57e-6, 1.575e-6});
+            const int i = w.indexOf(QLatin1String("crossing it near "));
+            QVERIFY2(i > 0, qPrintable(w));
+            const double crossing = w.mid(i + 17).section(QLatin1Char(' '), 0, 0).toDouble();
+            QVERIFY2(crossing > 1.565 && crossing < 1.57, qPrintable(w));
         }
         {
             // Short of the crossing: near it, no crossing said.
-            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), {1.5e-6, 1.52e-6});
-            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
-            const QStringList near = said(s);
-            QCOMPARE(near.size(), 1);
-            QVERIFY(!near.front().contains(QLatin1String("crossing")));
-            QVERIFY(near.front().contains(QStringLiteral(" over 1.5 µm to 1.52 µm")));
+            const QString w = at({1.5e-6, 1.52e-6});
+            QVERIFY2(!w.contains(QLatin1String("crossing")) && w.contains(QStringLiteral(" over 1.5 µm to 1.52 µm)")), qPrintable(w));
+        }
+        {
+            // One wavelength near: its N² at it, no band of one.
+            const QString w = at({1.3e-6, 1.4e-6, 1.45e-6});
+            QVERIFY2(w.contains(QStringLiteral("near nought (0.0")) && w.contains(QStringLiteral(" at 1.45 µm)")) && !w.contains(QLatin1String(" over ")),
+                     qPrintable(w));
+        }
+        {
+            // Crossing it with neither wavelength near (N² 0.19 and -0.087,
+            // past 1 % of n_r² either way): the crossing alone, between them -
+            // no empty band.
+            const QString w = at({1.3e-6, 1.8e-6});
+            QVERIFY2(w.contains(QStringLiteral("the plan's permittivity N² crossing nought between 1.3 µm and 1.8 µm - ")), qPrintable(w));
+            QVERIFY2(!w.contains(QLatin1String("near nought")) && !w.contains(QLatin1String("(-")), qPrintable(w));
         }
         // Power: some fed column past one, at two of three wavelengths.
         std::vector<EmeResult> results(3);
@@ -789,6 +810,31 @@ private slots:
         qInfo("|S11| %.3g", std::abs(e.S(0, 0)));
         QVERIFY(std::abs(e.S(1, 0)) > 0.999);
         QVERIFY(std::abs(e.S(0, 0)) < 1e-2);
+        // Its cladding's N² near nought: said of its plan domains outside
+        // the PMLs alone - fewer than its class's.
+        QString near;
+        for (const QString& w : e.warnings)
+            if (w.contains(QStringLiteral("the plan's permittivity N² near nought"))) near = w;
+        QVERIFY2(!near.isEmpty(), qPrintable(e.warnings.join(QLatin1Char('\n'))));
+        const QStringList saidOf = near.section(QLatin1Char(':'), 0, 0).mid(QStringLiteral("plan domains ").size()).split(QStringLiteral(", "));
+        QStringList ofClass;
+        const QRegularExpression column(QStringLiteral("^Column class \\d+ \\(plan domains ([0-9, ]+), [0-9.]+ % of the plan\\)"));
+        for (const QString& l : e.log)
+            if (const QRegularExpressionMatch mm = column.match(l); mm.hasMatch()) {
+                const QStringList ds = mm.captured(1).split(QStringLiteral(", "));
+                if (ds.contains(saidOf.front())) ofClass = ds;
+            }
+        qInfo("near nought said of plan domains %s, its class's %s", qPrintable(saidOf.join(QLatin1Char(' '))), qPrintable(ofClass.join(QLatin1Char(' '))));
+        QVERIFY(!ofClass.isEmpty());
+        for (const QString& d : saidOf) QVERIFY(ofClass.contains(d));
+        QVERIFY(saidOf.size() < ofClass.size());
+        // Its PMLs 1 µm deep behind the ports, under a wavelength: the plan's
+        // solve says so, passed on as the plan's.
+        int shallow = 0;
+        for (const QString& w : e.warnings)
+            if (w.startsWith(QStringLiteral("the plan's solve: the PML behind port ")) && w.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.55 µm)")))
+                ++shallow;
+        QVERIFY2(shallow == 2, qPrintable(e.warnings.join(QLatin1Char('\n'))));
     }
 
     /// A port half on the model's edge and half before a PML - a PML ending

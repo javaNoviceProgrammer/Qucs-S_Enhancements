@@ -2476,6 +2476,8 @@ private:
         std::vector<int> edges;     // mesh edges
         cd beta;
         bool backed = false;        // a PML behind it: its mode fed there, not absorbed (the PML takes what passes)
+        double pmlDepth = NaN;      // backed: the thinnest PML behind it, along its edges' normals (m)
+        bool shallowSaid = false;
         Eigen::VectorXcd c;         // ∫ p e N_i ds, by equation
         double out = NaN;           // a point source's power it takes (W/m)
     };
@@ -2799,6 +2801,14 @@ bool WaveProblem::setup(QString* error)
             if (on == 2 && inPml == 1) {
                 ++before;
                 if (!a_media.oneMaterial(guide, pml)) ++otherMedium;
+                // (The PML's depth along the edge's normal: its reach past
+                // the inner region on that axis.)
+                const QPointF pa = mesh.nodes[std::size_t(me.a)], pb = mesh.nodes[std::size_t(me.b)];
+                const int axis = std::abs(pb.x() - pa.x()) < std::abs(pb.y() - pa.y()) ? 0 : 1;
+                const auto& m = a_media.domains[std::size_t(pml)];
+                const double hi = m.outer[2 * axis + 1] - m.inner[2 * axis + 1], lo = m.inner[2 * axis] - m.outer[2 * axis];
+                const double depth = std::max(std::isfinite(hi) ? hi : 0.0, std::isfinite(lo) ? lo : 0.0);
+                if (depth > 0 && !(depth >= p.pmlDepth)) p.pmlDepth = depth;
             } else if (on == 1 && inPml == 0) {
                 ++edge;
             }
@@ -3731,6 +3741,16 @@ bool WaveProblem::solve(const SolveOptions& o, QString* error)
     if (!placeSources(omega, k0, F, error)) return false;
     for (Port& port : a_ports) {
         if (!portMode(port, omega, k0, error)) return false;
+        // A backed port reads, as its own, what the PML behind the other
+        // ports reflects: under a wavelength deep, some 1 % at two-thirds of
+        // one (a glass slab in air: |S21| 0.988 at 1 µm and 1.55 µm, 0.9998
+        // at 2 µm). Said once.
+        if (port.backed && !port.shallowSaid && port.pmlDepth < 2 * M_PI / k0) {
+            port.shallowSaid = true;
+            a_s.log << tr("Warning: %1: the PML behind port %2 is %3 deep, under a wavelength (%4): what it reflects is read at the ports, some "
+                          "1 % at two-thirds of a wavelength - deepen it to a wavelength or more")
+                           .arg(a_node->name(), port.name, formatQuantity(port.pmlDepth, Dim::length()), formatQuantity(2 * M_PI / k0, Dim::length()));
+        }
         if (port.backed) continue;
         std::vector<int> nz;
         for (int i = 0; i < a_neq; ++i)
