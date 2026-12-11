@@ -635,19 +635,27 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                     double kk = 0;
                     if (!indexAt(ray.domain, p, ev, locator, nn, &kk)) return false;
                     // ∇n by differences either side, one-sided where the
-                    // other is not in the domain - from two points in it,
-                    // not n at p, which on a boundary is from a point nudged
-                    // in (from points nudged in, a ray crossing between two
-                    // graded domains bent there).
+                    // other is not in the domain, to second order (a point
+                    // beyond nudged back in, from elsewhere along the
+                    // boundary, a ray crossing between two graded domains
+                    // bent there; one-sided to first order, by n'' dl).
+                    // (n at p itself: on the boundary read at p, in or on
+                    // the domain; else - p not the domain's - first order
+                    // from the two points beyond it.)
                     const double dl = 1e-3 * h;
+                    double atP = 0;
+                    int pIn = -1;   // whether p is in or on the domain, once asked
                     auto slope = [&](QPointF du) {
                         double up = 0, down = 0, far = 0;
                         const bool hasUp = indexAt(ray.domain, p + du, ev, locator, &up, &kk, true);
                         const bool hasDown = indexAt(ray.domain, p - du, ev, locator, &down, &kk, true);
                         if (hasUp && hasDown) return (up - down) / (2 * dl);
-                        if (hasUp && indexAt(ray.domain, p + du * 2, ev, locator, &far, &kk, true)) return (far - up) / dl;
-                        if (hasDown && indexAt(ray.domain, p - du * 2, ev, locator, &far, &kk, true)) return (down - far) / dl;
-                        return 0.0;
+                        const double sign = hasUp ? 1 : -1;
+                        const double near1 = hasUp ? up : down;
+                        if (!(hasUp || hasDown) || !indexAt(ray.domain, p + du * (2 * sign), ev, locator, &far, &kk, true)) return 0.0;
+                        if (pIn < 0) pIn = indexAt(ray.domain, p, ev, locator, &atP, &kk, true) ? 1 : 0;
+                        if (pIn == 1) return sign * (-3 * atP + 4 * near1 - far) / (2 * dl);
+                        return sign * (far - near1) / dl;
                     };
                     *grad = QPointF(slope(QPointF(dl, 0)), slope(QPointF(0, dl)));
                     return true;
@@ -691,6 +699,9 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                     if (!(hb.segment >= 0 && hb.s <= most * cl)) hb = Hit();
                     return hb;
                 };
+                // (The step: h, halved where a landing is not found, doubled
+                // back after each step taken.)
+                double hs = h;
                 for (int step = 0; step < 1000000; ++step) {
                     // (A million steps a segment, five lookups each: asked
                     // whether to stop as it goes - a trace that did not end
@@ -699,7 +710,7 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                         lost = true;
                         break;
                     }
-                    const Step full = rk4(r, T, h);
+                    const Step full = rk4(r, T, hs);
                     if (!full.ok) {
                         lost = true;
                         break;
@@ -726,7 +737,7 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                         Step part;
                         Hit hp = h2;
                         for (int round = 0; round < 6; ++round) {
-                            const Step tryStep = rk4(r, T, f * h);
+                            const Step tryStep = rk4(r, T, f * hs);
                             if (!tryStep.ok) break;
                             const Hit h3 = boundaryOn(tryStep.r, 2);
                             if (h3.segment < 0) break;
@@ -738,35 +749,51 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                         }
                         QPointF end;
                         double length = 0;
+                        bool retry = false;
                         if (part.ok) {
-                            const Step last = rk4(r, T, f * h);
+                            const Step last = rk4(r, T, f * hs);
                             if (last.ok) part = last;
                             const QPointF c = part.r - r;
                             end = r + c / norm(c) * std::min(hp.s, norm(c));
                             ray.opl += part.opl;
-                            length = f * h;
+                            length = f * hs;
                             dEnd = part.T / norm(part.T);
+                        } else if (hs > 1e-6 * h) {
+                            // (Not found: its chord met a corner its curve
+                            // passes - the chord on the curve's inner side, a
+                            // corner in between - and the step is taken again
+                            // at half its length, the chord nearer the curve
+                            // by four, until it meets the corner no more or a
+                            // boundary the curve does cross. Cut along the
+                            // chord, the ray was put on a boundary it never
+                            // reached.)
+                            hs /= 2;
+                            retry = true;
                         } else {
-                            // (Not found: cut along the chord, as a step of
-                            // a straight line.)
+                            // (Still not found, the step a millionth of h:
+                            // cut along the chord, as a step of a straight
+                            // line.)
                             end = r + chord / clen * h2.s;
                             ray.opl += full.opl * (h2.s / clen);
                             length = h2.s;
                             dEnd = chord / clen;
                             hp = h2;
                         }
-                        const double seg = norm(end - r);
-                        if (alpha > 0) {
-                            depositAlong(r, end, ray.ps + ray.pp, alpha, deposit, locator);
-                            const double keep = std::exp(-alpha * seg);
-                            ray.ps *= keep;
-                            ray.pp *= keep;
+                        if (!retry) {
+                            const double seg = norm(end - r);
+                            if (alpha > 0) {
+                                depositAlong(r, end, ray.ps + ray.pp, alpha, deposit, locator);
+                                const double keep = std::exp(-alpha * seg);
+                                ray.ps *= keep;
+                                ray.pp *= keep;
+                            }
+                            travelled += length;
+                            r = end;
+                            hit = hp;
+                            crossed = true;
+                            break;
                         }
-                        travelled += length;
-                        r = end;
-                        hit = hp;
-                        crossed = true;
-                        break;
+                        continue;
                     }
                     if (alpha > 0) {
                         depositAlong(r, full.r, ray.ps + ray.pp, alpha, deposit, locator);
@@ -775,9 +802,10 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                         ray.pp *= keep;
                     }
                     ray.opl += full.opl;
-                    travelled += h;
+                    travelled += hs;
                     r = full.r;
                     T = full.T;
+                    hs = std::min(h, 2 * hs);
                     if (step % 16 == 0) path.points.push_back({r.x(), r.y(), ray.ps + ray.pp, ray.opl});
                     if (ray.length + travelled >= a_maxLength || ray.ps + ray.pp <= floor) break;
                 }
@@ -787,7 +815,15 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                     status = 3;
                     break;
                 }
-                if (!crossed) continue;
+                if (!crossed) {
+                    // (Its length counted for a segment that ends short of a
+                    // boundary too, as in 3D: not counted, a ray past every
+                    // boundary - outside the mesh, or along one unseen -
+                    // went on a million steps at a time without end, its
+                    // longest path never reached.)
+                    ray.length += travelled;
+                    continue;
+                }
             }
             ray.length += travelled;
             path.points.push_back({ray.p.x(), ray.p.y(), ray.ps + ray.pp, ray.opl});

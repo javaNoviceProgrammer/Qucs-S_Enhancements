@@ -1808,9 +1808,12 @@ private slots:
         QVERIFY(!doc->cancelButton()->isVisible());
     }
 
-    // Closed while it solves, at once: the graded-index lens with its air's
-    // corner at -4e-300 for -4 traces for minutes - its trace deaf to a stop,
-    // and the tab's close waiting for it with no end, the window frozen.
+    // Closed while it solves, at once: a graded-index trace of seconds - the
+    // lens's rod mirrored all round, its beam inside it, 7 rays of some 2e6
+    // steps each (its air's corner at -4e-300 for -4 did that until a ray
+    // past a boundary unseen was traced to its end) - its trace deaf to a
+    // stop, and the tab's close waiting for it with no end, the window
+    // frozen.
     // Now the trace asks, and a job that does not
     // is waited for 2 s, then left to end on its own.
     void closedWhileItTraces()
@@ -1820,8 +1823,14 @@ private slots:
         QVERIFY(f.open(QIODevice::ReadOnly));
         QByteArray json = f.readAll();
         f.close();
-        QVERIFY(json.contains(R"x("-4"])x"));
-        json.replace(R"x("-4"])x", R"x("(-4)*1e-300"])x");
+        for (const auto& [from, to] : {std::pair<QByteArray, QByteArray>{R"x({"type": "coating", "label": "Coated faces")x", R"x({"type": "mirror", "label": "Mirrored faces")x"},
+                                       {R"x("start": ["-3", "-1.2"], "end": ["-3", "1.2"])x", R"x("start": ["1", "-1.2"], "end": ["1", "1.2"])x"},
+                                       {R"x("reflections": false,)x", R"x("reflections": false, "maxinteractions": 100000,)x"},
+                                       {R"x("count": 13)x", R"x("count": 7)x"},
+                                       {R"x("hmax": "0.2")x", R"x("hmax": "0.1")x"}}) {
+            QVERIFY2(json.count(from) == 1, from.constData());
+            json.replace(from, to);
+        }
         QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
         f.write(json);
         f.close();

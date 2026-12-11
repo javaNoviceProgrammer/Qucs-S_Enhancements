@@ -617,6 +617,95 @@ private slots:
         }
     }
 
+    /// n = 1.5 + 20 y/m, a ray along x bending in y on its catenary, past
+    /// four small blocks of the same medium (the whole height), each one's
+    /// corner toward the ray 1e-8 m beyond it at x 3, 4.5, 6 and 7.5 mm, its
+    /// faces behind the corner: the ray passes them all. A step's chord on
+    /// the curve's inner side, up to κh²/8 from it, one spanning a corner
+    /// meets the block's floor, the curve does not, and no landing is found:
+    /// the step taken again at half its length until its chord passes the
+    /// corner too. (Cut along the chord, the ray was put on a face it never
+    /// reached.)
+    void aRayPassesACornerItsChordClips()
+    {
+        const double n0 = 1.5, g = 20, gap = 1e-8;   // 1/m, m
+        auto catenary = [&](double x) { return n0 / g * (std::cosh(g * (x - 0.5e-3) / n0) - 1); };
+        Model m = model3d(1);
+        addBox(m, QStringLiteral("block"), 0, 10, -5, 5, -2, 2);
+        QStringList all = {QStringLiteral("block")};
+        for (double xc : {3.0, 4.5, 6.0, 7.5}) {
+            const double yc = catenary(xc * 1e-3) * 1e3 + gap * 1e3;
+            const QString name = QStringLiteral("o%1").arg(int(xc * 10));
+            addBox(m, name, xc - 0.5, xc, yc, yc + 0.5, -2, 2);
+            all << name;
+        }
+        addMaterial(m, QStringLiteral("Glass"), n0, all);
+        const QString tag = addRays(m);
+        Node medium = m.make(QStringLiteral("rays/medium"));
+        medium.props.insert(QStringLiteral("selection"), objects(all));
+        medium.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+        medium.props.insert(QStringLiteral("n"), QStringLiteral("%1 + %2[1/m]*y").arg(num(n0), num(g)));
+        m.add(tag, medium);
+        addBeam(m, tag, triple(0.5, 0, 0), triple(1, 0, 0));
+        addDetector(m, tag, QStringLiteral("end"), plane("x", 10));
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Solution3& sol = sv.s();
+        const double x = 9.5e-3, y = catenary(10e-3), opl = n0 * (x / 2 + n0 / (4 * g) * std::sinh(2 * g * x / n0));
+        const double got = global(sol, tag + QStringLiteral(".y_end")), gotOpl = global(sol, tag + QStringLiteral(".opl_end"));
+        qInfo("past the corners: %g at the far face, bent %.12g mm (catenary %.12g mm), its optical path %.12g mm (%.12g)",
+              global(sol, tag + QStringLiteral(".N_end")), got * 1e3, y * 1e3, gotOpl * 1e3, opl * 1e3);
+        QCOMPARE(global(sol, tag + QStringLiteral(".N_end")), 1.0);
+        QVERIFY(std::abs(got - y) < 1e-11);
+        QVERIFY(std::abs(gotOpl - opl) < 1e-11);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".z_end"))) < 1e-12);
+    }
+
+    /// n = √(n0² + a z), n itself curved (n'' = -a²/4n³): a ray set off
+    /// along x keeps n cos θ = n0 - the parabola z = a Δx²/(4 n0²), its
+    /// optical path n0 Δx + a² Δx³/(12 n0³). The block whole, and in two at
+    /// x 2 mm and at z 0.3 mm (across the gradient): n's gradient on the
+    /// face one-sided where the other side is not the domain - to second
+    /// order (to first, 2e-11 m off at the far face).
+    void aCurvedGradedIndexAcrossSplits()
+    {
+        const double n0 = 1.5, a = 600;   // 1/m
+        for (const char* split : {"none", "x", "z"}) {
+            Model m = model3d(0.5);
+            QStringList all;
+            if (qstrcmp(split, "none") == 0) {
+                addBox(m, QStringLiteral("b"), 0, 4, -2, 2, -1, 5);
+                all = {QStringLiteral("b")};
+            } else if (qstrcmp(split, "x") == 0) {
+                addBox(m, QStringLiteral("a"), 0, 2, -2, 2, -1, 5);
+                addBox(m, QStringLiteral("b"), 2, 4, -2, 2, -1, 5);
+                all = {QStringLiteral("a"), QStringLiteral("b")};
+            } else {
+                addBox(m, QStringLiteral("a"), 0, 4, -2, 2, -1, 0.3);
+                addBox(m, QStringLiteral("b"), 0, 4, -2, 2, 0.3, 5);
+                all = {QStringLiteral("a"), QStringLiteral("b")};
+            }
+            addMaterial(m, QStringLiteral("Glass"), n0, all);
+            const QString tag = addRays(m);
+            Node medium = m.make(QStringLiteral("rays/medium"));
+            medium.props.insert(QStringLiteral("selection"), objects(all));
+            medium.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+            medium.props.insert(QStringLiteral("n"), QStringLiteral("sqrt(2.25 + %1[1/m]*z)").arg(num(a)));
+            m.add(tag, medium);
+            addBeam(m, tag, triple(0.5, 0, 0), triple(1, 0, 0));
+            addDetector(m, tag, QStringLiteral("end"), plane("x", 4));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Solution3& sol = sv.s();
+            const double dx = 3.5e-3, z = a * dx * dx / (4 * n0 * n0), opl = n0 * dx + a * a * dx * dx * dx / (12 * n0 * n0 * n0);
+            const double got = global(sol, tag + QStringLiteral(".z_end")), gotOpl = global(sol, tag + QStringLiteral(".opl_end"));
+            qInfo("split %s: bent %.12g mm (parabola %.12g mm), its optical path %.12g mm (%.12g)", split, got * 1e3, z * 1e3, gotOpl * 1e3, opl * 1e3);
+            QCOMPARE(global(sol, tag + QStringLiteral(".N_end")), 1.0);
+            QVERIFY(std::abs(got - z) < 3e-12);
+            QVERIFY(std::abs(gotOpl - opl) < 3e-12);
+        }
+    }
+
     /// A point in a cube's middle shining every way: a sixth of its power
     /// on each face; a cone of 30° about x on the +x face alone, its rays
     /// within its circle.
