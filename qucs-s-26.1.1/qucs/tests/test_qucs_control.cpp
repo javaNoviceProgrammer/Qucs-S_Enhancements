@@ -3549,8 +3549,13 @@ private slots:
             // (Opened by the call itself, which waits for the shapes its
             //  layout gives: on a model just opened it drew every layer
             //  without end, "Its layout is not read yet", and right only
-            //  when called again.)
-            const QJsonObject drawn = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_stack.pdf"}});
+            //  when called again. Its shapes held back a moment, as a large
+            //  layout's take theirs: a wait for the layout alone is not
+            //  enough.)
+            RF25Doc::holdPreparing(true);
+            QTimer::singleShot(600, [] { RF25Doc::holdPreparing(false); });
+            const QJsonObject drawn = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_stack.pdf"}}, 60000);
+            RF25Doc::holdPreparing(false);
             QVERIFY2(!failed(drawn), qPrintable(text(drawn)));
             const QString notes = QJsonDocument(json(drawn).toObject().value("notes").toArray()).toJson();
             QVERIFY2(notes.contains(substrate + QStringLiteral(" drawn as there only inside its shapes")) && !notes.contains(QLatin1String("not read yet")),

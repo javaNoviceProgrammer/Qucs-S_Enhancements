@@ -386,7 +386,11 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
     // kLegible points. (No thinner than a line of small print, a layer of 1
     // µm put its words, "there only inside its shapes" among them, on one
     // line of a few points.) Where the page has no room for all those, each
-    // as much thinner, none thinner than a line of small print.
+    // thinner by one share, none thinner than a line of small print - the
+    // share that fills the page with them. (Each scaled to the page alone,
+    // those then raised back to a line of small print took room no other
+    // gave: on 122 rows with long words the rows ran 157 points past the
+    // header, off the page.)
     const double thinnest = std::min(7.0, drawH / std::max(1, n));
     QList<double> floors;
     double floorsTotal = 0;
@@ -394,8 +398,20 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
         floors << std::max(thinnest, double(packedLines(b.words, kLegible, rw - 4).size()) * kLineShare * kLegible + 1);
         floorsTotal += floors.last();
     }
-    if (floorsTotal > drawH)
-        for (double& f : floors) f = std::max(thinnest, f * drawH / floorsTotal);
+    if (floorsTotal > drawH) {
+        // (n of the thinnest fit, so some share does.)
+        const auto sharedTotal = [&](double share) {
+            double t = 0;
+            for (const double f : std::as_const(floors)) t += std::max(thinnest, f * share);
+            return t;
+        };
+        double lo = 0, hi = 1;
+        for (int i = 0; i < 60; ++i) {
+            const double mid = (lo + hi) / 2;
+            (sharedTotal(mid) <= drawH ? lo : hi) = mid;
+        }
+        for (double& f : floors) f = std::max(thinnest, f * lo);
+    }
     const auto heightOf = [&](int i, double k) {
         const StackDrawing::Band& b = d.bands.at(i);
         return std::max(floors.at(i), k * std::cbrt(std::max(0.0, (b.z1 - b.z0) * 1e6)));

@@ -101,6 +101,17 @@ void checkSheet(const StackDrawing& d, const StackSheet& s)
         }
         for (const StackSheet::Shape& sh : s.pages.at(p).shapes) QVERIFY2(page.contains(sh.rect), qPrintable(sh.name));
     }
+    // The layers' rows on the page, under its title and what is said under
+    // it.
+    const qsizetype header = d.anyEnded() ? 3 : 2;
+    QVERIFY(s.pages.first().texts.size() > header);
+    for (int i = 0; i < d.bands.size(); ++i) {
+        const QRectF& rows = s.bandRects.at(i);
+        QVERIFY2(page.contains(rows), qPrintable(d.bands.at(i).name));
+        for (qsizetype h = 0; h < header; ++h)
+            QVERIFY2(rows.top() >= s.pages.first().texts.at(h).rect.bottom() - 1e-6,
+                     qPrintable(QStringLiteral("%1's rows at %2, over \"%3\"").arg(d.bands.at(i).name).arg(rows.top()).arg(s.pages.first().texts.at(h).text)));
+    }
     // Each box spans its z, and a via stands between the metals it joins.
     int boxes = 0;
     for (const StackSheet::Shape& sh : s.pages.first().shapes) {
@@ -112,15 +123,22 @@ void checkSheet(const StackDrawing& d, const StackSheet& s)
     }
     QCOMPARE(boxes, d.boxes.size());
     // What each layer is, said within its rows (a line of each word there,
-    // or the words packed into lines across).
+    // or the words packed into lines across, those lines as tall as the
+    // rows hold, a line and a quarter each, where they need be no smaller
+    // than the smallest size).
     for (int i = 0; i < d.bands.size(); ++i) {
         const QString one = d.bands.at(i).words.join(QStringLiteral(", ")), lines = d.bands.at(i).words.join(QLatin1Char('\n'));
-        bool found = false;
+        const QRectF& rows = s.bandRects.at(i);
+        const StackSheet::Text* said = nullptr;
         for (const StackSheet::Text& t : s.pages.first().texts)
-            found = found
-                    || ((t.text == lines || QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(", ")) == one)
-                        && near(t.rect.top(), s.bandRects.at(i).top(), 1e-6) && near(t.rect.height(), s.bandRects.at(i).height(), 1e-6));
-        QVERIFY2(found, qPrintable(one));
+            if ((t.text == lines || QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(", ")) == one) && near(t.rect.top(), rows.top(), 1e-6)
+                && near(t.rect.height(), rows.height(), 1e-6))
+                said = &t;
+        QVERIFY2(said != nullptr, qPrintable(one));
+        if (rows.height() < d.bands.at(i).words.size() * 9.5 + 1 && said->points > 3.5 + 1e-9) {
+            const double tall = double(said->text.count(QLatin1Char('\n')) + 1) * 1.25 * said->points;
+            QVERIFY2(tall <= rows.height() + 1e-6, qPrintable(QStringLiteral("%1: lines %2 points tall in rows of %3").arg(one).arg(tall).arg(rows.height())));
+        }
     }
 }
 
@@ -315,6 +333,19 @@ void TestRf25StackDrawing::aTallStackPutsItsKeyApart()
                         [](const StackSheet::Text& t) { return t.text == QLatin1String("Foot. Page 2 of 2."); }));
     QVERIFY(std::none_of(s.pages.first().texts.cbegin(), s.pages.first().texts.cend(),
                          [](const StackSheet::Text& t) { return t.text.startsWith(QLatin1String("M60: t=")); }));
+    // The same with long names, every fourth dielectric's and every one's:
+    // the rows on the page, under its header. (Each layer's room for its
+    // words scaled to the page alone, those raised back to a line of small
+    // print, the rows ran 101 and 157 points past the header.)
+    for (const int every : {4, 1}) {
+        QStringList named = layers;
+        for (int i = every; i <= 60; i += every)
+            named.replaceInStrings(QStringLiteral(R"("label": "D%1")").arg(i),
+                                   QStringLiteral(R"("label": "TheOxideBetweenTheTwoMetalLayersNumber%1")").arg(i));
+        const StackDrawing longer = stackDrawingOf(modelOf(named.join(QStringLiteral(",\n"))));
+        QVERIFY2(longer.ok(), qPrintable(longer.problems.join(QLatin1Char(' '))));
+        checkSheet(longer, stackSheetOf(longer, kA4, QStringLiteral("Foot.")));
+    }
 }
 
 // A layer that ends - a dielectric the layout gives shapes, there only
