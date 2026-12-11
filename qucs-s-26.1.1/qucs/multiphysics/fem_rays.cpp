@@ -753,6 +753,19 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                         if (part.ok) {
                             const Step last = rk4(r, T, f * hs);
                             if (last.ok) part = last;
+                            // (Found only where the step's own chord meets a
+                            // boundary at its end: the rounds swinging between
+                            // two - a corner's face the chord meets, a boundary
+                            // beyond it its extension does - the last of them
+                            // ended short of both, and the ray, put there, went
+                            // on as past the one it never reached.)
+                            const Hit hv = boundaryOn(part.r, 1 + 1e-6);
+                            if (hv.segment >= 0 && hv.s >= (1 - 1e-6) * norm(part.r - r))
+                                hp = hv;
+                            else
+                                part = Step();
+                        }
+                        if (part.ok) {
                             const QPointF c = part.r - r;
                             end = r + c / norm(c) * std::min(hp.s, norm(c));
                             ray.opl += part.opl;
