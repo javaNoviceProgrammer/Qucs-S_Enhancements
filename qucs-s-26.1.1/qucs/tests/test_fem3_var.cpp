@@ -545,6 +545,11 @@ private slots:
                      qPrintable(w));
         }
         {
+            // The same wavelengths given out of order: said as in order.
+            const QString w = at({1.6e-6, 1.5e-6, 1.55e-6});
+            QVERIFY2(w.contains(QStringLiteral(" over 1.5 µm to 1.6 µm), crossing it between 1.55 µm and 1.6 µm - ")), qPrintable(w));
+        }
+        {
             // 5 nm apart about it: its crossing near the line's (the
             // bisection's 1.567 µm).
             const QString w = at({1.56e-6, 1.565e-6, 1.57e-6, 1.575e-6});
@@ -773,9 +778,10 @@ private slots:
     /// waveguide's (β/k0 port 1's), not one of the PMLs'.
     void aPortLeavesOutFacesBetweenPmls()
     {
+        auto build = [&](bool coreRunsOn) {
         Model m = model3d(0.6);
         addBox(m, QStringLiteral("ox"), 0, 3, -1.5, 1.5, -1.2, 1.42);
-        addBox(m, QStringLiteral("core"), -1, 4, -0.25, 0.25, 0, 0.22);
+        addBox(m, QStringLiteral("core"), coreRunsOn ? -1 : 0, coreRunsOn ? 4 : 3, -0.25, 0.25, 0, 0.22);
         addBox(m, QStringLiteral("pmlW"), -1, 0, -1.5, 1.5, -1.2, 1.42);
         addBox(m, QStringLiteral("pmlE"), 3, 4, -1.5, 1.5, -1.2, 1.42);
         addBox(m, QStringLiteral("pmlN"), -1, 3, 1.5, 2, -1.2, 1.42);
@@ -795,6 +801,9 @@ private slots:
         Node pml = m.make(QStringLiteral("waves25/pml"));
         pml.props.insert(QStringLiteral("selection"), objects(pmls));
         m.add(tag, pml);
+        return m;
+        };
+        Model m = build(true);
         const Solved s = solve(m, {1.55e-6});
         QVERIFY2(s.error.isEmpty() && s.run.ok(), qPrintable(s.error + s.run.error));
         QCOMPARE(s.settings.ports[0].betweenPmls, 0);
@@ -835,6 +844,25 @@ private slots:
             if (w.startsWith(QStringLiteral("the plan's solve: the PML behind port ")) && w.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.55 µm)")))
                 ++shallow;
         QVERIFY2(shallow == 2, qPrintable(e.warnings.join(QLatin1Char('\n'))));
+        // Over three wavelengths, given out of order, the PMLs under each:
+        // said once a port, as at the longest - the plan's warnings from its
+        // longest wavelength's solve alone.
+        {
+            const Solved s3 = solve(m, {1.5e-6, 1.6e-6, 1.55e-6});
+            QVERIFY2(s3.error.isEmpty() && s3.run.ok(), qPrintable(s3.error + s3.run.error));
+            QStringList said3;
+            for (const QString& w : s3.run.results.front().warnings)
+                if (w.startsWith(QStringLiteral("the plan's solve: the PML behind port "))) said3 << w;
+            QVERIFY2(said3.size() == 2, qPrintable(said3.join(QLatin1Char('\n'))));
+            for (const QString& w : said3) QVERIFY2(w.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.6 µm)")), qPrintable(w));
+        }
+        // The core stopping at the ports, the PMLs behind plain oxide:
+        // refused at the plan's solve, its wavelength said once.
+        {
+            const Solved facet = solve(build(false), {1.55e-6});
+            const QString err = facet.error + facet.run.error;
+            QVERIFY2(err.contains(QStringLiteral("is before a PML of another medium on ")) && err.count(QStringLiteral("1.55 µm")) == 1, qPrintable(err));
+        }
     }
 
     /// A port half on the model's edge and half before a PML - a PML ending
