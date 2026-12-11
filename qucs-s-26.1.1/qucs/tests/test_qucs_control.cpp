@@ -3546,16 +3546,15 @@ private slots:
             QVERIFY(f.open(QIODevice::WriteOnly) && f.write(ended.toJson()) > 0);
             f.close();
             const QString endedModel = ws + "/stackfiles/ended.qrf25";
-            QVERIFY(!failed(call("open_document", {{"path", endedModel}})));
-            auto* endedDoc = dynamic_cast<RF25Doc*>(app->getDoc());
-            QVERIFY(endedDoc != nullptr && endedDoc->waitForLayout(60000));
-            // (Its layout processed too, which gives the substrate's shapes:
-            //  read alone, a loaded machine drew it before they were there.)
-            QTRY_VERIFY_WITH_TIMEOUT(endedDoc->processed() != nullptr && !endedDoc->isPreparing(), 60000);
+            // (Opened by the call itself, which waits for the shapes its
+            //  layout gives: on a model just opened it drew every layer
+            //  without end, "Its layout is not read yet", and right only
+            //  when called again.)
             const QJsonObject drawn = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_stack.pdf"}});
             QVERIFY2(!failed(drawn), qPrintable(text(drawn)));
             const QString notes = QJsonDocument(json(drawn).toObject().value("notes").toArray()).toJson();
-            QVERIFY2(notes.contains(substrate + QStringLiteral(" drawn as there only inside its shapes")), qPrintable(notes));
+            QVERIFY2(notes.contains(substrate + QStringLiteral(" drawn as there only inside its shapes")) && !notes.contains(QLatin1String("not read yet")),
+                     qPrintable(notes));
             const QJsonObject flat = call("rf25_stack_export", {{"path", endedModel}, {"file", "ended_flat.pdf"}, {"extents", false}});
             QVERIFY2(!failed(flat), qPrintable(text(flat)));
             const QString flatNotes = QJsonDocument(json(flat).toObject().value("notes").toArray()).toJson();

@@ -1594,6 +1594,10 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
         // taken in the cell holding it - across the corner from the leg's,
         // and the pad's sheet between them in the loop's R: a 50 µm wire
         // turned 10 degrees 7.5 % over the full wave's, turned 30 2.4 %.
+        // (In the cell a via lands on already - a pad's middle on a corner
+        //  of four cells, the lowest of them the landing -: in at it, and
+        //  said so too.)
+        if (face.size() == 1 && alongLine != nullptr && *alongLine == QPointF(0, 0) && landed.contains(face.first())) *toLanding = true;
         if (face.size() == 1 && alongLine != nullptr && *alongLine == QPointF(0, 0) && !landed.contains(face.first())) {
             const QString& on = mesh.cells.at(face.first()).layer;
             const double hair = 2 * kBooleanGrid;
@@ -1626,11 +1630,11 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
                                 .arg(end).arg(at.x(), 0, 'g', 6).arg(at.y(), 0, 'g', 6);
             return out;
         }
-        // (Beside a via's landing, in at that cell, not the one holding it:
-        //  said as such.)
+        // (In or beside a via's landing, in at that cell, not the one
+        //  nearest: said as such.)
         if (place == PortPlace::Inside && landing)
-            out.lines << tr("%1, at %2, %3 µm, is inside a conductor, on none of its edges, and on a side or corner of the cell "
-                            "a via lands on: the current goes in at that cell.")
+            out.lines << tr("%1, at %2, %3 µm, is inside a conductor, on none of its edges, in or beside the cell a via lands "
+                            "on: the current goes in at that cell.")
                              .arg(end).arg(at.x(), 0, 'g', 6).arg(at.y(), 0, 'g', 6);
         else if (place == PortPlace::Inside)
             out.lines << tr("%1, at %2, %3 µm, is inside a conductor, on none of its edges: the current goes in at the one "

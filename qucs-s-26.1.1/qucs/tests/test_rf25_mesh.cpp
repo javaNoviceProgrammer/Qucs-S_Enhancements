@@ -350,8 +350,11 @@ private slots:
     // A part far narrower than its own conductor - a spike 10 nm wide and
     // 50 µm tall on a strip 200 by 20 µm, as a Boolean operation or an
     // import leaves one - sets the cells of the whole mesh: said, with where
-    // it is. The strip alone, and a pad with a feed some tens of times
-    // narrower drawn with it, say nothing of it.
+    // it is, how wide it is and how wide its conductor - its widest part,
+    // 20 µm, not the shape's width as one (15.7 µm, the spike's sides in its
+    // perimeter). A needle - the spike, one of its corners simplified away
+    // - said as across at its middle. The strip alone, and a pad with a feed
+    // some tens of times narrower drawn with it, say nothing of it.
     void aSliverThatSetsTheMeshIsSaidWithWhereItIs()
     {
         rf::Model m = stacked();
@@ -363,8 +366,15 @@ private slots:
         spiked.outline = QPolygonF({QPointF(0, 0), QPointF(200, 0), QPointF(200, 20), QPointF(100.01, 20), QPointF(100.01, 70),
                                     QPointF(100, 70), QPointF(100, 20), QPointF(0, 20)});
         const rf::Mesh spike = rf::meshOf({spiked}, how, stack, 1e9);
-        QVERIFY2(says(spike.warnings, "times narrower than its conductor") && says(spike.warnings, "x 100 to 100.01, y 20 to 70 "),
+        // (Words of no "µ": says() takes them as Latin-1.)
+        QVERIFY2(says(spike.warnings, "The narrowest part, 0.01 ") && says(spike.warnings, " across in x 100 to 100.01, y 20 to 70 ")
+                     && says(spike.warnings, " on M1, is 2000 times narrower than its conductor (20 "),
                  qPrintable(spike.warnings.join(" | ")));
+        rf::Conductor needled = spiked;
+        needled.outline.remove(4);   // (100.01, 70)
+        const rf::Mesh needle = rf::meshOf({needled}, how, stack, 1e9);
+        QVERIFY2(says(needle.warnings, " across at its middle in x 100 to 100.01, y 20 to 70 ") && says(needle.warnings, "its conductor (20 "),
+                 qPrintable(needle.warnings.join(" | ")));
         const rf::Mesh plain = rf::meshOf({on(QStringLiteral("M1"), 0, 0, 200, 20)}, how, stack, 1e9);
         QVERIFY2(!says(plain.warnings, "times narrower"), qPrintable(plain.warnings.join(" | ")));
         rf::Conductor fed;

@@ -5752,9 +5752,9 @@ private slots:
 
     // A loop's end inside a pad on a side or corner of the cell a via lands
     // on, to within the layout's grid, goes in at that cell - of its own
-    // layer, not the one the via comes up from - and says so; half a
-    // micrometre into the cell across the corner, at that one, the pad's
-    // sheet between them in its R. (On the corner a nanometre off it, the
+    // layer, not the one the via comes up from - and says so, as an end in
+    // that cell does; half a micrometre into the cell across the corner, at
+    // that one, the pad's sheet between them in its R. (On the corner a nanometre off it, the
     // end was taken in the cell holding it: a bond wire's loop 7.5 % over
     // the full wave's, aTurnedBondWireIsSolvedAsAnyTurnedOne.)
     void aLoopsEndBesideAViaGoesInWhereItLands()
@@ -5796,11 +5796,20 @@ private slots:
                                      .arg(layer).arg(in.rDc).arg(at.rDc).arg(across.rDc).arg(past.rDc);
             QVERIFY2(std::abs(at.rDc / in.rDc - 1) < 1e-4 && std::abs(across.rDc / in.rDc - 1) < 1e-4, qPrintable(said));
             QVERIFY2(past.rDc > 1.5 * in.rDc, qPrintable(said));
-            QVERIFY2(says(across.lines, "on a side or corner of the cell a via lands on: the current goes in at that cell"),
-                     qPrintable(across.lines.join(" | ")));
-            QVERIFY2(says(past.lines, "is inside a conductor, on none of its edges: the current goes in at the one cell nearest"),
+            // (Each end's own line: the start, in the via's cell on the
+            //  other layer, a landing too.)
+            const auto endSays = [](const rf::Inductance& loop, const QString& end, const char* words) {
+                return std::any_of(loop.lines.cbegin(), loop.lines.cend(),
+                                   [&](const QString& l) { return l.startsWith(end) && l.contains(QLatin1String(words)); });
+            };
+            for (const rf::Inductance* loop : {&in, &at, &across, &past})
+                QVERIFY2(endSays(*loop, QStringLiteral("The loop's start, at "), "in or beside the cell a via lands on: the current goes in at that cell"),
+                         qPrintable(loop->lines.join(" | ")));
+            for (const rf::Inductance* loop : {&in, &at, &across})
+                QVERIFY2(endSays(*loop, QStringLiteral("Its end, at "), "in or beside the cell a via lands on: the current goes in at that cell"),
+                         qPrintable(loop->lines.join(" | ")));
+            QVERIFY2(endSays(past, QStringLiteral("Its end, at "), "is inside a conductor, on none of its edges: the current goes in at the one cell nearest"),
                      qPrintable(past.lines.join(" | ")));
-            QVERIFY2(says(in.lines, "the current goes in at the one cell nearest"), qPrintable(in.lines.join(" | ")));
         }
     }
 
@@ -5874,6 +5883,13 @@ private slots:
         QVERIFY2(std::abs(loop.inductance->rDc / series.real() - 1) < 0.01,
                  qPrintable(QStringLiteral("the loop's R %1 Ohm, the full wave's at 0 Hz %2: %3")
                                 .arg(loop.inductance->rDc).arg(series.real()).arg(loop.inductance->lines.join(" | "))));
+        // (Each end at a pad's middle, a corner of four cells, the lowest of
+        //  them its leg's landing: said as in at it, not as the one cell
+        //  nearest, though that cell is the same.)
+        for (const QString& end : {QStringLiteral("The loop's start, at "), QStringLiteral("Its end, at ")})
+            QVERIFY2(std::any_of(loop.inductance->lines.cbegin(), loop.inductance->lines.cend(),
+                                 [&](const QString& l) { return l.startsWith(end) && l.contains(QLatin1String("in or beside the cell a via lands on")); }),
+                     qPrintable(loop.inductance->lines.join(" | ")));
         // Cut into five pieces, more than is solved yet: each solve says
         // so, the loop as the full wave - it said only that the layout was
         // in pieces that nothing joins, its wire left out.

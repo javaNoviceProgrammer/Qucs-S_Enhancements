@@ -1759,7 +1759,21 @@ QJsonObject QucsControl::rf25StackExport(const QJsonObject& args)
     QString why;
     if (args.contains(QLatin1String("extents")) && !args.value(QLatin1String("extents")).isBool())
         return errorResult(tr("'extents' is true or false."));
-    if (!model->exportStack(where, &written, &why, args.value(QLatin1String("extents")).toBool(true))) return errorResult(why);
+    const bool ended = args.value(QLatin1String("extents")).toBool(true);
+    // A drawing whose layers end where their shapes do waits for the shapes,
+    // as the tab's own Write does them a moment after the model is opened.
+    // (A model just opened was drawn with every layer without end, its note
+    //  "Its layout is not read yet", and the same call again drew it right.)
+    // Still not made after the wait, it is drawn so, and said.
+    const RF25Doc::Held held(model);
+    const QString heldName = QFileInfo(model->getDocName()).fileName();
+    if (*format == StackFormat::Pdf && ended) {
+        const bool laidOut = model->waitForLayout(120000);
+        if (model->closedWhenFree()) return closedWhileWaited(heldName);
+        if (laidOut) model->waitForPrepared(120000);
+        if (model->closedWhenFree()) return closedWhileWaited(heldName);
+    }
+    if (!model->exportStack(where, &written, &why, ended)) return errorResult(why);
     return jsonResult(QJsonObject{{QStringLiteral("file"), where},
                                   {QStringLiteral("format"), stackFormatName(*format)},
                                   {QStringLiteral("layers"), written.layers},

@@ -111,14 +111,15 @@ void checkSheet(const StackDrawing& d, const StackSheet& s)
         QVERIFY(near(sh.rect.bottom(), s.yOf(b.z0), 1e-6));
     }
     QCOMPARE(boxes, d.boxes.size());
-    // What each layer is, said within its rows (one line of words there).
+    // What each layer is, said within its rows (a line of each word there,
+    // or the words packed into lines across).
     for (int i = 0; i < d.bands.size(); ++i) {
         const QString one = d.bands.at(i).words.join(QStringLiteral(", ")), lines = d.bands.at(i).words.join(QLatin1Char('\n'));
         bool found = false;
         for (const StackSheet::Text& t : s.pages.first().texts)
             found = found
-                    || ((t.text == one || t.text == lines) && near(t.rect.top(), s.bandRects.at(i).top(), 1e-6)
-                        && near(t.rect.height(), s.bandRects.at(i).height(), 1e-6));
+                    || ((t.text == lines || QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(", ")) == one)
+                        && near(t.rect.top(), s.bandRects.at(i).top(), 1e-6) && near(t.rect.height(), s.bandRects.at(i).height(), 1e-6));
         QVERIFY2(found, qPrintable(one));
     }
 }
@@ -347,6 +348,37 @@ void TestRf25StackDrawing::aLayerThatEndsIsDrawnWhereItIs()
     const StackSheet s = stackSheetOf(d, kA4, QStringLiteral("Drawn by a test."));
     checkSheet(d, s);
     const StackSheet::Page& page = s.pages.first();
+    // Each layer's words at 6 points or more: the rows of M1 (0.5 µm) and
+    // Ox2 (1 µm), their words longer by "there only inside its shapes",
+    // given room for them - under ten layers of 500 µm too, whose cube
+    // roots leave them no more than a line of small print, M1's words two
+    // lines long by its dielectric's long name. (So, each put its words on
+    // one line of some 5 points.)
+    const auto legible = [](const StackDrawing& drawing, const StackSheet& sheet) {
+        for (int i = 0; i < drawing.bands.size(); ++i) {
+            const QRectF rows = sheet.bandRects.at(i);
+            double points = 0;
+            for (const StackSheet::Text& t : sheet.pages.first().texts)
+                if (near(t.rect.top(), rows.top(), 1e-6) && near(t.rect.height(), rows.height(), 1e-6) && t.rect.left() > rows.center().x())
+                    points = t.points;
+            if (points < 6 - 1e-9) return QStringLiteral("%1 at %2 points in rows of %3").arg(drawing.bands.at(i).name).arg(points).arg(rows.height());
+        }
+        return QString();
+    };
+    QVERIFY2(legible(d, s).isEmpty(), qPrintable(legible(d, s)));
+    {
+        QString thick;
+        for (int i = 0; i < 10; ++i)
+            thick += QStringLiteral(R"(%1{"type": "rf_dielectric", "tag": "t%2", "label": "Thick%2", "properties": {"thickness": "500[um]", "epsr": "3"}})")
+                         .arg(i > 0 ? QStringLiteral(",\n        ") : QString()).arg(i);
+        const QString between = QStringLiteral("TheOxideBetweenTheTwoMetalLayers");
+        const QString tallStack = twoMetals(thick).replace(QStringLiteral(R"("label": "Ox2")"), QStringLiteral(R"("label": "%1")").arg(between));
+        const StackDrawing tall = stackDrawingOf(modelOf(tallStack), QStringLiteral("tall"), {between});
+        QVERIFY(tall.anyEnded());
+        const StackSheet tallSheet = stackSheetOf(tall, kA4, QStringLiteral("Drawn by a test."));
+        checkSheet(tall, tallSheet);
+        QVERIFY2(legible(tall, tallSheet).isEmpty(), qPrintable(legible(tall, tallSheet)));
+    }
     QList<int> regions;
     int firstBox = -1;
     for (int i = 0; i < page.shapes.size(); ++i) {
