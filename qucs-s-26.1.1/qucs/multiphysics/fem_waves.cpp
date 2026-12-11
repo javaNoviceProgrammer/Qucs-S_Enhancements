@@ -2806,12 +2806,14 @@ bool WaveProblem::setup(QString* error)
                 ++before;
                 p.backedEdges.push_back(e);
                 // (The PML's depth along the edge's normal: its reach past
-                // the inner region on that axis.)
-                const QPointF pa = mesh.nodes[std::size_t(me.a)], pb = mesh.nodes[std::size_t(me.b)];
+                // the inner region on the side the edge is at - a ring of
+                // one PML round the region its own depth at each end.)
+                const QPointF pa = mesh.nodes[std::size_t(me.a)] * mesh.unitScale, pb = mesh.nodes[std::size_t(me.b)] * mesh.unitScale;
                 const int axis = std::abs(pb.x() - pa.x()) < std::abs(pb.y() - pa.y()) ? 0 : 1;
+                const double v = axis == 0 ? (pa.x() + pb.x()) / 2 : (pa.y() + pb.y()) / 2;
                 const auto& m = a_media.domains[std::size_t(pml)];
-                const double hi = m.outer[2 * axis + 1] - m.inner[2 * axis + 1], lo = m.inner[2 * axis] - m.outer[2 * axis];
-                const double depth = std::max(std::isfinite(hi) ? hi : 0.0, std::isfinite(lo) ? lo : 0.0);
+                const bool atHi = std::abs(v - m.inner[2 * axis + 1]) < std::abs(v - m.inner[2 * axis]);
+                const double depth = atHi ? m.outer[2 * axis + 1] - m.inner[2 * axis + 1] : m.inner[2 * axis] - m.outer[2 * axis];
                 if (depth > 0 && !(depth >= p.pmlDepth)) p.pmlDepth = depth;
             } else if (on == 1 && inPml == 0) {
                 ++edge;

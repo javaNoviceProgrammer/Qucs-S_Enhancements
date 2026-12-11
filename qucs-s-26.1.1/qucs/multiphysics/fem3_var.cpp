@@ -1038,7 +1038,10 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
     }
     for (int w = 0; w < W; ++w)
         if (!errors[std::size_t(w)].isEmpty()) {
-            run.error = tr("at %1: %2").arg(formatQuantity(C0 / frequencies[std::size_t(w)], Dim::length()), errors[std::size_t(w)]);
+            // (Its wavelength once: a refusal at the plan's solve names it.)
+            const QString at = formatQuantity(C0 / frequencies[std::size_t(w)], Dim::length());
+            const QString& e = errors[std::size_t(w)];
+            run.error = e.contains(QStringLiteral(" at %1: ").arg(at)) ? e : tr("at %1: %2").arg(at, e);
             return run;
         }
     if (stop || done < W) {

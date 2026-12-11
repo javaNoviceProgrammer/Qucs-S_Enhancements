@@ -1119,16 +1119,18 @@ private slots:
         // index rewritten -: one medium by their values, solved alike. One
         // 1e-5 off, or dispersive and apart from the guide at the wavelength
         // solved (1.5016 at 1.55 µm), refused.
-        auto rewritten = [&](const QString& air, const QString& glass, const QString& guideGlass) {
+        auto rewritten = [&](const QString& air, const QString& glass, const QString& guideGlass, const QString& glassMu = QStringLiteral("1"),
+                             const QString& frequencies = QStringLiteral("193.414[THz]")) {
             QString j = QString::fromUtf8(slab(true, across));
+            j.replace(QStringLiteral(R"("frequencies": "193.414[THz]")"), QStringLiteral(R"("frequencies": "%1")").arg(frequencies));
             const QString was = QStringLiteral(R"({"label": "glass", "n": "1.5", "selection": {"only": ["core"]}}])");
             if (!j.contains(was)) return Run{};
             j.replace(was, QStringLiteral(R"({"label": "glass", "n": "%3", "selection": {"only": ["core"]}},
                               {"label": "air west", "n": "%1", "selection": {"box": [-2, -3.5, 0, 3.5]}},
                               {"label": "air east", "n": "%1", "selection": {"box": [5, -3.5, 7, 3.5]}},
-                              {"label": "glass west", "n": "%2", "selection": {"box": [-2, -0.3, 0, 0.3]}},
-                              {"label": "glass east", "n": "%2", "selection": {"box": [5, -0.3, 7, 0.3]}}])")
-                               .arg(air, glass, guideGlass));
+                              {"label": "glass west", "n": "%2", "mur": "%4", "selection": {"box": [-2, -0.3, 0, 0.3]}},
+                              {"label": "glass east", "n": "%2", "mur": "%4", "selection": {"box": [5, -0.3, 7, 0.3]}}])")
+                               .arg(air, glass, guideGlass, glassMu));
             j.replace(QStringLiteral(R"("format": "qucs-s multiphysics 1",)"),
                       QStringLiteral(R"("format": "qucs-s multiphysics 1", "parameters": [{"name": "ng", "expression": "1.5"}],)"));
             return run(modelOf(j.toUtf8()));
@@ -1149,6 +1151,21 @@ private slots:
             QVERIFY2(other.error.contains(QLatin1String("port 1 is before a PML of another medium on ")) && other.error.contains(QStringLiteral(" at 1.55 µm: ")),
                      qPrintable(QStringLiteral("%1 / %2 / %3: %4").arg(air, glass, guide, other.error)));
         }
+        // Its µ alone apart (its index the guide's): refused - the text
+        // compared before never looked at µ.
+        {
+            const Run mu = rewritten(QStringLiteral("1"), QStringLiteral("1.5"), QStringLiteral("1.5"), QStringLiteral("1.00001"));
+            QVERIFY2(mu.error.contains(QLatin1String("port 1 is before a PML of another medium on ")), qPrintable(mu.error));
+        }
+        // A dispersive PML core the guide's at 1.55 µm alone (exactly: c0 /
+        // 1.55 µm), swept 1.55 then 1.6 µm: the first solved, refused at
+        // the second.
+        {
+            const Run later = rewritten(QStringLiteral("1"), QStringLiteral("1.45 + 0.05*1.55[um]/lambda0"), QStringLiteral("1.5"), QStringLiteral("1"),
+                                        QStringLiteral("193.414489032[THz], 187.37[THz]"));
+            QVERIFY2(later.error.contains(QLatin1String("port 1 is before a PML of another medium on ")) && later.error.contains(QStringLiteral(" at 1.6 µm: ")),
+                     qPrintable(later.error));
+        }
         // The slab ending at the ports, the PMLs behind plain air.
         const Run facet = run(modelOf(slab(false, across)));
         QVERIFY2(facet.error.contains(QLatin1String("is before a PML of another medium")), qPrintable(facet.error));
@@ -1156,6 +1173,62 @@ private slots:
         const QString inPml = QStringLiteral(R"(, {"type": "port", "name": "1", "selection": {"box": [-2, -3.5, -2, 3.5]}})");
         const Run alone = run(modelOf(slab(true, inPml)));
         QVERIFY2(alone.error.contains(QLatin1String("port 1 is on PMLs alone")), qPrintable(alone.error));
+    }
+
+    void shallowPmlSaidByPort()
+    {
+        // The depth said is the PML's behind each port, on the port's side.
+        auto model = [](const QString& geometry, const QString& materials, const QString& frequencies) {
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "um", "geometry": [%1, {"type": "form union"}], "materials": [%2],
+                "physics": [{"type": "waves", "tag": "ewfd", "polarization": "ez", "features": [
+                  {"type": "pml", "selection": {"all": true, "except": {"box": [0, -2.5, 5, 2.5]}}},
+                  {"type": "port", "name": "1", "selection": {"box": [0, -3.5, 0, 3.5]}},
+                  {"type": "port", "name": "2", "selection": {"box": [5, -3.5, 5, 3.5]}}]}],
+                "mesh": {"size": "fine", "custom": true, "hmax": "0.08"}}],
+              "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "%3"}]}]})json")
+                .arg(geometry, materials, frequencies)
+                .toUtf8();
+        };
+        auto saidOf = [](const Run& r) {
+            QStringList out;
+            if (r.solution)
+                for (const QString& l : r.solution->log)
+                    if (l.contains(QLatin1String("deepen it"))) out << l;
+            return out;
+        };
+        {
+            // One graded medium everywhere, its PML one ring round the box,
+            // 1 µm deep at the west end and 3 µm at the east: port 1 said,
+            // by its own end, not the ring's deeper one.
+            const Run ring = run(modelOf(model(QStringLiteral(R"({"type": "rectangle", "name": "frame", "position": ["-1", "-3.5"], "size": ["9", "7"]},
+                                                                   {"type": "rectangle", "name": "box", "position": ["0", "-2.5"], "size": ["5", "5"]})"),
+                                               QStringLiteral(R"j({"label": "graded", "n": "1 + 0.5*exp(-(y/0.3[um])^2)", "selection": {"all": true}})j"),
+                                               QStringLiteral("193.414[THz]"))));
+            QVERIFY2(ring.error.isEmpty(), qPrintable(ring.error));
+            const QStringList said = saidOf(ring);
+            qInfo("ring: %s", qPrintable(said.join(QLatin1String(" | "))));
+            QCOMPARE(said.size(), 1);
+            QVERIFY2(said.front().contains(QStringLiteral("the PML behind port 1 is 1 µm deep")), qPrintable(said.front()));
+        }
+        {
+            // Behind port 1 the core's part 1 µm deep, the air's 3 µm: the
+            // thinner said. Over three wavelengths, out of order: once, at
+            // the first solved.
+            const Run mixed = run(modelOf(model(QStringLiteral(R"({"type": "rectangle", "name": "frame", "position": ["-3", "-3.5"], "size": ["11", "7"]},
+                                                                    {"type": "rectangle", "name": "box", "position": ["0", "-2.5"], "size": ["5", "5"]},
+                                                                    {"type": "rectangle", "name": "west", "position": ["-3", "-3.5"], "size": ["3", "7"]},
+                                                                    {"type": "rectangle", "name": "east", "position": ["5", "-3.5"], "size": ["3", "7"]},
+                                                                    {"type": "rectangle", "name": "core", "position": ["-1", "-0.3"], "size": ["9", "0.6"]})"),
+                                                QStringLiteral(R"({"label": "air", "n": "1", "selection": {"all": true}},
+                                                                   {"label": "glass", "n": "1.5", "selection": {"only": ["core"]}})"),
+                                                QStringLiteral("199.862[THz], 187.37[THz], 193.414[THz]"))));
+            QVERIFY2(mixed.error.isEmpty(), qPrintable(mixed.error));
+            const QStringList said = saidOf(mixed);
+            qInfo("mixed: %s", qPrintable(said.join(QLatin1String(" | "))));
+            QCOMPARE(said.size(), 1);
+            QVERIFY2(said.front().contains(QStringLiteral("the PML behind port 1 is 1 µm deep, under a wavelength (1.5 µm)")), qPrintable(said.front()));
+        }
     }
 
     // ---- Point sources: a line current, a dipole
