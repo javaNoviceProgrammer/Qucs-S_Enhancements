@@ -23,6 +23,8 @@
 
 #include "rf25/rf25_dense.h"
 #include "rf25/rf25_fast.h"
+#include "rf25/rf25_adaptive.h"
+#include "rf25/rf25_deembed.h"
 #include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_currents.h"
 #include "rf25/rf25_kept.h"
@@ -2234,52 +2236,151 @@ private slots:
     }
 
     // A layer that ends is solved with its static polarization: right while
-    // it is small beside the wavelength in it, and past that said - its
-    // reach, the region's size or the height it stands to, whichever is
-    // less, times the wavenumber in the denser of it and beyond past 0.1 of
-    // a radian. (A line along a mesa of its substrate read its eps_eff
-    // falling with frequency, a microstrip's rises, and nothing said so.)
+    // it is small beside the wavelength in it, and past that said, once -
+    // its reach, each outline's size or its far face's height from the
+    // nearest conductor, whichever is less, times the wavenumber in the
+    // denser of it and beyond past a tenth of a radian - with which way a
+    // line on it goes wrong. (A line along a mesa of its substrate read its
+    // eps_eff falling with frequency, a microstrip's rises, and nothing
+    // said so.)
     void aLayerThatEndsSaysWhereItsStaticPolarizationStopsHolding()
     {
-        // (100 µm of eps_r 9.8 under the strip: 0.1 of a radian of it at
-        //  some 15 GHz.)
-        rf::Stack stack = grounded(9.8, 100e-6, 0, 1e-6, 5.8e7);
+        // (100 µm of eps_r 9.8 under the strip: a tenth of a radian of it
+        //  at some 15 GHz.)
+        const rf::Stack stack = grounded(9.8, 100e-6, 0, 0, 5.8e7);
         const QList<rf::Conductor> conductors{strip(0, 0, 600, 100)};
         const rf::Mesh mesh = meshed(conductors, 2, 100e-6, 4);
         const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 50)), edgePort(QPointF(600, 50))};
-        const auto said = [](const rf::FullWave& w) {
-            for (const QString& s : w.warnings)
-                if (s.contains(QLatin1String("its end is solved as a static charge"))) return s;
-            return QString();
+        const auto said = [](const QStringList& warnings) {
+            QStringList out;
+            for (const QString& s : warnings)
+                if (s.contains(QLatin1String("its end is solved as a static charge"))) out << s;
+            return out;
         };
-        rf::FullWaveControl mesa;
-        mesa.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(-300, -300, 1200, 700))}, 1.0};
-        const rf::FullWave low = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9}, 1e-6, &mesa);
+        const auto solved = [&](const rf::Stack& on, const QList<QRectF>& shapes, double beyond, const QList<double>& at,
+                                const QString& layer = QStringLiteral("SUB")) {
+            rf::FullWaveControl control;
+            QList<QPolygonF> polygons;
+            for (const QRectF& r : shapes) polygons << QPolygonF(r);
+            control.extents << rf::Extent{layer, polygons, beyond};
+            return rf::fullWaveOf(mesh, conductors, on, ports, at, 1e-6, &control);
+        };
+        const QRectF mesa(-300, -300, 1200, 700);
+        const rf::FullWave low = solved(stack, {mesa}, 1.0, {5e9});
         QVERIFY2(low.ok(), qPrintable(why(low)));
-        QVERIFY2(said(low).isEmpty(), qPrintable(said(low)));
-        const rf::FullWave high = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9, 40e9}, 1e-6, &mesa);
+        QVERIFY2(said(low.warnings).isEmpty(), qPrintable(said(low.warnings).join(" | ")));
+        const rf::FullWave high = solved(stack, {mesa}, 1.0, {5e9, 40e9});
         QVERIFY2(high.ok(), qPrintable(why(high)));
-        const QString w = said(high);
-        QVERIFY2(w.startsWith(QLatin1String("SUB ends")) && w.contains(QStringLiteral("Its reach, 100 µm, is 0.26 of a radian of it at 40 GHz, past 0.1 from some 15 GHz")),
-                 qPrintable(high.warnings.join(" | ")));
-        // Beyond the denser: the layer air inside its shapes and 9.8 beyond,
-        // the same.
+        QCOMPARE(said(high.warnings).size(), 1);
+        const QString w = said(high.warnings).first();
+        QVERIFY2(w.startsWith(QLatin1String("SUB ends")) && w.contains(QStringLiteral("Its reach, 100 µm, is a tenth of a radian of it at some 15 GHz"))
+                     && w.contains(QLatin1String("reads its effective permittivity lower, and falling")),
+                 qPrintable(w));
+        QCOMPARE(high.endsStatic, QStringList{w});
+        // Said of where it stops holding, not of the frequencies solved: the
+        // same at 60 GHz.
         {
-            rf::Stack air = grounded(1, 100e-6, 0, 1e-6, 5.8e7);
-            rf::FullWaveControl trench;
-            trench.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(-300, -300, 1200, 700))}, 9.8};
-            const rf::FullWave t = rf::fullWaveOf(mesh, conductors, air, ports, {40e9}, 1e-6, &trench);
-            QVERIFY2(t.ok(), qPrintable(why(t)));
-            QVERIFY2(said(t).contains(QLatin1String("past 0.1 from some 15 GHz")), qPrintable(t.warnings.join(" | ")));
+            const rf::FullWave higher = solved(stack, {mesa}, 1.0, {60e9});
+            QVERIFY2(higher.ok(), qPrintable(why(higher)));
+            QCOMPARE(said(higher.warnings), QStringList{w});
         }
-        // A region smaller than the height it stands to: its own size its
-        // reach - 20 µm, under 0.1 of a radian to some 76 GHz.
+        // The layer less dense inside its shapes, air there and 9.8 beyond:
+        // the line reading high and rising too fast.
         {
-            rf::FullWaveControl speck;
-            speck.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(290, 40, 20, 20))}, 1.0};
-            const rf::FullWave s = rf::fullWaveOf(mesh, conductors, stack, ports, {40e9}, 1e-6, &speck);
-            QVERIFY2(s.ok(), qPrintable(why(s)));
-            QVERIFY2(said(s).isEmpty(), qPrintable(said(s)));
+            const rf::FullWave t = solved(grounded(1, 100e-6, 0, 0, 5.8e7), {mesa}, 9.8, {40e9});
+            QVERIFY2(t.ok(), qPrintable(why(t)));
+            QVERIFY2(said(t.warnings).size() == 1 && said(t.warnings).first().contains(QLatin1String("at some 15 GHz"))
+                         && said(t.warnings).first().contains(QLatin1String("reads its effective permittivity higher, and rising faster")),
+                     qPrintable(t.warnings.join(" | ")));
+        }
+        // A region long and narrow - 20 µm across, 1000 along: its length
+        // its size, the height its reach.
+        {
+            const rf::FullWave n = solved(stack, {QRectF(290, -300, 20, 1000)}, 1.0, {40e9});
+            QVERIFY2(n.ok(), qPrintable(why(n)));
+            QVERIFY2(said(n.warnings).size() == 1 && said(n.warnings).first().contains(QStringLiteral("Its reach, 100 µm")), qPrintable(n.warnings.join(" | ")));
+        }
+        // A speck 20 µm across: its own size its reach, a tenth of a radian
+        // at some 76 GHz - and two of them 360 µm apart, each its own; with
+        // the mesa beside them, the mesa's.
+        for (const QList<QRectF>& shapes : {QList<QRectF>{QRectF(290, 40, 20, 20)}, QList<QRectF>{QRectF(100, 40, 20, 20), QRectF(480, 40, 20, 20)}}) {
+            const rf::FullWave sp = solved(stack, shapes, 1.0, {40e9});
+            QVERIFY2(sp.ok(), qPrintable(why(sp)));
+            QVERIFY2(said(sp.warnings).isEmpty(), qPrintable(said(sp.warnings).join(" | ")));
+        }
+        // (Their order the union's, by where they are: the mesa left of the
+        //  speck, right of it, under it and over it.)
+        for (const QList<QRectF>& shapes : {QList<QRectF>{QRectF(100, 40, 20, 20), QRectF(-300, -300, 350, 700)},
+                                            QList<QRectF>{QRectF(-200, 40, 20, 20), QRectF(300, -300, 600, 700)},
+                                            QList<QRectF>{QRectF(290, 300, 20, 20), QRectF(-300, -300, 1200, 400)},
+                                            QList<QRectF>{QRectF(290, -200, 20, 20), QRectF(-300, 0, 1200, 400)}}) {
+            const rf::FullWave sp = solved(stack, shapes, 1.0, {40e9});
+            QVERIFY2(sp.ok(), qPrintable(why(sp)));
+            QVERIFY2(said(sp.warnings).size() == 1 && said(sp.warnings).first().contains(QStringLiteral("Its reach, 100 µm")), qPrintable(sp.warnings.join(" | ")));
+        }
+        // A cover 2 µm thick over the metal, eps_r 7, ending round the
+        // strip: its far face 2 µm from the metal its reach, held to some
+        // 900 GHz - not the 102 µm its top stands to, said from 18.
+        {
+            rf::Stack covered = stack;
+            rf::Layer cover;
+            cover.kind = rf::Layer::Dielectric;
+            cover.name = QStringLiteral("COVER");
+            cover.tag = QStringLiteral("cover");
+            cover.thickness = 2e-6;
+            cover.epsr = 7;
+            covered.layers << cover;
+            const rf::FullWave cv = solved(covered, {QRectF(-50, -50, 700, 200)}, 1.0, {40e9}, QStringLiteral("COVER"));
+            QVERIFY2(cv.ok(), qPrintable(why(cv)));
+            QVERIFY2(said(cv.warnings).isEmpty(), qPrintable(said(cv.warnings).join(" | ")));
+        }
+        // A layer 20 µm thick under 80 µm of another: its far face 100 µm
+        // from the metal its reach, said from 15 GHz as the mesa - not its
+        // own thickness, held to 76.
+        {
+            rf::Stack under = grounded(9.8, 20e-6, 0, 0, 5.8e7);
+            rf::Layer up;
+            up.kind = rf::Layer::Dielectric;
+            up.name = QStringLiteral("UP");
+            up.tag = QStringLiteral("up");
+            up.thickness = 80e-6;
+            up.epsr = 9.8;
+            under.layers.insert(2, up);
+            const rf::FullWave u = solved(under, {mesa}, 1.0, {40e9});
+            QVERIFY2(u.ok(), qPrintable(why(u)));
+            QVERIFY2(said(u.warnings).size() == 1 && said(u.warnings).first().contains(QStringLiteral("Its reach, 100 µm, is a tenth of a radian of it at some 15 GHz")),
+                     qPrintable(u.warnings.join(" | ")));
+        }
+        // Its figures whole: a board 1.6 mm thick, "1600 µm" and "0.95 GHz";
+        // a speck 15 µm across, "102 GHz" - not 1.6e+03, 1e+02.
+        {
+            const rf::FullWave board = solved(grounded(9.8, 1600e-6, 0, 0, 5.8e7), {QRectF(-4000, -4000, 8600, 8100)}, 1.0, {5e9});
+            QVERIFY2(board.ok(), qPrintable(why(board)));
+            QVERIFY2(said(board.warnings).size() == 1 && said(board.warnings).first().contains(QStringLiteral("Its reach, 1600 µm, is a tenth of a radian of it at some 0.95 GHz")),
+                     qPrintable(board.warnings.join(" | ")));
+            const rf::FullWave speck = solved(stack, {QRectF(290, 40, 15, 15)}, 1.0, {200e9});
+            QVERIFY2(speck.ok(), qPrintable(why(speck)));
+            QVERIFY2(said(speck.warnings).size() == 1 && said(speck.warnings).first().contains(QStringLiteral("Its reach, 15 µm, is a tenth of a radian of it at some 102 GHz")),
+                     qPrintable(speck.warnings.join(" | ")));
+        }
+        // Said once: of an adaptive sweep's rounds, each with a top of its
+        // own; and not of a calibration's strips, each of the same layers -
+        // the structure says it.
+        {
+            rf::FullWaveControl control;
+            control.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(mesa)}, 1.0};
+            QList<double> sweep;
+            for (int i = 1; i <= 40; ++i) sweep << i * 1e9;
+            const rf::Adapted a = rf::adaptiveSweep(sweep, [&](const QList<double>& at) { return rf::fullWaveOf(mesh, conductors, stack, ports, at, 1e-6, &control); });
+            QVERIFY2(a.wave.ok(), qPrintable(why(a.wave)));
+            QVERIFY(a.rounds > 1);
+            QCOMPARE(said(a.wave.warnings).size(), 1);
+            rf::MeshSettings how;
+            how.cellsAcross = 2;
+            how.maximum = 100e-6;
+            const rf::Calibration cal = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {40e9}, 1e-6, &control);
+            QVERIFY2(cal.ok(), qPrintable(cal.problems.join(" | ")));
+            QVERIFY2(said(cal.warnings).isEmpty(), qPrintable(said(cal.warnings).join(" | ")));
         }
     }
 

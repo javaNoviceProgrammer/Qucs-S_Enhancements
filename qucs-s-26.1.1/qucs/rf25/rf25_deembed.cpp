@@ -351,7 +351,10 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
             chains[i] << (finite(fw.z.at(k)) || k >= fw.s.size() ? chainOf(fw.z.at(k)) : chainOfScattering(fw.s.at(k), fw.references));
         // (What makes a strip's answer doubtful is the calibration's too:
         //  a strip's GMRES short of its residual was taken as solved, unsaid.)
-        for (const QString& w : fw.warnings) out.warnings << tr("A calibration strip %1 µm long: %2").arg(micronsText(l), w);
+        // (A layer that ends past its static polarization's reach said by
+        //  the structure itself, once: each strip said it again.)
+        for (const QString& w : fw.warnings)
+            if (!fw.endsStatic.contains(w)) out.warnings << tr("A calibration strip %1 µm long: %2").arg(micronsText(l), w);
     }
 
     // At each frequency, up from the lowest: E from E E' = T_l T_2l^-1 T_l,

@@ -461,13 +461,14 @@ private slots:
         QVERIFY2(says(mesh.lines, "wavelength at 10 GHz"), qPrintable(mesh.lines.join(" | ")));
         // A layer denser beyond its shapes than inside them: of the denser,
         // where the field beyond is - 10 GHz in eps_r 16, 7.5 mm, 375 µm.
-        // (Of the layer's own alone, 750 µm.)
-        {
+        // (Of the layer's own alone, 750 µm.) The substrate's or a
+        // dielectric's alike.
+        for (const char* type : {"rf_substrate", "rf_dielectric"}) {
             rf::Model beyond = stacked();
-            set(*beyond.stackNode().child(QStringLiteral("rf_substrate")), "beyond", QStringLiteral("16"));
+            set(*beyond.stackNode().child(QLatin1String(type)), "beyond", QStringLiteral("16"));
             const rf::Mesh denser = rf::meshOf({on(QStringLiteral("M1"), 0, 0, 2000, 100)}, how, beyond.stack(), rf::topFrequency(m));
             QVERIFY2(denser.ok(), qPrintable(denser.problems.join(" | ")));
-            QVERIFY2(std::abs(denser.cellSize - 375) < 1, qPrintable(QString::number(denser.cellSize)));
+            QVERIFY2(std::abs(denser.cellSize - 375) < 1, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(type)).arg(denser.cellSize)));
             QVERIFY2(says(denser.lines, "eps_r 16"), qPrintable(denser.lines.join(" | ")));
         }
 
