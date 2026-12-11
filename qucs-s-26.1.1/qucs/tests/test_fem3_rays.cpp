@@ -579,6 +579,42 @@ private slots:
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".opl_end")) - opl) < 1e-11);
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".y_end"))) < 1e-12);
         }
+        // The block in two, one medium in both - at x 5 mm, and at z 0.3 mm,
+        // across n's gradient: the same catenary across the face between
+        // them, n and its gradient there its own, one-sided where the other
+        // side is not the domain. (n's gradient on the face by a point
+        // either side, the one beyond nudged back in - from elsewhere on the
+        // face, ∇n there wrong - the ray bent there.)
+        for (bool acrossX : {true, false}) {
+            Model m = model3d(1);
+            if (acrossX) {
+                addBox(m, QStringLiteral("a"), 0, 5, -5, 5, -5, 5);
+                addBox(m, QStringLiteral("b"), 5, 10, -5, 5, -5, 5);
+            } else {
+                addBox(m, QStringLiteral("a"), 0, 10, -5, 5, -5, 0.3);
+                addBox(m, QStringLiteral("b"), 0, 10, -5, 5, 0.3, 5);
+            }
+            addMaterial(m, QStringLiteral("Glass"), n0, {QStringLiteral("a"), QStringLiteral("b")});
+            const QString tag = addRays(m);
+            Node medium = m.make(QStringLiteral("rays/medium"));
+            medium.props.insert(QStringLiteral("selection"), objects({QStringLiteral("a"), QStringLiteral("b")}));
+            medium.props.insert(QStringLiteral("source"), QStringLiteral("user"));
+            medium.props.insert(QStringLiteral("n"), QStringLiteral("%1 + %2[1/m]*z").arg(num(n0), num(g)));
+            m.add(tag, medium);
+            addBeam(m, tag, triple(0.5, 0, 0), triple(1, 0, 0));
+            addDetector(m, tag, QStringLiteral("end"), plane("x", 10));
+            const Solved sv = solve(m);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Solution3& sol = sv.s();
+            const double x = 9.5e-3, z = n0 / g * (std::cosh(g * x / n0) - 1);
+            const double opl = n0 * (x / 2 + n0 / (4 * g) * std::sinh(2 * g * x / n0));
+            const double got = global(sol, tag + QStringLiteral(".z_end")), gotOpl = global(sol, tag + QStringLiteral(".opl_end"));
+            qInfo("in two at %s: bent %.12g mm (catenary %.12g mm), its optical path %.12g mm (%.12g)", acrossX ? "x 5 mm" : "z 0.3 mm", got * 1e3, z * 1e3,
+                  gotOpl * 1e3, opl * 1e3);
+            QCOMPARE(global(sol, tag + QStringLiteral(".N_end")), 1.0);
+            QVERIFY(std::abs(got - z) < 1e-11);
+            QVERIFY(std::abs(gotOpl - opl) < 1e-11);
+        }
     }
 
     /// A point in a cube's middle shining every way: a sixth of its power
