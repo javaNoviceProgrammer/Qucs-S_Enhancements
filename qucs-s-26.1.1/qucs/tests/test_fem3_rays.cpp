@@ -664,20 +664,22 @@ private slots:
     /// aRayPassesACornerItsChordClips's corners 1e-9 m beyond the catenary:
     /// a step's chord, halved, still meets the floor - the step halved
     /// again, two or three times, until it passes. Then the medium in slabs,
-    /// split 0.03 or 0.04 mm past each corner, a face the curve does cross:
-    /// a clipped step's landing rounds swing between the floor its chord
-    /// meets and the split its extension does - found only where the step's
-    /// own chord meets a face at its end, else taken again at half its
-    /// length - and a halved step lands on the split. (The last of the
+    /// split 0.01, 0.03 or 0.04 mm past each corner, a face the curve does
+    /// cross: a clipped step's landing rounds swing between the floor its
+    /// chord meets and the split its extension does - found only where the
+    /// step's own chord meets a face at its end, else taken again at half
+    /// its length - and a halved step lands on the split. (The last of the
     /// swinging rounds taken as found, the ray was left short of both, as
-    /// through the split: 4.7e-4 m off at the far face, or lost.) Within
-    /// 1e-13 m: the RK4 steps' own error here 3e-15 m.
+    /// through the split: 4.7e-4 m off at the far face, or lost. At 0.01 mm
+    /// a last step went past a face, its chord meeting one before its end:
+    /// taken as found, the ray was put there along the chord, 3.4e-7 m
+    /// off.) Within 1e-13 m: the RK4 steps' own error here 3e-15 m.
     void aRayPassesCornersNearerItsCurve()
     {
         const double n0 = 1.5, g = 20, gap = 1e-9;   // 1/m, m
         auto catenary = [&](double x) { return n0 / g * (std::cosh(g * (x - 0.5e-3) / n0) - 1); };
         const double corners[] = {3.0, 4.5, 6.0, 7.5};
-        for (const auto& [split, hmax] : {std::pair{0.0, 1.0}, std::pair{0.04, 1.0}, std::pair{0.03, 1.5}, std::pair{0.03, 2.0}}) {
+        for (const auto& [split, hmax] : {std::pair{0.0, 1.0}, std::pair{0.04, 1.0}, std::pair{0.03, 1.5}, std::pair{0.03, 2.0}, std::pair{0.01, 1.0}}) {
             Model m = model3d(hmax);
             QStringList all;
             double from = 0;
