@@ -473,6 +473,33 @@ void TestRf25StackDrawing::aTallStackPutsItsKeyApart()
         for (const StackSheet::Text& t : sheet.pages.first().texts)
             if (t.text.contains(QChar(0x2026))) QVERIFY2(t.points > 3.5 + 1e-9, qPrintable(cuts.join(QStringLiteral(" | "))));
     }
+    // Fifty-six dielectrics 1 µm thick, every other one's name long, over
+    // a lossy substrate: its row room for a line of each of its words, but
+    // not for 8 points of each - set no larger than the row holds. (At the
+    // size the column alone gave, its lines were 1.01 times as tall as its
+    // row.)
+    {
+        QStringList thin{layers.at(0),
+                         QStringLiteral(R"({"type": "rf_substrate", "tag": "s", "label": "Si", "properties": {"thickness": "100[um]", "epsr": "11.9", "tand": "0.001", "sigma": "10"}})")};
+        for (int i = 1; i <= 56; ++i)
+            thin << QStringLiteral(R"({"type": "rf_dielectric", "tag": "d%1", "label": "%2", "properties": {"thickness": "1[um]", "epsr": "4.1", "tand": "0.002"}})")
+                        .arg(i)
+                        .arg(i % 2 ? QStringLiteral("D%1").arg(i) : QStringLiteral("TheOxideBetweenTheTwoMetalLayersNumber%1").arg(i));
+        thin << QStringLiteral(R"({"type": "rf_metal", "tag": "m1", "label": "M1", "properties": {"thickness": "0.5[um]", "sigma": "3e7"}})");
+        const StackDrawing many = stackDrawingOf(modelOf(thin.join(QStringLiteral(",\n"))));
+        QVERIFY2(many.ok(), qPrintable(many.problems.join(QLatin1Char(' '))));
+        const StackSheet sheet = stackSheetOf(many, kA4, QStringLiteral("Foot."));
+        checkSheet(many, sheet);
+        // (The row this is of: a line of each word, in less than 8 points
+        //  of each.)
+        const qsizetype si = std::find_if(many.bands.cbegin(), many.bands.cend(), [](const StackDrawing::Band& b) { return b.name == QLatin1String("Si"); })
+                             - many.bands.cbegin();
+        QVERIFY(si < many.bands.size());
+        const double words = double(many.bands.at(si).words.size()), tall = sheet.bandRects.at(si).height();
+        QVERIFY2(tall >= words * 9.5 + 1 && tall < words * 10, qPrintable(QStringLiteral("%1 words in %2 points").arg(words).arg(tall)));
+        QVERIFY(std::any_of(sheet.pages.first().texts.cbegin(), sheet.pages.first().texts.cend(),
+                            [&](const StackSheet::Text& t) { return t.text == many.bands.at(si).words.join(QLatin1Char('\n')); }));
+    }
 }
 
 // A layer that ends - a dielectric the layout gives shapes, there only

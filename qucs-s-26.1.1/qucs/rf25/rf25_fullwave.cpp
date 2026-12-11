@@ -7004,7 +7004,7 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         //  Said once whatever the frequencies solved: of where it stops
         // holding, not of the top one, so that an adaptive sweep's rounds
         // say it once, and kept apart (FullWave::endsStatic), so that a
-        // calibration's strips leave it to the structure.
+        // calibration's strips leave to the structure what it says too.
         double topFrequency = 0;
         for (const double f : frequencies) topFrequency = std::max(topFrequency, f);
         for (const DielectricPlan::Region& r : std::as_const(dielectricPlanned.regions)) {

@@ -123,6 +123,11 @@ struct Calibration {
     QStringList problems;
     QStringList lines;             ///< what it did, for the panel
     QStringList warnings;          ///< what makes it doubtful: its strips' solves'
+    /// Its strips' solves' warnings of a layer that ends past its static
+    /// polarization's reach, as a strip's solve says it, once each: kept
+    /// from \c warnings, for stripsEndStatic() to say where the structure
+    /// does not.
+    QStringList endsStatic;
     bool ok() const { return problems.isEmpty() && !discontinuity.isEmpty(); }
     /// The index of \a frequency among those asked (to a part in 1e9), or -1.
     int indexOf(double frequency) const;
@@ -192,6 +197,13 @@ QStringList deembeddingNotes(const FullWave& solved);
 /// coplanar or returning beside it - held to its strips' reach - rather
 /// than alone over a ground (deembedded()).
 QStringList shortFeedWarnings(const FullWave& solved, const QList<bool>& beside);
+/// What \a calibration's strips say of a layer that ends past its static
+/// polarization's reach that \a structure's own solve does not: each
+/// strip's one metal can stand farther from the layer's far face than
+/// the structure's nearest conductor, and so reach farther, the strips
+/// past their reach where the structure is not. What the structure says
+/// too, said once, by it.
+QStringList stripsEndStatic(const Calibration& calibration, const FullWave& structure);
 
 /// \a x to \a figures significant figures, whole where it has more before
 /// the point - a line losing -1020 dB/m, not "-1.02e+03" -, judged as

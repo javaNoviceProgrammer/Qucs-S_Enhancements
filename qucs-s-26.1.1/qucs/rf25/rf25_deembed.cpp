@@ -203,6 +203,7 @@ struct Strips {
     QList<double> halfWaves, gains;   ///< Hz
     QString problem;
     QStringList warnings;          ///< its strips' solves' (GMRES short of its residual, near its limit)
+    QStringList endsStatic;        ///< its strips' solves' of a layer that ends: Calibration::endsStatic
     bool tooLarge = false;
     int facing = 0;                ///< the sides its meshes graded where they face a gap (Mesh::facing)
     int indexOf(double f) const { return int(std::lower_bound(at.begin(), at.end(), f) - at.begin()); }
@@ -351,10 +352,13 @@ Strips solveStrips(const Stack& stack, const MeshSettings& how, double top, cons
             chains[i] << (finite(fw.z.at(k)) || k >= fw.s.size() ? chainOf(fw.z.at(k)) : chainOfScattering(fw.s.at(k), fw.references));
         // (What makes a strip's answer doubtful is the calibration's too:
         //  a strip's GMRES short of its residual was taken as solved, unsaid.)
-        // (A layer that ends past its static polarization's reach said by
-        //  the structure itself, once: each strip said it again.)
+        // (A layer that ends past its static polarization's reach kept
+        //  apart: where the structure says the same, said once, by it -
+        //  each strip said it again - and where the strips reach farther,
+        //  said of them, stripsEndStatic().)
         for (const QString& w : fw.warnings)
             if (!fw.endsStatic.contains(w)) out.warnings << tr("A calibration strip %1 µm long: %2").arg(micronsText(l), w);
+            else if (!out.endsStatic.contains(w)) out.endsStatic << w;
     }
 
     // At each frequency, up from the lowest: E from E E' = T_l T_2l^-1 T_l,
@@ -704,7 +708,11 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                             .arg(micronsText(halfApart))
                             .arg(bands.join(tr(", and ")));
     }
-    for (const Strips& s : std::as_const(sets)) out.warnings << s.warnings;
+    for (const Strips& s : std::as_const(sets)) {
+        out.warnings << s.warnings;
+        for (const QString& w : s.endsStatic)
+            if (!out.endsStatic.contains(w)) out.endsStatic << w;
+    }
     // A feed over a plane that returns through it, a microstrip's: where
     // its strips' two ends are less than a quarter of a wavelength apart in
     // free space they radiate together, unlike a longer strip's, so the
@@ -981,6 +989,14 @@ Calibration calibrate(const Stack& stack, const MeshSettings& how, double top, c
                             .arg(longer.stretch, 0, 'g', 3)
                             .arg(out.problems.join(QLatin1Char(' '))));
     return again;
+}
+
+QStringList stripsEndStatic(const Calibration& calibration, const FullWave& structure)
+{
+    QStringList out;
+    for (const QString& w : calibration.endsStatic)
+        if (!structure.endsStatic.contains(w)) out << tr("Its feed's calibration strips, each on its one metal: %1").arg(w);
+    return out;
 }
 
 QStringList shortFeedWarnings(const FullWave& solved, const QList<bool>& beside)
