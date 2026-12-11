@@ -5248,8 +5248,9 @@ private slots:
     // said of its answer - each text once, with the standards that say it,
     // in the order they are read: thru, lines, reflect. A layer that ends,
     // past its static polarization's reach, left to the structure where it
-    // says the same; said of the standards where it does not. (Each
-    // standard's warnings were dropped. The pads' fixtures of
+    // says the same; said of the standards where it does not. Any other
+    // text the structure says too still said of the standards that say it.
+    // (Each standard's warnings were dropped. The pads' fixtures of
     // aTrlCalibrationTakesThePadsOut; a sheet metal given a conductivity,
     // solved lossless and said so; a cover 100 µm thick, eps_r 7, over the
     // first pad, ending there.)
@@ -5274,6 +5275,7 @@ private slots:
             {{thru, line1, line2, reflect}, {}, {thru, line1, line2, reflect}},
             {{}, {thru, line1, line2, reflect, dut}, {}},
             {{}, {thru, line1, line2, reflect}, {thru, line1, line2, reflect}},
+            {{reflect, dut}, {}, {reflect}},
         };
         for (int k = 0; k < cases.size(); ++k) {
             const Case& c = cases.at(k);
@@ -5360,8 +5362,9 @@ private slots:
             for (const QString& said : w->warnings)
                 if (said.contains(key)) (said.startsWith(QLatin1String("The TRL calibration's standard")) ? standards : own) << said;
             const QString all = QStringLiteral("case %1: %2").arg(k + 1).arg(w->warnings.join(QStringLiteral(" | ")));
-            // (The structure's own: only where it is covered too, once.)
-            QCOMPARE(own.size(), c.cover.contains(dut) ? 1 : 0);
+            // (The structure's own: only where it is given the same, once.)
+            const bool itsOwn = c.cover.contains(dut) || c.sheet.contains(dut);
+            QVERIFY2(own.size() == (itsOwn ? 1 : 0), qPrintable(all));
             QCOMPARE(w->endsStatic.size(), c.cover.contains(dut) ? 1 : 0);
             if (c.named.isEmpty()) {
                 QVERIFY2(standards.isEmpty(), qPrintable(all));
@@ -5369,7 +5372,9 @@ private slots:
             }
             QStringList files;
             for (const QString& n : c.named) files << pre + n + QStringLiteral(".qrf25");
-            const QString naming = QStringLiteral("The TRL calibration's standards %1 and %2: ").arg(files.mid(0, files.size() - 1).join(QStringLiteral(", ")), files.last());
+            const QString naming = files.size() == 1
+                                       ? QStringLiteral("The TRL calibration's standard %1: ").arg(files.first())
+                                       : QStringLiteral("The TRL calibration's standards %1 and %2: ").arg(files.mid(0, files.size() - 1).join(QStringLiteral(", ")), files.last());
             QVERIFY2(standards.size() == 1 && standards.first().startsWith(naming + (c.cover.isEmpty() ? QStringLiteral("M1 has") : QStringLiteral("COVER ends"))),
                      qPrintable(QStringLiteral("%1, not \"%2\"").arg(all, naming)));
             QCOMPARE(w->lines.count(standards.first()), 1);
