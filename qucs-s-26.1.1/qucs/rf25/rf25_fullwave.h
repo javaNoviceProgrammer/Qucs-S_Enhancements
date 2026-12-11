@@ -652,6 +652,10 @@ struct FullWave {
     /// What makes the answer, or part of it, not to be trusted - said
     /// among the lines too, and kept apart for whoever reads only these.
     QStringList warnings;
+    /// Of those, a layer that ends solved past where its static
+    /// polarization holds: the structure's to say, not a calibration
+    /// strip's (rf25_deembed.h), each strip of the same layers.
+    QStringList endsStatic;
     bool ok() const { return problems.isEmpty() && !z.isEmpty(); }
 };
 

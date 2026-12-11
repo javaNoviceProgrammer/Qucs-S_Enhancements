@@ -11,6 +11,7 @@
  */
 #include "rf25_fullwave.h"
 #include "rf25_box.h"
+#include "rf25_deembed.h"
 #include "rf25_edge.h"
 
 #include "rf25_dense.h"
@@ -130,9 +131,10 @@ constexpr int kReuseSlack = 2;
 /// this many cells, as its factors past them.
 constexpr int kMostDenseCorrection = 5000;
 /// A layer that ends: its static polarization said past this, of a radian,
-/// its reach times the wavenumber in it - the region's size or the height
-/// it stands to: the static kernel's K0(beta rho) and the layer's own reach
-/// part there by some per cent.
+/// its reach times the wavenumber in it - an outline's size or its far
+/// face's height from the conductors: the static kernel's K0(beta rho) and
+/// the layer's own reach part there by some per cent. (Its warning says "a
+/// tenth of a radian".)
 constexpr double kStaticReach = 0.1;
 std::atomic_int g_mostDenseCorrection{0};
 /// The vias' walls (Context::nw): as many slices up a via at most - each of
@@ -5589,37 +5591,6 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
             return out;
         }
         c.layers = dielectricPlanned.background;
-        // Its polarization is the static one (rf25_dielectric.h): the end
-        // seen in its charge, not its current - right while the region is
-        // small beside the wavelength in it. Past that, said: a charge
-        // varying along a line as exp(-j beta z) reaches across it, through
-        // the static kernel, as K0(beta rho), where in the layer the field
-        // reaches far farther; a line on a mesa of its substrate read its
-        // eps_eff falling with frequency, a microstrip's rises, and nothing
-        // said so. Its reach: the region's own size, or the height it
-        // stands to, whichever is less - what a conductor's field crosses
-        // of it. Its wavelength: in the denser of the layer and beyond.
-        double topFrequency = 0;
-        for (const double f : frequencies) topFrequency = std::max(topFrequency, f);
-        for (const DielectricPlan::Region& r : std::as_const(dielectricPlanned.regions)) {
-            const Layers::Slab& slab = c.layers.slabs.at(r.slab);
-            const double denser = std::max(slab.epsr, slab.epsr + r.delta);
-            QRectF spans;
-            for (const QPolygonF& o : r.outline) spans = spans.united(o.boundingRect());
-            const double reach = std::min(slab.z1, std::max(spans.width(), spans.height()));
-            const double holdsTo = kStaticReach * kLightSpeed / (2 * M_PI * std::sqrt(denser) * std::max(reach, 1e-12));
-            if (reach > 0 && topFrequency > holdsTo)
-                out.warnings << tr("%1 ends, and its end is solved as a static charge, not as a current: right while it is small beside "
-                                   "the wavelength in it. Its reach, %2 µm, is %3 of a radian of it at %4 GHz, past %5 from some %6 "
-                                   "GHz - above that a line on it reads its effective permittivity lower as the frequency rises, "
-                                   "where it should rise. Solve it below that, quasi-static, or as a Multiphysics 3D model.")
-                                    .arg(r.layer)
-                                    .arg(reach * 1e6, 0, 'g', 3)
-                                    .arg(2 * M_PI * topFrequency * std::sqrt(denser) / kLightSpeed * reach, 0, 'g', 2)
-                                    .arg(topFrequency / 1e9, 0, 'g', 3)
-                                    .arg(kStaticReach)
-                                    .arg(holdsTo / 1e9, 0, 'g', 2);
-        }
     }
     // A port that names its returns names some, each once and not itself;
     // and it is an ideal source between its cells and theirs, which strips
@@ -7015,6 +6986,52 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
         }
         c.corrected = true;
         c.dielectricLines = dielectricPlanned.lines + c.dielectric.lines;
+        // Its polarization is the static one (rf25_dielectric.h): the end
+        // seen in its charge, not its current - right while the region is
+        // small beside the wavelength in it. Past that, said: a charge
+        // varying along a line as exp(-j beta z) reaches across it, through
+        // the static kernel, as K0(beta rho), where in the layer the field
+        // reaches farther. A layer denser inside its shapes is added too
+        // little of, a line on a mesa of its substrate reading its eps_eff
+        // falling with frequency; one less dense, taken away too little
+        // of, the line reading high and rising too fast.
+        //  Its reach: each of its outlines' size, or its far face's height
+        // from the nearest conductor, whichever is less - the most of
+        // those. Its wavelength: in the denser of the layer and beyond.
+        // (Its outlines' size as one, specks apart read as the layer's
+        //  height; the height its top stands to, a cover 2 µm thick over
+        //  the metals was said from 18 GHz, not some 900.)
+        //  Said once whatever the frequencies solved: of where it stops
+        // holding, not of the top one, so that an adaptive sweep's rounds
+        // say it once, and kept apart (FullWave::endsStatic), so that a
+        // calibration's strips leave it to the structure.
+        double topFrequency = 0;
+        for (const double f : frequencies) topFrequency = std::max(topFrequency, f);
+        for (const DielectricPlan::Region& r : std::as_const(dielectricPlanned.regions)) {
+            const Layers::Slab& slab = c.layers.slabs.at(r.slab);
+            double height = std::numeric_limits<double>::infinity();
+            for (int i = 0; i < nc; ++i)
+                height = std::min(height, std::max(std::abs(c.cellZ.at(i) - slab.z0), std::abs(c.cellZ.at(i) - slab.z1)));
+            if (!std::isfinite(height)) height = slab.z1 - slab.z0;
+            double reach = 0;
+            for (const QPolygonF& o : r.outline) {
+                const QRectF spans = o.boundingRect();
+                reach = std::max(reach, std::min(height, std::max(spans.width(), spans.height())));
+            }
+            const double denser = std::max(slab.epsr, slab.epsr + r.delta);
+            const double holdsTo = kStaticReach * kLightSpeed / (2 * M_PI * std::sqrt(denser) * std::max(reach, 1e-12));
+            if (reach <= 0 || topFrequency <= holdsTo) continue;
+            const QString w = tr("%1 ends, and its end is solved as a static charge, not as a current: right while it is small "
+                                 "beside the wavelength in it. Its reach, %2 µm, is a tenth of a radian of it at some %3 GHz; "
+                                 "past that %4 Solve it below that, quasi-static, or as a Multiphysics 3D model.")
+                                  .arg(r.layer, micronsText(reach * 1e6), figuresText(holdsTo / 1e9, 2),
+                                       r.delta > 0 ? tr("a line on it reads its effective permittivity lower, and falling as the "
+                                                        "frequency rises where it should rise.")
+                                                   : tr("a line on it reads its effective permittivity higher, and rising faster with "
+                                                        "the frequency than it should."));
+            out.warnings << w;
+            out.endsStatic << w;
+        }
         // A dispersive layer that ends: the correction for its shapes is
         // static, made once of its permittivity as given - said, as the
         // quasi-static solve says the frequency it takes it at (the review of
