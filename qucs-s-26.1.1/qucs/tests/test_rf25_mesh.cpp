@@ -459,6 +459,17 @@ private slots:
         QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
         QVERIFY2(std::abs(mesh.cellSize - 750) < 1, qPrintable(QString::number(mesh.cellSize)));
         QVERIFY2(says(mesh.lines, "wavelength at 10 GHz"), qPrintable(mesh.lines.join(" | ")));
+        // A layer denser beyond its shapes than inside them: of the denser,
+        // where the field beyond is - 10 GHz in eps_r 16, 7.5 mm, 375 µm.
+        // (Of the layer's own alone, 750 µm.)
+        {
+            rf::Model beyond = stacked();
+            set(*beyond.stackNode().child(QStringLiteral("rf_substrate")), "beyond", QStringLiteral("16"));
+            const rf::Mesh denser = rf::meshOf({on(QStringLiteral("M1"), 0, 0, 2000, 100)}, how, beyond.stack(), rf::topFrequency(m));
+            QVERIFY2(denser.ok(), qPrintable(denser.problems.join(" | ")));
+            QVERIFY2(std::abs(denser.cellSize - 375) < 1, qPrintable(QString::number(denser.cellSize)));
+            QVERIFY2(says(denser.lines, "eps_r 16"), qPrintable(denser.lines.join(" | ")));
+        }
 
         // The largest cell wins where it is smaller.
         how.maximum = 50e-6;   // 50 µm

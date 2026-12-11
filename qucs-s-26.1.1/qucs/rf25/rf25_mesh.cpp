@@ -2164,10 +2164,15 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
 
     // The cell size: a wavelength at the highest frequency, in the fastest
     // dielectric of the stack, divided by the cells asked for - and never
-    // larger than the largest cell the user allows.
+    // larger than the largest cell the user allows. (A layer that ends of
+    // the denser of it and what is beyond it: of its own alone, a layer
+    // less dense inside its shapes than beyond them was meshed for the
+    // wavelength inside, where the field beyond is shorter. Its Beyond
+    // taken where its layout gives it no shapes too: finer than it need
+    // be, never coarser.)
     double epsr = 1;
     for (const Layer& l : stack.layers)
-        if (l.kind == Layer::Dielectric || l.kind == Layer::Substrate) epsr = std::max(epsr, l.epsr);
+        if (l.kind == Layer::Dielectric || l.kind == Layer::Substrate) epsr = std::max({epsr, l.epsr, l.beyond});
     double size = 0;   // µm
     if (top > 0) {
         const double wavelength = kLightSpeed / (top * std::sqrt(epsr));   // m
