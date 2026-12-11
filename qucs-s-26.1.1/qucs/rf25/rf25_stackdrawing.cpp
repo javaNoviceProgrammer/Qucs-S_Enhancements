@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace qucs_s::rf25 {
 
@@ -80,7 +81,7 @@ QFont fontOf(double points, bool bold)
 
 /// How wide \a text is in points: measured on a device of 72 dots an inch,
 /// the PDF's, whatever the screen is.
-double widthOf(const QString& text, double points, bool bold = false)
+const QImage& pdfDevice()
 {
     static const QImage device = [] {
         QImage i(1, 1, QImage::Format_ARGB32);
@@ -88,9 +89,14 @@ double widthOf(const QString& text, double points, bool bold = false)
         i.setDotsPerMeterY(2835);
         return i;
     }();
+    return device;
+}
+
+double widthOf(const QString& text, double points, bool bold = false)
+{
     double widest = 0;
     for (const QString& line : text.split(QLatin1Char('\n')))
-        widest = std::max(widest, QFontMetricsF(fontOf(points, bold), &device).horizontalAdvance(line));
+        widest = std::max(widest, QFontMetricsF(fontOf(points, bold), &pdfDevice()).horizontalAdvance(line));
     return widest;
 }
 
@@ -126,10 +132,7 @@ QStringList packedLines(const QStringList& words, double points, double width)
 /// where it is cut.
 QString elided(const QString& line, double points, double width)
 {
-    if (widthOf(line, points, false) <= width) return line;
-    QString cut = line;
-    while (!cut.isEmpty() && widthOf(cut + QChar(0x2026), points, false) > width) cut.chop(1);
-    return cut.trimmed() + QChar(0x2026);
+    return QFontMetricsF(fontOf(points, false), &pdfDevice()).elidedText(line, Qt::ElideRight, width);
 }
 
 } // namespace
@@ -467,40 +470,53 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
             said = ly;
         }
     }
-    // What each layer is, beside it: a line of each word where they fit,
-    // else the words packed into lines across at the largest size whose
-    // lines the rows hold, a line and a quarter each - packed again at each
-    // size, more to a line as it shrinks. Where even the smallest size's
-    // lines are more than the rows hold, as many as they do, the last cut
-    // short and said so. (Packed once at kLegible and shrunk to the
-    // smallest size, the lines of a thin row ran up to 2.4 times its height
-    // on A4, over the rows of the layers beside it. A row thinner than a
-    // line of the smallest size still has its one line over it.)
+    // What each layer is, beside it: a line of each word where they fit
+    // across and down, else the words packed into lines at the largest
+    // size whose lines the rows hold, a line and a quarter each, and the
+    // column holds each - packed again at each size, more to a line as it
+    // shrinks. Where no size down to the smallest manages both, the largest
+    // whose lines the rows hold, as many as they do, the last carrying the
+    // rest, and a line the column cannot hold cut short, said so. (Packed
+    // once at kLegible and shrunk to the smallest size, the lines of a thin
+    // row ran up to 2.4 times its height on A4, over the rows of the layers
+    // beside it; sized by the rows alone, a name of 50 characters was cut
+    // at 6.3 points that 5.5 shows whole; a line of each word, never cut,
+    // ran a long name twice across its column. A row thinner than a line
+    // of the smallest size still has its one line over it.)
     for (int i = 0; i < n; ++i) {
         const QRectF r = s.bandRects.at(i);
         const QStringList& words = d.bands.at(i).words;
         const QRectF where(labelX + 2, r.top(), rw - 2, r.height());
-        if (r.height() >= words.size() * 9.5 + 1) {
-            const QString lines = words.join(QLatin1Char('\n'));
-            text(first, where, lines, fitted(lines, 8, rw - 4, 4.5), left);
+        const double room = r.height();
+        const QString each = words.join(QLatin1Char('\n'));
+        const double eachSize = std::min(fitted(each, 8, rw - 4, 4.5), room / (kLineShare * double(std::max<qsizetype>(1, words.size()))));
+        if (room >= words.size() * 9.5 + 1 && widthOf(each, eachSize) <= rw - 4) {
+            text(first, where, each, eachSize, left);
         } else {
-            const double room = r.height();
             // (The largest that fits, by halves between the smallest and 8
-            // points. In steps of 8 % it stepped past 6 points to 5.7 in rows
-            // made for 6; by the size the lines' count gave, from 8 points'
-            // many lines to the smallest.)
-            const auto fits = [&](double size) {
+            // points - a twelfth halving some thousandth of a point. In
+            // steps of 8 % it stepped past 6 points to 5.7 in rows made for
+            // 6; by the size the lines' count gave, from 8 points' many
+            // lines to the smallest.)
+            const auto heldDown = [&](double size) {
                 return double(packedLines(words, size, rw - 4).size()) * kLineShare * size <= room;
             };
-            double points = kSmallest;
-            if (fits(8)) points = 8;
-            else if (fits(kSmallest)) {
-                double hi = 8;
-                for (int i = 0; i < 30; ++i) {
-                    const double mid = (points + hi) / 2;
-                    (fits(mid) ? points : hi) = mid;
+            const auto heldBoth = [&](double size) {
+                const QStringList lines = packedLines(words, size, rw - 4);
+                return double(lines.size()) * kLineShare * size <= room && widthOf(lines.join(QLatin1Char('\n')), size) <= rw - 4;
+            };
+            const auto largest = [](const std::function<bool(double)>& holds) {
+                if (holds(8)) return 8.0;
+                if (!holds(kSmallest)) return 0.0;
+                double lo = kSmallest, hi = 8;
+                for (int half = 0; half < 12; ++half) {
+                    const double mid = (lo + hi) / 2;
+                    (holds(mid) ? lo : hi) = mid;
                 }
-            }
+                return lo;
+            };
+            double points = largest(heldBoth);
+            if (points <= 0) points = std::max(kSmallest, largest(heldDown));
             QStringList packed = packedLines(words, points, rw - 4);
             const qsizetype held = std::max<qsizetype>(1, qsizetype(room / (kLineShare * points)));
             if (packed.size() > held) {
