@@ -5244,6 +5244,138 @@ private slots:
         QCOMPARE(rf::solveStampOf(rf::Model::blank(), folder), rf::solveStampOf(rf::Model::blank()));
     }
 
+    // What a TRL calibration's standards say that makes them doubtful,
+    // said of its answer - each text once, with the standards that say it,
+    // in the order they are read: thru, lines, reflect. A layer that ends,
+    // past its static polarization's reach, left to the structure where it
+    // says the same; said of the standards where it does not. (Each
+    // standard's warnings were dropped. The pads' fixtures of
+    // aTrlCalibrationTakesThePadsOut; a sheet metal given a conductivity,
+    // solved lossless and said so; a cover 100 µm thick, eps_r 7, over the
+    // first pad, ending there.)
+    void aTrlCalibrationSaysWhatItsStandardsSay()
+    {
+        const QString base = fullWaveLine(QStringLiteral("trlsaid.qrf25"));
+        QVERIFY(!base.isEmpty());
+        QFile f(base);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QString why;
+        const std::optional<rf::Model> read = rf::Model::fromJson(f.readAll(), &why);
+        QVERIFY2(read.has_value(), qPrintable(why));
+        f.close();
+        const QString thru = QStringLiteral("trl_thru"), line1 = QStringLiteral("trl_line1"), line2 = QStringLiteral("trl_line2"),
+                      reflect = QStringLiteral("trl_open"), dut = QStringLiteral("trl_dut");
+        struct Case {
+            QStringList sheet, cover;   // (the models given each)
+            QStringList named;          // (the standards said to say it, in order; none: the structure's alone)
+        };
+        const QList<Case> cases{
+            {{thru, reflect}, {}, {thru, reflect}},
+            {{thru, line1, line2, reflect}, {}, {thru, line1, line2, reflect}},
+            {{}, {thru, line1, line2, reflect, dut}, {}},
+            {{}, {thru, line1, line2, reflect}, {thru, line1, line2, reflect}},
+        };
+        for (int k = 0; k < cases.size(); ++k) {
+            const Case& c = cases.at(k);
+            const QString pre = QStringLiteral("said%1_").arg(k + 1);
+            const auto made = [&](const QString& name, double line, bool open, rf::Model* into = nullptr) {
+                QList<QRectF> rects;
+                const double inner = 200 + line;
+                rects << QRectF(0, -50, 150, 150);
+                if (open) rects << QRectF(150, 0, 100, 50) << QRectF(400, 0, 100, 50) << QRectF(500, -50, 150, 150);
+                else rects << QRectF(150, 0, inner, 50) << QRectF(150 + inner, -50, 150, 150);
+                const double end = open ? 650 : 300 + inner;
+                rf::Model m = *read;
+                if (c.sheet.contains(name))
+                    for (rf::Node& n : m.stackNode().children)
+                        if (n.type == QLatin1String("rf_metal")) {
+                            n.props.insert(QStringLiteral("sigma"), QStringLiteral("5.8e7"));
+                            n.props.insert(QStringLiteral("thickness"), QStringLiteral("0"));
+                        }
+                if (!writeRectangles(path(pre + name + QStringLiteral(".gds")), rects)) return QString();
+                m.layout().props.insert(QStringLiteral("file"), pre + name + QStringLiteral(".gds"));
+                if (c.cover.contains(name)) {
+                    rf::Node cover;
+                    cover.type = QStringLiteral("rf_dielectric");
+                    cover.tag = QStringLiteral("cover");
+                    cover.label = QStringLiteral("COVER");
+                    cover.props.insert(QStringLiteral("thickness"), QStringLiteral("100[um]"));
+                    cover.props.insert(QStringLiteral("epsr"), QStringLiteral("7"));
+                    cover.props.insert(QStringLiteral("tand"), QStringLiteral("0"));
+                    m.stackNode().children.push_back(cover);
+                    if (m.layout().child(QStringLiteral("rf_shapes")) == nullptr && m.add(m.layout().tag, m.make(QStringLiteral("rf_shapes"))) == nullptr)
+                        return QString();
+                    rf::Node shape = m.make(QStringLiteral("rf_shape"));
+                    shape.props = QJsonObject{{"layer", "COVER"}, {"x", "15[um]"}, {"y", "-35[um]"}, {"width", "120[um]"}, {"height", "120[um]"}};
+                    if (m.add(m.layout().child(QStringLiteral("rf_shapes"))->tag, shape) == nullptr) return QString();
+                }
+                m.ports().children.clear();
+                for (const QPair<double, const char*>& at : {qMakePair(0.0, "P1"), qMakePair(end, "P2")}) {
+                    rf::Node port = m.make(QStringLiteral("rf_edge_port"));
+                    port.label = QLatin1String(at.second);
+                    port.props.insert(QStringLiteral("conductor"), QStringLiteral("M1"));
+                    port.props.insert(QStringLiteral("x"), QStringLiteral("%1[um]").arg(at.first));
+                    port.props.insert(QStringLiteral("y"), QStringLiteral("25[um]"));
+                    if (m.add(QStringLiteral("ports"), port) == nullptr) return QString();
+                }
+                rf::Node* study = m.root.child(QStringLiteral("rf_study"));
+                study->props.insert(QStringLiteral("from"), QStringLiteral("5[GHz]"));
+                study->props.insert(QStringLiteral("to"), QStringLiteral("25[GHz]"));
+                study->props.insert(QStringLiteral("points"), 3);
+                if (into != nullptr) {
+                    *into = m;
+                    return QString(QStringLiteral("ok"));
+                }
+                QFile out(path(pre + name + QStringLiteral(".qrf25")));
+                if (!out.open(QIODevice::WriteOnly)) return QString();
+                out.write(m.toJson());
+                return out.fileName();
+            };
+            QVERIFY(!made(thru, 0, false).isEmpty());
+            QVERIFY(!made(line1, 500, false).isEmpty());
+            QVERIFY(!made(line2, 1500, false).isEmpty());
+            QVERIFY(!made(reflect, 0, true).isEmpty());
+            rf::Model structure;
+            QVERIFY(!made(dut, 800, false, &structure).isEmpty());
+            rf::Node trl = structure.make(QStringLiteral("rf_trl"));
+            trl.props.insert(QStringLiteral("thru"), pre + thru + QStringLiteral(".qrf25"));
+            trl.props.insert(QStringLiteral("lines"), rowsOf({{pre + line1 + QStringLiteral(".qrf25"), QStringLiteral("500[um]")},
+                                                              {pre + line2 + QStringLiteral(".qrf25"), QStringLiteral("1500[um]")}}));
+            trl.props.insert(QStringLiteral("reflect"), pre + reflect + QStringLiteral(".qrf25"));
+            QVERIFY(structure.add(QStringLiteral("ports"), trl) != nullptr);
+            const QString model = path(pre + dut + QStringLiteral(".qrf25"));
+            {
+                QFile out(model);
+                QVERIFY(out.open(QIODevice::WriteOnly));
+                out.write(structure.toJson());
+            }
+            RF25Doc* doc = open(model);
+            QVERIFY(doc != nullptr && doc->waitForLayout(60000) && doc->waitForPrepared(60000));
+            doc->solve();
+            QVERIFY2(doc->waitForSolved(600000), "the solve ended");
+            const std::shared_ptr<const rf::FullWave> w = doc->fullWave();
+            QVERIFY2(w != nullptr && w->ok() && w->trlCalibrated, qPrintable(doc->solveProblem() + (w ? w->problems.join(" | ") : QString())));
+            const QString key = c.cover.isEmpty() ? QStringLiteral("a conductivity but no thickness") : QStringLiteral("COVER ends");
+            QStringList standards, own;
+            for (const QString& said : w->warnings)
+                if (said.contains(key)) (said.startsWith(QLatin1String("The TRL calibration's standard")) ? standards : own) << said;
+            const QString all = QStringLiteral("case %1: %2").arg(k + 1).arg(w->warnings.join(QStringLiteral(" | ")));
+            // (The structure's own: only where it is covered too, once.)
+            QCOMPARE(own.size(), c.cover.contains(dut) ? 1 : 0);
+            QCOMPARE(w->endsStatic.size(), c.cover.contains(dut) ? 1 : 0);
+            if (c.named.isEmpty()) {
+                QVERIFY2(standards.isEmpty(), qPrintable(all));
+                continue;
+            }
+            QStringList files;
+            for (const QString& n : c.named) files << pre + n + QStringLiteral(".qrf25");
+            const QString naming = QStringLiteral("The TRL calibration's standards %1 and %2: ").arg(files.mid(0, files.size() - 1).join(QStringLiteral(", ")), files.last());
+            QVERIFY2(standards.size() == 1 && standards.first().startsWith(naming + (c.cover.isEmpty() ? QStringLiteral("M1 has") : QStringLiteral("COVER ends"))),
+                     qPrintable(QStringLiteral("%1, not \"%2\"").arg(all, naming)));
+            QCOMPARE(w->lines.count(standards.first()), 1);
+        }
+    }
+
     // A port's returns given as a list:
     // terminals under Ports - a ground pad's patch each - and the ports'
     // Return "terminals" with their names, as a list in one and a text in
