@@ -351,6 +351,10 @@ private slots:
             qInfo("at %.0f nm: port beta/k0 %.5f, |S21| %.6f, balance %.6f %.6f, |S21 - S12| %.1e", C0 / e.frequency * 1e9, n,
                   std::abs(e.S(1, 0)), p1, p2, std::abs(e.S(1, 0) - e.S(0, 1)));
             QVERIFY(std::abs(p1 - 1) < 2e-3 && std::abs(p2 - 1) < 2e-3);
+            // (Kept with its S, as an eigenmode expansion's: what the summary
+            // says of each fed port - left out, it read past an empty list.)
+            QCOMPARE(int(e.balance.size()), 2);
+            QVERIFY(std::abs(e.balance[0] - p1) < 1e-15 && std::abs(e.balance[1] - p2) < 1e-15);
             QVERIFY(std::abs(e.S(1, 0) - e.S(0, 1)) < 1e-6);
             QVERIFY(n > nOx && n < nCore.real());
         }
@@ -1196,6 +1200,14 @@ private slots:
         // Solved: each port's β/k0 beside the full wave's TE0 on its plane.
         const Solved s = solve(m, {1.55e-6});
         QVERIFY2(s.run.ok(), qPrintable(s.error + s.run.error));
+        // (Its balance: the fed port's power out, the unfed one's nought.)
+        {
+            const EmeResult& e = s.run.results.front();
+            QCOMPARE(int(e.balance.size()), 2);
+            qInfo("port 1 fed, its power out %.6f; port 2 not fed: %g", e.balance[0], e.balance[1]);
+            QVERIFY(std::abs(e.balance[0] - e.S.col(0).squaredNorm()) < 1e-15 && std::abs(e.balance[0] - 1) < 2e-3);
+            QCOMPARE(e.balance[1], 0.0);
+        }
         const QStringList log = s.run.results.front().log;
         int compared = 0;
         for (const QString& l : log)

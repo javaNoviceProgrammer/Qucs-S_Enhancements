@@ -1075,6 +1075,12 @@ Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parame
                 r.S(i, j) = cd(re ? *re : NaN, im ? *im : NaN);
             }
         }
+        // What each port's mode carries out of 1 W fed, as an eigenmode
+        // expansion's: the summary says it of each fed one, and without it
+        // read past an empty list - the app crashed as the solve finished.
+        // (An unfed column's nought.)
+        r.balance.assign(std::size_t(N), 0.0);
+        for (int j = 0; j < N; ++j) r.balance[std::size_t(j)] = r.S.col(j).squaredNorm();
         const PlanReduction& red = run.reductions[std::size_t(w)];
         if (w == 0) {
             r.log = run.log + red.log;

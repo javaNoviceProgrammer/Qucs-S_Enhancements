@@ -257,6 +257,11 @@ public:
     /// of that and its materials'.
     std::vector<Visibility> domainVisibilities(const qucs_s::fem::Topology3& topology) const;
     static QString visibilityName(Visibility visibility);   // "", "hidden", "frame", "transparent"
+    /// An optics solve's lines in the summary said as a solve finishes, at
+    /// its last wavelength or frequency: its S-parameter ports, and a row
+    /// for each fed port mode - its |S|² in dB and, where its solver gave
+    /// it, the power out.
+    static QStringList opticsSummary(const qucs_s::fem::Solution3::Optics& optics);
     static Visibility visibilityOf(const QString& name);
     /// The view bar's Visibility drop-down: Show, Hide, Frame Only,
     /// Transparent for the node chosen in the tree, Show All.
