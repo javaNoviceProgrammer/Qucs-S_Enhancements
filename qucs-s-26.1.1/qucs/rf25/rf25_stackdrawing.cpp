@@ -102,6 +102,24 @@ double fitted(const QString& text, double points, double width, double smallest,
     return points;
 }
 
+/// The size a layer's words are set at where its rows give room for them:
+/// points, and the height a line of them takes, as a share of its size.
+constexpr double kLegible = 6;
+constexpr double kLineShare = 1.25;
+
+/// \a words packed into lines that fit \a width at \a points, two words on
+/// one line joined by a comma, one too long for any line on one of its own.
+QStringList packedLines(const QStringList& words, double points, double width)
+{
+    QStringList lines;
+    for (const QString& word : words) {
+        const QString longer = lines.isEmpty() ? word : lines.last() + QStringLiteral(", ") + word;
+        if (!lines.isEmpty() && widthOf(longer, points, false) <= width) lines.last() = longer;
+        else lines << word;
+    }
+    return lines;
+}
+
 } // namespace
 
 // ============================================================ What is drawn
@@ -363,14 +381,28 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
     drawH = std::min(drawH, std::max(160.0, n * 90.0));
     // Each layer's height goes as the cube root of its thickness, so a thick
     // substrate does not leave the thin layers above it no room (300 µm some
-    // eight times 0.5 µm), and none is thinner than a line of small print.
+    // eight times 0.5 µm), and none is thinner than its words at a size that
+    // reads: packed into as many lines as they need across their column, at
+    // kLegible points. (No thinner than a line of small print, a layer of 1
+    // µm put its words, "there only inside its shapes" among them, on one
+    // line of a few points.) Where the page has no room for all those, each
+    // as much thinner, none thinner than a line of small print.
     const double thinnest = std::min(7.0, drawH / std::max(1, n));
-    const auto heightOf = [&](const StackDrawing::Band& b, double k) {
-        return std::max(thinnest, k * std::cbrt(std::max(0.0, (b.z1 - b.z0) * 1e6)));
+    QList<double> floors;
+    double floorsTotal = 0;
+    for (const StackDrawing::Band& b : d.bands) {
+        floors << std::max(thinnest, double(packedLines(b.words, kLegible, rw - 4).size()) * kLineShare * kLegible + 1);
+        floorsTotal += floors.last();
+    }
+    if (floorsTotal > drawH)
+        for (double& f : floors) f = std::max(thinnest, f * drawH / floorsTotal);
+    const auto heightOf = [&](int i, double k) {
+        const StackDrawing::Band& b = d.bands.at(i);
+        return std::max(floors.at(i), k * std::cbrt(std::max(0.0, (b.z1 - b.z0) * 1e6)));
     };
     const auto total = [&](double k) {
         double t = 0;
-        for (const StackDrawing::Band& b : d.bands) t += heightOf(b, k);
+        for (int i = 0; i < n; ++i) t += heightOf(i, k);
         return t;
     };
     double k = 0;
@@ -387,8 +419,9 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
     const double groundY = y;
     s.levels << (d.bands.isEmpty() ? 0 : d.bands.first().z0);
     s.levelY << y;
-    for (const StackDrawing::Band& b : d.bands) {
-        const double h = heightOf(b, k);
+    for (int i = 0; i < n; ++i) {
+        const StackDrawing::Band& b = d.bands.at(i);
+        const double h = heightOf(i, k);
         s.bandRects << QRectF(lineX, y - h, right - lineX, h);
         y -= h;
         s.levels << b.z1;
@@ -407,7 +440,8 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
         }
     }
     // What each layer is, beside it: a line of each word where they fit,
-    // else one line, as small as it must be.
+    // else the words packed into as few lines as fit across, as small as
+    // they must be.
     for (int i = 0; i < n; ++i) {
         const QRectF r = s.bandRects.at(i);
         const QStringList& words = d.bands.at(i).words;
@@ -416,8 +450,10 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
             const QString lines = words.join(QLatin1Char('\n'));
             text(first, where, lines, fitted(lines, 8, rw - 4, 4.5), left);
         } else {
-            const QString line = words.join(QStringLiteral(", "));
-            text(first, where, line, fitted(line, std::clamp(r.height() * 0.78, 3.5, 8.0), rw - 4, 3.5), left);
+            const QStringList packed = packedLines(words, kLegible, rw - 4);
+            const QString lines = packed.join(QLatin1Char('\n'));
+            const double most = (r.height() - 1) / (kLineShare * double(packed.size()));
+            text(first, where, lines, fitted(lines, std::clamp(most, 3.5, 8.0), rw - 4, 3.5), left);
         }
     }
     // A layer that ends: its shapes, shaded, under the metals.

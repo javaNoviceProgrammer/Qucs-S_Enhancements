@@ -2958,6 +2958,11 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     //  for the warning of a sliver below.)
     QRectF narrowestBox;
     int narrowestOf = -1;
+    // (Whether it is a rectangle's short side, not a part's width at its
+    //  middle; and each conductor's widest part, for the conductor's width
+    //  there.)
+    bool narrowestExact = true;
+    QHash<int, double> widestOf;
     QMap<QString, double> narrowestByLayer;
     int strips = 0;
     // The conductors cut with \a perFeature cells across each: false where
@@ -3041,14 +3046,16 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             }
         }
     }
-    const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &narrowestBox, &narrowestOf, &narrowestByLayer, &finest, &strips,
-                      &facing, &cellConductor,
+    const auto cut = [&mesh, &pieces, &meetings, &conductors, &how, &narrowest, &narrowestBox, &narrowestOf, &narrowestExact, &widestOf,
+                      &narrowestByLayer, &finest, &strips, &facing, &cellConductor,
                       &roundWires, &quadsOf, &legsOn, &turnedFor, &portCorners, size, pieceMost](int perFeature, double* many) {
         mesh.cells.clear();
         cellConductor.clear();
         narrowest = finest = 0;
         narrowestBox = QRectF();
         narrowestOf = -1;
+        narrowestExact = true;
+        widestOf.clear();
         narrowestByLayer.clear();
         strips = 0;
         facing = 0;
@@ -3245,10 +3252,12 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                 const double outermost = span / std::max(1, int(std::ceil(span / step - 1e-9))) / 2;
                 if (gap[k] > 0 && how.gapShare * gap[k] < outermost) ++facing;
             }
+            if (feature > widestOf.value(piece.conductor)) widestOf[piece.conductor] = feature;
             if (narrowest <= 0 || feature < narrowest) {
                 narrowest = feature;
                 narrowestBox = bounds;
                 narrowestOf = piece.conductor;
+                narrowestExact = piece.rectangle;
             }
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
@@ -3487,10 +3496,12 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             //  alone, none of the mesh's - it is one cell across, not cut
             //  by the cells asked across.)
             if (round) continue;
+            if (feature > widestOf.value(c)) widestOf[c] = feature;
             if (narrowest <= 0 || feature < narrowest) {
                 narrowest = feature;
                 narrowestBox = conductors.at(c).outline.boundingRect();
                 narrowestOf = c;
+                narrowestExact = true;
             }
             if (finest <= 0 || across < finest) finest = across;
             if (strip) ++strips;
@@ -3619,6 +3630,7 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             narrowest = t.narrowest;
             narrowestBox = conductors.at(t.conductor).outline.boundingRect();
             narrowestOf = t.conductor;
+            narrowestExact = true;
             finest = t.acrossCell;
             acrossThere = t.across > 0 ? t.across : perFeature;
         }
@@ -3638,19 +3650,26 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     // operation or an import left - sets the cells of the whole mesh: a
     // spike 10 nm wide on a strip 20 µm wide made its 326 cells 17,035, and
     // the note named no place to look. Said, with where it is.
+    // (The conductor's width said as its widest part's: as one shape's
+    //  conductorWidthOf(), the strip with its spike 50 µm tall was 15.7 µm
+    //  across. A part that is no rectangle - the spike, a corner of it
+    //  simplified away, a needle - said as across at its middle, its box
+    //  twice that across.)
     if (across > 0 && narrowest > 0 && narrowestOf >= 0) {
         const double whole = conductorWidthOf(conductors.at(narrowestOf).outline);
+        const double widest = std::max(widestOf.value(narrowestOf), whole);
         if (whole > kSliverRatio * narrowest) {
-            const QString w = tr("The narrowest part, %1 µm across in x %2 to %3, y %4 to %5 µm on %6, is %7 times narrower than its "
+            const QString w = tr("The narrowest part, %1 µm across%10 in x %2 to %3, y %4 to %5 µm on %6, is %7 times narrower than its "
                                  "conductor (%8 µm across), and its cells, %9 µm, set the whole mesh's: a sliver a Boolean operation "
                                  "or an import left? Widen or remove it, or ask for fewer cells across a conductor.")
                                   .arg(narrowest, 0, 'g', 3)
                                   .arg(narrowestBox.left(), 0, 'g', 6).arg(narrowestBox.right(), 0, 'g', 6)
                                   .arg(narrowestBox.top(), 0, 'g', 6).arg(narrowestBox.bottom(), 0, 'g', 6)
                                   .arg(conductors.at(narrowestOf).layer)
-                                  .arg(whole / narrowest, 0, 'f', 0)
-                                  .arg(whole, 0, 'g', 3)
-                                  .arg(finest, 0, 'g', 3);
+                                  .arg(widest / narrowest, 0, 'f', 0)
+                                  .arg(widest, 0, 'g', 3)
+                                  .arg(finest, 0, 'g', 3)
+                                  .arg(narrowestExact ? QString() : tr(" at its middle"));
             mesh.lines << w;
             mesh.warnings << w;
         }
