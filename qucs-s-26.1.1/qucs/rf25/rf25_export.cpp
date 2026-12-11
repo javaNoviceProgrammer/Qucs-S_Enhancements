@@ -387,8 +387,9 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
             // A layer the layout gives shapes ends at them: what is beyond
             // them a slab across the window, and the layer itself its shapes
             // in it, as a metal's in its room. (Drawn as one slab, with only
-            // a note that its shapes were in the GDSII file, a ridge 28 µm
-            // wide was solved as the layer everywhere: a line's C 26 % over.)
+            // a note that its shapes were in the GDSII file, a pad on a
+            // mesa of its substrate was solved as on the substrate
+            // everywhere: its C 43 % over.)
             if (shapes.numbers.contains(l.name)) {
                 const QString beyond = tr("%1 beyond").arg(l.name);
                 row(beyond, QString(), l.z0, l.thickness);

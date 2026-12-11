@@ -339,14 +339,21 @@ private slots:
     // slab of its own, the layer its shapes in it, and M1's room, which it
     // fills, what is beyond it with its shapes there too. (Drawn as one
     // slab across the window, its shapes in the GDSII file and no row
-    // naming them, a ridge 28 µm wide read a line's C 26 % over.)
+    // naming them, the pad on its mesa of
+    // aMesaReadsItsCapacitanceInThreeDAsInRf25 read its C 43 % over.) Its
+    // loss and magnetism stay inside its shapes: what is beyond them has
+    // none.
     void aDielectricThatEndsIsDrawnWhereItIs()
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         rf::Model m = stackedModel();
         for (rf::Node& n : m.stackNode().children)
-            if (rf::nameOf(n) == QLatin1String("ILD2")) n.props.insert(QStringLiteral("beyond"), QStringLiteral("2"));
+            if (rf::nameOf(n) == QLatin1String("ILD2")) {
+                n.props.insert(QStringLiteral("beyond"), QStringLiteral("2"));
+                n.props.insert(QStringLiteral("sigma"), QStringLiteral("0.01"));
+                n.props.insert(QStringLiteral("mur"), QStringLiteral("1.5"));
+            }
         rf::Processed p = processedShapes();
         p.extents.insert(QStringLiteral("ILD2"), {box(-10, -10, 120, 70)});
         const rf::LayoutExport e = rf::layoutExportOf(m, p);
@@ -398,10 +405,14 @@ private slots:
             if (mat.label == QLatin1String("ILD2")) {
                 QCOMPARE(mat.props.value(QStringLiteral("epsilonr")).toString(), QStringLiteral("4.1"));
                 QCOMPARE(mat.props.value(QStringLiteral("tand")).toString(), QStringLiteral("0.002"));
+                QCOMPARE(mat.props.value(QStringLiteral("sigma")).toString(), QStringLiteral("0.01[S/m]"));
+                QCOMPARE(mat.props.value(QStringLiteral("mur")).toString(), QStringLiteral("1.5"));
             }
             if (mat.label == QLatin1String("ILD2 beyond")) {
                 QCOMPARE(mat.props.value(QStringLiteral("epsilonr")).toString(), QStringLiteral("2"));
                 QVERIFY(!mat.props.contains(QStringLiteral("tand")));
+                QVERIFY(!mat.props.contains(QStringLiteral("sigma")));
+                QVERIFY(!mat.props.contains(QStringLiteral("mur")));
             }
         }
         QCOMPARE(int(taken.size()), int(t.domains.size()));
@@ -634,8 +645,6 @@ private slots:
         QVERIFY2(std::abs(c12 / -0.2556e-15 - 1) < 0.05, qPrintable(QString::number(c12)));
     }
 
-    // Hidden is no part of what is solved: the model with nothing hidden is
-    // written as before, and one with a layer hidden reads back so.
     // A pad 60 µm square on a substrate of eps_r 10 that ends 10 µm past
     // its sides, a mesa, 50 µm over the ground: its 3D model's C11 RF 2.5D's
     // own, 13.28 fF, within 2 % - and the substrate everywhere, as the
@@ -724,6 +733,8 @@ private slots:
         QVERIFY2(three.value(false) > 1.3 * three.value(true), qPrintable(said));
     }
 
+    // Hidden is no part of what is solved: the model with nothing hidden is
+    // written as before, and one with a layer hidden reads back so.
     void aLayersVisibilityIsKeptInTheFile()
     {
         rf::Model m = stackedModel();
