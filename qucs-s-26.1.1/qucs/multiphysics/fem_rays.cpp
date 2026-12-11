@@ -162,8 +162,10 @@ private:
     /// (\a stop: whether to stop - asked per ray, and every so many steps.)
     void trace(const Release& r, Traced& out, std::vector<double>& deposit, PointEvaluator& ev, const Locator& locator,
                const std::function<bool()>& stop) const;
-    /// n and κ of domain \a d at \a p (m) at the ray's wavelength (set on \a ev).
-    bool indexAt(int d, QPointF p, PointEvaluator& ev, const Locator& locator, double* n, double* kappa) const;
+    /// n and κ of domain \a d at \a p (m) at the ray's wavelength (set on \a ev);
+    /// a point not in it nudged into it - with \a strict, only a point on
+    /// its boundary (within rounding), others refused.
+    bool indexAt(int d, QPointF p, PointEvaluator& ev, const Locator& locator, double* n, double* kappa, bool strict = false) const;
     void depositAlong(QPointF a, QPointF b, double p0, double alpha, std::vector<double>& deposit, const Locator& locator) const;
 
     std::vector<Medium> a_media;               // by domain
@@ -472,7 +474,7 @@ bool RayProblem::setup(QString* error)
     return true;
 }
 
-bool RayProblem::indexAt(int d, QPointF p, PointEvaluator& ev, const Locator& locator, double* n, double* kappa) const
+bool RayProblem::indexAt(int d, QPointF p, PointEvaluator& ev, const Locator& locator, double* n, double* kappa, bool strict) const
 {
     const Medium& m = a_media[std::size_t(d)];
     if (!m.defined) return false;
@@ -490,15 +492,32 @@ bool RayProblem::indexAt(int d, QPointF p, PointEvaluator& ev, const Locator& lo
     if (!locator.locate(p / unit, &t, &xi, &eta) || mesh.domain[std::size_t(t)] != d) {
         const QPointF inside = a_s.topology().domains[std::size_t(d)].inside;
         const QPointF toward = inside * unit - p;
-        bool found = false;
+        bool found = false, near = false;
         for (double frac : {1e-6, 1e-4, 1e-2}) {
+            if (strict && frac > 1e-6) break;
             const QPointF q = p + toward * frac;
             if (locator.locate(q / unit, &t, &xi, &eta) && mesh.domain[std::size_t(t)] == d) {
                 found = true;
+                near = frac < 1e-3;
                 break;
             }
         }
+        if (strict && !found) return false;
         if (!found && !(locator.locate(inside, &t, &xi, &eta) && mesh.domain[std::size_t(t)] == d)) return false;
+        if (near) {
+            // Read at p itself, its triangle's coordinates there (a hair
+            // outside it): not at the point nudged in, n from elsewhere
+            // along the boundary.
+            const auto& v = mesh.triangles[std::size_t(t)];
+            const QPointF p0 = mesh.nodes[std::size_t(v[0])], p1 = mesh.nodes[std::size_t(v[1])], p2 = mesh.nodes[std::size_t(v[2])];
+            const double ax = p1.x() - p0.x(), bx = p2.x() - p0.x(), ay = p1.y() - p0.y(), by = p2.y() - p0.y();
+            const double det = ax * by - bx * ay;
+            const QPointF q = p / unit - p0;
+            if (det != 0) {
+                xi = (q.x() * by - bx * q.y()) / det;
+                eta = (ax * q.y() - q.x() * ay) / det;
+            }
+        }
     }
     ev.moveTo(t, xi, eta);
     *n = ev.eval(m.n);
@@ -606,23 +625,72 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                 ray.p = end;
             } else {
                 // The ray equation, d(n dr/ds)/ds = ∇n, by RK4 in steps of a
-                // fraction of the mesh's size, until a boundary is crossed.
+                // fraction of the mesh's size, until a boundary is crossed;
+                // its optical path by the same weights (by the trapezoid it
+                // was second-order, moving with the mesh's step).
                 const Mesh& mesh = a_s.mesh();
                 const double h = std::max(1e-12, std::sqrt(std::max(mesh.bounds().width() * mesh.bounds().height(), 1e-300) /
                                                            std::max<std::size_t>(1, mesh.triangles.size())) * unit / 3);
                 auto field = [&](QPointF p, double* nn, QPointF* grad) {
                     double kk = 0;
                     if (!indexAt(ray.domain, p, ev, locator, nn, &kk)) return false;
+                    // ∇n by differences either side, one-sided where the
+                    // other is not in the domain - from two points in it,
+                    // not n at p, which on a boundary is from a point nudged
+                    // in (from points nudged in, a ray crossing between two
+                    // graded domains bent there).
                     const double dl = 1e-3 * h;
-                    double nx1 = 0, nx0 = 0, ny1 = 0, ny0 = 0;
-                    if (!indexAt(ray.domain, p + QPointF(dl, 0), ev, locator, &nx1, &kk) || !indexAt(ray.domain, p - QPointF(dl, 0), ev, locator, &nx0, &kk)
-                        || !indexAt(ray.domain, p + QPointF(0, dl), ev, locator, &ny1, &kk) || !indexAt(ray.domain, p - QPointF(0, dl), ev, locator, &ny0, &kk))
-                        return false;
-                    *grad = QPointF((nx1 - nx0) / (2 * dl), (ny1 - ny0) / (2 * dl));
+                    auto slope = [&](QPointF du) {
+                        double up = 0, down = 0, far = 0;
+                        const bool hasUp = indexAt(ray.domain, p + du, ev, locator, &up, &kk, true);
+                        const bool hasDown = indexAt(ray.domain, p - du, ev, locator, &down, &kk, true);
+                        if (hasUp && hasDown) return (up - down) / (2 * dl);
+                        if (hasUp && indexAt(ray.domain, p + du * 2, ev, locator, &far, &kk, true)) return (far - up) / dl;
+                        if (hasDown && indexAt(ray.domain, p - du * 2, ev, locator, &far, &kk, true)) return (down - far) / dl;
+                        return 0.0;
+                    };
+                    *grad = QPointF(slope(QPointF(dl, 0)), slope(QPointF(0, dl)));
                     return true;
                 };
                 QPointF r = ray.p, T = ray.d * n;
                 bool crossed = false, lost = false;
+                // One RK4 step of length hs from (r, T): its end, its T
+                // there, and its optical path ∫ n ds by the same weights
+                // (the path one more component of the system).
+                struct Step {
+                    QPointF r, T;
+                    double opl = 0;
+                    bool ok = false;
+                };
+                auto rk4 = [&](QPointF r0, QPointF t0, double hs) {
+                    Step out;
+                    double n1 = 0, n2 = 0, n3 = 0, n4 = 0;
+                    QPointF g1, g2, g3, g4;
+                    if (!field(r0, &n1, &g1)) return out;
+                    const QPointF k1r = t0 / n1, k1t = g1;
+                    if (!field(r0 + k1r * (hs / 2), &n2, &g2)) n2 = n1, g2 = g1;
+                    const QPointF k2r = (t0 + k1t * (hs / 2)) / n2, k2t = g2;
+                    if (!field(r0 + k2r * (hs / 2), &n3, &g3)) n3 = n1, g3 = g1;
+                    const QPointF k3r = (t0 + k2t * (hs / 2)) / n3, k3t = g3;
+                    if (!field(r0 + k3r * hs, &n4, &g4)) n4 = n1, g4 = g1;
+                    const QPointF k4r = (t0 + k3t * hs) / n4, k4t = g4;
+                    out.r = r0 + (k1r + k2r * 2 + k3r * 2 + k4r) * (hs / 6);
+                    out.T = t0 + (k1t + k2t * 2 + k3t * 2 + k4t) * (hs / 6);
+                    out.opl = (n1 + 2 * n2 + 2 * n3 + n4) * (hs / 6);
+                    out.ok = true;
+                    return out;
+                };
+                // The first boundary along the chord from r to \a to, within
+                // \a most of it.
+                auto boundaryOn = [&](QPointF to, double most) {
+                    Hit hb;
+                    const QPointF c = to - r;
+                    const double cl = norm(c);
+                    if (cl > 0)
+                        for (int pi : a_domainPieces[std::size_t(ray.domain)]) intersect(a_pieces[std::size_t(pi)], r, c / cl, eps, hb);
+                    if (!(hb.segment >= 0 && hb.s <= most * cl)) hb = Hit();
+                    return hb;
+                };
                 for (int step = 0; step < 1000000; ++step) {
                     // (A million steps a segment, five lookups each: asked
                     // whether to stop as it goes - a trace that did not end
@@ -631,60 +699,85 @@ void RayProblem::trace(const Release& release, Traced& out, std::vector<double>&
                         lost = true;
                         break;
                     }
-                    double n1 = 0;
-                    QPointF g1, g2, g3, g4;
-                    double n2 = 0, n3 = 0, n4 = 0;
-                    if (!field(r, &n1, &g1)) {
+                    const Step full = rk4(r, T, h);
+                    if (!full.ok) {
                         lost = true;
                         break;
                     }
-                    const QPointF k1r = T / n1, k1t = g1;
-                    if (!field(r + k1r * (h / 2), &n2, &g2)) n2 = n1, g2 = g1;
-                    const QPointF k2r = (T + k1t * (h / 2)) / n2, k2t = g2;
-                    if (!field(r + k2r * (h / 2), &n3, &g3)) n3 = n1, g3 = g1;
-                    const QPointF k3r = (T + k2t * (h / 2)) / n3, k3t = g3;
-                    if (!field(r + k3r * h, &n4, &g4)) n4 = n1, g4 = g1;
-                    const QPointF k4r = (T + k3t * h) / n4, k4t = g4;
-                    const QPointF rNext = r + (k1r + k2r * 2 + k3r * 2 + k4r) * (h / 6);
-                    const QPointF tNext = T + (k1t + k2t * 2 + k3t * 2 + k4t) * (h / 6);
                     // A boundary on the chord?
-                    const QPointF chord = rNext - r;
+                    const QPointF chord = full.r - r;
                     const double clen = norm(chord);
-                    Hit h2;
-                    if (clen > 0)
-                        for (int pi : a_domainPieces[std::size_t(ray.domain)]) intersect(a_pieces[std::size_t(pi)], r, chord / clen, eps, h2);
+                    const Hit h2 = boundaryOn(full.r, 1);
                     const double kappaHere = m.kappa.isValid() ? [&] {
                         double nn = 0, kk = 0;
                         indexAt(ray.domain, r, ev, locator, &nn, &kk);
                         return kk;
                     }() : 0.0;
                     const double alpha = 4 * M_PI * kappaHere / release.lambda;
-                    if (h2.segment >= 0 && h2.s <= clen) {
-                        const QPointF end = r + chord / clen * h2.s;
+                    if (h2.segment >= 0) {
+                        // Its last step shortened to end on the boundary: the
+                        // fraction whose chord meets it at its end, by a few
+                        // rounds from the full step's - the path, its length
+                        // and its direction there the curve's, not the
+                        // chord's (cut along the chord, its path there
+                        // first-order, and the direction it leaves in the
+                        // chord's, bent back at each boundary).
+                        double f = h2.s / clen;
+                        Step part;
+                        Hit hp = h2;
+                        for (int round = 0; round < 6; ++round) {
+                            const Step tryStep = rk4(r, T, f * h);
+                            if (!tryStep.ok) break;
+                            const Hit h3 = boundaryOn(tryStep.r, 2);
+                            if (h3.segment < 0) break;
+                            part = tryStep;
+                            hp = h3;
+                            const double ratio = h3.s / norm(tryStep.r - r);
+                            f *= ratio;
+                            if (std::abs(ratio - 1) < 1e-13) break;
+                        }
+                        QPointF end;
+                        double length = 0;
+                        if (part.ok) {
+                            const Step last = rk4(r, T, f * h);
+                            if (last.ok) part = last;
+                            const QPointF c = part.r - r;
+                            end = r + c / norm(c) * std::min(hp.s, norm(c));
+                            ray.opl += part.opl;
+                            length = f * h;
+                            dEnd = part.T / norm(part.T);
+                        } else {
+                            // (Not found: cut along the chord, as a step of
+                            // a straight line.)
+                            end = r + chord / clen * h2.s;
+                            ray.opl += full.opl * (h2.s / clen);
+                            length = h2.s;
+                            dEnd = chord / clen;
+                            hp = h2;
+                        }
+                        const double seg = norm(end - r);
                         if (alpha > 0) {
                             depositAlong(r, end, ray.ps + ray.pp, alpha, deposit, locator);
-                            const double keep = std::exp(-alpha * h2.s);
+                            const double keep = std::exp(-alpha * seg);
                             ray.ps *= keep;
                             ray.pp *= keep;
                         }
-                        ray.opl += n1 * h2.s;
-                        travelled += h2.s;
+                        travelled += length;
                         r = end;
-                        dEnd = chord / clen;
-                        hit = h2;
+                        hit = hp;
                         crossed = true;
                         break;
                     }
                     if (alpha > 0) {
-                        depositAlong(r, rNext, ray.ps + ray.pp, alpha, deposit, locator);
+                        depositAlong(r, full.r, ray.ps + ray.pp, alpha, deposit, locator);
                         const double keep = std::exp(-alpha * clen);
                         ray.ps *= keep;
                         ray.pp *= keep;
                     }
-                    ray.opl += (n1 + n4) / 2 * clen;
-                    travelled += clen;
-                    r = rNext;
-                    T = tNext;
+                    ray.opl += full.opl;
+                    travelled += h;
+                    r = full.r;
+                    T = full.T;
                     if (step % 16 == 0) path.points.push_back({r.x(), r.y(), ray.ps + ray.pp, ray.opl});
                     if (ray.length + travelled >= a_maxLength || ray.ps + ray.pp <= floor) break;
                 }

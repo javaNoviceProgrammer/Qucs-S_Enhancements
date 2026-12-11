@@ -177,23 +177,35 @@ struct Detector {
 };
 
 /// The eigenvalues of the symmetric matrix \a m (xx, yy, zz, xy, xz, yz),
-/// largest first.
+/// largest first - by Jacobi's rotations, each to rounding of the largest
+/// (by the cubic's angle, a pair alike - a polarized ray's two noughts -
+/// came out √ε apart, 3e-9 of its power).
 std::array<double, 3> eigenvalues(const double m[6])
 {
-    const double p1 = m[3] * m[3] + m[4] * m[4] + m[5] * m[5];
-    const double q = (m[0] + m[1] + m[2]) / 3;
-    if (p1 <= 1e-30 * (q * q + 1e-300)) {
-        std::array<double, 3> e{m[0], m[1], m[2]};
-        std::sort(e.begin(), e.end(), std::greater<double>());
-        return e;
+    double a[3][3] = {{m[0], m[3], m[4]}, {m[3], m[1], m[5]}, {m[4], m[5], m[2]}};
+    for (int sweep = 0; sweep < 50; ++sweep) {
+        const double off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
+        const double diag = a[0][0] * a[0][0] + a[1][1] * a[1][1] + a[2][2] * a[2][2];
+        if (!(off > 1e-36 * diag)) break;
+        for (const auto& [p, q] : {std::pair{0, 1}, std::pair{0, 2}, std::pair{1, 2}}) {
+            const double apq = a[p][q];
+            if (apq == 0) continue;
+            const double theta = (a[q][q] - a[p][p]) / (2 * apq);
+            const double t = std::abs(theta) > 1e150 ? 1 / (2 * theta)
+                                                     : (theta < 0 ? -1.0 : 1.0) / (std::abs(theta) + std::sqrt(theta * theta + 1));
+            const double c = 1 / std::sqrt(t * t + 1), sn = t * c;
+            a[p][p] -= t * apq;
+            a[q][q] += t * apq;
+            a[p][q] = a[q][p] = 0;
+            const int r = 3 - p - q;
+            const double arp = a[r][p], arq = a[r][q];
+            a[r][p] = a[p][r] = c * arp - sn * arq;
+            a[r][q] = a[q][r] = sn * arp + c * arq;
+        }
     }
-    const double p2 = (m[0] - q) * (m[0] - q) + (m[1] - q) * (m[1] - q) + (m[2] - q) * (m[2] - q) + 2 * p1;
-    const double p = std::sqrt(p2 / 6);
-    const double b[6] = {(m[0] - q) / p, (m[1] - q) / p, (m[2] - q) / p, m[3] / p, m[4] / p, m[5] / p};
-    const double det = b[0] * (b[1] * b[2] - b[5] * b[5]) - b[3] * (b[3] * b[2] - b[5] * b[4]) + b[4] * (b[3] * b[5] - b[1] * b[4]);
-    const double phi = std::acos(std::clamp(det / 2, -1.0, 1.0)) / 3;
-    const double e1 = q + 2 * p * std::cos(phi), e3 = q + 2 * p * std::cos(phi + 2 * M_PI / 3);
-    return {e1, 3 * q - e1 - e3, e3};
+    std::array<double, 3> e{a[0][0], a[1][1], a[2][2]};
+    std::sort(e.begin(), e.end(), std::greater<double>());
+    return e;
 }
 
 struct Path {
@@ -235,7 +247,10 @@ private:
         int rays = 0;
     };
     void trace(const Release& r, Traced& out, std::vector<double>& deposit, PointEvaluator3& ev, const std::function<bool()>& stop) const;
-    bool indexAt(int domain, int wave, const Vec3& p, PointEvaluator3& ev, double* n, double* kappa) const;
+    /// n and κ of \a domain at \a p (m) for \a wave; a point not in it
+    /// nudged into it - with \a strict, only a point on its boundary
+    /// (within rounding), others refused.
+    bool indexAt(int domain, int wave, const Vec3& p, PointEvaluator3& ev, double* n, double* kappa, bool strict = false) const;
     void depositAlong(const Vec3& a, const Vec3& b, double p0, double alpha, std::vector<double>& deposit, PointEvaluator3& ev) const;
     /// Where p + s d first leaves cell (\a pd, \a k), s no more than \a most.
     Exit exitOf(const Vec3& p, const Vec3& d, int pd, int k, double most) const;
@@ -676,7 +691,7 @@ bool RayProblem3::setup(QString* error)
     return true;
 }
 
-bool RayProblem3::indexAt(int domain, int wave, const Vec3& p, PointEvaluator3& ev, double* n, double* kappa) const
+bool RayProblem3::indexAt(int domain, int wave, const Vec3& p, PointEvaluator3& ev, double* n, double* kappa, bool strict) const
 {
     const Medium& m = a_media[std::size_t(domain)];
     if (!m.defined) return false;
@@ -691,13 +706,20 @@ bool RayProblem3::indexAt(int domain, int wave, const Vec3& p, PointEvaluator3& 
     bool found = ev.at(p) && ev.domain() == domain;
     if (!found) {
         const Vec3 inside = times(topo.domains[std::size_t(domain)].inside, topo.unitScale);
+        bool near = false;
         for (double frac : {1e-6, 1e-4, 1e-2}) {
+            if (strict && frac > 1e-6) break;
             if (ev.at(p + (inside - p) * frac) && ev.domain() == domain) {
                 found = true;
+                near = frac < 1e-3;
                 break;
             }
         }
+        if (strict && !found) return false;
         if (!found && !(ev.at(inside) && ev.domain() == domain)) return false;
+        // Read at p itself (its coordinates; the fields a hair in): not at
+        // the point nudged in, n from elsewhere along the boundary.
+        if (near) ev.at(ev.prism(), ev.xi(), ev.eta(), ev.zeta(), p);
     }
     *n = ev.eval(m.nExpr[std::size_t(wave)]);
     *kappa = m.kappaExpr[std::size_t(wave)].isValid() ? ev.eval(m.kappaExpr[std::size_t(wave)]) : 0.0;
@@ -841,14 +863,22 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                 auto at = [&](const Vec3& p, double* nn, Vec3* grad) {
                     double kk = 0;
                     if (!indexAt(domain, wave, p, ev, nn, &kk)) return false;
+                    // ∇n by differences either side, one-sided where the
+                    // other is not in the domain - from two points in it,
+                    // not n at p, which on a boundary is from a point nudged
+                    // in (from points nudged in, a ray crossing between two
+                    // graded domains bent there).
                     const double dl = 1e-3 * h;
-                    double v[6];
-                    const Vec3 dx{dl, 0, 0}, dy{0, dl, 0}, dz{0, 0, dl};
-                    if (!indexAt(domain, wave, p + dx, ev, &v[0], &kk) || !indexAt(domain, wave, p - dx, ev, &v[1], &kk)
-                        || !indexAt(domain, wave, p + dy, ev, &v[2], &kk) || !indexAt(domain, wave, p - dy, ev, &v[3], &kk)
-                        || !indexAt(domain, wave, p + dz, ev, &v[4], &kk) || !indexAt(domain, wave, p - dz, ev, &v[5], &kk))
-                        return false;
-                    *grad = Vec3{(v[0] - v[1]) / (2 * dl), (v[2] - v[3]) / (2 * dl), (v[4] - v[5]) / (2 * dl)};
+                    auto slope = [&](const Vec3& du) {
+                        double up = 0, down = 0, far = 0;
+                        const bool hasUp = indexAt(domain, wave, p + du, ev, &up, &kk, true);
+                        const bool hasDown = indexAt(domain, wave, p - du, ev, &down, &kk, true);
+                        if (hasUp && hasDown) return (up - down) / (2 * dl);
+                        if (hasUp && indexAt(domain, wave, p + du * 2, ev, &far, &kk, true)) return (far - up) / dl;
+                        if (hasDown && indexAt(domain, wave, p - du * 2, ev, &far, &kk, true)) return (down - far) / dl;
+                        return 0.0;
+                    };
+                    *grad = Vec3{slope(Vec3{dl, 0, 0}), slope(Vec3{0, dl, 0}), slope(Vec3{0, 0, dl})};
                     return true;
                 };
                 Vec3 r = ray.p, T = ray.d * n, dEnd = ray.d;
