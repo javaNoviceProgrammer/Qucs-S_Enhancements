@@ -24,6 +24,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QImage>
 #include <QPageSize>
 #include <QPainter>
@@ -80,6 +82,66 @@ bool near(double a, double b, double tolerance = 1e-9)
     return std::abs(a - b) <= tolerance;
 }
 
+/// \a text, said beside a layer, is its \a words: a line of each, or
+/// packed into lines two or more joined by ", ", any line cut short at its
+/// end with an ellipsis - a word too long for the column, or the last line
+/// carrying the rest.
+bool saysWords(const QString& text, const QStringList& words)
+{
+    if (text == words.join(QLatin1Char('\n'))) return true;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    qsizetype k = 0;
+    for (qsizetype l = 0; l < lines.size(); ++l) {
+        const QString& line = lines.at(l);
+        const bool cut = line.endsWith(QChar(0x2026));
+        const QString said = cut ? line.chopped(1).trimmed() : line;
+        // (The words it began with up to where the next line begins.)
+        bool found = false;
+        for (qsizetype m = k; m < words.size() && !found; ++m) {
+            const QString joined = words.mid(k, m - k + 1).join(QStringLiteral(", "));
+            const bool next = l + 1 == lines.size() ? m + 1 == words.size() || cut
+                                                    : m + 1 < words.size() && (lines.at(l + 1).startsWith(words.at(m + 1))
+                                                                               || words.at(m + 1).startsWith(lines.at(l + 1).chopped(1).trimmed()));
+            if ((cut ? joined.startsWith(said) : joined == said) && next) {
+                found = true;
+                k = m + 1;
+            }
+        }
+        if (!found) return false;
+        if (l + 1 == lines.size()) return k == words.size() || cut;
+    }
+    return false;
+}
+
+/// How wide \a text is at \a points, as the drawing measures it: Helvetica
+/// on a device of 72 dots an inch.
+double drawnWidth(const QString& text, double points)
+{
+    static const QImage device = [] {
+        QImage i(1, 1, QImage::Format_ARGB32);
+        i.setDotsPerMeterX(2835);
+        i.setDotsPerMeterY(2835);
+        return i;
+    }();
+    QFont f(QStringLiteral("Helvetica"));
+    f.setStyleHint(QFont::SansSerif);
+    f.setPointSizeF(points);
+    return QFontMetricsF(f, &device).horizontalAdvance(text);
+}
+
+/// \a words packed into lines \a width wide at \a points, as the drawing
+/// packs them: two or more on a line joined by ", " where they fit.
+QStringList packedForTests(const QStringList& words, double points, double width)
+{
+    QStringList lines;
+    for (const QString& word : words) {
+        const QString longer = lines.isEmpty() ? word : lines.last() + QStringLiteral(", ") + word;
+        if (!lines.isEmpty() && drawnWidth(longer, points) <= width) lines.last() = longer;
+        else lines << word;
+    }
+    return lines;
+}
+
 /// Everything a sheet puts on its pages, checked: the levels in order, each
 /// layer at least a line of small print, each box where its z is, nothing
 /// off the page, and nothing said beside a layer outside its rows.
@@ -123,26 +185,41 @@ void checkSheet(const StackDrawing& d, const StackSheet& s)
     }
     QCOMPARE(boxes, d.boxes.size());
     // What each layer is, said within its rows (a line of each word there,
-    // or the words packed into lines across, those lines as tall as the
-    // rows hold, a line and a quarter each - at the smallest size too, the
-    // last line cut short where they would be more, one line where the rows
-    // hold none).
+    // or the words packed into lines across, any line cut short at its
+    // end), its lines as tall as the rows hold, a line and a quarter each -
+    // at the smallest size too, one line where the rows hold none -, and
+    // each as wide as its column.
     for (int i = 0; i < d.bands.size(); ++i) {
-        const QString one = d.bands.at(i).words.join(QStringLiteral(", ")), lines = d.bands.at(i).words.join(QLatin1Char('\n'));
+        const QString one = d.bands.at(i).words.join(QStringLiteral(", "));
         const QRectF& rows = s.bandRects.at(i);
         const StackSheet::Text* said = nullptr;
         for (const StackSheet::Text& t : s.pages.first().texts)
-            if (near(t.rect.top(), rows.top(), 1e-6) && near(t.rect.height(), rows.height(), 1e-6)) {
-                const QString packed = QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(", "));
-                const bool cut = packed.endsWith(QChar(0x2026)) && one.startsWith(packed.chopped(1));
-                if (t.text == lines || packed == one || cut) said = &t;
-            }
+            if (near(t.rect.top(), rows.top(), 1e-6) && near(t.rect.height(), rows.height(), 1e-6) && saysWords(t.text, d.bands.at(i).words))
+                said = &t;
         QVERIFY2(said != nullptr, qPrintable(one));
-        const qsizetype count = said->text.count(QLatin1Char('\n')) + 1;
-        if (rows.height() < d.bands.at(i).words.size() * 9.5 + 1 && (count > 1 || said->points > 3.5 + 1e-9)) {
-            const double tall = double(count) * 1.25 * said->points;
+        const QStringList saidLines = said->text.split(QLatin1Char('\n'));
+        if (saidLines.size() > 1 || said->points > 3.5 + 1e-9) {
+            const double tall = double(saidLines.size()) * 1.25 * said->points;
             QVERIFY2(tall <= rows.height() + 1e-6, qPrintable(QStringLiteral("%1: lines %2 points tall in rows of %3").arg(one).arg(tall).arg(rows.height())));
         }
+        // A row of its words packed, none cut: as packed at its size, and
+        // that size the largest its rows and its column hold them at.
+        const bool cutShort = said->text.contains(QChar(0x2026));
+        if (said->text != d.bands.at(i).words.join(QLatin1Char('\n')) && !cutShort) {
+            const double width = said->rect.width() - 2;
+            QCOMPARE(saidLines, packedForTests(d.bands.at(i).words, said->points, width));
+            if (said->points < 8 - 1e-9) {
+                const double larger = said->points + 0.01;
+                const QStringList there = packedForTests(d.bands.at(i).words, larger, width);
+                bool across = true;
+                for (const QString& line : there) across = across && drawnWidth(line, larger) <= width;
+                QVERIFY2(!(across && double(there.size()) * 1.25 * larger <= rows.height()),
+                         qPrintable(QStringLiteral("%1: at %2 points, where %3 fits").arg(one).arg(said->points).arg(larger)));
+            }
+        }
+        for (const QString& line : saidLines)
+            QVERIFY2(drawnWidth(line, said->points) <= said->rect.width() + 1e-6,
+                     qPrintable(QStringLiteral("%1: %2 points wide in a column of %3").arg(line).arg(drawnWidth(line, said->points)).arg(said->rect.width())));
         QVERIFY2(said->points >= 3.5 - 1e-9, qPrintable(one));
     }
 }
@@ -357,9 +434,44 @@ void TestRf25StackDrawing::aTallStackPutsItsKeyApart()
         QCOMPARE(longer.anyEnded(), ends);
         const StackSheet sheet = stackSheetOf(longer, kA4, QStringLiteral("Foot."));
         checkSheet(longer, sheet);
-        if (ends)
-            QVERIFY(std::any_of(sheet.pages.first().texts.cbegin(), sheet.pages.first().texts.cend(),
-                                [](const StackSheet::Text& t) { return t.text.endsWith(QChar(0x2026)); }));
+        // (None cut that a smaller size shows whole: none but where a layer
+        //  ends, its words more than its row holds at 3.5 points.)
+        QCOMPARE(std::any_of(sheet.pages.first().texts.cbegin(), sheet.pages.first().texts.cend(),
+                             [](const StackSheet::Text& t) { return t.text.contains(QChar(0x2026)); }),
+                 ends);
+    }
+    // Ten metals under dielectrics of names 50 to 70 characters long, lossy:
+    // each name whole, at the size the column holds it - and three under
+    // names of 120, which no size of 3.5 points or more holds, cut short at
+    // the column, a line of each word or packed. (Sized by the rows alone,
+    // the 50 to 70 were cut at 6.3 points that 5.5 and 4.5 show whole; a
+    // line of each word, never cut, ran the 120 twice across the column.)
+    for (const auto& [metals, shortest, longest] : {std::tuple{10, 50, 70}, std::tuple{3, 120, 120}}) {
+        QStringList named{layers.at(0), layers.at(1)};
+        for (int i = 1; i <= metals; ++i) {
+            QString name = QStringLiteral("TheOxideBetweenTheMetalLayers%1").arg(i);
+            const int want = shortest + (longest - shortest) * (i - 1) / std::max(1, metals - 1);
+            while (name.size() < want) name += QStringLiteral("AndTheOneAbove");
+            name.truncate(want);
+            named << QStringLiteral(R"({"type": "rf_dielectric", "tag": "d%1", "label": "%2", "properties": {"thickness": "0.3[um]", "epsr": "4", "tand": "0.002"}})").arg(i).arg(name);
+            named << QStringLiteral(R"({"type": "rf_metal", "tag": "m%1", "label": "M%1", "properties": {"thickness": "0.2[um]", "sigma": "3e7"}})").arg(i);
+            if (i > 1) named << QStringLiteral(R"({"type": "rf_via", "tag": "v%1", "label": "V%1", "properties": {"from": "M%2", "to": "M%1", "sigma": "2e7"}})").arg(i).arg(i - 1);
+        }
+        const StackDrawing longNames = stackDrawingOf(modelOf(named.join(QStringLiteral(",\n"))));
+        QVERIFY2(longNames.ok(), qPrintable(longNames.problems.join(QLatin1Char(' '))));
+        const StackSheet sheet = stackSheetOf(longNames, kA4, QStringLiteral("Foot."));
+        checkSheet(longNames, sheet);
+        const bool anyCut = std::any_of(sheet.pages.first().texts.cbegin(), sheet.pages.first().texts.cend(),
+                                        [](const StackSheet::Text& t) { return t.text.contains(QChar(0x2026)); });
+        QStringList cuts;
+        for (const StackSheet::Text& t : sheet.pages.first().texts)
+            if (t.text.contains(QChar(0x2026)))
+                cuts << QStringLiteral("%1 at %2 in %3 (%4 at 3.5)").arg(QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(" / "))).arg(t.points).arg(t.rect.height())
+                            .arg(drawnWidth(t.text.split(QLatin1Char('\n')).value(1), 3.5));
+        QVERIFY2(anyCut == (longest > 100), qPrintable(QStringLiteral("%1 to %2: %3").arg(shortest).arg(longest).arg(cuts.join(QStringLiteral(" | ")))));
+        // (Cut, at the largest size the rows hold, not the smallest.)
+        for (const StackSheet::Text& t : sheet.pages.first().texts)
+            if (t.text.contains(QChar(0x2026))) QVERIFY2(t.points > 3.5 + 1e-9, qPrintable(cuts.join(QStringLiteral(" | "))));
     }
 }
 
