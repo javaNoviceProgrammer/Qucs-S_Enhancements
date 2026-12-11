@@ -854,22 +854,40 @@ std::shared_ptr<FullWave> trlOn(SolveJob& job, const FullWave& wave)
     TrlStandards st;
     st.frequencies = f;
     st.shortReflect = t.shortReflect;
+    // (What makes each standard's answer doubtful, the structure's too: a
+    //  standard's warnings were dropped, its S taken as solved, unsaid.
+    //  Each text once, with the standards that say it; a layer that ends
+    //  past its static polarization's reach left to the structure where it
+    //  says the same, as a calibration's strips.)
+    QList<QPair<QString, QStringList>> doubts;
+    const auto doubted = [&doubts, &wave](const FullWave& standard, const QString& file) {
+        const QString name = QFileInfo(file).fileName();
+        for (const QString& w : standard.warnings) {
+            if (standard.endsStatic.contains(w) && wave.endsStatic.contains(w)) continue;
+            auto it = std::find_if(doubts.begin(), doubts.end(), [&w](const QPair<QString, QStringList>& d) { return d.first == w; });
+            if (it == doubts.end()) doubts << qMakePair(w, QStringList{name});
+            else if (!it->second.contains(name)) it->second << name;
+        }
+    };
     QString why;
     std::optional<FullWave> thru = solvedStandard(t.thru, f, control, &why);
     if (job.stop.load()) return out;
     if (!thru) return failed(tr("The TRL calibration's thru: %1").arg(why));
     st.thru = rawS(*thru);
+    doubted(*thru, t.thru);
     for (const auto& [file, longer] : t.lines) {
         std::optional<FullWave> line = solvedStandard(file, f, control, &why);
         if (job.stop.load()) return out;
         if (!line) return failed(tr("The TRL calibration's line: %1").arg(why));
         st.lines << rawS(*line);
         st.longer << longer;
+        doubted(*line, file);
     }
     std::optional<FullWave> reflect = solvedStandard(t.reflect, f, control, &why);
     if (job.stop.load()) return out;
     if (!reflect) return failed(tr("The TRL calibration's reflect: %1").arg(why));
     st.reflect = rawS(*reflect);
+    doubted(*reflect, t.reflect);
     const TrlCalibration c = calibrateTrl(st, t.epsGuess);
     if (!c.ok()) return failed(c.problems.join(QLatin1Char(' ')));
     // The structure as solved, its fixtures taken out: at the thru's middle,
@@ -912,6 +930,13 @@ std::shared_ptr<FullWave> trlOn(SolveJob& job, const FullWave& wave)
     checkReciprocityAndPassivity(*out);
     out->lines << said;
     out->warnings << c.warnings;
+    for (const auto& [w, names] : std::as_const(doubts)) {
+        const QString named = names.size() == 1 ? tr("The TRL calibration's standard %1: %2").arg(names.first(), w)
+                                                : tr("The TRL calibration's standards %1 and %2: %3")
+                                                      .arg(names.mid(0, names.size() - 1).join(QStringLiteral(", ")), names.last(), w);
+        out->warnings << named;
+        out->lines << named;
+    }
     return out;
 }
 

@@ -473,6 +473,32 @@ void TestRf25StackDrawing::aTallStackPutsItsKeyApart()
         for (const StackSheet::Text& t : sheet.pages.first().texts)
             if (t.text.contains(QChar(0x2026))) QVERIFY2(t.points > 3.5 + 1e-9, qPrintable(cuts.join(QStringLiteral(" | "))));
     }
+    // Twenty metals under dielectrics of long names: rows set at some 5.5
+    // points, their words packed as at that size - not as at kLegible, 6,
+    // which packs some of them otherwise (checkSheet: as packed at its
+    // size).
+    {
+        QStringList twenty{layers.at(0),
+                           QStringLiteral(R"({"type": "rf_substrate", "tag": "s", "label": "Si", "properties": {"thickness": "100[um]", "epsr": "11.9", "tand": "0.001", "sigma": "10"}})")};
+        for (int i = 1; i <= 20; ++i) {
+            twenty << QStringLiteral(R"({"type": "rf_dielectric", "tag": "d%1", "label": "TheOxideBetweenTheTwoMetalLayersNumber%1", "properties": {"thickness": "1[um]", "epsr": "4.1", "tand": "0.002"}})").arg(i);
+            twenty << QStringLiteral(R"({"type": "rf_metal", "tag": "m%1", "label": "M%1", "properties": {"thickness": "0.5[um]", "sigma": "3e7"}})").arg(i);
+        }
+        const StackDrawing longNames = stackDrawingOf(modelOf(twenty.join(QStringLiteral(",\n"))));
+        QVERIFY2(longNames.ok(), qPrintable(longNames.problems.join(QLatin1Char(' '))));
+        const StackSheet sheet = stackSheetOf(longNames, kA4, QStringLiteral("Foot."));
+        checkSheet(longNames, sheet);
+        // (The rows this is of: packed, not cut, otherwise at 6 points.)
+        int otherwise = 0;
+        for (int i = 0; i < longNames.bands.size(); ++i)
+            for (const StackSheet::Text& t : sheet.pages.first().texts)
+                if (near(t.rect.top(), sheet.bandRects.at(i).top(), 1e-6) && near(t.rect.height(), sheet.bandRects.at(i).height(), 1e-6)
+                    && t.text != longNames.bands.at(i).words.join(QLatin1Char('\n')) && !t.text.contains(QChar(0x2026))
+                    && saysWords(t.text, longNames.bands.at(i).words) && !near(t.points, 6, 1e-3)
+                    && packedForTests(longNames.bands.at(i).words, 6, t.rect.width() - 2) != t.text.split(QLatin1Char('\n')))
+                    ++otherwise;
+        QVERIFY2(otherwise > 0, "no row packed otherwise at 6 points");
+    }
     // Fifty-six dielectrics 1 µm thick, every other one's name long, over
     // a lossy substrate: its row room for a line of each of its words, but
     // not for 8 points of each - set no larger than the row holds. (At the

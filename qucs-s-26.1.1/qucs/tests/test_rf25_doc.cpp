@@ -5052,7 +5052,11 @@ private slots:
     // what is left a matched line whose phase is the calibration's own
     // gamma over 800 µm; the lines' effective permittivity what a microstrip
     // of 50 µm on 100 µm of 9.8 has; said. The first line made of the
-    // model's own shapes, no file.
+    // model's own shapes, no file. What makes a standard's answer doubtful
+    // said of the calibrated answer, with the standards that say it: the
+    // reflect's metal a sheet given a conductivity, solved lossless. (A
+    // standard's warnings were dropped. The lines' so made moved what they
+    // read; a reflect is only taken to be near an open or a short.)
     void aTrlCalibrationTakesThePadsOut()
     {
         const QString base = fullWaveLine(QStringLiteral("trlbase.qrf25"));
@@ -5077,6 +5081,12 @@ private slots:
             }
             const double end = open ? 650 : 300 + inner;
             rf::Model m = *read;
+            if (name == QLatin1String("trl_open"))
+                for (rf::Node& n : m.stackNode().children)
+                    if (n.type == QLatin1String("rf_metal")) {
+                        n.props.insert(QStringLiteral("sigma"), QStringLiteral("5.8e7"));
+                        n.props.insert(QStringLiteral("thickness"), QStringLiteral("0"));
+                    }
             if (own) {
                 // (Its own shapes alone, no file: a standard so made was
                 //  refused - "names no layout".)
@@ -5155,6 +5165,14 @@ private slots:
         const double eeff = m.captured(1).toDouble();
         QVERIFY2(eeff > 6.0 && eeff < 7.2, qPrintable(lines));
         QVERIFY2(w->warnings.join(' ').contains(QStringLiteral("lines' own impedance")), qPrintable(w->warnings.join(" | ")));
+        {
+            QStringList sheet;
+            for (const QString& said : w->warnings)
+                if (said.contains(QLatin1String("a conductivity but no thickness"))) sheet << said;
+            QVERIFY2(sheet.size() == 1 && sheet.first().startsWith(QLatin1String("The TRL calibration's standard trl_open.qrf25: M1 has")),
+                     qPrintable(w->warnings.join(" | ")));
+            QCOMPARE(w->lines.count(sheet.first()), 1);
+        }
         // (The reflect an open: its angle near nought.)
         static const QRegularExpression angle(QStringLiteral("The reflect found to reflect ([0-9.]+) at (-?[0-9.]+) degrees"));
         const QRegularExpressionMatch r = angle.match(lines);
@@ -5475,6 +5493,90 @@ private slots:
         QVERIFY(doc->processed() != nullptr);
         QCOMPARE(int(doc->processed()->conductors.size()), 2);
         for (const rf::Conductor& c : doc->processed()->conductors) QCOMPARE(c.layer, QStringLiteral("M1"));
+    }
+
+    // A cover that ends over lines on two metals 40 µm apart: the structure
+    // held to its reach from the upper, 10 µm, past 50 GHz, and silent; the
+    // strips of the lower's calibrated feeds, each on its one metal, reach
+    // 50 µm, past theirs from 36 GHz - said of the solve, among its
+    // warnings and its lines, once for its two feeds of two widths, each
+    // its own calibration. (Their strips dropped what they said.)
+    void aCalibrationsStripsSayWhereALayerThatEndsStopsHolding()
+    {
+        const QString model = fullWaveLine(QStringLiteral("covered.qrf25"));
+        QVERIFY(!model.isEmpty());
+        {
+            QFile f(model);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QString why;
+            std::optional<rf::Model> read = rf::Model::fromJson(f.readAll(), &why);
+            QVERIFY2(read.has_value(), qPrintable(why));
+            rf::Model m = *read;
+            f.close();
+            std::vector<rf::Node>& stack = m.stackNode().children;
+            for (rf::Node& n : stack)
+                if (n.type == QLatin1String("rf_substrate")) n.props.insert(QStringLiteral("thickness"), QStringLiteral("20[um]"));
+            const auto layer = [](const char* type, const char* tag, const char* label, const char* thickness, const char* epsr) {
+                rf::Node n;
+                n.type = QLatin1String(type);
+                n.tag = QLatin1String(tag);
+                n.label = QLatin1String(label);
+                if (thickness != nullptr) n.props.insert(QStringLiteral("thickness"), QLatin1String(thickness));
+                if (epsr != nullptr) {
+                    n.props.insert(QStringLiteral("epsr"), QLatin1String(epsr));
+                    n.props.insert(QStringLiteral("tand"), QStringLiteral("0"));
+                }
+                return n;
+            };
+            stack.push_back(layer("rf_dielectric", "ild", "ILD", "40[um]", "4"));
+            stack.push_back(layer("rf_metal", "m2", "M2", nullptr, nullptr));
+            stack.push_back(layer("rf_dielectric", "cover", "COVER", "10[um]", "7"));
+            for (rf::Node& port : m.ports().children) port.props.insert(QStringLiteral("calibrate"), true);
+            for (const QPair<const char*, const char*>& at : {qMakePair("0", "P3"), qMakePair("1000[um]", "P4")}) {
+                rf::Node port = m.make(QStringLiteral("rf_edge_port"));
+                port.label = QLatin1String(at.second);
+                port.props.insert(QStringLiteral("conductor"), QStringLiteral("M2"));
+                port.props.insert(QStringLiteral("x"), QLatin1String(at.first));
+                port.props.insert(QStringLiteral("y"), QStringLiteral("225[um]"));
+                QVERIFY(m.add(QStringLiteral("ports"), port) != nullptr);
+            }
+            rf::Node* study = m.root.child(QStringLiteral("rf_study"));
+            QVERIFY(study != nullptr);
+            study->props.insert(QStringLiteral("from"), QStringLiteral("50[GHz]"));
+            study->props.insert(QStringLiteral("to"), QStringLiteral("50[GHz]"));
+            study->props.insert(QStringLiteral("points"), 1);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(m.toJson());
+        }
+        RF25Doc* doc = open(model);
+        QVERIFY(doc != nullptr && doc->waitForLayout(60000) && doc->waitForPrepared(60000));
+        // (The M1 line 100 µm wide along its second half: P2's feed of
+        //  another width than P1's, a calibration of its own.)
+        QStringList done;
+        QString why;
+        QVERIFY2(doc->drawShapes(QJsonArray{QJsonObject{{"add", "rectangle"}, {"layer", "M1"}, {"box", QJsonArray{500, -25, 1000, 75}}},
+                                            QJsonObject{{"add", "rectangle"}, {"layer", "M2"}, {"box", QJsonArray{0, 200, 1000, 250}}},
+                                            QJsonObject{{"add", "rectangle"}, {"layer", "COVER"}, {"box", QJsonArray{-100, -100, 1100, 350}}}},
+                                 &done, &why),
+                 qPrintable(why));
+        QVERIFY(doc->waitForLayout(60000) && doc->waitForPrepared(60000));
+        QVERIFY(doc->processed() != nullptr && doc->processed()->extents.contains(QStringLiteral("COVER")));
+        doc->solve();
+        QVERIFY2(doc->waitForSolved(600000), "the solve ended");
+        const std::shared_ptr<const rf::FullWave> w = doc->fullWave();
+        QVERIFY2(w != nullptr && w->ok(), qPrintable(doc->solveProblem() + (w ? w->problems.join(" | ") : QString())));
+        QVERIFY(w->deembedding.value(0).calibrated && w->deembedding.value(1).calibrated && !w->deembedding.value(2).done);
+        const QString lines = w->lines.join(QStringLiteral(" | "));
+        QVERIFY2(lines.contains(QStringLiteral("Three strips of the feed, 50 µm wide on M1")) && lines.contains(QStringLiteral("Three strips of the feed, 100 µm wide on M1")),
+                 qPrintable(lines));
+        QVERIFY2(w->endsStatic.isEmpty(), qPrintable(w->endsStatic.join(" | ")));
+        QStringList strips;
+        for (const QString& said : w->warnings)
+            if (said.contains(QLatin1String("its end is solved as a static charge"))) strips << said;
+        QVERIFY2(strips.size() == 1 && strips.first().startsWith(QLatin1String("Its feed's calibration strips, each on its one metal: COVER ends"))
+                     && strips.first().contains(QStringLiteral("Its reach, 50 µm, is a tenth of a radian of it at some 36 GHz")),
+                 qPrintable(w->warnings.join(" | ")));
+        QCOMPARE(w->lines.count(strips.first()), 1);
     }
 
     // A port's feed on a layer that ends is calibrated on it: the strips
