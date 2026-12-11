@@ -21,6 +21,7 @@
  * (at your option) any later version.
  */
 #include "fem_import.h"
+#include "fem_problem.h"
 #include "fem_results.h"
 
 #include <QRegularExpression>
@@ -146,6 +147,7 @@ private slots:
     void losslessResonance();
     void electrostaticForce();
     void thermoelectric();
+    void coupledRunaway();
     void solidInWater();
     void thickCylinder();
     void thermalExpansion();
@@ -1484,6 +1486,19 @@ void TestFemPhysics::electrostaticForce()
             const double got = integral(r, QStringLiteral("T - 300[K]"), Level::Domain, QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("gap")}}});
             QVERIFY2(std::abs(got / expected - 1) < 1e-9,
                      qPrintable(QStringLiteral("at %1 of pull-in: ∫(T - 300 K) %2 against %3").arg(share).arg(got).arg(expected)));
+            // Of both kinds - es.We read where the air went, T where it was
+            // drawn: over it as drawn, said (and not of one kind alone).
+            Node node;
+            node.type = QStringLiteral("integral");
+            node.props.insert(QStringLiteral("expression"), QStringLiteral("es.We*T/T"));
+            node.props.insert(QStringLiteral("level"), QStringLiteral("domain"));
+            node.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("gap")}}});
+            const DerivedResult mixed = evaluateDerived(*r.solution, node);
+            QVERIFY2(mixed.error.isEmpty() && mixed.note.contains(QLatin1String("reads es, whose mesh moved")), qPrintable(mixed.error + mixed.note));
+            node.props.insert(QStringLiteral("expression"), QStringLiteral("T"));
+            QVERIFY(evaluateDerived(*r.solution, node).note.isEmpty());
+            node.props.insert(QStringLiteral("expression"), QStringLiteral("es.We"));
+            QVERIFY(evaluateDerived(*r.solution, node).note.isEmpty());
         }
     }
     // A film of εr 7.5 on the far electrode, held where it is drawn - the air
@@ -1980,17 +1995,50 @@ void TestFemPhysics::thermoelectric()
             QVERIFY2(taken.size() == 1 && !taken[0].contains(QLatin1String(" 0 taken again")), qPrintable(taken.join(QLatin1String("; "))));
         }
         // Another physics run away - a heat transfer alone, k falling as
-        // T⁻³, by Picard's iterations: refused, a thermoelectric's way out
-        // not said.
+        // T⁻³, by Picard's iterations: refused, said as its own (not "the
+        // coupled physics ... solved in turn"), a thermoelectric's way out
+        // not said - nor beside a currents whose Thermoelectric Effect is
+        // off, a currents off whose effect is on, or one the step does not
+        // solve.
         {
-            const Run h = run(modelOf(QByteArray(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
-              "geometry": [{"type": "rectangle", "name": "r", "size": ["2", "1"]}],
-              "physics": [{"type": "heat", "tag": "ht", "features": [
-                             {"type": "solid", "source": "user", "k": "1[W/(m*K)]*(300[K]/T)^3", "selection": {"all": true}},
-                             {"type": "source", "Q0": "1e8[W/m^3]", "selection": {"all": true}},
-                             {"type": "temperature", "T0": "300[K]", "selection": {"of": ["r"], "side": "right"}}]}]}],
-              "studies": [{"type": "study", "steps": [{"type": "stationary", "nonlinear": "picard"}]}]})json")));
-            QVERIFY2(h.error.contains(QLatin1String("ran away")) && !h.error.contains(QLatin1String("thermoelectric")), qPrintable(h.error));
+            auto heatAway = [](const QString& currents, const QString& steps) {
+                return run(modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+                  "geometry": [{"type": "rectangle", "name": "r", "size": ["2", "1"]}],
+                  "physics": [{"type": "heat", "tag": "ht", "features": [
+                                 {"type": "solid", "source": "user", "k": "1[W/(m*K)]*(300[K]/T)^3", "selection": {"all": true}},
+                                 {"type": "source", "Q0": "1e8[W/m^3]", "selection": {"all": true}},
+                                 {"type": "temperature", "T0": "300[K]", "selection": {"of": ["r"], "side": "right"}}]}%1]}],
+                  "studies": [{"type": "study", "steps": [%2]}]})json")
+                                       .arg(currents, steps.isEmpty() ? QStringLiteral(R"({"type": "stationary", "nonlinear": "picard"})") : steps)
+                                       .toUtf8()));
+            };
+            auto currents = [](bool on, bool effect) {
+                return QStringLiteral(R"(, {"type": "currents", "tag": "ec", "enabled": %1, "features": [
+                    {"type": "conservation", "source": "user", "sigma": "1e5[S/m]", "selection": {"all": true}},
+                    {"type": "ground", "selection": {"of": ["r"], "side": "right"}},
+                    {"type": "thermoelectric", "enabled": %2, "source": "user", "S": "2e-4[V/K]", "selection": {"all": true}}]})")
+                    .arg(on ? QStringLiteral("true") : QStringLiteral("false"), effect ? QStringLiteral("true") : QStringLiteral("false"));
+            };
+            const Run alone = heatAway(QString(), QString());
+            QVERIFY2(alone.error.contains(QLatin1String("Heat Transfer in Solids did not converge - it ran away: by Picard's iterations"))
+                         && !alone.error.contains(QLatin1String("thermoelectric")),
+                     qPrintable(alone.error));
+            for (const auto& [what, h] : {std::pair{"its effect off", heatAway(currents(true, false), QString())},
+                                          std::pair{"the currents off", heatAway(currents(false, true), QString())},
+                                          std::pair{"the currents solved in a step before",
+                                                    heatAway(currents(true, true), QStringLiteral(R"({"type": "stationary", "physics": ["ec"]},
+                                                        {"type": "stationary", "nonlinear": "picard", "physics": ["ht"]})"))}}) {
+                QVERIFY2(h.error.contains(QLatin1String("ran away")) && !h.error.contains(QLatin1String("thermoelectric")),
+                         qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(what), h.error)));
+            }
+            // (Its currents solved in no step: refused, said - it threw.)
+            const Run unsolved = heatAway(currents(true, true), QStringLiteral(R"({"type": "stationary", "nonlinear": "picard", "physics": ["ht"]})"));
+            QVERIFY2(unsolved.error.contains(QLatin1String("is ec's, not solved")), qPrintable(unsolved.error));
+        }
+        // In a step in frequency, the leg at rest at each: refused alike.
+        {
+            const Run r = driven(2.8e-4, 50, 1e-6, QStringLiteral(R"({"type": "frequency", "frequencies": "1[kHz]"})"));
+            QVERIFY2(r.error.contains(QLatin1String("ran away")) && r.error.contains(QLatin1String("drive it by a current")), qPrintable(r.error));
         }
         // Asked for more than its rounding gives: its change at last
         // wandering between 5e-15 and 3e-14 - its rounding's, not grown:
@@ -2065,6 +2113,34 @@ void TestFemPhysics::thermoelectric()
         const NodeKind* te = nodeKind(QStringLiteral("currents/thermoelectric"));
         QVERIFY(te && (te->spaces & Spaces::TwoD) == Spaces::TwoD && !(te->spaces & Spaces::ThreeD));
     }
+}
+
+void TestFemPhysics::coupledRunaway()
+{
+    // The rule a coupled solve is refused by, its rounds' relative changes
+    // (the first round's first): grown from their least, not falling.
+    using detail::ranAway;
+    // Falling, however slowly: kept.
+    QVERIFY(!ranAway({1, 0.5, 0.48, 0.46, 0.44, 0.42, 0.40}, 1e-6, false));
+    // Grown from its least: refused; with fewer than six rounds, not yet.
+    QVERIFY(ranAway({1, 0.01, 0.03, 0.05, 0.1, 0.2, 0.4}, 1e-6, false));
+    QVERIFY(!ranAway({1, 0.01, 0.05, 0.1, 0.2}, 1e-6, false));
+    // Swinging between two states, its change the same each round.
+    QVERIFY(ranAway({1, 0.01, 0.3, 0.3, 0.3, 0.3, 0.3}, 1e-6, false));
+    // Grown and then falling again, each round less than the one before:
+    // kept, as falling.
+    QVERIFY(!ranAway({1, 0.01, 0.1, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1}, 1e-6, false));
+    // Its least the rounds' after the first (the first's from where it
+    // started).
+    QVERIFY(!ranAway({0.001, 0.1, 0.15, 0.12, 0.16, 0.13, 0.14}, 1e-6, false));
+    // At its rounding: wandering above twice its least, but not above
+    // 1e-6, nor ten times the tolerance.
+    QVERIFY(!ranAway({1, 1e-9, 5e-9, 3e-9, 6e-9, 4e-9, 7e-9}, 1e-12, false));
+    QVERIFY(!ranAway({1, 1e-5, 5e-5, 3e-5, 6e-5, 4e-5, 7e-5}, 1e-5, false));
+    QVERIFY(ranAway({1, 1e-5, 5e-5, 3e-5, 6e-5, 4e-5, 7e-5}, 1e-6, false));
+    // A solve failing after two rounds grown.
+    QVERIFY(ranAway({1, 0.01, 0.05, 0.1}, 1e-6, true));
+    QVERIFY(!ranAway({1, 0.01, 0.015, 0.05}, 1e-6, true));
 }
 
 void TestFemPhysics::solidMassNeeded()

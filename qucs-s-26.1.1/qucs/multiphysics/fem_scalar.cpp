@@ -1737,6 +1737,18 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
             a_heldT = fld.values;
             break;
         }
+    // (Its currents set up - their σ - in this step or one before: a step
+    // solving the heat transfer alone threw, reading a σ not there.)
+    for (const Thermo& th : a_thermo) {
+        if (th.currents < 0) continue;
+        const auto& named = a_s.coefficients()[std::size_t(th.currents)].named;
+        if (named.find(QStringLiteral("cxx")) == named.end()) {
+            const QString cur = a_s.fields()[std::size_t(th.currents)].tag;
+            *error = tr("%1: the heat a thermoelectric's current carries is %2's, not solved - solve %2 in this step too, or in one before")
+                         .arg(a_node->name(), cur);
+            return false;
+        }
+    }
     if (!a_patternReady && !buildEquations(error)) return false;
     if (a_mover >= 0 && !moveMesh(error)) return false;
     dirichletValues();

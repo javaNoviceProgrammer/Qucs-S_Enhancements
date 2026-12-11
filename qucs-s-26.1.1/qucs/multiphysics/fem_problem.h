@@ -592,6 +592,14 @@ protected:
 /// The problem of field \a field of \a solution (by its type).
 std::unique_ptr<Problem> makeProblem(Solution& solution, int field);
 
+/// Whether physics solved in turn (or one by Picard's iterations), their
+/// relative change a round \a changes - the first round's first - ran
+/// away at a \a tolerance: their last five changes each more than twice
+/// the least after the first, more than 1e-6 and ten times the tolerance,
+/// and not each less than the one before. \a failed: a solve then failed,
+/// its last two changes so.
+bool ranAway(const std::vector<double>& changes, double tolerance, bool failed);
+
 /// A semiconductor's state at a point: the potential, the carriers (their
 /// logarithms interpolated), the element's mobilities and band energies,
 /// the net recombination, the currents (Scharfetter and Gummel's along the
