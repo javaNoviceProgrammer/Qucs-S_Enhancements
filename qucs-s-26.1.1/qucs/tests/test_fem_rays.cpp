@@ -343,6 +343,69 @@ private slots:
         QVERIFY(std::abs(gotOpl - opl) < 1e-11);
     }
 
+    void aRayPassesCornersNearerItsCurve()
+    {
+        // aRayPassesACornerItsChordClips's corners 1e-9 m above the catenary:
+        // a step's chord, halved, still meets the floor - the step halved
+        // again, two or three times, until it passes. Then the medium in
+        // slabs, split 0.03 or 0.04 mm past each corner, a boundary the
+        // curve does cross: a clipped step's landing rounds swing between
+        // the floor its chord meets and the split its extension does - found
+        // only where the step's own chord meets a boundary at its end, else
+        // taken again at half its length - and a halved step lands on the
+        // split. (Halved only once, the ray was put on a floor, 4e-7 m off by
+        // the far wall; the last of the swinging rounds taken as found, it
+        // was left short of both, as past the split, and never reached the
+        // far wall.) Within 1e-13 m: the RK4 steps' own error here 3e-15 m.
+        const double n0 = 1.5, g = 20, gap = 1e-9;   // 1/m, m
+        auto catenary = [&](double x) { return n0 / g * (std::cosh(g * (x - 0.5e-3) / n0) - 1); };
+        const double corners[] = {3.0, 4.5, 6.0, 7.5};
+        for (const auto& [split, hmax] : {std::pair{0.0, 1.0}, std::pair{0.04, 1.0}, std::pair{0.03, 1.5}, std::pair{0.03, 2.0}}) {
+            QString shapes;
+            double from = 0;
+            if (split > 0)
+                for (double xc : corners) {
+                    shapes += QStringLiteral(R"({"type": "rectangle", "name": "s%1", "position": ["%2", "-5"], "size": ["%3", "10"]}, )")
+                                  .arg(int(xc * 10))
+                                  .arg(from, 0, 'g', 17)
+                                  .arg(xc + split - from, 0, 'g', 17);
+                    from = xc + split;
+                }
+            shapes += QStringLiteral(R"({"type": "rectangle", "name": "block", "position": ["%1", "-5"], "size": ["%2", "10"]})")
+                          .arg(from, 0, 'g', 17)
+                          .arg(10 - from, 0, 'g', 17);
+            for (double xc : corners) {
+                const double yc = catenary(xc * 1e-3) + gap;
+                shapes += QStringLiteral(R"(, {"type": "rectangle", "name": "o%1", "position": ["%2", "%3"], "size": ["0.5", "0.5"]})")
+                              .arg(int(xc * 10))
+                              .arg(xc - 0.5, 0, 'g', 17)
+                              .arg(yc * 1e3, 0, 'g', 17);
+            }
+            const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "mm",
+                "geometry": [%1],
+                "physics": [{"type": "rays", "tag": "gop", "features": [
+                  {"type": "medium", "source": "user", "n": "1.5 + 20[1/m]*y", "selection": {"all": true}},
+                  {"type": "point", "position": ["0.5", "0"], "angle": "0", "spread": "0", "count": 1, "P0": "1[W]"},
+                  {"type": "detector", "name": "end", "stop": true, "selection": {"of": ["block"], "side": "right"}}]}],
+                "mesh": {"size": "normal", "custom": true, "hmax": "%2"}}],
+              "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+                                         .arg(shapes)
+                                         .arg(hmax)
+                                         .toUtf8();
+            const Run r = run(modelOf(json));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const Solution& s = *r.solution;
+            const double x = 9.5e-3, y = catenary(10e-3), opl = n0 * (x / 2 + n0 / (4 * g) * std::sinh(2 * g * x / n0));
+            const double got = global(s, QStringLiteral("gop.y_end")), gotOpl = global(s, QStringLiteral("gop.opl_end"));
+            qInfo("split %g mm past each corner, hmax %g mm: %g at the far wall, bent %.12g mm (catenary %.12g mm), its optical path %.12g mm (%.12g)", split,
+                  hmax, global(s, QStringLiteral("gop.N_end")), got * 1e3, y * 1e3, gotOpl * 1e3, opl * 1e3);
+            QCOMPARE(global(s, QStringLiteral("gop.N_end")), 1.0);
+            QVERIFY(std::abs(got - y) < 1e-13);
+            QVERIFY(std::abs(gotOpl - opl) < 1e-13);
+        }
+    }
+
     void aCurvedGradedIndexAcrossSplits()
     {
         // n = √(n0² + a y), n itself curved (n'' = -a²/4n³): a ray set off

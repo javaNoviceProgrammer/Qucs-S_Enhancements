@@ -969,6 +969,21 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                         if (part.ok) {
                             const Step last = rk4(r, T, f * hs);
                             if (last.ok) part = last;
+                            // (Found only where the step's own chord meets a
+                            // face at its end: the rounds swinging between
+                            // two - a corner's face the chord meets, a face
+                            // beyond it its extension does - the last of them
+                            // ended short of both, and the ray, put there, went
+                            // on as through the one it never reached.)
+                            const Vec3 c = part.r - r;
+                            const double cl = norm(c);
+                            const Exit ec = cl > 0 ? exitOf(r, times(c, 1 / cl), ray.pd, ray.k, (1 + 1e-6) * cl) : Exit();
+                            if (std::isfinite(ec.s) && ec.s >= (1 - 1e-6) * cl)
+                                ex = ec;
+                            else
+                                part = Step();
+                        }
+                        if (part.ok) {
                             const Vec3 c = part.r - r;
                             along = times(c, 1 / norm(c));
                             end = r + times(along, std::min(ex.s, norm(c)));
