@@ -833,7 +833,10 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                 ray.p = end;
             } else {
                 // The ray equation, d(n dr/ds)/ds = ∇n, by RK4 in steps of a
-                // third of the mesh's size, until it leaves its cell.
+                // third of the mesh's size, until it leaves its cell; its
+                // optical path by the same weights (by the trapezoid it was
+                // second-order, 1e-8 m off over 10 mm, moving with the
+                // mesh's step).
                 const double h = a_h / 3;
                 auto at = [&](const Vec3& p, double* nn, Vec3* grad) {
                     double kk = 0;
@@ -850,27 +853,43 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                 };
                 Vec3 r = ray.p, T = ray.d * n, dEnd = ray.d;
                 bool crossed = false, lost = false;
+                // One RK4 step of length hs from (r, T): its end, its T
+                // there, and its optical path ∫ n ds by the same weights
+                // (the path one more component of the system).
+                struct Step {
+                    Vec3 r, T;
+                    double opl = 0;
+                    bool ok = false;
+                };
+                auto rk4 = [&](const Vec3& r0, const Vec3& t0, double hs) {
+                    Step out;
+                    double n1 = 0, n2 = 0, n3 = 0, n4 = 0;
+                    Vec3 g1, g2, g3, g4;
+                    if (!at(r0, &n1, &g1)) return out;
+                    const Vec3 k1r = times(t0, 1 / n1), k1t = g1;
+                    if (!at(r0 + k1r * (hs / 2), &n2, &g2)) n2 = n1, g2 = g1;
+                    const Vec3 k2r = times(t0 + k1t * (hs / 2), 1 / n2), k2t = g2;
+                    if (!at(r0 + k2r * (hs / 2), &n3, &g3)) n3 = n1, g3 = g1;
+                    const Vec3 k3r = times(t0 + k2t * (hs / 2), 1 / n3), k3t = g3;
+                    if (!at(r0 + k3r * hs, &n4, &g4)) n4 = n1, g4 = g1;
+                    const Vec3 k4r = times(t0 + k3t * hs, 1 / n4), k4t = g4;
+                    out.r = r0 + (k1r + k2r * 2 + k3r * 2 + k4r) * (hs / 6);
+                    out.T = t0 + (k1t + k2t * 2 + k3t * 2 + k4t) * (hs / 6);
+                    out.opl = (n1 + 2 * n2 + 2 * n3 + n4) * (hs / 6);
+                    out.ok = true;
+                    return out;
+                };
                 for (int step = 0; step < 1000000; ++step) {
                     if ((step & 4095) == 4095 && stop()) {
                         lost = true;
                         break;
                     }
-                    double n1 = 0, n2 = 0, n3 = 0, n4 = 0;
-                    Vec3 g1, g2, g3, g4;
-                    if (!at(r, &n1, &g1)) {
+                    const Step full = rk4(r, T, h);
+                    if (!full.ok) {
                         lost = true;
                         break;
                     }
-                    const Vec3 k1r = times(T, 1 / n1), k1t = g1;
-                    if (!at(r + k1r * (h / 2), &n2, &g2)) n2 = n1, g2 = g1;
-                    const Vec3 k2r = times(T + k1t * (h / 2), 1 / n2), k2t = g2;
-                    if (!at(r + k2r * (h / 2), &n3, &g3)) n3 = n1, g3 = g1;
-                    const Vec3 k3r = times(T + k2t * (h / 2), 1 / n3), k3t = g3;
-                    if (!at(r + k3r * h, &n4, &g4)) n4 = n1, g4 = g1;
-                    const Vec3 k4r = times(T + k3t * h, 1 / n4), k4t = g4;
-                    const Vec3 rNext = r + (k1r + k2r * 2 + k3r * 2 + k4r) * (h / 6);
-                    const Vec3 tNext = T + (k1t + k2t * 2 + k3t * 2 + k4t) * (h / 6);
-                    const Vec3 chord = rNext - r;
+                    const Vec3 chord = full.r - r;
                     const double clen = norm(chord);
                     double kHere = 0;
                     if (m.absorbing) {
@@ -880,27 +899,69 @@ void RayProblem3::trace(const Release& release, Traced& out, std::vector<double>
                     const double alpha = 4 * M_PI * kHere / lambda;
                     const Exit e2 = clen > 0 ? exitOf(r, times(chord, 1 / clen), ray.pd, ray.k, clen) : Exit();
                     if (std::isfinite(e2.s)) {
-                        const Vec3 end = r + times(chord, e2.s / clen);
+                        // Its last step shortened to end on the face: the
+                        // fraction whose chord meets the face at its end, by
+                        // a few rounds from the full step's - the path, its
+                        // length and its direction there the curve's, not
+                        // the chord's (cut along the chord, its path there
+                        // first-order, and the direction it leaves in the
+                        // chord's, bent back at each face crossed).
+                        double f = e2.s / clen;
+                        Step part;
+                        Exit ex = e2;
+                        for (int round = 0; round < 6; ++round) {
+                            const Step tryStep = rk4(r, T, f * h);
+                            if (!tryStep.ok) break;
+                            const Vec3 c = tryStep.r - r;
+                            const double cl = norm(c);
+                            const Exit e3 = cl > 0 ? exitOf(r, times(c, 1 / cl), ray.pd, ray.k, 2 * cl) : Exit();
+                            if (!std::isfinite(e3.s)) break;
+                            part = tryStep;
+                            ex = e3;
+                            const double ratio = e3.s / cl;
+                            f *= ratio;
+                            if (std::abs(ratio - 1) < 1e-13) break;
+                        }
+                        Vec3 end, along;
+                        double length = 0;
+                        if (part.ok) {
+                            const Step last = rk4(r, T, f * h);
+                            if (last.ok) part = last;
+                            const Vec3 c = part.r - r;
+                            along = times(c, 1 / norm(c));
+                            end = r + times(along, std::min(ex.s, norm(c)));
+                            ray.opl += part.opl;
+                            length = f * h;
+                            dEnd = unitOf(part.T);
+                        } else {
+                            // (Not found: cut along the chord, as a step of
+                            // a straight line.)
+                            along = times(chord, 1 / clen);
+                            end = r + times(along, e2.s);
+                            ray.opl += full.opl * (e2.s / clen);
+                            length = e2.s;
+                            dEnd = along;
+                            ex = e2;
+                        }
+                        const double seg = norm(end - r);
                         if (alpha > 0) {
                             depositAlong(r, end, ray.pol.power(), alpha, deposit, ev);
-                            ray.pol.scale(std::exp(-alpha * e2.s));
+                            ray.pol.scale(std::exp(-alpha * seg));
                         }
-                        ray.opl += n1 * e2.s;
-                        travelled += e2.s;
+                        travelled += length;
                         r = end;
-                        dEnd = times(chord, 1 / clen);
-                        exit = e2;
+                        exit = ex;
                         crossed = true;
                         break;
                     }
                     if (alpha > 0) {
-                        depositAlong(r, rNext, ray.pol.power(), alpha, deposit, ev);
+                        depositAlong(r, full.r, ray.pol.power(), alpha, deposit, ev);
                         ray.pol.scale(std::exp(-alpha * clen));
                     }
-                    ray.opl += (n1 + n4) / 2 * clen;
-                    travelled += clen;
-                    r = rNext;
-                    T = tNext;
+                    ray.opl += full.opl;
+                    travelled += h;
+                    r = full.r;
+                    T = full.T;
                     if (step % 16 == 0) path.points.push_back({r.x, r.y, r.z, ray.pol.power(), ray.opl});
                     if (ray.length + travelled >= a_maxLength || ray.pol.power() <= floorPower) break;
                 }
