@@ -2381,6 +2381,52 @@ private slots:
             const rf::Calibration cal = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {40e9}, 1e-6, &control);
             QVERIFY2(cal.ok(), qPrintable(cal.problems.join(" | ")));
             QVERIFY2(said(cal.warnings).isEmpty(), qPrintable(said(cal.warnings).join(" | ")));
+            QCOMPARE(cal.endsStatic, QStringList{w});
+            QCOMPARE(rf::stripsEndStatic(cal, high), QStringList());
+        }
+        // Lines on two metals 40 µm apart under a cover 10 µm thick over
+        // the upper, eps_r 7, ending: its far face 10 µm from the nearer
+        // metal its reach, held to some 180 GHz - not the 50 µm from the
+        // farther, said from 36. A line on the lower alone, as a
+        // calibration's strips stand, reaches the 50 µm: said of the strips
+        // where the structure is silent, and not where it says the same.
+        // (The substrate 10 µm thick, not 100: strips 100 and 200 µm long,
+        // not 820 and 1640. A cover 2 µm thick took 7000 panels, 5 s.)
+        {
+            rf::Stack two = twoMetals();
+            two.layers[1].thickness = 10e-6;
+            two.layers[3].thickness = 40e-6;
+            rf::Layer cover;
+            cover.kind = rf::Layer::Dielectric;
+            cover.name = QStringLiteral("COVER");
+            cover.tag = QStringLiteral("cover");
+            cover.thickness = 10e-6;
+            cover.epsr = 7;
+            two.layers << cover;
+            rf::FullWaveControl control;
+            control.extents << rf::Extent{QStringLiteral("COVER"), {QPolygonF(QRectF(-20, -20, 240, 100))}, 1.0};
+            const QList<rf::Conductor> both{strip(0, 0, 200, 20), on(QStringLiteral("M2"), 0, 40, 200, 20)}, lower{strip(0, 0, 200, 20)};
+            const rf::FullWave b = rf::fullWaveOf(meshed(both, 2, 20e-6, 4), both, two,
+                                                  {edgePort(QPointF(0, 10)), edgePort(QPointF(200, 10)), edgePort(QPointF(0, 50), QStringLiteral("M2")),
+                                                   edgePort(QPointF(200, 50), QStringLiteral("M2"))},
+                                                  {50e9}, 1e-6, &control);
+            QVERIFY2(b.ok(), qPrintable(why(b)));
+            QVERIFY2(said(b.warnings).isEmpty(), qPrintable(said(b.warnings).join(" | ")));
+            const rf::FullWave l = rf::fullWaveOf(meshed(lower, 2, 20e-6, 4), lower, two, {edgePort(QPointF(0, 10)), edgePort(QPointF(200, 10))}, {50e9}, 1e-6, &control);
+            QVERIFY2(l.ok(), qPrintable(why(l)));
+            QVERIFY2(said(l.warnings).size() == 1 && said(l.warnings).first().startsWith(QLatin1String("COVER ends"))
+                         && said(l.warnings).first().contains(QStringLiteral("Its reach, 50 µm, is a tenth of a radian of it at some 36 GHz")),
+                     qPrintable(l.warnings.join(" | ")));
+            rf::MeshSettings how;
+            how.cellsAcross = 2;
+            how.maximum = 20e-6;
+            const rf::Calibration cal = rf::calibrate(two, how, 0, QStringLiteral("M1"), 10, {50e9}, 1e-6, &control);
+            QVERIFY2(cal.ok(), qPrintable(cal.problems.join(" | ")));
+            QVERIFY2(said(cal.warnings).isEmpty(), qPrintable(said(cal.warnings).join(" | ")));
+            QCOMPARE(cal.endsStatic, said(l.warnings));
+            const QStringList strips = rf::stripsEndStatic(cal, b);
+            QVERIFY2(strips.size() == 1 && strips.first().contains(said(l.warnings).first()), qPrintable(strips.join(" | ")));
+            QCOMPARE(rf::stripsEndStatic(cal, l), QStringList());
         }
     }
 

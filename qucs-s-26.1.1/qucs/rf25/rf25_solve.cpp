@@ -1078,6 +1078,13 @@ std::shared_ptr<FullWave> solveWaveOn(SolveJob& job, const Mesh& mesh, const Mes
             // (Its strips' solves short of their residual: doubtful.)
             wave->warnings << c->warnings;
             wave->lines << c->warnings;
+            // (Its strips past a layer's static reach where the structure
+            //  is not - once of feeds calibrated alike.)
+            for (const QString& w : stripsEndStatic(*c, *wave))
+                if (!wave->warnings.contains(w)) {
+                    wave->warnings << w;
+                    wave->lines << w;
+                }
         }
     return wave;
 }
