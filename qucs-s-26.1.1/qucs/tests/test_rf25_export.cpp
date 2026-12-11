@@ -32,6 +32,8 @@
 #include "rf25/rf25_export.h"
 #include "rf25/rf25_layout.h"
 #include "rf25/rf25_model.h"
+#include "rf25/rf25_solve.h"
+#include "rf25/rf25_static.h"
 
 namespace rf = qucs_s::rf25;
 namespace fem = qucs_s::fem;
@@ -332,6 +334,91 @@ private slots:
         QVERIFY2(three.notes.join(' ').contains(QStringLiteral("Ground perfect")), qPrintable(three.notes.join(' ')));
     }
 
+    // A dielectric that ends - ILD2 there only inside a box over part of
+    // M1's lines, eps_r 2 beyond it - drawn as it is: what is beyond it a
+    // slab of its own, the layer its shapes in it, and M1's room, which it
+    // fills, what is beyond it with its shapes there too. (Drawn as one
+    // slab across the window, its shapes in the GDSII file and no row
+    // naming them, a ridge 28 µm wide read a line's C 26 % over.)
+    void aDielectricThatEndsIsDrawnWhereItIs()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        rf::Model m = stackedModel();
+        for (rf::Node& n : m.stackNode().children)
+            if (rf::nameOf(n) == QLatin1String("ILD2")) n.props.insert(QStringLiteral("beyond"), QStringLiteral("2"));
+        rf::Processed p = processedShapes();
+        p.extents.insert(QStringLiteral("ILD2"), {box(-10, -10, 120, 70)});
+        const rf::LayoutExport e = rf::layoutExportOf(m, p);
+        QVERIFY2(e.numbers.contains(QStringLiteral("ILD2")), qPrintable(e.notes.join(' ')));
+        const auto [layer, datatype] = e.numbers.value(QStringLiteral("ILD2"));
+        const QString ild2On = QStringLiteral("%1/%2").arg(layer).arg(datatype);
+        QString why;
+        QVERIFY2(rf::writeLayoutGds(e, dir.filePath(QStringLiteral("ended.gds")), QStringLiteral("TOP"), &why), qPrintable(why));
+        const rf::Mp3dExport three = rf::mp3dOf(m, e, QStringLiteral("ended.gds"), QStringLiteral("ended"), 5e-6);
+        QVERIFY2(three.ok(), qPrintable(three.problems.join(' ')));
+        QVERIFY2(three.notes.join(' ').contains(QStringLiteral("ILD2 there only inside its shapes")), qPrintable(three.notes.join(' ')));
+        QVERIFY(!three.notes.join(' ').contains(QStringLiteral("drawn as one slab")));
+        std::optional<fem::Model> model = fem::Model::fromJson(three.json, &why);
+        QVERIFY2(model.has_value(), qPrintable(why));
+        const QString description = QJsonDocument::fromJson(three.json).object().value(QStringLiteral("description")).toString();
+        QVERIFY2(description.contains(QStringLiteral("ILD2 there only inside its shapes")), qPrintable(description));
+        // Its rows: what is beyond it and M1's room slabs, the layer and its
+        // part of the room on its own layer of the file.
+        QHash<QString, QString> rowLayer;
+        for (const QJsonValue& r : model->geometry().children.front().props.value(QStringLiteral("stack")).toArray())
+            rowLayer.insert(r.toArray().at(0).toString(), r.toArray().at(1).toString());
+        QCOMPARE(rowLayer.value(QStringLiteral("ILD2 beyond"), QStringLiteral("none")), QString());
+        QCOMPARE(rowLayer.value(QStringLiteral("M1 fill"), QStringLiteral("none")), QString());
+        QCOMPARE(rowLayer.value(QStringLiteral("ILD2")), ild2On);
+        QCOMPARE(rowLayer.value(QStringLiteral("ILD2 beside M1")), ild2On);
+        model->fileName = dir.filePath(QStringLiteral("ended.qfem3d"));
+        const std::shared_ptr<fem::ParameterScope> ps = fem::evaluateParameters(*model);
+        const fem::GeometryBuild3 g = fem::buildGeometry3(*model, *ps);
+        QVERIFY2(g.ok(), qPrintable(g.errors.values().join(' ') + g.failedAt));
+        QVERIFY2(g.warnings.isEmpty(), qPrintable(QStringList(g.warnings.values()).join(' ')));
+        const fem::Topology3& t = *g.topology;
+        const fem::Node* materials = nullptr;
+        for (const fem::Node& c : model->component().children)
+            if (c.type == QLatin1String("materials")) materials = &c;
+        QVERIFY(materials != nullptr);
+        // Each domain under one material; the layer's eps_r and loss inside
+        // its shapes, eps_r 2 and none beyond them; and each as much of the
+        // window as it should be.
+        QHash<int, QString> taken;
+        QHash<QString, double> volume;
+        for (const fem::Node& mat : materials->children) {
+            const QVector<int> on = fem::resolveSelection3(t, *model, fem::Level::Domain, mat.props.value(QStringLiteral("selection")).toObject());
+            QVERIFY2(!on.isEmpty(), qPrintable(mat.label));
+            for (const int d : on) {
+                QVERIFY2(!taken.contains(d), qPrintable(QStringLiteral("domain %1: %2 and %3").arg(d).arg(taken.value(d), mat.label)));
+                taken.insert(d, mat.label);
+                volume[mat.label] += t.domains.at(d).volume;
+            }
+            if (mat.label == QLatin1String("ILD2")) {
+                QCOMPARE(mat.props.value(QStringLiteral("epsilonr")).toString(), QStringLiteral("4.1"));
+                QCOMPARE(mat.props.value(QStringLiteral("tand")).toString(), QStringLiteral("0.002"));
+            }
+            if (mat.label == QLatin1String("ILD2 beyond")) {
+                QCOMPARE(mat.props.value(QStringLiteral("epsilonr")).toString(), QStringLiteral("2"));
+                QVERIFY(!mat.props.contains(QStringLiteral("tand")));
+            }
+        }
+        QCOMPARE(int(taken.size()), int(t.domains.size()));
+        const rf::Stack stack = m.stack();
+        const double tIld = stack.named(QStringLiteral("ILD2"))->thickness * 1e6, tM1 = stack.named(QStringLiteral("M1"))->thickness * 1e6;
+        // (Its box 130 by 80 µm, less the via, 5 by 5, through it and M1's
+        //  lines inside it, two of 120 by 20, in the room; the window the
+        //  shapes and 5 µm round them, 220 by 90, M1's lines beyond the box
+        //  two of 80 by 20.)
+        const double inside = (130.0 * 80 - 25) * tIld + (130.0 * 80 - 2 * 120 * 20) * tM1;
+        const double outside = (220.0 * 90 - 130 * 80) * (tIld + tM1) - 2 * 80 * 20 * tM1;
+        const QString said = QStringLiteral("ILD2 %1 µm³ against %2, beyond %3 against %4")
+                                 .arg(volume.value(QStringLiteral("ILD2"))).arg(inside).arg(volume.value(QStringLiteral("ILD2 beyond"))).arg(outside);
+        QVERIFY2(std::abs(volume.value(QStringLiteral("ILD2")) / inside - 1) < 1e-6, qPrintable(said));
+        QVERIFY2(std::abs(volume.value(QStringLiteral("ILD2 beyond")) / outside - 1) < 1e-6, qPrintable(said));
+    }
+
     // A lid's side walls give the window; a margin of nothing, the shapes'
     // own box; a stack that cannot be read, nothing.
     void theWindowIsTheWallsOrTheShapes()
@@ -549,6 +636,94 @@ private slots:
 
     // Hidden is no part of what is solved: the model with nothing hidden is
     // written as before, and one with a layer hidden reads back so.
+    // A pad 60 µm square on a substrate of eps_r 10 that ends 10 µm past
+    // its sides, a mesa, 50 µm over the ground: its 3D model's C11 RF 2.5D's
+    // own, 13.28 fF, within 2 % - and the substrate everywhere, as the
+    // export drew a layer that ends, some 19 fF in both, 40 % over.
+    void aMesaReadsItsCapacitanceInThreeDAsInRf25()
+    {
+        QMap<bool, double> rf, three;
+        for (const bool mesa : {true, false}) {
+            const QString json = QStringLiteral(R"({"format": "qucs-s rf 2.5d 1", "tree": {"type": "rf_model", "tag": "model", "label": "Model", "children": [
+            {"type": "rf_stack", "tag": "stack", "label": "Stack", "children": [
+                {"type": "rf_ground", "tag": "gnd", "label": "Ground", "properties": {"kind": "perfect"}},
+                {"type": "rf_substrate", "tag": "sub", "label": "Sub", "properties": {"epsr": "10", "sigma": "0", "tand": "0", "thickness": "50[um]"}},
+                {"type": "rf_metal", "tag": "m1", "label": "M1", "properties": {"model": "faces", "sigma": "4.1e7", "thickness": "2[um]"}},
+                {"type": "rf_cover", "tag": "cov", "label": "Air", "properties": {"kind": "open", "height": "600[um]"}}]},
+            {"type": "rf_layout", "tag": "lay", "label": "Layout", "properties": {"unit": "1[um]"}, "children": [
+                {"type": "rf_layer_map", "tag": "map", "label": "Layer map", "properties": {"rows": []}},
+                {"type": "rf_processing", "tag": "proc", "label": "Processing"},
+                {"type": "rf_shapes", "tag": "shapes", "label": "Shapes", "children": [
+                    {"type": "rf_shape", "tag": "pad", "label": "pad", "properties": {"layer": "M1", "shape": "polygon",
+                        "points": [["-30", "-30"], ["30", "-30"], ["30", "30"], ["-30", "30"]]}}MESA]},
+                {"type": "rf_cutout", "tag": "cutout", "label": "Cutout"}]},
+            {"type": "rf_ports", "tag": "ports", "label": "Ports"},
+            {"type": "rf_mesh", "tag": "mesh", "label": "Mesh", "properties": {"cells_across": "12"}},
+            {"type": "rf_study", "tag": "study", "label": "Study", "properties": {"kind": "quasi_static", "from": "1[GHz]", "to": "1[GHz]", "points": "1"}}]}})")
+                                     .replace(QStringLiteral("MESA"), mesa ? QStringLiteral(R"(,
+                    {"type": "rf_shape", "tag": "mesa", "label": "mesa", "properties": {"layer": "Sub", "shape": "polygon",
+                        "points": [["-40", "-40"], ["40", "-40"], ["40", "40"], ["-40", "40"]]}})") : QString());
+            QString why;
+            const std::optional<rf::Model> m = rf::Model::fromJson(json.toUtf8(), &why);
+            QVERIFY2(m.has_value(), qPrintable(why));
+            qucs_s::layout::Layout none;
+            qucs_s::layout::Cell top;
+            top.name = QStringLiteral("TOP");
+            none.cells << top;
+            none.topCells << 0;
+            none.byName.insert(top.name, 0);
+            rf::SolveJob job;
+            rf::SolveRequest quasi;
+            quasi.solver = QStringLiteral("quasi_static");
+            const rf::ModelSolution sol = rf::solveModel(job, *m, none, QString(), QDir::tempPath(), quasi);
+            QVERIFY2(sol.ok() && sol.extraction, qPrintable(sol.problem));
+            QCOMPARE(sol.processed->extents.contains(QStringLiteral("Sub")), mesa);
+            rf[mesa] = sol.extraction->c.at(0).at(0);
+            const rf::LayoutExport e = rf::layoutExportOf(*m, *sol.processed);
+            QTemporaryDir dir;
+            QVERIFY(rf::writeLayoutGds(e, dir.filePath(QStringLiteral("p.gds")), QStringLiteral("TOP"), &why));
+            const rf::Mp3dExport x = rf::mp3dOf(*m, e, QStringLiteral("p.gds"), QStringLiteral("p"));
+            QVERIFY2(x.ok(), qPrintable(x.problems.join(' ')));
+            std::optional<fem::Model> model = fem::Model::fromJson(x.json, &why);
+            QVERIFY2(model.has_value(), qPrintable(why));
+            model->fileName = dir.filePath(QStringLiteral("p.qfem3d"));
+            // (Some 5 s each here: the export alone in a sanitized build.)
+            if (slowBuild()) continue;
+            fem::Node es = model->make(QStringLiteral("electrostatics"));
+            es.props.insert(QStringLiteral("order"), QStringLiteral("2"));
+            const QString physics = es.tag;
+            model->add(model->component().tag, es);
+            const auto boxed = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+                return QJsonObject{{QStringLiteral("box"), QJsonArray{x0, y0, z0, x1, y1, z1}}};
+            };
+            const auto feature = [&](const QString& type, const QJsonObject& selection, const QString& name) {
+                fem::Node f = model->make(type);
+                f.props.insert(QStringLiteral("selection"), selection);
+                if (!name.isEmpty()) f.props.insert(QStringLiteral("name"), name);
+                QString why;
+                QVERIFY2(model->add(physics, f, -1, &why) != nullptr, qPrintable(why));
+            };
+            feature(QStringLiteral("electrostatics/ground"), boxed(-1e5, -1e5, -10, 1e5, 1e5, 0.5), QString());
+            feature(QStringLiteral("electrostatics/terminal"), boxed(-30.5, -30.5, 49.5, 30.5, 30.5, 52.5), QStringLiteral("1"));
+            fem::Node study = model->make(QStringLiteral("study"));
+            model->add(QStringLiteral("model"), study);
+            const std::shared_ptr<fem::ParameterScope> ps = fem::evaluateParameters(*model);
+            const fem::GeometryBuild3 g = fem::buildGeometry3(*model, *ps);
+            QVERIFY2(g.ok(), qPrintable(QStringList(g.errors.values()).join(' ')));
+            const fem::Mesh3Build mb = fem::buildMesh3(*model, *ps, g.topology);
+            QVERIFY2(mb.mesh, qPrintable(mb.error));
+            const fem::StudyResult3 r = fem::solveStudy3(*model, ps, mb.mesh);
+            QVERIFY2(r.error.isEmpty() && r.solution, qPrintable(r.error));
+            three[mesa] = r.solution->global(QStringLiteral("es.C11")).value_or(NAN);
+        }
+        if (slowBuild()) QSKIP("the 3D solves too slow in a sanitized build");
+        const QString said = QStringLiteral("C11 on the mesa %1 fF in 3D, %2 in RF 2.5D; the substrate everywhere %3 and %4")
+                                 .arg(three.value(true) * 1e15).arg(rf.value(true) * 1e15).arg(three.value(false) * 1e15).arg(rf.value(false) * 1e15);
+        QVERIFY2(std::abs(three.value(true) / rf.value(true) - 1) < 0.02, qPrintable(said));
+        QVERIFY2(std::abs(three.value(false) / rf.value(false) - 1) < 0.05, qPrintable(said));
+        QVERIFY2(three.value(false) > 1.3 * three.value(true), qPrintable(said));
+    }
+
     void aLayersVisibilityIsKeptInTheFile()
     {
         rf::Model m = stackedModel();

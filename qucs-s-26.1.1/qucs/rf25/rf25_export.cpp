@@ -355,31 +355,51 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
     for (const Layer& l : stack.layers)
         if (l.kind == Layer::Metal && l.thickness > 0) thinnest = std::min(thinnest, l.thickness);
     if (!std::isfinite(thinnest)) thinnest = 1e-6;
-    QStringList noShapes, perfect;
-    bool dispersive = false, withExtents = false;
+    QStringList noShapes, perfect, ended;
+    bool dispersive = false;
+    // A dielectric's or the substrate's material on \a rowName: its own, or
+    // where it ends what is beyond its shapes (\a beyond) - its permittivity
+    // there, no loss, the same at every frequency (dielectricPlan()'s) -,
+    // one material each however many rows take it.
+    const auto dielectricOn = [&](const Layer& l, bool beyond, const QString& rowName) {
+        const QString label = beyond ? tr("%1 beyond").arg(l.name) : l.name;
+        if (const auto it = dielectricOf.constFind(label); it != dielectricOf.cend()) {
+            dielectrics[*it].rows << rowName;
+            return;
+        }
+        Material m;
+        m.label = label;
+        m.epsilonr = beyond ? number(l.beyond) : permittivityOf(l);
+        m.tand = beyond ? 0 : l.tand;
+        m.sigma = beyond ? 0 : l.sigma;
+        m.mur = beyond ? 1 : l.mur;
+        m.rows << rowName;
+        m.visibility = hidden.value(l.name);
+        dielectricOf.insert(label, int(dielectrics.size()));
+        dielectrics << m;
+    };
     for (int i = 0; i < stack.layers.size(); ++i) {
         const Layer& l = stack.layers.at(i);
         switch (l.kind) {
         case Layer::Substrate:
         case Layer::Dielectric: {
-            row(l.name, QString(), l.z0, l.thickness);
             dispersive = dispersive || !l.dispersion.isEmpty();
-            withExtents = withExtents || shapes.numbers.contains(l.name);
-            // (Made already for a metal under it, whose room it fills.)
-            if (dielectricOf.contains(l.name)) {
-                dielectrics[dielectricOf.value(l.name)].rows << l.name;
+            // A layer the layout gives shapes ends at them: what is beyond
+            // them a slab across the window, and the layer itself its shapes
+            // in it, as a metal's in its room. (Drawn as one slab, with only
+            // a note that its shapes were in the GDSII file, a ridge 28 µm
+            // wide was solved as the layer everywhere: a line's C 26 % over.)
+            if (shapes.numbers.contains(l.name)) {
+                const QString beyond = tr("%1 beyond").arg(l.name);
+                row(beyond, QString(), l.z0, l.thickness);
+                dielectricOn(l, true, beyond);
+                row(l.name, layerText(l.name), l.z0, l.thickness);
+                dielectricOn(l, false, l.name);
+                ended << l.name;
                 break;
             }
-            Material m;
-            m.label = l.name;
-            m.epsilonr = permittivityOf(l);
-            m.tand = l.tand;
-            m.sigma = l.sigma;
-            m.mur = l.mur;
-            m.rows << l.name;
-            m.visibility = hidden.value(l.name);
-            dielectricOf.insert(l.name, int(dielectrics.size()));
-            dielectrics << m;
+            row(l.name, QString(), l.z0, l.thickness);
+            dielectricOn(l, false, l.name);
             break;
         }
         case Layer::Metal: {
@@ -388,19 +408,17 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
             const QString room = l.name + QStringLiteral(" fill");
             row(room, QString(), l.z0, l.thickness);
             // (The dielectric over it comes after it in the stack, so it is
-            //  made here, its own slab joining it when it comes.)
+            //  made here, its own slab joining it when it comes. Where that
+            //  ends, the room is what is beyond it, its shapes in the room
+            //  too - as the solver fills it, roomsEnded().)
             const Layer* above = fillAbove(stack, i);
-            if (above != nullptr) {
-                Material m;
-                m.label = above->name;
-                m.epsilonr = permittivityOf(*above);
-                m.tand = above->tand;
-                m.sigma = above->sigma;
-                m.mur = above->mur;
-                m.rows << room;
-                m.visibility = hidden.value(above->name);
-                dielectricOf.insert(above->name, int(dielectrics.size()));
-                dielectrics << m;
+            if (above != nullptr && shapes.numbers.contains(above->name)) {
+                dielectricOn(*above, true, room);
+                const QString beside = tr("%1 beside %2").arg(above->name, l.name);
+                row(beside, layerText(above->name), l.z0, l.thickness);
+                dielectricOn(*above, false, beside);
+            } else if (above != nullptr) {
+                dielectricOn(*above, false, room);
             } else {
                 Material m;
                 m.label = room;
@@ -498,8 +516,10 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
     if (!perfect.isEmpty())
         out.notes << tr("%1 perfect, written with a conductivity of 1e12 S/m.").arg(perfect.join(QStringLiteral(", ")));
     if (dispersive) out.notes << tr("A dispersive dielectric is written with its permittivity and loss tangent as given, at their frequency.");
-    if (withExtents)
-        out.notes << tr("A dielectric's own shapes are in the GDSII file, but the dielectric is drawn as one slab across the window.");
+    if (!ended.isEmpty())
+        out.notes << tr("%1 there only inside %2 shapes, what is beyond them a slab of its own (\"... beyond\"); a metal's room under "
+                        "one, what is beyond it, its shapes in the room too.")
+                         .arg(ended.join(QStringLiteral(", ")), ended.size() == 1 ? tr("its") : tr("their"));
     {
         QStringList wires;
         for (const Node& n : model.layout().children)
@@ -573,6 +593,10 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
     QString description = tr("Made of the RF 2.5D model %1: its stack drawn up as a Layer Stack, each metal and via from its shapes as "
                              "processed, read from %2.")
                               .arg(title, gdsFile);
+    if (!ended.isEmpty())
+        description += QLatin1Char(' ') + tr("%1 there only inside %2 shapes, read from the same file, what is beyond them a layer of "
+                                             "its own.")
+                                              .arg(ended.join(QStringLiteral(", ")), ended.size() == 1 ? tr("its") : tr("their"));
     if (!madeBy.isEmpty()) description += QLatin1Char(' ') + tr("Written by %1.").arg(madeBy);
     const QJsonObject root{{QStringLiteral("format"), QStringLiteral("qucs-s multiphysics 3d 1")},
                            {QStringLiteral("title"), title},
