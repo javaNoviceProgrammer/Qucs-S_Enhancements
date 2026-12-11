@@ -265,6 +265,54 @@ QJsonObject straightWire()
     return QJsonDocument::fromJson(m.toJson()).object();
 }
 
+/// A straight silicon wire (0.5 x 0.22 µm, 2 µm long) in oxide 1.5 µm
+/// each side, in µm: Electromagnetic Waves, 2.5D, its ports at both ends, a
+/// Wavelength Domain step of two wavelengths.
+QJsonObject wire25()
+{
+    Model m = Model::blank3d();
+    m.component().props.insert(QStringLiteral("unit"), QStringLiteral("um"));
+    auto box = [&m](const QString& label, double y, double z, double w, double h) {
+        FNode b = m.make(QStringLiteral("box"));
+        b.label = label;
+        b.props.insert(QStringLiteral("position"), QJsonArray{QStringLiteral("0"), QString::number(y)});
+        b.props.insert(QStringLiteral("size"), QJsonArray{QStringLiteral("2"), QString::number(w)});
+        b.props.insert(QStringLiteral("z"), QString::number(z));
+        b.props.insert(QStringLiteral("height"), QString::number(h));
+        m.add(m.geometry().tag, b);
+    };
+    box(QStringLiteral("oxide"), -1.5, -1.2, 3, 2.62);
+    box(QStringLiteral("core"), -0.25, 0, 0.5, 0.22);
+    auto material = [&m](const QString& label, const QString& n, const QString& on) {
+        FNode mat = m.make(QStringLiteral("material"));
+        mat.label = label;
+        mat.props.insert(QStringLiteral("n"), n);
+        mat.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("objects"), QJsonArray{on}}});
+        m.add(m.materials().tag, mat);
+    };
+    material(QStringLiteral("oxide"), QStringLiteral("1.444"), QStringLiteral("oxide"));
+    material(QStringLiteral("silicon"), QStringLiteral("3.476"), QStringLiteral("core"));
+    FNode ewv = m.make(QStringLiteral("waves25"));
+    const QString tag = ewv.tag;
+    m.add(m.component().tag, ewv);
+    for (int k = 0; k < 2; ++k) {
+        FNode port = m.make(QStringLiteral("waves25/port"));
+        port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+        port.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("plane"), QJsonObject{{QStringLiteral("x"), k == 0 ? 0.0 : 2.0}}}});
+        m.add(tag, port);
+    }
+    for (FNode& c : m.root.children)
+        if (c.type == QLatin1String("study")) {
+            c.children.clear();
+            FNode step = m.make(QStringLiteral("wavelength"));
+            step.props.insert(QStringLiteral("wavelengths"), QStringLiteral("1500[nm], 1600[nm]"));
+            c.children.push_back(step);
+        }
+    m.mesh().props.insert(QStringLiteral("custom"), true);
+    m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("0.6"));
+    return QJsonDocument::fromJson(m.toJson()).object();
+}
+
 /// A parallel-plate line 50 mm long (εr 2.2, 1 mm between its plates, 2 mm
 /// wide, magnetic walls at its sides) between lumped ports at its ends - an
 /// Electromagnetic Waves, RF physics solved at five frequencies.
@@ -4104,6 +4152,67 @@ private slots:
         QCOMPARE(QSet<QString>(labels.begin(), labels.end()).size(), 4);
         QCOMPARE(expressions, (QStringList{"ewfd.normE", "ewfd.normE", "ht.T", "ht.T"}));
         QVERIFY(!Multiphysics3DDoc::addDefaultPlots(m, fields));
+    }
+
+    /// A 2.5D solve computed in the tab: the summary as it finishes says
+    /// each fed port's row and the power out of it, as an eigenmode
+    /// expansion's. (The 2.5D solver kept no balance, and the summary read
+    /// past its empty list: the app crashed as the solve finished.)
+    void aWave25SolveSaysItsBalance()
+    {
+        Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
+        const std::optional<Model> m = Model::fromJson(QJsonDocument(wire25()).toJson());
+        QVERIFY(m);
+        doc->setModel(*m, QStringLiteral("wire25"));
+        doc->compute();
+        QVERIFY(doc->waitForIdle(300000));
+        const QString said = doc->messages().join(QLatin1Char('\n'));
+        QVERIFY2(doc->solution() && !doc->solutionStale(), qPrintable(said));
+        const auto sol = doc->solution();
+        QCOMPARE(int(sol->optics.size()), 1);
+        const Solution3::Optics& o = sol->optics.front();
+        QCOMPARE(int(o.results.size()), 2);
+        for (const EmeResult& r : o.results) {
+            QCOMPARE(int(r.balance.size()), 2);
+            QVERIFY(std::abs(r.balance[0] - 1) < 2e-3 && std::abs(r.balance[1] - 1) < 2e-3);
+        }
+        const EmeResult& last = o.results.back();
+        QVERIFY2(said.contains(QStringLiteral("At λ = 1.6 µm, the last of 2 wavelengths:")), qPrintable(said));
+        for (int j = 0; j < 2; ++j) {
+            const QString out = QStringLiteral("; out %1 %").arg(formatNumber(100 * last.balance[std::size_t(j)], 5));
+            const QRegularExpression row(QStringLiteral("\n  fed %1: S1%1 [^\n]* dB, S2%1 [^\n]* dB").arg(j + 1) + QRegularExpression::escape(out) + QStringLiteral("\n"));
+            QVERIFY2(row.match(said).hasMatch(), qPrintable(said));
+        }
+    }
+
+    /// The summary's optics rows where a solver gives no balance: the row
+    /// without its power out - not read past the end of an empty list.
+    void opticsSummaryWithoutABalance()
+    {
+        Solution3::Optics o;
+        o.physics = QStringLiteral("ewv");
+        for (int k = 0; k < 2; ++k) {
+            EmePort p;
+            p.name = QString::number(k + 1);
+            p.excite = k == 0;
+            o.device.ports.push_back(p);
+        }
+        EmeResult r;
+        r.frequency = 299792458.0 / 1.55e-6;
+        for (int k = 0; k < 2; ++k) r.portModes.push_back({k, QStringLiteral("TE0"), {2.4, 0}, 1});
+        r.S = Eigen::MatrixXcd::Zero(2, 2);
+        r.S(0, 0) = 0.1;
+        r.S(1, 0) = 0.9;
+        o.results.push_back(r);
+        const QStringList none = Multiphysics3DDoc::opticsSummary(o);
+        QCOMPARE(none.size(), 2);
+        QVERIFY2(none.front().startsWith(QStringLiteral("ewv, its S-parameter ports - 1: port 1 TE0 (neff 2.4); 2: port 2 TE0")), qPrintable(none.front()));
+        QCOMPARE(none.back(), QStringLiteral("  fed 1: S11 -20 dB, S21 -0.9151 dB"));
+        o.results.back().balance = {0.82, 0};
+        const QStringList given = Multiphysics3DDoc::opticsSummary(o);
+        QCOMPARE(given.size(), 2);
+        QCOMPARE(given.back(), QStringLiteral("  fed 1: S11 -20 dB, S21 -0.9151 dB; out 82 %"));
+        QVERIFY(Multiphysics3DDoc::opticsSummary(Solution3::Optics()).isEmpty());
     }
 
     /// A 2.5D solve's default plots: |E| on the boundaries, a slice across

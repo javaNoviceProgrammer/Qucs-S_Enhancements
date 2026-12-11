@@ -1907,6 +1907,38 @@ void Multiphysics3DDoc::setShownTime(int index)
     emit stateChanged();
 }
 
+QStringList Multiphysics3DDoc::opticsSummary(const Solution3::Optics& o)
+{
+    QStringList lines;
+    if (o.results.empty()) return lines;
+    const EmeResult& r = o.results.back();
+    QStringList modes;
+    for (int i = 0; i < int(r.portModes.size()); ++i) {
+        const EmePort& port = o.device.ports[std::size_t(r.portModes[std::size_t(i)].port)];
+        if (port.lumped) modes << tr("%1: lumped port %2 (%3)").arg(i + 1).arg(port.name, formatQuantity(port.impedance, Dim::resistance()));
+        else
+            modes << tr("%1: port %2 %3 (neff %4)")
+                         .arg(i + 1)
+                         .arg(port.name, r.portModes[std::size_t(i)].label, formatNumber(r.portModes[std::size_t(i)].neff.real(), 6));
+    }
+    lines << tr("%1, its S-parameter ports - %2").arg(o.physics, modes.join(QLatin1String("; ")));
+    for (int j = 0; j < int(r.portModes.size()); ++j) {
+        if (!o.device.ports[std::size_t(r.portModes[std::size_t(j)].port)].excite) continue;
+        QStringList row;
+        for (int i = 0; i < int(r.portModes.size()); ++i)
+            row << (o.rf ? QStringLiteral("S%1%2 %3 dB %4°").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4),
+                                                                         formatNumber(std::arg(r.S(i, j)) * 180 / M_PI, 4))
+                         : QStringLiteral("S%1%2 %3 dB").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4)));
+        // (Its balance where its solver gave one: read past the list's end,
+        // a 2.5D solve's left empty, it crashed the app.)
+        if (j < int(r.balance.size()))
+            lines << tr("  fed %1: %2; out %3 %").arg(j + 1).arg(row.join(QLatin1String(", ")), formatNumber(100 * r.balance[std::size_t(j)], 5));
+        else
+            lines << tr("  fed %1: %2").arg(j + 1).arg(row.join(QLatin1String(", ")));
+    }
+    return lines;
+}
+
 void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
 {
     for (const QString& line : r.log) say(line);
@@ -1959,29 +1991,8 @@ void Multiphysics3DDoc::sayFinished(const StudyRun3& r, qint64 ms)
         const QString at = a_solution->inHertz ? formatQuantity(f, Dim::of(0, 0, -1)) : formatQuantity(299792458.0 / f, Dim::length());
         if (spectra == 1) say((a_solution->inHertz ? tr("At %1, its one frequency%2:") : tr("At λ = %1, its one wavelength%2:")).arg(at, end));
         else say((a_solution->inHertz ? tr("At %1, the last of %2 frequencies%3:") : tr("At λ = %1, the last of %2 wavelengths%3:")).arg(at).arg(spectra).arg(end));
-        for (const Solution3::Optics& o : a_solution->optics) {
-            if (o.results.empty()) continue;
-            const EmeResult& r = o.results.back();
-            QStringList modes;
-            for (int i = 0; i < int(r.portModes.size()); ++i) {
-                const EmePort& port = o.device.ports[std::size_t(r.portModes[std::size_t(i)].port)];
-                if (port.lumped) modes << tr("%1: lumped port %2 (%3)").arg(i + 1).arg(port.name, formatQuantity(port.impedance, Dim::resistance()));
-                else
-                    modes << tr("%1: port %2 %3 (neff %4)")
-                                 .arg(i + 1)
-                                 .arg(port.name, r.portModes[std::size_t(i)].label, formatNumber(r.portModes[std::size_t(i)].neff.real(), 6));
-            }
-            say(tr("%1, its S-parameter ports - %2").arg(o.physics, modes.join(QLatin1String("; "))));
-            for (int j = 0; j < int(r.portModes.size()); ++j) {
-                if (!o.device.ports[std::size_t(r.portModes[std::size_t(j)].port)].excite) continue;
-                QStringList row;
-                for (int i = 0; i < int(r.portModes.size()); ++i)
-                    row << (o.rf ? QStringLiteral("S%1%2 %3 dB %4°").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4),
-                                                                                 formatNumber(std::arg(r.S(i, j)) * 180 / M_PI, 4))
-                                 : QStringLiteral("S%1%2 %3 dB").arg(i + 1).arg(j + 1).arg(formatNumber(10 * std::log10(std::norm(r.S(i, j))), 4)));
-                say(tr("  fed %1: %2; out %3 %%").arg(j + 1).arg(row.join(QLatin1String(", ")), formatNumber(100 * r.balance[std::size_t(j)], 5)));
-            }
-        }
+        for (const Solution3::Optics& o : a_solution->optics)
+            for (const QString& line : opticsSummary(o)) say(line);
         if (a_solution->optics.front().rf)
             say(tr("Each is a global at each frequency (%1.S21, %1.S21dB, %1.S21_arg, %1.Zin_1, %1.VSWR_1, %1.L): a Derived Values node's "
                    "Global Evaluation lists them over the frequencies, a Touchstone export writes the whole S-matrix")
