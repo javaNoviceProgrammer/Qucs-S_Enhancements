@@ -1584,7 +1584,8 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
             landed.insert(ends.at(k).first);
             landed.insert(ends.at(k).second);
         }
-    const auto faceAt = [&](QPointF where, QPointF* onLine, QPointF* alongLine, const QString& layer) {
+    const auto faceAt = [&](QPointF where, QPointF* onLine, QPointF* alongLine, const QString& layer, bool* toLanding) {
+        *toLanding = false;
         QList<int> face = faceCells(mesh, conductors, reached, where, onLine, alongLine, layer);
         // Inside a shape, on none of its edges, and on a side or a corner of
         // several cells to within the layout's grid: of those, the one a via
@@ -1604,20 +1605,34 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
                     continue;
                 if (cell.outline.containsPoint(where, Qt::OddEvenFill) || distanceToOutline(cell.outline, where) <= hair) best = c;
             }
-            if (best >= 0) face = {best};
+            if (best >= 0) {
+                face = {best};
+                *toLanding = true;
+            }
         }
         return face;
     };
+    QPointF sourceOn, sourceAlong, sinkOn, sinkAlong;
+    bool sourceLanded = false, sinkLanded = false;
+    const QList<int> sourceFace = faceAt(from, &sourceOn, &sourceAlong, fromLayer, &sourceLanded);
+    const QList<int> sinkFace = faceAt(to, &sinkOn, &sinkAlong, toLayer, &sinkLanded);
     // Each end on an edge, or inside a shape and said (portPlace()): taken
     // however far it was, an end off the layout went in at the nearest face.
-    for (const auto& [end, at, layer] : {std::make_tuple(tr("The loop's start"), from, fromLayer), std::make_tuple(tr("Its end"), to, toLayer)}) {
+    for (const auto& [end, at, layer, landing] :
+         {std::make_tuple(tr("The loop's start"), from, fromLayer, sourceLanded), std::make_tuple(tr("Its end"), to, toLayer, sinkLanded)}) {
         const PortPlace place = portPlace(conductors, at, layer);
         if (place == PortPlace::Outside) {
             out.problems << tr("%1, at %2, %3 µm, is on no conductor: put it on the edge the current goes in or out at.")
                                 .arg(end).arg(at.x(), 0, 'g', 6).arg(at.y(), 0, 'g', 6);
             return out;
         }
-        if (place == PortPlace::Inside)
+        // (Beside a via's landing, in at that cell, not the one holding it:
+        //  said as such.)
+        if (place == PortPlace::Inside && landing)
+            out.lines << tr("%1, at %2, %3 µm, is inside a conductor, on none of its edges, and on a side or corner of the cell "
+                            "a via lands on: the current goes in at that cell.")
+                             .arg(end).arg(at.x(), 0, 'g', 6).arg(at.y(), 0, 'g', 6);
+        else if (place == PortPlace::Inside)
             out.lines << tr("%1, at %2, %3 µm, is inside a conductor, on none of its edges: the current goes in at the one "
                             "cell nearest.")
                              .arg(end).arg(at.x(), 0, 'g', 6).arg(at.y(), 0, 'g', 6);
@@ -1634,9 +1649,6 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
             out.lines << w;
         }
     }
-    QPointF sourceOn, sourceAlong, sinkOn, sinkAlong;
-    const QList<int> sourceFace = faceAt(from, &sourceOn, &sourceAlong, fromLayer);
-    const QList<int> sinkFace = faceAt(to, &sinkOn, &sinkAlong, toLayer);
     const int source = sourceFace.isEmpty() ? -1 : sourceFace.first();
     const int sink = sinkFace.isEmpty() ? -1 : sinkFace.first();
     // (Kept for the stubs below: how wide the cell is where the current
