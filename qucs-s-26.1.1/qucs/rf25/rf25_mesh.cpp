@@ -3496,7 +3496,6 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
             //  alone, none of the mesh's - it is one cell across, not cut
             //  by the cells asked across.)
             if (round) continue;
-            if (feature > widestOf.value(c)) widestOf[c] = feature;
             if (narrowest <= 0 || feature < narrowest) {
                 narrowest = feature;
                 narrowestBox = conductors.at(c).outline.boundingRect();
@@ -3654,7 +3653,9 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     //  conductorWidthOf(), the strip with its spike 50 µm tall was 15.7 µm
     //  across. A part that is no rectangle - the spike, a corner of it
     //  simplified away, a needle - said as across at its middle, its box
-    //  twice that across.)
+    //  twice that across. A strip meshed along its spine is as wide as
+    //  that spine all along, never a hundred times its narrowest: it has
+    //  no widest part of its own.)
     if (across > 0 && narrowest > 0 && narrowestOf >= 0) {
         const double whole = conductorWidthOf(conductors.at(narrowestOf).outline);
         const double widest = std::max(widestOf.value(narrowestOf), whole);

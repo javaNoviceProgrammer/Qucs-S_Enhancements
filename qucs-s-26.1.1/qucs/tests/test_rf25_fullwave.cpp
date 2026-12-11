@@ -5754,9 +5754,10 @@ private slots:
     // on, to within the layout's grid, goes in at that cell - of its own
     // layer, not the one the via comes up from - and says so, as an end in
     // that cell does; half a micrometre into the cell across the corner, at
-    // that one, the pad's sheet between them in its R. (On the corner a nanometre off it, the
-    // end was taken in the cell holding it: a bond wire's loop 7.5 % over
-    // the full wave's, aTurnedBondWireIsSolvedAsAnyTurnedOne.)
+    // that one, the pad's sheet between them in its R. (On the corner a
+    // nanometre off it, the end was taken in the cell holding it: a bond
+    // wire's loop 7.5 % over the full wave's,
+    // aTurnedBondWireIsSolvedAsAnyTurnedOne.)
     void aLoopsEndBesideAViaGoesInWhereItLands()
     {
         rf::Stack stack = grounded(1, 100e-6, 0, 10e-6, 4.1e7);
