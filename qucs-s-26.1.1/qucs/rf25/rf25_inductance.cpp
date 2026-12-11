@@ -758,6 +758,20 @@ QString edgeKey(const QPointF& a, const QPointF& b)
     return QStringLiteral("%1,%2").arg(std::llround(middle.x() * 1e3)).arg(std::llround(middle.y() * 1e3));
 }
 
+/// How far \a where is from the nearest side of \a outline.
+double distanceToOutline(const QPolygonF& outline, QPointF where)
+{
+    double closest = std::numeric_limits<double>::infinity();
+    for (int i = 0, n = int(outline.size()); i < n; ++i) {
+        const QPointF a = outline.at(i), d = outline.at((i + 1) % n) - a;
+        const double len2 = d.x() * d.x() + d.y() * d.y();
+        const double t = len2 > 0 ? std::clamp(((where - a).x() * d.x() + (where - a).y() * d.y()) / len2, 0.0, 1.0) : 0.0;
+        const QPointF off = where - (a + d * t);
+        closest = std::min(closest, std::hypot(off.x(), off.y()));
+    }
+    return closest;
+}
+
 /// How high metal \a metal sits in \a stack, m; -1 where it is no metal
 /// of it. (The same walk the charge extraction makes.)
 double heightOf(const Stack& stack, const QString& metal)
@@ -1563,8 +1577,36 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
     // Where the current goes in and comes out: the faces of the conductor
     // the two points lie on, of the cells a run reaches.
     const QList<int> reached = nodeOf.keys();
+    // (The cells a via lands on: an end beside one goes in where it does.)
+    QSet<int> landed;
+    for (int k = 0; k < out.runs.size() && k < ends.size(); ++k)
+        if (out.runs.at(k).z0 != out.runs.at(k).z1) {
+            landed.insert(ends.at(k).first);
+            landed.insert(ends.at(k).second);
+        }
     const auto faceAt = [&](QPointF where, QPointF* onLine, QPointF* alongLine, const QString& layer) {
-        return faceCells(mesh, conductors, reached, where, onLine, alongLine, layer);
+        QList<int> face = faceCells(mesh, conductors, reached, where, onLine, alongLine, layer);
+        // Inside a shape, on none of its edges, and on a side or a corner of
+        // several cells to within the layout's grid: of those, the one a via
+        // lands on. A bond wire's leg lands by its centre, on the grid, and
+        // the loop's end at the same joint, off it by under a nanometre, was
+        // taken in the cell holding it - across the corner from the leg's,
+        // and the pad's sheet between them in the loop's R: a 50 µm wire
+        // turned 10 degrees 7.5 % over the full wave's, turned 30 2.4 %.
+        if (face.size() == 1 && alongLine != nullptr && *alongLine == QPointF(0, 0) && !landed.contains(face.first())) {
+            const QString& on = mesh.cells.at(face.first()).layer;
+            const double hair = 2 * kBooleanGrid;
+            int best = -1;
+            for (const int c : reached) {
+                const MeshCell& cell = mesh.cells.at(c);
+                if (!landed.contains(c) || cell.layer != on || (best >= 0 && c > best)
+                    || !cell.outline.boundingRect().adjusted(-hair, -hair, hair, hair).contains(where))
+                    continue;
+                if (cell.outline.containsPoint(where, Qt::OddEvenFill) || distanceToOutline(cell.outline, where) <= hair) best = c;
+            }
+            if (best >= 0) face = {best};
+        }
+        return face;
     };
     // Each end on an edge, or inside a shape and said (portPlace()): taken
     // however far it was, an end off the layout went in at the nearest face.

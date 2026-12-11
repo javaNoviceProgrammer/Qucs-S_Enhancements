@@ -561,6 +561,34 @@ QStringList valueProblemsOf(const Stack& stack)
                 out << tr("%1 has a surface impedance below zero.").arg(l.name);
         }
     }
+    // A metal on the ground plane, or under a metal lid, with no dielectric
+    // of any thickness between: shorted to it, a charge there is its own
+    // image's and holds no potential. A substrate of no thickness under a
+    // bond-wired M1 - the wire's air above it a dielectric to solve in -
+    // solved the capacitance to -5.7e18 fF and said nothing. (The metals
+    // take no room in z: layersOf().)
+    bool ground = false, lid = false;
+    double z = 0, gap = 0;
+    QList<std::pair<QString, double>> metals;
+    for (const Layer& l : stack.layers) {
+        if (l.kind == Layer::Ground && l.variant != QLatin1String("open")) ground = true;
+        if (l.kind == Layer::Cover && l.variant == QLatin1String("perfect")) {
+            lid = true;
+            gap = l.thickness;
+        }
+        if ((l.kind == Layer::Substrate || l.kind == Layer::Dielectric) && l.thickness > 0) z += l.thickness;
+        if (l.kind == Layer::Metal) metals << std::make_pair(l.name, z);
+    }
+    for (const auto& [name, at] : std::as_const(metals)) {
+        if (ground && !(at > 0))
+            out << tr("%1 lies on the ground with no dielectric between: shorted to it, it holds no charge. Give the layers "
+                      "under it a thickness.")
+                       .arg(name);
+        else if (lid && !(gap > 0) && !(at < z))
+            out << tr("%1 lies under the metal lid with no dielectric between: shorted to it, it holds no charge. Give the "
+                      "lid a height above it.")
+                       .arg(name);
+    }
     return out;
 }
 
