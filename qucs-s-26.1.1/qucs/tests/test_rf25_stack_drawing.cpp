@@ -124,21 +124,26 @@ void checkSheet(const StackDrawing& d, const StackSheet& s)
     QCOMPARE(boxes, d.boxes.size());
     // What each layer is, said within its rows (a line of each word there,
     // or the words packed into lines across, those lines as tall as the
-    // rows hold, a line and a quarter each, where they need be no smaller
-    // than the smallest size).
+    // rows hold, a line and a quarter each - at the smallest size too, the
+    // last line cut short where they would be more, one line where the rows
+    // hold none).
     for (int i = 0; i < d.bands.size(); ++i) {
         const QString one = d.bands.at(i).words.join(QStringLiteral(", ")), lines = d.bands.at(i).words.join(QLatin1Char('\n'));
         const QRectF& rows = s.bandRects.at(i);
         const StackSheet::Text* said = nullptr;
         for (const StackSheet::Text& t : s.pages.first().texts)
-            if ((t.text == lines || QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(", ")) == one) && near(t.rect.top(), rows.top(), 1e-6)
-                && near(t.rect.height(), rows.height(), 1e-6))
-                said = &t;
+            if (near(t.rect.top(), rows.top(), 1e-6) && near(t.rect.height(), rows.height(), 1e-6)) {
+                const QString packed = QString(t.text).replace(QLatin1Char('\n'), QStringLiteral(", "));
+                const bool cut = packed.endsWith(QChar(0x2026)) && one.startsWith(packed.chopped(1));
+                if (t.text == lines || packed == one || cut) said = &t;
+            }
         QVERIFY2(said != nullptr, qPrintable(one));
-        if (rows.height() < d.bands.at(i).words.size() * 9.5 + 1 && said->points > 3.5 + 1e-9) {
-            const double tall = double(said->text.count(QLatin1Char('\n')) + 1) * 1.25 * said->points;
+        const qsizetype count = said->text.count(QLatin1Char('\n')) + 1;
+        if (rows.height() < d.bands.at(i).words.size() * 9.5 + 1 && (count > 1 || said->points > 3.5 + 1e-9)) {
+            const double tall = double(count) * 1.25 * said->points;
             QVERIFY2(tall <= rows.height() + 1e-6, qPrintable(QStringLiteral("%1: lines %2 points tall in rows of %3").arg(one).arg(tall).arg(rows.height())));
         }
+        QVERIFY2(said->points >= 3.5 - 1e-9, qPrintable(one));
     }
 }
 
@@ -333,18 +338,28 @@ void TestRf25StackDrawing::aTallStackPutsItsKeyApart()
                         [](const StackSheet::Text& t) { return t.text == QLatin1String("Foot. Page 2 of 2."); }));
     QVERIFY(std::none_of(s.pages.first().texts.cbegin(), s.pages.first().texts.cend(),
                          [](const StackSheet::Text& t) { return t.text.startsWith(QLatin1String("M60: t=")); }));
-    // The same with long names, every fourth dielectric's and every one's:
-    // the rows on the page, under its header. (Each layer's room for its
-    // words scaled to the page alone, those raised back to a line of small
-    // print, the rows ran 101 and 157 points past the header.)
-    for (const int every : {4, 1}) {
-        QStringList named = layers;
-        for (int i = every; i <= 60; i += every)
-            named.replaceInStrings(QStringLiteral(R"("label": "D%1")").arg(i),
-                                   QStringLiteral(R"("label": "TheOxideBetweenTheTwoMetalLayersNumber%1")").arg(i));
-        const StackDrawing longer = stackDrawingOf(modelOf(named.join(QStringLiteral(",\n"))));
+    // The same with long names, every fourth dielectric's and every one's,
+    // and every fourth's that ends: the rows on the page, under its header,
+    // and each one's words within it - those that end, more than a line of
+    // the smallest size holds, cut short. (Each layer's room for its words
+    // scaled to the page alone, those raised back to a line of small print,
+    // the rows ran 101 and 157 points past the header; their words packed
+    // once and shrunk to the smallest size, up to 2.4 times their rows.)
+    for (const auto& [every, ends] : {std::pair{4, false}, std::pair{1, false}, std::pair{4, true}}) {
+        QStringList named = layers, ended;
+        for (int i = every; i <= 60; i += every) {
+            const QString name = QStringLiteral("TheOxideBetweenTheTwoMetalLayersNumber%1").arg(i);
+            named.replaceInStrings(QStringLiteral(R"("label": "D%1")").arg(i), QStringLiteral(R"("label": "%1")").arg(name));
+            if (ends) ended << name;
+        }
+        const StackDrawing longer = stackDrawingOf(modelOf(named.join(QStringLiteral(",\n"))), QStringLiteral("longer"), ended);
         QVERIFY2(longer.ok(), qPrintable(longer.problems.join(QLatin1Char(' '))));
-        checkSheet(longer, stackSheetOf(longer, kA4, QStringLiteral("Foot.")));
+        QCOMPARE(longer.anyEnded(), ends);
+        const StackSheet sheet = stackSheetOf(longer, kA4, QStringLiteral("Foot."));
+        checkSheet(longer, sheet);
+        if (ends)
+            QVERIFY(std::any_of(sheet.pages.first().texts.cbegin(), sheet.pages.first().texts.cend(),
+                                [](const StackSheet::Text& t) { return t.text.endsWith(QChar(0x2026)); }));
     }
 }
 

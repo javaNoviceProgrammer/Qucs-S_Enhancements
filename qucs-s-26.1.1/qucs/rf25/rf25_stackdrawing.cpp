@@ -106,6 +106,8 @@ double fitted(const QString& text, double points, double width, double smallest,
 /// points, and the height a line of them takes, as a share of its size.
 constexpr double kLegible = 6;
 constexpr double kLineShare = 1.25;
+/// The smallest size a layer's words are set at.
+constexpr double kSmallest = 3.5;
 
 /// \a words packed into lines that fit \a width at \a points, two words on
 /// one line joined by a comma, one too long for any line on one of its own.
@@ -118,6 +120,16 @@ QStringList packedLines(const QStringList& words, double points, double width)
         else lines << word;
     }
     return lines;
+}
+
+/// \a line cut at its end to fit \a width at \a points, an ellipsis said
+/// where it is cut.
+QString elided(const QString& line, double points, double width)
+{
+    if (widthOf(line, points, false) <= width) return line;
+    QString cut = line;
+    while (!cut.isEmpty() && widthOf(cut + QChar(0x2026), points, false) > width) cut.chop(1);
+    return cut.trimmed() + QChar(0x2026);
 }
 
 } // namespace
@@ -456,8 +468,14 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
         }
     }
     // What each layer is, beside it: a line of each word where they fit,
-    // else the words packed into as few lines as fit across, as small as
-    // they must be.
+    // else the words packed into lines across at the largest size whose
+    // lines the rows hold, a line and a quarter each - packed again at each
+    // size, more to a line as it shrinks. Where even the smallest size's
+    // lines are more than the rows hold, as many as they do, the last cut
+    // short and said so. (Packed once at kLegible and shrunk to the
+    // smallest size, the lines of a thin row ran up to 2.4 times its height
+    // on A4, over the rows of the layers beside it. A row thinner than a
+    // line of the smallest size still has its one line over it.)
     for (int i = 0; i < n; ++i) {
         const QRectF r = s.bandRects.at(i);
         const QStringList& words = d.bands.at(i).words;
@@ -466,10 +484,33 @@ StackSheet stackSheetOf(const StackDrawing& d, const QSizeF& size, const QString
             const QString lines = words.join(QLatin1Char('\n'));
             text(first, where, lines, fitted(lines, 8, rw - 4, 4.5), left);
         } else {
-            const QStringList packed = packedLines(words, kLegible, rw - 4);
-            const QString lines = packed.join(QLatin1Char('\n'));
-            const double most = (r.height() - 1) / (kLineShare * double(packed.size()));
-            text(first, where, lines, fitted(lines, std::clamp(most, 3.5, 8.0), rw - 4, 3.5), left);
+            const double room = r.height();
+            // (The largest that fits, by halves between the smallest and 8
+            // points. In steps of 8 % it stepped past 6 points to 5.7 in rows
+            // made for 6; by the size the lines' count gave, from 8 points'
+            // many lines to the smallest.)
+            const auto fits = [&](double size) {
+                return double(packedLines(words, size, rw - 4).size()) * kLineShare * size <= room;
+            };
+            double points = kSmallest;
+            if (fits(8)) points = 8;
+            else if (fits(kSmallest)) {
+                double hi = 8;
+                for (int i = 0; i < 30; ++i) {
+                    const double mid = (points + hi) / 2;
+                    (fits(mid) ? points : hi) = mid;
+                }
+            }
+            QStringList packed = packedLines(words, points, rw - 4);
+            const qsizetype held = std::max<qsizetype>(1, qsizetype(room / (kLineShare * points)));
+            if (packed.size() > held) {
+                const QString rest = packed.mid(held - 1).join(QStringLiteral(", "));
+                packed = packed.mid(0, held - 1);
+                packed << rest;
+            }
+            // (A word longer than the column, cut too.)
+            for (QString& line : packed) line = elided(line, points, rw - 4);
+            text(first, where, packed.join(QLatin1Char('\n')), points, left);
         }
     }
     // A layer that ends: its shapes, shaded, under the metals.
