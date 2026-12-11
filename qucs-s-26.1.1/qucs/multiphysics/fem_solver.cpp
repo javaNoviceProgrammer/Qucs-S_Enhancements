@@ -677,9 +677,11 @@ std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
 
 bool ranAway(const std::vector<double>& changes, double tolerance, bool failed)
 {
-    // Grown, swinging between two states, or wandering (a thermoelectric's
-    // S 3.2e-4: 0.15 at its second round, then from 0.4 to 8 till its
-    // last, at 1905 A) - not falling however slowly. Each above 1e-6 and
+    // Grown from its least - steadily, to a swing between two states, or
+    // wandering (a thermoelectric's S 3.2e-4: 0.15 at its second round,
+    // then from 0.4 to 8 till its last, at 1905 A) - and not falling
+    // however slowly. A swing the same size from the second round on has
+    // not grown: kept, as not converged. Each above 1e-6 and
     // ten times the tolerance: a dielectric drawn into a capacitor, asked
     // for 1e-11, wandered between 1.1e-11 and 3.2e-11 - its rounding's,
     // refused now and then.

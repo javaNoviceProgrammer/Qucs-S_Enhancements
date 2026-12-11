@@ -1499,6 +1499,20 @@ void TestFemPhysics::electrostaticForce()
             QVERIFY(evaluateDerived(*r.solution, node).note.isEmpty());
             node.props.insert(QStringLiteral("expression"), QStringLiteral("es.We"));
             QVERIFY(evaluateDerived(*r.solution, node).note.isEmpty());
+            // Its average alike; over a boundary of the gap alike.
+            node.type = QStringLiteral("average");
+            node.props.insert(QStringLiteral("expression"), QStringLiteral("es.We*T/T"));
+            const DerivedResult mean = evaluateDerived(*r.solution, node);
+            QVERIFY2(mean.error.isEmpty() && mean.note.contains(QLatin1String("reads es, whose mesh moved")), qPrintable(mean.error + mean.note));
+            node.type = QStringLiteral("integral");
+            node.props.insert(QStringLiteral("expression"), QStringLiteral("es.V*T/T"));
+            node.props.insert(QStringLiteral("level"), QStringLiteral("boundary"));
+            node.props.insert(QStringLiteral("selection"),
+                              QJsonObject{{QStringLiteral("of"), QJsonArray{QStringLiteral("gap")}}, {QStringLiteral("side"), QStringLiteral("left")}});
+            const DerivedResult side = evaluateDerived(*r.solution, node);
+            QVERIFY2(side.error.isEmpty() && side.note.contains(QLatin1String("reads es, whose mesh moved")), qPrintable(side.error + side.note));
+            node.props.insert(QStringLiteral("expression"), QStringLiteral("es.V"));
+            QVERIFY(evaluateDerived(*r.solution, node).note.isEmpty());
         }
     }
     // A film of εr 7.5 on the far electrode, held where it is drawn - the air
@@ -2058,6 +2072,11 @@ void TestFemPhysics::thermoelectric()
             const Run away = driven(S);
             QVERIFY2(away.error.contains(QLatin1String("ran away")) && away.error.contains(QLatin1String("drive it by a current")),
                      qPrintable(QStringLiteral("S %1: %2 (warnings: %3)").arg(S).arg(away.error, away.study.warnings.join(QLatin1String("; ")))));
+            // (Its currents and its heat solved in turn: said as theirs, not
+            // as one physics' by Picard's iterations.)
+            QVERIFY2(away.error.contains(QLatin1String("the coupled physics did not converge - they ran away: solved in turn, their change grew"))
+                         && !away.error.contains(QLatin1String("Picard")),
+                     qPrintable(QStringLiteral("S %1: %2").arg(S).arg(away.error)));
         }
     }
     // Refused: its Joule heat given twice; a material without S.
@@ -2125,8 +2144,12 @@ void TestFemPhysics::coupledRunaway()
     // Grown from its least: refused; with fewer than six rounds, not yet.
     QVERIFY(ranAway({1, 0.01, 0.03, 0.05, 0.1, 0.2, 0.4}, 1e-6, false));
     QVERIFY(!ranAway({1, 0.01, 0.05, 0.1, 0.2}, 1e-6, false));
-    // Swinging between two states, its change the same each round.
+    // Grown to a swing between two states, its change the same each round.
     QVERIFY(ranAway({1, 0.01, 0.3, 0.3, 0.3, 0.3, 0.3}, 1e-6, false));
+    // Swinging from its second round, never grown: kept (not converged,
+    // said as such by the step), not refused.
+    QVERIFY(!ranAway({1, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3}, 1e-6, false));
+    QVERIFY(!ranAway({1, 0.3, 0.29, 0.3, 0.29, 0.3, 0.29}, 1e-6, false));
     // Grown and then falling again, each round less than the one before:
     // kept, as falling.
     QVERIFY(!ranAway({1, 0.01, 0.1, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1}, 1e-6, false));
