@@ -28,6 +28,7 @@
 #include <QRegularExpression>
 #include <QtTest>
 
+#include <array>
 #include <cmath>
 #include <complex>
 
@@ -1105,12 +1106,48 @@ private slots:
                 if (l.contains(QLatin1String("deepen it"))) {
                     qInfo("%s", qPrintable(l));
                     QVERIFY2(l.contains(QStringLiteral("the PML behind port ")) && l.contains(QStringLiteral(" is 1 µm deep, under a wavelength (1.55 µm)"))
-                                 && l.contains(QStringLiteral("little for a strongly guided mode (a silicon wire in oxide, under 0.1 % at a third")),
+                                 && l.contains(QStringLiteral("little for a strongly guided mode (a silicon wire in oxide, under 0.1 % at a third"))
+                                 && l.contains(QStringLiteral("up to some 2 % for a weakly guided one (a glass slab in air")),
                              qPrintable(l));
                     ++said;
                 }
             QCOMPARE(said, 2);
             QVERIFY(std::abs(global(*shallow.solution, QStringLiteral("ewfd.S21_abs")) - 1) > 5e-3);
+        }
+        // The end PMLs' own materials written otherwise - "1.0" and "1.50"
+        // beside "1" and "1.5", a parameter beside its value, a dispersive
+        // index rewritten -: one medium by their values, solved alike. One
+        // 1e-5 off, or dispersive and apart from the guide at the wavelength
+        // solved (1.5016 at 1.55 µm), refused.
+        auto rewritten = [&](const QString& air, const QString& glass, const QString& guideGlass) {
+            QString j = QString::fromUtf8(slab(true, across));
+            const QString was = QStringLiteral(R"({"label": "glass", "n": "1.5", "selection": {"only": ["core"]}}])");
+            if (!j.contains(was)) return Run{};
+            j.replace(was, QStringLiteral(R"({"label": "glass", "n": "%3", "selection": {"only": ["core"]}},
+                              {"label": "air west", "n": "%1", "selection": {"box": [-2, -3.5, 0, 3.5]}},
+                              {"label": "air east", "n": "%1", "selection": {"box": [5, -3.5, 7, 3.5]}},
+                              {"label": "glass west", "n": "%2", "selection": {"box": [-2, -0.3, 0, 0.3]}},
+                              {"label": "glass east", "n": "%2", "selection": {"box": [5, -0.3, 7, 0.3]}}])")
+                               .arg(air, glass, guideGlass));
+            j.replace(QStringLiteral(R"("format": "qucs-s multiphysics 1",)"),
+                      QStringLiteral(R"("format": "qucs-s multiphysics 1", "parameters": [{"name": "ng", "expression": "1.5"}],)"));
+            return run(modelOf(j.toUtf8()));
+        };
+        for (const auto& [air, glass, guide] : {std::array<const char*, 3>{"1.0", "1.50", "1.5"}, std::array<const char*, 3>{"1", "ng", "1.5"},
+                                                std::array<const char*, 3>{"1", "1.5", "ng"},
+                                                std::array<const char*, 3>{"1", "1.45 + 0.05*1.55[um]/lambda0", "1.45 + 0.05*(1550[nm]/lambda0)"}}) {
+            const Run same = rewritten(QString::fromLatin1(air), QString::fromLatin1(glass), QString::fromLatin1(guide));
+            QVERIFY2(same.error.isEmpty() && same.solution, qPrintable(QStringLiteral("%1 / %2 / %3: %4").arg(air, glass, guide, same.error)));
+            const double b21 = global(*same.solution, QStringLiteral("ewfd.S21_abs"));
+            qInfo("air %s, glass %s beside %s: |S21| %.6f", air, glass, guide, b21);
+            // (The dispersive one's index 1.5 at 1.55 µm, as the plain slab's.)
+            QVERIFY2(std::abs(b21 - a21) < 1e-9, qPrintable(QStringLiteral("%1 / %2: |S21| %3 against %4").arg(air, glass).arg(b21).arg(a21)));
+        }
+        for (const auto& [air, glass, guide] : {std::array<const char*, 3>{"1", "1.50001", "1.5"}, std::array<const char*, 3>{"1.00001", "1.5", "1.5"},
+                                                std::array<const char*, 3>{"1", "1.45 + 0.05*1600[nm]/lambda0", "1.5"}}) {
+            const Run other = rewritten(QString::fromLatin1(air), QString::fromLatin1(glass), QString::fromLatin1(guide));
+            QVERIFY2(other.error.contains(QLatin1String("port 1 is before a PML of another medium on ")) && other.error.contains(QStringLiteral(" at 1.55 µm: ")),
+                     qPrintable(QStringLiteral("%1 / %2 / %3: %4").arg(air, glass, guide, other.error)));
         }
         // The slab ending at the ports, the PMLs behind plain air.
         const Run facet = run(modelOf(slab(false, across)));

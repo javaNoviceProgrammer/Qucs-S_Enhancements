@@ -251,7 +251,7 @@ public:
         /// Hz's εyy µzz (an outer medium's, for an array scan's anomalies).
         cd own[2] = {1, 1};
     };
-    At at(PointEvaluator& e, int d, double omega, double k0) const
+    At at(PointEvaluator& e, int d, double omega, double k0, bool stretched = true) const
     {
         At out;
         if (d < 0 || d >= int(domains.size()) || !domains[std::size_t(d)].defined) return out;
@@ -469,7 +469,7 @@ public:
         }
         out.own[0] = out.epsT[2][2] * out.mu[1];
         out.own[1] = out.epsT[1][1] * out.mu[2];
-        if (m.pml) {
+        if (m.pml && stretched) {
             // Stretched coordinates: x' = ∫ sx, its ε and µ (sx sy) S⁻¹ T
             // S⁻¹ times the medium's, S = diag(sx, sy, 1).
             const QPointF p = e.point();
@@ -2477,10 +2477,14 @@ private:
         cd beta;
         bool backed = false;        // a PML behind it: its mode fed there, not absorbed (the PML takes what passes)
         double pmlDepth = NaN;      // backed: the thinnest PML behind it, along its edges' normals (m)
+        std::vector<int> backedEdges;   // its edges between the guide and a PML (their media compared at each frequency)
         bool shallowSaid = false;
         Eigen::VectorXcd c;         // ∫ p e N_i ds, by equation
         double out = NaN;           // a point source's power it takes (W/m)
     };
+    /// Whether backed \a port's edges have one medium on both sides at
+    /// \a omega (else \a error, false).
+    bool mediaBehind(const Port& port, double omega, double k0, QString* error) const;
     /// The point of triangle \a t on mesh edge \a e at s (0 at its a).
     void edgePoint(int e, double s, int* t, double* xi, double* eta) const;
     /// The plane's P (row by row: xx, xy, yx, yy) of a medium - Ez's
@@ -2775,15 +2779,17 @@ bool WaveProblem::setup(QString* error)
     // passes, the outgoing amplitude cᵀu as an absorbing port's. That holds
     // where the guide runs on into the PML, its materials the same: a PML of
     // another medium behind reflects the mode at the line as a facet does,
-    // and what the line reads is no longer what leaves - refused. Half on
-    // the model's edge and half before a PML is neither.
+    // and what the line reads is no longer what leaves - refused at each
+    // frequency, by the media's values there (mediaBehind()). Half on the
+    // model's edge and half before a PML is neither.
     for (Port& p : a_ports) {
         if (p.edges.empty()) continue;
-        int before = 0, edge = 0, otherMedium = 0;
+        int before = 0, edge = 0;
         std::vector<int> kept;
+        p.backedEdges.clear();
         for (int e : p.edges) {
             const Mesh::Edge& me = mesh.edges[std::size_t(e)];
-            int on = 0, inPml = 0, guide = -1, pml = -1;
+            int on = 0, inPml = 0, pml = -1;
             for (int side : {me.left, me.right}) {
                 if (side < 0) continue;
                 const std::size_t d = std::size_t(mesh.domain[std::size_t(side)]);
@@ -2792,15 +2798,13 @@ bool WaveProblem::setup(QString* error)
                 if (d < a_media.domains.size() && a_media.domains[d].pml) {
                     ++inPml;
                     pml = int(d);
-                } else {
-                    guide = int(d);
                 }
             }
             if (on > 0 && inPml == on) continue;
             kept.push_back(e);
             if (on == 2 && inPml == 1) {
                 ++before;
-                if (!a_media.oneMaterial(guide, pml)) ++otherMedium;
+                p.backedEdges.push_back(e);
                 // (The PML's depth along the edge's normal: its reach past
                 // the inner region on that axis.)
                 const QPointF pa = mesh.nodes[std::size_t(me.a)], pb = mesh.nodes[std::size_t(me.b)];
@@ -2822,12 +2826,6 @@ bool WaveProblem::setup(QString* error)
         if (before > 0 && edge > 0)
             problem(tr("port %1 is partly on the model's edge and partly before a PML: one or the other (its line ends where the PML does, "
                        "or the PML runs all along it)").arg(p.name));
-        else if (otherMedium > 0)
-            problem(tr("port %1 is before a PML of another medium on %2 of its %3 edges: the guide must run on into the PML, its materials "
-                       "the same - else the mode is reflected at the port's line as at a facet, and what is read there is not what leaves")
-                        .arg(p.name)
-                        .arg(otherMedium)
-                        .arg(before));
     }
     for (const PeriodicPort& p : a_pports)
         if (p.edges.empty()) problem(tr("periodic port %1 is on no boundary").arg(p.name));
@@ -3013,6 +3011,42 @@ bool WaveProblem::setup(QString* error)
         }
     }
     return true;
+}
+
+bool WaveProblem::mediaBehind(const Port& port, double omega, double k0, QString* error) const
+{
+    // Each backed edge's two sides at its middle, the PML's medium
+    // unstretched: ε and µ alike, within rounding - "1.50" beside "1.5", or
+    // a parameter beside its value, one medium.
+    const Mesh& mesh = a_s.mesh();
+    PointEvaluator ev(a_s);
+    auto close = [](cd a, cd b) { return std::abs(a - b) <= 1e-9 * std::max({1.0, std::abs(a), std::abs(b)}); };
+    int other = 0;
+    for (int e : port.backedEdges) {
+        const Mesh::Edge& me = mesh.edges[std::size_t(e)];
+        Media::At at[2];
+        for (int i = 0; i < 2; ++i) {
+            const int t = i == 0 ? me.left : me.right;
+            const std::array<int, 3>& tv = mesh.triangles[std::size_t(t)];
+            const int k = Space::localEdge(tv, me.a, me.b);
+            ev.moveTo(t, k == 2 ? 0 : 0.5, k == 0 ? 0 : 0.5);
+            at[i] = a_media.at(ev, mesh.domain[std::size_t(t)], omega, k0, false);
+        }
+        bool same = true;
+        for (int i = 0; i < 3 && same; ++i) {
+            same = close(at[0].mu[i], at[1].mu[i]);
+            for (int j = 0; j < 3 && same; ++j) same = close(at[0].epsT[i][j], at[1].epsT[i][j]);
+        }
+        if (!same) ++other;
+    }
+    if (other == 0) return true;
+    if (error) *error = tr("port %1 is before a PML of another medium on %2 of its %3 edges at %4: the guide must run on into the PML, its materials "
+               "the same - else the mode is reflected at the port's line as at a facet, and what is read there is not what leaves")
+                .arg(port.name)
+                .arg(other)
+                .arg(port.backedEdges.size())
+                .arg(formatQuantity(2 * M_PI / k0, Dim::length()));
+    return false;
 }
 
 void WaveProblem::edgePoint(int e, double s, int* t, double* xi, double* eta) const
@@ -3740,17 +3774,19 @@ bool WaveProblem::solve(const SolveOptions& o, QString* error)
     // absorbs).
     if (!placeSources(omega, k0, F, error)) return false;
     for (Port& port : a_ports) {
+        if (port.backed && !mediaBehind(port, omega, k0, error)) return false;
         if (!portMode(port, omega, k0, error)) return false;
         // A backed port reads, as its own, what the PML behind the other
         // ports reflects. How much depends on the guide: a glass slab in air
-        // at 1.55 µm, |S21| 0.988 with PMLs 1 µm deep, 0.9998 at 2 µm; a
-        // silicon wire in oxide, under 0.1 % at a third of a wavelength.
-        // Said once, under a wavelength.
+        // at 1.55 µm, |S21| 0.988 (Ez) and 0.982 (Hz) with PMLs 1 µm deep,
+        // 0.9998 at 2 µm; a silicon wire in oxide, under 0.1 % at a third of
+        // a wavelength, more on a sharp resonance. Said once, under a
+        // wavelength.
         if (port.backed && !port.shallowSaid && port.pmlDepth < 2 * M_PI / k0) {
             port.shallowSaid = true;
             a_s.log << tr("Warning: %1: the PML behind port %2 is %3 deep, under a wavelength (%4): what it reflects is read at the ports as the device's - "
-                          "little for a strongly guided mode (a silicon wire in oxide, under 0.1 % at a third of a wavelength), up to some 1 % for a weakly "
-                          "guided one (a glass slab in air, at two-thirds) - deepen it to a wavelength or more")
+                          "little for a strongly guided mode (a silicon wire in oxide, under 0.1 % at a third of a wavelength, more on a sharp resonance), "
+                          "up to some 2 % for a weakly guided one (a glass slab in air, at two-thirds) - deepen it to a wavelength or more")
                            .arg(a_node->name(), port.name, formatQuantity(port.pmlDepth, Dim::length()), formatQuantity(2 * M_PI / k0, Dim::length()));
         }
         if (port.backed) continue;
