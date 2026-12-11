@@ -5750,6 +5750,60 @@ private slots:
                                     .arg(waves.value(diameter).at(0)).arg(waves.value(diameter).at(1))));
     }
 
+    // A loop's end inside a pad on a side or corner of the cell a via lands
+    // on, to within the layout's grid, goes in at that cell - of its own
+    // layer, not the one the via comes up from - and says so; half a
+    // micrometre into the cell across the corner, at that one, the pad's
+    // sheet between them in its R. (On the corner a nanometre off it, the
+    // end was taken in the cell holding it: a bond wire's loop 7.5 % over
+    // the full wave's, aTurnedBondWireIsSolvedAsAnyTurnedOne.)
+    void aLoopsEndBesideAViaGoesInWhereItLands()
+    {
+        rf::Stack stack = grounded(1, 100e-6, 0, 10e-6, 4.1e7);
+        rf::Layer gap;
+        gap.kind = rf::Layer::Dielectric;
+        gap.name = QStringLiteral("GAP");
+        gap.thickness = 20e-6;
+        gap.epsr = 1;
+        rf::Layer top = stack.layers.last();
+        top.name = QStringLiteral("M2");
+        top.tag = QStringLiteral("m2");
+        stack.layers << gap << top;
+        stack = withVia(stack, QStringLiteral("V1"), QStringLiteral("M1"), QStringLiteral("M2"));
+        stack.layers.last().sigma = 4.1e7;
+        const double s = 50;
+        const QList<rf::Conductor> parts{strip(-1.5 * s, -1.5 * s, 3 * s, 3 * s), on(QStringLiteral("M2"), -1.5 * s, -1.5 * s, 3 * s, 3 * s),
+                                         on(QStringLiteral("V1"), -s / 2, -s / 2, s, s)};
+        const rf::Mesh mesh = evenly(parts, 1, s * 1e-6 * 1.0001, 1);
+        QMap<QString, int> cells;
+        for (const rf::MeshCell& cell : mesh.cells) ++cells[cell.layer];
+        QCOMPARE(cells.value(QStringLiteral("M1")), 9);
+        QCOMPARE(cells.value(QStringLiteral("M2")), 9);
+        QCOMPARE(cells.value(QStringLiteral("V1")), 1);
+        // (From the middle of the via's cell on the other layer to a point
+        //  by the corner of its cell on this one.)
+        const QPointF corner(s / 2, s / 2), nm(1e-3, 1e-3);
+        for (const auto& [layer, other] : {std::pair{QStringLiteral("M2"), QStringLiteral("M1")}, {QStringLiteral("M1"), QStringLiteral("M2")}}) {
+            const auto solved = [&](QPointF at) {
+                return rf::inductanceOf(mesh, parts, stack, QPointF(-0.2 * s, 0), at, 1e-6, 0, nullptr, other, layer);
+            };
+            const rf::Inductance in = solved(corner - 0.5 * nm), at = solved(corner), across = solved(corner + 0.5 * nm),
+                                 past = solved(corner + 500 * nm);
+            for (const rf::Inductance* loop : {&in, &at, &across, &past})
+                QVERIFY2(loop->ok(), qPrintable(layer + QStringLiteral(": ") + loop->problems.join(" | ")));
+            const QString said = QStringLiteral("%1: R %2 Ohm half a nanometre inside the via's cell, %3 on its corner, %4 half a "
+                                                "nanometre across it, %5 half a micrometre across")
+                                     .arg(layer).arg(in.rDc).arg(at.rDc).arg(across.rDc).arg(past.rDc);
+            QVERIFY2(std::abs(at.rDc / in.rDc - 1) < 1e-4 && std::abs(across.rDc / in.rDc - 1) < 1e-4, qPrintable(said));
+            QVERIFY2(past.rDc > 1.5 * in.rDc, qPrintable(said));
+            QVERIFY2(says(across.lines, "on a side or corner of the cell a via lands on: the current goes in at that cell"),
+                     qPrintable(across.lines.join(" | ")));
+            QVERIFY2(says(past.lines, "is inside a conductor, on none of its edges: the current goes in at the one cell nearest"),
+                     qPrintable(past.lines.join(" | ")));
+            QVERIFY2(says(in.lines, "the current goes in at the one cell nearest"), qPrintable(in.lines.join(" | ")));
+        }
+    }
+
     // A model of a bond wire as the tab solves it (solveModel()): 25 µm of
     // gold in three pieces over 1.5 mm between two pads 150 µm square of 10
     // µm gold, each fed by an internal port up from the ground at its
@@ -5874,19 +5928,34 @@ private slots:
                 QVERIFY2(said.contains(QStringLiteral("M1 lies on the ground with no dielectric between")),
                          qPrintable(request.solver + QStringLiteral(": ") + said));
             }
-            // And under a metal lid of no height, as on the ground; a lid
-            // above it, nothing.
-            for (const QString& height : {QStringLiteral("0"), QStringLiteral("100[um]")}) {
-                QByteArray lidded = json;
-                lidded.replace(R"("label": "Cover", "properties": {"kind": "open"})",
-                               QStringLiteral(R"("label": "Cover", "properties": {"kind": "perfect", "height": "%1"})").arg(height).toUtf8());
-                QVERIFY(lidded != json);
-                const std::optional<rf::Model> lidModel = rf::Model::fromJson(lidded, &error);
-                QVERIFY2(lidModel.has_value(), qPrintable(error));
-                const QString said = rf::valueProblemsOf(lidModel->stack()).join(QLatin1Char(' '));
-                QVERIFY2(said.contains(QStringLiteral("M1 lies under the metal lid with no dielectric between")) == (height == QLatin1String("0")),
-                         qPrintable(height + QStringLiteral(": ") + said));
+            // On a ground of metal or of an impedance as on a perfect one;
+            // on an open ground, no plane, nothing.
+            for (const QString& kind : {QStringLiteral("metal"), QStringLiteral("impedance"), QStringLiteral("open")}) {
+                QByteArray onPlane = flat;
+                onPlane.replace(R"("label": "Ground", "properties": {"kind": "perfect"})",
+                                 QStringLiteral(R"("label": "Ground", "properties": {"kind": "%1", "sigma": "5.8e7", "impedance": "0.01"})").arg(kind).toUtf8());
+                QVERIFY(onPlane != flat);
+                const std::optional<rf::Model> groundModel = rf::Model::fromJson(onPlane, &error);
+                QVERIFY2(groundModel.has_value(), qPrintable(error));
+                const QString said = rf::valueProblemsOf(groundModel->stack()).join(QLatin1Char(' '));
+                QVERIFY2(said.contains(QStringLiteral("M1 lies on the ground with no dielectric between")) == (kind != QLatin1String("open")),
+                         qPrintable(kind + QStringLiteral(": ") + said));
             }
+            // And under a metal lid of no height, as on the ground; a lid
+            // above it, or an open cover of no height - air -, nothing.
+            for (const QString& kind : {QStringLiteral("perfect"), QStringLiteral("open")})
+                for (const QString& height : {QStringLiteral("0"), QStringLiteral("100[um]")}) {
+                    QByteArray lidded = json;
+                    lidded.replace(R"("label": "Cover", "properties": {"kind": "open"})",
+                                   QStringLiteral(R"("label": "Cover", "properties": {"kind": "%1", "height": "%2"})").arg(kind, height).toUtf8());
+                    QVERIFY(lidded != json);
+                    const std::optional<rf::Model> lidModel = rf::Model::fromJson(lidded, &error);
+                    QVERIFY2(lidModel.has_value(), qPrintable(error));
+                    const QString said = rf::valueProblemsOf(lidModel->stack()).join(QLatin1Char(' '));
+                    QVERIFY2(said.contains(QStringLiteral("M1 lies under the metal lid with no dielectric between"))
+                                 == (kind == QLatin1String("perfect") && height == QLatin1String("0")),
+                             qPrintable(kind + QStringLiteral(", ") + height + QStringLiteral(": ") + said));
+                }
         }
         // Beside a wire that does not read, the wire is laid and solved as
         // alone, the other said; on a stack whose values do not read, no
