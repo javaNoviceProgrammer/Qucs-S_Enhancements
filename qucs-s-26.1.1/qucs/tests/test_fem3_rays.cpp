@@ -542,12 +542,19 @@ private slots:
     }
 
     /// n = n0 + g z: a ray set off along x bends on a catenary, z =
-    /// (n0/g)(cosh(g x/n0) - 1) - the ray equation by RK4.
+    /// (n0/g)(cosh(g x/n0) - 1) - the ray equation by RK4. The same ray
+    /// whatever the mesh: its optical path by RK4's own weights, its last
+    /// step shortened to end on the block's face. (Its path summed by the
+    /// trapezoid, its steps a third of the mesh's mean prism, and its last
+    /// step cut along its chord, it was 1e-8 m off and moved with the mesh -
+    /// by 6e-8 m from the block 1.1 mm wider in y - and a Linux build's
+    /// mesh failed it.)
     void aGradedIndexBends()
     {
         const double n0 = 1.5, g = 20;   // 1/m
-        Model m = model3d(1);
-        addBox(m, QStringLiteral("block"), 0, 10, -5, 5, -5, 5);
+        for (const auto& [hmax, y0] : {std::pair{1.0, -5.0}, std::pair{1.0, -4.7}, std::pair{1.0, -6.1}, std::pair{0.97, -5.0}, std::pair{2.0, -5.0}}) {
+        Model m = model3d(hmax);
+        addBox(m, QStringLiteral("block"), 0, 10, y0, 5, -5, 5);
         addMaterial(m, QStringLiteral("Glass"), n0, {QStringLiteral("block")});
         const QString tag = addRays(m);
         Node medium = m.make(QStringLiteral("rays/medium"));
@@ -565,12 +572,13 @@ private slots:
         // (Its optical path ∫ n ds: n cos θ = n0 along it, n = n0 cosh(g x/n0),
         // ds = cosh(g x/n0) dx.)
         const double opl = n0 * (x / 2 + n0 / (4 * g) * std::sinh(2 * g * x / n0));
-        qInfo("bent %.9g mm (catenary %.9g mm), its optical path %.12g mm (%.12g)", got * 1e3, z * 1e3, global(sol, tag + QStringLiteral(".opl_end")) * 1e3,
-              opl * 1e3);
+        qInfo("hmax %g mm, the block from y %g mm: bent %.12g mm (catenary %.12g mm), its optical path %.12g mm (%.12g)", hmax, y0, got * 1e3, z * 1e3,
+              global(sol, tag + QStringLiteral(".opl_end")) * 1e3, opl * 1e3);
         QCOMPARE(global(sol, tag + QStringLiteral(".N_end")), 1.0);
-        QVERIFY(std::abs(got - z) < 1e-3 * z);
-        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".opl_end")) - opl) < 2e-8);
+        QVERIFY(std::abs(got - z) < 1e-11);
+        QVERIFY(std::abs(global(sol, tag + QStringLiteral(".opl_end")) - opl) < 1e-11);
         QVERIFY(std::abs(global(sol, tag + QStringLiteral(".y_end"))) < 1e-12);
+        }
     }
 
     /// A point in a cube's middle shining every way: a sixth of its power
