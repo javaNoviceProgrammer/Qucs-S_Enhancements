@@ -2233,6 +2233,56 @@ private slots:
         }
     }
 
+    // A layer that ends is solved with its static polarization: right while
+    // it is small beside the wavelength in it, and past that said - its
+    // reach, the region's size or the height it stands to, whichever is
+    // less, times the wavenumber in the denser of it and beyond past 0.1 of
+    // a radian. (A line along a mesa of its substrate read its eps_eff
+    // falling with frequency, a microstrip's rises, and nothing said so.)
+    void aLayerThatEndsSaysWhereItsStaticPolarizationStopsHolding()
+    {
+        // (100 µm of eps_r 9.8 under the strip: 0.1 of a radian of it at
+        //  some 15 GHz.)
+        rf::Stack stack = grounded(9.8, 100e-6, 0, 1e-6, 5.8e7);
+        const QList<rf::Conductor> conductors{strip(0, 0, 600, 100)};
+        const rf::Mesh mesh = meshed(conductors, 2, 100e-6, 4);
+        const QList<rf::FullWavePort> ports{edgePort(QPointF(0, 50)), edgePort(QPointF(600, 50))};
+        const auto said = [](const rf::FullWave& w) {
+            for (const QString& s : w.warnings)
+                if (s.contains(QLatin1String("its end is solved as a static charge"))) return s;
+            return QString();
+        };
+        rf::FullWaveControl mesa;
+        mesa.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(-300, -300, 1200, 700))}, 1.0};
+        const rf::FullWave low = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9}, 1e-6, &mesa);
+        QVERIFY2(low.ok(), qPrintable(why(low)));
+        QVERIFY2(said(low).isEmpty(), qPrintable(said(low)));
+        const rf::FullWave high = rf::fullWaveOf(mesh, conductors, stack, ports, {5e9, 40e9}, 1e-6, &mesa);
+        QVERIFY2(high.ok(), qPrintable(why(high)));
+        const QString w = said(high);
+        QVERIFY2(w.startsWith(QLatin1String("SUB ends")) && w.contains(QStringLiteral("Its reach, 100 µm, is 0.26 of a radian of it at 40 GHz, past 0.1 from some 15 GHz")),
+                 qPrintable(high.warnings.join(" | ")));
+        // Beyond the denser: the layer air inside its shapes and 9.8 beyond,
+        // the same.
+        {
+            rf::Stack air = grounded(1, 100e-6, 0, 1e-6, 5.8e7);
+            rf::FullWaveControl trench;
+            trench.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(-300, -300, 1200, 700))}, 9.8};
+            const rf::FullWave t = rf::fullWaveOf(mesh, conductors, air, ports, {40e9}, 1e-6, &trench);
+            QVERIFY2(t.ok(), qPrintable(why(t)));
+            QVERIFY2(said(t).contains(QLatin1String("past 0.1 from some 15 GHz")), qPrintable(t.warnings.join(" | ")));
+        }
+        // A region smaller than the height it stands to: its own size its
+        // reach - 20 µm, under 0.1 of a radian to some 76 GHz.
+        {
+            rf::FullWaveControl speck;
+            speck.extents << rf::Extent{QStringLiteral("SUB"), {QPolygonF(QRectF(290, 40, 20, 20))}, 1.0};
+            const rf::FullWave s = rf::fullWaveOf(mesh, conductors, stack, ports, {40e9}, 1e-6, &speck);
+            QVERIFY2(s.ok(), qPrintable(why(s)));
+            QVERIFY2(said(s).isEmpty(), qPrintable(said(s)));
+        }
+    }
+
     // A lossy or conducting layer that ends is lossy inside its shapes and
     // what is beyond them - air - outside. Its slab, beyond's permittivity,
     // kept the layer's tan delta and conductivity everywhere, and its
