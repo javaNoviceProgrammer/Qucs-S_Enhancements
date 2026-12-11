@@ -1602,7 +1602,27 @@ void TestFemEngine::aHugeLinewidthCountedInDoubles()
 // to a stop, and closing its tab waited for it.
 void TestFemEngine::aRayTraceStops()
 {
-    const std::optional<Model> om = exampleWith("grin_lens.qfem", R"x("-4"])x", R"x("(-4)*1e-300"])x");
+    // The GRIN lens's rod mirrored all round, its beam released inside it
+    // (7 rays, traced in one thread), their interactions up to 100000, its
+    // mesh 0.1 mm: each ray bounces until its longest path, 1000 times the
+    // model's size - some 2e6 steps a ray, all 7 some 18 s here. (A model
+    // made to trace without end - a ray past a boundary unseen, its length
+    // not counted - is traced to its end since.)
+    std::optional<Model> om;
+    {
+        QFile f(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/grin_lens.qfem"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QByteArray json = f.readAll();
+        for (const auto& [from, to] : {std::pair<QByteArray, QByteArray>{R"x({"type": "coating", "label": "Coated faces")x", R"x({"type": "mirror", "label": "Mirrored faces")x"},
+                                       {R"x("start": ["-3", "-1.2"], "end": ["-3", "1.2"])x", R"x("start": ["1", "-1.2"], "end": ["1", "1.2"])x"},
+                                       {R"x("reflections": false,)x", R"x("reflections": false, "maxinteractions": 100000,)x"},
+                                       {R"x("count": 13)x", R"x("count": 7)x"},
+                                       {R"x("hmax": "0.2")x", R"x("hmax": "0.1")x"}}) {
+            QVERIFY2(json.count(from) == 1, from.constData());
+            json.replace(from, to);
+        }
+        om = modelOf(json);
+    }
     QVERIFY(om);
     const Model& m = *om;
     const Run r = run(m, false);

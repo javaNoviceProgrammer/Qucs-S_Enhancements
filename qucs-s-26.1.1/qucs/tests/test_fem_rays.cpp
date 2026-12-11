@@ -298,6 +298,93 @@ private slots:
         }
     }
 
+    void aRayPassesACornerItsChordClips()
+    {
+        // The catenary of aGradedIndexBends past four small blocks of the
+        // same medium, each block's lower right corner 1e-8 m above it at
+        // x 3, 4.5, 6 and 7.5 mm (its faces behind the corner): the ray
+        // passes under them all. A step's chord lies above the curve, up to
+        // κh²/8 (5e-8 m here), so one spanning a corner meets the block's
+        // floor - its curve does not, nor, past the step's end on it, its
+        // chord's extension, and no landing is found: the step taken again
+        // at half its length until its chord passes the corner too. (Cut
+        // along the chord, the ray was put on a block's floor, 2.6e-6 m off
+        // by the far wall.)
+        const double n0 = 1.5, g = 20, gap = 1e-8;   // 1/m, m
+        auto catenary = [&](double x) { return n0 / g * (std::cosh(g * (x - 0.5e-3) / n0) - 1); };
+        QString shapes = QStringLiteral(R"({"type": "rectangle", "name": "block", "position": ["0", "-5"], "size": ["10", "10"]})");
+        for (double xc : {3.0, 4.5, 6.0, 7.5}) {
+            const double yc = catenary(xc * 1e-3) + gap;
+            shapes += QStringLiteral(R"(, {"type": "rectangle", "name": "o%1", "position": ["%2", "%3"], "size": ["0.5", "0.5"]})")
+                          .arg(int(xc * 10))
+                          .arg(xc - 0.5, 0, 'g', 17)
+                          .arg(yc * 1e3, 0, 'g', 17);
+        }
+        const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm",
+            "geometry": [%1],
+            "physics": [{"type": "rays", "tag": "gop", "features": [
+              {"type": "medium", "source": "user", "n": "1.5 + 20[1/m]*y", "selection": {"all": true}},
+              {"type": "point", "position": ["0.5", "0"], "angle": "0", "spread": "0", "count": 1, "P0": "1[W]"},
+              {"type": "detector", "name": "end", "stop": true, "selection": {"of": ["block"], "side": "right"}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+                                     .arg(shapes)
+                                     .toUtf8();
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const Solution& s = *r.solution;
+        const double x = 9.5e-3, y = catenary(10e-3), opl = n0 * (x / 2 + n0 / (4 * g) * std::sinh(2 * g * x / n0));
+        const double got = global(s, QStringLiteral("gop.y_end")), gotOpl = global(s, QStringLiteral("gop.opl_end"));
+        qInfo("past the corners: %g at the far wall, bent %.12g mm (catenary %.12g mm), its optical path %.12g mm (%.12g)", global(s, QStringLiteral("gop.N_end")),
+              got * 1e3, y * 1e3, gotOpl * 1e3, opl * 1e3);
+        QCOMPARE(global(s, QStringLiteral("gop.N_end")), 1.0);
+        QVERIFY(std::abs(got - y) < 1e-11);
+        QVERIFY(std::abs(gotOpl - opl) < 1e-11);
+    }
+
+    void aCurvedGradedIndexAcrossSplits()
+    {
+        // n = √(n0² + a y), n itself curved (n'' = -a²/4n³): a ray set off
+        // along x keeps n cos θ = n0, so y' = √(a y)/n0 - the parabola y =
+        // a Δx²/(4 n0²) - and n ds = n²/n0 dx: its optical path n0 Δx +
+        // a² Δx³/(12 n0³). The block whole, and in two at x 2 mm and at y
+        // 0.3 mm (across the gradient): n's gradient on the boundary
+        // one-sided where the other side is not the domain - to second
+        // order (to first, 2e-11 m off at the far wall; the RK4 steps'
+        // own error here 3e-13 m).
+        const double n0 = 1.5, a = 600;   // 1/m
+        for (const char* split : {"none", "x", "y"}) {
+            const QString geometry = qstrcmp(split, "none") == 0
+                                         ? QStringLiteral(R"({"type": "rectangle", "name": "b", "position": ["0", "-1"], "size": ["4", "6"]})")
+                                     : qstrcmp(split, "x") == 0
+                                         ? QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["0", "-1"], "size": ["2", "6"]},
+                                                             {"type": "rectangle", "name": "b", "position": ["2", "-1"], "size": ["2", "6"]})")
+                                         : QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["0", "-1"], "size": ["4", "1.3"]},
+                                                             {"type": "rectangle", "name": "b", "position": ["0", "0.3"], "size": ["4", "4.7"]})");
+            const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "mm",
+                "geometry": [%1],
+                "physics": [{"type": "rays", "tag": "gop", "features": [
+                  {"type": "medium", "source": "user", "n": "sqrt(2.25 + 600[1/m]*y)", "selection": {"all": true}},
+                  {"type": "point", "position": ["0.5", "0"], "angle": "0", "spread": "0", "count": 1, "P0": "1[W]"},
+                  {"type": "detector", "name": "end", "stop": true, "selection": {"of": ["b"], "side": "right"}}]}],
+                "mesh": {"size": "normal", "custom": true, "hmax": "0.5"}}],
+              "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+                                         .arg(geometry)
+                                         .toUtf8();
+            const Run r = run(modelOf(json));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const Solution& s = *r.solution;
+            const double dx = 3.5e-3, y = a * dx * dx / (4 * n0 * n0), opl = n0 * dx + a * a * dx * dx * dx / (12 * n0 * n0 * n0);
+            const double got = global(s, QStringLiteral("gop.y_end")), gotOpl = global(s, QStringLiteral("gop.opl_end"));
+            qInfo("split %s: bent %.12g mm (parabola %.12g mm), its optical path %.12g mm (%.12g)", split, got * 1e3, y * 1e3, gotOpl * 1e3, opl * 1e3);
+            QCOMPARE(global(s, QStringLiteral("gop.N_end")), 1.0);
+            QVERIFY(std::abs(got - y) < 3e-12);
+            QVERIFY(std::abs(gotOpl - opl) < 3e-12);
+        }
+    }
+
     void absorption()
     {
         // A slab 10 mm thick, α = 4πκ/λ = 100 /m, coated (no reflection): e^-1
