@@ -1000,6 +1000,53 @@ private slots:
         QVERIFY(diagonal > 0);
     }
 
+    void aShortDiagonalNoStaircaseClearsIsNotKept()
+    {
+        // A channel as wide as the line (2 µm) that jogs up a cell at 45°
+        // between x = 10 and 11, its walls placed by the octagon pen's
+        // chamfers (0.585 µm): the one diagonal step fits, a staircase either
+        // way runs into a wall, and min_diagonal (3 µm) wants more than the
+        // step's 1.41. Routed again along x and y there is no way either: the
+        // net is reported as not routed, and no diagonal under the rule is
+        // left in what is drawn.
+        Problem p = oneDiagonalMetal({}, 3);
+        const auto wall = [&](std::initializer_list<std::pair<double, double>> pts) {
+            KeepOut k;
+            k.name = "wall";
+            for (const auto& [x, y] : pts) k.outline.push_back(Pt{p.units(x), p.units(y)});
+            k.letThrough = KeepOut::LetThrough::None;
+            p.keepOuts.append(k);
+        };
+        // (rectangles, each touching the diagonal's sweep at an edge or a
+        // corner; a slanted one would be held as boxes a little larger)
+        wall({{-5, -5}, {10.415, -5}, {10.415, 9}, {-5, 9}});
+        wall({{11.415, -5}, {30, -5}, {30, 10}, {11.415, 10}});
+        wall({{-5, 11}, {9.585, 11}, {9.585, 30}, {-5, 30}});
+        wall({{9.585, 12}, {30, 12}, {30, 30}, {9.585, 30}});
+        p.tech.box = {-5, -5, 30, 30};
+        p.nets = {net("j", at(p, 0, 10), at(p, 20, 11))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        const Result r = router.run();
+        const Verification v = verify(router.problem(), r);
+        for (const Finding& f : v.findings) QVERIFY2(f.kind == QLatin1String("unroutable"), qPrintable(f.text));
+        QCOMPARE(r.nets.at(0).status, NetResult::Status::Failed);
+        QVERIFY2(r.nets.at(0).reason.contains("shorter than min_diagonal"), qPrintable(r.nets.at(0).reason));
+        QVERIFY(r.nets.at(0).runs.isEmpty());
+        // The check finds such a run, drawn by hand.
+        Result drawn;
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        const Coord pen = Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2)));
+        x.runs = {Run{0, {0, p.units(10)}, {p.units(10), p.units(10)}, p.units(2), pen, true, false},
+                  Run{0, {p.units(10), p.units(10)}, {p.units(11), p.units(11)}, p.units(2), pen},
+                  Run{0, {p.units(11), p.units(11)}, {p.units(20), p.units(11)}, p.units(2), pen, false, true}};
+        drawn.nets = {x};
+        bool found = false;
+        for (const Finding& f : verify(p, drawn).findings) found = found || f.kind == QLatin1String("diagonal");
+        QVERIFY(found);
+    }
+
     void aPreferredDirectionStillLeads()
     {
         // An h metal with diagonals: a long net runs mostly along x, at 45°
@@ -3082,8 +3129,9 @@ private slots:
         // a 45° edge taken for a narrowness (40093), a staircase for a short
         // diagonal through a cell its moves were not tested at (151), and a
         // slot's keep-out kept for a net that failed after, in another's way
-        // (90145).
-        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 151u, 40093u, 90145u}) {
+        // (90145), and a net near a kept route left as it was, the route's
+        // 45° runs not counted in its bounds (130065).
+        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 151u, 40093u, 90145u, 130065u}) {
             const QString fault = fuzzRound(seed, false, nullptr, nullptr, true);
             QVERIFY2(fault.isEmpty(), qPrintable(QStringLiteral("seed %1 with diagonals: %2").arg(seed).arg(fault)));
         }

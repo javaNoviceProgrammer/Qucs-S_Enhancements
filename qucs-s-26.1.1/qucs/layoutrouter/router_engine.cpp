@@ -2031,6 +2031,10 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                     // the line).
                     sa = statAt(st.lineType, l, nc);
                     if (sa == Blocked) continue;
+                    // (the cell it leaves too, as a kept route is tested)
+                    const std::uint8_t from = statAt(st.lineType, l, cellAt(i, j));
+                    if (from == Blocked) continue;
+                    if (from == Costly) sa = Costly;
                     bool clear = true;
                     if (isDiagonal(m))
                         for (const auto& [si, sj] : {std::pair{ni, j}, std::pair{i, nj}}) {
@@ -2908,6 +2912,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
     const auto boundsOf = [&](int n) {
         Box b;
         for (const auto& [l, box] : nets[std::size_t(n)].metal) b = b.united(box);
+        for (const auto& [l, poly] : nets[std::size_t(n)].metalPolys) b = b.united(::qucs_s::router::boundsOf(poly));   // (a 45° run's sweep)
         return b;
     };
     {
@@ -3141,10 +3146,32 @@ void Router::closeNotches(Result* r, const Progress& progress)
 {
     QVector<OpenNotch> open = openNotches(d->p, *r);
     const auto routed = [](const NetResult& x) { return x.status == NetResult::Status::Routed || x.status == NetResult::Status::Kept; };
-    QStringList all;   // the nets routed again, for the note
+    // The nets with a 45° run shorter than min_diagonal (where neither
+    // staircase was clear): routed again along x and y.
+    const auto shortOf = [&] {
+        QVector<int> out;
+        if (d->p.tech.minDiagonal <= 0) return out;
+        for (int n = 0; n < r->nets.size() && n < d->p.nets.size(); ++n) {
+            if (!routed(r->nets.at(n))) continue;
+            for (const Run& run : std::as_const(r->nets.at(n).runs))
+                if (run.diagonal() && std::numbers::sqrt2 * d->p.um(double(std::abs(run.b.x - run.a.x))) < d->p.tech.minDiagonal - 1e-9) {
+                    out.append(n);
+                    break;
+                }
+        }
+        return out;
+    };
+    QVector<int> shorts = shortOf();
+    QStringList all, straightened;   // the nets routed again, for the notes
     // Three times at most: a way round one slot may leave another.
-    for (int round = 0; round < 3 && !open.isEmpty(); ++round) {
+    for (int round = 0; round < 3 && (!open.isEmpty() || !shorts.isEmpty()); ++round) {
         QStringList again;
+        for (int n : std::as_const(shorts)) {
+            const QString& name = d->p.nets.at(n).name;
+            d->straightOnly.insert(name);
+            if (!again.contains(name)) again << name;
+            if (!straightened.contains(name)) straightened << name;
+        }
         for (const OpenNotch& o : std::as_const(open)) {
             const QString& name = d->p.nets.at(o.net).name;
             KeepOut k;
@@ -3189,6 +3216,27 @@ void Router::closeNotches(Result* r, const Progress& progress)
         r->peakBytes = std::max(r->peakBytes, second.peakBytes);
         r->seconds += second.seconds;
         open = openNotches(d->p, *r);
+        shorts = shortOf();
+    }
+    // (one that failed so says why it was routed along x and y)
+    for (int n = 0; n < r->nets.size() && n < d->p.nets.size(); ++n)
+        if (straightened.contains(d->p.nets.at(n).name) && r->nets.at(n).status == NetResult::Status::Failed && !r->nets.at(n).reason.contains(QLatin1String("min_diagonal")))
+            r->nets[n].reason.prepend(QStringLiteral("at 45° its way kept a run shorter than min_diagonal that no staircase cleared; along x and y: "));
+    if (!straightened.isEmpty())
+        r->notes << QStringLiteral("%1 net(s) kept a 45° run shorter than min_diagonal that no staircase of x and y steps cleared, and were routed "
+                                   "again along x and y: %2")
+                        .arg(straightened.size())
+                        .arg(straightened.join(QStringLiteral(", ")));
+    for (int n : std::as_const(shorts)) {
+        NetResult& x = r->nets[n];
+        x.status = NetResult::Status::Failed;
+        x.runs.clear();
+        x.vias.clear();
+        x.fills.clear();
+        x.cells.clear();
+        x.length = 0;
+        x.hasWhere = false;
+        x.reason = QStringLiteral("its every way keeps a 45° run shorter than min_diagonal, even routed along x and y");
     }
     if (!all.isEmpty())
         r->notes << QStringLiteral("%1 net(s) left a slot under the notch rule that no fill fits, and were routed again with it kept out: %2")

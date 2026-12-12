@@ -18,6 +18,7 @@
 #include <QHash>
 #include <QRegularExpression>
 
+#include <numbers>
 #include <map>
 #include <numeric>
 
@@ -1020,6 +1021,26 @@ Verification verify(const Problem& problem, const Result& result)
                 add(f);
             }
         }
+
+        // A 45° run shorter than min_diagonal (a staircase of x and y steps
+        // would not clear where it runs).
+        if (p.tech.minDiagonal > 0)
+            for (const Run& run : r.runs) {
+                if (!run.diagonal()) continue;
+                const double length = std::numbers::sqrt2 * um(double(std::abs(run.b.x - run.a.x)));
+                if (length >= p.tech.minDiagonal - 1e-9) continue;
+                Finding f;
+                f.kind = QStringLiteral("diagonal");
+                f.net = net.name;
+                f.metal = run.metal;
+                f.at = Pt{(run.a.x + run.b.x) / 2, (run.a.y + run.b.y) / 2};
+                f.box = Box{std::min(run.a.x, run.b.x), std::min(run.a.y, run.b.y), std::max(run.a.x, run.b.x), std::max(run.a.y, run.b.y)}.grown(p.units(p.tech.grid) * 4);
+                f.measured = length;
+                f.required = p.tech.minDiagonal;
+                f.text = QStringLiteral("%1 on %2 runs %3 µm at 45° near %4, less than min_diagonal's %5 µm")
+                             .arg(net.name, metalName(run.metal), micro(length), at(f.at), micro(p.tech.minDiagonal));
+                add(f);
+            }
 
         // Keep-outs.
         for (const KeepOut& k : p.keepOuts) {
