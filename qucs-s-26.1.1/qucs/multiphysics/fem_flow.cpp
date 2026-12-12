@@ -65,6 +65,7 @@ struct Condition {
     int feature = -1;    // its feature (globals)
     Expression a, b;     // Wall: uw, vw (invalid: at rest); Normal: U0; Velocity: u0, v0; Pressure, Outlet: p0
     Expression ti, tl;   // an inlet's turbulence intensity and length scale (k-ε)
+    QString named;       // its feature's name (an inlet's, k-ε)
 };
 
 /// The standard k-ε model's constants (Launder and Spalding), and the log
@@ -368,6 +369,7 @@ bool FlowProblem::setup(QString* error)
             if (a_turbulent) {
                 c.ti = compile(feature.text(QStringLiteral("IT")), feature, QStringLiteral("IT"), false);
                 c.tl = compile(feature.text(QStringLiteral("LT")), feature, QStringLiteral("LT"), false);
+                c.named = feature.name();
                 for (const Expression* e : {&c.ti, &c.tl})
                     if (e->isValid() && e->isConstant() && !(e->constant() > 0))
                         problem(tr("%1: its turbulence %2 must be more than 0").arg(feature.name(), e == &c.ti ? tr("intensity") : tr("length scale")));
@@ -1727,7 +1729,13 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
                     if (ux * nrm.x() + uy * nrm.y() >= 0) continue;
                 }
                 const double I = c.ti.isConstant() ? c.ti.constant() : ev.eval(c.ti), L = c.tl.isConstant() ? c.tl.constant() : ev.eval(c.tl);
-                if (!(L > 0)) continue;
+                // (Varying along it: more than nought all along it too.)
+                if (!(I > 0) || !(L > 0) || !std::isfinite(I) || !std::isfinite(L)) {
+                    *error = tr("%1: its turbulence %2 must be more than 0 all along it (%3 at a point of it)")
+                                 .arg(c.named, !(I > 0) || !std::isfinite(I) ? tr("intensity") : tr("length scale"))
+                                 .arg(!(I > 0) || !std::isfinite(I) ? I : L);
+                    return false;
+                }
                 k = std::max(1.5 * (I * speed) * (I * speed), kFloor);
                 e = std::max(std::pow(Cmu, 0.75) * std::pow(k, 1.5) / L, eFloor);
             } else
@@ -1738,6 +1746,27 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
             valE[std::size_t(dof)] = e;
         }
     }
+    // (Where its turns fail: its walls' y+ the reason when all are under
+    // the log law's 11 - its flow too slow, or its wall cells too thin, for
+    // wall functions.)
+    auto slowWalls = [&]() -> QString {
+        double top = 0;
+        bool any = false;
+        for (int dof = 0; dof < N; ++dof)
+            for (const WallSide& w : wallSides[std::size_t(dof)]) {
+                const double nu = w.mu / w.rho, k = std::max(f.values[at(3, dof)], 0.0);
+                const double utau = std::max(std::pow(Cmu, 0.25) * std::sqrt(k), std::sqrt(nu * w.ut / w.delta));
+                const double plus = utau * w.delta / nu;
+                if (!std::isfinite(plus)) continue;
+                top = std::max(top, plus);
+                any = true;
+            }
+        if (!any || !(top < YPlusLow)) return QString();
+        return tr(" - its walls' y+ at most %1, under the log law's %2: too slow a flow, or too thin a cell at its walls, for k-ε's "
+                  "wall functions (a laminar flow, or coarser cells at the walls)")
+            .arg(top, 0, 'g', 3)
+            .arg(YPlusLow);
+    };
     // (A wall node's ε of its k: Cµ^¾/(κ δw), δw its walls' mean.)
     std::vector<double> wallE(std::size_t(N), 0.0);
     for (int dof = 0; dof < N; ++dof) {
@@ -1938,12 +1967,12 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
         }
         lu.factorize(A);
         if (lu.info() != Eigen::Success) {
-            *error = tr("%1: its k-ε matrix is singular").arg(a_node->name());
+            *error = tr("%1: its k-ε matrix is singular").arg(a_node->name()) + slowWalls();
             return false;
         }
         const Eigen::VectorXd d = lu.solve(-R);
         if (!d.allFinite()) {
-            *error = tr("%1: its k and ε are not finite").arg(a_node->name());
+            *error = tr("%1: its k and ε are not finite").arg(a_node->name()) + slowWalls();
             return false;
         }
         double moved = 0;
