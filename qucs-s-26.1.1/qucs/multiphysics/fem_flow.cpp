@@ -1911,24 +1911,25 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
     z0 = z;
     // Newton's method for both at once: the sources by node, their
     // derivatives exact - production µt S² (µt = ρ Cµ k T, T = k/ε or the
-    // realizable bound), k's sink ρε, ε's C1 ε/k P - C2 ρ ε²/k -, a wall
-    // node's ε its equation of k; the transport as the turn started. A step
-    // takes no value below a quarter of itself (k and ε positive), nor
-    // above ten times it: a sliding lid's corner at an open end, its k
-    // made faster than it went, took k from 0.004 to 10⁶⁷ in one step.
+    // realizable bound), k's sink ρε, ε's C1 ε/k P - C2 ρ ε²/k -, but for
+    // a wall node's production of k; a wall node's ε its equation of k;
+    // the transport as the turn started. A step takes no value below a
+    // quarter of itself (k and ε positive), nor above ten times it: a
+    // sliding lid's corner at an open end, its k made faster than it
+    // went, took k from 0.004 to 10⁶⁷ in one step.
     auto production = [&](int i, double k, double e, double* dk, double* de) {
         const std::size_t si = std::size_t(i);
         const std::vector<WallSide>& ws = wallSides[std::size_t(dofOf[si])];
         if (!ws.empty()) {
-            auto made = [&](double kk) {
-                double sum = 0;
-                for (const WallSide& w : ws) sum += wallFriction(w.ut, kk, w.rho, w.mu, w.delta) * w.ut * std::pow(Cmu, 0.25) * std::sqrt(kk) / (Kappa * w.delta);
-                return sum / double(ws.size());
-            };
-            const double P = made(k), dkk = 1e-6 * k;
-            *dk = (made(k + dkk) - P) / dkk;
-            *de = 0;
-            return P;
+            // (Taken as the step found it, its slope left out: it rises
+            // as √k, so from a small k Newton's step points down - a wall
+            // node walked to k's floor and held there, its neighbours' k
+            // near 1 m²/s², and one on the log law's edge, its k 0.05 and
+            // 0.2 turn about: a sliding lid's flow never at rest.)
+            double sum = 0;
+            for (const WallSide& w : ws) sum += wallFriction(w.ut, k, w.rho, w.mu, w.delta) * w.ut * std::pow(Cmu, 0.25) * std::sqrt(k) / (Kappa * w.delta);
+            *dk = *de = 0;
+            return sum / double(ws.size());
         }
         const double rho = rhoN[si], mu = muN[si], S2 = shearN[si];
         const double mut = eddies(rho, mu, k, e, S2);
