@@ -598,8 +598,29 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
     // (A class taken as its bulk: its variational N², said beside it.)
     std::vector<cd> variational(std::size_t(r.classes), NaN);
     r.classIndex.assign(std::size_t(r.classes), 0.0);
+    // Whether a column that guides no slab mode of its own guides one as the
+    // reduction weighs it - a slab of no solid where the reference has one
+    // taken as the reference's there: a core with nothing over it (a top
+    // cover drawn over part of the device) guides as the reference does,
+    // the light there the guide's; an oxide with nothing over it, none.
+    auto guidesAsWeighed = [&](int c) {
+        SlabColumn filled = columns[std::size_t(c)];
+        bool any = false;
+        for (int k = 0; k < S; ++k)
+            if (!filled.solid[std::size_t(k)] && rc.solid[std::size_t(k)]) {
+                filled.solid[std::size_t(k)] = 1;
+                filled.eps[std::size_t(k)] = rc.eps[std::size_t(k)];
+                any = true;
+            }
+        if (!any) return false;
+        QString why;
+        const SlabMode m = solveSlabMode(levels, filled, k0, settings.tm, 2, h, &why);
+        return why.isEmpty() && m.guided;
+    };
     for (int c = 0; c < r.classes; ++c) {
         const SlabColumn& col = columns[std::size_t(c)];
+        // (Its cladding's: guiding no slab mode, as weighed.)
+        const bool cladding = !settings.plain && r.classOwn[std::size_t(c)] == cd(0) && !guidesAsWeighed(c);
         if (settings.plain) {
             if (r.classOwn[std::size_t(c)] == cd(0)) {
                 *error = tr("plan domains %1 guide no slab mode of their own at %2: the plain method has no index for them - take the variational one")
@@ -634,16 +655,17 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
                 classMu[std::size_t(c)] = 1.0 - B / (k0 * k0 * C);
             } else
                 classEps[std::size_t(c)] = ref.beta2 / (k0 * k0) + sumE / C;
-            // A column guiding no slab mode of its own - the light there
-            // the cladding's, not a guide's -, its cladding bulk: its own ε
-            // weighed by the reference's mode, the variational form without
-            // its X'² term (slab-TM: µ 1). Variational, a silicon wire's
+            // A column guiding no slab mode of its own, nor as weighed - the
+            // light there the cladding's, not a guide's -, its cladding
+            // bulk: its own ε weighed by the reference's mode, the
+            // variational form without its X'² term (slab-TM: µ 1; ε ∫ X² /
+            // ∫ X²/ε, as above). Variational, a silicon wire's
             // oxide takes n_r² less (ε_Si - ε_ox) Γ, near nought (0.036 at
             // 1500 nm, below it past some 1570 nm): its plan nearly ε = 0,
             // the field reaching its PMLs evanescent, which they give back
             // power from - a junction's spectrum resonating, its ports
             // carrying out more power than is fed.
-            if (settings.bulkCladding && r.classOwn[std::size_t(c)] == cd(0)) {
+            if (settings.bulkCladding && cladding) {
                 variational[std::size_t(c)] = classEps[std::size_t(c)] * classMu[std::size_t(c)];
                 if (settings.tm) classMu[std::size_t(c)] = 1.0;
                 else classEps[std::size_t(c)] = sumOwn / C;
@@ -665,7 +687,7 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
         // refused unless forced: the plan's medium there nearly ε = 0.
         const cd n2 = classEps[std::size_t(c)] * classMu[std::size_t(c)];
         if (!settings.force && std::abs(n2) < 0.01 * std::abs(ref.beta2) / (k0 * k0)) {
-            const bool bulkWould = !settings.plain && !settings.bulkCladding && r.classOwn[std::size_t(c)] == cd(0);
+            const bool bulkWould = !settings.bulkCladding && cladding;
             *error = tr("plan domains %1: the plan's N² %2 at %3, near nought (under 1 % of the reference's n_r² %4) - the plan's medium there "
                         "nearly ε = 0, resonating where the device does not, its PMLs giving out power: %5, or force it")
                          .arg(domainsOfClass(c).join(QLatin1String(", ")), shownIndex(n2), formatQuantity(lambda, Dim::length()),

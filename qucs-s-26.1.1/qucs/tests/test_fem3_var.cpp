@@ -889,6 +889,100 @@ private slots:
         }
     }
 
+    // Each column as the reduction weighs it. A core with nothing over it -
+    // a top cover drawn over half the wire -: guiding no slab mode of its
+    // own (no solid above its silicon), but as weighed (its void taken as
+    // the reference's oxide) the reference itself - its N² n_r², the wire
+    // running on unchanged: both ports alike, nothing back; the oxide
+    // beside it, with nothing over it either, its bulk. Slab-TM's bulk of
+    // a cladding of two solids: ε ∫ X² / ∫ X²/ε, µ 1 - not ∫ ε X² / ∫ X².
+    void aColumnIsTakenAsItIsWeighed()
+    {
+        {
+            Model m = model3d(0.6);
+            addBox(m, QStringLiteral("box"), 0, 4, -1.5, 1.5, -1.2, 0);
+            addBox(m, QStringLiteral("top"), 0, 2, -1.5, 1.5, 0, 1.42);
+            addBox(m, QStringLiteral("side"), 2, 4, -1.5, 1.5, 0, 0.22);
+            addBox(m, QStringLiteral("core"), 0, 4, -0.25, 0.25, 0, 0.22);
+            addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("box"), QStringLiteral("top"), QStringLiteral("side")});
+            addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
+            Node ewv = m.make(QStringLiteral("waves25"));
+            const QString tag = ewv.tag;
+            m.add(m.component().tag, ewv);
+            for (int k = 0; k < 2; ++k) {
+                Node port = m.make(QStringLiteral("waves25/port"));
+                port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+                port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 4.0));
+                m.add(tag, port);
+            }
+            const Solved s = solve(m, {1.55e-6});
+            QVERIFY2(s.error.isEmpty() && s.run.ok(), qPrintable(s.error + s.run.error));
+            const PlanReduction& r = s.run.reductions.front();
+            QCOMPARE(r.classes, 4);
+            // (By its N²: the two cores at n_r², the two oxides at ε_ox.)
+            int cores = 0, oxides = 0;
+            for (int c = 0; c < r.classes; ++c) {
+                cd n2 = NaN;
+                for (int d = 0; d < int(r.columnClass.size()); ++d)
+                    if (r.columnClass[std::size_t(d)] == c) n2 = r.epsilon[std::size_t(d)] * r.mu[std::size_t(d)];
+                qInfo("class %d: N² %.9f, its own slab index %.5f", c + 1, n2.real(), r.classOwn[std::size_t(c)].real());
+                if (std::abs(n2 - r.nRef * r.nRef) < 1e-9) ++cores;
+                else if (std::abs(n2 - nOx * nOx) < 1e-9) ++oxides;
+            }
+            QCOMPARE(cores, 2);
+            QCOMPARE(oxides, 2);
+            QVERIFY2(r.warnings.join(QLatin1Char('\n')).contains(QLatin1String("taken as the reference column there")), qPrintable(r.warnings.join(QLatin1Char('\n'))));
+            const EmeResult& e = s.run.results.front();
+            const double n1 = e.portModes[0].neff.real(), n2 = e.portModes[1].neff.real();
+            qInfo("a core with nothing over half of it: ports' beta/k0 %.6f, %.6f; S11 %.1f dB, |S21| %.6f", n1, n2, 20 * std::log10(std::abs(e.S(0, 0))),
+                  std::abs(e.S(1, 0)));
+            QVERIFY(std::abs(n1 - n2) < 1e-4);
+            QVERIFY(std::abs(e.S(0, 0)) < 1e-2);
+            QVERIFY(std::abs(std::abs(e.S(1, 0)) - 1) < 2e-3);
+        }
+        {
+            // Slab-TM: oxide under z 0.11 µm, a polymer (n 1.3) over it, the
+            // core through both.
+            const double nP = 1.3;
+            Model m = model3d(0.6);
+            addBox(m, QStringLiteral("ox"), 0, 2, -1.5, 1.5, -1.2, 0.11);
+            addBox(m, QStringLiteral("poly"), 0, 2, -1.5, 1.5, 0.11, 1.42);
+            addBox(m, QStringLiteral("core"), 0, 2, -0.25, 0.25, 0, 0.22);
+            addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox")});
+            addMaterial(m, QStringLiteral("polymer"), nP, {QStringLiteral("poly")});
+            addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
+            Node ewv = m.make(QStringLiteral("waves25"));
+            ewv.props.insert(QStringLiteral("polarization"), QStringLiteral("tm"));
+            const QString tag = ewv.tag;
+            m.add(m.component().tag, ewv);
+            Node port = m.make(QStringLiteral("waves25/port"));
+            port.props.insert(QStringLiteral("selection"), plane("x", 0.0));
+            m.add(tag, port);
+            auto ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            Wave25Settings st;
+            QString why;
+            QVERIFY2(readWave25Settings(m, *physicsOf(m), *g.topology, *ps, &st, &why), qPrintable(why));
+            PlanReduction r;
+            QVERIFY2(reducePlan(m, *ps, *g.topology, st, C0 / 1.55e-6, &r, &why), qPrintable(why));
+            QCOMPARE(r.classes, 2);
+            const std::vector<cd>& I0 = r.reference.I0;
+            QCOMPARE(int(I0.size()), 4);   // (z -1.2, 0, 0.11, 0.22, 1.42)
+            const double eo = nOx * nOx, ep = nP * nP;
+            const cd C = I0[0] + I0[1] + I0[2] + I0[3];
+            const cd harmonic = C / (I0[0] / eo + I0[1] / eo + I0[2] / ep + I0[3] / ep);
+            const cd mean = (eo * (I0[0] + I0[1]) + ep * (I0[2] + I0[3])) / C;
+            int d = 0;
+            while (r.columnClass[std::size_t(d)] == r.referenceClass) ++d;
+            qInfo("slab-TM, a cladding of two solids: ε %.9f (harmonic %.9f, arithmetic %.9f), µ %.6f", r.epsilon[std::size_t(d)].real(), harmonic.real(),
+                  mean.real(), r.mu[std::size_t(d)].real());
+            QVERIFY(std::abs(harmonic - mean) > 1e-3);
+            QVERIFY(std::abs(r.epsilon[std::size_t(d)] - harmonic) < 1e-9);
+            QCOMPARE(r.mu[std::size_t(d)], cd(1.0));
+        }
+    }
+
     // A rib ending in its slab, one port: a PML through the far columns' whole
     // height takes what leaves - |S11| well below one -; one above the slab
     // alone is no region of the plan (said), the plan closed and lossless,

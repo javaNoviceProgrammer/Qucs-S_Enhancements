@@ -134,7 +134,7 @@ bool readWave25Settings(const Model& model, const Node& physics, const Topology3
  * ε = ∫ X² / ∫ X²/ε, µ = 1 - ∫ X'²/ε / (k0² ∫ X²) - in the reference column
  * ε µ = n_r², as N² is slab-TE's. (The plain method: each column's own
  * slab index squared, µ 1.) A column that guides no slab mode of its own,
- * its cladding bulk (Wave25Settings::bulkCladding): slab-TE ε = ∫ ε X² dz
+ * nor with its slabs of no solid taken as the reference's, its cladding bulk (Wave25Settings::bulkCladding): slab-TE ε = ∫ ε X² dz
  * / ∫ X² dz, slab-TM µ 1 - the variational form without its X'² term. A
  * lossy stack's reference mode its column's without the losses (X real):
  * each column's N² takes its own losses, to first order - Im N² = ∫ Im ε
