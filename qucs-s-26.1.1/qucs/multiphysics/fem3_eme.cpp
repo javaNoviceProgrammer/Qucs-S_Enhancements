@@ -2311,7 +2311,7 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
 // ------------------------------------------------------------- Touchstone
 
 QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error,
-                      bool rf)
+                      bool rf, const QString& method)
 {
     if (results.empty()) {
         if (error) *error = tr("nothing is solved");
@@ -2361,8 +2361,9 @@ QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& res
                            .arg(p.name, pm.label, formatNumber(pm.neff.real(), 6), formatQuantity(first.frequency, Dim::of(0, 0, -1)));
         }
     } else
-        out += QStringLiteral("! Optical S-parameters by eigenmode expansion: each port an optical port's mode, normalized to 1 W - the reference "
-                              "impedance below a placeholder, the same at every port\n");
+        out += QStringLiteral("! Optical S-parameters by %1: each port an optical port's mode, normalized to 1 W - the reference "
+                              "impedance below a placeholder, the same at every port\n")
+                   .arg(method.isEmpty() ? QStringLiteral("eigenmode expansion") : method);
     for (int i = 0; i < N && !rf; ++i) {
         const EmeResult::PortMode& pm = first.portModes[std::size_t(i)];
         if (device.fullWave)

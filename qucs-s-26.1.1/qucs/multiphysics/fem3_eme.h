@@ -368,8 +368,10 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
 /// \a rf: an RF solve's - its lumped ports' reference impedance the file's
 /// (one for every port: the first's where they differ, said), a waveguide
 /// port's modes of 1 W.
+/// \a method: light's, how it was solved, as its header names it
+/// ("Optical S-parameters by <method>"); an eigenmode expansion when empty.
 QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error,
-                      bool rf = false);
+                      bool rf = false, const QString& method = QString());
 
 /// The device a physics of type "eme" of 3D \a model asks for, its
 /// expressions read in \a parameters at \a frequency (the cells' longest

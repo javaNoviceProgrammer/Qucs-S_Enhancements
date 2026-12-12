@@ -527,6 +527,9 @@ private slots:
         QVERIFY2(out.main.error.isEmpty(), qPrintable(out.main.error));
         QCOMPARE(out.main.suffix, QStringLiteral("s2p"));
         QVERIFY(out.main.text.contains(QLatin1String("optical port 1's TE0 (neff")));
+        // (Its method named: it was said an eigenmode expansion's.)
+        QVERIFY2(out.main.text.contains(QLatin1String("\n! Optical S-parameters by the finite element method in full, in the frequency domain: ")),
+                 qPrintable(out.main.text));
         QCOMPARE(int(out.main.text.split(QLatin1Char('\n'), Qt::SkipEmptyParts).filter(QRegularExpression(QStringLiteral("^[0-9]"))).size()), 2);
     }
 

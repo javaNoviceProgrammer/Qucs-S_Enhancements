@@ -1697,6 +1697,9 @@ private slots:
         const Export3 plain = export3(run.solutions, ts, QStringLiteral("wire"));
         QVERIFY2(plain.main.error.isEmpty(), qPrintable(plain.main.error));
         QVERIFY(!plain.main.text.contains(QLatin1String("Not passive")) && !plain.main.summary.contains(QLatin1String("not passive")));
+        // (Its method named: it was said an eigenmode expansion's.)
+        QVERIFY2(plain.main.text.contains(QLatin1String("\n! Optical S-parameters by the 2.5D variational method (")), qPrintable(plain.main.text));
+        QVERIFY(!plain.main.text.contains(QLatin1String("eigenmode expansion")));
         s->optics.front().results[1].S *= 1.1;
         const Export3 gained = export3(run.solutions, ts, QStringLiteral("wire"));
         QVERIFY2(gained.main.error.isEmpty(), qPrintable(gained.main.error));

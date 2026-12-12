@@ -1664,6 +1664,8 @@ private slots:
         QCOMPARE(data.size(), 3);
         QVERIFY(data[0].split(QLatin1Char(' ')).first().toDouble() < data[2].split(QLatin1Char(' ')).first().toDouble());
         QVERIFY(lines.join(QLatin1Char('\n')).contains(QStringLiteral("! Port 2: optical port 2's TE0, at the end")));
+        QVERIFY(lines.contains(QStringLiteral("! Optical S-parameters by eigenmode expansion: each port an optical port's mode, normalized to 1 W - the "
+                                              "reference impedance below a placeholder, the same at every port")));
         // Its spectrum: written when it was solved, shown by fem_plot - a
         // dataset of S11dB, S21dB... against lambda, a display of them.
         const QString dat = path(QStringLiteral("wire_eme_spectrum.dat"));
