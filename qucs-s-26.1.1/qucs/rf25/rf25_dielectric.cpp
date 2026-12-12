@@ -25,6 +25,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <bit>
 #include <mutex>
 #include <cmath>
 #include <limits>
@@ -952,6 +953,8 @@ namespace {
 std::atomic_int g_mostPanels{0};
 std::atomic_bool g_shareFaces{true};
 std::atomic_bool g_planIndexed{true};
+std::atomic<qint64> g_planStoppedAt{-1}, g_planSteps{0}, g_planRead{0};
+std::atomic<quint64> g_planDigest{0};
 
 /// A panel's row of the panels' system, of the field alone (F and F_c):
 /// M_i = self / A_i e_i - kappa F_i, T_i = kappa F_c,i - onCell s_i, s_i
@@ -988,6 +991,16 @@ void setDielectricFacesShared(bool shared)
 void setDielectricPlanIndexed(bool indexed)
 {
     g_planIndexed.store(indexed);
+}
+
+void setDielectricPlanStoppedAt(qint64 steps)
+{
+    g_planStoppedAt.store(steps);
+}
+
+DielectricPlanCount dielectricLastPlanCount()
+{
+    return {g_planSteps.load(), g_planRead.load(), g_planDigest.load()};
 }
 
 int dielectricMostPanels()
@@ -1189,6 +1202,20 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
     //  them - BoxGrid. Read against every edge at each point the panels are
     //  graded at, a ring 0.05 µm wide - 14,000 edges - took minutes to plan.)
     const bool indexed = g_planIndexed.load();   // (unset: every box read, in turn)
+    // (What the planning did, for the tests: its steps, the boxes read.)
+    qint64 steps = 0, read = 0;
+    quint64 digest = 14695981039346656037ull;   // (FNV-1a)
+    const qint64 stoppedAt = g_planStoppedAt.load();
+    const struct Counted {
+        const qint64 &steps, &read;
+        const quint64& digest;
+        ~Counted()
+        {
+            g_planSteps.store(steps);
+            g_planRead.store(read);
+            g_planDigest.store(digest);
+        }
+    } counted{steps, read, digest};
     std::vector<QRectF> boxes;
     for (const QLineF& e : metalEdges) boxes.push_back(boxOf(e));
     const BoxGrid edgeGrid(boxes, indexed);
@@ -1201,7 +1228,11 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
     const auto nearestMetal = [&](QPointF at) {
         double toMetal = std::numeric_limits<double>::infinity();
         edgeGrid.near(
-            at, [&](int k) { toMetal = std::min(toMetal, toSegment(metalEdges.at(k).p1(), metalEdges.at(k).p2(), at)); },
+            at,
+            [&](int k) {
+                ++read;
+                toMetal = std::min(toMetal, toSegment(metalEdges.at(k).p1(), metalEdges.at(k).p2(), at));
+            },
             [&](double least) { return least * (1 - 1e-9) > toMetal; });
         return toMetal;
     };
@@ -1246,7 +1277,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
     // a ring 0.05 µm wide -, each face's squares each read against every
     // cell and edge, and cut to the region, it took minutes, and a stop
     // waited for all of it.)
-    const auto halted = [stop] { return stop != nullptr && stop->load(); };
+    const auto halted = [stop, &steps, stoppedAt] { return (stop != nullptr && stop->load()) || (stoppedAt >= 0 && steps >= stoppedAt); };
     double growth = kGrading, stretch = kStretch;
     for (int attempt = 0; attempt < 4 && !halted(); ++attempt, growth = std::min(0.9, growth * 1.5), stretch *= 1.5) {
         panels.clear();
@@ -1278,6 +1309,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
             // off, or a thin film's band, took tens of thousands of panels
             // along it.)
             const auto sizesAt = [&](QPointF at, double dz, double floor0) {
+                ++steps;
                 double sx = largest, sy = largest;
                 bool inside = false;
                 for (qsizetype k = 0; k < metal.size() && !inside; ++k)
@@ -1292,6 +1324,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 cellGrid.near(
                     at,
                     [&](int k) {
+                        ++read;
                         const QRectF& c = rects.at(k);
                         const double dx = std::max({c.left() - at.x(), 0.0, at.x() - c.right()});
                         const double dy = std::max({c.top() - at.y(), 0.0, at.y() - c.bottom()});
@@ -1342,6 +1375,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 edgeGrid.near(
                     at,
                     [&](int k) {
+                        ++read;
                         const QLineF& e = metalEdges.at(k);
                         toMetal = std::min(toMetal, toSegment(e.p1(), e.p2(), at));
                         apply(e, 0, true);
@@ -1473,6 +1507,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                     const auto tile = [&](const QList<QPolygonF>& within, const QRectF& square, double minimum, int ofCell) {
                         QList<QRectF> work{square};
                         while (!work.isEmpty() && !halted()) {
+                            ++steps;
                             const QRectF sq = work.takeLast();
                             const QList<QPolygonF> pieces = clipTo(within, QPolygonF(sq));
                             bool convex = true;
@@ -1628,6 +1663,16 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                     panels << p;
                 }
             }
+        }
+        // (Every attempt's panels digested, for the tests: their kinds,
+        //  regions and corners, to the bit.)
+        for (const Panel& p : std::as_const(panels)) {
+            const auto mix = [&digest](quint64 v) {
+                for (int b = 0; b < 8; ++b) digest = (digest ^ ((v >> (8 * b)) & 0xff)) * 1099511628211ull;
+            };
+            mix(quint64(p.kind) << 32 | quint32(p.region));
+            for (const Point3& c : p.corners)
+                for (const double v : c) mix(std::bit_cast<quint64>(v));
         }
         if (panels.size() <= most || halted()) break;
         coarsened = true;
