@@ -890,6 +890,50 @@ Verification verify(const Problem& problem, const Result& result)
                     std::vector<const Poly*> wide;
                     for (const Poly& q : outlines) wide.push_back(&q);
                     if (!wide.empty()) narrow = difference(narrow, wide);
+                    // The opening above erodes a 45° edge by the rule across,
+                    // not by a square's reach along it, so a square corner
+                    // beside a chamfer is not given back (a fill squaring a
+                    // pad's corner by a 45° run's end, inside metal wider than
+                    // the rule both ways). A piece some square of the rule's
+                    // side inside the net's metal covers is no narrowness: the
+                    // squares tried hold the piece's bounds, from one side of
+                    // them to the other in fifths, each way.
+                    const ClipperLib::cInt side = 4 * ClipperLib::cInt(p.units(minWidth)) - 2;
+                    const auto bounds = [](const Path& x) {
+                        ClipperLib::IntRect b{x.front().X, x.front().Y, x.front().X, x.front().Y};
+                        for (const ClipperLib::IntPoint& q : x) {
+                            b.left = std::min(b.left, q.X);
+                            b.right = std::max(b.right, q.X);
+                            b.top = std::min(b.top, q.Y);
+                            b.bottom = std::max(b.bottom, q.Y);
+                        }
+                        return b;
+                    };
+                    const auto inside = [&](ClipperLib::cInt x0, ClipperLib::cInt y0) {
+                        ClipperLib::Clipper c;
+                        c.AddPath(Path{{x0, y0}, {x0 + side, y0}, {x0 + side, y0 + side}, {x0, y0 + side}}, ClipperLib::ptSubject, true);
+                        c.AddPaths(fine, ClipperLib::ptClip, true);
+                        Paths out;
+                        c.Execute(ClipperLib::ctDifference, out, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+                        for (const Path& o : out) {
+                            const ClipperLib::IntRect b = bounds(o);
+                            if (ClipperLib::Area(o) != 0 && std::min(b.right - b.left, b.bottom - b.top) > 2) return false;   // (rounding)
+                        }
+                        return true;
+                    };
+                    Paths left;
+                    for (const Path& x : narrow) {
+                        if (x.empty()) continue;
+                        const ClipperLib::IntRect b = bounds(x);
+                        const ClipperLib::cInt w = b.right - b.left, h = b.bottom - b.top;
+                        bool covered = false;
+                        if (ClipperLib::Area(x) > 0 && w <= side && h <= side)
+                            for (int a = 0; a <= 5 && !covered; ++a)
+                                for (int c = 0; c <= 5 && !covered; ++c)
+                                    covered = inside(b.right - side + (side - w) * a / 5, b.bottom - side + (side - h) * c / 5);
+                        if (!covered) left.push_back(x);
+                    }
+                    narrow = left;
                 }
                 for (Path& x : narrow)
                     for (ClipperLib::IntPoint& q : x) q = ClipperLib::IntPoint(q.X / 4, q.Y / 4);
