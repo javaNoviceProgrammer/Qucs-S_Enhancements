@@ -54,10 +54,15 @@
 
 #include <QList>
 #include <QPair>
+#include <QPointF>
+#include <QRectF>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <complex>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace qucs_s::rf25 {
@@ -265,6 +270,113 @@ Gmres gmres(const Operator& apply, const Operator& precondition, const VectorC& 
 
 /// The machine's memory, bytes; nought where it cannot be told.
 double physicalMemory();
+
+/*!
+ * Boxes - a conductor's edges', or its cells' - on a uniform grid, for what
+ * is near a point: each box's index given once, the grid's squares taken
+ * ring by ring outward from the point, until no box not yet given can be
+ * near enough to matter, as the caller judges by the least distance one can
+ * be. What the caller keeps of them - a least distance, a least size - is
+ * then what every box would have given it: every box no farther from the
+ * point than the distance \a enough last declined is given. Not for two
+ * threads at once: each search marks what it has given.
+ */
+class BoxGrid
+{
+public:
+    /// Unless \a indexed, each box read in turn, every time.
+    BoxGrid(const std::vector<QRectF>& boxes, bool indexed) : a_boxes(boxes), a_indexed(indexed)
+    {
+        const int n = int(boxes.size());
+        if (n == 0) return;
+        a_x0 = a_y0 = std::numeric_limits<double>::infinity();
+        double x1 = -a_x0, y1 = -a_y0;
+        for (const QRectF& b : boxes) {
+            a_x0 = std::min(a_x0, b.left());
+            a_y0 = std::min(a_y0, b.top());
+            x1 = std::max(x1, b.right());
+            y1 = std::max(y1, b.bottom());
+        }
+        const double w = x1 - a_x0, h = y1 - a_y0;
+        // (About a box a square, as near square as the boxes' extent is.)
+        a_side = w * h > 0 ? std::sqrt(w * h / n) : std::max(w, h) / n;
+        if (!(a_side > 0) || !std::isfinite(a_side)) a_side = 1;
+        a_nx = std::clamp(int(std::floor(w / a_side)) + 1, 1, 2048);
+        a_ny = std::clamp(int(std::floor(h / a_side)) + 1, 1, 2048);
+        a_side = std::max({a_side, w / a_nx, h / a_ny});
+        a_squares.resize(std::size_t(a_nx) * std::size_t(a_ny));
+        for (int i = 0; i < n; ++i) {
+            const QRectF& b = boxes.at(std::size_t(i));
+            const int ix0 = column(b.left()), ix1 = column(b.right()), iy0 = row(b.top()), iy1 = row(b.bottom());
+            for (int ix = ix0; ix <= ix1; ++ix)
+                for (int iy = iy0; iy <= iy1; ++iy) a_squares[std::size_t(iy) * std::size_t(a_nx) + std::size_t(ix)].push_back(i);
+        }
+        a_seen.assign(std::size_t(n), 0);
+    }
+
+    /// Each box's index to \a visit, nearest squares first, until \a enough
+    /// says so of the least distance any box not yet visited is from \a at
+    /// (each square's boxes in the order they were given; no box twice).
+    template <typename Visit, typename Enough> void near(QPointF at, Visit&& visit, Enough&& enough) const
+    {
+        if (a_boxes.empty()) return;
+        if (!a_indexed) {
+            for (int i = 0; i < int(a_boxes.size()); ++i) visit(i);
+            return;
+        }
+        if (++a_stamp == 0) {
+            std::fill(a_seen.begin(), a_seen.end(), 0u);
+            a_stamp = 1;
+        }
+        const int cx = column(at.x()), cy = row(at.y());
+        for (int r = 0;; ++r) {
+            const int lx = cx - r, hx = cx + r, ly = cy - r, hy = cy + r;
+            const auto square = [&](int ix, int iy) {
+                if (ix < 0 || iy < 0 || ix >= a_nx || iy >= a_ny) return;
+                for (const int i : a_squares[std::size_t(iy) * std::size_t(a_nx) + std::size_t(ix)]) {
+                    if (a_seen[std::size_t(i)] == a_stamp) continue;
+                    a_seen[std::size_t(i)] = a_stamp;
+                    visit(i);
+                }
+            };
+            if (r == 0) {
+                square(cx, cy);
+            } else {
+                for (int ix = lx; ix <= hx; ++ix) {
+                    square(ix, ly);
+                    square(ix, hy);
+                }
+                for (int iy = ly + 1; iy < hy; ++iy) {
+                    square(lx, iy);
+                    square(hx, iy);
+                }
+            }
+            // A box not yet visited lies past a side of the rings taken that
+            // is not the grid's own edge (nothing lies beyond that): at
+            // least so far from the point. (A square's width short of it, a
+            // box by rounding in the next square.)
+            double least = std::numeric_limits<double>::infinity();
+            if (lx > 0) least = std::min(least, std::max(0.0, at.x() - (a_x0 + lx * a_side)));
+            if (hx < a_nx - 1) least = std::min(least, std::max(0.0, a_x0 + (hx + 1) * a_side - at.x()));
+            if (ly > 0) least = std::min(least, std::max(0.0, at.y() - (a_y0 + ly * a_side)));
+            if (hy < a_ny - 1) least = std::min(least, std::max(0.0, a_y0 + (hy + 1) * a_side - at.y()));
+            if (!std::isfinite(least)) return;   // (the whole grid taken)
+            if (enough(std::max(0.0, least - 1e-9 * a_side))) return;
+        }
+    }
+
+private:
+    int column(double x) const { return std::clamp(int(std::floor((x - a_x0) / a_side)), 0, a_nx - 1); }
+    int row(double y) const { return std::clamp(int(std::floor((y - a_y0) / a_side)), 0, a_ny - 1); }
+
+    std::vector<QRectF> a_boxes;
+    bool a_indexed = true;
+    double a_x0 = 0, a_y0 = 0, a_side = 1;
+    int a_nx = 1, a_ny = 1;
+    std::vector<std::vector<int>> a_squares;
+    mutable std::vector<unsigned> a_seen;
+    mutable unsigned a_stamp = 0;
+};
 
 } // namespace qucs_s::rf25
 

@@ -564,8 +564,9 @@ private slots:
                   {{"cells_across", 4}, {"maximum", "106.986[um]"}, {"most_cells", 433}}, {{"kind", "quasi_static"}, {"from", "5.55e+09"}, {"to", "2.164e+10"}, {"points", 3}});
         // A ring 0.05 µm wide on a metal over a dielectric that ends, as
         // fuzzed: the ended dielectric's panels, graded about the ring's
-        // 14,000 edges, took minutes to plan, and a stop at 30 s was heeded
-        // at 121 s.
+        // 14,000 edges each read at every point, took minutes to plan, and a
+        // stop at 30 s was heeded at 121 s. Refused, as more panels than
+        // its most, in a second.
         const QByteArray fineRing =
             "{\"format\":\"qucs-s rf 2.5d 1\",\"tree\":{\"children\":[{\"label\":\"Parameters\",\"properties\":{\"rows\":[]},\"tag\""
             ":\"par\",\"type\":\"rf_parameters\"},{\"children\":[{\"label\":\"Ground\",\"properties\":{\"impedance\":\"45.7649\",\""
@@ -626,6 +627,7 @@ private slots:
         const QList<Case> cases{{"a bond wire's end at y -1e308 um", wire, "solved", "the bond wire w is not read"},
                                 {"a metal 1e-300 m thick", thin, "solved", ""},
                                 {"a metal 1e308 m thick", thick, "refused", "more than a metre"},
+                                {"a ring 0.05 um wide over an ended dielectric", fineRing, "refused", "more than the 2880 set up"},
                                 {"eps_r 1e300", far(QStringLiteral("1e300"), QStringLiteral("3.5e8")), "refused", "relative permittivity above 1e12"},
                                 {"eps_r 1e6 at 100 GHz", far(QStringLiteral("1e6"), QStringLiteral("1e11")), "refused", "would take"}};
         for (const Case& c : cases) {
@@ -635,14 +637,6 @@ private slots:
             QVERIFY2(o.finding.isEmpty() && o.kind == QLatin1String(c.kind) && all.contains(QLatin1String(c.says)),
                      qPrintable(QStringLiteral("%1: %2 in %3 s %4 | %5").arg(QLatin1String(c.what), o.kind).arg(o.seconds).arg(o.finding, all)));
         }
-        // The ring's, stopped at 2 s: within 3 s of it (some 0.1 s in a
-        // plain build here), not merely the fuzzing's allowance - each of the
-        // planning's stops alone, its faces' leaves and its walls' strips,
-        // left 8 to 10 s.
-        Outcome o;
-        qucs_test::boundedRun("a ring 0.05 um wide over an ended dielectric, stopped", 30, 1500, [&] { o = run(fineRing, 2); });
-        QVERIFY2(o.finding.isEmpty() && o.kind == QLatin1String("stopped") && o.seconds < 2 + (slowBuild() ? 10 : 3) * qucs_test::scale(),
-                 qPrintable(QStringLiteral("%1 in %2 s %3").arg(o.kind).arg(o.seconds).arg(o.finding)));
     }
 
     // QUCS_FUZZ_FILE: that model file alone, solved as the cases are and

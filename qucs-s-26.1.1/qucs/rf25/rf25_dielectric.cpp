@@ -30,6 +30,7 @@
 #include <limits>
 #include <map>
 #include <tuple>
+#include <vector>
 
 namespace qucs_s::rf25 {
 
@@ -871,6 +872,14 @@ double toSegment(QPointF a, QPointF b, QPointF at)
     return std::hypot(at.x() - a.x() - t * d.x(), at.y() - a.y() - t * d.y());
 }
 
+/// A segment's box, a point's where it has no length (QRectF's own of a
+/// line is not: a zero size is no box to it).
+QRectF boxOf(const QLineF& e)
+{
+    const double x0 = std::min(e.x1(), e.x2()), y0 = std::min(e.y1(), e.y2());
+    return QRectF(x0, y0, std::max(e.x1(), e.x2()) - x0, std::max(e.y1(), e.y2()) - y0);
+}
+
 /// The region's boundary edges (m), each with the region on its left as it
 /// runs - a keyhole's two sides, and two pieces' shared edge, left out.
 QList<QLineF> edgesOf(const QList<QPolygonF>& outline)
@@ -942,6 +951,7 @@ double wallPotentialForTests(const Layers& layers, int slab, QPointF from, QPoin
 namespace {
 std::atomic_int g_mostPanels{0};
 std::atomic_bool g_shareFaces{true};
+std::atomic_bool g_planIndexed{true};
 
 /// A panel's row of the panels' system, of the field alone (F and F_c):
 /// M_i = self / A_i e_i - kappa F_i, T_i = kappa F_c,i - onCell s_i, s_i
@@ -973,6 +983,11 @@ template <class T> Row<T> rowOf(T a, T b, double below, double above)
 void setDielectricFacesShared(bool shared)
 {
     g_shareFaces.store(shared);
+}
+
+void setDielectricPlanIndexed(bool indexed)
+{
+    g_planIndexed.store(indexed);
 }
 
 int dielectricMostPanels()
@@ -1169,6 +1184,27 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
         metal << m;
     }
     const QList<QLineF> metalEdges = edgesOf(metal);
+    // (Each by a grid of their boxes, the near ones first: what the panels'
+    //  grading takes of them, a least distance or size, is that of all of
+    //  them - BoxGrid. Read against every edge at each point the panels are
+    //  graded at, a ring 0.05 µm wide - 14,000 edges - took minutes to plan.)
+    const bool indexed = g_planIndexed.load();   // (unset: every box read, in turn)
+    std::vector<QRectF> boxes;
+    for (const QLineF& e : metalEdges) boxes.push_back(boxOf(e));
+    const BoxGrid edgeGrid(boxes, indexed);
+    boxes.clear();
+    for (const QRectF& c : std::as_const(rects)) boxes.push_back(c.normalized());
+    const BoxGrid cellGrid(boxes, indexed);
+    std::vector<QRectF> metalBoxes;
+    for (const QPolygonF& q : std::as_const(metal)) metalBoxes.push_back(q.boundingRect());
+    // The least distance from \a at to the conductors' edges.
+    const auto nearestMetal = [&](QPointF at) {
+        double toMetal = std::numeric_limits<double>::infinity();
+        edgeGrid.near(
+            at, [&](int k) { toMetal = std::min(toMetal, toSegment(metalEdges.at(k).p1(), metalEdges.at(k).p2(), at)); },
+            [&](double least) { return least * (1 - 1e-9) > toMetal; });
+        return toMetal;
+    };
     // The smallest a face's panel is in a layer \a t thick: the finest cell's
     // longer side, or half the layer's thickness. (A face's panels beside a
     // metal as fine as its finest cell is wide changed nothing beside a 1.5
@@ -1244,22 +1280,30 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
             const auto sizesAt = [&](QPointF at, double dz, double floor0) {
                 double sx = largest, sy = largest;
                 bool inside = false;
-                for (const QPolygonF& q : metal) inside = inside || q.containsPoint(at, Qt::OddEvenFill);
+                for (qsizetype k = 0; k < metal.size() && !inside; ++k)
+                    inside = metalBoxes[std::size_t(k)].contains(at) && metal.at(k).containsPoint(at, Qt::OddEvenFill);
                 double toMetal = std::numeric_limits<double>::infinity();
                 // How long the metal's cell nearest the point is along x and
                 // along y: along a metal's edge the panels may be as long as
                 // its cells there are, the charge on them even along it.
+                // (The first of the nearest, as the cells are listed.)
                 double cellX = 0, cellY = 0, nearestCell = std::numeric_limits<double>::infinity();
-                for (const QRectF& c : std::as_const(rects)) {
-                    const double dx = std::max({c.left() - at.x(), 0.0, at.x() - c.right()});
-                    const double dy = std::max({c.top() - at.y(), 0.0, at.y() - c.bottom()});
-                    const double d = dx * dx + dy * dy;
-                    if (d < nearestCell) {
-                        nearestCell = d;
-                        cellX = c.width();
-                        cellY = c.height();
-                    }
-                }
+                int nearestAt = -1;
+                cellGrid.near(
+                    at,
+                    [&](int k) {
+                        const QRectF& c = rects.at(k);
+                        const double dx = std::max({c.left() - at.x(), 0.0, at.x() - c.right()});
+                        const double dy = std::max({c.top() - at.y(), 0.0, at.y() - c.bottom()});
+                        const double d = dx * dx + dy * dy;
+                        if (d < nearestCell || (d == nearestCell && k < nearestAt)) {
+                            nearestCell = d;
+                            nearestAt = k;
+                            cellX = c.width();
+                            cellY = c.height();
+                        }
+                    },
+                    [&](double least) { return least * least * (1 - 1e-9) > nearestCell; });
                 const auto apply = [&](const QLineF& e, double floor, bool ofMetal) {
                     const QPointF d = e.p2() - e.p1();
                     const double length = std::hypot(d.x(), d.y());
@@ -1291,10 +1335,21 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                     sx = std::min(sx, horizontal ? lengthwise : crossing);
                     sy = std::min(sy, vertical ? lengthwise : crossing);
                 };
-                for (const QLineF& e : metalEdges) {
-                    toMetal = std::min(toMetal, toSegment(e.p1(), e.p2(), at));
-                    apply(e, 0, true);
-                }
+                // (An edge D away gives a size of kGrading D at the least -
+                //  growth is never less -, and is no nearer than D: past
+                //  where both are no less than what the nearer gave, none
+                //  changes either.)
+                edgeGrid.near(
+                    at,
+                    [&](int k) {
+                        const QLineF& e = metalEdges.at(k);
+                        toMetal = std::min(toMetal, toSegment(e.p1(), e.p2(), at));
+                        apply(e, 0, true);
+                    },
+                    [&](double least) {
+                        const double l = least * (1 - 1e-9);
+                        return l > toMetal && kGrading * l >= std::max(sx, sy);
+                    });
                 const double conductors = std::hypot(inside ? 0.0 : toMetal, dz);
                 for (const QLineF& e : edges) apply(e, kEdgeShare * conductors, false);
                 return QSizeF(std::clamp(sx, floor0, largest), std::clamp(sy, floor0, largest));
@@ -1476,8 +1531,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                     at.removeAt(at.size() - 2);
                 for (int k = 0; k + 1 < at.size(); ++k) {
                     const QLineF s(e.pointAt(at.at(k)), e.pointAt(at.at(k + 1)));
-                    double far = std::numeric_limits<double>::infinity();
-                    for (const QLineF& m : metalEdges) far = std::min(far, toSegment(m.p1(), m.p2(), s.center()));
+                    const double far = nearestMetal(s.center());
                     strips << qMakePair(s, far);
                 }
             }
