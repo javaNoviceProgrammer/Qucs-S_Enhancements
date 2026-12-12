@@ -35,6 +35,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTextCursor>
+#include <QTimer>
 #include <QToolButton>
 
 #include <memory>
@@ -744,6 +745,37 @@ private slots:
         QCOMPARE(topLine(), line);
     }
 
+    // The chosen row hidden by the filter: nothing is chosen - no details of a
+    // job the list does not show, Show and Kill off - until it is shown again.
+    void aHiddenChosenRowShowsNoDetails()
+    {
+        Job job;
+        job.source = "user";
+        job.kind = "simulation";
+        job.name = "Mine";
+        job.status = Status::Running;
+        job.canStop = true;
+        const QString mine = Registry::instance().add(job, [] { return true; });
+        ClaudeJobsWindow* w = ClaudeJobsWindow::showWindow(nullptr);
+        w->table()->setCurrentCell(w->rowOf(mine), ClaudeJobsWindow::Name);
+        QVERIFY(w->details()->toPlainText().startsWith("Mine\n"));
+        QVERIFY(w->killButton()->isEnabled());
+        w->setFilter(ClaudeJobsWindow::Claudes);
+        QVERIFY(w->table()->isRowHidden(w->rowOf(mine)));
+        QCOMPARE(w->details()->toPlainText(), QString());
+        QVERIFY(!w->killButton()->isEnabled());
+        // Its time goes on: still nothing.
+        Registry::instance().update(mine, [](Job& j) { j.percent = 40; });
+        for (QTimer* clock : w->findChildren<QTimer*>())
+            if (clock->interval() == 1000) QVERIFY(QMetaObject::invokeMethod(clock, "timeout"));
+        QCOMPARE(w->details()->toPlainText(), QString());
+        // Shown again: its details back.
+        w->setFilter(ClaudeJobsWindow::AllJobs);
+        QVERIFY(w->details()->toPlainText().startsWith("Mine\n"));
+        QVERIFY2(w->details()->toPlainText().contains("40 %"), qPrintable(w->details()->toPlainText()));
+        QVERIFY(w->killButton()->isEnabled());
+    }
+
     // Kill, below the table: the chosen row's job killed, there however
     // narrow the window (the row's Stop, the last column, was out of sight
     // where the table scrolled); on while a stop has not ended it, and asked
@@ -1329,6 +1361,146 @@ private slots:
             QVERIFY(w->rowOf(job.id) >= 0);
         }
     }
+
+    // Random steps - jobs added (beyond the most listed), changed, ended,
+    // stopped from the registry and from their rows, killed, cleared; rows
+    // chosen, the filter changed, the clock's tick, the patience run out -
+    // and after each the window agrees with the registry: the rows in order,
+    // their text, which are hidden, each Stop, the summary, Clear Finished,
+    // Kill, and the details of the job chosen and shown (none when the filter
+    // hides it). QUCS_JOBS_SEED and QUCS_JOBS_STEPS run others (32 000 steps
+    // of 8 seeds passed).
+    void theWindowAgreesWithTheRegistry()
+    {
+        const quint32 seed = qEnvironmentVariableIsSet("QUCS_JOBS_SEED") ? quint32(qEnvironmentVariableIntValue("QUCS_JOBS_SEED")) : 1;
+        const int steps = qEnvironmentVariableIsSet("QUCS_JOBS_STEPS") ? qEnvironmentVariableIntValue("QUCS_JOBS_STEPS") : 500;
+        QRandomGenerator rng(seed);
+        Registry::instance().setPatience(50);
+        ClaudeJobsWindow* w = ClaudeJobsWindow::showWindow(nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        int made = 0;
+        QStringList log;
+        const auto any = [&rng](const QList<Job>& jobs) { return jobs.at(int(rng.bounded(quint32(jobs.size())))).id; };
+        for (int step = 0; step < steps; ++step) {
+            const QList<Job> jobs = Registry::instance().jobs();
+            const int op = int(rng.bounded(14u));
+            QString did;
+            if (op <= 2 || jobs.isEmpty()) {
+                Job job;
+                const int who = int(rng.bounded(3u));
+                job.source = who == 0 ? "user" : who == 1 ? "qucs-s" : "claude-code";
+                static const char* kinds[] = {"simulation", "solve", "command", "agent", "tool", "sweep"};
+                job.kind = kinds[rng.bounded(6u)];
+                job.name = QStringLiteral("Job %1 \u00a0x\u2028y").arg(made++);
+                job.detail = rng.bounded(2u) ? QStringLiteral("line\r\nline2") : QString();
+                const int st = int(rng.bounded(3u));
+                job.status = st == 0 ? Status::Queued : st == 1 ? Status::Started : Status::Running;
+                job.percent = rng.bounded(2u) ? int(rng.bounded(101u)) : -1;
+                job.canStop = rng.bounded(4u) != 0;
+                const int mode = int(rng.bounded(3u));
+                const Registry::Stop stop = !job.canStop ? Registry::Stop{} : mode == 0 ? Registry::Stop([] { return true; }) : mode == 1 ? Registry::Stop([] { return false; }) : Registry::Stop();
+                if (job.canStop && mode == 2) {
+                    // Ends at once when stopped.
+                    auto idHolder = std::make_shared<QString>();
+                    const QString id = Registry::instance().add(job, [idHolder] {
+                        Registry::instance().update(*idHolder, [](Job& j) { j.status = Status::Stopped; });
+                        return true;
+                    });
+                    *idHolder = id;
+                    did = "add-ends " + id;
+                } else {
+                    did = "add " + Registry::instance().add(job, stop);
+                }
+            } else if (op <= 5) {
+                const QString id = any(jobs);
+                const int what = int(rng.bounded(5u));
+                Registry::instance().update(id, [&](Job& job) {
+                    if (what == 0) job.percent = int(rng.bounded(102u)) - 1;
+                    else if (what == 1) job.said = QStringLiteral("said %1\r\nmore").arg(rng.bounded(1000u));
+                    else if (what == 2) job.status = Status::Running;
+                    else if (what == 3) {
+                        static const Status ends[] = {Status::Finished, Status::Failed, Status::Stopped, Status::Lost};
+                        job.status = ends[rng.bounded(4u)];
+                        job.outcome = "done";
+                    } else job.name = QStringLiteral("renamed %1").arg(rng.bounded(1000u));
+                });
+                did = QStringLiteral("update %1 %2").arg(id).arg(what);
+            } else if (op == 6) {
+                const QString id = any(jobs);
+                QString why;
+                Registry::instance().stop(id, &why);
+                did = "stop " + id;
+            } else if (op == 7) {
+                const int row = int(rng.bounded(quint32(w->table()->rowCount() + 1))) - 1;
+                w->table()->setCurrentCell(row, ClaudeJobsWindow::Name);
+                did = QStringLiteral("choose row %1").arg(row);
+                if (rng.bounded(2u)) {
+                    w->killChosen();
+                    did += " kill";
+                }
+            } else if (op == 8) {
+                QTest::mouseClick(w->clearButton(), Qt::LeftButton);
+                did = "clear";
+            } else if (op == 9) {
+                w->setFilter(ClaudeJobsWindow::Filter(rng.bounded(4u)));
+                did = "filter " + w->filter()->currentText();
+            } else if (op == 10) {
+                for (QTimer* c : w->findChildren<QTimer*>())
+                    if (c->interval() == 1000) QMetaObject::invokeMethod(c, "timeout");
+                did = "tick";
+            } else if (op == 11) {
+                // Many at once, beyond the most listed.
+                for (int i = 0; i < 30; ++i) aJob(QStringLiteral("Burst %1").arg(made++), -1, [] { return true; });
+                did = "burst";
+            } else if (op == 12) {
+                QTest::qWait(int(rng.bounded(80u)));   // patience may run out
+                did = "wait";
+            } else {
+                // Its row's Stop button.
+                const int row = int(rng.bounded(quint32(std::max(1, w->table()->rowCount()))));
+                if (row < w->table()->rowCount()) {
+                    QToolButton* b = stopOf(w, row);
+                    if (b != nullptr && b->isVisible() && b->isEnabled()) QTest::mouseClick(b, Qt::LeftButton);
+                }
+                did = QStringLiteral("row stop %1").arg(row);
+            }
+            QCoreApplication::processEvents();
+            log << did;
+            if (log.size() > 12) log.removeFirst();
+            // The window agrees with the registry.
+            const QList<Job> now = Registry::instance().jobs();
+            const auto fail = [&](const QString& what) { return qPrintable(QStringLiteral("step %1 (seed %2): %3; last: %4").arg(step).arg(seed).arg(what, log.join(" | "))); };
+            QVERIFY2(w->table()->rowCount() == now.size(), fail(QStringLiteral("rows %1, jobs %2").arg(w->table()->rowCount()).arg(now.size())));
+            const auto filter = ClaudeJobsWindow::Filter(w->filter()->currentData().toInt());
+            int going = 0, queued = 0, over = 0;
+            for (int row = 0; row < now.size(); ++row) {
+                const Job& job = now.at(row);
+                QVERIFY2(w->rowOf(job.id) == row, fail(QStringLiteral("%1 at row %2, not %3").arg(job.id).arg(w->rowOf(job.id)).arg(row)));
+                QVERIFY2(w->table()->item(row, ClaudeJobsWindow::Name)->text() == job.name, fail("name " + job.id));
+                QVERIFY2(w->table()->item(row, ClaudeJobsWindow::Status)->text() == statusText(job.status), fail("status " + job.id));
+                QVERIFY2(w->table()->isRowHidden(row) == !ClaudeJobsWindow::passes(job, filter), fail("hidden " + job.id));
+                QToolButton* b = stopOf(w, row);
+                QVERIFY2(b->isEnabled() == (job.canStop && job.status != Status::Stopping && !isOver(job.status)), fail("stop button " + job.id));
+                isOver(job.status) ? ++over : job.status == Status::Queued ? ++queued : ++going;
+            }
+            // (Unless it says why a stop or a kill was refused.)
+            if (!w->summary()->text().startsWith("It ") && !w->summary()->text().startsWith("There "))
+                QVERIFY2(w->summary()->text() == QStringLiteral("%1 going, %2 queued, %3 over").arg(going).arg(queued).arg(over),
+                         fail("summary " + w->summary()->text()));
+            QVERIFY2(w->clearButton()->isEnabled() == (over > 0), fail("clear button"));
+            const int cur = w->table()->currentRow();
+            const bool shownRow = cur >= 0 && !w->table()->isRowHidden(cur);
+            if (shownRow) {
+                const Job& job = now.at(cur);
+                QVERIFY2(w->killButton()->isEnabled() == (job.canStop && !isOver(job.status)), fail("kill button " + job.id));
+                QVERIFY2(w->details()->toPlainText().startsWith(job.name.left(5)), fail("details of " + job.id + ": " + w->details()->toPlainText().left(40)));
+            } else {
+                QVERIFY2(!w->killButton()->isEnabled(), fail("kill on with nothing shown chosen"));
+            }
+            if (!shownRow) QVERIFY2(w->details()->toPlainText().isEmpty(), fail("details with nothing shown chosen"));
+        }
+    }
+
 };
 
 // A program with one background command: "stop_task" ends it, as Claude Code

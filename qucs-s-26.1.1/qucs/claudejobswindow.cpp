@@ -534,6 +534,7 @@ void ClaudeJobsWindow::applyFilter()
         a_table->setRowHidden(row, job && !passes(*job, filter));
     }
     showSummary();
+    showDetails();
     updateButtons();
 }
 
@@ -619,8 +620,9 @@ void ClaudeJobsWindow::showDetails()
         const QPalette::ColorRole role = row == a_table->currentRow() ? QPalette::HighlightedText : QPalette::Text;
         if (label->foregroundRole() != role) label->setForegroundRole(role);
     }
-    const QTableWidgetItem* item = a_table->currentRow() >= 0 ? a_table->item(a_table->currentRow(), Name) : nullptr;
-    const auto job = item != nullptr ? Registry::instance().job(item->data(Qt::UserRole).toString()) : std::nullopt;
+    // (The chosen row's job, as Show and Kill take it: none while the filter
+    // hides that row.)
+    const auto job = chosenJob(a_table);
     QString text;
     if (job) {
         QStringList lines;
