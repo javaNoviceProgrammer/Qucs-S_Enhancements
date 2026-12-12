@@ -89,11 +89,13 @@ int moreOf(const QJsonObject& o)
 }
 
 // Where in an answer the most is to cut - its path of keys and indices.
-// First (\a last false) a list of more than one item, an object of many
-// keys (a map: a netlist's nodes, an operating point's) below the top, a
-// text of more than 80 characters; then, when those are cut as far as
-// they go, any list or object below the top that is not tiny, a text of
-// more than 60: a single item, a record's fields.
+// First (\a pass 0) a list of more than one item, an object of many keys
+// (a map: a netlist's nodes, an operating point's) below the top, a text
+// of more than 80 characters; then, when those are cut as far as they go,
+// any list or object below the top that is not tiny, a text of more than
+// 60: a single item, a record's fields; last (2), a list or object of one
+// whose item could be cut: a nest too deep for max_chars, cut where it
+// must be. (It was not: the answer was cut at its end as text, no JSON.)
 struct Spot {
     QList<QJsonValue> path;
     qsizetype size = 0;
@@ -106,12 +108,13 @@ bool cuttable(const QJsonValue& v)
 }
 
 // (\a all, given, gets every spot that could be cut, in the order walked.)
-void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last, QList<Spot>* all = nullptr)
+void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, int pass, QList<Spot>* all = nullptr)
 {
+    const bool last = pass > 0;
     if (v.isArray()) {
         const QJsonArray a = v.toArray();
         const qsizetype items = a.size() - (moreOf(a) >= 0 ? 1 : 0);
-        if (items > 1 || (last && items == 1 && !cuttable(a.first()))) {
+        if (items > 1 || (last && items == 1 && (pass == 2 || !cuttable(a.first())))) {
             if (const qsizetype size = compact(v).size(); size > 24) {
                 if (size > best.size) best = Spot{path, size};
                 if (all != nullptr) all->append(Spot{path, size});
@@ -119,7 +122,7 @@ void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last
         }
         for (int i = 0; i < a.size(); ++i) {
             path.append(i);
-            biggest(a.at(i), path, best, last, all);
+            biggest(a.at(i), path, best, pass, all);
             path.removeLast();
         }
     } else if (v.isObject()) {
@@ -130,7 +133,7 @@ void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last
                 if (it.key() != kMoreKey) return it.value();
             return QJsonValue();
         };
-        if (!path.isEmpty() && (keys >= (last ? 2 : 8) || (last && keys == 1 && !cuttable(only())))) {
+        if (!path.isEmpty() && (keys >= (last ? 2 : 8) || (last && keys == 1 && (pass == 2 || !cuttable(only()))))) {
             if (const qsizetype size = compact(v).size(); size > 24) {
                 if (size > best.size) best = Spot{path, size};
                 if (all != nullptr) all->append(Spot{path, size});
@@ -139,7 +142,7 @@ void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last
         for (auto it = o.begin(); it != o.end(); ++it) {
             if (it.key() == kMoreKey) continue;
             path.append(it.key());
-            biggest(it.value(), path, best, last, all);
+            biggest(it.value(), path, best, pass, all);
             path.removeLast();
         }
     } else if (v.isString() && v.toString().size() > (last ? 60 : 80)) {
@@ -195,6 +198,105 @@ QJsonValue halvedAt(const QJsonValue& v, const QList<QJsonValue>& path, int dept
     return a;
 }
 
+// Its length in characters, as max_chars counts (compact() is UTF-8).
+qsizetype chars(const QJsonValue& v)
+{
+    return QString::fromUtf8(compact(v)).size();
+}
+
+// \a v with \a need characters or a little more cut from its end - a
+// list's last items, an object's last fields, a text's end - and no more:
+// an item too big to leave out whole is cut itself, and left out only if
+// that is not enough.
+QJsonValue shed(const QJsonValue& v, qsizetype need)
+{
+    if (v.isString()) {
+        QString s = v.toString();
+        int more = 0;
+        if (const QRegularExpressionMatch m = moreText().match(s); m.hasMatch()) {
+            s = m.captured(1);
+            more = m.captured(2).toInt();
+        }
+        const qsizetype keep = std::max<qsizetype>(0, s.size() - need - 28);
+        return s.left(keep) + QStringLiteral("… (%1 more characters)").arg(more + s.size() - keep);
+    }
+    // The item at the end, \a size with its comma: cut, if it can be and
+    // leaving it out would take more than is needed - again, if a little
+    // short (a first item has no comma; left out whole for a character, a
+    // big item took all but the answer's first line with it) - then left
+    // out, if that was not enough: true. What is removed is net of the
+    // count of what is left out, \a count characters, written once (a
+    // number left out may be shorter than its "… 1 more"), and counted in
+    // characters, as max_chars counts them ("…" is three bytes).
+    qsizetype removed = 0;
+    int left = 0;
+    const auto take = [&removed, &left, need](QJsonValue& item, qsizetype size, qsizetype extra, qsizetype count) -> bool {
+        if (size > need - removed && cuttable(item)) {
+            for (int again = 0; again < 3 && removed < need; ++again) {
+                const QJsonValue cut = shed(item, need - removed);
+                const qsizetype now = chars(cut) + extra;
+                if (now >= size) break;
+                removed += size - now;
+                size = now;
+                item = cut;
+            }
+            if (removed >= need) return false;   // (kept, cut)
+        }
+        removed += size - (left++ == 0 ? count : 0);
+        return true;
+    };
+    if (v.isArray()) {
+        QJsonArray a = v.toArray();
+        int more = moreOf(a);
+        if (more >= 0) a.removeLast();
+        const qsizetype count = more >= 0 ? 0 : QString::fromUtf8(compact(QStringLiteral("… %1 more").arg(1))).size() + 1;
+        more = std::max(0, more);
+        while (!a.isEmpty() && removed < need) {
+            QJsonValue item = a.last();
+            if (!take(item, chars(item) + 1, 1, count)) {
+                a.replace(a.size() - 1, item);
+                break;
+            }
+            a.removeLast();
+            ++more;
+        }
+        if (more > 0) a.append(QStringLiteral("… %1 more").arg(more));
+        return a;
+    }
+    QJsonObject o = v.toObject();
+    int more = moreOf(o);
+    o.remove(kMoreKey);
+    const qsizetype count = more >= 0 ? 0 : kMoreKey.size() + QString::fromUtf8(compact(QStringLiteral("%1 more").arg(1))).size() + 4;
+    more = std::max(0, more);
+    QStringList keys = o.keys();
+    while (!keys.isEmpty() && removed < need) {
+        const qsizetype extra = keys.last().size() + 4;   // ("key":,)
+        QJsonValue item = o.value(keys.last());
+        if (!take(item, chars(item) + extra, extra, count)) {
+            o.insert(keys.last(), item);
+            break;
+        }
+        o.remove(keys.takeLast());
+        ++more;
+    }
+    if (more > 0) o.insert(kMoreKey, QStringLiteral("%1 more").arg(more));
+    return o;
+}
+
+QJsonValue shedAt(const QJsonValue& v, const QList<QJsonValue>& path, qsizetype need, int depth = 0)
+{
+    if (depth == path.size()) return shed(v, need);
+    const QJsonValue key = path.at(depth);
+    if (v.isObject()) {
+        QJsonObject o = v.toObject();
+        o.insert(key.toString(), shedAt(o.value(key.toString()), path, need, depth + 1));
+        return o;
+    }
+    QJsonArray a = v.toArray();
+    a.replace(key.toInt(), shedAt(a.at(key.toInt()), path, need, depth + 1));
+    return a;
+}
+
 // \a v with the spots at \a paths halved, none of them in another, in one
 // rebuild (halvedAt() for each copied a list as long as its siblings at
 // each of them).
@@ -220,7 +322,8 @@ QJsonValue halvedAll(const QJsonValue& v, const QList<const QList<QJsonValue>*>&
 }
 
 // \a text cut to \a most characters. JSON stays JSON: its biggest lists,
-// maps and texts halved, the biggest first, until it fits - then single
+// maps and texts halved, the biggest first, until the biggest alone is
+// more than is too much, then that cut by just so much - then single
 // items and a record's fields, then the top's own fields left out, the
 // biggest first - with 'trimmed' saying what was cut, as long as there is
 // room for. (Cut at the end as text, JSON did not parse after it.) A text
@@ -233,8 +336,7 @@ QString trimmedText(const QString& text, int most)
         QJsonValue value = doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array());
         QStringList cut, leftOut;
         // 'trimmed', as long as it fits: what was cut, or less.
-        const auto noted = [&](const QJsonValue& v, int level) {
-            if (!v.isObject()) return QString::fromUtf8(compact(v));
+        const auto note = [&](int level) {
             QString note;
             if (level == 0)
                 note = QStringLiteral("to %1 characters or less of %2, as max_chars asks: %3 cut%4 - the tool's own filters ask for less, "
@@ -250,25 +352,40 @@ QString trimmedText(const QString& text, int most)
                            .arg(leftOut.isEmpty() ? QString() : QStringLiteral("; left out: %1").arg(leftOut.mid(0, 4).join(QStringLiteral(", "))));
             else
                 note = QStringLiteral("cut (max_chars)");
+            return note;
+        };
+        const auto noted = [&](const QJsonValue& v, int level) {
+            if (!v.isObject()) return QString::fromUtf8(compact(v));
             QJsonObject o = v.toObject();
-            o.insert(QStringLiteral("trimmed"), note);
+            o.insert(QStringLiteral("trimmed"), note(level));
             return QString::fromUtf8(compact(o));
         };
         const auto fits = [&](const QJsonValue& v) { return noted(v, 2).size() <= most; };
+        // Its size with room for the note that says the most, where that
+        // takes no more than a fifth of max_chars - while what is cut is
+        // the answer's lists, maps and texts, not its last item. (Cut to the
+        // shortest note, the answer said only "cut (max_chars)" - not what.)
+        const auto measured = [&](const QJsonValue& v, bool roomy) {
+            const qsizetype bare = noted(v, 2).size();
+            if (!v.isObject() || !roomy) return bare;
+            for (int level = 0; level < 2; ++level)
+                if (const qsizetype more = note(level).size() - note(2).size() + 8 + (cut.size() < 6 ? 64 : 0); more <= most / 5) return bare + more;
+            return bare;
+        };
         // More than twice too long: every spot at least half as big as the
         // biggest halved in the same round - not one a round, each round
         // all of it written out again: 300 fields of lists of records took
         // 8 s, the window waiting. Then one a round, the biggest, to fit.
         const auto step = [](const QJsonValue& k) { return (k.isString() ? k.toString() : QString::number(k.toInt())) + QChar(k.isString() ? 1 : 2); };
-        for (const bool last : {false, true})
+        const auto rounds = [&](int pass) {
             for (int round = 0; round < 2000; ++round) {
-                const qsizetype now = noted(value, 2).size();
-                if (now <= most) break;
+                const qsizetype now = measured(value, pass < 2);
+                if (now <= most) return;
                 QList<QJsonValue> path;
                 Spot best;
                 QList<Spot> all;
-                biggest(value, path, best, last, now > 2 * qsizetype(most) ? &all : nullptr);
-                if (best.size == 0) break;
+                biggest(value, path, best, pass, now > 2 * qsizetype(most) ? &all : nullptr);
+                if (best.size == 0) return;
                 QList<Spot> chosen{best};
                 if (!all.isEmpty()) {
                     // (The biggest first: a spot's parts are smaller than it,
@@ -291,13 +408,28 @@ QString trimmedText(const QString& text, int most)
                         chosen << s;
                     }
                 }
-                if (chosen.size() == 1) {
-                    value = halvedAt(value, chosen.first().path);
-                } else {
+                QJsonValue next;
+                if (chosen.size() > 1) {
                     QList<const QList<QJsonValue>*> paths;
                     for (const Spot& s : std::as_const(chosen)) paths << &s.path;
-                    value = halvedAll(value, paths);
+                    next = halvedAll(value, paths);
+                    // (Halved past max_chars: the biggest alone, as far as
+                    // it must be.)
+                    if (measured(next, pass < 2) < most) {
+                        chosen = {best};
+                        next = QJsonValue(QJsonValue::Undefined);
+                    }
                 }
+                if (chosen.size() == 1) {
+                    // Cut by as much as is too much, but by no more than
+                    // half of it - a list of records keeps a few, each cut
+                    // inside - the next round going on. (Halved by its count
+                    // of items, a list of seven big items kept three: the
+                    // answer came back at 0.43 of max_chars; and [a nest, 7]
+                    // kept the nest and grew, "… 1 more" for the 7.)
+                    next = shedAt(value, best.path, std::min(now - most, best.size / 2));
+                }
+                value = next;
                 for (const Spot& s : std::as_const(chosen)) {
                     QStringList where;
                     for (const QJsonValue& k : s.path) where << (k.isString() ? k.toString() : QStringLiteral("[]"));
@@ -305,6 +437,10 @@ QString trimmedText(const QString& text, int most)
                     if (!cut.contains(at)) cut << at;
                 }
             }
+        };
+        rounds(0);
+        rounds(1);
+        rounds(2);
         // Still too long: the top's own fields, the biggest first, left out.
         if (value.isObject()) {
             QJsonObject o = value.toObject();

@@ -27,6 +27,7 @@
 #include <QElapsedTimer>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -930,6 +931,120 @@ private slots:
     // rounds that halve every list near the biggest at once while it is
     // far too long - one a round, all of it written out again each round,
     // took 8 s with the window waiting.
+    // Cut near max_chars, whatever its shape, and still JSON: a tree with
+    // few children a node, a few big maps, a nest deeper than max_chars
+    // holds, records, texts, columns of numbers. (Halved, the biggest
+    // first, until it fit: a tree of seven children a node came back at
+    // 0.43 of max_chars, a list of three maps at 0.35; a nest 135 deep cut
+    // as text, no JSON.)
+    void anAnswerIsCutNearMaxChars()
+    {
+        QMap<QString, QJsonValue> shapes;
+        const std::function<QJsonValue(int, int, int)> tree = [&tree](int depth, int at, int wide) -> QJsonValue {
+            if (depth == 0) return QStringLiteral("leaf %1 ").arg(at).repeated(at % 5 + 1);
+            QJsonArray children;
+            for (int i = 0; i < wide; ++i) children.append(tree(depth - 1, at * wide + i, wide));
+            return QJsonObject{{"name", QStringLiteral("node%1").arg(at)}, {"children", children}};
+        };
+        shapes["a tree of 7"] = tree(4, 1, 7);
+        shapes["a tree of 3"] = tree(7, 1, 3);
+        QJsonArray maps;
+        for (int m = 0; m < 3; ++m) {
+            QJsonObject o;
+            for (int k = 0; k < 40; ++k) o.insert(QStringLiteral("field%1").arg(k), QStringLiteral("value %1 ").arg(k).repeated(10));
+            maps.append(o);
+        }
+        shapes["three maps"] = maps;
+        QJsonValue nest = QStringLiteral("the innermost");
+        for (int d = 0; d < 280; ++d) nest = d % 2 ? QJsonValue(QJsonArray{nest, d}) : QJsonValue(QJsonObject{{"child", nest}, {"n", d}});
+        shapes["a nest of 280"] = QJsonObject{{"nest", nest}};
+        QJsonValue lists = QJsonArray{1, 2, 3};
+        for (int d = 0; d < 135; ++d) lists = QJsonArray{lists};
+        shapes["lists 135 deep"] = lists;
+        QJsonArray records;
+        for (int r = 0; r < 200; ++r)
+            records.append(QJsonObject{{"id", r}, {"name", QStringLiteral("record %1").arg(r)}, {"text", QStringLiteral("x").repeated(r * 7 % 300)}});
+        shapes["records"] = QJsonObject{{"records", records}};
+        QJsonArray texts;
+        for (int r = 0; r < 12; ++r) texts.append(QStringLiteral("a long text %1 ").arg(r).repeated(200));
+        shapes["texts"] = QJsonObject{{"texts", texts}};
+        QJsonObject columns;
+        for (int c = 0; c < 4; ++c) {
+            QJsonArray column;
+            for (int i = 0; i < 3000; ++i) column.append(i * 0.001 * (c + 1));
+            columns.insert(QStringLiteral("col%1").arg(c), column);
+        }
+        shapes["columns"] = QJsonObject{{"data", columns}};
+        for (auto it = shapes.cbegin(); it != shapes.cend(); ++it) {
+            const QString text = QString::fromUtf8(it.value().isObject() ? QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact)
+                                                                         : QJsonDocument(it.value().toArray()).toJson(QJsonDocument::Compact));
+            const QJsonObject result{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}};
+            for (const double share : {0.95, 0.7, 0.5, 0.33, 0.2, 0.1, 0.05}) {
+                const int most = std::max(200, int(text.size() * share));
+                const QString cut = qucs_s::mcp::trimmedTo(result, most).value("content").toArray().first().toObject().value("text").toString();
+                const QString what = QStringLiteral("%1 (%2) cut to %3: %4").arg(it.key()).arg(text.size()).arg(most).arg(cut.size());
+                QVERIFY2(cut.size() <= most, qPrintable(what));
+                QVERIFY2(cut.size() >= most * 9 / 10, qPrintable(what + QStringLiteral("\n") + cut.right(300)));
+                QJsonParseError error;
+                const QJsonDocument parsed = QJsonDocument::fromJson(cut.toUtf8(), &error);
+                QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(what + QStringLiteral("\n") + cut.left(300)));
+                // (Its note saying what was cut: room was left for it.)
+                if (parsed.isObject() && share == 0.95)
+                    QVERIFY2(parsed.object().value("trimmed").toString().startsWith(QStringLiteral("to %1 characters or less").arg(most)),
+                             qPrintable(what + QStringLiteral("\n") + parsed.object().value("trimmed").toString()));
+            }
+        }
+    }
+
+    // Answers of random shapes - lists, objects, texts, numbers, as deep
+    // as eight - cut to fractions of themselves and to fixed sizes: never
+    // longer than max_chars, always JSON, and seven tenths of it or more.
+    // (Cut to 10,000, one of 239,039 came back as 31 characters.)
+    void randomAnswersAreCutNearMaxChars()
+    {
+        for (const quint32 seed : {1u, 3u}) {
+            QRandomGenerator rng(seed);
+            const std::function<QJsonValue(int)> make = [&](int depth) -> QJsonValue {
+                const int kind = depth <= 0 ? int(rng.bounded(3)) : int(rng.bounded(6));
+                if (kind == 0) return double(rng.bounded(100000)) / 7;
+                if (kind == 1) return QStringLiteral("t%1λ ").arg(rng.bounded(1000)).repeated(int(rng.bounded(40)));
+                if (kind == 2) return rng.bounded(2) == 1;
+                if (kind < 5) {
+                    QJsonArray a;
+                    const int n = int(rng.bounded(kind == 3 ? 4 : 30));
+                    for (int i = 0; i < n; ++i) a.append(make(depth - 1 - int(rng.bounded(2))));
+                    return a;
+                }
+                QJsonObject o;
+                const int n = int(rng.bounded(rng.bounded(3) == 0 ? 40 : 5));
+                for (int i = 0; i < n; ++i) o.insert(QStringLiteral("k%1").arg(rng.bounded(1000)), make(depth - 1 - int(rng.bounded(2))));
+                return o;
+            };
+            int cuts = 0;
+            for (int sample = 0; sample < 80; ++sample) {
+                QJsonValue v = make(int(rng.bounded(3, 9)));
+                if (!v.isObject() && !v.isArray()) v = QJsonObject{{"v", v}};
+                const QString text = QString::fromUtf8(v.isObject() ? QJsonDocument(v.toObject()).toJson(QJsonDocument::Compact)
+                                                                    : QJsonDocument(v.toArray()).toJson(QJsonDocument::Compact));
+                const QJsonObject result{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}};
+                QList<int> sizes{200, 1000, 10000};
+                for (const double share : {0.9, 0.3, 0.03}) sizes << std::max(200, int(text.size() * share));
+                for (const int most : std::as_const(sizes)) {
+                    if (most >= text.size()) continue;
+                    const QString cut = qucs_s::mcp::trimmedTo(result, most).value("content").toArray().first().toObject().value("text").toString();
+                    const QString what = QStringLiteral("seed %1, answer %2 (%3) cut to %4: %5").arg(seed).arg(sample).arg(text.size()).arg(most).arg(cut.size());
+                    QVERIFY2(cut.size() <= most, qPrintable(what));
+                    QJsonParseError error;
+                    QJsonDocument::fromJson(cut.toUtf8(), &error);
+                    QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(what + QStringLiteral("\n") + cut.left(300)));
+                    QVERIFY2(cut.size() >= most * 7 / 10, qPrintable(what + QStringLiteral("\n") + cut.left(300)));
+                    ++cuts;
+                }
+            }
+            QVERIFY2(cuts > 100, qPrintable(QString::number(cuts)));
+        }
+    }
+
     void aMapOfListsIsCutAtOnce()
     {
         QJsonObject fields;
