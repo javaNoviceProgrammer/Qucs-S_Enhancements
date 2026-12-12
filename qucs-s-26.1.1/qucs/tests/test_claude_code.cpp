@@ -2013,6 +2013,78 @@ private slots:
 #endif
     }
 
+    // A long reply being written: drawn in pieces - each before a paragraph
+    // of plain words, out of code, lists and formulas -, only the last drawn
+    // again as more comes, and all of it the same as the reply drawn whole
+    // (but for the mark of one being written).
+    void aLongReplyIsDrawnInPieces()
+    {
+        ClaudeCodePanel panel, whole;
+        for (ClaudeCodePanel* p : {&panel, &whole}) {
+            p->setDefaultDirectory(fresh("pieces"));
+            p->session()->setProgram("claude");   // (not run)
+            p->resize(440, 700);
+            p->show();
+            QVERIFY(QTest::qWaitForWindowExposed(p));
+        }
+        const auto feed = [](ClaudeCodePanel& p, const QJsonObject& m) { p.session()->handleLine(QJsonDocument(m).toJson(QJsonDocument::Compact)); };
+        feed(panel, {{"type", "stream_event"},
+                     {"event", QJsonObject{{"type", "content_block_start"}, {"content_block", QJsonObject{{"type", "text"}, {"text", ""}}}}}});
+        // Paragraphs, and places no piece may begin at - an empty line in a
+        // fence, a formula, a list; a table's first row -, each after a
+        // paragraph long enough that it would be the next place a piece
+        // began.
+        QString text, along;
+        while (along.size() < 2100) along += QStringLiteral("A paragraph long enough to end a piece, its words on one line. ");
+        const QStringList traps{QStringLiteral("```\nfirst line\n\nWords in the code\n```"),
+                                QStringLiteral("\\begin{align}\na &= b\n\nc &= d\n\\end{align}"),
+                                QStringLiteral("$$\na = b\n\nc = d\n$$"),
+                                QStringLiteral("Name | Value\n--- | ---\nR1 | 1k"),
+                                QStringLiteral("- an item\n\n- another\n\n  More of it")};
+        for (int i = 0; i < 30; ++i) {
+            text += QStringLiteral("Paragraph %1 of a long reply, with **bold** words, `code` and $x^%1$ in it to wrap across the width.\n\n").arg(i);
+            if (i % 5 == 2) text += along + QStringLiteral("\n\n") + traps.at(i / 5 % traps.size()) + QStringLiteral("\n\n");
+        }
+        const auto strip = [](QString dump) {
+            const qsizetype at = dump.lastIndexOf(QLatin1String("\n  "));
+            if (at >= 0 && dump.indexOf(QStringLiteral("▍"), at) >= 0) dump.truncate(at);
+            return dump;
+        };
+        qsizetype sent = 0, checks = 0, latest = 0;
+        while (sent < text.size()) {
+            const qsizetype n = std::min<qsizetype>(137, text.size() - sent);
+            feed(panel, {{"type", "stream_event"},
+                         {"event", QJsonObject{{"type", "content_block_delta"},
+                                               {"delta", QJsonObject{{"type", "text_delta"}, {"text", text.mid(sent, n)}}}}}});
+            sent += n;
+            if ((sent / 137) % 3 != 0 && sent < text.size()) continue;
+            panel.renderNow();
+            latest = panel.renderedFrom();
+            whole.newConversation();
+            feed(whole, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text.left(sent)}}}}}}});
+            whole.renderNow();
+            const QString part = strip(drawn(panel.transcript()->document())), all = drawn(whole.transcript()->document());
+            if (part != all) {
+                const QStringList a = part.split(QLatin1Char('\n')), b = all.split(QLatin1Char('\n'));
+                qsizetype i = 0;
+                while (i < a.size() && i < b.size() && a.at(i) == b.at(i)) ++i;
+                qWarning("at %lld: line %lld\n  in pieces: %s\n  whole:     %s", qint64(sent), qint64(i), qPrintable(a.value(i).left(300)), qPrintable(b.value(i).left(300)));
+            }
+            QVERIFY2(part == all, qPrintable(QString::number(sent)));
+            ++checks;
+        }
+        QVERIFY(checks > 10);
+        // (Drawn from a piece well on: those before it stayed.)
+        QVERIFY2(latest >= 2, qPrintable(QString::number(latest)));
+        // Ended: one reply, drawn whole, as the other.
+        feed(panel, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}}}});
+        panel.renderNow();
+        whole.newConversation();
+        feed(whole, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}}}});
+        whole.renderNow();
+        QCOMPARE(drawn(panel.transcript()->document()), drawn(whole.transcript()->document()));
+    }
+
     void longRepliesMathRendersAtOnce()
     {
         const auto reply = [](ClaudeCodePanel& panel, int from, int n) {

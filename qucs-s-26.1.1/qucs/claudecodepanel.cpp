@@ -34,6 +34,7 @@
 #include <memory>
 #include <QTextImageFormat>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -64,6 +65,7 @@
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QScreen>
 #include <QScrollArea>
@@ -3160,6 +3162,54 @@ void ClaudeCodePanel::renderNow(bool whole)
 }
 
 namespace {
+// A reply being written, drawn in pieces: drawn whole at each of its pieces
+// as it came, a long one kept the panel busy all the while (laid out again
+// from its first line - 38 ms a render at 63 kB, a render each 40 ms).
+// Where a piece may begin: a paragraph of plain words (a letter first, no
+// table's |) after an empty line - not after a table -, outside any code
+// fence, formula or HTML, kPiece characters on at least from where the last
+// began. Such a paragraph is the same drawn on its own, in its own format
+// (renderMarkdown()'s own), as further on in the reply; and the pieces
+// before the last stay drawn as more comes.
+constexpr qsizetype kPiece = 2000;
+QList<qsizetype> replyPieces(const QString& text)
+{
+    QList<qsizetype> cuts;
+    if (text.size() < 2 * kPiece) return cuts;
+    const QList<qucs_s::math::Span> spans = qucs_s::math::findMath(text);
+    const auto inMath = [&spans](qsizetype at) {
+        return std::any_of(spans.cbegin(), spans.cend(), [at](const qucs_s::math::Span& sp) { return sp.start < at && at < sp.start + sp.length; });
+    };
+    bool fenced = false, blank = false, table = false;
+    QChar fence;
+    qsizetype last = 0;
+    for (qsizetype at = 0; at < text.size();) {
+        qsizetype eol = text.indexOf(QLatin1Char('\n'), at);
+        if (eol < 0) eol = text.size();
+        const QStringView line = QStringView(text).mid(at, eol - at);
+        qsizetype lead = 0;
+        while (lead < line.size() && line.at(lead) == QLatin1Char(' ')) ++lead;
+        const QStringView rest = line.mid(lead);
+        if (lead <= 3 && (rest.startsWith(u"```") || rest.startsWith(u"~~~"))) {
+            if (!fenced) fence = rest.at(0);
+            fenced = !fenced || rest.at(0) != fence;
+        } else if (!fenced && lead <= 3 && rest.startsWith(QLatin1Char('<'))) {
+            break;   // (HTML: a block of it may go on past an empty line)
+        } else if (!fenced && blank && !table && lead == 0 && !rest.isEmpty() && rest.at(0).isLetter() && !line.contains(QLatin1Char('|'))
+                   && at - last >= kPiece && !inMath(at)) {
+            const QStringView before = QStringView(text).left(at);
+            if (before.count(u"$$") % 2 == 0 && before.count(u"\\[") == before.count(u"\\]")) {
+                cuts << at;
+                last = at;
+            }
+        }
+        blank = rest.trimmed().isEmpty();
+        if (!blank) table = line.contains(QLatin1Char('|'));   // (the paragraph after a table has no margins of its own)
+        at = eol + 1;
+    }
+    return cuts;
+}
+
 // A local image's file as it is: changed when written again.
 QByteArray imageStamp(const QString& file)
 {
@@ -3200,9 +3250,28 @@ QByteArray ClaudeCodePanel::partKey(qsizetype from, qsizetype to, bool captioned
     return key;
 }
 
+QByteArray ClaudeCodePanel::pieceKey(qsizetype index, qsizetype from, qsizetype to, bool captioned) const
+{
+    QByteArray key;
+    QDataStream s(&key, QIODevice::WriteOnly);
+    const Entry& e = a_entries.at(index);
+    s << qint64(-1) << qint64(index) << qint64(from) << captioned << e.text.mid(from, to < 0 ? -1 : to - from) << (to < 0 && e.streaming);
+    return key;
+}
+
 void ClaudeCodePanel::render(bool whole)
 {
     a_renderTimer->stop();
+    // A slow render, the next one as long after it as twice what it took (at
+    // most 0.2 s): the panel, and the window, answer meanwhile. (A reply in
+    // one long code block, which is not drawn in pieces, took the whole of
+    // each 40 ms between renders as it grew.)
+    QElapsedTimer clock;
+    clock.start();
+    const auto paced = qScopeGuard([this, &clock] {
+        const qint64 spent = clock.elapsed();
+        a_renderTimer->setInterval(spent > 25 ? int(std::min<qint64>(spent * 2, 200)) : 40);
+    });
     static_cast<TranscriptView*>(a_view)->showPromptDates(promptDatesShown(), promptDateFont(a_view->font()), colours(drawingPalette()).muted);
     QScrollBar* bar = a_view->verticalScrollBar();
     const int keep = bar->value();
@@ -3216,13 +3285,31 @@ void ClaudeCodePanel::render(bool whole)
     // laid out four times over as the bar went and came back: 0.26 s a
     // render at 40 replies, 0.72 s at 120, the panel busy all the while.)
     QList<std::pair<qsizetype, qsizetype>> parts;
+    QList<std::pair<qsizetype, qsizetype>> pieces;   // (of a reply being written: its text's, else {0, -1})
     QList<QByteArray> keys;
     bool captioned = false;
     for (qsizetype i = 0; i < a_entries.size();) {
+        if (a_entries.at(i).kind == Entry::Claude && a_entries.at(i).streaming) {
+            const QList<qsizetype> cuts = replyPieces(a_entries.at(i).text);
+            if (!cuts.isEmpty()) {
+                qsizetype at = 0;
+                for (qsizetype k = 0; k <= cuts.size(); ++k) {
+                    const qsizetype to = k < cuts.size() ? cuts.at(k) : -1;
+                    parts.append({i, i + 1});
+                    pieces.append({at, to});
+                    keys.append(pieceKey(i, at, to, captioned));
+                    captioned = true;
+                    at = to;
+                }
+                ++i;
+                continue;
+            }
+        }
         qsizetype j = i + 1;
         if (a_entries.at(i).kind == Entry::Tool)
             while (j < a_entries.size() && a_entries.at(j).kind == Entry::Tool) ++j;
         parts.append({i, j});
+        pieces.append({0, -1});
         keys.append(partKey(i, j, captioned));
         // (As renderEntry() and renderCaption() leave it.)
         if (a_entries.at(i).kind == Entry::You) captioned = false;
@@ -3313,6 +3400,8 @@ void ClaudeCodePanel::render(bool whole)
                 const int partAt = c.position();
                 a_drawn.append({keys.at(k), partAt, c.blockFormat(), c.blockCharFormat()});
                 if (a_entries.at(from).kind == Entry::Tool) renderTools(c, from, to, captioned);
+                else if (pieces.at(k).first != 0 || pieces.at(k).second >= 0)
+                    renderReply(c, a_entries.at(from), captioned, pieces.at(k).first, pieces.at(k).second);
                 else renderEntry(c, a_entries.at(from), captioned, from);
                 // Whatever part it is, a reply or a tool's output or a prompt.
                 // (Here, before the next part's place is taken. The mark of a
@@ -3494,7 +3583,6 @@ void ClaudeCodePanel::renderEntry(QTextCursor& c, const Entry& e, bool& captione
     muted.setFont(small);
     muted.setForeground(col.muted);
 
-    const auto claudeCaption = [&] { renderCaption(c, captioned); };
 
     switch (e.kind) {
     case Entry::You: {
@@ -3579,21 +3667,9 @@ void ClaudeCodePanel::renderEntry(QTextCursor& c, const Entry& e, bool& captione
         leaveFrame(c);
         break;
     }
-    case Entry::Claude: {
-        claudeCaption();
-        QTextBlockFormat f;
-        f.setTopMargin(2);
-        startBlock(c, f);
-        renderMarkdown(c, e.text);
-        if (e.streaming && !a_exporting) {
-            QTextCharFormat cursor = plain;
-            cursor.setForeground(col.accent);
-            cursor.setProperty(kWorksTheView, true);
-            a_replyMark = c.position();
-            c.insertText(QStringLiteral(" ▍"), cursor);
-        }
+    case Entry::Claude:
+        renderReply(c, e, captioned);
         break;
-    }
     case Entry::Tool:
         break;   // (renderTools())
     case Entry::Note: {
@@ -3635,6 +3711,28 @@ void ClaudeCodePanel::renderEntry(QTextCursor& c, const Entry& e, bool& captione
         }
         break;
     }
+    }
+}
+
+void ClaudeCodePanel::renderReply(QTextCursor& c, const Entry& e, bool& captioned, qsizetype from, qsizetype to)
+{
+    if (from == 0) {
+        renderCaption(c, captioned);
+        QTextBlockFormat f;
+        f.setTopMargin(2);
+        startBlock(c, f);
+        renderMarkdown(c, to < 0 ? e.text : e.text.left(to));
+    } else {
+        startBlock(c, QTextBlockFormat());
+        renderMarkdown(c, e.text.mid(from, to < 0 ? -1 : to - from), true);
+    }
+    if (to < 0 && e.streaming && !a_exporting) {
+        QTextCharFormat cursor;
+        cursor.setFont(a_view->font());
+        cursor.setForeground(colours(drawingPalette()).accent);
+        cursor.setProperty(kWorksTheView, true);
+        a_replyMark = c.position();
+        c.insertText(QStringLiteral(" ▍"), cursor);
     }
 }
 
@@ -3926,7 +4024,7 @@ qucs_s::math::Typeset ClaudeCodePanel::typesetMath(const QString& tex, const QFo
     return t;
 }
 
-void ClaudeCodePanel::renderMarkdown(QTextCursor& c, const QString& text)
+void ClaudeCodePanel::renderMarkdown(QTextCursor& c, const QString& text, bool own)
 {
     const Colours col = colours(drawingPalette());
     const QFont base = a_view->font();
@@ -3973,7 +4071,10 @@ void ClaudeCodePanel::renderMarkdown(QTextCursor& c, const QString& text)
     if (!beyondMargins.nonBreakableLines()) beyondMargins.clearProperty(QTextFormat::BlockNonBreakableLines);
     QTextCursor first(target->findBlock(from));
     const qreal above = first.blockFormat().topMargin();
-    if (doc.begin().textList() == nullptr && !beyondMargins.isEmpty()) {
+    if (own) {
+        first.setBlockFormat(opening);
+        first.setBlockCharFormat(doc.begin().charFormat());
+    } else if (doc.begin().textList() == nullptr && !beyondMargins.isEmpty()) {
         opening.setTopMargin(above);
         first.setBlockFormat(opening);
     } else if (first.block().length() == 1) {
