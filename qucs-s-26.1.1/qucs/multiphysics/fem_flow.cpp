@@ -4,7 +4,9 @@
  *                ∇·u = 0, on Taylor-Hood elements (the velocity quadratic,
  *                the pressure linear) by Newton's method - in the plane or
  *                about an axis; walls (moving too), inlets, outlets, slip,
- *                volume forces and fans by their curves
+ *                volume forces and fans by their curves; a turbulent flow's
+ *                mean by k-ε and wall functions, the mean flow and k-ε
+ *                solved in turn by steps of pseudo-time
  *
  * This file is part of Qucs-S.
  *
@@ -62,7 +64,13 @@ struct Condition {
     Kind kind = None;
     int feature = -1;    // its feature (globals)
     Expression a, b;     // Wall: uw, vw (invalid: at rest); Normal: U0; Velocity: u0, v0; Pressure, Outlet: p0
+    Expression ti, tl;   // an inlet's turbulence intensity and length scale (k-ε)
 };
+
+/// The standard k-ε model's constants (Launder and Spalding), and the log
+/// law's: κ, B, and where it meets the viscous sublayer (y+ 11.06).
+constexpr double Cmu = 0.09, C1e = 1.44, C2e = 1.92, SigmaK = 1.0, SigmaE = 1.3;
+constexpr double Kappa = 0.41, LogB = 5.2, YPlusLow = 11.06;
 
 /// A feature whose boundaries have globals: the flow through an inlet, an
 /// outlet or a fan, the force on a wall.
@@ -94,6 +102,7 @@ struct FlowEdge {
     int edge = -1;
     int tri = -1;
     bool interior = false;
+    double delta = 0;   ///< a turbulent flow's wall: its wall function's distance δw (half its cell's height, m)
 };
 
 class FlowProblem : public Problem
@@ -141,6 +150,25 @@ private:
     /// The volume flow through a feature's boundaries (m³/s) along its own
     /// sense: into an inlet, out of an outlet, along a fan's direction.
     double flowThrough(int feature) const;
+    /// Newton's method at the whole inertia - from where it starts by its
+    /// share's steps where it does not converge (said in the log).
+    bool momentum(double mass, const std::vector<double>* history, const SolveOptions& o, QString* error);
+    /// A turbulent flow's wall at a point: its friction ρ uτ/u+ (the
+    /// traction ρ uτ/u+ u_t on the fluid against its slip) of its
+    /// relative tangential velocity \a ut there, k, ρ, µ and δw.
+    static double wallFriction(double ut, double k, double rho, double mu, double delta);
+    /// k-ε at the mean flow as it stands: one step of pseudo-time (\a slow,
+    /// the CFL number's inverse, over each point's eddies' own time), k and
+    /// ε together by Newton's method - linear elements on the corners,
+    /// streamline upwinded (SUPG); their largest move over their largest in
+    /// \a change.
+    bool turbulence(double mass, const std::vector<double>* history, double slow, double* change, QString* error);
+    /// The eddies' viscosity at the nodes, ρ Cµ k²/ε (the middles' their
+    /// ends' mean, as k's and ε's).
+    void eddyViscosity();
+    static double eddies(double rho, double mu, double k, double ep, double S2);
+    /// The flow's scale of speed: the largest its boundaries give, else 1 m/s.
+    double speedScale() const;
 
     bool a_converged = true;
     bool a_inertia = true;
@@ -157,6 +185,14 @@ private:
     std::vector<std::vector<std::pair<Expression, Expression>>> a_force;   // by domain
     std::vector<std::array<Expression, 3>> a_init;   // by domain: u0, v0, p0
     double a_size = 1;                      // the flow's extent (m), for its scales
+    double a_meanRate = 0;                  // its eddies' rate, max(ε/k, √Cµ S), over the flow
+    // Turbulence (k-ε): k, ε and µt the field's components 3 to 5; each
+    // domain's k0 and ε0 (invalid: from the flow's scales); its turns.
+    bool a_turbulent = false;
+    int a_turns = 300;
+    double a_turnTolerance = 1e-4;
+    std::vector<std::array<Expression, 2>> a_initTurbulence;
+    int components() const { return a_turbulent ? 6 : 3; }
 
     std::vector<int> a_eq;                  // by value: its equation, -1 none, -3 fixed
     std::vector<int> a_fixedBy;             // by value: the condition's feature that fixes it (-2 the axis, -3 a held pressure)
@@ -189,7 +225,15 @@ bool FlowProblem::setup(QString* error)
         return false;
     }
     a_inertia = a_node->flag(QStringLiteral("inertia"));
+    a_turbulent = a_node->text(QStringLiteral("turbulence")) == QLatin1String("kepsilon");
+    a_turns = std::max(1, a_node->integer(QStringLiteral("turns")));
     QString why;
+    if (a_turbulent) {
+        const std::optional<double> tol = evaluateConstant(a_node->text(QStringLiteral("turbtol")), a_s.parameters().scope, Dim(), &why);
+        if (!tol || !(*tol > 0)) problem(tr("%1: its turns' tolerance: %2").arg(a_node->name(), tol ? tr("it must be more than 0") : why));
+        else a_turnTolerance = *tol;
+        why.clear();
+    }
     const QVector<int> domains = resolveSelection(topo, model, Level::Domain, a_node->selection(), &why);
     if (!why.isEmpty()) problem(tr("%1: %2").arg(a_node->name(), why));
     const std::size_t nd = topo.domains.size(), nb = topo.boundaries.size();
@@ -209,6 +253,7 @@ bool FlowProblem::setup(QString* error)
     a_mu.assign(nd, Expression());
     a_force.assign(nd, {});
     a_init.assign(nd, {});
+    a_initTurbulence.assign(nd, {});
     a_conditions.assign(nb, Condition());
     a_fanOf.assign(nb, -1);
     a_features.clear();
@@ -276,6 +321,14 @@ bool FlowProblem::setup(QString* error)
             const char* keys[3] = {"u0", "v0", "p0"};
             for (int c = 0; c < 3; ++c) e[std::size_t(c)] = compile(feature.text(QString::fromLatin1(keys[c])), feature, QString::fromLatin1(keys[c]), false);
             for (int d : picked) a_init[std::size_t(d)] = e;
+            if (a_turbulent) {
+                std::array<Expression, 2> ke;
+                const char* turb[2] = {"k0", "ep0"};
+                for (int c = 0; c < 2; ++c)
+                    if (!feature.text(QString::fromLatin1(turb[c])).trimmed().isEmpty())
+                        ke[std::size_t(c)] = compile(feature.text(QString::fromLatin1(turb[c])), feature, QString::fromLatin1(turb[c]), false);
+                for (int d : picked) a_initTurbulence[std::size_t(d)] = ke;
+            }
             continue;
         }
         if (t == QLatin1String("flow/force")) {
@@ -309,6 +362,13 @@ bool FlowProblem::setup(QString* error)
             } else {
                 c.kind = Condition::Normal;
                 c.a = compile(feature.text(QStringLiteral("U0")), feature, QStringLiteral("U0"), false);
+            }
+            if (a_turbulent) {
+                c.ti = compile(feature.text(QStringLiteral("IT")), feature, QStringLiteral("IT"), false);
+                c.tl = compile(feature.text(QStringLiteral("LT")), feature, QStringLiteral("LT"), false);
+                for (const Expression* e : {&c.ti, &c.tl})
+                    if (e->isValid() && e->isConstant() && !(e->constant() > 0))
+                        problem(tr("%1: its turbulence %2 must be more than 0").arg(feature.name(), e == &c.ti ? tr("intensity") : tr("length scale")));
             }
         } else if (t == QLatin1String("flow/outlet")) {
             c.kind = Condition::Outlet;
@@ -461,6 +521,27 @@ bool FlowProblem::setup(QString* error)
             fan.band.emplace_back(t, chi);
         }
     }
+    // A turbulent flow's walls: its wall functions on the edge of the flow,
+    // their δw half the height of each wall's cell (the log layer's first
+    // point - its mesh not resolving the viscous sublayer).
+    if (a_turbulent)
+        for (FlowEdge& fe : a_edges) {
+            const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+            if (a_conditions[std::size_t(me.boundary)].kind != Condition::Wall) continue;
+            if (fe.interior) {
+                problem(tr("%1: boundary %2 is a thin wall (the fluid on both sides) - a turbulent flow's walls are on its edge")
+                            .arg(a_node->name())
+                            .arg(me.boundary + 1));
+                break;
+            }
+            const std::array<int, 3>& tv = mesh.triangles[std::size_t(fe.tri)];
+            const QPointF a = mesh.nodes[std::size_t(tv[0])] * scale, b = mesh.nodes[std::size_t(tv[1])] * scale,
+                          c = mesh.nodes[std::size_t(tv[2])] * scale;
+            const double area = 0.5 * std::abs((b.x() - a.x()) * (c.y() - a.y()) - (c.x() - a.x()) * (b.y() - a.y()));
+            const QPointF ea = mesh.nodes[std::size_t(me.a)] * scale, eb = mesh.nodes[std::size_t(me.b)] * scale;
+            const double len = std::hypot(eb.x() - ea.x(), eb.y() - ea.y());
+            fe.delta = len > 0 ? area / len : 0.0;
+        }
     // Each domain's ρ and µ: its Fluid Properties', or its material's.
     a_varies = false;
     for (int d = 0; d < int(nd); ++d) {
@@ -570,10 +651,13 @@ bool FlowProblem::setup(QString* error)
         }
     }
     const int extras = int(a_extraNode.size());
-    f.values.resize(std::size_t(3 * N + extras), 0.0);
+    // (A turbulent flow's k, ε and µt after u, v and p - it has no thin
+    // walls, its values no extras after them.)
+    const std::size_t all = std::size_t(components()) * std::size_t(N) + std::size_t(extras);
+    f.values.resize(all, 0.0);
     f.sides = extras > 0 ? std::make_shared<const std::vector<int>>(a_split) : nullptr;
-    a_eq.assign(std::size_t(3 * N + extras), -1);
-    a_fixedBy.assign(std::size_t(3 * N + extras), -1);
+    a_eq.assign(all, -1);
+    a_fixedBy.assign(all, -1);
     for (int e = 0; e < extras; ++e) a_eq[std::size_t(3 * N + e)] = 0;
     for (int t = 0; t < sp.elements(); ++t) {
         if (!fluid(t)) continue;
@@ -584,7 +668,7 @@ bool FlowProblem::setup(QString* error)
     // Fixed by priority: a slip's (or the axis') component, then an inlet's
     // velocity, then a moving wall's, then a wall's at rest - a corner where
     // a wall meets an inlet is at rest.
-    std::vector<int> priority(std::size_t(3 * N), 0);
+    std::vector<int> priority(std::size_t(components() * N), 0);
     auto fix = [&](int c, int dof, int level, int by) {
         const std::size_t v = at(c, dof);
         // (Of two at one priority the later feature's: a thin wall's ends
@@ -625,6 +709,18 @@ bool FlowProblem::setup(QString* error)
             // (A wall at rest over a moving one where they meet: a lid's
             // corners still.)
             const int level = c.a.isValid() || c.b.isValid() ? 3 : 4;
+            // A turbulent flow's: no flow through it, the fluid slipping
+            // along it (its friction the wall function's) - its normal
+            // component fixed where it is along x or y, else held by a
+            // penalty, as a slip's.
+            if (a_turbulent) {
+                for (int dof : ed) {
+                    if (dof < 0) continue;
+                    if (a_alignedX[b]) fix(0, dof, level, c.feature);
+                    else if (a_alignedY[b]) fix(1, dof, level, c.feature);
+                }
+                break;
+            }
             for (int dof : ed)
                 if (dof >= 0) {
                     fix(0, dof, level, c.feature);
@@ -767,6 +863,123 @@ void FlowProblem::initialize()
     for (std::size_t e = 0; e < a_extraNode.size(); ++e) f.values[std::size_t(3 * sp.size()) + e] = f.values[at(2, a_extraNode[e])];
     dirichletValues();
     pressureBetween();
+    if (!a_turbulent) return;
+    // k and ε on the corners: as given, else 5 % turbulence of the flow's
+    // speed and its eddies ten times as viscous as the fluid.
+    const double U = speedScale();
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int d = mesh.domain[std::size_t(t)];
+        if (d < 0 || !f.domains[std::size_t(d)]) continue;
+        const std::array<Expression, 2>& ke = a_initTurbulence[std::size_t(d)];
+        for (int c = 0; c < 3; ++c) {
+            const int dof = sp.dofs(t)[c];
+            const QPointF p = sp.point(dof);
+            double rho = evalAt(a_rho[std::size_t(d)], p), mu = evalAt(a_mu[std::size_t(d)], p);
+            if (!(rho > 0)) rho = 1.204;
+            if (!(mu > 0)) mu = 1.814e-5;
+            const double k = ke[0].isValid() ? evalAt(ke[0], p) : 1.5 * (0.05 * U) * (0.05 * U);
+            const double ep = ke[1].isValid() ? evalAt(ke[1], p) : rho * Cmu * k * k / (10 * mu);
+            f.values[at(3, dof)] = std::max(k, 0.0);
+            f.values[at(4, dof)] = std::max(ep, 0.0);
+        }
+    }
+    eddyViscosity();
+}
+
+double FlowProblem::speedScale() const
+{
+    const Field& f = field();
+    const int N = n();
+    double U = 0;
+    for (int dof = 0; dof < N; ++dof)
+        if (a_eq[at(0, dof)] == -3 || a_eq[at(1, dof)] == -3) U = std::max(U, std::hypot(f.values[at(0, dof)], f.values[at(1, dof)]));
+    return U > 0 ? U : 1.0;
+}
+
+double FlowProblem::eddies(double rho, double mu, double k, double ep, double S2)
+{
+    // µt = ρ Cµ k T, the eddies' time T = k/ε no longer than Durbin's
+    // realizable 0.6/(√3 Cµ S) (S² = 2 SijSij): k's production then no more
+    // than 0.35 S k - its step's growth bounded. Unbounded, µt S² = ρ Cµ
+    // k² S²/ε ran k up where ε was yet small, and the turns never settled
+    // (a channel's wall shear five times its own). The log layer's k/ε S,
+    // 1/√Cµ = 3.3, is under the bound's 3.85.
+    if (!(k > 0)) return 0.0;
+    double T = ep > 0 ? k / ep : std::numeric_limits<double>::infinity();
+    if (S2 > 0) T = std::min(T, 0.6 / (std::sqrt(3.0) * Cmu * std::sqrt(S2)));
+    // (Bounded too: 10⁶ times the fluid's, where neither bounds it.)
+    return std::min(rho * Cmu * k * T, 1e6 * mu);
+}
+
+void FlowProblem::eddyViscosity()
+{
+    Field& f = field();
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    const bool axi = a_s.axisymmetric();
+    PointEvaluator ev(a_s);
+    const double corner[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+    // Each corner's shear rate, its elements' mean.
+    std::vector<double> shear(std::size_t(n()), 0.0), count(std::size_t(n()), 0.0);
+    double rateSum = 0, areaSum = 0;
+    // (No slower than its crossing at its fastest - a flow at rest, its
+    // eddies and shear yet none, leapt to a laminar flow's speed.)
+    double fastest = speedScale();
+    for (int dof = 0; dof < n(); ++dof) fastest = std::max(fastest, std::hypot(f.values[at(0, dof)], f.values[at(1, dof)]));
+    const double floorRate = fastest / a_size;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int d = mesh.domain[std::size_t(t)];
+        if (d < 0 || !f.domains[std::size_t(d)]) continue;
+        const int* dofs = sp.dofs(t);
+        Shape s2;
+        double gx[6], gy[6];
+        for (int c = 0; c < 3; ++c) {
+            shapeAt(2, corner[c][0], corner[c][1], s2);
+            const Space::Map mp = sp.map(t, corner[c][0], corner[c][1]);
+            double ux = 0, uy = 0, vx = 0, vy = 0;
+            for (int i = 0; i < 6; ++i) {
+                Space::gradient(mp, s2.dxi[i], s2.deta[i], gx[i], gy[i]);
+                ux += gx[i] * f.values[at(0, dofs[i])];
+                uy += gy[i] * f.values[at(0, dofs[i])];
+                vx += gx[i] * f.values[at(1, dofs[i])];
+                vy += gy[i] * f.values[at(1, dofs[i])];
+            }
+            const double r = mp.x.x(), inv = axi && r > 0 ? f.values[at(0, dofs[c])] / r : 0.0;
+            const double S2 = 2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx) + 2 * inv * inv;
+            if (!std::isfinite(S2)) continue;
+            shear[std::size_t(dofs[c])] += S2;
+            count[std::size_t(dofs[c])] += 1;
+        }
+    }
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int d = mesh.domain[std::size_t(t)];
+        if (d < 0 || !f.domains[std::size_t(d)]) continue;
+        const Expression& er = a_rho[std::size_t(d)];
+        const Expression& em = a_mu[std::size_t(d)];
+        const int* dofs = sp.dofs(t);
+        for (int c = 0; c < 3; ++c) {
+            double rho = er.isConstant() ? er.constant() : NaN, mu = em.isConstant() ? em.constant() : NaN;
+            if (!er.isConstant() || !em.isConstant()) {
+                ev.moveTo(t, corner[c][0], corner[c][1]);
+                if (!er.isConstant()) rho = ev.eval(er);
+                if (!em.isConstant()) mu = ev.eval(em);
+            }
+            if (!(rho > 0)) rho = 1.204;
+            if (!(mu > 0)) mu = 1.814e-5;
+            const std::size_t dof = std::size_t(dofs[c]);
+            const double S2 = count[dof] > 0 ? shear[dof] / count[dof] : 0.0, k = f.values[at(3, dofs[c])], ep = f.values[at(4, dofs[c])];
+            const double next = eddies(rho, mu, k, ep, S2);
+            const double third = std::abs(sp.map(t, 1.0 / 3, 1.0 / 3).det) / 6;
+            rateSum += third * std::max({k > 0 && ep > 0 ? ep / k : 0.0, std::sqrt(Cmu * S2), floorRate});
+            areaSum += third;
+            f.values[at(5, dofs[c])] = next;
+        }
+        for (int k = 0; k < 3; ++k) {
+            for (int c = 3; c < 6; ++c)
+                f.values[at(c, dofs[3 + k])] = 0.5 * (f.values[at(c, dofs[k])] + f.values[at(c, dofs[(k + 1) % 3])]);
+        }
+    }
+    a_meanRate = areaSum > 0 ? rateSum / areaSum : floorRate;
 }
 
 void FlowProblem::dirichletValues()
@@ -939,10 +1152,11 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 gi[6 + i] = at(1, dofs[i]);
             }
             for (int k = 0; k < 3; ++k) gi[12 + k] = pressureAt(t, k);
-            double U[6], V[6], P[3], HU[6] = {}, HV[6] = {};
+            double U[6], V[6], P[3], HU[6] = {}, HV[6] = {}, MUT[6] = {};
             for (int i = 0; i < 6; ++i) {
                 U[i] = f.values[gi[i]];
                 V[i] = f.values[gi[6 + i]];
+                if (a_turbulent) MUT[i] = f.values[at(5, dofs[i])];
                 if (history && mass > 0) {
                     HU[i] = (*history)[gi[i]];
                     HV[i] = (*history)[gi[6 + i]];
@@ -965,8 +1179,9 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 const double w = q[2] * std::abs(m.det) * a_s.weight(m.x);
                 for (int i = 0; i < 6; ++i) Space::gradient(m, s2.dxi[i], s2.deta[i], gx[i], gy[i]);
                 for (int k = 0; k < 3; ++k) Space::gradient(m, s1.dxi[k], s1.deta[k], qx[k], qy[k]);
-                double u = 0, v = 0, ux = 0, uy = 0, vx = 0, vy = 0, p = 0, hu = 0, hv = 0;
+                double u = 0, v = 0, ux = 0, uy = 0, vx = 0, vy = 0, p = 0, hu = 0, hv = 0, mut = 0;
                 for (int i = 0; i < 6; ++i) {
+                    mut += s2.n[i] * MUT[i];
                     u += s2.n[i] * U[i];
                     v += s2.n[i] * V[i];
                     ux += gx[i] * U[i];
@@ -996,8 +1211,17 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 const double mx = mass > 0 ? rho * (mass * u - hu) : 0.0, my = mass > 0 ? rho * (mass * v - hv) : 0.0;
                 const double inv = axi && r > 0 ? 1 / r : 0.0;
                 const double div = ux + vy + u * inv;
+                // A turbulent flow's viscous stress (µ + µt)(∇u + ∇uᵀ) - its
+                // viscosity varying, the Laplacian's form not the same (2ρk/3
+                // in the pressure). µt as it stands: k-ε's, the turn's.
+                const double me = mu + std::max(mut, 0.0);
                 for (int i = 0; i < 6; ++i) {
                     const double Ni = s2.n[i];
+                    if (a_turbulent) {
+                        R[i] += w * ((mx + cx - fx) * Ni + me * (2 * ux * gx[i] + (uy + vx) * gy[i]) - p * gx[i] + (2 * me * u * inv * inv - p * inv) * Ni);
+                        R[6 + i] += w * ((my + cy - fy) * Ni + me * ((uy + vx) * gx[i] + 2 * vy * gy[i]) - p * gy[i]);
+                        continue;
+                    }
                     R[i] += w * ((mx + cx - fx) * Ni + mu * (ux * gx[i] + uy * gy[i]) - p * gx[i] + (mu * u * inv * inv - p * inv) * Ni);
                     R[6 + i] += w * ((my + cy - fy) * Ni + mu * (vx * gx[i] + vy * gy[i]) - p * gy[i]);
                 }
@@ -1007,6 +1231,14 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                     const double Ni = s2.n[i];
                     for (int j = 0; j < 6; ++j) {
                         const double Nj = s2.n[j];
+                        if (a_turbulent) {
+                            const double base = rho * mass * Ni * Nj + ri * Ni * (u * gx[j] + v * gy[j]);
+                            K[i * 15 + j] += w * (base + ri * Ni * Nj * ux + me * (2 * gx[i] * gx[j] + gy[i] * gy[j]) + 2 * me * Ni * Nj * inv * inv);
+                            K[i * 15 + 6 + j] += w * (ri * Ni * Nj * uy + me * gy[i] * gx[j]);
+                            K[(6 + i) * 15 + j] += w * (ri * Ni * Nj * vx + me * gx[i] * gy[j]);
+                            K[(6 + i) * 15 + 6 + j] += w * (base + ri * Ni * Nj * vy + me * (gx[i] * gx[j] + 2 * gy[i] * gy[j]));
+                            continue;
+                        }
                         const double base = rho * mass * Ni * Nj + mu * (gx[i] * gx[j] + gy[i] * gy[j]) + ri * Ni * (u * gx[j] + v * gy[j]);
                         K[i * 15 + j] += w * (base + ri * Ni * Nj * ux + mu * Ni * Nj * inv * inv);
                         K[i * 15 + 6 + j] += w * ri * Ni * Nj * uy;
@@ -1058,8 +1290,11 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
         const int interiorFan = fe.interior ? a_fanOf[b] : -1;
         const bool pressure = !fe.interior && (c.kind == Condition::Outlet || c.kind == Condition::Pressure);
         const bool edgeFan = !fe.interior && c.kind == Condition::Fan;
-        const bool slip = !fe.interior && c.kind == Condition::Symmetry && !a_alignedX[b] && !a_alignedY[b] && !a_axis[b];
-        if (!pressure && !edgeFan && interiorFan < 0 && !slip) continue;
+        // (A turbulent flow's wall slips too - against its wall function's
+        // friction.)
+        const bool wallFn = a_turbulent && !fe.interior && c.kind == Condition::Wall && fe.delta > 0;
+        const bool slip = !fe.interior && (c.kind == Condition::Symmetry || wallFn) && !a_alignedX[b] && !a_alignedY[b] && !a_axis[b];
+        if (!pressure && !edgeFan && interiorFan < 0 && !slip && !wallFn) continue;
         const Expression& erho = a_rho[std::size_t(mesh.domain[std::size_t(fe.tri)])];
         const Fan* fan = interiorFan >= 0 ? &a_fans[std::size_t(interiorFan)] : edgeFan ? &a_fans[std::size_t(a_features[std::size_t(c.feature)].fan)] : nullptr;
         const int fanIndex = fan ? int(fan - a_fans.data()) : -1;
@@ -1167,6 +1402,45 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                         if (C) (*C)(row, fanIndex) += w * nfc * Ne[i];
                     }
                 }
+            }
+            // A wall function: the traction ρ uτ/u+ u_t against the fluid's
+            // slip along the wall (relative to a moving one), uτ and u+ as
+            // they stand (Newton's Jacobian with them held).
+            if (wallFn) {
+                double uq[2] = {0, 0}, kq = 0;
+                for (int i = 0; i < 3; ++i) {
+                    for (int comp = 0; comp < 2; ++comp) uq[comp] += Ne[i] * f.values[at(comp, ed[std::size_t(i)])];
+                    kq += Ne[i] * f.values[at(3, ed[std::size_t(i)])];
+                }
+                if (c.a.isValid() || c.b.isValid()) {
+                    ev.moveTo(fe.tri, xi, eta);
+                    if (c.a.isValid()) uq[0] -= ev.eval(c.a);
+                    if (c.b.isValid()) uq[1] -= ev.eval(c.b);
+                }
+                const double n2[2] = {nrm.x(), nrm.y()};
+                const double un = uq[0] * n2[0] + uq[1] * n2[1];
+                const double ut[2] = {uq[0] - un * n2[0], uq[1] - un * n2[1]};
+                const Expression& em = a_mu[std::size_t(mesh.domain[std::size_t(fe.tri)])];
+                double rho = erho.isConstant() ? erho.constant() : NaN, mu = em.isConstant() ? em.constant() : NaN;
+                if (!erho.isConstant() || !em.isConstant()) {
+                    ev.moveTo(fe.tri, xi, eta);
+                    if (!erho.isConstant()) rho = ev.eval(erho);
+                    if (!em.isConstant()) mu = ev.eval(em);
+                }
+                const double cf = std::isfinite(rho) && std::isfinite(mu) ? wallFriction(std::hypot(ut[0], ut[1]), kq, rho, mu, fe.delta) : 0.0;
+                for (int i = 0; i < 3; ++i)
+                    for (int ci = 0; ci < 2; ++ci) {
+                        const std::size_t v = at(ci, ed[std::size_t(i)]);
+                        add(v, w * cf * ut[ci] * Ne[i]);
+                        const int row = a_eq[v];
+                        if (!trip || row < 0) continue;
+                        for (int j = 0; j < 3; ++j)
+                            for (int cj = 0; cj < 2; ++cj) {
+                                const int col = a_eq[at(cj, ed[std::size_t(j)])];
+                                if (col < 0) continue;
+                                trip->emplace_back(row, col, w * cf * ((ci == cj ? 1.0 : 0.0) - n2[ci] * n2[cj]) * Ne[i] * Ne[j]);
+                            }
+                    }
             }
             if (slip) {
                 double un = 0;
@@ -1336,6 +1610,364 @@ bool FlowProblem::newton(double mass, const std::vector<double>* history, double
     return false;
 }
 
+bool FlowProblem::momentum(double mass, const std::vector<double>* history, const SolveOptions& o, QString* error)
+{
+    Field& f = field();
+    const std::vector<double> start = f.values;
+    QString why;
+    if (newton(mass, history, 1.0, o.maxIterations, o.tolerance, &why)) return true;
+    if (why == tr("cancelled") || !a_inertia || !why.contains(QLatin1String("did not converge"))) {
+        *error = why;
+        return false;
+    }
+    // From where it started, its inertia brought in by steps.
+    f.values = start;
+    for (double share : {0.1, 0.3, 0.6, 1.0}) {
+        if (!newton(mass, history, share, o.maxIterations, o.tolerance, &why)) {
+            a_converged = false;
+            a_s.log << tr("Warning: %1").arg(why);
+            *error = why;
+            return false;
+        }
+    }
+    a_s.log << tr("%1: its inertia brought in by steps (Newton's method from rest did not converge)").arg(a_node->name());
+    return true;
+}
+
+double FlowProblem::wallFriction(double ut, double k, double rho, double mu, double delta)
+{
+    // uτ from k (the log layer's equilibrium, k = uτ²/√Cµ) - at least the
+    // viscous sublayer's at the slip, √(ν u_t/δw), where k is yet nought;
+    // δw+ no less than where the log law meets the sublayer.
+    const double nu = mu / rho;
+    const double utau = std::max(std::pow(Cmu, 0.25) * std::sqrt(std::max(k, 0.0)), std::sqrt(nu * std::max(ut, 0.0) / delta));
+    const double plus = std::max(utau * delta / nu, YPlusLow);
+    return rho * utau / (std::log(plus) / Kappa + LogB);
+}
+
+bool FlowProblem::turbulence(double mass, const std::vector<double>* history, double slow, double* change, QString* error)
+{
+    Field& f = field();
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    const bool axi = a_s.axisymmetric();
+    const int N = n();
+    // Its unknowns: k and ε on the flow's corners.
+    std::vector<int> index(std::size_t(N), -1);
+    int m = 0;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int d = mesh.domain[std::size_t(t)];
+        if (d < 0 || !f.domains[std::size_t(d)]) continue;
+        for (int c = 0; c < 3; ++c)
+            if (index[std::size_t(sp.dofs(t)[c])] < 0) index[std::size_t(sp.dofs(t)[c])] = m++;
+    }
+    // (Floors: k and ε nought nowhere, µt = ρ Cµ k²/ε of them.)
+    const double U = speedScale(), kFloor = 1e-12 * U * U, eFloor = std::pow(Cmu, 0.75) * std::pow(kFloor, 1.5) / a_size;
+    // Fixed: an inlet's k and ε, by its intensity and length scale at its
+    // speed; an open edge's the flow comes in by. A wall node's ε is the log
+    // layer's at its δw, Cµ^¾ k^1.5/(κ δw), an equation of its k; its k free
+    // (no flux into the wall), made by the log layer's shear, τw uτ/(κ δw) -
+    // not by µt S² of the velocity's slope across its cell, which the slip
+    // there makes: that k raised the wall's friction, slowed its slip,
+    // steepened the slope and raised k again, and the turns never settled.
+    std::vector<char> fixedK(std::size_t(N), 0), fixedE(std::size_t(N), 0);
+    std::vector<double> valK(std::size_t(N), 0.0), valE(std::size_t(N), 0.0);
+    struct WallSide {
+        double ut, rho, mu, delta;
+    };
+    std::vector<std::vector<WallSide>> wallSides(static_cast<std::size_t>(N));
+    PointEvaluator ev(a_s);
+    for (const FlowEdge& fe : a_edges) {
+        if (fe.interior) continue;
+        const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+        if (a_axis[std::size_t(me.boundary)]) continue;
+        const Condition& c = a_conditions[std::size_t(me.boundary)];
+        const std::array<int, 3> ed = sp.edgeDofs(fe.edge);
+        const int dom = mesh.domain[std::size_t(fe.tri)];
+        const Expression& er = a_rho[std::size_t(dom)];
+        const Expression& em = a_mu[std::size_t(dom)];
+        for (int i = 0; i < 2; ++i) {
+            const int dof = ed[std::size_t(i)];
+            double xi = 0, eta = 0;
+            edgeReference(fe.tri, fe.edge, i == 0 ? 0.0 : 1.0, &xi, &eta);
+            ev.moveTo(fe.tri, xi, eta);
+            const double rho = er.isConstant() ? er.constant() : ev.eval(er), mu = em.isConstant() ? em.constant() : ev.eval(em);
+            const double ux = f.values[at(0, dof)], uy = f.values[at(1, dof)], speed = std::hypot(ux, uy);
+            if (!(rho > 0) || !(mu > 0) || !std::isfinite(speed)) continue;
+            if (c.kind == Condition::Wall) {
+                // (Its slip relative to the wall, a moving one's.)
+                const double wu = c.a.isValid() ? ev.eval(c.a) : 0.0, wv = c.b.isValid() ? ev.eval(c.b) : 0.0;
+                const double slip = std::hypot(ux - wu, uy - wv);
+                if (fe.delta > 0 && std::isfinite(slip)) wallSides[std::size_t(dof)].push_back({slip, rho, mu, fe.delta});
+                continue;
+            }
+            double k = 0, e = 0;
+            if (c.kind == Condition::Outlet || c.kind == Condition::Fan || c.kind == Condition::None) {
+                // (Coming in: the usual backflow's, 5 % of its speed and µt
+                // 10 times the fluid's. Left free, nothing upstream set them
+                // - k rose to 28 uτ² there.)
+                const QPointF nrm = normalAt(fe, i == 0 ? 0.0 : 1.0, nullptr, nullptr);
+                if (ux * nrm.x() + uy * nrm.y() >= 0 || fixedK[std::size_t(dof)]) continue;
+                k = std::max(1.5 * 0.05 * 0.05 * speed * speed, kFloor);
+                e = std::max(rho * Cmu * k * k / (10 * mu), eFloor);
+            } else if (c.kind == Condition::Normal || c.kind == Condition::Velocity || c.kind == Condition::Pressure) {
+                // (An inlet at a pressure: where the flow comes in.)
+                if (c.kind == Condition::Pressure) {
+                    const QPointF nrm = normalAt(fe, i == 0 ? 0.0 : 1.0, nullptr, nullptr);
+                    if (ux * nrm.x() + uy * nrm.y() >= 0) continue;
+                }
+                const double I = c.ti.isConstant() ? c.ti.constant() : ev.eval(c.ti), L = c.tl.isConstant() ? c.tl.constant() : ev.eval(c.tl);
+                if (!(L > 0)) continue;
+                k = std::max(1.5 * (I * speed) * (I * speed), kFloor);
+                e = std::max(std::pow(Cmu, 0.75) * std::pow(k, 1.5) / L, eFloor);
+            } else
+                continue;
+            if (!std::isfinite(k) || !std::isfinite(e)) continue;
+            fixedK[std::size_t(dof)] = fixedE[std::size_t(dof)] = 1;
+            valK[std::size_t(dof)] = k;
+            valE[std::size_t(dof)] = e;
+        }
+    }
+    // (A wall node's ε of its k: Cµ^¾/(κ δw), δw its walls' mean.)
+    std::vector<double> wallE(std::size_t(N), 0.0);
+    for (int dof = 0; dof < N; ++dof) {
+        const std::vector<WallSide>& ws = wallSides[std::size_t(dof)];
+        if (ws.empty() || fixedE[std::size_t(dof)]) continue;
+        double delta = 0;
+        for (const WallSide& w : ws) delta += w.delta / double(ws.size());
+        wallE[std::size_t(dof)] = std::pow(Cmu, 0.75) / (Kappa * delta);
+    }
+    // Each node's share of the flow (lumped), its density, viscosity and
+    // shear rate there (its share's mean); each equation's transport -
+    // convection and diffusion at the eddies' viscosity as the turn starts,
+    // its test functions upwinded along the flow (SUPG, τ ρ u·∇Ni).
+    std::vector<double> share(std::size_t(m), 0.0), rhoN(std::size_t(m), 0.0), muN(std::size_t(m), 0.0), shearN(std::size_t(m), 0.0);
+    std::vector<Eigen::Triplet<double>> transport[2];
+    const TriangleRule& rule = triangleRule(4);
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !f.domains[std::size_t(dom)]) continue;
+        const int* dofs = sp.dofs(t);
+        double Kc[3], Ec[3], Uv[6], Vv[6];
+        for (int c = 0; c < 3; ++c) {
+            Kc[c] = std::max(f.values[at(3, dofs[c])], kFloor);
+            Ec[c] = std::max(f.values[at(4, dofs[c])], eFloor);
+        }
+        for (int i = 0; i < 6; ++i) {
+            Uv[i] = f.values[at(0, dofs[i])];
+            Vv[i] = f.values[at(1, dofs[i])];
+        }
+        const Expression& er = a_rho[std::size_t(dom)];
+        const Expression& em = a_mu[std::size_t(dom)];
+        double A[2][9] = {};
+        Shape s2, s1;
+        double gx[6], gy[6], qx[3], qy[3];
+        for (const auto& q : rule.points) {
+            shapeAt(2, q[0], q[1], s2);
+            shapeAt(1, q[0], q[1], s1);
+            const Space::Map mp = sp.map(t, q[0], q[1]);
+            const double r = mp.x.x();
+            const double w = q[2] * std::abs(mp.det) * a_s.weight(mp.x);
+            for (int i = 0; i < 6; ++i) Space::gradient(mp, s2.dxi[i], s2.deta[i], gx[i], gy[i]);
+            for (int c = 0; c < 3; ++c) Space::gradient(mp, s1.dxi[c], s1.deta[c], qx[c], qy[c]);
+            double u = 0, v = 0, ux = 0, uy = 0, vx = 0, vy = 0;
+            for (int i = 0; i < 6; ++i) {
+                u += s2.n[i] * Uv[i];
+                v += s2.n[i] * Vv[i];
+                ux += gx[i] * Uv[i];
+                uy += gy[i] * Uv[i];
+                vx += gx[i] * Vv[i];
+                vy += gy[i] * Vv[i];
+            }
+            double rho = er.isConstant() ? er.constant() : NaN, mu = em.isConstant() ? em.constant() : NaN;
+            if (!er.isConstant() || !em.isConstant()) {
+                ev.moveTo(t, q[0], q[1]);
+                if (!er.isConstant()) rho = ev.eval(er);
+                if (!em.isConstant()) mu = ev.eval(em);
+            }
+            if (!(rho > 0) || !(mu > 0)) continue;
+            double kq = 0, eq = 0;
+            for (int c = 0; c < 3; ++c) {
+                kq += s1.n[c] * Kc[c];
+                eq += s1.n[c] * Ec[c];
+            }
+            const double inv = axi && r > 0 ? u / r : 0.0;
+            const double S2 = 2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx) + 2 * inv * inv;
+            const double mut = eddies(rho, mu, kq, eq, S2), gamma = eq / kq;
+            const double speed = std::hypot(u, v);
+            double along = 0;
+            for (int c = 0; c < 3; ++c) along += std::abs(u * qx[c] + v * qy[c]);
+            const double h = along > 0 ? 2 * speed / along : std::sqrt(std::abs(mp.det));
+            for (int c = 0; c < 3; ++c) {
+                const std::size_t row = std::size_t(index[std::size_t(dofs[c])]);
+                share[row] += w * s1.n[c];
+                rhoN[row] += w * s1.n[c] * rho;
+                muN[row] += w * s1.n[c] * mu;
+                shearN[row] += w * s1.n[c] * S2;
+            }
+            for (int e = 0; e < 2; ++e) {
+                const double gam = mu + mut / (e ? SigmaE : SigmaK);
+                const double reac = (e ? C2e * gamma : gamma) + slow * std::max(gamma, std::sqrt(Cmu * S2));
+                const double tau = 1 / (2 * rho * speed / h + 4 * gam / (h * h) + rho * (mass + reac));
+                for (int i = 0; i < 3; ++i) {
+                    const double up = tau * rho * (u * qx[i] + v * qy[i]);
+                    for (int j = 0; j < 3; ++j)
+                        A[e][3 * i + j] += w * (rho * (s1.n[i] + up) * (u * qx[j] + v * qy[j]) + gam * (qx[i] * qx[j] + qy[i] * qy[j]));
+                }
+            }
+        }
+        for (int e = 0; e < 2; ++e)
+            for (int i = 0; i < 3; ++i) {
+                const std::size_t di = std::size_t(dofs[i]);
+                if (e ? fixedE[di] || wallE[di] > 0 : fixedK[di]) continue;
+                for (int j = 0; j < 3; ++j) transport[e].emplace_back(index[di], index[std::size_t(dofs[j])], A[e][3 * i + j]);
+            }
+    }
+    Eigen::SparseMatrix<double> T[2] = {Eigen::SparseMatrix<double>(m, m), Eigen::SparseMatrix<double>(m, m)};
+    for (int e = 0; e < 2; ++e) T[e].setFromTriplets(transport[e].begin(), transport[e].end());
+    // By node: its dof, k and ε as the turn starts, its history (a step in
+    // time's), its pseudo-time's rate - the turn's CFL number over its
+    // eddies' own time, k/ε, or 1/(√Cµ S) where the shear is faster.
+    std::vector<int> dofOf(std::size_t(m), -1);
+    for (int dof = 0; dof < N; ++dof)
+        if (index[std::size_t(dof)] >= 0) dofOf[std::size_t(index[std::size_t(dof)])] = dof;
+    Eigen::VectorXd z(2 * m), z0(2 * m), hist = Eigen::VectorXd::Zero(2 * m), rate(m);
+    for (int i = 0; i < m; ++i) {
+        const int dof = dofOf[std::size_t(i)];
+        const std::size_t si = std::size_t(i);
+        if (share[si] > 0) {
+            rhoN[si] /= share[si];
+            muN[si] /= share[si];
+            shearN[si] /= share[si];
+        }
+        z(i) = std::max(f.values[at(3, dof)], kFloor);
+        z(m + i) = std::max(f.values[at(4, dof)], eFloor);
+        if (history && mass > 0) {
+            hist(i) = (*history)[at(3, dof)];
+            hist(m + i) = (*history)[at(4, dof)];
+        }
+        rate(i) = slow * std::max(z(m + i) / z(i), std::sqrt(Cmu * shearN[si]));
+    }
+    z0 = z;
+    // Newton's method for both at once: the sources by node, their
+    // derivatives exact - production µt S² (µt = ρ Cµ k T, T = k/ε or the
+    // realizable bound), k's sink ρε, ε's C1 ε/k P - C2 ρ ε²/k -, a wall
+    // node's ε its equation of k; the transport as the turn started. A step
+    // takes no value below a quarter of itself (k and ε positive).
+    auto production = [&](int i, double k, double e, double* dk, double* de) {
+        const std::size_t si = std::size_t(i);
+        const std::vector<WallSide>& ws = wallSides[std::size_t(dofOf[si])];
+        if (!ws.empty()) {
+            auto made = [&](double kk) {
+                double sum = 0;
+                for (const WallSide& w : ws) sum += wallFriction(w.ut, kk, w.rho, w.mu, w.delta) * w.ut * std::pow(Cmu, 0.25) * std::sqrt(kk) / (Kappa * w.delta);
+                return sum / double(ws.size());
+            };
+            const double P = made(k), dkk = 1e-6 * k;
+            *dk = (made(k + dkk) - P) / dkk;
+            *de = 0;
+            return P;
+        }
+        const double rho = rhoN[si], mu = muN[si], S2 = shearN[si];
+        const double mut = eddies(rho, mu, k, e, S2);
+        if (mut >= 1e6 * mu) {
+            *dk = *de = 0;
+        } else if (S2 > 0 && k / e > 0.6 / (std::sqrt(3.0) * Cmu * std::sqrt(S2))) {
+            *dk = mut / k * S2;
+            *de = 0;
+        } else {
+            *dk = 2 * mut / k * S2;
+            *de = -mut / e * S2;
+        }
+        return mut * S2;
+    };
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> lu;
+    bool ordered = false;
+    for (int it = 0; it < 20; ++it) {
+        Eigen::VectorXd R(2 * m);
+        R.head(m) = T[0] * z.head(m);
+        R.tail(m) = T[1] * z.tail(m);
+        std::vector<Eigen::Triplet<double>> J;
+        J.reserve(transport[0].size() + transport[1].size() + 4 * std::size_t(m));
+        for (const auto& tp : transport[0]) J.emplace_back(tp.row(), tp.col(), tp.value());
+        for (const auto& tp : transport[1]) J.emplace_back(m + tp.row(), m + tp.col(), tp.value());
+        for (int i = 0; i < m; ++i) {
+            const std::size_t si = std::size_t(i), dof = std::size_t(dofOf[si]);
+            const double k = z(i), e = z(m + i), W = share[si], rho = rhoN[si], pr = rate(i);
+            double Pk = 0, Pe = 0;
+            const double P = production(i, k, e, &Pk, &Pe);
+            if (fixedK[dof]) {
+                R(i) = k - valK[dof];
+                J.emplace_back(i, i, 1.0);
+            } else {
+                R(i) += W * (rho * (mass + pr) * k - rho * hist(i) - rho * pr * z0(i) - P + rho * e);
+                J.emplace_back(i, i, W * (rho * (mass + pr) - Pk));
+                J.emplace_back(i, m + i, W * (rho - Pe));
+            }
+            if (fixedE[dof]) {
+                R(m + i) = e - valE[dof];
+                J.emplace_back(m + i, m + i, 1.0);
+            } else if (wallE[dof] > 0) {
+                R(m + i) = e - wallE[dof] * std::pow(k, 1.5);
+                J.emplace_back(m + i, m + i, 1.0);
+                J.emplace_back(m + i, i, -1.5 * wallE[dof] * std::sqrt(k));
+            } else {
+                const double Q = C1e * e / k * P - C2e * rho * e * e / k;
+                const double Qk = C1e * e * (Pk * k - P) / (k * k) + C2e * rho * e * e / (k * k);
+                const double Qe = C1e * (P + e * Pe) / k - 2 * C2e * rho * e / k;
+                R(m + i) += W * (rho * (mass + pr) * e - rho * hist(m + i) - rho * pr * z0(m + i) - Q);
+                J.emplace_back(m + i, m + i, W * (rho * (mass + pr) - Qe));
+                J.emplace_back(m + i, i, -W * Qk);
+            }
+        }
+        Eigen::SparseMatrix<double> A(2 * m, 2 * m);
+        A.setFromTriplets(J.begin(), J.end());
+        if (!ordered) {
+            lu.analyzePattern(A);
+            ordered = true;
+        }
+        lu.factorize(A);
+        if (lu.info() != Eigen::Success) {
+            *error = tr("%1: its k-ε matrix is singular").arg(a_node->name());
+            return false;
+        }
+        const Eigen::VectorXd d = lu.solve(-R);
+        if (!d.allFinite()) {
+            *error = tr("%1: its k and ε are not finite").arg(a_node->name());
+            return false;
+        }
+        double moved = 0;
+        const double topK = z.head(m).maxCoeff(), topE = z.tail(m).maxCoeff();
+        for (int i = 0; i < 2 * m; ++i) {
+            const double next = std::max(z(i) + d(i), 0.25 * z(i));
+            moved = std::max(moved, std::abs(next - z(i)) / (i < m ? topK : topE));
+            z(i) = next;
+        }
+        // (ε no less than its eddies' size at the flow's own makes it,
+        // Cµ^¾ k^1.5/ℓ: upwinded only along the flow, its values may
+        // undershoot, and ε near nought made µt 10⁴ times the fluid's.)
+        for (int i = 0; i < m; ++i) {
+            z(i) = std::max(z(i), kFloor);
+            z(m + i) = std::max({z(m + i), eFloor, std::pow(Cmu, 0.75) * std::pow(z(i), 1.5) / a_size});
+        }
+        if (moved < 1e-8) break;
+    }
+    double moved[2] = {0, 0}, largest[2] = {0, 0};
+    for (int i = 0; i < m; ++i) {
+        const int dof = dofOf[std::size_t(i)];
+        for (int e = 0; e < 2; ++e) {
+            double& x = f.values[at(3 + e, dof)];
+            const double next = z(e * m + i);
+            moved[e] = std::max(moved[e], std::abs(next - x));
+            largest[e] = std::max(largest[e], next);
+            x = next;
+        }
+    }
+    eddyViscosity();
+    *change = std::max(moved[0] / std::max(largest[0], 1e-300), moved[1] / std::max(largest[1], 1e-300));
+    return true;
+}
+
 bool FlowProblem::solve(const SolveOptions& o, QString* error)
 {
     Field& f = field();
@@ -1346,31 +1978,74 @@ bool FlowProblem::solve(const SolveOptions& o, QString* error)
     if (history) a_lastHistory = *history;
     else a_lastHistory.clear();
     a_converged = true;
-    if (a_neq > 0) {
-        const std::vector<double> start = f.values;
-        QString why;
-        if (!newton(mass, history, 1.0, o.maxIterations, o.tolerance, &why)) {
-            if (why == tr("cancelled") || !a_inertia || !why.contains(QLatin1String("did not converge"))) {
-                *error = why;
+    if (a_neq > 0 && !a_turbulent && !momentum(mass, history, o, error)) return false;
+    if (a_neq > 0 && a_turbulent && mass > 0) {
+        // (In time its turns did not settle within a step - the wall
+        // functions' switches at a ramp's low speeds -, nor did a step's
+        // error measure its fast ε apart from its velocity: not taken.)
+        *error = tr("%1: its k-ε turbulence is solved at rest (a stationary step), not in time").arg(a_node->name());
+        return false;
+    }
+    if (a_neq > 0 && a_turbulent) {
+        // The mean flow at the eddies' viscosity as it stands, then k-ε at
+        // that flow, in turn until a turn moves neither.
+        const std::size_t velocities = 2 * std::size_t(n());
+        double change = NaN;
+        int turn = 1;
+        std::vector<double> pseudoHistory;
+        // Steps of pseudo-time: k-ε's a CFL number times each point's
+        // eddies' own time, 1/max(ε/k, √Cµ S), the momentum's that number
+        // times their mean's over the flow - in a leap from rest, µt not yet
+        // the flow's, the flow ran to hundreds of m/s and k after it. The
+        // number from a half to 2 (an adaptive number's swings kept the
+        // turns from settling; past 2 no fewer turns). At rest the steps'
+        // terms are nought: the rest is the equations' own.
+        constexpr double CflMax = 2.0;
+        std::vector<double> changes;
+        double left = NaN;
+        for (; turn <= a_turns; ++turn) {
+            const double cfl = std::min(CflMax, 0.5 * std::pow(1.2, turn - 1));
+            const std::vector<double> before(f.values.begin(), f.values.begin() + std::ptrdiff_t(velocities));
+            const double pm = a_meanRate / cfl;
+            pseudoHistory.assign(f.values.size(), 0.0);
+            for (std::size_t v = 0; v < f.values.size(); ++v) pseudoHistory[v] = (history ? (*history)[v] : 0.0) + (v < velocities ? pm * f.values[v] : 0.0);
+            if (!momentum(mass + pm, &pseudoHistory, o, error)) return false;
+            double moved = 0;
+            if (!turbulence(mass, history, 1 / cfl, &moved, error)) return false;
+            double du = 0, us = 0;
+            for (std::size_t v = 0; v < velocities; ++v) {
+                du = std::max(du, std::abs(f.values[v] - before[v]));
+                us = std::max(us, std::abs(f.values[v]));
+            }
+            change = std::max(moved, du / std::max(us, 1e-300));
+            changes.push_back(change);
+            // What is left to move, by the turns' contraction over the
+            // last ten, ρ: its next moves' sum, change ρ/(1 - ρ). Converging
+            // slowly (ρ 0.98), a turn moving 10⁻⁴ left 0.5 %.
+            left = std::numeric_limits<double>::infinity();
+            if (changes.size() > 10) {
+                const double was = changes[changes.size() - 11];
+                const double rate = was > 0 ? std::pow(change / was, 0.1) : 0.0;
+                if (rate < 1) left = change * rate / (1 - rate);
+            }
+            if (change <= a_turnTolerance && left <= a_turnTolerance) break;
+            if (cancelled()) {
+                *error = tr("cancelled");
                 return false;
             }
-            // From where it started, its inertia brought in by steps.
-            f.values = start;
-            bool ok = true;
-            for (double share : {0.1, 0.3, 0.6, 1.0}) {
-                if (!newton(mass, history, share, o.maxIterations, o.tolerance, &why)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) {
-                a_converged = false;
-                a_s.log << tr("Warning: %1").arg(why);
-                *error = why;
-                return false;
-            }
-            a_s.log << tr("%1: its inertia brought in by steps (Newton's method from rest did not converge)").arg(a_node->name());
         }
+        if (!(change <= a_turnTolerance && left <= a_turnTolerance)) {
+            a_converged = false;
+            *error = tr("%1: its turbulence did not converge in %2 turns - its velocity, k and ε still moving %3 of themselves a turn")
+                         .arg(a_node->name())
+                         .arg(a_turns)
+                         .arg(change, 0, 'g', 3);
+            return false;
+        }
+        // (Its mean flow at the µt it rests with.)
+        if (!momentum(mass, history, o, error)) return false;
+        if (!(mass > 0))
+            a_s.log << tr("%1: its turbulence at rest in %2 turns (their last move %3 of themselves)").arg(a_node->name()).arg(turn).arg(change, 0, 'g', 3);
     }
     pressureBetween();
     fanFlows();
@@ -1391,7 +2066,8 @@ void FlowProblem::setGlobals()
     // What holds each wall: the residual at its nodes, the fixed ones'.
     std::vector<double> full;
     bool walls = false;
-    for (const FeatureInfo& info : a_features) walls = walls || info.kind == Condition::Wall;
+    // (A turbulent flow's walls by their pressure and friction, below.)
+    for (const FeatureInfo& info : a_features) walls = walls || (info.kind == Condition::Wall && !a_turbulent);
     if (walls) {
         Eigen::VectorXd F;
         assemble(a_lastMass, a_lastHistory.empty() ? nullptr : &a_lastHistory, 1.0, F, nullptr, nullptr, nullptr, &full);
@@ -1454,7 +2130,51 @@ void FlowProblem::setGlobals()
     for (int k = 0; k < int(a_features.size()); ++k) {
         const FeatureInfo& info = a_features[std::size_t(k)];
         if (info.tag.isEmpty()) continue;
-        if (info.kind == Condition::Wall) {
+        if (info.kind == Condition::Wall && a_turbulent) {
+            // Its pressure and its wall function's friction on it, ∫ p n +
+            // ρ uτ/u+ u_t (the slip's u_t).
+            const Mesh& mesh = a_s.mesh();
+            PointEvaluator ev(a_s);
+            double fx = 0, fy = 0;
+            for (const FlowEdge& fe : a_edges) {
+                const Condition& c = a_conditions[std::size_t(mesh.edges[std::size_t(fe.edge)].boundary)];
+                if (fe.interior || c.feature != k || !(fe.delta > 0)) continue;
+                const std::array<int, 3> ed = sp.edgeDofs(fe.edge);
+                const Expression& er = a_rho[std::size_t(mesh.domain[std::size_t(fe.tri)])];
+                const Expression& em = a_mu[std::size_t(mesh.domain[std::size_t(fe.tri)])];
+                for (const auto& q : lineRule(4)) {
+                    QPointF x;
+                    double jac = 0;
+                    const QPointF nrm = normalAt(fe, q[0], &x, &jac);
+                    const double s = q[0];
+                    const double Ne[3] = {(1 - s) * (1 - 2 * s), s * (2 * s - 1), 4 * s * (1 - s)};
+                    double xi = 0, eta = 0;
+                    edgeReference(fe.tri, fe.edge, s, &xi, &eta);
+                    ev.moveTo(fe.tri, xi, eta);
+                    double uq[2] = {0, 0}, kq = 0;
+                    for (int i = 0; i < 3; ++i) {
+                        for (int comp = 0; comp < 2; ++comp) uq[comp] += Ne[i] * f.values[at(comp, ed[std::size_t(i)])];
+                        kq += Ne[i] * f.values[at(3, ed[std::size_t(i)])];
+                    }
+                    if (c.a.isValid()) uq[0] -= ev.eval(c.a);
+                    if (c.b.isValid()) uq[1] -= ev.eval(c.b);
+                    const double un = uq[0] * nrm.x() + uq[1] * nrm.y();
+                    const double ut[2] = {uq[0] - un * nrm.x(), uq[1] - un * nrm.y()};
+                    const double rho = er.isConstant() ? er.constant() : ev.eval(er), mu = em.isConstant() ? em.constant() : ev.eval(em);
+                    const double cf = wallFriction(std::hypot(ut[0], ut[1]), kq, rho, mu, fe.delta);
+                    Shape s1;
+                    shapeAt(1, xi, eta, s1);
+                    double pw = 0;
+                    for (int j = 0; j < 3; ++j) pw += s1.n[j] * f.values[pressureAt(fe.tri, j)];
+                    const double w = q[1] * jac * a_s.weight(x);
+                    if (!std::isfinite(cf) || !std::isfinite(pw)) continue;
+                    fx += w * (pw * nrm.x() + cf * ut[0]);
+                    fy += w * (pw * nrm.y() + cf * ut[1]);
+                }
+            }
+            a_s.setGlobal(p + QStringLiteral("Fx_") + info.tag, fx, force, tr("the fluid's force on %1, x").arg(info.tag));
+            a_s.setGlobal(p + QStringLiteral("Fy_") + info.tag, fy, force, tr("the fluid's force on %1, y").arg(info.tag));
+        } else if (info.kind == Condition::Wall) {
             double fx = 0, fy = 0;
             for (int dof = 0; dof < sp.size(); ++dof) {
                 if (a_eq[at(0, dof)] == -3 && a_fixedBy[at(0, dof)] == k) fx -= full[at(0, dof)];

@@ -783,7 +783,12 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
     // complex.)
     if (p.type == QLatin1String("solid"))
         f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("u_im"), QStringLiteral("v_im")};
-    else if (p.type == QLatin1String("flow")) f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("p")};
+    // (A turbulent flow's k, ε and its eddies' viscosity µt after them.)
+    else if (p.type == QLatin1String("flow")) {
+        f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("p")};
+        if (p.text(QStringLiteral("turbulence")) == QLatin1String("kepsilon"))
+            f.components << QStringLiteral("k") << QStringLiteral("ep") << QStringLiteral("mut");
+    }
     // (Its real and imaginary parts: in the frequency domain it is complex.)
     else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves") || p.type == QLatin1String("acoustics"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
@@ -1259,7 +1264,7 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                 double v = 0;
                 for (int k = 0; k < 3; ++k) {
                     const int x = fl.sides ? (*fl.sides)[std::size_t(3 * t + k)] : -1;
-                    const std::size_t idx = x >= 0 ? std::size_t(3 * n + x) : std::size_t(2 * n + sp.dofs(t)[k]);
+                    const std::size_t idx = x >= 0 ? std::size_t(fl.components.size()) * std::size_t(n) + std::size_t(x) : std::size_t(2 * n + sp.dofs(t)[k]);
                     if (idx >= fl.values.size()) return NaN;
                     double w = sh.n[k];
                     if (which > 0) {
@@ -1293,6 +1298,11 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                    });
             coefficient(p + QStringLiteral("rho"), Dim::of(-3, 1), tr("density"), f, QStringLiteral("rho"));
             coefficient(p + QStringLiteral("mu"), Dim::of(-1, 1, -1), tr("dynamic viscosity"), f, QStringLiteral("mu"));
+            if (field.components.size() >= 6) {
+                component(p + QStringLiteral("k"), Dim::of(2, 0, -2), tr("turbulent kinetic energy k"), K::Value, f, 3);
+                component(p + QStringLiteral("ep"), Dim::of(2, 0, -3), tr("turbulent dissipation rate ε"), K::Value, f, 4);
+                component(p + QStringLiteral("mut"), Dim::of(-1, 1, -1), tr("turbulent (eddy) viscosity µt"), K::Value, f, 5);
+            }
             continue;
         }
         if (field.type == QLatin1String("resonator")) {

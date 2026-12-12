@@ -118,6 +118,9 @@ private slots:
     void aPulseCarriedDownstream();
     void aLayerJustResolved();
     void theExample();
+    void turbulentChannelAgainstDean();
+    void turbulentPipeAgainstBlasius();
+    void turbulenceRefused();
 };
 
 void TestFemFlow::poiseuilleChannel()
@@ -422,6 +425,62 @@ QByteArray duct(const QString& features, bool split = false)
       "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
         .arg(geometry, features)
         .toUtf8();
+}
+
+
+/// Air at 20 m/s turbulent (k-ε, wall functions, 5 % intensity, 1.4 mm
+/// eddies) into a duct 10 mm across - a channel's half (its top a symmetry,
+/// its bottom a wall) or a pipe's radius about its axis -, \a len long, the
+/// flow along x (along the axis, y), meshed at \a hmax mm (at the wall at
+/// \a wall, if given).
+QByteArray turbulentDuct(bool pipe, double len, const QString& hmax, const QString& physics = QString(), const QString& wall = QString())
+{
+    const QString size = pipe ? QStringLiteral(R"(["10", "%1"])").arg(len) : QStringLiteral(R"(["%1", "10"])").arg(len);
+    const QString sides = pipe ? QStringLiteral(R"(
+          {"type": "inlet", "U0": "20[m/s]", "IT": "0.05", "LT": "1.4[mm]", "selection": {"of": ["duct"], "side": "bottom"}},
+          {"type": "outlet", "selection": {"of": ["duct"], "side": "top"}})")
+                               : QStringLiteral(R"(
+          {"type": "inlet", "U0": "20[m/s]", "IT": "0.05", "LT": "1.4[mm]", "selection": {"of": ["duct"], "side": "left"}},
+          {"type": "outlet", "selection": {"of": ["duct"], "side": "right"}},
+          {"type": "symmetry", "selection": {"of": ["duct"], "side": "top"}})");
+    return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "mm", %1"geometry": [{"type": "rectangle", "name": "duct", "size": %2}],
+        "materials": [{"label": "air", "rho": "1.2[kg/m^3]", "mu": "1.8e-5[Pa*s]", "selection": {"all": true}}],
+        "physics": [{"type": "flow", "tag": "spf", "turbulence": "kepsilon"%3, "features": [%4]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "%5", "features": [{"type": "size", "level": "boundary", "selection": {"of": ["duct"], "side": "%6"}, "hmax": "%7"}]}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+        .arg(pipe ? QStringLiteral(R"("space": "axisymmetric", )") : QString(), size, physics, sides, hmax, pipe ? QStringLiteral("right") : QStringLiteral("bottom"),
+             wall.isEmpty() ? hmax : wall)
+        .toUtf8();
+}
+
+/// The wall functions' distance δw (mm): the mean of half the heights of
+/// the cells on the wall at \a x = \a wall (along y: \a alongY false).
+double wallDistance(const Mesh& mesh, double wall, bool alongY)
+{
+    double sum = 0;
+    int count = 0;
+    for (const std::array<int, 3>& t : mesh.triangles) {
+        int on[3], n = 0;
+        for (int c = 0; c < 3; ++c)
+            if (std::abs((alongY ? mesh.nodes[std::size_t(t[c])].x() : mesh.nodes[std::size_t(t[c])].y()) - wall) < 1e-9) on[n++] = t[c];
+        if (n != 2) continue;
+        const QPointF a = mesh.nodes[std::size_t(t[0])], b = mesh.nodes[std::size_t(t[1])], c = mesh.nodes[std::size_t(t[2])];
+        const double area = 0.5 * std::abs((b.x() - a.x()) * (c.y() - a.y()) - (c.x() - a.x()) * (b.y() - a.y()));
+        const QPointF e = mesh.nodes[std::size_t(on[1])] - mesh.nodes[std::size_t(on[0])];
+        sum += area / std::hypot(e.x(), e.y());
+        ++count;
+    }
+    return count > 0 ? sum / count : NAN;
+}
+
+/// Its turns from the log ("at rest in N turns"), -1 not said.
+int turnsOf(const Run& r)
+{
+    static const QRegularExpression said(QStringLiteral("turbulence at rest in (\\d+) turns"));
+    for (const QString& line : r.solution->log)
+        if (const QRegularExpressionMatch m = said.match(line); m.hasMatch()) return m.captured(1).toInt();
+    return -1;
 }
 
 } // namespace
@@ -827,6 +886,103 @@ void TestFemFlow::aLayerJustResolved()
     }
     qInfo("a layer just resolved: within %.4f K of its exponential", worst);
     QVERIFY2(worst < 0.008, qPrintable(QString::number(worst)));
+}
+
+void TestFemFlow::turbulentChannelAgainstDean()
+{
+    // Air at 20 m/s into a channel 20 mm across (its half, 10 mm, the
+    // other's a symmetry) 120 half-heights long, its mesh 2.5 mm: developed
+    // by 80 half-heights, its wall's shear there under Dean's, Cf = 0.073
+    // Re^-0.25 (Re on the full height) - by k-ε's own (about 7 %: its limit
+    // as δw goes to nought) and by its wall functions' lift-off (the wall δw
+    // below the mesh's, δw half the first cell: about 1 % a mm here). 0.87
+    // of Dean's at δw 0.77 mm; the wall's cells halved, 0.89 (0.43 mm) -
+    // the interior's halved too, the same to 0.4 %.
+    // At the wall the log layer's equilibrium: k = uτ²/√Cµ and u = uτ
+    // (ln(δw+)/κ + B), uτ the shear's √(τw/ρ). The wall's drag the flow's
+    // loss of momentum: the inlet's pressure on it less the outlet's gain
+    // of momentum flux.
+    const double rho = 1.2, mu = 1.8e-5, nu = mu / rho, U = 20;
+    const double dean = 0.5 * rho * U * U * 0.073 * std::pow(U * 0.02 / nu, -0.25);
+    double ratio[2] = {NAN, NAN};
+    for (int fine = 0; fine < 2; ++fine) {
+        const Run r = run(modelOf(turbulentDuct(false, 1200, QStringLiteral("2.5"), QString(), fine ? QStringLiteral("1.25") : QString())));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const int turns = turnsOf(r);
+        const double delta = wallDistance(*r.mesh, 0, false);
+        double dp = 0;
+        for (double y : {1.0, 3.0, 5.0, 7.0, 9.0}) dp += (at(r, QStringLiteral("spf.p"), {1100, y}) - at(r, QStringLiteral("spf.p"), {900, y})) / 5;
+        const double tau = -dp / 0.2 * 0.01;
+        ratio[fine] = tau / dean;
+        const double ut = std::sqrt(tau / rho), kw = at(r, QStringLiteral("spf.k"), {1000, 0}), uw = at(r, QStringLiteral("spf.u"), {1000, 0});
+        const double logLaw = std::log(ut * delta * 1e-3 / nu) / 0.41 + 5.2;
+        // (The momentum: the inlet's mean pressure over its 10 mm; the
+        // outlet's flux ∫ρu² dy, by the midpoints of 400 strips.)
+        double pin = 0, flux = 0;
+        for (int j = 0; j < 400; ++j) {
+            const double y = (j + 0.5) * 10.0 / 400;
+            pin += at(r, QStringLiteral("spf.p"), {0, y}) * 0.01 / 400;
+            const double u = at(r, QStringLiteral("spf.u"), {1200, y});
+            flux += rho * u * u * 0.01 / 400;
+        }
+        const double drag = pin - (flux - rho * U * U * 0.01), Fx = global(r, QStringLiteral("spf.Fx_wall_spf"));
+        const QString said = QStringLiteral("%1 turns; δw %2 mm; τw %3 Pa, %4 of Dean's; k at the wall %5 uτ²/√Cµ, u %6 uτ, the log law's %7; drag %8 N/m, its momentum's %9")
+                                 .arg(turns).arg(delta).arg(tau).arg(tau / dean).arg(kw * std::sqrt(0.09) / (ut * ut)).arg(uw / ut).arg(logLaw).arg(Fx).arg(drag);
+        qInfo("a turbulent channel: %s", qPrintable(said));
+        QVERIFY2(turns > 0 && turns <= 40, qPrintable(said));
+        QVERIFY2(fine ? tau / dean > 0.86 && tau / dean < 0.93 : tau / dean > 0.84 && tau / dean < 0.9, qPrintable(said));
+        QVERIFY2(std::abs(kw * std::sqrt(0.09) / (ut * ut) - 1) < 0.05, qPrintable(said));
+        QVERIFY2(std::abs(uw / ut / logLaw - 1) < 0.05, qPrintable(said));
+        QVERIFY2(std::abs(Fx / drag - 1) < 0.01, qPrintable(said));
+    }
+    QVERIFY2(ratio[1] > ratio[0] + 0.012, qPrintable(QStringLiteral("%1 of Dean's, the wall's cells halved %2").arg(ratio[0]).arg(ratio[1])));
+}
+
+void TestFemFlow::turbulentPipeAgainstBlasius()
+{
+    // Air at 20 m/s into a pipe of radius 10 mm about its axis, 120 radii
+    // long, its mesh 2.5 mm: developed by 80 radii, its wall's shear there
+    // under Blasius', f = 0.316 Re^-0.25 (τw = f ρ U²/8), as the channel's
+    // is under Dean's: 0.88 of it.
+    const Run r = run(modelOf(turbulentDuct(true, 1200, QStringLiteral("2.5"))));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const int turns = turnsOf(r);
+    const double rho = 1.2, mu = 1.8e-5, nu = mu / rho, U = 20;
+    double dp = 0;
+    for (double x : {1.0, 3.0, 5.0, 7.0, 9.0}) dp += (at(r, QStringLiteral("spf.p"), {x, 1100}) - at(r, QStringLiteral("spf.p"), {x, 900})) / 5;
+    const double tau = -dp / 0.2 * 0.01 / 2, blasius = 0.316 * std::pow(U * 0.02 / nu, -0.25) * rho * U * U / 8;
+    const QString said = QStringLiteral("%1 turns; τw %2 Pa, %3 of Blasius'").arg(turns).arg(tau).arg(tau / blasius);
+    QVERIFY2(turns > 0 && turns <= 40, qPrintable(said));
+    QVERIFY2(tau / blasius > 0.84 && tau / blasius < 0.92, qPrintable(said));
+    qInfo("a turbulent pipe: %s", qPrintable(said));
+}
+
+void TestFemFlow::turbulenceRefused()
+{
+    // A thin wall (its wall functions on the flow's edge only), an inlet's
+    // intensity or length scale not more than 0, the turns' tolerance not
+    // more than 0; too few turns said as not converged; a step in time.
+    QByteArray thin = duct(QStringLiteral(R"(
+          {"type": "inlet", "U0": "0.01[m/s]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
+          {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}},
+          {"type": "wall", "selection": {"box": [9.99, -0.01, 10.01, 2.01]}})"),
+                           true);
+    thin.replace(R"("inertia": false, )", R"("turbulence": "kepsilon", )");
+    const Run wall = run(modelOf(thin));
+    QVERIFY2(wall.error.contains(QLatin1String("is a thin wall")), qPrintable(wall.error));
+    const Run intensity = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("IT": "0.05")", R"("IT": "0")")));
+    QVERIFY2(intensity.error.contains(QLatin1String("its turbulence intensity must be more than 0")), qPrintable(intensity.error));
+    const Run length = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("LT": "1.4[mm]")", R"("LT": "-1[mm]")")));
+    QVERIFY2(length.error.contains(QLatin1String("its turbulence length scale must be more than 0")), qPrintable(length.error));
+    const Run tolerance = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"), QStringLiteral(R"(, "turbtol": "0")"))));
+    QVERIFY2(tolerance.error.contains(QLatin1String("its turns' tolerance: it must be more than 0")), qPrintable(tolerance.error));
+    const Run few = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"), QStringLiteral(R"(, "turns": 2)"))));
+    const QString words = few.error + few.study.warnings.join(QLatin1String("; "));
+    QVERIFY2(words.contains(QLatin1String("its turbulence did not converge in 2 turns")), qPrintable(words));
+    QByteArray inTime = turbulentDuct(false, 100, QStringLiteral("5"));
+    inTime.replace(R"({"type": "stationary"})", R"({"type": "transient", "times": "0, 1[ms]"})");
+    const Run stepped = run(modelOf(inTime));
+    QVERIFY2(stepped.error.contains(QStringLiteral("its k-ε turbulence is solved at rest (a stationary step), not in time")), qPrintable(stepped.error));
 }
 
 QTEST_GUILESS_MAIN(TestFemFlow)
