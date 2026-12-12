@@ -3277,6 +3277,29 @@ private slots:
         QVERIFY2(d->yAxis.up >= 5, qPrintable(QString::number(d->yAxis.up)));
     }
 
+    // A trace taken away with no layout since: its violation, kept from the
+    // last layout, names a trace past the list's end - left out of the
+    // answer, as check_schematic leaves it. (It was listed, its variable
+    // empty.)
+    void aGoneTracesViolationIsLeftOut()
+    {
+        const QVector<double> t = range(0, 5e-3, 51);
+        QVERIFY(schematicWith("gonetrace", datasetText("time", t, {{"tran.v(in)", [](double x) { return 100 * x; }},
+                                                                  {"tran.v(out)", [](double x) { return 1000 * x; }}})));
+        const QJsonObject r = call("add_diagram", {{"type", "rect"}, {"x", 100}, {"y", 500}, {"width", 400}, {"height", 300},
+                                                   {"traces", QJsonArray{"tran.v(in)", "tran.v(out)"}},
+                                                   {"limits", QJsonArray{QJsonObject{{"upper", 4}}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Diagram* d = front()->a_DocDiags.front();
+        QCOMPARE(d->violations().size(), 1);
+        QCOMPARE(d->violations().first().graph, 1);   // v(out), the second
+        std::unique_ptr<Graph> gone(d->Graphs.takeLast());
+        const QJsonObject o = json(call("get_schematic", {})).value("diagrams").toArray().first().toObject();
+        QCOMPARE(d->violations().size(), 1);   // (no layout since)
+        QVERIFY2(!o.value("verdict").toObject().contains("beyond"), qPrintable(QJsonDocument(o).toJson()));
+        d->Graphs.append(gone.release());
+    }
+
     // A spectrogram's segment far below the sampling took time growing
     // as 1/segment - a file keeping one could not be opened; and the answer
     // asked for a shorter one. An AC sweep is no transient to cut.

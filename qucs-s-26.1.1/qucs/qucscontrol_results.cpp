@@ -1781,14 +1781,14 @@ void insertLimits(QJsonObject* o, const Diagram* d)
     if (!data) return;
     QJsonArray beyond;
     for (const qucs_s::limits::Violation& v : d->violations()) {
-        // (Kept from the last layout: a limit taken away since is left out,
-        // as the schematic's check leaves it - it was read past the list's
-        // end.)
-        if (v.limit < 0 || v.limit >= d->limits.size()) continue;
+        // (Kept from the last layout: a limit or a trace taken away since is
+        // left out, as the schematic's check leaves it - the limit was read
+        // past the list's end, the trace listed with no variable.)
         const Graph* g = d->Graphs.value(v.graph);
+        if (g == nullptr || v.limit < 0 || v.limit >= d->limits.size()) continue;
         const qucs_s::limits::Limit& l = d->limits.at(v.limit);
         QJsonObject vo{{QStringLiteral("trace"), v.graph + 1},
-                       {QStringLiteral("variable"), g ? g->Var : QString()},
+                       {QStringLiteral("variable"), g->Var},
                        {QStringLiteral("limit"), v.limit + 1},
                        {QStringLiteral("from"), number(v.from)},
                        {QStringLiteral("to"), number(v.to)},
