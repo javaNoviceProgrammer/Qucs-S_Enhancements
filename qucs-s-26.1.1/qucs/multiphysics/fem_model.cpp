@@ -1531,14 +1531,36 @@ QList<NodeKind> makeKinds()
     add({QStringLiteral("flow"), tr("Laminar Flow"), QStringLiteral("physics"), QStringLiteral("flow"), Level::Domain,
          {selectionProp(),
           flag(QStringLiteral("inertia"), tr("Inertia (Navier-Stokes)"), true,
-               tr("Its inertial term ρ(u·∇)u: off, Stokes (creeping) flow - slow, viscous, linear"))},
+               tr("Its inertial term ρ(u·∇)u: off, Stokes (creeping) flow - slow, viscous, linear")),
+          inSpaces(choice(QStringLiteral("turbulence"), tr("Turbulence model"), {QStringLiteral("none"), QStringLiteral("kepsilon")},
+                          {tr("None (laminar)"), tr("k-ε, wall functions")}, QStringLiteral("none"),
+                          tr("k-ε: the mean flow of a turbulent one (a Reynolds number of some thousands and more), its eddies' "
+                             "viscosity µt = ρ Cµ k²/ε from their kinetic energy k and its dissipation ε - Launder and Spalding's "
+                             "standard model and their wall functions: a wall's first cell in the log layer, the fluid slipping on "
+                             "it against the log law's friction (no layer to mesh). Its walls δw from the mesh's, δw half the first "
+                             "cell's height - keep δw+ = uτ δw/ν over 11 (30 to 300 best). A developed channel's wall shear is "
+                             "under Dean's by k-ε's own 7 % and about 1 % for each percent of the half-height δw is: 0.87 of it at "
+                             "δw 8 %, 0.89 at 4 %; a pipe's 0.88 of Blasius' at 8 %. In the plane and about an axis, at rest "
+                             "(a stationary step); its walls on the flow's edge (no thin walls)")),
+                   Spaces::TwoD),
+          inSpaces(shownIf(integer(QStringLiteral("turns"), tr("Most turns"), 300,
+                                   tr("The mean flow and k-ε solved in turn, each with the other's as it stands, by steps of "
+                                      "pseudo-time (k and ε together by Newton's method), until both rest - a channel in 20")),
+                           QStringLiteral("turbulence=kepsilon")),
+                   Spaces::TwoD),
+          inSpaces(shownIf(expr(QStringLiteral("turbtol"), tr("Turns' tolerance"), QString(), QStringLiteral("1e-4"),
+                                tr("At rest when a turn moves the velocity, k and ε less than this of their largest")),
+                           QStringLiteral("turbulence=kepsilon")),
+                   Spaces::TwoD)},
          {QStringLiteral("flow/fluid"), QStringLiteral("flow/init"), QStringLiteral("flow/wall"), QStringLiteral("flow/inlet"),
           QStringLiteral("flow/outlet"), QStringLiteral("flow/symmetry"), QStringLiteral("flow/fan"), QStringLiteral("flow/force")},
          {QStringLiteral("flow/fluid"), QStringLiteral("flow/wall"), QStringLiteral("flow/init")}, false, false, QStringLiteral("spf"),
          tr("The velocity (u, v) and pressure p of an incompressible Newtonian fluid: ρ(∂u/∂t + (u·∇)u) = -∇p + µ∇²u + F, ∇·u = 0 - "
             "on Taylor-Hood elements (the velocity quadratic, the pressure linear), by Newton's method; in the plane, about an "
-            "axis, or in 3D (u, v, w) on prisms. Laminar: no turbulence model - air through a fan (a Reynolds number of 10⁴ and more) is turbulent, and what it "
-            "gives there is indicative. Heat Transfer's Fluid takes its velocity.")});
+            "axis, or in 3D (u, v, w) on prisms. Laminar unless its turbulence model is k-ε (in the plane and about an axis): "
+            "air through a fan (a Reynolds number of 10⁴ and more) is turbulent, and the laminar flow there indicative. With "
+            "k-ε also spf.k, spf.ep and spf.mut; its p then p + 2ρk/3. Heat Transfer's Fluid takes its velocity (not its "
+            "eddies' heat).")});
     add({QStringLiteral("flow/fluid"), tr("Fluid Properties"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")),
@@ -1553,8 +1575,15 @@ QList<NodeKind> makeKinds()
           spatial(QStringLiteral("u0"), tr("Velocity u (x)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")),
           spatial(QStringLiteral("v0"), tr("Velocity v (y)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")),
           inSpaces(spatial(QStringLiteral("w0"), tr("Velocity w (z)"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), Spaces::ThreeD),
-          spatial(QStringLiteral("p0"), tr("Pressure p"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"))},
-         {}, {}, false, false, QStringLiteral("init"), tr("The velocity and pressure at the start: a study in time's, and Newton's first guess.")});
+          spatial(QStringLiteral("p0"), tr("Pressure p"), QStringLiteral("Pa"), QStringLiteral("0[Pa]")),
+          inSpaces(spatial(QStringLiteral("k0"), tr("Turbulent kinetic energy k (k-ε)"), QStringLiteral("m^2/s^2"), QString(),
+                           tr("Empty: 5 % turbulence of the largest speed its boundaries give (1 m/s if none), 1.5 (0.05 U)²")),
+                   Spaces::TwoD),
+          inSpaces(spatial(QStringLiteral("ep0"), tr("Its dissipation rate ε (k-ε)"), QStringLiteral("m^2/s^3"), QString(),
+                           tr("Empty: its eddies' viscosity ten times the fluid's, ρ Cµ k²/(10 µ)")),
+                   Spaces::TwoD)},
+         {}, {}, false, false, QStringLiteral("init"),
+         tr("The velocity and pressure (and a turbulent flow's k and ε) at the start: a study in time's, and Newton's first guess.")});
     add({QStringLiteral("flow/wall"), tr("Wall"), QStringLiteral("spf"), QStringLiteral("ground"), Level::Boundary,
          {selectionProp(),
           flag(QStringLiteral("moving"), tr("Moving wall"), false, tr("The wall moves along itself (a lid, a belt): the fluid on it moves with it")),
@@ -1579,9 +1608,16 @@ QList<NodeKind> makeKinds()
           shownIf(spatial(QStringLiteral("p0"), tr("Pressure p0"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"),
                           tr("The total pressure of the fluid at rest outside, no viscous stress across it: where it comes in its "
                              "pressure ρ(u·n)²/2 less (Navier-Stokes'), the flow through it what the pressure makes")),
-                  QStringLiteral("kind=pressure"))},
+                  QStringLiteral("kind=pressure")),
+          inSpaces(expr(QStringLiteral("IT"), tr("Turbulence intensity (k-ε)"), QString(), QStringLiteral("0.05"),
+                        tr("A turbulent flow's: its velocity's fluctuations over its speed, k = 1.5 (IT |u|)²")),
+                   Spaces::TwoD),
+          inSpaces(expr(QStringLiteral("LT"), tr("Turbulence length scale (k-ε)"), QStringLiteral("m"), QStringLiteral("0.01[m]"),
+                        tr("A turbulent flow's: its eddies' size, ε = Cµ^¾ k^1.5/LT - in a duct about 0.07 of its hydraulic diameter")),
+                   Spaces::TwoD)},
          {}, {}, false, false, QStringLiteral("inl"),
-         tr("Where the fluid comes in: at a velocity given, or a pressure. spf.Q_<tag> the flow in through it.")});
+         tr("Where the fluid comes in: at a velocity given, or a pressure (a turbulent flow's k and ε by its intensity and length "
+            "scale). spf.Q_<tag> the flow in through it.")});
     add({QStringLiteral("flow/outlet"), tr("Outlet"), QStringLiteral("spf"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp(none), spatial(QStringLiteral("p0"), tr("Pressure p0"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"))},
          {}, {}, false, false, QStringLiteral("out"),
