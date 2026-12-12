@@ -3272,7 +3272,10 @@ QList<qsizetype> replyPieces(const QString& text)
             // paragraph of words and it is one too - not a setext heading's
             // words over their underline, on however many lines. (The line
             // after the first alone was looked at: a heading of two lines
-            // was cut before, its first drawn as a paragraph.)
+            // was cut before, its first drawn as a paragraph.) Read to the
+            // empty line: a line that looks as if it broke in ("2024 was",
+            // "-5 dB", "#3") may be the heading's own words, and a === or
+            // --- seen past one that does only loses a piece.
             bool underlined = false;
             for (qsizetype next = line.end + 1; next < text.size();) {
                 const Line l = lineAt(next);
@@ -3281,8 +3284,6 @@ QList<qsizetype> replyPieces(const QString& text)
                     underlined = true;
                     break;
                 }
-                if (l.lead <= 3 && (breaksIn(l.rest) || l.rest.startsWith(u"```") || l.rest.startsWith(u"~~~") || l.rest.startsWith(QLatin1Char('<'))))
-                    break;
                 next = l.end + 1;
             }
             if (plainBlock && plain(line) && !underlined && at - last >= kPiece && !inMath(at)) {

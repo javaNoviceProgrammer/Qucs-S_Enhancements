@@ -2111,8 +2111,10 @@ private slots:
         // paragraph long enough that it would be the next place a piece
         // began. (Also: a fence closed only by its own character, as long or
         // longer, nothing after; the paragraph after a rule, a setext
-        // heading; a paragraph's second line; HTML - after it, no piece. And
-        // at the start a $$ and a \[ in code: no formula, the pieces go on.)
+        // heading; a paragraph's second line, or a list or quote breaking in
+        // on it; a heading's second line that only looks as if it broke in;
+        // HTML - after it, no piece. And at the start a $$ and a \[ in
+        // code: no formula, the pieces go on.)
         QString text = QStringLiteral("```sh\necho $$ \\[\n```\n\n"), along;
         while (along.size() < 2100) along += QStringLiteral("A paragraph long enough to end a piece, its words on one line. ");
         const QString inCode = QStringLiteral("\n\nWords in the code\n\nMore words in the code\n");
@@ -2128,6 +2130,12 @@ private slots:
                                 QStringLiteral("A setext heading\n===\n\nWords after it"),
                                 QStringLiteral("A setext heading\nits second line\n===\n\nWords after it"),
                                 QStringLiteral("A setext heading\nits second line\nand its third\n---\n\nWords after it"),
+                                QStringLiteral("A setext heading\n2024 was its year\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\n-5 dB at its edge\n---\n\nWords after it"),
+                                QStringLiteral("A setext heading\n#3 on the list\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\n+1 on the count\n===\n\nWords after it"),
+                                QStringLiteral("\n1. an item\n\nWords after it"),
+                                QStringLiteral("\n> quoted\n\nWords after it"),
                                 QStringLiteral("Words over a rule\n***\n\nWords after the rule"),
                                 QStringLiteral("\f"),   // (a formula opened at a long paragraph's end: below)
                                 QStringLiteral("\b")};   // (a paragraph's second line: below)
@@ -2139,6 +2147,7 @@ private slots:
                     const QString trap = traps.at(i / 2 % traps.size());
                     t += trap == QStringLiteral("\b")   ? along + QStringLiteral("\nIts second line, the same paragraph\n\n")
                          : trap == QStringLiteral("\f") ? along + QStringLiteral(" \\[\na = b\n\nc = d\n\\]\n\n")
+                         : trap.startsWith(QLatin1Char('\n')) ? along + trap + QStringLiteral("\n\n")   // (a list, a quote breaking in)
                                                      : along + QStringLiteral("\n\n") + trap + QStringLiteral("\n\n");
                 }
             }
