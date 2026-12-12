@@ -2705,7 +2705,7 @@ QList<NodeKind> makeKinds()
          {QStringLiteral("semiconductor/model"), QStringLiteral("semiconductor/doping"), QStringLiteral("semiconductor/srh"),
           QStringLiteral("semiconductor/auger"), QStringLiteral("semiconductor/radiative"), QStringLiteral("semiconductor/generation"),
           QStringLiteral("semiconductor/optical"), QStringLiteral("semiconductor/impact"), QStringLiteral("semiconductor/btbt"),
-          QStringLiteral("semiconductor/quantum"),
+          QStringLiteral("semiconductor/quantum"), QStringLiteral("semiconductor/densitygradient"),
           QStringLiteral("semiconductor/insulation"),
           QStringLiteral("semiconductor/ohmic"),
           QStringLiteral("semiconductor/schottky"), QStringLiteral("semiconductor/gate"), QStringLiteral("semiconductor/charge"),
@@ -3207,6 +3207,45 @@ QList<NodeKind> makeKinds()
             "with Self-consistent solves the semiconductor and the states in turn, each node's carriers moved to the states' by a "
             "quantum potential in its band, Vt ln(n_states/n), until it rests - Poisson's equation, the currents and the contacts "
             "with it.")});
+    add({QStringLiteral("semiconductor/densitygradient"), tr("Density Gradient"), QStringLiteral("semi"), QStringLiteral("domainfeature"),
+         Level::Domain,
+         {selectionProp(none), flag(QStringLiteral("electrons"), tr("Electrons"), true), flag(QStringLiteral("holes"), tr("Holes"), true),
+          shownIf(expr(QStringLiteral("gamman"), tr("Electrons' γ"), QString(), QStringLiteral("5"),
+                       tr("Its scale of ħ²/12m: 1 Wigner's (a hot, dilute gas); fitted to quantum states, larger. 5 with the density of "
+                          "states' mass: silicon's (100) inversion layer at 1e17 cm⁻³ and 2 V its electrons per area and their centroid "
+                          "Schrödinger-Poisson's (its two sets of valleys) within 1 % and 3 %")),
+                  QStringLiteral("electrons=true")),
+          shownIf(expr(QStringLiteral("mn"), tr("Electrons' mass (m0)"), QString(), QString(),
+                       tr("Empty: the density of states' mass of the material's Nc (silicon's 1.06)")),
+                  QStringLiteral("electrons=true")),
+          shownIf(expr(QStringLiteral("gammap"), tr("Holes' γ"), QString(), QStringLiteral("2.6"),
+                       tr("2.6 with the density of states' mass: silicon's inverted under -2.5 V at 1e17 cm⁻³ as Schrödinger-Poisson's "
+                          "heavy and light holes (0.49 and 0.16 m0) within 1 % and 3 %")),
+                  QStringLiteral("holes=true")),
+          shownIf(expr(QStringLiteral("mp"), tr("Holes' mass (m0)"), QString(), QString(),
+                       tr("Empty: the density of states' mass of the material's Nv (silicon's 0.56)")),
+                  QStringLiteral("holes=true")),
+          choice(QStringLiteral("insulators"), tr("At an insulator"), {QStringLiteral("wall"), QStringLiteral("barrier"), QStringLiteral("free")},
+                 {tr("A wall: no carriers at it"), tr("A barrier: its carriers decaying into it over δ"), tr("Free: not confined")},
+                 QStringLiteral("wall"),
+                 tr("Where its domains meet an insulator of the physics (an oxide): a wall - √n nought at the interface, an infinite "
+                    "barrier's (as Schrödinger-Poisson's states have it); a barrier - ∂√n/∂n = -√n/δ, the carriers' wave decaying into "
+                    "it, δ = ħ/√(2 m_ins ΔE) (silicon's electrons into SiO2, 3.1 eV and 0.5 m0: 0.16 nm); free - ∂√n/∂n = 0. "
+                    "Elsewhere its edges are free, its ohmic contacts classical (Λ = 0)")),
+          shownIf(expr(QStringLiteral("deltan"), tr("Electrons' decay length δ"), QStringLiteral("m"), QStringLiteral("0.16[nm]")),
+                  QStringLiteral("insulators=barrier&electrons=true")),
+          shownIf(expr(QStringLiteral("deltap"), tr("Holes' decay length δ"), QStringLiteral("m"), QStringLiteral("0.12[nm]")),
+                  QStringLiteral("insulators=barrier&holes=true")),
+          expr(QStringLiteral("dgtolerance"), tr("Tolerance (Vt)"), QString(), QStringLiteral("1e-4"),
+               tr("Solved in turn with drift and diffusion until its quantum potentials move less than this, in kT/q")),
+          integer(QStringLiteral("dgiterations"), tr("Most turns"), 60)},
+         {}, {}, false, false, QStringLiteral("dg"),
+         tr("Quantum confinement without states: each carrier's band moved by a quantum potential Λ = -2b ∇²√n/√n, b = γ ħ²/(12 q m) "
+            "(Ancona and Iafrate's density gradient) - an inversion layer's electrons held off the oxide by about a nanometre, a "
+            "thin film's or a nanowire's carriers fewer, their threshold higher. Solved in turn with drift and diffusion, Λ at "
+            "the carriers' quasi-Fermi levels as solved (an equation of √n of its own), until it rests; in time each step's, in "
+            "frequency held as the operating point's. Of one material's domains (no heterojunction among them), not with "
+            "Schrödinger-Poisson; in the plane (and the 1D line).")});
     add({QStringLiteral("semiconductor/generation"), tr("User-Defined Generation"), QStringLiteral("semi"), QStringLiteral("domainfeature"),
          Level::Domain,
          {selectionProp(none), spatial(QStringLiteral("G"), tr("Generation rate G"), QStringLiteral("1/(m^3*s)"), QStringLiteral("0"),
