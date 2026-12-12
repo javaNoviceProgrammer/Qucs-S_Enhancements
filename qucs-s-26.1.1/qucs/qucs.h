@@ -72,6 +72,7 @@ class ClaudeCodeTabs;
 class FileBrowser;
 class ZipDoc;
 class PptxDoc;
+class DocxDoc;
 class MultiphysicsDoc;
 class MultiphysicsPanel;
 class RF25Doc;
@@ -602,6 +603,11 @@ public:
   /// Whether a file of that name is a presentation opened in a PptxDoc
   /// (.pptx, .pptm, .ppsx, .ppsm, .potx, .potm).
   static bool isPresentationFile(const QString &name);
+  /// Whether \a w is a Word document in a tab (docxdoc.h).
+  static bool isWordDocument(QWidget *);
+  /// Whether a file of that name is a Word document opened in a DocxDoc
+  /// (.docx, .docm, .dotx, .dotm).
+  static bool isWordFile(const QString &name);
   /// Whether \a w is a picture in a tab (imagedoc.h).
   static bool isImageDocument(QWidget *);
   /// Whether a file of that name is a picture opened in an ImageDoc (.png,

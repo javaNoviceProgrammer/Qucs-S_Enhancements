@@ -24,6 +24,8 @@
 #include "imagedoc.h"
 #include "pptx.h"
 #include "pptxdoc.h"
+#include "docx.h"
+#include "docxdoc.h"
 #include "schematic.h"
 #include "textdoc.h"
 #include "qucs.h"
@@ -121,6 +123,11 @@ PrinterWriter::print(QWidget *doc)
     if (auto *deck = qobject_cast<PptxDoc *>(doc); deck != nullptr && deck->presentation() != nullptr) {
       const QSizeF s = deck->presentation()->slideSize();
       orientation = s.width() >= s.height() ? QPageLayout::Landscape : QPageLayout::Portrait;
+    }
+    // A Word document's pages as the page in sight is laid.
+    if (auto *word = qobject_cast<DocxDoc *>(doc); word != nullptr && word->document() != nullptr) {
+      const QSizeF s = word->document()->pageSize(word->currentPage());
+      orientation = s.width() > s.height() ? QPageLayout::Landscape : QPageLayout::Portrait;
     }
     Printer->setPageOrientation(orientation);
 

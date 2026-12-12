@@ -2687,6 +2687,7 @@ QString kindOf(QucsDoc* doc)
     if (QucsApp::isMultiphysics3DDocument(QucsApp::documentWidget(doc))) return QStringLiteral("3D multiphysics model");
     if (QucsApp::isImageDocument(QucsApp::documentWidget(doc))) return QStringLiteral("picture");
     if (QucsApp::isPresentationDocument(QucsApp::documentWidget(doc))) return QStringLiteral("presentation");
+    if (QucsApp::isWordDocument(QucsApp::documentWidget(doc))) return QStringLiteral("Word document");
     const QString suffix = QFileInfo(doc->getDocName()).suffix().toLower();
     if (suffix == QLatin1String("dpl")) return QStringLiteral("data display");
     if (suffix == QLatin1String("sym")) return QStringLiteral("symbol");
