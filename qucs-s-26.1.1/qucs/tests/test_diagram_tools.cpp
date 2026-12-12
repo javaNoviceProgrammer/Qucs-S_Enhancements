@@ -3240,6 +3240,30 @@ private slots:
         QVERIFY(saysBeyond());
     }
 
+    // A trace hidden or shown by edit_trace: an axis scaled to the data
+    // fits the traces shown.
+    void hidingATraceRescalesItsAxis()
+    {
+        const QVector<double> t = range(0, 5e-3, 51);
+        QVERIFY(schematicWith("hiddenscale", datasetText("time", t, {{"tran.v(out)", [](double x) { return 1000 * x; }},
+                                                                    {"tran.v(in)", [](double x) { return 100 * x; }}})));
+        QJsonObject r = call("add_diagram", {{"type", "rect"}, {"x", 100}, {"y", 500}, {"width", 400}, {"height", 300},
+                                             {"traces", QJsonArray{"tran.v(out)", "tran.v(in)"}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QJsonValue diagram = json(r).value("diagram");
+        Diagram* d = front()->a_DocDiags.front();
+        QVERIFY(d->yAxis.autoScale);
+        QVERIFY2(d->yAxis.up >= 5, qPrintable(QString::number(d->yAxis.up)));   // v(out) up to 5
+        // v(out) hidden: the axis fits v(in), up to 0.5.
+        r = call("edit_trace", {{"diagram", diagram}, {"trace", 1}, {"hidden", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY2(d->yAxis.up >= 0.5 && d->yAxis.up < 1, qPrintable(QString::number(d->yAxis.up)));
+        // Shown again: up to 5 again.
+        r = call("edit_trace", {{"diagram", diagram}, {"trace", 1}, {"hidden", false}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY2(d->yAxis.up >= 5, qPrintable(QString::number(d->yAxis.up)));
+    }
+
     // A spectrogram's segment far below the sampling took time growing
     // as 1/segment - a file keeping one could not be opened; and the answer
     // asked for a shorter one. An AC sweep is no transient to cut.
