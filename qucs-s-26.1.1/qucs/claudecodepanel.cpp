@@ -3225,6 +3225,8 @@ QList<qsizetype> replyPieces(const QString& text)
         return l.lead <= 3 && !t.isEmpty() && std::all_of(t.begin(), t.end(), [&t](QChar c) { return c == t.at(0) || c == QLatin1Char(' '); })
                && QStringView(u"=-*_").contains(t.at(0));
     };
+    // A line that may begin a list, a heading, a quote in a paragraph.
+    const auto breaksIn = [](QStringView rest) { return QStringView(u"-*+#>").contains(rest.at(0)) || rest.at(0).isDigit(); };
     // A fence: its character and length, and a backtick one's info with no
     // backtick; closed by its character, at least as long, nothing after.
     QChar fence;
@@ -3268,15 +3270,27 @@ QList<qsizetype> replyPieces(const QString& text)
         if (!empty && blank) {
             // A block begins: a piece with it, if what was before is a
             // paragraph of words and it is one too - not a setext heading's
-            // words over their underline.
-            const bool underlined = line.end < text.size() && marker(lineAt(line.end + 1));
+            // words over their underline, on however many lines. (The line
+            // after the first alone was looked at: a heading of two lines
+            // was cut before, its first drawn as a paragraph.)
+            bool underlined = false;
+            for (qsizetype next = line.end + 1; next < text.size();) {
+                const Line l = lineAt(next);
+                if (l.rest.trimmed().isEmpty()) break;
+                if (marker(l)) {
+                    underlined = true;
+                    break;
+                }
+                if (l.lead <= 3 && (breaksIn(l.rest) || l.rest.startsWith(u"```") || l.rest.startsWith(u"~~~") || l.rest.startsWith(QLatin1Char('<'))))
+                    break;
+                next = l.end + 1;
+            }
             if (plainBlock && plain(line) && !underlined && at - last >= kPiece && !inMath(at)) {
                 cuts << at;
                 last = at;
             }
             plainBlock = plain(line);
-        } else if (!empty && (marker(line) || line.text.contains(QLatin1Char('|'))
-                              || (line.lead <= 3 && (QStringView(u"-*+#>").contains(line.rest.at(0)) || line.rest.at(0).isDigit())))) {
+        } else if (!empty && (marker(line) || line.text.contains(QLatin1Char('|')) || (line.lead <= 3 && breaksIn(line.rest)))) {
             // (Not words alone: a list, a heading, a quote may break in.)
             plainBlock = false;
         }

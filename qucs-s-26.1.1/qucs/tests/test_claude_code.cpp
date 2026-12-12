@@ -2126,6 +2126,8 @@ private slots:
                                 QStringLiteral("```\n~~~") + inCode + QStringLiteral("```"),
                                 QStringLiteral("***\n\nWords after a rule"),
                                 QStringLiteral("A setext heading\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\nits second line\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\nits second line\nand its third\n---\n\nWords after it"),
                                 QStringLiteral("Words over a rule\n***\n\nWords after the rule"),
                                 QStringLiteral("\f"),   // (a formula opened at a long paragraph's end: below)
                                 QStringLiteral("\b")};   // (a paragraph's second line: below)
