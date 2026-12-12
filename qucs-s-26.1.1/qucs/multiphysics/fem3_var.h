@@ -96,8 +96,10 @@ struct Wave25Port {
 struct Wave25Settings {
     bool tm = false;                ///< slab-TM (the plan's Ez), else slab-TE (Hz)
     bool plain = false;             ///< each column's own slab index, not the variational one
-    /// The variational method's column that guides no slab mode of its own
-    /// (a wire's oxide): its own ε weighed by the reference mode, not its
+    /// The variational method's column that guides no slab mode, of its own
+    /// or as the reduction weighs it (its slabs of no solid taken as the
+    /// reference column's) - a wire's oxide, not a core with nothing over
+    /// it: its own ε weighed by the reference mode, not its
     /// variational N² - which, the reference's mode silicon's, comes near
     /// or below nought, the plan's cladding then resonating and its PMLs
     /// giving out power.

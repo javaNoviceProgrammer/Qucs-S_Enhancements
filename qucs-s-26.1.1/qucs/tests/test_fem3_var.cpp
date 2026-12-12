@@ -902,6 +902,7 @@ private slots:
     void aColumnIsTakenAsItIsWeighed()
     {
         for (const double t : {0.22, 0.02}) {
+            qInfo("a %.0f nm core, the top oxide over half of it:", t * 1e3);   // (each check's failure under its core)
             Model m = model3d(0.6);
             addBox(m, QStringLiteral("box"), 0, 4, -1.5, 1.5, -1.2, 0);
             addBox(m, QStringLiteral("top"), 0, 2, -1.5, 1.5, 0, 1.42);
