@@ -2923,9 +2923,11 @@ void ClaudeCodePanel::onToolFinished(const QString& id, bool failed, const QStri
         if (!failed) {
             e.tool = Entry::Succeeded;
         } else {
-            const bool denied = output.contains(QLatin1String("did not allow"))
-                                || output.contains(QLatin1String("haven't granted"))
-                                || output.contains(QLatin1String("permission"), Qt::CaseInsensitive);
+            // (Claude Code's words and the dock's - not any "permission": a
+            // shell's "Permission denied" is a command that failed. The turn's
+            // end names every tool use refused: onTurnFinished().)
+            const bool denied = output.contains(QLatin1String("did not allow")) || output.contains(QLatin1String("haven't granted"))
+                                || output.startsWith(QLatin1String("Permission to use "));
             e.tool = denied ? Entry::Denied : Entry::Failed;
             QString first = output.trimmed().section(QLatin1Char('\n'), 0, 0);
             if (first.size() > 200) first = first.left(199) + QChar(0x2026);
@@ -2990,7 +2992,11 @@ void ClaudeCodePanel::answer(bool allow, bool allowEdits, bool allowTools)
 
 void ClaudeCodePanel::onTurnFinished(const qucs_s::claude::TurnResult& r)
 {
-    for (Entry& e : a_entries) e.streaming = false;
+    for (Entry& e : a_entries) {
+        e.streaming = false;
+        // Those Claude Code says it refused, whatever their result said.
+        if (e.kind == Entry::Tool && e.tool == Entry::Failed && r.denied.contains(e.id)) e.tool = Entry::Denied;
+    }
     // How it ended, what it took (shown as usageShown() says), the rest.
     Entry summary{Entry::Summary, QString(), {}, {}};
     QStringList rest;

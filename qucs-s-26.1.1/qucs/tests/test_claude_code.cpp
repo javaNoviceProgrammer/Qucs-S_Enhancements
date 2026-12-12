@@ -2013,6 +2013,53 @@ private slots:
 #endif
     }
 
+    // A tool that failed is "not allowed" only where it was refused: Claude
+    // Code's words or the dock's, or listed among the turn's refusals at
+    // its end - not a shell's "Permission denied" (it was marked refused,
+    // as if the user had said no).
+    void onlyARefusedToolIsNotAllowed()
+    {
+        ClaudeCodePanel panel;
+        panel.setDefaultDirectory(fresh("refused"));
+        panel.session()->setProgram("claude");   // (not run)
+        const auto feed = [&panel](const QJsonObject& m) { panel.session()->handleLine(QJsonDocument(m).toJson(QJsonDocument::Compact)); };
+        const auto tool = [&feed](const QString& id, const QString& name) {
+            feed({{"type", "assistant"},
+                  {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "tool_use"}, {"id", id}, {"name", name},
+                                                                             {"input", QJsonObject{{"command", "ls /root"}}}}}}}}});
+        };
+        const auto failed = [&feed](const QString& id, const QString& text) {
+            feed({{"type", "user"},
+                  {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "tool_result"}, {"tool_use_id", id},
+                                                                             {"content", text}, {"is_error", true}}}}}}});
+        };
+        const auto state = [&panel](const QString& id) {
+            for (const QJsonValue& v : panel.conversationJson().value("entries").toArray())
+                if (v.toObject().value("id").toString() == id) return v.toObject().value("tool").toInt(-1);
+            return -1;
+        };
+        const int failedState = 2, deniedState = 3;   // (Entry::ToolState, as kept)
+        tool("t1", "Bash");
+        failed("t1", "ls: /root: Permission denied");
+        tool("t2", "Bash");
+        failed("t2", "Permission to use Bash with command rm -rf build has been denied.");
+        tool("t3", "Write");
+        failed("t3", "Refused by a rule.");
+        tool("t4", "Bash");
+        failed("t4", "The user did not allow this.");
+        QCOMPARE(state("t1"), failedState);
+        QCOMPARE(state("t2"), deniedState);
+        QCOMPARE(state("t3"), failedState);
+        QCOMPARE(state("t4"), deniedState);
+        feed({{"type", "result"}, {"subtype", "success"}, {"is_error", false}, {"num_turns", 4}, {"result", "x"}, {"session_id", "s-r"},
+              {"permission_denials", QJsonArray{QJsonObject{{"tool_name", "Write"}, {"tool_use_id", "t3"}, {"tool_input", QJsonObject()}},
+                                                QJsonObject{{"tool_name", "Bash"}, {"tool_use_id", "t2"}, {"tool_input", QJsonObject()}}}}});
+        QCOMPARE(state("t1"), failedState);
+        QCOMPARE(state("t3"), deniedState);
+        panel.renderNow();
+        QVERIFY2(panel.transcriptText().contains(QStringLiteral("1 failed, 3 not allowed")), qPrintable(panel.transcriptText()));
+    }
+
     // A long reply being written: drawn in pieces - each before a paragraph
     // of plain words, out of code, lists and formulas -, only the last drawn
     // again as more comes, and all of it the same as the reply drawn whole
