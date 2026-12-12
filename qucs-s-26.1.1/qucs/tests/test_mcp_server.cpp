@@ -2115,7 +2115,7 @@ private slots:
         // QProcess's closeReadChannel() only stops reading).
         struct Server {
             pid_t pid = -1;
-            int in = -1, out = -1;
+            int in = -1, out = -1, status = 0;
             QByteArray said;
             void drain()
             {
@@ -2129,7 +2129,6 @@ private slots:
                 t.start();
                 do {
                     drain();
-                    int status = 0;
                     if (::waitpid(pid, &status, WNOHANG) == pid) return true;
                     QTest::qWait(50);
                 } while (t.elapsed() < ms);
@@ -2206,6 +2205,29 @@ private slots:
         if (alive) ::kill(clone, SIGKILL);
         QVERIFY2(ended, "the server waited for the clone with its client gone");
         QVERIFY2(!alive, "the clone's git outlived the server");
+        // Its answers' end alone closed, its input open: gone at the next
+        // answer, the clone stopped, the server ended as it ends - not by
+        // SIGPIPE at that write, the clone going on.
+        Server half;
+        QVERIFY(start(half, "299"));
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const pid_t halfClone = pid_t(pidFile.readAll().trimmed().toInt());
+        pidFile.close();
+        QVERIFY(halfClone > 0 && halfClone != clone && ::kill(halfClone, 0) == 0);
+        ::close(half.out);
+        half.out = -1;
+        const QByteArray ping = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "ping"}}).toJson(QJsonDocument::Compact) + '\n';
+        QVERIFY(::write(half.in, ping.constData(), size_t(ping.size())) == ping.size());
+        const bool halfEnded = half.ended(20000);
+        if (!halfEnded) ::kill(half.pid, SIGKILL), ::waitpid(half.pid, nullptr, 0);
+        t.restart();
+        while (::kill(halfClone, 0) == 0 && t.elapsed() < 10000) QTest::qWait(50);
+        const bool halfAlive = ::kill(halfClone, 0) == 0;
+        if (halfAlive) ::kill(halfClone, SIGKILL);
+        ::close(half.in);
+        QVERIFY2(halfEnded, "the server went on with its client's answers closed");
+        QVERIFY2(!WIFSIGNALED(half.status), qPrintable(QStringLiteral("ended by signal %1").arg(WTERMSIG(half.status))));
+        QVERIFY2(!halfAlive, "the clone's git outlived the server");
         // Its input alone ended (the client waits): answered.
         Server waiting;
         QVERIFY(start(waiting, "2"));
