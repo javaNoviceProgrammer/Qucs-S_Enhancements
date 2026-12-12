@@ -425,12 +425,65 @@ struct StaticBox {
     int source = -1;            // Problem::metal's, obstacles' or keepOuts' index; Outside: Technology::inclusions' index
 };
 
-// A size of square tested on the lattice: a class's line, a landing.
+// What is tested at a cell of the lattice: a square - a class's line, a
+// landing - or, on a metal that takes 45° lines, a move: the octagon pen
+// (its width, its corners cut by 'chamfer') swept one step from the cell,
+// along x, y, x + y or x - y. A move's bit at a cell is the step from it.
+enum : int { Square = 0, MoveX = 1, MoveY = 2, MoveXY = 3, MoveXmY = 4 };
 struct Type {
     Coord half = 0;
     Coord spacing = 0;          // its net's spacing to other lines
-    bool operator==(const Type& o) const { return half == o.half && spacing == o.spacing; }
+    int move = Square;
+    Coord width = 0, chamfer = 0;   // a move's pen
+    bool operator==(const Type& o) const
+    {
+        return half == o.half && spacing == o.spacing && move == o.move && width == o.width && chamfer == o.chamfer;
+    }
 };
+
+// The convex hull of \a pts, counterclockwise (Andrew's chain).
+Poly hullOf(std::vector<Pt> pts)
+{
+    std::sort(pts.begin(), pts.end(), [](const Pt& u, const Pt& v) { return u.x != v.x ? u.x < v.x : u.y < v.y; });
+    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+    if (pts.size() < 3) return pts;
+    const auto cross = [](const Pt& o, const Pt& u, const Pt& v) { return double(u.x - o.x) * double(v.y - o.y) - double(u.y - o.y) * double(v.x - o.x); };
+    Poly hull(2 * pts.size());
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0) --k;
+        hull[k++] = pts[i];
+    }
+    for (std::size_t i = pts.size() - 1, t = k + 1; i > 0; --i) {
+        while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0) --k;
+        hull[k++] = pts[i - 1];
+    }
+    hull.resize(k - 1);
+    return hull;
+}
+
+// The Minkowski sum of two convex polygons: the hull of their vertices' sums.
+Poly minkowski(const Poly& a, const Poly& b)
+{
+    std::vector<Pt> pts;
+    pts.reserve(a.size() * b.size());
+    for (const Pt& u : a)
+        for (const Pt& v : b) pts.push_back(Pt{u.x + v.x, u.y + v.y});
+    return hullOf(std::move(pts));
+}
+
+// The octagon pen (as Run::outline has it) swept from the origin to \a step.
+Poly penSweep(Coord width, Coord chamfer, Pt step)
+{
+    const Coord h = width / 2, c = std::min(chamfer, width / 2);
+    std::vector<Pt> pts;
+    for (const Pt& q : {Pt{0, 0}, step}) {
+        const Coord x0 = q.x - h, x1 = q.x - h + width, y0 = q.y - h, y1 = q.y - h + width;
+        for (const Pt& v : {Pt{x0 + c, y0}, Pt{x1 - c, y0}, Pt{x1, y0 + c}, Pt{x1, y1 - c}, Pt{x1 - c, y1}, Pt{x0 + c, y1}, Pt{x0, y1 - c}, Pt{x0, y0 + c}})
+            pts.push_back(v);
+    }
+    return hullOf(std::move(pts));
+}
 
 quint64 packState(int plane, std::size_t cell) { return (quint64(plane) << 40) | quint64(cell); }
 int planeOf(quint64 s) { return int(s >> 40); }
@@ -465,6 +518,11 @@ struct Router::Impl {
     std::vector<Type> types;
     std::vector<std::vector<int>> typesOnPlane;   // which types a plane has
     std::vector<int> classLine;                   // a class's line type
+    // On a metal that takes 45° lines, a class's four moves: [class][plane * 4
+    // + move - 1] (-1: none); each move type's shape turned about the cell
+    // (what an obstacle is grown by), [type].
+    std::vector<std::vector<int>> classMove;
+    std::vector<Poly> negShape;
     // A net's own via between each pair of metals (Technology::vias'
     // index), its landings' types, and the metals it may run on (a
     // metal's least width): [net][pair], [net][pair], [net][plane].
@@ -526,6 +584,7 @@ struct Router::Impl {
         std::vector<Leg> terminals;
         std::vector<quint64> path;          // the states it uses
         std::vector<std::pair<int, Box>> metal;   // what it draws: plane and box
+        std::vector<std::pair<int, Poly>> metalPolys;   // ... and plane and convex polygon (a 45° run's sweep)
         std::vector<std::pair<int, Box>> cuts;    // and its vias' cuts (an array's outline): via and box
         NetResult result;
         bool routed = false, failed = false, kept = false, contested = false;
@@ -582,18 +641,70 @@ struct Router::Impl {
     bool route(int net, bool strict, double present, Buffers& b, bool fullArea);
     void draw(int net);
     void stamp(int net, int sign);
-    void stampBoxes(const std::vector<std::pair<int, Box>>& metal, int lineType, int sign);
+    void stampBoxes(const std::vector<std::pair<int, Box>>& metal, int lineType, int sign,
+                    const std::vector<std::pair<int, Poly>>& polys = {});
     /// Calls f(type, plane, row, i0, i1) for each row of cells the metal's
-    /// stamps cover, type by type.
-    template<class F> void visitStamps(const std::vector<std::pair<int, Box>>& metal, int lineType, F&& f) const
+    /// stamps cover, type by type: boxes, and convex polygons.
+    template<class F> void visitStamps(const std::vector<std::pair<int, Box>>& metal, int lineType, F&& f,
+                                       const std::vector<std::pair<int, Poly>>& polys = {}) const
     {
         const Coord own = types[std::size_t(lineType)].spacing;
         for (const auto& [plane, box] : metal)
             for (int k : typesOnPlane[std::size_t(plane)]) {
                 const Coord s = std::max({own, types[std::size_t(k)].spacing, planeSpacing[std::size_t(plane)]});
-                raster(box, types[std::size_t(k)].half, s, [&](int j, int i0, int i1) { f(k, plane, j, i0, i1); });
+                const auto row = [&](int j, int i0, int i1) { f(k, plane, j, i0, i1); };
+                if (types[std::size_t(k)].move == Square) raster(box, types[std::size_t(k)].half, s, row);
+                else rasterPoly(minkowski(polyOf(box), negShape[std::size_t(k)]), s, row);
+            }
+        for (const auto& [plane, poly] : polys)
+            for (int k : typesOnPlane[std::size_t(plane)]) {
+                const Coord s = std::max({own, types[std::size_t(k)].spacing, planeSpacing[std::size_t(plane)]});
+                const auto row = [&](int j, int i0, int i1) { f(k, plane, j, i0, i1); };
+                const Coord h = types[std::size_t(k)].half;
+                rasterPoly(minkowski(poly, types[std::size_t(k)].move == Square ? polyOf(Box{-h, -h, h, h}) : negShape[std::size_t(k)]), s, row);
             }
     }
+    /// The move \a m (a Move in the plane) from cell (i, j) on plane l of a net
+    /// that runs at 45° there: its type, and the cell its bit is at - the
+    /// step's lower end along x (along y for a step in y).
+    int moveType(int n, int l, int m, int i, int j, int* bi, int* bj) const
+    {
+        static constexpr int kind[8] = {MoveX, MoveX, MoveY, MoveY, MoveXY, MoveXmY, MoveXY, MoveXmY};
+        const int di = MoveDi[m], dj = MoveDj[m];
+        // The step's end with the smaller x (or y, along y).
+        const bool back = di < 0 || (di == 0 && dj < 0);
+        *bi = back ? i + di : i;
+        *bj = back ? j + dj : j;
+        return classMove[std::size_t(nets[std::size_t(n)].cls)][std::size_t(l) * 4 + std::size_t(kind[m] - 1)];
+    }
+    /// Calls f(plane, type, bi, bj) for each move of the net's runs on the
+    /// lattice of a plane it runs at 45° on (its tails, off the lattice,
+    /// are tested as squares).
+    template<class F> void visitMoves(int n, F&& f) const
+    {
+        const NetState& st = nets[std::size_t(n)];
+        for (const Run& run : st.result.runs) {
+            const int l = run.metal;
+            if (l < 0 || l >= planes || !netDiag[std::size_t(n)][std::size_t(l)] || run.a == run.b) continue;
+            const Coord ax = run.a.x - ox, ay = run.a.y - oy, bx = run.b.x - ox, by = run.b.y - oy;
+            if (ax % pitch || ay % pitch || bx % pitch || by % pitch) continue;
+            const Coord dx = (bx - ax) / pitch, dy = (by - ay) / pitch;
+            if (dx != 0 && dy != 0 && std::abs(dx) != std::abs(dy)) continue;
+            const int sx = (dx > 0) - (dx < 0), sy = (dy > 0) - (dy < 0);
+            int m = 0;
+            while (m < 8 && !(MoveDi[m] == sx && MoveDj[m] == sy)) ++m;
+            int i = int(ax / pitch), j = int(ay / pitch);
+            for (Coord k = std::max(std::abs(dx), std::abs(dy)); k > 0; --k, i += sx, j += sy) {
+                int bi = 0, bj = 0;
+                const int mt = moveType(n, l, m, i, j, &bi, &bj);
+                if (bi < 0 || bj < 0 || bi >= nx || bj >= ny) continue;
+                f(l, mt, bi, bj);
+            }
+        }
+    }
+    /// Calls row(j, i0, i1) for the cells whose centres lie within \a s of the
+    /// convex polygon \a poly (inside it when s is 0) - strictly, as raster().
+    template<class F> void rasterPoly(const Poly& poly, Coord s, F&& row) const;
     std::vector<Bits> cutBlocked;   // [via]: a new cut too near one already there
     int viaGap = 0;                 // cells within which a net's vias are too near each other
     bool conflicted(int net);
@@ -704,12 +815,77 @@ template<class F> void Router::Impl::raster(const Box& b, Coord half, Coord s, F
     }
 }
 
+template<class F> void Router::Impl::rasterPoly(const Poly& poly, Coord s, F&& row) const
+{
+    if (poly.size() < 3) return;
+    Coord py0 = poly.front().y, py1 = py0;
+    for (const Pt& v : poly) {
+        py0 = std::min(py0, v.y);
+        py1 = std::max(py1, v.y);
+    }
+    const auto lo = [&](Coord v) { return Coord(std::floor(double(v - oy) / double(pitch))); };
+    const int j0 = int(std::max<Coord>(0, lo(py0 - s)));
+    const int j1 = int(std::min<Coord>(ny - 1, lo(py1 + s) + 1));
+    const double s2 = double(s) * double(s);
+    constexpr double eps = 1e-6;   // (a centre exactly at s, or on the edge when s is 0, is clear)
+    for (int j = j0; j <= j1; ++j) {
+        const double y = double(oy + Coord(j) * pitch);
+        double left = std::numeric_limits<double>::max(), right = -std::numeric_limits<double>::max();
+        const auto take = [&](double x) {
+            left = std::min(left, x);
+            right = std::max(right, x);
+        };
+        if (s <= 0) {
+            // Inside, strictly: the row through the polygon's interior.
+            if (!(y > double(py0) && y < double(py1))) continue;
+            for (std::size_t i = 0; i < poly.size(); ++i) {
+                const Pt& a = poly[i];
+                const Pt& b = poly[(i + 1) % poly.size()];
+                if (a.y == b.y || y < double(std::min(a.y, b.y)) || y > double(std::max(a.y, b.y))) continue;
+                take(double(a.x) + (y - double(a.y)) * double(b.x - a.x) / double(b.y - a.y));
+            }
+        } else {
+            // Within s: the edges carried out by s (counterclockwise: outward
+            // is to the right of each), and the circles of s round the vertices.
+            for (std::size_t i = 0; i < poly.size(); ++i) {
+                const Pt& a = poly[i];
+                const Pt& b = poly[(i + 1) % poly.size()];
+                const double ex = double(b.x - a.x), ey = double(b.y - a.y), len = std::hypot(ex, ey);
+                if (len <= 0) continue;
+                const double nx_ = ey / len * double(s), ny_ = -ex / len * double(s);
+                const double ax = double(a.x) + nx_, ay = double(a.y) + ny_, by = double(b.y) + ny_, bx = double(b.x) + nx_;
+                if (ay == by) continue;   // (a row on it is s away: clear)
+                if (y < std::min(ay, by) || y > std::max(ay, by)) continue;
+                take(ax + (y - ay) * (bx - ax) / (by - ay));
+            }
+            for (const Pt& v : poly) {
+                const double dy = y - double(v.y);
+                if (dy * dy >= s2) continue;
+                const double dx = std::sqrt(s2 - dy * dy);
+                take(double(v.x) - dx);
+                take(double(v.x) + dx);
+            }
+        }
+        if (!(left < right)) continue;
+        // The cells strictly between.
+        Coord i0 = Coord(std::floor((left - double(ox)) / double(pitch))) + 1;
+        Coord i1 = Coord(std::ceil((right - double(ox)) / double(pitch))) - 1;
+        while (i0 > 0 && double(ox + (i0 - 1) * pitch) > left + eps) --i0;
+        while (double(ox + i0 * pitch) <= left + eps) ++i0;
+        while (i1 + 1 < nx && double(ox + (i1 + 1) * pitch) < right - eps) ++i1;
+        while (i1 >= i0 && double(ox + i1 * pitch) >= right - eps) --i1;
+        i0 = std::max<Coord>(0, i0);
+        i1 = std::min<Coord>(nx - 1, i1);
+        if (i0 <= i1) row(j, int(i0), int(i1));
+    }
+}
+
 bool Router::Impl::buildTypes()
 {
     const Technology& t = p.tech;
     types.clear();
-    const auto typeOf = [&](Coord half, Coord spacing) {
-        const Type k{half, spacing};
+    const auto typeOf = [&](Coord half, Coord spacing, int move = Square, Coord width = 0, Coord chamfer = 0) {
+        const Type k{half, spacing, move, width, chamfer};
         for (int i = 0; i < int(types.size()); ++i)
             if (types[std::size_t(i)] == k) return i;
         types.push_back(k);
@@ -727,6 +903,22 @@ bool Router::Impl::buildTypes()
         const int line = typeOf(p.units(k.width) / 2, s);
         classLine[std::size_t(c)] = line;
         for (int l = 0; l < planes; ++l) onPlane(line, l);
+    }
+    // The moves of each class on a metal that takes 45° lines (the grid no
+    // coarser than its line), with the octagon pen it is drawn with.
+    classMove.assign(std::size_t(t.classes.size()), std::vector<int>(std::size_t(planes) * 4, -1));
+    for (int c = 0; c < t.classes.size(); ++c) {
+        const NetClass& k = t.classes.at(c);
+        const Coord w = p.units(k.width), s = p.units(std::max(k.spacing, t.sameLayer));
+        const Coord chamfer = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+        for (int l = 0; l < planes; ++l) {
+            if (!t.metals.at(l).diagonals || pitch > w) continue;
+            for (int m = MoveX; m <= MoveXmY; ++m) {
+                const int type = typeOf(w / 2, s, m, w, chamfer);
+                classMove[std::size_t(c)][std::size_t(l) * 4 + std::size_t(m - 1)] = type;
+                onPlane(type, l);
+            }
+        }
     }
     // Each net's vias - its own, its class's or the pair's default - and the
     // squares they land on (never narrower than the line, the metal's least
@@ -774,6 +966,17 @@ bool Router::Impl::buildTypes()
             onPlane(lower, pair);
             onPlane(upper, pair + 1);
         }
+    }
+    // Each move's swept pen turned about its cell: what a shape is grown by
+    // for the cells whose step would come within its clearance.
+    negShape.assign(types.size(), Poly());
+    for (std::size_t k = 0; k < types.size(); ++k) {
+        const Type& ty = types[k];
+        if (ty.move == Square) continue;
+        const Pt step = ty.move == MoveX ? Pt{pitch, 0} : (ty.move == MoveY ? Pt{0, pitch} : (ty.move == MoveXY ? Pt{pitch, pitch} : Pt{pitch, -pitch}));
+        Poly neg = penSweep(ty.width, ty.chamfer, step);
+        for (Pt& v : neg) v = Pt{-v.x, -v.y};
+        negShape[k] = hullOf(std::vector<Pt>(neg.begin(), neg.end()));
     }
     return true;
 }
@@ -1188,8 +1391,11 @@ void Router::Impl::rasterise()
         const auto [k, l] = jobs[std::size_t(i)];
         Bits& bits = base[std::size_t(k)][std::size_t(l)];
         const Coord half = types[std::size_t(k)].half;
-        for (const StaticBox& b : statics[std::size_t(l)])
-            raster(b.box, half, b.clearance, [&](int j, int i0, int i1) { bits.setRange(cellAt(i0, j), cellAt(i1, j)); });
+        const auto set = [&](int j, int i0, int i1) { bits.setRange(cellAt(i0, j), cellAt(i1, j)); };
+        if (types[std::size_t(k)].move == Square)
+            for (const StaticBox& b : statics[std::size_t(l)]) raster(b.box, half, b.clearance, set);
+        else
+            for (const StaticBox& b : statics[std::size_t(l)]) rasterPoly(minkowski(polyOf(b.box), negShape[std::size_t(k)]), b.clearance, set);
     });
 }
 
@@ -1477,12 +1683,23 @@ bool Router::Impl::stillClear(int n) const
         const auto& tab = tables[std::size_t(type) * std::size_t(planes) + std::size_t(plane)];
         return staticAt(st, type, plane, c, tab.empty() ? nullptr : &tab) != Blocked;
     };
+    // On a plane it runs at 45° on, its moves as drawn (the squares at the
+    // cells they cover where the move's bit is set: its own metal near).
+    bool movesClear = true;
+    visitMoves(n, [&](int l, int mt, int bi, int bj) {
+        if (!movesClear || !base[std::size_t(mt)][std::size_t(l)].test(cellAt(bi, bj))) return;
+        const Type& ty = types[std::size_t(mt)];
+        const int ei = bi + (ty.move == MoveY ? 0 : 1), ej = bj + (ty.move == MoveX ? 0 : (ty.move == MoveXmY ? -1 : 1));
+        movesClear = clear(st.lineType, l, cellAt(bi, bj)) && clear(st.lineType, l, cellAt(ei, ej))
+                     && (ty.move == MoveX || ty.move == MoveY || (clear(st.lineType, l, cellAt(ei, bj)) && clear(st.lineType, l, cellAt(bi, ej))));
+    });
+    if (!movesClear) return false;
     std::vector<quint64> sorted = st.path;
     std::sort(sorted.begin(), sorted.end());
     for (quint64 s : sorted) {
         const int l = planeOf(s);
         const std::size_t c = cellOf(s);
-        if (!clear(st.lineType, l, c)) return false;
+        if (!netDiag[std::size_t(n)][std::size_t(l)] && !clear(st.lineType, l, c)) return false;
         // The same cell on the metal above: a change of metal, its landings.
         if (l + 1 < planes && std::binary_search(sorted.begin(), sorted.end(), packState(l + 1, c))
             && (!clear(netLandLower[std::size_t(n)][std::size_t(l)], l, c) || !clear(netLandUpper[std::size_t(n)][std::size_t(l)], l + 1, c)))
@@ -1798,31 +2015,41 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                 turn = bend;
             }
             const std::size_t nc = cellAt(ni, nj);
-            std::uint8_t sa = statAt(st.lineType, l, nc);
-            if (sa == Blocked) continue;
+            std::uint8_t sa = Free;
             bool blocked = false;
-            float cong = congestion(st.lineType, l, ni, nj, &blocked);
-            if (blocked) continue;
+            float cong = 0;
+            if (diagonals) {
+                // The move as it is drawn: the octagon pen swept from cell to
+                // cell, its bit and its count at the step's lower (left) cell.
+                int bi = 0, bj = 0;
+                const int mt = moveType(n, l, m, i, j, &bi, &bj);
+                if (base[std::size_t(mt)][std::size_t(l)].test(cellAt(bi, bj))) {
+                    // Near the net's own metal, or a keep-out it may go into:
+                    // the squares at the cells it covers - the cell it goes to,
+                    // and the two beside a diagonal step - tested for the net
+                    // alone (they cover the pen swept, the grid no coarser than
+                    // the line).
+                    sa = statAt(st.lineType, l, nc);
+                    if (sa == Blocked) continue;
+                    bool clear = true;
+                    if (isDiagonal(m))
+                        for (const auto& [si, sj] : {std::pair{ni, j}, std::pair{i, nj}}) {
+                            const std::uint8_t ss = statAt(st.lineType, l, cellAt(si, sj));
+                            if (ss == Blocked) clear = false;
+                            if (ss == Costly) sa = Costly;
+                        }
+                    if (!clear) continue;
+                }
+                cong = congestion(mt, l, bi, bj, &blocked);
+                if (blocked) continue;
+            } else {
+                sa = statAt(st.lineType, l, nc);
+                if (sa == Blocked) continue;
+                cong = congestion(st.lineType, l, ni, nj, &blocked);
+                if (blocked) continue;
+            }
             double step;
             if (isDiagonal(m)) {
-                // No corner cut: the two cells beside the step free too. The
-                // squares at the four cells cover the line swept between the
-                // two centres (the grid no coarser than the line).
-                bool clear = true;
-                for (const auto& [si, sj] : {std::pair{ni, j}, std::pair{i, nj}}) {
-                    const std::uint8_t ss = statAt(st.lineType, l, cellAt(si, sj));
-                    if (ss == Blocked) {
-                        clear = false;
-                        break;
-                    }
-                    if (ss == Costly) sa = Costly;
-                    cong = std::max(cong, congestion(st.lineType, l, si, sj, &blocked));
-                    if (blocked) {
-                        clear = false;
-                        break;
-                    }
-                }
-                if (!clear) continue;
                 // On a metal with a preferred direction, half the way the wrong
                 // way: the mean of a right step and a wrong one. (Charged
                 // nothing, a diagonal climbs an h metal in a zigzag cheaper
@@ -1956,6 +2183,27 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     // A diagonal shorter than min_diagonal made a staircase through the cells
     // beside its steps (tested with it, so clear), along the axis the way
     // came by first.
+    // Whether the move m from cell (i, j) on plane l is clear of what is
+    // fixed, as the search has it: its bit, else the square it goes to.
+    std::vector<std::vector<std::uint8_t*>> tables;
+    const auto moveClear = [&](int l, int m, int i, int j) {
+        const int ni = i + MoveDi[m], nj = j + MoveDj[m];
+        if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) return false;
+        int bi = 0, bj = 0;
+        const int mt = moveType(n, l, m, i, j, &bi, &bj);
+        if (!base[std::size_t(mt)][std::size_t(l)].test(cellAt(bi, bj))) return true;
+        if (tables.empty()) {
+            const int px = (nx + Page - 1) / Page, py = (ny + Page - 1) / Page;
+            tables.resize(types.size() * std::size_t(planes));
+            for (const Zone& z : st.zones) {
+                auto& tab = tables[std::size_t(z.type) * std::size_t(planes) + std::size_t(z.plane)];
+                tab.assign(std::size_t(px) * std::size_t(py), nullptr);
+                for (const auto& [pg, v] : z.pages) tab[pg] = const_cast<std::uint8_t*>(v.data());
+            }
+        }
+        const auto& tab = tables[std::size_t(st.lineType) * std::size_t(planes) + std::size_t(l)];
+        return staticAt(st, st.lineType, l, cellAt(ni, nj), tab.empty() ? nullptr : &tab) != Blocked;
+    };
     const auto straighten = [&](std::vector<quint64>& leg) {
         if (minDiagSteps <= 1 || leg.size() < 2) return;
         const auto ij = [&](quint64 s) {
@@ -1982,11 +2230,24 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
             if (steps >= minDiagSteps) {
                 for (std::size_t k = q; k <= e; ++k) out.push_back(leg[k]);
             } else {
+                // Each step two straight moves, through the cell beside it the
+                // way came along first, else the other - as their pens swept
+                // are clear of what is fixed (others' lines are the
+                // negotiation's to see). Neither: the step stays.
                 for (std::size_t k = q; k <= e; ++k) {
                     const auto [a, c] = ij(leg[k - 1]);
-                    out.push_back(packState(l, lastAlongX ? cellAt(a + di, c) : cellAt(a, c + dj)));
+                    const auto clearVia = [&](bool alongX) {
+                        const int mi = alongX ? a + di : a, mj = alongX ? c : c + dj;
+                        return moveClear(l, alongX ? (di > 0 ? PlusX : MinusX) : (dj > 0 ? PlusY : MinusY), a, c)
+                               && moveClear(l, alongX ? (dj > 0 ? PlusY : MinusY) : (di > 0 ? PlusX : MinusX), mi, mj);
+                    };
+                    const bool first = clearVia(lastAlongX), second = !first && clearVia(!lastAlongX);
+                    if (first || second) {
+                        const bool alongX = first ? lastAlongX : !lastAlongX;
+                        out.push_back(packState(l, alongX ? cellAt(a + di, c) : cellAt(a, c + dj)));
+                        lastAlongX = !alongX;
+                    }
                     out.push_back(leg[k]);
-                    lastAlongX = !lastAlongX;
                 }
             }
             q = e + 1;
@@ -2033,24 +2294,6 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     std::sort(tree.begin(), tree.end());
     tree.erase(std::unique(tree.begin(), tree.end()), tree.end());
     st.path = tree;
-    // A diagonal step was tested at the two cells beside it as well: they are
-    // its cells too, for the tests of conflicts and for a later run (they
-    // are no sources for a later leg: the line does not run through them).
-    bool anyDiagonal = false;
-    for (const std::vector<quint64>& lp : legs)
-        for (std::size_t q = 1; q < lp.size(); ++q) {
-            if (planeOf(lp[q - 1]) != planeOf(lp[q])) continue;
-            const std::size_t c0 = cellOf(lp[q - 1]), c1 = cellOf(lp[q]);
-            const int i0 = int(c0 % std::size_t(nx)), j0 = int(c0 / std::size_t(nx)), i1 = int(c1 % std::size_t(nx)), j1 = int(c1 / std::size_t(nx));
-            if (i0 == i1 || j0 == j1) continue;
-            anyDiagonal = true;
-            st.path.push_back(packState(planeOf(lp[q]), cellAt(i1, j0)));
-            st.path.push_back(packState(planeOf(lp[q]), cellAt(i0, j1)));
-        }
-    if (anyDiagonal) {
-        std::sort(st.path.begin(), st.path.end());
-        st.path.erase(std::unique(st.path.begin(), st.path.end()), st.path.end());
-    }
 
     // Drawn: runs merged, vias at changes of metal, tails into the terminals.
     NetResult& r = st.result;
@@ -2130,18 +2373,25 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
         if (k == 0) tail(st.terminals.front(), lp.front(), firstHorizontal, true);
         tail(st.terminals[k + 1], lp.back(), lastHorizontal, false);
     }
-    // The octagon pen's ends: an end where a diagonal of the net joins
-    // stays an octagon; every other has the square too - a free end (a
-    // terminal, a via, where a branch leaves) is not narrower than the
-    // line, and two straight runs meet in a full corner, as ever.
+    // The octagon pen's ends: an end on another of the net's runs there
+    // stays an octagon (inside that run, or a corner the two moves were
+    // tested as); a free end - at a terminal, a via - has the square too,
+    // which its cell was tested as: a tapered end hanging off a pad is
+    // narrower across its chamfers than the line.
+    const auto onRun = [](const Pt& q, const Run& run) {
+        if (run.a == run.b) return q == run.a;
+        const double cross = double(q.x - run.a.x) * double(run.b.y - run.a.y) - double(q.y - run.a.y) * double(run.b.x - run.a.x);
+        return cross == 0 && q.x >= std::min(run.a.x, run.b.x) && q.x <= std::max(run.a.x, run.b.x) && q.y >= std::min(run.a.y, run.b.y)
+               && q.y <= std::max(run.a.y, run.b.y);
+    };
     for (Run& run : r.runs) {
         if (run.chamfer <= 0) continue;
         for (int e = 0; e < 2; ++e) {
             const Pt at = e ? run.b : run.a;
-            bool diagonalJoin = false;
+            bool joined = false;
             for (const Run& other : std::as_const(r.runs))
-                if (&other != &run && other.metal == run.metal && (other.a == at || other.b == at) && (run.diagonal() || other.diagonal())) diagonalJoin = true;
-            (e ? run.capB : run.capA) = !diagonalJoin;
+                if (&other != &run && other.metal == run.metal && onRun(at, other)) joined = true;
+            (e ? run.capB : run.capA) = !joined;
         }
     }
     if (r.runs.isEmpty() && r.vias.isEmpty() && !tree.empty()) {
@@ -2161,18 +2411,19 @@ void Router::Impl::draw(int n)
 {
     NetState& st = nets[std::size_t(n)];
     st.metal.clear();
+    st.metalPolys.clear();
     st.cuts.clear();
     for (const Run& run : std::as_const(st.result.runs)) {
         if (!run.diagonal()) {
             st.metal.push_back({run.metal, run.box()});
             continue;
         }
-        // A diagonal: what each step was tested as, the squares at the four
-        // cells round it - one box, the grid no coarser than the line.
-        const Coord sx = run.b.x > run.a.x ? pitch : -pitch, sy = run.b.y > run.a.y ? pitch : -pitch, h = run.width / 2;
-        for (Pt c = run.a; c != run.b; c = Pt{c.x + sx, c.y + sy})
-            st.metal.push_back({run.metal, Box{std::min(c.x, c.x + sx) - h, std::min(c.y, c.y + sy) - h, std::max(c.x, c.x + sx) - h + run.width,
-                                               std::max(c.y, c.y + sy) - h + run.width}});
+        // A diagonal as it is drawn: the pen swept, and its square ends.
+        const QVector<Poly> outlines = run.outlines();
+        st.metalPolys.push_back({run.metal, outlines.first()});
+        const Coord h = run.width / 2;
+        for (const auto& [end, cap] : {std::pair{run.a, run.capA}, std::pair{run.b, run.capB}})
+            if (cap) st.metal.push_back({run.metal, Box{end.x - h, end.y - h, end.x - h + run.width, end.y - h + run.width}});
     }
     for (const ViaPlaced& v : std::as_const(st.result.vias)) {
         const Via& via = p.tech.vias.at(v.via);
@@ -2193,7 +2444,7 @@ void Router::Impl::draw(int n)
 
 void Router::Impl::stamp(int n, int sign)
 {
-    stampBoxes(nets[std::size_t(n)].metal, nets[std::size_t(n)].lineType, sign);
+    stampBoxes(nets[std::size_t(n)].metal, nets[std::size_t(n)].lineType, sign, nets[std::size_t(n)].metalPolys);
     // Its cuts: where another via's cut of the same layer would be too near
     // (closer than the larger of the two spacings).
     for (const auto& [via, box] : nets[std::size_t(n)].cuts)
@@ -2212,7 +2463,7 @@ void Router::Impl::stamp(int n, int sign)
         }
 }
 
-void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int lineType, int sign)
+void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int lineType, int sign, const std::vector<std::pair<int, Poly>>& polys)
 {
     visitStamps(metal, lineType, [&](int k, int plane, int j, int i0, int i1) {
         Paged<std::uint16_t>& u = use[std::size_t(k)][std::size_t(plane)];
@@ -2221,7 +2472,7 @@ void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int
             if (sign > 0) v = std::uint16_t(std::min<int>(65535, v + 1));
             else if (v > 0) --v;
         }
-    });
+    }, polys);
 }
 
 // Whether a routed net's cells or its vias' landings are too near another
@@ -2232,8 +2483,20 @@ bool Router::Impl::conflicted(int n)
     if (!st.routed) return false;
     stamp(n, -1);
     bool bad = false;
+    // Its cells - on a plane it runs at 45° on, its moves as drawn, and the
+    // squares at its lines' free ends.
     for (std::size_t k = 0; k < st.path.size() && !bad; ++k)
-        bad = use[std::size_t(st.lineType)][std::size_t(planeOf(st.path[k]))].get(cellOf(st.path[k])) > 0;
+        bad = !netDiag[std::size_t(n)][std::size_t(planeOf(st.path[k]))]
+              && use[std::size_t(st.lineType)][std::size_t(planeOf(st.path[k]))].get(cellOf(st.path[k])) > 0;
+    visitMoves(n, [&](int l, int mt, int bi, int bj) { bad = bad || use[std::size_t(mt)][std::size_t(l)].get(bi, bj) > 0; });
+    for (const Run& run : std::as_const(st.result.runs)) {
+        if (bad || run.chamfer <= 0) continue;
+        for (const auto& [end, cap] : {std::pair{run.a, run.capA}, std::pair{run.b, run.capB}}) {
+            if (!cap || (end.x - ox) % pitch || (end.y - oy) % pitch) continue;
+            const Coord ci = (end.x - ox) / pitch, cj = (end.y - oy) / pitch;
+            if (ci >= 0 && cj >= 0 && ci < nx && cj < ny) bad = bad || use[std::size_t(st.lineType)][std::size_t(run.metal)].get(int(ci), int(cj)) > 0;
+        }
+    }
     // Its vias' landings, where it drew them: not wherever its path is on
     // two metals at one cell (lines on both may pass there with no via).
     for (int k = 0; k < st.result.vias.size() && !bad; ++k) {
@@ -2349,6 +2612,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
         st.grow = 0;
         st.path.clear();
         st.metal.clear();
+        st.metalPolys.clear();
         st.result = NetResult();
         st.result.key = st.key;
         if (p.nets.at(n).fixed) {
@@ -2376,6 +2640,8 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
                 }
                 st.path.push_back(packState(l, cellAt(int(i), int(j))));
             }
+            // (its runs too: on a plane it runs at 45° on, its moves are what it is)
+            st.result.runs = k->route.runs;
             if (ok && !stillClear(n)) ok = false;
             if (ok) {
                 st.result = k->route;
@@ -2384,6 +2650,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
                 st.routed = st.kept = true;
                 continue;
             }
+            st.result.runs.clear();
             st.path.clear();
         }
         if (!which.isEmpty() && !asked && !k) {
@@ -2500,6 +2767,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
                     st.result.status = NetResult::Status::Failed;
                     st.path.clear();
                     st.metal.clear();
+                    st.metalPolys.clear();
                     st.result.runs.clear();
                     st.result.vias.clear();
                     st.result.length = 0;
@@ -2596,10 +2864,13 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
             if (!st.contested) continue;
             ++st.grow;
             stamp(n, -1);
+            visitMoves(n, [&](int l, int mt, int bi, int bj) {
+                if (use[std::size_t(mt)][std::size_t(l)].get(bi, bj) > 0) history[std::size_t(l)].ref(bi, bj) += float(p.options.historyGain);
+            });
             for (quint64 s : st.path) {
                 const int l = planeOf(s);
                 const std::size_t c = cellOf(s);
-                if (use[std::size_t(st.lineType)][std::size_t(l)].get(c) > 0) {
+                if (!netDiag[std::size_t(n)][std::size_t(l)] && use[std::size_t(st.lineType)][std::size_t(l)].get(c) > 0) {
                     const int i = int(c % std::size_t(nx)), j = int(c / std::size_t(nx));
                     history[std::size_t(l)].ref(i, j) += float(p.options.historyGain);
                 }
@@ -2692,6 +2963,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
                 st.failed = false;
                 st.path.clear();
                 st.metal.clear();
+                st.metalPolys.clear();
                 st.result.runs.clear();
                 st.result.vias.clear();
                 st.result.length = 0;
@@ -2817,7 +3089,9 @@ void Router::releaseMaps()
         st.path.clear();
         st.path.shrink_to_fit();
         st.metal.clear();
+        st.metalPolys.clear();
         st.metal.shrink_to_fit();
+        st.metalPolys.shrink_to_fit();
     }
     d->released = true;
 }
@@ -2891,32 +3165,15 @@ void Router::closeNotches(Result* r, const Progress& progress)
         for (int n = 0; n < r->nets.size() && n < d->p.nets.size(); ++n)
             if (!again.contains(d->p.nets.at(n).name) && routed(r->nets.at(n))) keep.append({d->p.nets.at(n).name, r->nets.at(n)});
         if (!d->prepare()) break;
-        // The slots' keep-outs are in the key of every route near them: one
-        // no part of which reaches this round's keep-outs on its metal is kept
-        // as it is (where still clear), the rest routed again. (With 45° runs,
-        // where slots are many; a technology without them routes as it always
-        // has.)
+        // The slots' keep-outs are in the key of every route near them: the
+        // others' routes are kept as they are where still clear (the test of
+        // a kept route goes by its moves, so one that crosses a new keep-out
+        // is routed again). (With 45° runs; a technology without them routes
+        // as it always has.)
         if (d->p.tech.anyDiagonals())
-            for (Kept& k : keep) {
-                bool reaches = false;
-                for (const Run& run : std::as_const(k.route.runs))
-                    for (int x = int(d->p.keepOuts.size()) - int(open.size()); x < d->p.keepOuts.size() && !reaches; ++x) {
-                        const KeepOut& ko = d->p.keepOuts.at(x);
-                        reaches = ko.metals.contains(run.metal) && run.box().meets(boundsOf(ko.outline));
-                    }
-                for (const ViaPlaced& v : std::as_const(k.route.vias)) {
-                    const Via& via = d->p.tech.vias.at(v.via);
-                    const Coord half = d->p.units(std::max({via.landingLower, via.landingUpper, via.outline()})) / 2 + d->p.units(d->p.tech.grid);
-                    for (int x = int(d->p.keepOuts.size()) - int(open.size()); x < d->p.keepOuts.size() && !reaches; ++x) {
-                        const KeepOut& ko = d->p.keepOuts.at(x);
-                        reaches = (ko.metals.contains(via.lower) || ko.metals.contains(via.lower + 1))
-                                  && Box{v.at.x, v.at.y, v.at.x, v.at.y}.grown(half).meets(boundsOf(ko.outline));
-                    }
-                }
-                if (reaches) continue;
+            for (Kept& k : keep)
                 for (int n = 0; n < d->p.nets.size(); ++n)
                     if (d->p.nets.at(n).name == k.net) k.route.key = keyOf(n);
-            }
         Result second = d->runAll(again, keep, progress);
         fillNotches(d->p, &second);
         for (int n = 0; n < second.nets.size() && n < r->nets.size(); ++n) {

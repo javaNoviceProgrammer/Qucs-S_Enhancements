@@ -849,6 +849,61 @@ private slots:
         return problemOf(tech(o));
     }
 
+    void aDiagonalBusPacksAtItsPitch()
+    {
+        // Four nets at 45° side by side, 7 µm apart along x: 4.95 µm apart
+        // across, 2.95 µm between lines 2 µm wide that need 2 (pads 2.5 µm,
+        // 2.18 µm from the next line). Tested as the
+        // pen swept, each runs one diagonal the whole way (tested as the
+        // squares at the cells round each step, as the first phase did, a
+        // line saw less than 2 µm to its neighbour and they could not).
+        Problem p = oneDiagonalMetal();
+        p.tech.grid = 0.5;
+        for (int i = 0; i < 4; ++i) {
+            pad(p, 0, 7 * i, 0, 2.5);
+            pad(p, 0, 7 * i + 60, 60, 2.5);
+            p.nets.append(net(QStringLiteral("b%1").arg(i), at(p, 7 * i, 0), at(p, 7 * i + 60, 60)));
+        }
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 4);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        for (const NetResult& x : r.nets) {
+            Coord longest = 0;
+            for (const Run& run : x.runs)
+                if (run.diagonal()) longest = std::max(longest, std::abs(run.b.x - run.a.x));
+            QVERIFY2(p.um(longest) >= 50, qPrintable(QString::number(p.um(longest))));
+        }
+    }
+
+    void aKeptDiagonalIsTestedAsItsMoves()
+    {
+        // A route kept from a run before (its key the net's) that runs at 45°
+        // through a keep-out: its cells on that metal are not what it draws -
+        // its moves are, and they are not clear: routed again, round it.
+        Problem p = oneDiagonalMetal();
+        pad(p, 0, 0, 0, 4);
+        pad(p, 0, 40, 40, 4);
+        KeepOut wall;
+        wall.name = "wall";
+        wall.outline = rect(p, 18, 21, 22, 25);
+        wall.letThrough = KeepOut::LetThrough::None;
+        p.keepOuts.append(wall);
+        p.nets = {net("d", at(p, 0, 0), at(p, 40, 40))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        Kept k;
+        k.net = "d";
+        k.route.status = NetResult::Status::Routed;
+        k.route.key = router.keyOf(0);
+        k.route.runs = {Run{0, {0, 0}, {p.units(40), p.units(40)}, p.units(2), Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2))), true, true}};
+        for (int c = 0; c <= 40; ++c) k.route.cells.append((quint64(0) << 60) | (quint64(Coord(c) + (Coord(1) << 29)) << 30) | quint64(Coord(c) + (Coord(1) << 29)));
+        const Result r = router.run({}, {k});
+        QCOMPARE(r.nets.at(0).status, NetResult::Status::Routed);   // not kept
+        const Verification v = verify(router.problem(), r);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+    }
+
     void aCornerIsChamferedWhenA45BendPays()
     {
         // An L of a corridor 10 µm wide: with bend45 a little of bend the
@@ -3022,10 +3077,13 @@ private slots:
         // edge (19, 104), a line's tapered end off its pad's corner (87), a
         // branch's acute wedge filled with a spike (48), a step over a pad's
         // corner (38, 80, 134).
-        // ... a route kept through a notch's re-route that reached the new
-        // keep-out of another net's slot (142), and the opening's rounding
-        // beside a 45° edge taken for a narrowness (40093).
-        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 40093u}) {
+        // ... a route kept through a notch's re-route next to the keep-out of
+        // another net's slot (142), the opening's rounding beside
+        // a 45° edge taken for a narrowness (40093), a staircase for a short
+        // diagonal through a cell its moves were not tested at (151), and a
+        // slot's keep-out kept for a net that failed after, in another's way
+        // (90145).
+        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 151u, 40093u, 90145u}) {
             const QString fault = fuzzRound(seed, false, nullptr, nullptr, true);
             QVERIFY2(fault.isEmpty(), qPrintable(QStringLiteral("seed %1 with diagonals: %2").arg(seed).arg(fault)));
         }
