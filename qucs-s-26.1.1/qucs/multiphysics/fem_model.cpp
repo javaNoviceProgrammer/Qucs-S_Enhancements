@@ -2461,8 +2461,9 @@ QList<NodeKind> makeKinds()
           shownIf(choice(QStringLiteral("cladding"), tr("Cladding"), {QStringLiteral("bulk"), QStringLiteral("variational")},
                          {tr("Bulk: its own ε weighed by the reference column's mode"), tr("Variational: as every other column")},
                          QStringLiteral("bulk"),
-                         tr("A column that guides no slab mode of its own (a wire's oxide). Variational, a silicon wire's oxide takes N² near "
-                            "nought - 0.036 at 1500 nm, below it past some 1570 nm: the plan's cladding nearly ε = 0, its spectrum "
+                         tr("A column that guides no slab mode, of its own or as the reduction weighs it (its slabs of no solid taken as the "
+                            "reference column's) - a wire's oxide, not a core with nothing over it. Variational, a silicon wire's "
+                            "oxide takes N² near nought - 0.036 at 1500 nm, below it past some 1570 nm: the plan's cladding nearly ε = 0, its spectrum "
                             "resonating where the device does not and its PMLs giving out power. Bulk: its N² its own ε weighed by the "
                             "reference's mode, the variational form without its X'² term (slab-TM: µ 1) - the oxide's own 2.085; the "
                             "variational kept for low-contrast stacks, where it holds")),
@@ -2489,9 +2490,9 @@ QList<NodeKind> makeKinds()
             "effective-index method (Hammer and Ivanova, Opt. Quantum Electron. 41, 267 (2009); what varFDTD solves): the reference "
             "column's fundamental slab mode X(z) found along z, each column of the plan weighed by it into the permittivity N² of a 2D "
             "problem in the plan (slab-TM: its permeability too), which the plane's frequency-domain wave solver solves - Hz for "
-            "slab-TE, Ez for slab-TM; each wavelength's N² its own (the slab's dispersion); a column that guides no slab mode of its own "
-            "(a wire's oxide) its own ε weighed by the reference's mode, as its Cladding says - its variational N² near nought for "
-            "silicon. Its ports, PMLs and walls take the full "
+            "slab-TE, Ez for slab-TM; each wavelength's N² its own (the slab's dispersion); a column that guides no slab mode, of its own "
+            "or as the reduction weighs it (a wire's oxide, not a core with nothing over it), its own ε weighed by the reference's "
+            "mode, as its Cladding says - its variational N² near nought for silicon. Its ports, PMLs and walls take the full "
             "wave's selections, so one model holds both, a study's Physics choosing; its globals the full wave's names with its own tag: "
             "ewv.S21, ewv.S21dB, ewv.R, ewv.T, ewv.L; its field (ewv.normE...) the method's - slab-TE E = X(z) E(x, y); slab-TM H = X(z) "
             "H(x, y), its E across the layers jumping as the device's ε does; a lossy stack's loss each column's own. What it does not capture: radiation "

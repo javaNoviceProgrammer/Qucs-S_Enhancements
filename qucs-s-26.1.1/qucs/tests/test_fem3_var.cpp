@@ -894,16 +894,19 @@ private slots:
     // own (no solid above its silicon), but as weighed (its void taken as
     // the reference's oxide) the reference itself - its N² n_r², the wire
     // running on unchanged: both ports alike, nothing back; the oxide
-    // beside it, with nothing over it either, its bulk. Slab-TM's bulk of
+    // beside it, with nothing over it either, its bulk. A 20 nm core too,
+    // below the cutoff of oxide, silicon and air - guided only with oxide
+    // over it, as weighed: its void taken as air, its N² would be its bulk
+    // and its port's mode another. Slab-TM's bulk of
     // a cladding of two solids: ε ∫ X² / ∫ X²/ε, µ 1 - not ∫ ε X² / ∫ X².
     void aColumnIsTakenAsItIsWeighed()
     {
-        {
+        for (const double t : {0.22, 0.02}) {
             Model m = model3d(0.6);
             addBox(m, QStringLiteral("box"), 0, 4, -1.5, 1.5, -1.2, 0);
             addBox(m, QStringLiteral("top"), 0, 2, -1.5, 1.5, 0, 1.42);
-            addBox(m, QStringLiteral("side"), 2, 4, -1.5, 1.5, 0, 0.22);
-            addBox(m, QStringLiteral("core"), 0, 4, -0.25, 0.25, 0, 0.22);
+            addBox(m, QStringLiteral("side"), 2, 4, -1.5, 1.5, 0, t);
+            addBox(m, QStringLiteral("core"), 0, 4, -0.25, 0.25, 0, t);
             addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("box"), QStringLiteral("top"), QStringLiteral("side")});
             addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("core")});
             Node ewv = m.make(QStringLiteral("waves25"));
@@ -934,8 +937,8 @@ private slots:
             QVERIFY2(r.warnings.join(QLatin1Char('\n')).contains(QLatin1String("taken as the reference column there")), qPrintable(r.warnings.join(QLatin1Char('\n'))));
             const EmeResult& e = s.run.results.front();
             const double n1 = e.portModes[0].neff.real(), n2 = e.portModes[1].neff.real();
-            qInfo("a core with nothing over half of it: ports' beta/k0 %.6f, %.6f; S11 %.1f dB, |S21| %.6f", n1, n2, 20 * std::log10(std::abs(e.S(0, 0))),
-                  std::abs(e.S(1, 0)));
+            qInfo("a %.0f nm core with nothing over half of it: ports' beta/k0 %.6f, %.6f; S11 %.1f dB, |S21| %.6f", t * 1e3, n1, n2,
+                  20 * std::log10(std::abs(e.S(0, 0))), std::abs(e.S(1, 0)));
             QVERIFY(std::abs(n1 - n2) < 1e-4);
             QVERIFY(std::abs(e.S(0, 0)) < 1e-2);
             QVERIFY(std::abs(std::abs(e.S(1, 0)) - 1) < 2e-3);
