@@ -3177,6 +3177,69 @@ private slots:
         QVERIFY2(failed(r) && text(r).contains(QLatin1String("is not drawn (it is hidden (edit_trace 'hidden': false shows it))")), qPrintable(text(r)));
     }
 
+    // A hidden trace is not judged against a limit: not drawn red where it
+    // is beyond, no FAIL for it; a limit whose traces are all hidden checks
+    // nothing. (It was drawn red over the limit and failed the diagram,
+    // hidden.)
+    void aHiddenTraceIsNotJudged()
+    {
+        const QVector<double> t = range(0, 5e-3, 51);
+        QVERIFY(schematicWith("hiddenlimit", datasetText("time", t, {{"tran.v(out)", [](double x) { return 1000 * x; }},
+                                                                    {"tran.v(in)", [](double x) { return 100 * x; }}})));
+        QJsonObject r = call("add_diagram", {{"type", "rect"}, {"x", 100}, {"y", 500}, {"width", 400}, {"height", 300},
+                                             {"traces", QJsonArray{"tran.v(out)", "tran.v(in)"}},
+                                             {"y_axis", QJsonObject{{"auto", false}, {"from", 0}, {"to", 6}}},   // (v(out) hidden, still on it)
+                                             {"limits", QJsonArray{QJsonObject{{"upper", 4}}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QJsonValue diagram = json(r).value("diagram");
+        QVERIFY(!json(r).value("verdict").toObject().value("pass").toBool());
+        Diagram* d = front()->a_DocDiags.front();
+        const auto redNear = [&](double x, double y) {
+            QImage img(d->x2 + 200, d->y2 + 100, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            {
+                QPainter p(&img);
+                p.translate(100 - d->cx, 50 + d->y2 - d->cy);
+                d->paintDiagram(&p);
+            }
+            float px = 0, py = 0;
+            const double yd[2] = {y, 0};
+            d->calcCoordinate(&x, yd, nullptr, &px, &py, &d->yAxis);
+            int n = 0;
+            for (int dx = -3; dx <= 3; ++dx)
+                for (int dy = -3; dy <= 3; ++dy) {
+                    const QColor c = img.pixelColor(100 + int(px) + dx, 50 + d->y2 - int(py) + dy);
+                    if (c.red() > 150 && c.green() < 90 && c.blue() < 90) ++n;
+                }
+            return n;
+        };
+        QVERIFY(redNear(4.5e-3, 4.5) > 0);   // shown, beyond: red
+        // v(out) hidden: v(in) within, the diagram passes; nothing red.
+        r = call("edit_trace", {{"diagram", diagram}, {"trace", 1}, {"hidden", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(d->violations().isEmpty());
+        QVERIFY(qucs_s::limits::unchecked(d).isEmpty());
+        QCOMPARE(redNear(4.5e-3, 4.5), 0);
+        const auto saysBeyond = [&] {
+            bool said = false;
+            for (const QJsonValue& w : json(call("check_schematic", {})).value("warnings").toArray())
+                said = said || w.toObject().value("message").toString().contains("is beyond its upper limit");
+            return said;
+        };
+        QVERIFY(!saysBeyond());
+        // Both hidden: the limit checks nothing - not a pass.
+        r = call("edit_trace", {{"diagram", diagram}, {"trace", 2}, {"hidden", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(d->violations().isEmpty());
+        QCOMPARE(qucs_s::limits::unchecked(d), QList<int>{0});
+        // Shown again: judged again.
+        r = call("edit_trace", {{"diagram", diagram}, {"trace", 1}, {"hidden", false}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(d->violations().size(), 1);
+        QVERIFY(redNear(4.5e-3, 4.5) > 0);
+        QVERIFY(saysBeyond());
+    }
+
     // A spectrogram's segment far below the sampling took time growing
     // as 1/segment - a file keeping one could not be opened; and the answer
     // asked for a shorter one. An AC sweep is no transient to cut.
