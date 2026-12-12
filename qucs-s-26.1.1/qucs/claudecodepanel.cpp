@@ -2908,6 +2908,10 @@ void ClaudeCodePanel::onToolStarted(const QString& id, const QString& tool, cons
     append(e);
 }
 
+namespace {
+bool refusal(const QString& output);   // (below)
+} // namespace
+
 void ClaudeCodePanel::onToolFinished(const QString& id, bool failed, const QString& output)
 {
     for (int i = a_entries.size() - 1; i >= 0; --i) {
@@ -2926,8 +2930,7 @@ void ClaudeCodePanel::onToolFinished(const QString& id, bool failed, const QStri
             // (Claude Code's words and the dock's - not any "permission": a
             // shell's "Permission denied" is a command that failed. The turn's
             // end names every tool use refused: onTurnFinished().)
-            const bool denied = output.contains(QLatin1String("did not allow")) || output.contains(QLatin1String("haven't granted"))
-                                || output.startsWith(QLatin1String("Permission to use "));
+            const bool denied = refusal(output);
             e.tool = denied ? Entry::Denied : Entry::Failed;
             QString first = output.trimmed().section(QLatin1Char('\n'), 0, 0);
             if (first.size() > 200) first = first.left(199) + QChar(0x2026);
@@ -2992,10 +2995,22 @@ void ClaudeCodePanel::answer(bool allow, bool allowEdits, bool allowTools)
 
 void ClaudeCodePanel::onTurnFinished(const qucs_s::claude::TurnResult& r)
 {
+    // Those Claude Code says it refused, whatever their result said - not
+    // one that went well -, and one with no result at the turn's end (not
+    // running on: its row counted nothing while it was) failed. The
+    // refusals counted are those of tools of the conversation, once each,
+    // and those the program names no tool use of.
+    int refused = r.denials - int(r.denied.size());
     for (Entry& e : a_entries) {
         e.streaming = false;
-        // Those Claude Code says it refused, whatever their result said.
-        if (e.kind == Entry::Tool && e.tool == Entry::Failed && r.denied.contains(e.id)) e.tool = Entry::Denied;
+        if (e.kind != Entry::Tool) continue;
+        if (r.denied.contains(e.id) && e.tool != Entry::Succeeded) {
+            e.tool = Entry::Denied;
+            ++refused;
+        } else if (e.tool == Entry::Running) {
+            e.tool = Entry::Failed;
+            e.output = r.stopped ? tr("Stopped before it was done") : tr("No result came back");
+        }
     }
     // How it ended, what it took (shown as usageShown() says), the rest.
     Entry summary{Entry::Summary, QString(), {}, {}};
@@ -3013,7 +3028,7 @@ void ClaudeCodePanel::onTurnFinished(const qucs_s::claude::TurnResult& r)
         summary.cost = r.costUsd;
         summary.allCost = r.conversationCostUsd;
         if (r.turns > 1) rest << tr("%1 steps").arg(r.turns);
-        if (r.denials > 0) rest << (r.denials == 1 ? tr("1 action not allowed") : tr("%1 actions not allowed").arg(r.denials));
+        if (refused > 0) rest << (refused == 1 ? tr("1 action not allowed") : tr("%1 actions not allowed").arg(refused));
     }
     if (!r.changedFiles.isEmpty()) {
         QStringList names;
@@ -3172,9 +3187,9 @@ namespace {
 // as it came, a long one kept the panel busy all the while (laid out again
 // from its first line - 38 ms a render at 63 kB, a render each 40 ms).
 // Where a piece may begin: a paragraph of plain words (a letter first, no
-// table's |) after an empty line - not after a table -, outside any code
-// fence, formula or HTML, kPiece characters on at least from where the last
-// began. Such a paragraph is the same drawn on its own, in its own format
+// table's |) after an empty line and after another such paragraph, outside
+// any code fence, formula or HTML, kPiece characters on at least from where
+// the last began. Such a paragraph is the same drawn on its own, in its own format
 // (renderMarkdown()'s own), as further on in the reply; and the pieces
 // before the last stay drawn as more comes.
 constexpr qsizetype kPiece = 2000;
@@ -3182,38 +3197,110 @@ QList<qsizetype> replyPieces(const QString& text)
 {
     QList<qsizetype> cuts;
     if (text.size() < 2 * kPiece) return cuts;
+    // (Formulas as the reply's drawing finds them - not in code: a shell's
+    // `echo $$` counted as one opened stopped every cut after it.)
     const QList<qucs_s::math::Span> spans = qucs_s::math::findMath(text);
     const auto inMath = [&spans](qsizetype at) {
         return std::any_of(spans.cbegin(), spans.cend(), [at](const qucs_s::math::Span& sp) { return sp.start < at && at < sp.start + sp.length; });
     };
-    bool fenced = false, blank = false, table = false;
+    // The line at \a at: its text, its indent, the rest.
+    struct Line {
+        QStringView text, rest;
+        qsizetype lead = 0, end = 0;
+    };
+    const auto lineAt = [&text](qsizetype at) {
+        Line l;
+        l.end = text.indexOf(QLatin1Char('\n'), at);
+        if (l.end < 0) l.end = text.size();
+        l.text = QStringView(text).mid(at, l.end - at);
+        while (l.lead < l.text.size() && l.text.at(l.lead) == QLatin1Char(' ')) ++l.lead;
+        l.rest = l.text.mid(l.lead);
+        return l;
+    };
+    // A paragraph's first line: words, no table's |.
+    const auto plain = [](const Line& l) { return l.lead == 0 && !l.rest.isEmpty() && l.rest.at(0).isLetter() && !l.text.contains(QLatin1Char('|')); };
+    // A rule, or a setext heading's underline: =, -, * or _ alone.
+    const auto marker = [](const Line& l) {
+        const QStringView t = l.rest.trimmed();
+        return l.lead <= 3 && !t.isEmpty() && std::all_of(t.begin(), t.end(), [&t](QChar c) { return c == t.at(0) || c == QLatin1Char(' '); })
+               && QStringView(u"=-*_").contains(t.at(0));
+    };
+    // A fence: its character and length, and a backtick one's info with no
+    // backtick; closed by its character, at least as long, nothing after.
     QChar fence;
+    qsizetype fenceLength = 0;
+    const auto run = [](QStringView rest) {
+        qsizetype n = 0;
+        while (n < rest.size() && rest.at(n) == rest.at(0)) ++n;
+        return n;
+    };
+    // The block before: a paragraph of words alone lets the next begin a
+    // piece. (After a rule, a heading, a list - its task's tick -, a table,
+    // a fence, the next paragraph's block takes on something of it, drawn
+    // whole.)
+    bool blank = true, plainBlock = false;
     qsizetype last = 0;
     for (qsizetype at = 0; at < text.size();) {
-        qsizetype eol = text.indexOf(QLatin1Char('\n'), at);
-        if (eol < 0) eol = text.size();
-        const QStringView line = QStringView(text).mid(at, eol - at);
-        qsizetype lead = 0;
-        while (lead < line.size() && line.at(lead) == QLatin1Char(' ')) ++lead;
-        const QStringView rest = line.mid(lead);
-        if (lead <= 3 && (rest.startsWith(u"```") || rest.startsWith(u"~~~"))) {
-            if (!fenced) fence = rest.at(0);
-            fenced = !fenced || rest.at(0) != fence;
-        } else if (!fenced && lead <= 3 && rest.startsWith(QLatin1Char('<'))) {
-            break;   // (HTML: a block of it may go on past an empty line)
-        } else if (!fenced && blank && !table && lead == 0 && !rest.isEmpty() && rest.at(0).isLetter() && !line.contains(QLatin1Char('|'))
-                   && at - last >= kPiece && !inMath(at)) {
-            const QStringView before = QStringView(text).left(at);
-            if (before.count(u"$$") % 2 == 0 && before.count(u"\\[") == before.count(u"\\]")) {
+        const Line line = lineAt(at);
+        const bool fenceLine = line.lead <= 3 && (line.rest.startsWith(u"```") || line.rest.startsWith(u"~~~"));
+        if (fenceLength > 0) {
+            if (fenceLine && line.rest.at(0) == fence && run(line.rest) >= fenceLength && line.rest.mid(run(line.rest)).trimmed().isEmpty())
+                fenceLength = 0;
+            blank = false;
+            plainBlock = false;
+            at = line.end + 1;
+            continue;
+        }
+        if (fenceLine && !(line.rest.at(0) == QLatin1Char('`') && line.rest.mid(run(line.rest)).contains(QLatin1Char('`')))) {
+            fence = line.rest.at(0);
+            fenceLength = run(line.rest);
+            blank = false;
+            plainBlock = false;
+            at = line.end + 1;
+            continue;
+        }
+        if (line.lead <= 3 && line.rest.startsWith(QLatin1Char('<'))) break;   // (HTML: a block of it may go on past an empty line)
+        // (A task list: Qt's reader leaves its tick on the paragraphs after
+        // it, drawn whole - not only the next.)
+        static const QRegularExpression task(QStringLiteral("^\\s*(?:[-*+]|\\d{1,9}[.)])\\s+\\[[ xX]\\]"));
+        if (task.matchView(line.text).hasMatch()) break;
+        const bool empty = line.rest.trimmed().isEmpty();
+        if (!empty && blank) {
+            // A block begins: a piece with it, if what was before is a
+            // paragraph of words and it is one too - not a setext heading's
+            // words over their underline.
+            const bool underlined = line.end < text.size() && marker(lineAt(line.end + 1));
+            if (plainBlock && plain(line) && !underlined && at - last >= kPiece && !inMath(at)) {
                 cuts << at;
                 last = at;
             }
+            plainBlock = plain(line);
+        } else if (!empty && (marker(line) || line.text.contains(QLatin1Char('|'))
+                              || (line.lead <= 3 && (QStringView(u"-*+#>").contains(line.rest.at(0)) || line.rest.at(0).isDigit())))) {
+            // (Not words alone: a list, a heading, a quote may break in.)
+            plainBlock = false;
         }
-        blank = rest.trimmed().isEmpty();
-        if (!blank) table = line.contains(QLatin1Char('|'));   // (the paragraph after a table has no margins of its own)
-        at = eol + 1;
+        blank = empty;
+        at = line.end + 1;
     }
     return cuts;
+}
+
+// Whether a failed tool's output is a refusal: the dock's own, or Claude
+// Code's words for one - the whole of it, not a part ("did not allow" in a
+// curl error, "haven't granted" in an app's were taken for one), past a
+// <tool_use_error> around it. Refusals in other words are known at the
+// turn's end (permission_denials).
+bool refusal(const QString& output)
+{
+    QString t = output.trimmed();
+    if (t.startsWith(QLatin1String("<tool_use_error>"))) t = t.mid(16);
+    if (t.endsWith(QLatin1String("</tool_use_error>"))) t.chop(17);
+    t = t.trimmed();
+    const auto is = [&t](const QString& said) { return t == said || t.startsWith(said + QLatin1Char('\n')); };
+    return is(QStringLiteral("The user did not allow this.")) || is(qucs_s::claude::Session::tr("The user did not allow this."))
+           || (t.startsWith(QLatin1String("Claude requested permissions to ")) && t.contains(QLatin1String("haven't granted")))
+           || t.startsWith(QLatin1String("Permission to use "));
 }
 
 // A local image's file as it is: changed when written again.
@@ -3261,8 +3348,13 @@ QByteArray ClaudeCodePanel::pieceKey(qsizetype index, qsizetype from, qsizetype 
     QByteArray key;
     QDataStream s(&key, QIODevice::WriteOnly);
     const Entry& e = a_entries.at(index);
-    s << qint64(-1) << qint64(index) << qint64(from) << captioned << e.text.mid(from, to < 0 ? -1 : to - from) << (to < 0 && e.streaming);
+    s << qint64(-1) << qint64(index) << qint64(from) << captioned << e.text.mid(from, to < 0 ? -1 : to - from);
     return key;
+}
+
+int ClaudeCodePanel::renderInterval() const
+{
+    return a_renderTimer->interval();
 }
 
 void ClaudeCodePanel::render(bool whole)
