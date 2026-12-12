@@ -51,6 +51,8 @@ struct Metal {
     LayerId layer;
     /// 'h' or 'v': the way lines are cheaper on it; 0: either.
     char direction = 0;
+    /// Lines may run at 45° on it as well as along x and y.
+    bool diagonals = false;
 };
 
 /// A via between two neighbouring metals: its cut and the metal round it.
@@ -142,9 +144,22 @@ struct Technology {
     QVector<DesignRule> rules;
     QVector<double> metalSpacing, minWidth, minArea, metalNotch;
     QVector<InclusionRule> inclusions;
-    double bendCost = 2;        ///< in lattice steps
+    double bendCost = 2;        ///< in lattice steps: a 90° turn
     double viaCost = 10;
     double wrongWayCost = 2;    ///< a step against a metal's direction costs this many
+    /// On metals with diagonals: a 45° turn (< 0: a quarter of bendCost),
+    /// and what a diagonal step's length (√2 steps) is multiplied by.
+    double bend45Cost = -1;
+    double diagonalCost = 1;
+    /// The shortest diagonal run, µm (0: one grid step's).
+    double minDiagonal = 0;
+    double bend45() const { return bend45Cost >= 0 ? bend45Cost : bendCost / 4; }
+    bool anyDiagonals() const
+    {
+        for (const Metal& m : metals)
+            if (m.diagonals) return true;
+        return false;
+    }
     /// The area lines may use: the terminals' box grown by this (µm), or
     /// 'box' when it is not empty.
     double margin = 100;
@@ -278,18 +293,31 @@ struct Problem {
 // ----------------------------------------------------------------------
 // What came of it
 
-/// A straight run of line on a metal, from a to b (one of x or y the
-/// same), drawn as a rectangle of its width carried half a width past
-/// each end so that corners are full.
+/// A straight run of line on a metal, from a to b: along x or y, or at
+/// 45° (|dx| = |dy|) on a metal with diagonals. Drawn as the pen swept from
+/// a to b: a square of its width - a rectangle carried half a width past
+/// each end, so that corners are full - or, with a chamfer, that square
+/// with its corners cut by 'chamfer' along each side (an octagon), which
+/// joins a diagonal cleanly at 45° or 90°. An end that joins no diagonal
+/// has the square there as well ('cap'): a tapered end is narrower across
+/// its chamfers than the line.
 struct Run {
     int metal = 0;
     Pt a, b;
     Coord width = 0;
+    Coord chamfer = 0;          ///< units; 0: the square pen
+    bool capA = false, capB = false;   ///< with a chamfer: the square at a, at b too
+    /// What it covers: its rectangle, or a diagonal's bounding box.
     Box box() const
     {
         const Coord h = width / 2;
         return {std::min(a.x, b.x) - h, std::min(a.y, b.y) - h, std::max(a.x, b.x) - h + width, std::max(a.y, b.y) - h + width};
     }
+    bool diagonal() const { return a.x != b.x && a.y != b.y; }
+    /// The pen swept from a to b, counterclockwise.
+    Poly outline() const;
+    /// The shapes drawn: the sweep, and the square at each capped end.
+    QVector<Poly> outlines() const;
 };
 
 struct ViaPlaced {

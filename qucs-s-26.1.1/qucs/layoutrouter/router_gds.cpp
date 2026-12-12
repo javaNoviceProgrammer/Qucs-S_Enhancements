@@ -35,8 +35,22 @@ QVector<DrawnShape> drawnShapes(const Problem& p, const NetResult& r, int net)
         out.append(s);
     };
     const double w = p.tech.classes.at(p.nets.at(net).netClass).width;
-    for (const Run& run : r.runs)
-        if (run.metal >= 0 && run.metal < p.tech.metals.size()) box(p.tech.metals.at(run.metal).layer, run.box());
+    for (const Run& run : r.runs) {
+        if (run.metal < 0 || run.metal >= p.tech.metals.size()) continue;
+        if (run.chamfer <= 0) {
+            box(p.tech.metals.at(run.metal).layer, run.box());
+            continue;
+        }
+        // The octagon pen swept: every edge at 0°, 45° or 90°, every vertex
+        // on the units' grid.
+        DrawnShape s;
+        s.layer = p.tech.metals.at(run.metal).layer;
+        for (const Poly& poly : run.outlines()) {
+            s.points.clear();
+            for (const Pt& q : poly) s.points.append(QPointF(p.um(q.x), p.um(q.y)));
+            out.append(s);
+        }
+    }
     for (const auto& [metal, poly] : r.fills) {
         if (metal < 0 || metal >= p.tech.metals.size()) continue;
         DrawnShape s;

@@ -42,6 +42,7 @@
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QSet>
 #include <QJsonDocument>
 
 #include <algorithm>
@@ -50,11 +51,51 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <numbers>
 #include <numeric>
 #include <thread>
 #include <unordered_map>
 
 namespace qucs_s::router {
+
+Poly Run::outline() const
+{
+    if (chamfer <= 0) return polyOf(box());
+    // The octagon at each end - its square, the corners cut by c along each
+    // side - and their convex hull, counterclockwise (Andrew's chain).
+    const Coord h = width / 2, c = std::min(chamfer, width / 2);
+    std::vector<Pt> pts;
+    for (const Pt& q : {a, b}) {
+        const Coord x0 = q.x - h, x1 = q.x - h + width, y0 = q.y - h, y1 = q.y - h + width;
+        for (const Pt& v : {Pt{x0 + c, y0}, Pt{x1 - c, y0}, Pt{x1, y0 + c}, Pt{x1, y1 - c}, Pt{x1 - c, y1}, Pt{x0 + c, y1}, Pt{x0, y1 - c}, Pt{x0, y0 + c}})
+            pts.push_back(v);
+    }
+    std::sort(pts.begin(), pts.end(), [](const Pt& u, const Pt& v) { return u.x != v.x ? u.x < v.x : u.y < v.y; });
+    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+    const auto cross = [](const Pt& o, const Pt& u, const Pt& v) { return double(u.x - o.x) * double(v.y - o.y) - double(u.y - o.y) * double(v.x - o.x); };
+    Poly hull(2 * pts.size());
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0) --k;
+        hull[k++] = pts[i];
+    }
+    for (std::size_t i = pts.size() - 1, t = k + 1; i > 0; --i) {
+        while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0) --k;
+        hull[k++] = pts[i - 1];
+    }
+    hull.resize(k - 1);
+    return hull;
+}
+
+QVector<Poly> Run::outlines() const
+{
+    QVector<Poly> out{outline()};
+    if (chamfer <= 0) return out;
+    const Coord h = width / 2;
+    for (const auto& [end, cap] : {std::pair{a, capA}, std::pair{b, capB}})
+        if (cap) out.append(polyOf(Box{end.x - h, end.y - h, end.x - h + width, end.y - h + width}));
+    return out;
+}
 
 int Result::routed() const
 {
@@ -88,8 +129,17 @@ constexpr float Tie = 1.0f + 1.0f / 1024;
 constexpr int Batch = 48;
 constexpr int Ahead = 192;
 
-// Moves: +x, -x, +y, -y, up a metal, down, a source, none yet.
-enum Move : std::uint8_t { PlusX, MinusX, PlusY, MinusY, Up, Down, Source, NoMove };
+// Moves: +x, -x, +y, -y; the diagonals (on a metal that takes them):
+// +x+y, -x+y, -x-y, +x-y; up a metal, down, a source, none yet.
+enum Move : std::uint8_t { PlusX, MinusX, PlusY, MinusY, PlusXPlusY, MinusXPlusY, MinusXMinusY, PlusXMinusY, Up, Down, Source, NoMove };
+// A move in the plane: its step, and its heading in eighths of a turn.
+constexpr int MoveDi[8] = {1, -1, 0, 0, 1, -1, -1, 1};
+constexpr int MoveDj[8] = {0, 0, 1, -1, 1, 1, -1, -1};
+constexpr int MoveHeading[8] = {0, 4, 2, 6, 1, 3, 5, 7};
+bool isDiagonal(int m)
+{
+    return m >= PlusXPlusY && m <= PlusXMinusY;
+}
 
 // What a net may do at a cell, by what is fixed: as the bit says, or (near
 // its own metal and its keep-outs) as tested for it alone.
@@ -420,6 +470,21 @@ struct Router::Impl {
     // metal's least width): [net][pair], [net][pair], [net][plane].
     std::vector<std::vector<int>> netVia, netLandLower, netLandUpper;
     std::vector<std::vector<char>> netOnPlane;
+    // Diagonals: whether a net's lines may run at 45° on a plane [net][plane]
+    // (its metal takes them, and the grid is no coarser than the line: a
+    // diagonal step is tested as the squares at the four cells round it,
+    // which cover the line swept between them only so), whether on any;
+    // the pen's chamfer by class (units); the cost of a diagonal step; the
+    // fewest steps of a diagonal run; what setup has to say.
+    std::vector<std::vector<char>> netDiag;
+    std::vector<char> netAnyDiag;
+    std::vector<Coord> classChamfer;
+    double diagStep = std::numbers::sqrt2;
+    int minDiagSteps = 1;
+    QStringList diagNotes;
+    /// Nets kept to x and y whatever their metals take (closeNotches' last
+    /// resort, where their 45° runs leave slots no fill fits).
+    QSet<QString> straightOnly;
     std::vector<Coord> planeSpacing;   // [plane]: the metal's spacing rule, units (0: none)
 
     std::vector<std::vector<StaticBox>> statics;  // [plane]
@@ -672,11 +737,33 @@ bool Router::Impl::buildTypes()
     netVia.assign(std::size_t(p.nets.size()), std::vector<int>(std::size_t(pairs), 0));
     netLandLower = netLandUpper = netVia;
     netOnPlane.assign(std::size_t(p.nets.size()), std::vector<char>(std::size_t(planes), 1));
+    netDiag.assign(std::size_t(p.nets.size()), std::vector<char>(std::size_t(planes), 0));
+    netAnyDiag.assign(std::size_t(p.nets.size()), 0);
+    diagNotes.clear();
+    diagStep = std::numbers::sqrt2 * t.diagonalCost;
+    minDiagSteps = std::max(1, int(std::ceil(p.units(t.minDiagonal) / (std::numbers::sqrt2 * double(pitch)) - 1e-9)));
+    // The octagon pen: the square's corners cut by a whole number of units
+    // a at most w (1 - 1/√2), so that across its diagonal sides, √2 (w - a),
+    // it is never narrower than the line.
+    classChamfer.assign(std::size_t(t.classes.size()), 0);
+    for (int c = 0; c < t.classes.size(); ++c) {
+        const Coord w = p.units(t.classes.at(c).width);
+        classChamfer[std::size_t(c)] = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+        for (int l = 0; l < planes; ++l)
+            if (t.metals.at(l).diagonals && pitch > w)
+                diagNotes << QStringLiteral("No diagonals for the class %1 on %2: its lines (%3 µm) are narrower than the grid (%4 µm)")
+                                 .arg(t.classes.at(c).name, t.metals.at(l).name, micro(t.classes.at(c).width), micro(t.grid));
+    }
     for (int n = 0; n < p.nets.size(); ++n) {
         const Net& net = p.nets.at(n);
         const NetClass& k = t.classes.at(net.netClass);
         const Coord s = p.units(std::max(k.spacing, t.sameLayer));
         for (int l = 0; l < planes; ++l) netOnPlane[std::size_t(n)][std::size_t(l)] = t.classOn(net.netClass, l);
+        for (int l = 0; l < planes; ++l) {
+            netDiag[std::size_t(n)][std::size_t(l)] = t.metals.at(l).diagonals && pitch <= p.units(k.width) && netOnPlane[std::size_t(n)][std::size_t(l)]
+                                                      && !straightOnly.contains(net.name);
+            netAnyDiag[std::size_t(n)] = netAnyDiag[std::size_t(n)] || netDiag[std::size_t(n)][std::size_t(l)];
+        }
         for (int pair = 0; pair < pairs; ++pair) {
             const int v = t.viaFor(net.netClass, net.vias, pair);
             netVia[std::size_t(n)][std::size_t(pair)] = v;
@@ -1617,10 +1704,21 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
     }
     if (targets.empty()) return false;
     const float weight = strict ? 1.0f : float(p.options.searchWeight);
+    // The distance left, in steps: Manhattan; where the net may run at 45°,
+    // the diagonal part at the cheapest diagonal step it may take (at most
+    // two straight ones': on a metal with a preferred direction a diagonal
+    // costs more, and an estimate of √2 there would open many more cells).
+    double cheapestDiagonal = 2.0;
+    for (int l = 0; l < planes; ++l)
+        if (netDiag[std::size_t(n)][std::size_t(l)])
+            cheapestDiagonal = std::min(cheapestDiagonal, t.metals.at(l).direction == 0 ? diagStep : diagStep * (1.0 + t.wrongWayCost) / 2);
+    const bool octile = netAnyDiag[std::size_t(n)] != 0 && cheapestDiagonal < 2.0;
+    const double diagonalShare = cheapestDiagonal - 2.0;
     const auto heuristic = [&](int i, int j) {
         const Coord x = ox + Coord(i) * pitch, y = oy + Coord(j) * pitch;
         const Coord dx = std::max<Coord>({0, aimBox.x0 - x, x - aimBox.x1}), dy = std::max<Coord>({0, aimBox.y0 - y, y - aimBox.y1});
-        return weight * float(double(dx + dy) / double(pitch));
+        if (!octile) return weight * float(double(dx + dy) / double(pitch));
+        return weight * float((double(dx + dy) + diagonalShare * double(std::min(dx, dy))) / double(pitch));
     };
     const auto congestion = [&](int type, int plane, int ci, int cj, bool* blocked) {
         std::uint16_t u = use[std::size_t(type)][std::size_t(plane)].get(ci, cj);
@@ -1680,21 +1778,61 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
         // No line on a metal whose least width is more than the net's: it
         // may only land there (its landings are wide enough).
         const bool lines = netOnPlane[std::size_t(n)][std::size_t(l)] != 0;
-        for (int m = 0; m < 4 && lines; ++m) {
-            const int di = m == PlusX ? 1 : (m == MinusX ? -1 : 0), dj = m == PlusY ? 1 : (m == MinusY ? -1 : 0);
+        const bool diagonals = netDiag[std::size_t(n)][std::size_t(l)] != 0;
+        // (A diagonal shorter than min_diagonal is made a staircase after,
+        // in route(): forbidding it here, or making it dearer, would make a
+        // step's cost hang on how its cell was reached - a cell is closed
+        // once, by whichever move reached it first - and ways are lost.)
+        for (int m = 0; m < (diagonals ? 8 : 4) && lines; ++m) {
+            const int di = MoveDi[m], dj = MoveDj[m];
             const int ni = i + di, nj = j + dj;
             if (ni < wi0 || nj < wj0 || ni > wi1 || nj > wj1) continue;
             if (!inBand(ni, nj)) continue;
+            double turn = 0;
+            if (arrived < Up && (isDiagonal(arrived) || isDiagonal(m))) {
+                // By the angle turned: 45° bend45, 90° bend; sharper never.
+                const int a = std::abs(MoveHeading[arrived] - MoveHeading[m]) % 8, angle = std::min(a, 8 - a);
+                if (angle > 2) continue;
+                turn = angle == 1 ? t.bend45() : (angle == 2 ? bend : 0);
+            } else if (arrived <= MinusY && (arrived <= MinusX) != (m <= MinusX)) {
+                turn = bend;
+            }
             const std::size_t nc = cellAt(ni, nj);
-            const std::uint8_t sa = statAt(st.lineType, l, nc);
+            std::uint8_t sa = statAt(st.lineType, l, nc);
             if (sa == Blocked) continue;
             bool blocked = false;
-            const float cong = congestion(st.lineType, l, ni, nj, &blocked);
+            float cong = congestion(st.lineType, l, ni, nj, &blocked);
             if (blocked) continue;
-            double step = (dir == 0 || (dir == 'h') == (m <= MinusX)) ? 1.0 : wrong;
+            double step;
+            if (isDiagonal(m)) {
+                // No corner cut: the two cells beside the step free too. The
+                // squares at the four cells cover the line swept between the
+                // two centres (the grid no coarser than the line).
+                bool clear = true;
+                for (const auto& [si, sj] : {std::pair{ni, j}, std::pair{i, nj}}) {
+                    const std::uint8_t ss = statAt(st.lineType, l, cellAt(si, sj));
+                    if (ss == Blocked) {
+                        clear = false;
+                        break;
+                    }
+                    if (ss == Costly) sa = Costly;
+                    cong = std::max(cong, congestion(st.lineType, l, si, sj, &blocked));
+                    if (blocked) {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (!clear) continue;
+                // On a metal with a preferred direction, half the way the wrong
+                // way: the mean of a right step and a wrong one. (Charged
+                // nothing, a diagonal climbs an h metal in a zigzag cheaper
+                // than a via to the v metal, and crowds it.)
+                step = dir == 0 ? diagStep : diagStep * (1.0 + wrong) / 2;
+            } else {
+                step = (dir == 0 || (dir == 'h') == (m <= MinusX)) ? 1.0 : wrong;
+            }
             if (sa == Costly) step *= WayInCost;
-            double cost = step * cong;
-            if (arrived <= MinusY && (arrived <= MinusX) != (m <= MinusX)) cost += bend;
+            const double cost = step * cong + turn;
             const std::uint32_t ns = local(ni, nj, l);
             if (b.closed[ns]) continue;
             const float ng = g + float(cost);
@@ -1735,13 +1873,8 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                         break;
                     }
                     if (m >= Source) break;
-                    switch (m) {
-                    case PlusX: --bi; break;
-                    case MinusX: ++bi; break;
-                    case PlusY: --bj; break;
-                    case MinusY: ++bj; break;
-                    default: break;
-                    }
+                    bi -= MoveDi[m];
+                    bj -= MoveDj[m];
                     back = std::uint32_t((std::size_t(bj) * std::size_t(ww) + std::size_t(bi)) * std::size_t(planes) + std::size_t(l));
                 }
                 // ... and of the vias its tree has already (its earlier legs':
@@ -1796,14 +1929,11 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
         const std::uint8_t m = b.from[s];
         if (m == Source || m == NoMove) break;
         int pi = i, pj = j, pl = l;
-        switch (m) {
-        case PlusX: pi = i - 1; break;
-        case MinusX: pi = i + 1; break;
-        case PlusY: pj = j - 1; break;
-        case MinusY: pj = j + 1; break;
-        case Up: pl = l - 1; break;
-        case Down: pl = l + 1; break;
-        default: break;
+        if (m < Up) {
+            pi = i - MoveDi[m];
+            pj = j - MoveDj[m];
+        } else {
+            pl = m == Up ? l - 1 : l + 1;
         }
         s = local(pi, pj, pl);
     }
@@ -1823,6 +1953,46 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     std::vector<quint64> legPath, tree;
     std::vector<std::vector<quint64>> legs;
     std::vector<std::pair<quint64, float>> sources = st.terminals.front().cells;
+    // A diagonal shorter than min_diagonal made a staircase through the cells
+    // beside its steps (tested with it, so clear), along the axis the way
+    // came by first.
+    const auto straighten = [&](std::vector<quint64>& leg) {
+        if (minDiagSteps <= 1 || leg.size() < 2) return;
+        const auto ij = [&](quint64 s) {
+            const std::size_t c = cellOf(s);
+            return std::pair<int, int>{int(c % std::size_t(nx)), int(c / std::size_t(nx))};
+        };
+        std::vector<quint64> out{leg.front()};
+        std::size_t q = 1;
+        bool lastAlongX = true;
+        while (q < leg.size()) {
+            const auto [i0, j0] = ij(leg[q - 1]);
+            const auto [i1, j1] = ij(leg[q]);
+            if (planeOf(leg[q - 1]) != planeOf(leg[q]) || i0 == i1 || j0 == j1) {
+                if (planeOf(leg[q - 1]) == planeOf(leg[q])) lastAlongX = j0 == j1;
+                out.push_back(leg[q++]);
+                continue;
+            }
+            // A diagonal run from q - 1: its steps while the heading holds.
+            const int di = i1 - i0, dj = j1 - j0, l = planeOf(leg[q]);
+            std::size_t e = q;
+            while (e + 1 < leg.size() && planeOf(leg[e + 1]) == l && ij(leg[e + 1]).first - ij(leg[e]).first == di && ij(leg[e + 1]).second - ij(leg[e]).second == dj)
+                ++e;
+            const int steps = int(e - q + 1);
+            if (steps >= minDiagSteps) {
+                for (std::size_t k = q; k <= e; ++k) out.push_back(leg[k]);
+            } else {
+                for (std::size_t k = q; k <= e; ++k) {
+                    const auto [a, c] = ij(leg[k - 1]);
+                    out.push_back(packState(l, lastAlongX ? cellAt(a + di, c) : cellAt(a, c + dj)));
+                    out.push_back(leg[k]);
+                    lastAlongX = !lastAlongX;
+                }
+            }
+            q = e + 1;
+        }
+        leg = std::move(out);
+    };
     // The vias placed so far, for the next leg to keep its own apart from.
     std::vector<PlacedVia> placed;
     const auto place = [&](const std::vector<quint64>& leg) {
@@ -1840,16 +2010,19 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
             std::vector<quint64> first;
             const bool ok = search(n, sources, target, window, strict, present, b, &first, &st.guideBand, 0, nullptr, &placed);
             if (!ok) return false;
+            straighten(first);
             std::vector<std::pair<quint64, float>> from{{first.back(), 0.f}};
             std::vector<quint64> second;
             place(first);
             if (!search(n, from, target, window, strict, present, b, &second, nullptr, -1, nullptr, &placed)) return false;
+            straighten(second);
             legPath = first;
             legPath.insert(legPath.end(), second.begin() + 1, second.end());
             place(second);
         } else if (!search(n, sources, target, window, strict, present, b, &legPath, nullptr, -1, nullptr, &placed)) {
             return false;
         } else {
+            straighten(legPath);
             place(legPath);
         }
         legs.push_back(legPath);
@@ -1860,6 +2033,24 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     std::sort(tree.begin(), tree.end());
     tree.erase(std::unique(tree.begin(), tree.end()), tree.end());
     st.path = tree;
+    // A diagonal step was tested at the two cells beside it as well: they are
+    // its cells too, for the tests of conflicts and for a later run (they
+    // are no sources for a later leg: the line does not run through them).
+    bool anyDiagonal = false;
+    for (const std::vector<quint64>& lp : legs)
+        for (std::size_t q = 1; q < lp.size(); ++q) {
+            if (planeOf(lp[q - 1]) != planeOf(lp[q])) continue;
+            const std::size_t c0 = cellOf(lp[q - 1]), c1 = cellOf(lp[q]);
+            const int i0 = int(c0 % std::size_t(nx)), j0 = int(c0 / std::size_t(nx)), i1 = int(c1 % std::size_t(nx)), j1 = int(c1 / std::size_t(nx));
+            if (i0 == i1 || j0 == j1) continue;
+            anyDiagonal = true;
+            st.path.push_back(packState(planeOf(lp[q]), cellAt(i1, j0)));
+            st.path.push_back(packState(planeOf(lp[q]), cellAt(i0, j1)));
+        }
+    if (anyDiagonal) {
+        std::sort(st.path.begin(), st.path.end());
+        st.path.erase(std::unique(st.path.begin(), st.path.end()), st.path.end());
+    }
 
     // Drawn: runs merged, vias at changes of metal, tails into the terminals.
     NetResult& r = st.result;
@@ -1871,8 +2062,12 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
         if (a == c && !r.runs.isEmpty()) {
             // A point: drawn only when nothing else is (a net whose start is its pad).
         }
-        r.runs.append({metal, a, c, width});
-        r.length += std::abs(a.x - c.x) + std::abs(a.y - c.y);
+        // On a metal it may run at 45° on, every run with the octagon pen, so
+        // that a diagonal joins it cleanly.
+        const Coord chamfer = netDiag[std::size_t(n)][std::size_t(metal)] ? classChamfer[std::size_t(st.cls)] : 0;
+        r.runs.append({metal, a, c, width, chamfer});
+        if (a.x != c.x && a.y != c.y) r.length += Coord(std::llround(std::numbers::sqrt2 * double(std::abs(a.x - c.x))));
+        else r.length += std::abs(a.x - c.x) + std::abs(a.y - c.y);
     };
     const auto tail = [&](const Leg& leg, quint64 s, bool lastWasHorizontal, bool atStart) {
         if (!leg.tail) return;
@@ -1904,14 +2099,21 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
                     breakHere = true;
                 } else if (q - a >= 2) {
                     const Pt p0 = pointOf(cellOf(lp[a])), p1 = pointOf(cellOf(lp[q - 1])), p2 = pointOf(cellOf(lp[q]));
-                    const bool h1 = p0.y == p1.y, h2 = p1.y == p2.y;
-                    breakHere = h1 != h2;
+                    const bool d1 = p0.x != p1.x && p0.y != p1.y, d2 = p1.x != p2.x && p1.y != p2.y;
+                    if (d1 || d2) {
+                        // (a diagonal: where the heading changes)
+                        const auto sign = [](Coord v) { return (v > 0) - (v < 0); };
+                        breakHere = sign(p1.x - p0.x) != sign(p2.x - p1.x) || sign(p1.y - p0.y) != sign(p2.y - p1.y);
+                    } else {
+                        const bool h1 = p0.y == p1.y, h2 = p1.y == p2.y;
+                        breakHere = h1 != h2;
+                    }
                 }
             }
             if (!breakHere) continue;
             const Pt pa = pointOf(cellOf(lp[a])), pb = pointOf(cellOf(lp[q - 1]));
             if (pa != pb) {
-                const bool h = pa.y == pb.y;
+                const bool h = pa.y == pb.y || (pa.x != pb.x && pa.y != pb.y);   // (a diagonal: its tail along x first)
                 if (!sawMove) firstHorizontal = h;
                 lastHorizontal = h;
                 sawMove = true;
@@ -1927,6 +2129,20 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
         }
         if (k == 0) tail(st.terminals.front(), lp.front(), firstHorizontal, true);
         tail(st.terminals[k + 1], lp.back(), lastHorizontal, false);
+    }
+    // The octagon pen's ends: an end where a diagonal of the net joins
+    // stays an octagon; every other has the square too - a free end (a
+    // terminal, a via, where a branch leaves) is not narrower than the
+    // line, and two straight runs meet in a full corner, as ever.
+    for (Run& run : r.runs) {
+        if (run.chamfer <= 0) continue;
+        for (int e = 0; e < 2; ++e) {
+            const Pt at = e ? run.b : run.a;
+            bool diagonalJoin = false;
+            for (const Run& other : std::as_const(r.runs))
+                if (&other != &run && other.metal == run.metal && (other.a == at || other.b == at) && (run.diagonal() || other.diagonal())) diagonalJoin = true;
+            (e ? run.capB : run.capA) = !diagonalJoin;
+        }
     }
     if (r.runs.isEmpty() && r.vias.isEmpty() && !tree.empty()) {
         // Start and pad in one cell: a square of line there.
@@ -1946,7 +2162,18 @@ void Router::Impl::draw(int n)
     NetState& st = nets[std::size_t(n)];
     st.metal.clear();
     st.cuts.clear();
-    for (const Run& run : std::as_const(st.result.runs)) st.metal.push_back({run.metal, run.box()});
+    for (const Run& run : std::as_const(st.result.runs)) {
+        if (!run.diagonal()) {
+            st.metal.push_back({run.metal, run.box()});
+            continue;
+        }
+        // A diagonal: what each step was tested as, the squares at the four
+        // cells round it - one box, the grid no coarser than the line.
+        const Coord sx = run.b.x > run.a.x ? pitch : -pitch, sy = run.b.y > run.a.y ? pitch : -pitch, h = run.width / 2;
+        for (Pt c = run.a; c != run.b; c = Pt{c.x + sx, c.y + sy})
+            st.metal.push_back({run.metal, Box{std::min(c.x, c.x + sx) - h, std::min(c.y, c.y + sy) - h, std::max(c.x, c.x + sx) - h + run.width,
+                                               std::max(c.y, c.y + sy) - h + run.width}});
+    }
     for (const ViaPlaced& v : std::as_const(st.result.vias)) {
         const Via& via = p.tech.vias.at(v.via);
         const Coord cw = p.units(via.outlineWidth()), ch = p.units(via.outlineHeight());
@@ -2107,6 +2334,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
     for (auto& h : history) h.clear();
     result.terminals = readings;
     result.crowding = crowding;
+    result.notes << diagNotes;
     for (const Crowding& c : std::as_const(crowding))
         if (c.use >= Crowded)
             result.notes << QStringLiteral("Crowded: about %1 % of the tracks between (%2, %3) and (%4, %5) µm are wanted")
@@ -2654,11 +2882,41 @@ void Router::closeNotches(Result* r, const Progress& progress)
             d->p.keepOuts.append(k);
             if (!again.contains(name)) again << name;
             if (!all.contains(name)) all << name;
+            // From the second round, along x and y only: a 45° run leaves a
+            // wedge against its own metal (a pad's side, a plate's corner)
+            // that a fill there may not keep clear of others.
+            if (round > 0 && d->p.tech.anyDiagonals()) d->straightOnly.insert(name);
         }
         QVector<Kept> keep;
         for (int n = 0; n < r->nets.size() && n < d->p.nets.size(); ++n)
             if (!again.contains(d->p.nets.at(n).name) && routed(r->nets.at(n))) keep.append({d->p.nets.at(n).name, r->nets.at(n)});
         if (!d->prepare()) break;
+        // The slots' keep-outs are in the key of every route near them: one
+        // no part of which reaches this round's keep-outs on its metal is kept
+        // as it is (where still clear), the rest routed again. (With 45° runs,
+        // where slots are many; a technology without them routes as it always
+        // has.)
+        if (d->p.tech.anyDiagonals())
+            for (Kept& k : keep) {
+                bool reaches = false;
+                for (const Run& run : std::as_const(k.route.runs))
+                    for (int x = int(d->p.keepOuts.size()) - int(open.size()); x < d->p.keepOuts.size() && !reaches; ++x) {
+                        const KeepOut& ko = d->p.keepOuts.at(x);
+                        reaches = ko.metals.contains(run.metal) && run.box().meets(boundsOf(ko.outline));
+                    }
+                for (const ViaPlaced& v : std::as_const(k.route.vias)) {
+                    const Via& via = d->p.tech.vias.at(v.via);
+                    const Coord half = d->p.units(std::max({via.landingLower, via.landingUpper, via.outline()})) / 2 + d->p.units(d->p.tech.grid);
+                    for (int x = int(d->p.keepOuts.size()) - int(open.size()); x < d->p.keepOuts.size() && !reaches; ++x) {
+                        const KeepOut& ko = d->p.keepOuts.at(x);
+                        reaches = (ko.metals.contains(via.lower) || ko.metals.contains(via.lower + 1))
+                                  && Box{v.at.x, v.at.y, v.at.x, v.at.y}.grown(half).meets(boundsOf(ko.outline));
+                    }
+                }
+                if (reaches) continue;
+                for (int n = 0; n < d->p.nets.size(); ++n)
+                    if (d->p.nets.at(n).name == k.net) k.route.key = keyOf(n);
+            }
         Result second = d->runAll(again, keep, progress);
         fillNotches(d->p, &second);
         for (int n = 0; n < second.nets.size() && n < r->nets.size(); ++n) {

@@ -44,13 +44,71 @@ Poly polyOfPath(const Path& p)
     return out;
 }
 
-Paths unionOf(const std::vector<Box>& boxes)
+Paths unionOf(const std::vector<Poly>& polys)
 {
     ClipperLib::Clipper c;
-    for (const Box& b : boxes) c.AddPath(pathOf(polyOf(b)), ClipperLib::ptSubject, true);
+    for (const Poly& q : polys) c.AddPath(pathOf(q), ClipperLib::ptSubject, true);
     Paths out;
     c.Execute(ClipperLib::ctUnion, out, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
     return out;
+}
+
+// A sliver along a 45° edge: the rounding of an offset there (Clipper's
+// integer points), no shape of its own - a slanted edge, and thinner than
+// two units (twice its area over its perimeter). With \a anyEdge, slanted
+// or not: an offset of a shape with 45° edges rounds its other vertices too.
+bool roundingSliver(const Poly& q, bool anyEdge = false)
+{
+    bool slanted = false;
+    double perimeter = 0;
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt& u = q[i];
+        const Pt& w = q[(i + 1) % q.size()];
+        slanted = slanted || (u.x != w.x && u.y != w.y);
+        perimeter += std::hypot(double(w.x - u.x), double(w.y - u.y));
+    }
+    return (slanted || anyEdge) && perimeter > 0 && 2 * std::abs(area2(q)) / 2 / perimeter < 2;
+}
+
+// Whether every edge of \a q is at 0°, 45° or 90°.
+bool anglesOf45(const Poly& q)
+{
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt& u = q[i];
+        const Pt& w = q[(i + 1) % q.size()];
+        const Coord dx = std::abs(w.x - u.x), dy = std::abs(w.y - u.y);
+        if (dx != 0 && dy != 0 && dx != dy) return false;
+    }
+    return true;
+}
+
+// The least width of a convex polygon: over its edges, how far its farthest
+// vertex is from the edge's line.
+double convexWidth(const Poly& q)
+{
+    double least = std::numeric_limits<double>::max();
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt& a = q[i];
+        const Pt& b = q[(i + 1) % q.size()];
+        const double ex = double(b.x - a.x), ey = double(b.y - a.y), len = std::hypot(ex, ey);
+        if (len <= 0) continue;
+        double far = 0;
+        for (const Pt& v : q) far = std::max(far, std::abs(ex * double(v.y - a.y) - ey * double(v.x - a.x)) / len);
+        least = std::min(least, far);
+    }
+    return least;
+}
+
+// Whether \a q is an axis-parallel rectangle (as a box's polygon is).
+bool isRectangle(const Poly& q)
+{
+    if (q.size() != 4) return false;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Pt& a = q[i];
+        const Pt& b = q[(i + 1) % 4];
+        if (a.x != b.x && a.y != b.y) return false;
+    }
+    return true;
 }
 
 Paths difference(const Paths& a, const std::vector<const Poly*>& b)
@@ -246,14 +304,15 @@ Paths outsidePart(const Poly& q, const Paths& region)
 }
 
 // A net's drawn metal: its runs, and each via's landings, by plane; its cuts.
-void drawn(const Problem& p, const NetResult& r, int net, std::vector<std::vector<Box>>* byPlane, std::vector<std::pair<int, Box>>* cuts,
+void drawn(const Problem& p, const NetResult& r, int net, std::vector<std::vector<Poly>>* byPlane, std::vector<std::pair<int, Box>>* cuts,
            std::vector<std::pair<int, Box>>* landings)
 {
     const int planes = int(p.tech.metals.size());
     byPlane->assign(std::size_t(planes), {});
     const double w = p.tech.classes.at(p.nets.at(net).netClass).width;
     for (const Run& run : r.runs)
-        if (run.metal >= 0 && run.metal < planes) (*byPlane)[std::size_t(run.metal)].push_back(run.box());
+        if (run.metal >= 0 && run.metal < planes)
+            for (const Poly& q : run.outlines()) (*byPlane)[std::size_t(run.metal)].push_back(q);
     for (const ViaPlaced& v : r.vias) {
         if (v.via < 0 || v.via >= p.tech.vias.size()) continue;
         const Via& via = p.tech.vias.at(v.via);
@@ -262,8 +321,8 @@ void drawn(const Problem& p, const NetResult& r, int net, std::vector<std::vecto
         const Coord cw = p.units(via.outlineWidth()), ch = p.units(via.outlineHeight());
         const Box bl{v.at.x - lo / 2, v.at.y - lo / 2, v.at.x - lo / 2 + lo, v.at.y - lo / 2 + lo};
         const Box bu{v.at.x - up / 2, v.at.y - up / 2, v.at.x - up / 2 + up, v.at.y - up / 2 + up};
-        (*byPlane)[std::size_t(via.lower)].push_back(bl);
-        (*byPlane)[std::size_t(via.lower + 1)].push_back(bu);
+        (*byPlane)[std::size_t(via.lower)].push_back(polyOf(bl));
+        (*byPlane)[std::size_t(via.lower + 1)].push_back(polyOf(bu));
         if (landings) {
             landings->push_back({via.lower, bl});
             landings->push_back({via.lower + 1, bu});
@@ -272,7 +331,7 @@ void drawn(const Problem& p, const NetResult& r, int net, std::vector<std::vecto
     }
 }
 
-QVector<QVector<Poly>> newMetalWith(const Problem& p, const MetalMap& m, const NetResult& r, int net, const std::vector<std::vector<Box>>& byPlane)
+QVector<QVector<Poly>> newMetalWith(const Problem& p, const MetalMap& m, const NetResult& r, int net, const std::vector<std::vector<Poly>>& byPlane)
 {
     const int planes = int(p.tech.metals.size());
     QVector<QVector<Poly>> out(planes);
@@ -280,7 +339,7 @@ QVector<QVector<Poly>> newMetalWith(const Problem& p, const MetalMap& m, const N
         const auto& boxes = byPlane[std::size_t(l)];
         if (boxes.empty()) continue;
         Box all;
-        for (const Box& b : boxes) all = all.united(b);
+        for (const Poly& b : boxes) all = all.united(boundsOf(b));
         Paths drawnHere = unionOf(boxes);
         bool filled = false;
         for (const auto& [metal, poly] : r.fills)
@@ -313,15 +372,15 @@ QVector<QVector<Poly>> newMetalWith(const Problem& p, const MetalMap& m, const N
 // (and its other lines) on a plane: what closing their union by half the
 // rule fills, the pieces that touch its new lines. A Manhattan closing (miter
 // joins): an inner corner is not a slot.
-std::vector<Poly> slotsOf(const Problem& p, const MetalMap& m, int net, int l, const std::vector<Box>& boxes, const QVector<QPair<int, Poly>>& fills,
+std::vector<Poly> slotsOf(const Problem& p, const MetalMap& m, int net, int l, const std::vector<Poly>& boxes, const QVector<QPair<int, Poly>>& fills,
                           Coord notch)
 {
     std::vector<Poly> out;
     if (boxes.empty() || notch <= 0) return out;
     Box all;
-    for (const Box& b : boxes) all = all.united(b);
+    for (const Poly& b : boxes) all = all.united(boundsOf(b));
     ClipperLib::Clipper u;
-    for (const Box& b : boxes) u.AddPath(pathOf(polyOf(b)), ClipperLib::ptSubject, true);
+    for (const Poly& b : boxes) u.AddPath(pathOf(b), ClipperLib::ptSubject, true);
     for (const auto& [metal, poly] : fills)
         if (metal == l) u.AddPath(pathOf(poly), ClipperLib::ptSubject, true);
     m.index[std::size_t(l)].query(all.grown(notch), [&](int j) {
@@ -346,12 +405,44 @@ std::vector<Poly> slotsOf(const Problem& p, const MetalMap& m, int net, int l, c
     for (const Path& q : gaps) {
         if (ClipperLib::Area(q) <= 0) continue;   // (a hole, or nothing)
         const Poly poly = polyOfPath(q);
+        if (roundingSliver(poly)) continue;   // (the closing's rounding along a 45° edge; a Manhattan gap is exact)
         const Box qb = boundsOf(poly);
         bool touches = false;
-        for (const Box& b : boxes) touches = touches || (b.meets(qb) && polyDistance(polyOf(b), poly) == 0);
+        for (const Poly& b : boxes) touches = touches || (boundsOf(b).meets(qb) && polyDistance(b, poly) == 0);
         if (touches) out.push_back(poly);
     }
     return out;
+}
+
+// The slot \a q made clean: its bounding box less the net's metal there (its
+// drawn shapes, fills and own metal), the piece of it that holds q's middle;
+// empty when there is none.
+Poly boxedSlot(const Problem& p, const MetalMap& m, int net, int l, const Poly& q, const std::vector<Poly>& drawn, const QVector<QPair<int, Poly>>& fills)
+{
+    const Box qb = boundsOf(q);
+    std::vector<const Poly*> metal;
+    for (const Poly& d : drawn)
+        if (boundsOf(d).meets(qb)) metal.push_back(&d);
+    for (const auto& [ml, f] : fills)
+        if (ml == l && boundsOf(f).meets(qb)) metal.push_back(&f);
+    m.index[std::size_t(l)].query(qb, [&](int j) {
+        const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
+        if (ownerOf(m, s) == net) metal.push_back(&p.metal.at(s).outline);
+        return true;
+    });
+    // q's middle: a point inside it (the mean of its vertices, a convex slot's).
+    double cx = 0, cy = 0;
+    for (const Pt& v : q) {
+        cx += double(v.x);
+        cy += double(v.y);
+    }
+    const Pt mid{Coord(std::llround(cx / double(q.size()))), Coord(std::llround(cy / double(q.size())))};
+    for (const Path& x : difference(Paths{pathOf(polyOf(qb))}, metal)) {
+        if (ClipperLib::Area(x) <= 0) continue;
+        const Poly piece = polyOfPath(x);
+        if (inside(piece, mid)) return piece;
+    }
+    return {};
 }
 
 // Whether metal \a q of \a net on plane \a l keeps clear of everything not
@@ -405,22 +496,33 @@ void fillNotches(const Problem& p, Result* result)
     const std::vector<Paths> regions = regionsOf(p);
     // Every net's lines, by plane, as the fills are added.
     std::vector<std::vector<std::pair<int, Poly>>> lines(static_cast<std::size_t>(planes));
-    std::vector<std::vector<std::vector<Box>>> drawnOf(static_cast<std::size_t>(result->nets.size()));
+    std::vector<std::vector<std::vector<Poly>>> drawnOf(static_cast<std::size_t>(result->nets.size()));
     for (int n = 0; n < result->nets.size() && n < p.nets.size(); ++n) {
         const NetResult& r = result->nets.at(n);
         if (r.status != NetResult::Status::Routed && r.status != NetResult::Status::Kept) continue;
         drawn(p, r, n, &drawnOf[std::size_t(n)], nullptr, nullptr);
         for (int l = 0; l < planes; ++l)
-            for (const Box& b : drawnOf[std::size_t(n)][std::size_t(l)]) lines[std::size_t(l)].push_back({n, polyOf(b)});
+            for (const Poly& b : drawnOf[std::size_t(n)][std::size_t(l)]) lines[std::size_t(l)].push_back({n, b});
     }
     for (int n = 0; n < result->nets.size() && n < p.nets.size(); ++n) {
         if (drawnOf[std::size_t(n)].empty()) continue;
         NetResult& r = result->nets[n];
         for (int l = 0; l < planes; ++l)
             for (const Poly& q : slotsOf(p, m, n, l, drawnOf[std::size_t(n)][std::size_t(l)], r.fills, p.units(p.tech.notchOn(l)))) {
-                if (!clearOfOthers(p, m, n, l, q, lines, regions)) continue;
-                r.fills.append({l, q});
-                lines[std::size_t(l)].push_back({n, q});
+                // A slot a 45° line leaves at an acute join - against a pad's
+                // side, a branch off a straight run - closes with an edge at
+                // 22.5° and a spike: filled instead as far as the slot's box,
+                // which the net's metal (edges at 0°, 45°, 90°) and the box
+                // bound. One that is not clean so is left (and the net routed
+                // again round it).
+                Poly fill = q;
+                if (!anglesOf45(fill)) {
+                    fill = boxedSlot(p, m, n, l, q, drawnOf[std::size_t(n)][std::size_t(l)], r.fills);
+                    if (fill.empty() || !anglesOf45(fill)) continue;
+                }
+                if (!clearOfOthers(p, m, n, l, fill, lines, regions)) continue;
+                r.fills.append({l, fill});
+                lines[std::size_t(l)].push_back({n, fill});
             }
     }
 }
@@ -448,7 +550,7 @@ QVector<QVector<Poly>> newMetal(const Problem& problem, const NetResult& route, 
         return newMetal(turned, route, net);
     }
     const MetalMap m = readMetal(problem);
-    std::vector<std::vector<Box>> byPlane;
+    std::vector<std::vector<Poly>> byPlane;
     drawn(problem, route, net, &byPlane, nullptr, nullptr);
     return newMetalWith(problem, m, route, net, byPlane);
 }
@@ -464,7 +566,7 @@ QVector<OpenNotch> openNotches(const Problem& p, const Result& result)
     for (int n = 0; n < result.nets.size() && n < p.nets.size(); ++n) {
         const NetResult& r = result.nets.at(n);
         if (r.status != NetResult::Status::Routed && r.status != NetResult::Status::Kept) continue;
-        std::vector<std::vector<Box>> byPlane;
+        std::vector<std::vector<Poly>> byPlane;
         drawn(p, r, n, &byPlane, nullptr, nullptr);
         for (int l = 0; l < planes; ++l)
             for (const Poly& q : slotsOf(p, m, n, l, byPlane[std::size_t(l)], r.fills, p.units(p.tech.notchOn(l)))) {
@@ -529,16 +631,21 @@ Verification verify(const Problem& problem, const Result& result)
         }
         if (r.status != NetResult::Status::Routed && r.status != NetResult::Status::Kept) continue;
         ++v.netsChecked;
-        std::vector<std::vector<Box>> byPlane;
+        std::vector<std::vector<Poly>> byPlane;
         std::vector<std::pair<int, Box>> netCuts, landings;
         drawn(p, r, n, &byPlane, &netCuts, &landings);
         for (const auto& c : netCuts) cuts.push_back({n, c});
 
         // Opens: the net's drawn boxes, its own pieces of metal and its
         // terminals, joined where they touch.
+        // (each with its bounds; a diagonal's polygon is no box)
+        std::vector<std::pair<int, Poly>> shapes;
         std::vector<std::pair<int, Box>> boxes;
         for (int l = 0; l < planes; ++l)
-            for (const Box& b : byPlane[std::size_t(l)]) boxes.push_back({l, b});
+            for (const Poly& b : byPlane[std::size_t(l)]) {
+                shapes.push_back({l, b});
+                boxes.push_back({l, boundsOf(b)});
+            }
         std::map<int, int> pieceNode;           // piece root -> node
         const int nb = int(boxes.size());
         std::vector<int> parent(static_cast<std::size_t>(nb));
@@ -562,14 +669,16 @@ Verification verify(const Problem& problem, const Result& result)
         };
         for (int i = 0; i < nb; ++i)
             for (int j = i + 1; j < nb; ++j)
-                if (boxes[std::size_t(i)].first == boxes[std::size_t(j)].first && boxes[std::size_t(i)].second.joins(boxes[std::size_t(j)].second))
+                if (boxes[std::size_t(i)].first == boxes[std::size_t(j)].first && boxes[std::size_t(i)].second.joins(boxes[std::size_t(j)].second)
+                    && ((isRectangle(shapes[std::size_t(i)].second) && isRectangle(shapes[std::size_t(j)].second))
+                        || overlapArea(shapes[std::size_t(i)].second, shapes[std::size_t(j)].second) > 0))
                     unite(i, j);
         // A via's two landings are one.
         for (const ViaPlaced& vp : r.vias) {
             int lo = -1, up = -1;
             if (vp.via < 0 || vp.via >= p.tech.vias.size()) continue;
             for (int i = 0; i < nb; ++i) {
-                if (!boxes[std::size_t(i)].second.contains(vp.at)) continue;
+                if (!boxes[std::size_t(i)].second.contains(vp.at) || !inside(shapes[std::size_t(i)].second, vp.at)) continue;
                 if (boxes[std::size_t(i)].first == p.tech.vias.at(vp.via).lower) lo = i;
                 if (boxes[std::size_t(i)].first == p.tech.vias.at(vp.via).lower + 1) up = i;
             }
@@ -577,7 +686,7 @@ Verification verify(const Problem& problem, const Result& result)
         }
         for (int i = 0; i < nb; ++i) {
             const int l = boxes[std::size_t(i)].first;
-            const Poly bp = polyOf(boxes[std::size_t(i)].second);
+            const Poly& bp = shapes[std::size_t(i)].second;
             m.index[std::size_t(l)].query(boxes[std::size_t(i)].second, [&](int j) {
                 const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
                 if (ownerOf(m, s) == n && polyDistance(bp, p.metal.at(s).outline) == 0) unite(i, node(m.root[std::size_t(s)]));
@@ -600,7 +709,7 @@ Verification verify(const Problem& problem, const Result& result)
             }
             if (found < 0)
                 for (int i = 0; i < nb && found < 0; ++i)
-                    if ((t.metal < 0 || t.metal == boxes[std::size_t(i)].first) && boxes[std::size_t(i)].second.contains(t.at)) found = i;
+                    if ((t.metal < 0 || t.metal == boxes[std::size_t(i)].first) && boxes[std::size_t(i)].second.contains(t.at) && inside(shapes[std::size_t(i)].second, t.at)) found = i;
             terminalNode.push_back(found);
         }
         for (int t = 1; t < int(terminalNode.size()); ++t) {
@@ -719,9 +828,9 @@ Verification verify(const Problem& problem, const Result& result)
             if (minWidth > 0 || minArea > 0) {
                 Box all;
                 ClipperLib::Clipper u;
-                for (const Box& b : byPlane[std::size_t(l)]) {
-                    u.AddPath(pathOf(polyOf(b)), ClipperLib::ptSubject, true);
-                    all = all.united(b);
+                for (const Poly& b : byPlane[std::size_t(l)]) {
+                    u.AddPath(pathOf(b), ClipperLib::ptSubject, true);
+                    all = all.united(boundsOf(b));
                 }
                 for (const auto& [metal, poly] : r.fills)
                     if (metal == l) u.AddPath(pathOf(poly), ClipperLib::ptSubject, true);
@@ -759,6 +868,28 @@ Verification verify(const Problem& problem, const Result& result)
                 d.AddPaths(opened, ClipperLib::ptClip, true);
                 Paths narrow;
                 d.Execute(ClipperLib::ctDifference, narrow, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+                // Where the net's metal here has 45° edges, a square of the
+                // rule's side measures it wrongly (none fits in a diagonal as
+                // wide as the rule): each shape drawn - a run's sweep, the
+                // square at its end, a via's landing - is convex, and what lies
+                // inside one as wide as the rule across is no narrowness (a
+                // union is never narrower than its parts). What is left - a
+                // fill, the net's own metal - is checked as ever. (Taken away
+                // in quarter units, before they are rounded.)
+                bool slanted = false;
+                for (const Run& run : r.runs) slanted = slanted || (run.metal == l && run.chamfer > 0);
+                if (slanted) {
+                    std::vector<Poly> outlines;
+                    for (const Poly& q : byPlane[std::size_t(l)])
+                        if (convexWidth(q) >= double(p.units(minWidth)) - 0.5) {
+                            Poly x = q;
+                            for (Pt& v : x) v = Pt{v.x * 4, v.y * 4};
+                            outlines.push_back(x);
+                        }
+                    std::vector<const Poly*> wide;
+                    for (const Poly& q : outlines) wide.push_back(&q);
+                    if (!wide.empty()) narrow = difference(narrow, wide);
+                }
                 for (Path& x : narrow)
                     for (ClipperLib::IntPoint& q : x) q = ClipperLib::IntPoint(q.X / 4, q.Y / 4);
                 bool told = false;
@@ -766,7 +897,7 @@ Verification verify(const Problem& problem, const Result& result)
                     if (told || ClipperLib::Area(x) <= 0) continue;
                     const Poly xp = polyOfPath(x);
                     const Box xb = boundsOf(xp);
-                    if (std::min(xb.width(), xb.height()) <= 2) continue;   // (rounding)
+                    if (std::min(xb.width(), xb.height()) <= 2 || roundingSliver(xp, slanted)) continue;   // (rounding)
                     told = true;
                     Finding f;
                     f.kind = QStringLiteral("width");
@@ -863,14 +994,9 @@ Verification verify(const Problem& problem, const Result& result)
                 const Via& via = p.tech.vias.at(netCuts[std::size_t(ci)].first);
                 if (!namesOf(p.tech, via).contains(rule.layer, Qt::CaseInsensitive)) continue;
                 const Box need = netCuts[std::size_t(ci)].second.grown(p.units(rule.min));
-                std::vector<Box> around;
-                for (const Box& b : byPlane[std::size_t(l)])
-                    if (b.overlaps(need)) around.push_back(b);
                 std::vector<const Poly*> covers;
-                std::vector<Poly> boxes;
-                boxes.reserve(around.size());
-                for (const Box& b : around) boxes.push_back(polyOf(b));
-                for (const Poly& b : boxes) covers.push_back(&b);
+                for (const Poly& b : byPlane[std::size_t(l)])
+                    if (boundsOf(b).overlaps(need)) covers.push_back(&b);
                 m.index[std::size_t(l)].query(need, [&](int j) {
                     const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
                     if (ownerOf(m, s) == n) covers.push_back(&p.metal.at(s).outline);
