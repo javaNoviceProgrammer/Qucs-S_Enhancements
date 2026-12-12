@@ -550,6 +550,18 @@ private slots:
                          {{"cells_across", 0}, {"maximum", "79.0452[um]"}, {"most_cells", 70}}, {{"kind", "full_wave"}, {"from", f}, {"to", f}, {"points", 1}},
                          QJsonArray{m.node("rf_internal_port", "p1", "P1", {{"to", "M1"}, {"x", "-59.7201[um]"}, {"y", "-206.577[um]"}})});
         };
+        // A metal 1e308 m thick, under a layer that ends: every height above
+        // it past what a height's key holds.
+        const QByteArray thick =
+            model(QJsonArray{ground, m.node("rf_substrate", "sub", "SUB", {{"epsr", "2.5"}, {"beyond", "1.6"}, {"thickness", "1e5[um]"}}),
+                             m.node("rf_metal", "m1", "M1", {{"model", "faces"}, {"sigma", "2.3e7"}, {"thickness", "1e308"}}),
+                             m.node("rf_dielectric", "d2", "D2", {{"epsr", "10.254"}, {"thickness", "241.224[um]"}}),
+                             m.node("rf_metal", "m2", "M2", {{"model", "automatic"}, {"sigma", "3.5e7"}, {"thickness", "9.58[um]"}})},
+                  QJsonArray{m.node("rf_shape", "s1", "r", {{"layer", "M2"}, {"shape", "rectangle"}, {"x", "219.504[um]"}, {"y", "46.353[um]"},
+                                                          {"width", "0.180921[um]"}, {"height", "95.0143[um]"}}),
+                             m.node("rf_shape", "e2", "ended", {{"layer", "SUB"}, {"shape", "rectangle"}, {"anchor", "corner"}, {"x", "-115.984[um]"},
+                                                              {"y", "-127.554[um]"}, {"width", "536.783[um]"}, {"height", "408.862[um]"}})},
+                  {{"cells_across", 4}, {"maximum", "106.986[um]"}, {"most_cells", 433}}, {{"kind", "quasi_static"}, {"from", "5.55e+09"}, {"to", "2.164e+10"}, {"points", 3}});
         // A bond wire with an end at y -1e308 µm.
         const QByteArray wire =
             model(QJsonArray{ground, m.node("rf_substrate", "sub", "SUB", {{"epsr", "4"}, {"thickness", "100[um]"}}),
@@ -573,6 +585,7 @@ private slots:
         //  problems - as before, a wire whose numbers are no numbers.)
         const QList<Case> cases{{"a bond wire's end at y -1e308 um", wire, "solved", "the bond wire w is not read"},
                                 {"a metal 1e-300 m thick", thin, "solved", ""},
+                                {"a metal 1e308 m thick", thick, "refused", "more than a metre"},
                                 {"eps_r 1e300", far(QStringLiteral("1e300"), QStringLiteral("3.5e8")), "refused", "relative permittivity above 1e12"},
                                 {"eps_r 1e6 at 100 GHz", far(QStringLiteral("1e6"), QStringLiteral("1e11")), "refused", "would take"}};
         for (const Case& c : cases) {
