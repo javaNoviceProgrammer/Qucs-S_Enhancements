@@ -31,10 +31,13 @@
 #include <Eigen/SparseCore>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numeric>
+#include <vector>
 
 namespace qucs_s::rf25 {
 
@@ -376,7 +379,6 @@ double cellPotential(const QPointF& at, const QRectF& rect, const Green& g, doub
     const double distance = std::hypot(at.x() - rect.center().x(), at.y() - rect.center().y());
     if (self || distance < kNearWidths * side) {
         const double within = self || distance < kBesideWidths * side ? kNearImages * side : 0;
-        const QList<Green::Image> terms = g.strongestTerms(kMostNear, within);
         // (An image a cell's side or more away in z over the cell by Gauss's
         //  rule, nearer in closed form: the closed form for every near image
         //  out to four sides had a coplanar line over a ground 2 µm down
@@ -384,12 +386,12 @@ double cellPotential(const QPointF& at, const QRectF& rect, const Green& g, doub
         //  it - CI's timeouts of 5821c258.)
         const double longest = std::max(rect.width(), rect.height());
         double sum = 0;
-        for (const Green::Image& t : terms) {
+        g.forStrongestTerms(kMostNear, within, [&](const Green::Image& t) {
             const double depth = std::abs(t.z);
             sum += t.a * (depth < longest       ? rectanglePotential(rect, at, t.z)
                           : depth < 2 * longest ? gaussPotential(rect, at, t.z, 3)
                                                 : gaussPotential(rect, at, t.z, 2));
-        }
+        });
         return sum / (4 * M_PI * g.epsilon()) + g.beyondStrongest(distance, kMostNear, within);
     }
     return g.potential(distance);
@@ -415,12 +417,12 @@ double partsCorrection(const Green& g, const QList<ChargePart>& at, const QList<
 {
     double sum = 0;
     bool direct = false;
-    for (const Green::Image& t : g.strongestTerms(kMostNear)) {
+    g.forStrongestTerms(kMostNear, 0, [&](const Green::Image& t) {
         // (The direct path, and an image where it is - the interface the
         //  metal lies on: what the full wave's singular term holds, the rest
         //  its remainder at the face.)
         const bool coincident = std::abs(std::abs(t.z) - dz) <= 1e-9 * std::max(dz, 1e-9);
-        if (!coincident) continue;
+        if (!coincident) return;
         const bool isDirect = !direct;
         double v = 0;
         if (isDirect) {
@@ -434,8 +436,26 @@ double partsCorrection(const Green& g, const QList<ChargePart>& at, const QList<
             }
         }
         sum += t.a * (v - rectanglePotential(face, point, t.z));
-    }
+    });
     return sum / (4 * M_PI * g.epsilon());
+}
+
+/// \a greenOf, each pair of \a layers' Green's function looked up once:
+/// what it gives a pair of them from a table, any other pair of layers from
+/// it. (It made a key of the two layers' names and searched a map of them
+/// at every entry of the matrix: a third of a charge solve's time, on every
+/// thread.) What it gives must not change while the table is used.
+std::function<const Green&(const QString&, const QString&)> tabled(const std::function<const Green&(const QString&, const QString&)>& greenOf,
+                                                                   const QStringList& layers)
+{
+    const qsizetype n = layers.size();
+    std::vector<const Green*> table(std::size_t(n * n), nullptr);
+    for (qsizetype i = 0; i < n; ++i)
+        for (qsizetype j = 0; j < n; ++j) table[std::size_t(i * n + j)] = &greenOf(layers.at(i), layers.at(j));
+    return [greenOf, layers, table = std::move(table), n](const QString& a, const QString& b) -> const Green& {
+        const qsizetype i = layers.indexOf(a), j = i < 0 ? -1 : layers.indexOf(b);
+        return j < 0 ? greenOf(a, b) : *table[std::size_t(i * n + j)];
+    };
 }
 
 /// The longest side of either cell's box, in the cells' units: what a
@@ -464,15 +484,53 @@ struct CoefficientOf {
     std::function<double(const Green&, int, int, const std::function<double(const Green&)>&)> local;
     QRectF box;
     double boxReach = 0;
+    /// What each unknown's entries take of its cell, made once for the
+    /// matrix (prepare()), not at every entry: its box's longest side, its
+    /// charged rectangle in metres, and its layer's place in \a greens -
+    /// each pair of layers' Green's function. (Their boxes made three times
+    /// an entry and the Green's function looked up by the layers' names were
+    /// a fifth of a dense charge solve's fill.) None: made at each.
+    struct Prepared {
+        std::vector<double> longest;
+        std::vector<QRectF> rects;
+        std::vector<int> layer;
+        qsizetype layers = 0;
+        std::vector<const Green*> greens;
+    };
+    std::shared_ptr<const Prepared> prepared;
+
+    void prepare()
+    {
+        auto made = std::make_shared<Prepared>();
+        QStringList names;
+        for (const int k : which) {
+            const MeshCell& c = cells.at(k);
+            const QRectF b = c.outline.boundingRect();
+            made->longest.push_back(std::max(b.width(), b.height()));
+            made->rects.push_back(scaled(c.charged(), unit));
+            qsizetype at = names.indexOf(c.layer);
+            if (at < 0) {
+                at = names.size();
+                names << c.layer;
+            }
+            made->layer.push_back(int(at));
+        }
+        made->layers = names.size();
+        for (const QString& a : std::as_const(names))
+            for (const QString& b : std::as_const(names)) made->greens.push_back(&greenOf(a, b));
+        prepared = std::move(made);
+    }
 
     double operator()(int i, int j) const
     {
         const MeshCell& ci = cells.at(which.at(i));
         const QPointF at = ci.centre * unit;
         const MeshCell& cj = cells.at(which.at(j));
-        const double side = longestSide(ci, cj) * unit;
-        const QRectF rect = scaled(cj.charged(), unit);
-        const Green& g = greenOf(ci.layer, cj.layer);
+        const Prepared* pc = prepared.get();
+        const double side = pc != nullptr ? std::max(pc->longest[std::size_t(i)], pc->longest[std::size_t(j)]) * unit : longestSide(ci, cj) * unit;
+        const QRectF rect = pc != nullptr ? pc->rects[std::size_t(j)] : scaled(cj.charged(), unit);
+        const Green& g = pc != nullptr ? *pc->greens[std::size_t(pc->layer[std::size_t(i)] * pc->layers + pc->layer[std::size_t(j)])]
+                                       : greenOf(ci.layer, cj.layer);
         // (A strip's cell's rect is of its own frame: the point turned
         //  into it - MeshCell::angle.)
         const QPointF seen = cj.turned() ? MeshCell::turnedAbout(at, rect.center(), -cj.angle) : at;
@@ -522,18 +580,22 @@ Eigen::MatrixXd coefficients(const QList<MeshCell>& cells, const QList<int>& whi
                              const std::function<double(const Green&, int, int, const std::function<double(const Green&)>&)>& local = {},
                              const QRectF& box = {}, double boxReach = 0)
 {
-    const CoefficientOf entry{cells, which, greenOf, unit, charges, zOf, local, box, boxReach};
+    CoefficientOf entry{cells, which, greenOf, unit, charges, zOf, local, box, boxReach, {}};
+    entry.prepare();
     const int n = int(which.size());
-    Eigen::MatrixXd p(n, n);
-    for (int i = 0; i < n; ++i) {
-        // (Stopped: the rows not filled are nothing, and the caller,
-        //  seeing it stopped, reads none of them.)
-        if (control != nullptr && control->stopped()) {
-            p.bottomRows(n - i).setZero();
-            break;
+    // (Its columns on every thread, taken in turn - each entry as one thread
+    //  made it, as the compressed solve's blocks are filled: on one thread,
+    //  the machine's other cores idle, the fill was most of a dense charge
+    //  solve's time. Stopped: the columns not filled are nothing, and the
+    //  caller, seeing it stopped, reads none of them.)
+    Eigen::MatrixXd p = Eigen::MatrixXd::Zero(n, n);
+    std::atomic_int next{0};
+    onThreads(std::clamp(QThread::idealThreadCount(), 1, std::max(1, n / 16)), [&](int) {
+        for (int j = next++; j < n; j = next++) {
+            if (control != nullptr && control->stopped()) return;
+            for (int i = 0; i < n; ++i) p(i, j) = entry(i, j);
         }
-        for (int j = 0; j < n; ++j) p(i, j) = entry(i, j);
-    }
+    });
     return p;
 }
 
@@ -2021,12 +2083,35 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         for (const int mask : std::as_const(insideOf)) masks.insert(mask);
         if (!localGreensOf(plan.regions, localGreens)) return out;
     }
+    // (localGreens by the two layers' places in greenLayers and the mask,
+    //  looked up once - as tabled() does the others -, made again each time
+    //  localGreens is: its key made and searched for at every near pair was
+    //  a fifth of a charge solve's time where a layer ends.)
+    QHash<quint64, const Green*> localTable;
+    const auto tableLocal = [&] {
+        localTable.clear();
+        const qsizetype nl = greenLayers.size();
+        for (const int mask : std::as_const(masks))
+            for (qsizetype i = 0; i < nl; ++i)
+                for (qsizetype j = 0; j < nl; ++j) {
+                    const auto it = localGreens.constFind(keyOf(greenLayers.at(i), greenLayers.at(j)) + QLatin1Char('#') + QString::number(mask));
+                    if (it != localGreens.constEnd()) localTable.insert((quint64(i * nl + j) << 32) | quint32(mask), &it.value());
+                }
+    };
+    tableLocal();
     const auto localCorrection = [&](const Green& g, int a, int b, const std::function<double(const Green&)>& correction) {
         const auto of = [&](int k) -> const Green& {
             const int mask = insideOf.value(k, 0);
             if (mask == 0) return g;
-            const auto it = localGreens.constFind(keyOf(mesh.cells.at(a).layer, mesh.cells.at(b).layer) + QLatin1Char('#') + QString::number(mask));
-            return it != localGreens.constEnd() ? it.value() : g;
+            const QString& la = mesh.cells.at(a).layer;
+            const QString& lb = mesh.cells.at(b).layer;
+            const qsizetype i = greenLayers.indexOf(la), j = i < 0 ? -1 : greenLayers.indexOf(lb);
+            if (j < 0) {
+                const auto it = localGreens.constFind(keyOf(la, lb) + QLatin1Char('#') + QString::number(mask));
+                return it != localGreens.constEnd() ? it.value() : g;
+            }
+            const auto it = localTable.constFind((quint64(i * greenLayers.size() + j) << 32) | quint32(mask));
+            return it != localTable.constEnd() ? *it.value() : g;
         };
         const Green& ga = of(a);
         const Green& gb = of(b);
@@ -2268,8 +2353,9 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             stripOf << strip;
         }
     }
-    const auto crossSection = [&](const std::function<const Green&(const QString&, const QString&)>& greenOf,
+    const auto crossSection = [&](const std::function<const Green&(const QString&, const QString&)>& given,
                                   QList<QList<double>>* matrix, QList<double>* crowd, bool withDielectric = false) {
+        const auto greenOf = tabled(given, greenLayers);
         const int m = int(section.size());
         Eigen::MatrixXd p = Eigen::MatrixXd::Zero(m, m);
         if (withDielectric && !stripOf.isEmpty())
@@ -2541,8 +2627,9 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         }
         return true;
     };
-    const auto solve = [&](const std::function<const Green&(const QString&, const QString&)>& greenOf,
+    const auto solve = [&](const std::function<const Green&(const QString&, const QString&)>& given,
                            QList<QList<double>>* matrix, QList<double>* crowd = nullptr, bool withDielectric = false) {
+        const auto greenOf = tabled(given, greenLayers);
         // (The stack's own, with its layers that end: their local images.)
         const auto local = withDielectric && !insideOf.isEmpty()
                                ? localCorrection
@@ -2555,9 +2642,10 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
         Eigen::MatrixXd charges;
         double hint = 1;
         if (compressedSolve) {
-            if (!compressedCharges(CoefficientOf{mesh.cells, solved, greenOf, micrometre, charges_, zOf, local,
-                                                 stackLayers.walls ? stackLayers.box : QRectF(), boxReach},
-                                   held, &charges, &hint))
+            CoefficientOf entry{mesh.cells, solved, greenOf, micrometre, charges_, zOf, local,
+                                stackLayers.walls ? stackLayers.box : QRectF(), boxReach, {}};
+            entry.prepare();
+            if (!compressedCharges(entry, held, &charges, &hint))
                 return 1.0;
             ++out.solves;
         } else {
@@ -2853,10 +2941,12 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 if (!masks.isEmpty() && !localGreensOf(moved.regions, movedLocal)) return out;
                 std::swap(dielectric, movedCorrection);
                 std::swap(localGreens, movedLocal);
+                tableLocal();
                 QList<QList<double>> movedMaxwell;
                 solve(fromStack, &movedMaxwell, nullptr, true);
                 std::swap(dielectric, movedCorrection);
                 std::swap(localGreens, movedLocal);
+                tableLocal();
                 if (stopped()) return out;
                 for (int i = 0; i < nets.size() && i < movedMaxwell.size(); ++i)
                     for (int j = 0; j < nets.size() && j < movedMaxwell.at(i).size(); ++j)
