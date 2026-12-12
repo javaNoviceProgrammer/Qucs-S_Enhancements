@@ -1842,7 +1842,10 @@ void Session::handleResult(const QJsonObject& m)
     a_conversationTokens += r.tokens;
     r.conversationTokens = a_conversationTokens;
     r.turns = m.value(QLatin1String("num_turns")).toInt();
-    r.denials = int(m.value(QLatin1String("permission_denials")).toArray().size());
+    const QJsonArray denials = m.value(QLatin1String("permission_denials")).toArray();
+    r.denials = int(denials.size());
+    for (const QJsonValue& d : denials)
+        if (const QString id = d.toObject().value(QLatin1String("tool_use_id")).toString(); !id.isEmpty()) r.denied << id;
     r.changedFiles = a_changedFiles;
     r.stopped = a_interrupted && !r.ok;
     const QString sessionId = m.value(QLatin1String("session_id")).toString();

@@ -446,6 +446,9 @@ private:
     /// or a row of tools, after a caption or not - is drawn from; and all
     /// of the drawing they share (the colours, the fonts).
     QByteArray partKey(qsizetype from, qsizetype to, bool captioned) const;
+    /// A piece of a reply being written, its text [\a from, \a to): what it
+    /// is drawn from (replyPieces()).
+    QByteArray pieceKey(qsizetype index, qsizetype from, qsizetype to, bool captioned) const;
     QByteArray lookKey() const;
     /// Each image of a reply no wider than the transcript (as the Markdown
     /// preview's).
@@ -465,6 +468,9 @@ private:
     /// \a index: its place in a_entries (a prompt's Edit names it).
     void renderEntry(QTextCursor& c, const Entry& e, bool& captioned, qsizetype index = -1);
     void renderCaption(QTextCursor& c, bool& captioned);
+    /// A reply, or its text [\a from, \a to) - to its end, \a to < 0, the
+    /// mark of a reply being written after it.
+    void renderReply(QTextCursor& c, const Entry& e, bool& captioned, qsizetype from = 0, qsizetype to = -1);
     /// The tools a_entries[from, to) used in a row: one line that opens.
     void renderTools(QTextCursor& c, qsizetype from, qsizetype to, bool& captioned);
     void renderTool(QTextCursor& c, const Entry& e, qreal indent);
@@ -475,8 +481,10 @@ private:
     /// What went wrong in a row of tools ("1 failed, 2 not allowed"), or
     /// empty.
     QString rowTrouble(qsizetype from, qsizetype to) const;
-    /// A reply's Markdown, its math typeset.
-    void renderMarkdown(QTextCursor& c, const QString& text);
+    /// A reply's Markdown, its math typeset. \a own: its first block with
+    /// its own format, as it would have further on in the reply (a piece of
+    /// one after the first, replyPieces()).
+    void renderMarkdown(QTextCursor& c, const QString& text, bool own = false);
     /// The reader's selection chosen again after a render: \a anchor to
     /// \a position when \a text is still there, else where it is nearest.
     void chooseAgain(int anchor, int position, const QString& text);
