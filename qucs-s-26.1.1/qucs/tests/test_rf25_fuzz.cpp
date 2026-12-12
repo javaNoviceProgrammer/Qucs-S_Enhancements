@@ -562,6 +562,46 @@ private slots:
                              m.node("rf_shape", "e2", "ended", {{"layer", "SUB"}, {"shape", "rectangle"}, {"anchor", "corner"}, {"x", "-115.984[um]"},
                                                               {"y", "-127.554[um]"}, {"width", "536.783[um]"}, {"height", "408.862[um]"}})},
                   {{"cells_across", 4}, {"maximum", "106.986[um]"}, {"most_cells", 433}}, {{"kind", "quasi_static"}, {"from", "5.55e+09"}, {"to", "2.164e+10"}, {"points", 3}});
+        // A ring 0.05 µm wide on a metal over a dielectric that ends, as
+        // fuzzed: the ended dielectric's panels, graded about the ring's
+        // 14,000 edges, took minutes to plan, and a stop at 30 s was heeded
+        // at 121 s.
+        const QByteArray fineRing =
+            "{\"format\":\"qucs-s rf 2.5d 1\",\"tree\":{\"children\":[{\"label\":\"Parameters\",\"properties\":{\"rows\":[]},\"tag\""
+            ":\"par\",\"type\":\"rf_parameters\"},{\"children\":[{\"label\":\"Ground\",\"properties\":{\"impedance\":\"45.7649\",\""
+            "kind\":\"impedance\",\"sigma\":\"1.92518e+07\"},\"tag\":\"gnd\",\"type\":\"rf_ground\"},{\"label\":\"D0\",\"properties"
+            "\":{\"beyond\":\"1.81075\",\"epsr\":\"7.2034\",\"sigma\":\"1.26306\",\"tand\":\"0.0382587\",\"thickness\":\"215.704[um"
+            "]\"},\"tag\":\"d0\",\"type\":\"rf_dielectric\"},{\"label\":\"M1\",\"properties\":{\"model\":\"automatic\",\"sigma\":\""
+            "4.05674e+06\",\"thickness\":\"1.63579[um]\"},\"tag\":\"m1\",\"type\":\"rf_metal\"},{\"label\":\"D1\",\"properties\":{\""
+            "epsr\":\"9.84019\",\"sigma\":\"5.08247\",\"thickness\":\"217.817[um]\"},\"tag\":\"d1\",\"type\":\"rf_dielectric\"},{\""
+            "label\":\"M2\",\"properties\":{\"model\":\"faces\",\"sigma\":\"4.36605e+07\",\"thickness\":\"7.44817[um]\"},\"tag\":\""
+            "m2\",\"type\":\"rf_metal\"},{\"label\":\"D2\",\"properties\":{\"epsr\":\"9.0692\",\"thickness\":\"141.229[um]\"},\"tag"
+            "\":\"d2\",\"type\":\"rf_dielectric\"},{\"label\":\"M3\",\"properties\":{\"model\":\"faces\",\"sigma\":\"3.40668e+06\","
+            "\"thickness\":\"2.93341[um]\"},\"tag\":\"m3\",\"type\":\"rf_metal\"},{\"label\":\"D3\",\"properties\":{\"epsr\":\"6.41"
+            "61\",\"thickness\":\"141.12[um]\"},\"tag\":\"d3\",\"type\":\"rf_dielectric\"},{\"label\":\"M4\",\"properties\":{\"mode"
+            "l\":\"sheet\",\"sigma\":\"4.35603e+06\",\"thickness\":\"6.16939[um]\"},\"tag\":\"m4\",\"type\":\"rf_metal\"}],\"label\""
+            ":\"Stack\",\"tag\":\"stack\",\"type\":\"rf_stack\"},{\"children\":[{\"label\":\"Processing\",\"tag\":\"proc\",\"type\""
+            ":\"rf_processing\"},{\"children\":[{\"label\":\"shape\",\"properties\":{\"layer\":\"M2\",\"points\":[[\"-206.165[um]\""
+            ",\"10.9331[um]\"],[\"-249.84[um]\",\"54.6081[um]\"],[\"-7.84208[um]\",\"-197.868[um]\"],[\"-7.84208[um]\",\"-420.03[um"
+            "]\"],[\"136.215[um]\",\"-275.973[um]\"],[\"320.277[um]\",\"-460.035[um]\"]],\"shape\":\"polygon\"},\"tag\":\"s1\",\"ty"
+            "pe\":\"rf_shape\"},{\"label\":\"shape\",\"properties\":{\"inner_radius\":\"11.8349[um]\",\"layer\":\"M4\",\"radius\":\""
+            "11.882[um]\",\"shape\":\"ring\",\"x\":\"-233.567[um]\",\"y\":\"-111.023[um]\"},\"tag\":\"s2\",\"type\":\"rf_shape\"},{"
+            "\"label\":\"shape\",\"properties\":{\"layer\":\"M1\",\"points\":[[\"169.932[um]\",\"-179.367[um]\"],[\"-10[um]\",\"-26"
+            "0.186[um]\"],[\"-4.89868[um]\",\"-260.186[um]\"],[\"-371.599[um]\",\"289.832[um]\"],[\"-371.599[um]\",\"257.02[um]\"]]"
+            ",\"shape\":\"polygon\"},\"tag\":\"s3\",\"type\":\"rf_shape\"},{\"label\":\"shape\",\"properties\":{\"anchor\":\"corner"
+            "\",\"height\":\"277.127[um]\",\"layer\":\"M2\",\"shape\":\"rectangle\",\"width\":\"518.263[um]\",\"x\":\"169.988[um]\""
+            ",\"y\":\"29.1751[um]\"},\"tag\":\"s4\",\"type\":\"rf_shape\"},{\"label\":\"ended\",\"properties\":{\"anchor\":\"corner"
+            "\",\"height\":\"892.623[um]\",\"layer\":\"D3\",\"shape\":\"rectangle\",\"width\":\"304.075[um]\",\"x\":\"-214.265[um]\""
+            ",\"y\":\"-22.5046[um]\"},\"tag\":\"e5\",\"type\":\"rf_shape\"}],\"label\":\"Shapes\",\"tag\":\"shapes\",\"type\":\"rf_"
+            "shapes\"},{\"label\":\"Layer map\",\"tag\":\"layer_map\",\"type\":\"rf_layer_map\"},{\"label\":\"Cutout\",\"tag\":\"cu"
+            "tout\",\"type\":\"rf_cutout\"}],\"label\":\"Layout\",\"properties\":{\"unit\":\"1[um]\"},\"tag\":\"layout\",\"type\":\""
+            "rf_layout\"},{\"children\":[{\"label\":\"G\",\"properties\":{\"conductor\":\"M1\",\"x\":\"429.12[um]\",\"y\":\"167.739"
+            "[um]\"},\"tag\":\"rt6\",\"type\":\"rf_return\"}],\"label\":\"Ports\",\"tag\":\"ports\",\"type\":\"rf_ports\"},{\"label"
+            "\":\"Mesh\",\"properties\":{\"cells_across\":3,\"maximum\":\"156.923[um]\",\"most_cells\":168,\"most_panels\":2880,\"s"
+            "tretch\":\"3.54198\"},\"tag\":\"mesh\",\"type\":\"rf_mesh\"},{\"label\":\"Study\",\"properties\":{\"from\":\"5.557e+09"
+            "\",\"kind\":\"quasi_static\",\"points\":3,\"to\":\"1.018e+10\"},\"tag\":\"study\",\"type\":\"rf_study\"},{\"label\":\""
+            "Results\",\"tag\":\"results\",\"type\":\"rf_results\"},{\"label\":\"Exports\",\"tag\":\"exports\",\"type\":\"rf_export"
+            "s\"}],\"label\":\"Model\",\"properties\":{\"description\":\"fuzz\"},\"tag\":\"model\",\"type\":\"rf_model\"}}";
         // A bond wire with an end at y -1e308 µm.
         const QByteArray wire =
             model(QJsonArray{ground, m.node("rf_substrate", "sub", "SUB", {{"epsr", "4"}, {"thickness", "100[um]"}}),
@@ -595,6 +635,14 @@ private slots:
             QVERIFY2(o.finding.isEmpty() && o.kind == QLatin1String(c.kind) && all.contains(QLatin1String(c.says)),
                      qPrintable(QStringLiteral("%1: %2 in %3 s %4 | %5").arg(QLatin1String(c.what), o.kind).arg(o.seconds).arg(o.finding, all)));
         }
+        // The ring's, stopped at 2 s: within 3 s of it (some 0.1 s in a
+        // plain build here), not merely the fuzzing's allowance - each of the
+        // planning's stops alone, its faces' leaves and its walls' strips,
+        // left 8 to 10 s.
+        Outcome o;
+        qucs_test::boundedRun("a ring 0.05 um wide over an ended dielectric, stopped", 30, 1500, [&] { o = run(fineRing, 2); });
+        QVERIFY2(o.finding.isEmpty() && o.kind == QLatin1String("stopped") && o.seconds < 2 + (slowBuild() ? 10 : 3) * qucs_test::scale(),
+                 qPrintable(QStringLiteral("%1 in %2 s %3").arg(o.kind).arg(o.seconds).arg(o.finding)));
     }
 
     // QUCS_FUZZ_FILE: that model file alone, solved as the cases are and

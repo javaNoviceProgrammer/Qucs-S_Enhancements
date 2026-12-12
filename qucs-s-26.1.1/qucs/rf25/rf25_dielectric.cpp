@@ -1206,10 +1206,15 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 below[b] = a;
                 sharedUm[a] = both;
             }
+    // (Their planning stopped as it goes: graded about a fine conductor -
+    // a ring 0.05 µm wide -, each face's squares each read against every
+    // cell and edge, and cut to the region, it took minutes, and a stop
+    // waited for all of it.)
+    const auto halted = [stop] { return stop != nullptr && stop->load(); };
     double growth = kGrading, stretch = kStretch;
-    for (int attempt = 0; attempt < 4; ++attempt, growth = std::min(0.9, growth * 1.5), stretch *= 1.5) {
+    for (int attempt = 0; attempt < 4 && !halted(); ++attempt, growth = std::min(0.9, growth * 1.5), stretch *= 1.5) {
         panels.clear();
-        for (int ri = 0; ri < plan.regions.size(); ++ri) {
+        for (int ri = 0; ri < plan.regions.size() && !halted(); ++ri) {
             const DielectricPlan::Region& r = plan.regions.at(ri);
             const Layers::Slab& slab = layers.slabs.at(r.slab);
             const double t = slab.z1 - slab.z0;
@@ -1307,7 +1312,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 for (const ChargedCell& c : cells) dz = std::min(dz, std::abs(c.z - z));
                 QList<QRectF> work{QRectF(all.topLeft(), QSizeF(std::max(all.width(), all.height()), std::max(all.width(), all.height())))};
                 QList<QRectF> out;
-                while (!work.isEmpty()) {
+                while (!work.isEmpty() && !halted()) {
                     const QRectF q = work.takeLast();
                     const QSizeF want = sizesAt(q.center(), dz, floor);
                     const bool sx = q.width() > want.width() * 1.0001 && q.width() > floor * 1.0001;
@@ -1412,7 +1417,7 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                     // split again.)
                     const auto tile = [&](const QList<QPolygonF>& within, const QRectF& square, double minimum, int ofCell) {
                         QList<QRectF> work{square};
-                        while (!work.isEmpty()) {
+                        while (!work.isEmpty() && !halted()) {
                             const QRectF sq = work.takeLast();
                             const QList<QPolygonF> pieces = clipTo(within, QPolygonF(sq));
                             bool convex = true;
@@ -1454,7 +1459,13 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 QList<double> at{0};
                 if (e.length() < 0.2 * smallestWall) continue;   // (a sliver's edge)
                 const QPointF u = (e.p2() - e.p1()) / e.length();
-                while (at.last() < 1) {
+                // (Past four times the most panels along one edge, as the
+                //  faces' leaves are, the attempt cannot keep within them,
+                //  each strip a panel at least: at a millionth of the edge a
+                //  step, a fine conductor's grading walked a million points
+                //  an edge, each read against every cell and edge, for
+                //  minutes.)
+                while (at.last() < 1 && at.size() <= 4 * most && !halted()) {
                     const QSizeF want = sizesAt(e.pointAt(at.last()), 0, smallestWall);
                     const double alongIt = std::abs(u.y()) < 1e-9 ? want.width() : std::abs(u.x()) < 1e-9 ? want.height()
                                                                                                          : std::min(want.width(), want.height());
@@ -1564,8 +1575,12 @@ DielectricCorrection dielectricCorrection(const DielectricPlan& plan, const QLis
                 }
             }
         }
-        if (panels.size() <= most) break;
+        if (panels.size() <= most || halted()) break;
         coarsened = true;
+    }
+    if (halted()) {
+        out.problems << tr("Stopped.");
+        return out;
     }
     bool lossyRegion = false;
     for (const DielectricPlan::Region& r : plan.regions) lossyRegion = lossyRegion || r.tand > 0 || r.sigma > 0;
