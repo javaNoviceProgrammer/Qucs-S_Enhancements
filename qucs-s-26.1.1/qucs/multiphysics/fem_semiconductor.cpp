@@ -600,7 +600,7 @@ private:
     double densityGradient(const Eigen::VectorXd& x, QString* error);
     /// Drift and diffusion by \a once, then the density gradient, in turn
     /// until it rests (its turns logged, \a said, at rest: \a x none).
-    bool withDensityGradient(const std::function<bool(QString*)>& once, const Eigen::VectorXd* x, QString* error, bool said = true);
+    bool withDensityGradient(const std::function<bool(QString*)>& once, const Eigen::VectorXd* x, QString* error, bool fromRest = true);
     bool a_quantumElectrons = false, a_quantumHoles = false;
     double quantumCorrection(QString* error) override;
     // Electrothermal: the lattice temperature for the mobilities (another
@@ -2097,7 +2097,7 @@ bool SemiconductorProblem::setup(QString* error)
         a_dgTolerance = number(feature.text(QStringLiteral("dgtolerance")), Dim(), where);
         a_dgIterations = std::max(1, feature.integer(QStringLiteral("dgiterations")));
         if (!(a_dgTolerance > 0)) problem(tr("%1: its tolerance must be more than 0").arg(where));
-        const QString shared = QStringList{at, feature.text(QStringLiteral("dgtolerance")), QString::number(a_dgIterations)}.join(QLatin1Char('|'));
+        const QString shared = QStringList{at, QString::number(a_dgTolerance, 'g', 17), QString::number(a_dgIterations)}.join(QLatin1Char('|'));
         if (dgShared.isNull()) dgShared = shared;
         else if (dgShared != shared) problem(tr("%1: its insulators, tolerance and iterations another Density Gradient's - solved together").arg(where));
         for (int c = 0; c < 2; ++c) {
@@ -3138,8 +3138,9 @@ double SemiconductorProblem::densityGradient(const Eigen::VectorXd& x, QString* 
     // the density gradient's 2b ∇²√n = Λ √n - by finite elements, each
     // node's Σ 2b w (√n_i - √n_j) over its edges + Λ √n its box's volume
     // (+ 2b/δ √n its interface's area at a barrier) = 0: Λ nought at a
-    // contact, √n at a wall. By Newton's method in Λ (its steps at most
-    // 2 Vt, Λ within ±30 Vt); then the potentials moved towards it as
+    // contact (ohmic or Schottky: classical there), √n at a wall. By
+    // Newton's method in Λ (its steps at most 2 Vt, Λ within ±30 Vt);
+    // then the potentials moved towards it as
     // Schrödinger-Poisson's are (a step at most 3 Vt, Anderson's mixing of
     // the last five once the steps are under Vt), its measure of rest the
     // plain step's over the nodes with 1e-6 of the carrier's most.
@@ -3224,6 +3225,8 @@ double SemiconductorProblem::densityGradient(const Eigen::VectorXd& x, QString* 
         if (free > 0) {
             std::vector<double> u(M), du(M);
             bool converged = false;
+            // (Its matrix's pattern the same each step: ordered once.)
+            Eigen::SparseLU<Eigen::SparseMatrix<double>> lu;
             for (int it = 0; it < 200 && !converged; ++it) {
                 for (std::size_t k = 0; k < M; ++k) {
                     if (held[k] == 2) {
@@ -3257,8 +3260,8 @@ double SemiconductorProblem::densityGradient(const Eigen::VectorXd& x, QString* 
                     }
                 Eigen::SparseMatrix<double> A(free, free);
                 A.setFromTriplets(J.begin(), J.end());
-                Eigen::SparseLU<Eigen::SparseMatrix<double>> lu;
-                lu.compute(A);
+                if (it == 0) lu.analyzePattern(A);
+                lu.factorize(A);
                 if (lu.info() != Eigen::Success) {
                     *error = tr("%1: its density gradient's %2: a singular matrix").arg(a_node->name(), c ? tr("holes") : tr("electrons"));
                     return NaN;
@@ -3336,7 +3339,7 @@ double SemiconductorProblem::densityGradient(const Eigen::VectorXd& x, QString* 
     return largest / Vt;
 }
 
-bool SemiconductorProblem::withDensityGradient(const std::function<bool(QString*)>& once, const Eigen::VectorXd* x, QString* error, bool said)
+bool SemiconductorProblem::withDensityGradient(const std::function<bool(QString*)>& once, const Eigen::VectorXd* x, QString* error, bool fromRest)
 {
     if (!a_dg) return once(error);
     a_dgAndX.clear();
@@ -3360,7 +3363,12 @@ bool SemiconductorProblem::withDensityGradient(const std::function<bool(QString*
     for (turn = 1; turn <= a_dgIterations; ++turn) {
         if (!once(error)) return false;
         change = densityGradient(x ? *x : stateVector(), error);
-        if (std::isnan(change)) return false;
+        if (std::isnan(change)) {
+            // (In a step in time, said as not converged: the step taken
+            // again, smaller - nearer its start, its √n the easier found.)
+            if (x) *error = tr("%1 - its step in time did not converge").arg(*error);
+            return false;
+        }
         if (change <= tolerance) break;
         if (cancelled()) {
             *error = tr("cancelled");
@@ -3374,7 +3382,12 @@ bool SemiconductorProblem::withDensityGradient(const std::function<bool(QString*
                      .arg(change, 0, 'g', 3);
         return false;
     }
-    if (!x && said) a_s.log << tr("%1: its density gradient at rest in %2 turns (its quantum potentials' last move %3 Vt)").arg(a_node->name()).arg(turn).arg(change, 0, 'g', 3);
+    if (!x)
+        a_s.log << (fromRest ? tr("%1: its density gradient at rest in %2 turns (its quantum potentials' last move %3 Vt)")
+                             : tr("%1: its density gradient at rest from the classical carriers in %2 turns (its quantum potentials' last move %3 Vt)"))
+                               .arg(a_node->name())
+                               .arg(turn)
+                               .arg(change, 0, 'g', 3);
     return true;
 }
 
