@@ -579,6 +579,28 @@ private:
     std::vector<int> a_quantumNodes;
     Expression a_quantumN, a_quantumP;
     std::vector<Eigen::VectorXd> a_andX, a_andG;   // Anderson's history: Λ/Vt and its steps
+    // Density gradient: by domain, each carrier's 2b = γ ħ²/(6 q m) (V m²;
+    // 0: none); at an insulator 0 a wall, 1 a barrier (its decay lengths
+    // by carrier, m), 2 free; by node, its interface with insulators (m²,
+    // the thickness in). Solved in turn with drift and diffusion to its
+    // tolerance (Vt) in so many turns, Anderson's mixing its own.
+    bool a_dg = false;
+    std::vector<std::array<double, 2>> a_dgB;
+    int a_dgInsulators = 0;
+    double a_dgDelta[2] = {0, 0};
+    std::vector<double> a_dgLength;
+    std::size_t a_dgAt = 0;            // its Λn, Λp in the field's values (0: none)
+    double a_dgTolerance = 1e-4;
+    int a_dgIterations = 60;
+    std::vector<Eigen::VectorXd> a_dgAndX, a_dgAndG;
+    /// Each carrier's quantum potential at the carriers of \a x: its √n's
+    /// equation at their quasi-Fermi levels, the potentials then moved
+    /// towards it (Anderson's mixing once near); NaN on a failure, else its
+    /// largest move (Vt).
+    double densityGradient(const Eigen::VectorXd& x, QString* error);
+    /// Drift and diffusion by \a once, then the density gradient, in turn
+    /// until it rests (its turns logged, \a said, at rest: \a x none).
+    bool withDensityGradient(const std::function<bool(QString*)>& once, const Eigen::VectorXd* x, QString* error, bool said = true);
     bool a_quantumElectrons = false, a_quantumHoles = false;
     double quantumCorrection(QString* error) override;
     // Electrothermal: the lattice temperature for the mobilities (another
@@ -1029,6 +1051,7 @@ bool SemiconductorProblem::setup(QString* error)
     };
     std::vector<DopingDef> dopings;
     std::vector<DopingDef> stimulatedDefs;
+    std::vector<DopingDef> gradients;
     std::vector<const Node*> boundaryFeatures;
     std::vector<char> quantumOn(topo.domains.size(), 0);
     a_optical.clear();
@@ -1103,6 +1126,7 @@ bool SemiconductorProblem::setup(QString* error)
             if (a_quantumHoles) a_quantumP = compile(feature.text(QStringLiteral("pq")), feature, QStringLiteral("pq"));
         }
         else if (t == QLatin1String("semiconductor/doping")) dopings.push_back({&feature, picked});
+        else if (t == QLatin1String("semiconductor/densitygradient")) gradients.push_back({&feature, picked});
         else if (t == QLatin1String("semiconductor/generation")) {
             const Expression g = compile(feature.text(QStringLiteral("G")), feature, QStringLiteral("G"));
             // (Its pairs' energy as made: its photons', given, else the gap's.)
@@ -2052,6 +2076,115 @@ bool SemiconductorProblem::setup(QString* error)
         }
     std::sort(a_quantumNodes.begin(), a_quantumNodes.end());
     a_quantumNodes.erase(std::unique(a_quantumNodes.begin(), a_quantumNodes.end()), a_quantumNodes.end());
+    // Density gradient: each carrier's 2b by domain - its mass given, else
+    // its density of states' (of Nc, Nv) -, its domains' interfaces with
+    // the physics' insulators by node.
+    a_dg = false;
+    a_dgB.assign(a_media.size(), {0.0, 0.0});
+    a_dgLength.assign(std::size_t(a_n), 0.0);
+    a_dgAndX.clear();
+    a_dgAndG.clear();
+    a_dgDelta[0] = a_dgDelta[1] = 0;
+    // (Its insulators, decay lengths, tolerance and turns the physics' -
+    // solved in one: two features of other ones are refused, not the
+    // last one's taken.)
+    QString dgShared;
+    for (const DopingDef& def : gradients) {
+        const Node& feature = *def.node;
+        const QString where = feature.name();
+        const QString at = feature.text(QStringLiteral("insulators"));
+        a_dgInsulators = at == QLatin1String("barrier") ? 1 : at == QLatin1String("free") ? 2 : 0;
+        a_dgTolerance = number(feature.text(QStringLiteral("dgtolerance")), Dim(), where);
+        a_dgIterations = std::max(1, feature.integer(QStringLiteral("dgiterations")));
+        if (!(a_dgTolerance > 0)) problem(tr("%1: its tolerance must be more than 0").arg(where));
+        const QString shared = QStringList{at, feature.text(QStringLiteral("dgtolerance")), QString::number(a_dgIterations)}.join(QLatin1Char('|'));
+        if (dgShared.isNull()) dgShared = shared;
+        else if (dgShared != shared) problem(tr("%1: its insulators, tolerance and iterations another Density Gradient's - solved together").arg(where));
+        for (int c = 0; c < 2; ++c) {
+            if (!feature.flag(c ? QStringLiteral("holes") : QStringLiteral("electrons"))) continue;
+            const double gamma = number(feature.text(c ? QStringLiteral("gammap") : QStringLiteral("gamman")), Dim(), where);
+            const QString massText = feature.text(c ? QStringLiteral("mp") : QStringLiteral("mn")).trimmed();
+            const double given = massText.isEmpty() ? 0.0 : number(massText, Dim(), where);
+            if (!(gamma > 0) || (!massText.isEmpty() && !(given > 0))) {
+                problem(tr("%1: its γ and mass must be more than 0").arg(where));
+                continue;
+            }
+            if (a_dgInsulators == 1) {
+                const double delta = number(feature.text(c ? QStringLiteral("deltap") : QStringLiteral("deltan")), Dim::length(), where);
+                if (!(delta > 0)) problem(tr("%1: its decay lengths must be more than 0").arg(where));
+                else if (a_dgDelta[c] > 0 && delta != a_dgDelta[c])
+                    problem(tr("%1: its %2' decay length another Density Gradient's - solved together").arg(where, c ? tr("holes") : tr("electrons")));
+                a_dgDelta[c] = delta;
+            }
+            for (int d : def.domains) {
+                const Medium& m = a_media[std::size_t(d)];
+                if (!m.semiconductor) {
+                    problem(tr("%1: domain %2 is no semiconductor").arg(where).arg(d + 1));
+                    continue;
+                }
+                if (quantumOn[std::size_t(d)]) {
+                    problem(tr("%1: domain %2 has Schrödinger-Poisson's quantum potential already - one or the other").arg(where).arg(d + 1));
+                    continue;
+                }
+                const double states = c ? m.Nv : m.Nc, h = 2 * M_PI * HbarSI;
+                const double mass = given > 0 ? given * Mass0 : std::pow(states / 2, 2.0 / 3.0) * h * h / (2 * M_PI * KB * a_T);
+                if (!(mass > 0)) {
+                    problem(tr("%1: domain %2's mass - give it (its material has no density of states)").arg(where).arg(d + 1));
+                    continue;
+                }
+                a_dgB[std::size_t(d)][std::size_t(c)] = gamma * HbarSI * HbarSI / (6 * Q * mass);
+                a_dg = true;
+            }
+        }
+    }
+    if (a_dg) {
+        if (a_slices > 1) problem(tr("%1: a density gradient and optical generation's slices are not solved together").arg(a_node->name()));
+        // Its domains one material's bands: by node, the bands of the
+        // semiconductor triangles about it.
+        std::vector<int> bandsAt(std::size_t(a_n), -1);
+        std::vector<char> gradientAt(std::size_t(a_n), 0), mixed(std::size_t(a_n), 0);
+        // (Each edge's triangles: an insulator's beside its semiconductor
+        // one is its interface.)
+        std::map<std::pair<int, int>, std::vector<int>> sides;
+        for (int t = 0; t < nt; ++t) {
+            if (!a_elemOn[std::size_t(t)]) continue;
+            const int* dof = sp.dofs(t);
+            for (int k = 0; k < 3; ++k) sides[std::minmax(dof[k], dof[(k + 1) % 3])].push_back(t);
+            if (!a_elemSemi[std::size_t(t)]) continue;
+            const int d = mesh.domain[std::size_t(t)];
+            const bool on = a_dgB[std::size_t(d)][0] > 0 || a_dgB[std::size_t(d)][1] > 0;
+            for (int k = 0; k < 3; ++k) {
+                int& b = bandsAt[std::size_t(dof[k])];
+                if (b >= 0 && b != a_bandsOf[std::size_t(d)]) mixed[std::size_t(dof[k])] = 1;
+                b = a_bandsOf[std::size_t(d)];
+                if (on) gradientAt[std::size_t(dof[k])] = 1;
+            }
+        }
+        for (int i = 0; i < a_n; ++i)
+            if (gradientAt[std::size_t(i)] && mixed[std::size_t(i)]) {
+                problem(tr("%1: a heterojunction meets the domains of its Density Gradient - its domains one material's (or of one "
+                           "material's bands)")
+                            .arg(a_node->name()));
+                break;
+            }
+        for (const auto& [edge, tris] : sides) {
+            int semi = -1, insulator = -1;
+            for (int t : tris) (a_elemSemi[std::size_t(t)] ? semi : insulator) = t;
+            if (semi < 0 || insulator < 0) continue;
+            const int d = mesh.domain[std::size_t(semi)];
+            if (!(a_dgB[std::size_t(d)][0] > 0 || a_dgB[std::size_t(d)][1] > 0)) continue;
+            // (Its length: the triangle's corners of these two nodes.)
+            const int* dof = sp.dofs(semi);
+            QPointF ends[2];
+            int found = 0;
+            for (int k = 0; k < 3 && found < 2; ++k)
+                if (dof[k] == edge.first || dof[k] == edge.second)
+                    ends[found++] = mesh.nodes[std::size_t(mesh.triangles[std::size_t(semi)][std::size_t(k)])] * mesh.unitScale;
+            const double len = std::hypot(ends[1].x() - ends[0].x(), ends[1].y() - ends[0].y()) * a_s.weight((ends[0] + ends[1]) / 2.0);
+            a_dgLength[std::size_t(edge.first)] += len / 2;
+            a_dgLength[std::size_t(edge.second)] += len / 2;
+        }
+    }
     if (hetero) {
         const QString line = tr("%1: heterojunctions - the bands' offsets (Anderson's rule: the electron affinities, the band gaps) "
                                 "between its semiconductors")
@@ -2703,7 +2836,24 @@ bool SemiconductorProblem::setup(QString* error)
     a_circuitAt = circuits ? a_lightAt + 1 : 0;
     a_sliceBlock = (a_incomplete ? 5 : 3) * std::size_t(a_n);
     a_slicesAt = a_lightAt + 1 + (circuits ? 3 * a_contacts.size() : 0);
-    f.values.resize(a_slicesAt + std::size_t(a_slices - 1) * a_sliceBlock, 0.0);
+    // (Then a density gradient's quantum potentials, Λn and Λp by node: a
+    // step after its own - a frequency step after a stationary one - starts
+    // from them, not from none: its admittance at the classical bands about
+    // the carriers they held off the oxide.)
+    a_dgAt = a_dg ? a_slicesAt + std::size_t(a_slices - 1) * a_sliceBlock : 0;
+    const std::size_t N = std::size_t(a_n);
+    const bool keptLambda = a_dg && f.solved && f.values.size() >= a_dgAt + 2 * N;
+    f.values.resize(a_slicesAt + std::size_t(a_slices - 1) * a_sliceBlock + (a_dg ? 2 * N : 0), 0.0);
+    if (keptLambda) {
+        bool fine = true;
+        for (std::size_t k = 0; k < 2 * N && fine; ++k) fine = std::abs(f.values[a_dgAt + k]) <= 30 * a_Vt;
+        for (std::size_t i = 0; i < N && fine; ++i) {
+            a_lamN[i] = f.values[a_dgAt + i];
+            a_lamP[i] = f.values[a_dgAt + N + i];
+            a_thetaN[i] = a_thetaN0[i] + a_lamN[i];
+            a_thetaP[i] = a_thetaP0[i] - a_lamP[i];
+        }
+    }
     for (int i = 0; i < a_n; ++i) {
         f.values[std::size_t(3 * a_n + i)] = a_Nd[std::size_t(i)];
         f.values[std::size_t(4 * a_n + i)] = a_Na[std::size_t(i)];
@@ -2979,6 +3129,253 @@ double SemiconductorProblem::quantumCorrection(QString* error)
     // (Its measure of rest: the plain step's, how far the carriers are from
     // the states'.)
     return largest / a_Vt;
+}
+
+double SemiconductorProblem::densityGradient(const Eigen::VectorXd& x, QString* error)
+{
+    // Each carrier's quantum potential Λ (in its band: n = n_c e^(Λ/Vt),
+    // n_c its density without one at the quasi-Fermi level as solved) of
+    // the density gradient's 2b ∇²√n = Λ √n - by finite elements, each
+    // node's Σ 2b w (√n_i - √n_j) over its edges + Λ √n its box's volume
+    // (+ 2b/δ √n its interface's area at a barrier) = 0: Λ nought at a
+    // contact, √n at a wall. By Newton's method in Λ (its steps at most
+    // 2 Vt, Λ within ±30 Vt); then the potentials moved towards it as
+    // Schrödinger-Poisson's are (a step at most 3 Vt, Anderson's mixing of
+    // the last five once the steps are under Vt), its measure of rest the
+    // plain step's over the nodes with 1e-6 of the carrier's most.
+    const std::size_t N = std::size_t(a_n);
+    const FermiHalf& fh = fermiHalf();
+    const double Vt = a_Vt, lo = -30 * Vt, hi = 30 * Vt;
+    std::vector<double*> lam;
+    std::vector<double> step;
+    std::vector<char> counted;
+    for (int c = 0; c < 2; ++c) {
+        std::vector<double>& L = c ? a_lamP : a_lamN;
+        const std::vector<int>& index = c ? a_iP : a_iN;
+        const std::vector<double>& fixedAt = c ? a_bcP : a_bcN;
+        std::vector<int> local(N, -1), nodes;
+        for (std::size_t i = 0; i < N; ++i) {
+            const int d = a_nodeDomain[i];
+            if (d >= 0 && a_dgB[std::size_t(d)][std::size_t(c)] > 0) {
+                local[i] = int(nodes.size());
+                nodes.push_back(int(i));
+            }
+        }
+        if (nodes.empty()) continue;
+        const std::size_t M = nodes.size();
+        // By node: its density now, its classical log density (Boltzmann's,
+        // its states' log with Fermi-Dirac's), 2b, how it is held (0 free,
+        // 1 Λ nought, 2 √n nought) and Λ sought.
+        std::vector<double> now(M), lnC(M), lnN(M, 0.0), b2(M), lambda(M);
+        std::vector<char> fermi(M, 0), held(M, 0);
+        double most = 0;
+        for (std::size_t k = 0; k < M; ++k) {
+            const std::size_t i = std::size_t(nodes[k]);
+            const Medium& m = a_media[std::size_t(a_nodeDomain[i])];
+            now[k] = std::max(index[i] >= 0 ? x(index[i]) : fixedAt[i], 1e-300);
+            most = std::max(most, now[k]);
+            const double states = c ? m.Nv : m.Nc;
+            fermi[k] = m.fermi && states > 0;
+            double lnB = std::log(now[k]);
+            if (fermi[k]) {
+                lnN[k] = std::log(states);
+                lnB = lnN[k] + fh.inverse(now[k] / states);
+            }
+            lnC[k] = lnB - L[i] / Vt;
+            b2[k] = a_dgB[std::size_t(a_nodeDomain[i])][std::size_t(c)];
+            held[k] = a_nodeContact[i] >= 0 ? 1 : a_dgInsulators == 0 && a_dgLength[i] > 0 ? 2 : 0;
+            lambda[k] = held[k] == 1 ? 0.0 : held[k] == 2 ? lo : std::clamp(L[i], lo, hi);
+        }
+        auto density = [&](std::size_t k, double l, double* dn) {
+            const double eta = lnC[k] + l / Vt;
+            if (!fermi[k]) {
+                const double v = std::exp(std::min(eta, 700.0));
+                *dn = v / Vt;
+                return v;
+            }
+            double F = 0, dF = 0;
+            fh.at(eta - lnN[k], &F, &dF);
+            const double states = std::exp(lnN[k]);
+            *dn = states * dF / Vt;
+            return states * F;
+        };
+        // Its free nodes' columns, its edges' 2b w, its barriers' 2b/δ area.
+        std::vector<int> column(M, -1);
+        int free = 0;
+        for (std::size_t k = 0; k < M; ++k)
+            if (!held[k]) column[k] = free++;
+        struct Link {
+            int a, b;
+            double g;
+        };
+        std::vector<Link> links;
+        for (const Edge& e : a_edges) {
+            if (!(e.w > 0)) continue;
+            const int a = local[std::size_t(e.i)], b = local[std::size_t(e.j)];
+            if (a < 0 || b < 0) continue;
+            links.push_back({a, b, 0.5 * (b2[std::size_t(a)] + b2[std::size_t(b)]) * e.w});
+        }
+        std::vector<double> robin(M, 0.0), box(M, 0.0);
+        for (std::size_t k = 0; k < M; ++k) {
+            const std::size_t i = std::size_t(nodes[k]);
+            box[k] = a_box[i];
+            if (a_dgInsulators == 1) robin[k] = b2[k] / a_dgDelta[c] * a_dgLength[i];
+        }
+        if (free > 0) {
+            std::vector<double> u(M), du(M);
+            bool converged = false;
+            for (int it = 0; it < 200 && !converged; ++it) {
+                for (std::size_t k = 0; k < M; ++k) {
+                    if (held[k] == 2) {
+                        u[k] = du[k] = 0;
+                        continue;
+                    }
+                    double dn = 0;
+                    const double v = density(k, lambda[k], &dn);
+                    u[k] = std::sqrt(v);
+                    du[k] = u[k] > 0 ? dn / (2 * u[k]) : 0.0;
+                }
+                // (Each row over its box and √ of the most: of one size.)
+                Eigen::VectorXd R = Eigen::VectorXd::Zero(free);
+                std::vector<Eigen::Triplet<double>> J;
+                J.reserve(std::size_t(free) + 4 * links.size());
+                const double unit = std::sqrt(most);
+                for (std::size_t k = 0; k < M; ++k) {
+                    if (held[k]) continue;
+                    const double r = 1 / (box[k] * unit);
+                    R(column[k]) += (robin[k] + box[k] * lambda[k]) * u[k] * r;
+                    J.emplace_back(column[k], column[k], (robin[k] * du[k] + box[k] * (u[k] + lambda[k] * du[k])) * r);
+                }
+                for (const Link& l : links)
+                    for (int side = 0; side < 2; ++side) {
+                        const std::size_t k = std::size_t(side ? l.b : l.a), o = std::size_t(side ? l.a : l.b);
+                        if (held[k]) continue;
+                        const double r = 1 / (box[k] * unit);
+                        R(column[k]) += l.g * (u[k] - u[o]) * r;
+                        J.emplace_back(column[k], column[k], l.g * du[k] * r);
+                        if (!held[o]) J.emplace_back(column[k], column[o], -l.g * du[o] * r);
+                    }
+                Eigen::SparseMatrix<double> A(free, free);
+                A.setFromTriplets(J.begin(), J.end());
+                Eigen::SparseLU<Eigen::SparseMatrix<double>> lu;
+                lu.compute(A);
+                if (lu.info() != Eigen::Success) {
+                    *error = tr("%1: its density gradient's %2: a singular matrix").arg(a_node->name(), c ? tr("holes") : tr("electrons"));
+                    return NaN;
+                }
+                const Eigen::VectorXd d = lu.solve(-R);
+                if (!d.allFinite()) {
+                    *error = tr("%1: its density gradient's %2: not finite").arg(a_node->name(), c ? tr("holes") : tr("electrons"));
+                    return NaN;
+                }
+                double largest = 0;
+                for (std::size_t k = 0; k < M; ++k) {
+                    if (held[k]) continue;
+                    const double move = std::clamp(d(column[k]), -2 * Vt, 2 * Vt);
+                    const double next = std::clamp(lambda[k] + move, lo, hi);
+                    largest = std::max(largest, std::abs(next - lambda[k]));
+                    lambda[k] = next;
+                }
+                converged = largest < 1e-10 * Vt;
+            }
+            if (!converged) {
+                *error = tr("%1: its density gradient's %2 not found in 200 of Newton's steps").arg(a_node->name(), c ? tr("holes") : tr("electrons"));
+                return NaN;
+            }
+        }
+        for (std::size_t k = 0; k < M; ++k) {
+            const std::size_t i = std::size_t(nodes[k]);
+            lam.push_back(&L[i]);
+            step.push_back(std::clamp(lambda[k] - L[i], -3 * Vt, 3 * Vt));
+            double dn = 0;
+            counted.push_back(std::max(held[k] == 2 ? 0.0 : density(k, lambda[k], &dn), now[k]) > 1e-6 * most);
+        }
+    }
+    const int m = int(lam.size());
+    double largest = 0;
+    for (int j = 0; j < m; ++j)
+        if (counted[std::size_t(j)]) largest = std::max(largest, std::abs(step[std::size_t(j)]));
+    Eigen::VectorXd xs(m), g(m);
+    for (int j = 0; j < m; ++j) {
+        xs(j) = *lam[std::size_t(j)] / Vt;
+        g(j) = step[std::size_t(j)] / Vt;
+    }
+    Eigen::VectorXd next = xs + g;
+    if (largest < Vt && !a_dgAndX.empty() && a_dgAndX.back().size() == m) {
+        // Anderson: x + g - (ΔX + ΔG) γ, γ the least squares' of ΔG γ = g.
+        const int depth = int(a_dgAndX.size());
+        Eigen::MatrixXd dX(m, depth), dG(m, depth);
+        for (int col = 0; col < depth; ++col) {
+            const Eigen::VectorXd& x1 = col + 1 < depth ? a_dgAndX[std::size_t(col + 1)] : xs;
+            const Eigen::VectorXd& g1 = col + 1 < depth ? a_dgAndG[std::size_t(col + 1)] : g;
+            dX.col(col) = x1 - a_dgAndX[std::size_t(col)];
+            dG.col(col) = g1 - a_dgAndG[std::size_t(col)];
+        }
+        const Eigen::VectorXd gamma = dG.colPivHouseholderQr().solve(g);
+        if (gamma.allFinite()) {
+            const Eigen::VectorXd mixed = xs + g - (dX + dG) * gamma;
+            for (int j = 0; j < m; ++j) next(j) = xs(j) + std::clamp(mixed(j) - xs(j), -3.0, 3.0);
+        }
+    }
+    if (largest < Vt) {
+        a_dgAndX.push_back(xs);
+        a_dgAndG.push_back(g);
+        if (a_dgAndX.size() > 5) {
+            a_dgAndX.erase(a_dgAndX.begin());
+            a_dgAndG.erase(a_dgAndG.begin());
+        }
+    } else {
+        a_dgAndX.clear();
+        a_dgAndG.clear();
+    }
+    for (int j = 0; j < m; ++j) *lam[std::size_t(j)] = std::clamp(next(j) * Vt, lo, hi);
+    for (std::size_t i = 0; i < N; ++i) {
+        a_thetaN[i] = a_thetaN0[i] + a_lamN[i];
+        a_thetaP[i] = a_thetaP0[i] - a_lamP[i];
+    }
+    return largest / Vt;
+}
+
+bool SemiconductorProblem::withDensityGradient(const std::function<bool(QString*)>& once, const Eigen::VectorXd* x, QString* error, bool said)
+{
+    if (!a_dg) return once(error);
+    a_dgAndX.clear();
+    a_dgAndG.clear();
+    // (A step in time: its quantum potentials the field's - a step taken
+    // again from them, not from the one given up -, at rest to 1e-2 of the
+    // tolerance: its carriers to 1e-4 of themselves noise to the step's
+    // error, a gate's step to 1 V 1513 steps, 1135 taken again.)
+    const std::size_t N = std::size_t(a_n);
+    const Field& f = field();
+    if (x && f.values.size() >= a_dgAt + 2 * N)
+        for (std::size_t i = 0; i < N; ++i) {
+            a_lamN[i] = f.values[a_dgAt + i];
+            a_lamP[i] = f.values[a_dgAt + N + i];
+            a_thetaN[i] = a_thetaN0[i] + a_lamN[i];
+            a_thetaP[i] = a_thetaP0[i] - a_lamP[i];
+        }
+    const double tolerance = x ? 1e-2 * a_dgTolerance : a_dgTolerance;
+    double change = NaN;
+    int turn = 0;
+    for (turn = 1; turn <= a_dgIterations; ++turn) {
+        if (!once(error)) return false;
+        change = densityGradient(x ? *x : stateVector(), error);
+        if (std::isnan(change)) return false;
+        if (change <= tolerance) break;
+        if (cancelled()) {
+            *error = tr("cancelled");
+            return false;
+        }
+    }
+    if (!(change <= tolerance)) {
+        *error = tr("%1: its density gradient did not converge in %2 turns - its quantum potentials still moving %3 Vt")
+                     .arg(a_node->name())
+                     .arg(a_dgIterations)
+                     .arg(change, 0, 'g', 3);
+        return false;
+    }
+    if (!x && said) a_s.log << tr("%1: its density gradient at rest in %2 turns (its quantum potentials' last move %3 Vt)").arg(a_node->name()).arg(turn).arg(change, 0, 'g', 3);
+    return true;
 }
 
 SemiconductorProblem::TrapState SemiconductorProblem::trapState(const TrapLevel& t, double n, double p)
@@ -5277,12 +5674,17 @@ void SemiconductorProblem::store(const Eigen::VectorXd& x)
         // (The bands' offsets with Fermi-Dirac's degeneracy and the quantum
         // potentials in them: φn, φp and the currents read at a point as
         // solved.)
-        if (a_fermi || !a_quantumNodes.empty()) {
+        if (a_fermi || !a_quantumNodes.empty() || a_dg) {
             f.values[5 * N + std::size_t(i)] = a_thetaN[std::size_t(i)] + a_Vt * a_lgN[std::size_t(i)];
             f.values[6 * N + std::size_t(i)] = a_thetaP[std::size_t(i)] - a_Vt * a_lgP[std::size_t(i)];
         }
     }
     storeIons(x);
+    if (a_dg && f.values.size() >= a_dgAt + 2 * N)
+        for (std::size_t i = 0; i < N; ++i) {
+            f.values[a_dgAt + i] = a_lamN[i];
+            f.values[a_dgAt + N + i] = a_lamP[i];
+        }
     // A laser's photons, and its gain and stimulated rate at each node of its
     // domains (nought elsewhere).
     if (a_iS >= 0 && f.values.size() > 9 * N) {
@@ -7139,7 +7541,13 @@ void SemiconductorProblem::initialize()
     if (a_laser) return;
     a_generation.assign(std::size_t(a_n), 0.0);
     QString why;
-    if (!stationary(&why)) a_initError = why;
+    // (With its density gradient: a step in time from it starts at rest -
+    // from the classical carriers each of its first steps took its turns,
+    // a bar's 10 ps 13 times as long as without one. Not at rest, its
+    // step says so.)
+    if (!withDensityGradient([this](QString* failed) { return stationary(failed); }, nullptr, &why, false)
+        && !why.contains(QLatin1String("density gradient did not converge")))
+        a_initError = why;
 }
 
 void SemiconductorProblem::heteroSteps()
@@ -7550,7 +7958,7 @@ bool SemiconductorProblem::solveAt(const SolveOptions& o, QString* error)
         for (int i = 0; i < a_n; ++i) a_Gop += a_generation[std::size_t(i)] * a_box[std::size_t(i)];
     }
     if (o.harmonic && o.frequency > 0) {
-        if (!field().solved && !stationary(error)) return false;
+        if (!field().solved && !withDensityGradient([this](QString* why) { return stationary(why); }, nullptr, error)) return false;
         return smallSignal(o.frequency, error);
     }
     a_Y.clear();
@@ -7563,7 +7971,11 @@ bool SemiconductorProblem::solveAt(const SolveOptions& o, QString* error)
         Eigen::VectorXd x = stateVector();
         int steps = 0;
         QString why;
-        if (!newton(x, o.mass, o.history, 40, &steps, &why)) {
+        // (A density gradient: each turn's Newton from the last's carriers,
+        // its quantum potentials then at them.)
+        if (!withDensityGradient(
+                [&](QString* failed) { return newton(x, o.mass, o.history, 40, &steps, failed); },
+                &x, &why)) {
             *error = why;   // ("did not converge": the step is taken again, smaller)
             return false;
         }
@@ -7579,7 +7991,7 @@ bool SemiconductorProblem::solveAt(const SolveOptions& o, QString* error)
         store(x);
         return true;
     }
-    return stationary(error);
+    return withDensityGradient([this](QString* why) { return stationary(why); }, nullptr, error);
 }
 
 bool SemiconductorProblem::solve1d(QString* error)
