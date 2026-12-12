@@ -197,9 +197,10 @@ double staticDecay(const Layers& layers);
 /// a conductivity or a magnetic loss tangent below nought, a permeability of
 /// nought or less, Djordjevic-Sarkar outside its poles or past its loss
 /// tangent, a metal's roughness below nought or Huray nodules of no radius or
-/// a surface ratio below nought. A thickness or a metal's conductivity of
-/// nothing is not among them: the sheet and the perfect conductor each solver
-/// takes and says. layersOf() starts from it; a solve of a model checks it
+/// a surface ratio below nought, a substrate, dielectric or metal thinner
+/// than nothing, a layer more than a metre thick. A thickness or a metal's
+/// conductivity of nothing is not among them: the sheet and the perfect
+/// conductor each solver takes and says. layersOf() starts from it; a solve of a model checks it
 /// before its stack is taken at one frequency.
 QStringList valueProblemsOf(const Stack& stack);
 
