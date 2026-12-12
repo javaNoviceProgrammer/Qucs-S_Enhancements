@@ -259,6 +259,10 @@ double dielectricPanelBytes(int panels, int cells, bool lossy = false, bool fact
 /// Tests: two regions one on the other each with a face of its own where
 /// both are, as before their faces there were one (on unless set).
 void setDielectricFacesShared(bool shared);
+/// Tests: the panels' grading read against every edge of the conductors and
+/// every cell, not their grid's near ones alone - what the grid must come
+/// to, to the bit (on unless set).
+void setDielectricPlanIndexed(bool indexed);
 
 /// Tests: the potential at \a at of a unit charge spread over a wall from
 /// \a from to \a to (m), \a z0 to \a z1, in slab \a slab of \a layers - as

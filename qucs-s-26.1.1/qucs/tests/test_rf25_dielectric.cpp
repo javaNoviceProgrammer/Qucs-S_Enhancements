@@ -13,6 +13,7 @@
 
 #include <Eigen/Dense>
 
+#include <atomic>
 #include <cmath>
 
 namespace rf = qucs_s::rf25;
@@ -783,6 +784,78 @@ private slots:
     // What the plan says where there is nothing to do: no shape within the
     // box (as beyond its shapes there), the same permittivity beyond, a layer
     // that is no dielectric of the stack.
+    // The panels' grading reads the conductors' edges and cells near each
+    // point by a grid of them, the nearer first, and stops where none
+    // farther can change it: what it comes to is what reading every one in
+    // turn would, to the bit - a disc of cells as a staircase, its cells of
+    // two widths (ties as to which is nearest), a pad far off and a long
+    // thin strip, under a dielectric ending across them, the panels far
+    // from them graded by edges many squares away.
+    void thePanelsGradingIsAsEveryEdgeWouldGiveIt()
+    {
+        const rf::Layers layers = substrate(9.8);
+        QList<rf::ChargedCell> cells;
+        const auto add = [&cells](double x, double y, double w, double h) {
+            rf::ChargedCell c;
+            c.rect = QRectF(x * 1e-6, y * 1e-6, w * 1e-6, h * 1e-6);
+            c.z = 100e-6;
+            cells << c;
+        };
+        double x = -40;
+        for (int i = 0; x < 40; ++i) {
+            const double w = i % 2 == 0 ? 4 : 6;
+            for (double y = -40; y < 40; y += 5)
+                if (std::hypot(x + w / 2, y + 2.5) < 30) add(x, y, w, 5);
+            x += w;
+        }
+        add(250, 180, 20, 20);
+        for (int k = 0; k < 20; ++k) add(-300 + 25 * k, -250, 25, 3);
+        QRectF around;
+        for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+        rf::Extent e;
+        e.layer = QStringLiteral("SUB");
+        e.shapes = {QPolygonF(QRectF(QPointF(-20, -400), QPointF(400, 400)))};
+        e.beyond = 1;
+        const rf::DielectricPlan plan = rf::dielectricPlan(layers, {e}, around);
+        const struct Reset {
+            ~Reset() { rf::setDielectricPlanIndexed(true); }
+        } reset;
+        rf::setDielectricPlanIndexed(false);
+        const rf::DielectricCorrection every = rf::dielectricCorrection(plan, cells);
+        rf::setDielectricPlanIndexed(true);
+        const rf::DielectricCorrection near = rf::dielectricCorrection(plan, cells);
+        QVERIFY2(every.ok() && every.panels > 0, qPrintable(every.problems.join(" | ")));
+        QCOMPARE(near.panels, every.panels);
+        QCOMPARE(near.lines, every.lines);
+        QVERIFY(near.delta.rows() == every.delta.rows() && near.delta.cols() == every.delta.cols());
+        // (Exactly: QCOMPARE takes doubles near nought as nought.)
+        const double off = (near.delta - every.delta).cwiseAbs().maxCoeff();
+        QVERIFY2(off == 0.0, qPrintable(QString::number(off)));
+    }
+
+    // Stopped before it begins, the planning of the panels is not done: no
+    // panels, and said. (It planned them all first, then stopped at their
+    // Green's functions: a fuzzed plan, graded about a ring 0.05 µm wide, a
+    // stop at 30 s was heeded at 121 s.)
+    void aStopEndsThePlanningOfThePanels()
+    {
+        const rf::Layers layers = substrate(9.8);
+        const QList<rf::ChargedCell> cells = plate(100, 100e-6);
+        QRectF around;
+        for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+        rf::Extent e;
+        e.layer = QStringLiteral("SUB");
+        e.shapes = {QPolygonF(QRectF(QPointF(-60, -60), QPointF(100, 160)))};
+        e.beyond = 1;
+        const rf::DielectricPlan plan = rf::dielectricPlan(layers, {e}, around);
+        const rf::DielectricCorrection whole = rf::dielectricCorrection(plan, cells);
+        QVERIFY2(whole.ok() && whole.panels > 0, qPrintable(whole.problems.join(" | ")));
+        const std::atomic_bool stop{true};
+        const rf::DielectricCorrection stopped = rf::dielectricCorrection(plan, cells, false, &stop);
+        QVERIFY2(stopped.panels == 0 && stopped.problems == QStringList{QStringLiteral("Stopped.")},
+                 qPrintable(QStringLiteral("%1 panels; %2").arg(stopped.panels).arg(stopped.problems.join(" | "))));
+    }
+
     void whatNeedsNoRegionIsSaid()
     {
         const rf::Layers layers = substrate(9.8);

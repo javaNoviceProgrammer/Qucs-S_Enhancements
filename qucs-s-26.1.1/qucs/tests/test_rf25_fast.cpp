@@ -19,6 +19,7 @@
 #include <cmath>
 #include <complex>
 #include <numeric>
+#include <random>
 #include <set>
 
 namespace rf = qucs_s::rf25;
@@ -75,6 +76,64 @@ private slots:
     // The tree: every item once, each node its children's two halves, its
     // box all of its items', leaves of the size asked or less; and a row of
     // points along x halved along x.
+    // A grid of boxes gives, nearest squares first, every box no farther
+    // from the point than the distance it was last told to go on past, and
+    // each once: against every box read in turn, over boxes of every kind -
+    // lines along x and y, points, a few large, many alike - and points in,
+    // on the edge of and far outside them, distances from nought to past
+    // all.
+    void aGridOfBoxesGivesEveryBoxWithinTheDistanceAsked()
+    {
+        std::mt19937_64 random(20261211);
+        const auto uniform = [&random](double a, double b) { return std::uniform_real_distribution<double>(a, b)(random); };
+        const auto distance = [](const QRectF& b, QPointF at) {
+            const double dx = std::max({b.left() - at.x(), 0.0, at.x() - b.right()});
+            const double dy = std::max({b.top() - at.y(), 0.0, at.y() - b.bottom()});
+            return std::hypot(dx, dy);
+        };
+        for (int round = 0; round < 40; ++round) {
+            std::vector<QRectF> boxes;
+            const int n = round % 4 == 0 ? 1 + round / 4 : 50 + 40 * round;
+            const double span = std::pow(10.0, uniform(-7, 2));
+            for (int i = 0; i < n; ++i) {
+                const double x = uniform(-span, span), y = uniform(-span, span);
+                switch (i % 6) {
+                case 0: boxes.emplace_back(x, y, uniform(0, span / 20), 0); break;   // along x
+                case 1: boxes.emplace_back(x, y, 0, uniform(0, span / 20)); break;   // along y
+                case 2: boxes.emplace_back(x, y, 0, 0); break;                       // a point
+                case 3: boxes.emplace_back(x, y, uniform(0, span), uniform(0, span)); break;
+                case 4: boxes.emplace_back(-span / 3, span / 4, span / 50, span / 50); break;   // alike
+                default: boxes.emplace_back(x, y, uniform(0, span / 10), uniform(0, span / 10)); break;
+                }
+            }
+            const rf::BoxGrid grid(boxes, true);
+            for (int q = 0; q < 60; ++q) {
+                const double reach = q % 5 == 0 ? 0.0 : q % 5 == 1 ? 10 * span : uniform(0, span);
+                const QPointF at = q % 7 == 0 ? QPointF(boxes.at(std::size_t(q) % boxes.size()).left(), boxes.at(std::size_t(q) % boxes.size()).top())
+                                   : q % 7 == 1 ? QPointF(uniform(-50, 50) * span, uniform(-50, 50) * span)
+                                                : QPointF(uniform(-1.2, 1.2) * span, uniform(-1.2, 1.2) * span);
+                std::vector<int> given(boxes.size(), 0);
+                grid.near(
+                    at, [&](int i) { ++given[std::size_t(i)]; },
+                    [&](double least) { return least > reach; });
+                for (std::size_t i = 0; i < boxes.size(); ++i) {
+                    QVERIFY2(given[i] <= 1, qPrintable(QStringLiteral("round %1 point %2: box %3 given %4 times").arg(round).arg(q).arg(i).arg(given[i])));
+                    if (distance(boxes[i], at) <= reach)
+                        QVERIFY2(given[i] == 1, qPrintable(QStringLiteral("round %1 point %2: box %3, %4 away, within %5 and not given")
+                                                               .arg(round).arg(q).arg(i).arg(distance(boxes[i], at)).arg(reach)));
+                }
+            }
+        }
+        // Told nothing is enough, every box once; with none, nothing.
+        const std::vector<QRectF> few{QRectF(0, 0, 1, 1), QRectF(5, 5, 0, 0), QRectF(-3, 2, 4, 0)};
+        int all = 0;
+        rf::BoxGrid(few, true).near(QPointF(100, 100), [&](int) { ++all; }, [](double) { return false; });
+        QCOMPARE(all, 3);
+        int none = 0;
+        rf::BoxGrid({}, true).near(QPointF(0, 0), [&](int) { ++none; }, [](double) { return false; });
+        QCOMPARE(none, 0);
+    }
+
     void aClusterTreeHalvesItsItemsAlongTheirLongestSide()
     {
         const QList<rf::Box> items = grid(20, 1e-3, 0) + grid(10, 1e-3, 2e-4);
