@@ -505,6 +505,14 @@ QStringList valueProblemsOf(const Stack& stack)
 {
     QStringList out;
     for (const Layer& l : stack.layers) {
+        // (A metre at the most: no layout's layer is thicker, and one of 1e308
+        //  m put every height above it past what a height is kept to - a
+        //  picometre's count, made infinite -, and the dielectric
+        //  correction's Green's functions, built for each pair of heights,
+        //  were looked up by another key than they were built by: the
+        //  program ended.)
+        if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate || l.kind == Layer::Metal || l.kind == Layer::Cover) && l.thickness > 1)
+            out << tr("%1 is %2 m thick: more than a metre, no layer of a layout's.").arg(l.name).arg(l.thickness);
         if (l.kind == Layer::Dielectric || l.kind == Layer::Substrate) {
             if (l.epsr < 1) out << tr("%1 has a relative permittivity below 1 (%2).").arg(l.name).arg(l.epsr);
             // (Past 1e12, no material's: the wavelength in it a hair, the

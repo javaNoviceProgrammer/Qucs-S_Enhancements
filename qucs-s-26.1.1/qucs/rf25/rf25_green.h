@@ -54,6 +54,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
+#include <cmath>
 #include <complex>
 
 #include <atomic>
@@ -354,6 +356,24 @@ public:
     /// nearer than it: one a cell's centre would take as a point charge
     /// at all but its own distance, where across the cell it is not.
     QList<Image> strongestTerms(int most, double within = 0) const;
+    /// strongestTerms()' terms each given to \a f, in its order, none
+    /// copied: what a near pair of cells sums at every entry of a matrix of
+    /// thousands of cells, where the two lists made each time were a tenth
+    /// of the fill.
+    template <typename F> void forStrongestTerms(int most, double within, F&& f) const
+    {
+        build();
+        const bool own = sameHeight() && a_side == 0;
+        const qsizetype all = a_images.size() + (own ? 1 : 0);
+        const auto at = [&](qsizetype i) { return own ? (i == 0 ? Image{1.0, 0.0} : a_images.at(i - 1)) : a_images.at(i); };
+        const qsizetype first = std::min<qsizetype>(all, std::max(0, most));
+        for (qsizetype i = 0; i < first; ++i) f(at(i));
+        if (all <= most || !(within > 0)) return;
+        for (qsizetype i = first; i < all; ++i) {
+            const Image t = at(i);
+            if (std::abs(t.z) < within) f(t);
+        }
+    }
     /// What those leave out, as a potential at \a rho: the whole of it
     /// less the terms strongestTerms() returned.
     double beyondStrongest(double rho, int most, double within = 0) const;

@@ -4169,8 +4169,12 @@ private slots:
         QVERIFY2(!failed(applied) && text(applied).contains(QStringLiteral("w = ")), qPrintable(text(applied)));
 
         // rf25_stop: an optimization that would not end on its own, stopped.
+        // (Begun at its optimum, eight generations that find nothing better
+        //  end it whatever its tol: of 400, some 3600 solves. Of 20 it ended
+        //  in 180, 1.5 s once a quasi-static solve took 8 ms - within the
+        //  2 s it is given before it is asked whether it runs.)
         QVERIFY(!failed(call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "50 Ohm"},
-                                           {"properties", QJsonObject{{"method", "de"}, {"maxiter", 500}, {"population", 20}, {"tol", "1e-30"}}}}, 60000)));
+                                           {"properties", QJsonObject{{"method", "de"}, {"maxiter", 500}, {"population", 400}, {"tol", "1e-30"}}}}, 60000)));
         const QJsonObject running = call("rf25_optimize", {{"path", model}, {"timeout", 2}}, 60000);
         QVERIFY2(!failed(running) && json(running).toObject().value("running").toBool(), qPrintable(text(running)));
         const QJsonObject stopped = call("rf25_stop", {{"path", model}}, 120000);
