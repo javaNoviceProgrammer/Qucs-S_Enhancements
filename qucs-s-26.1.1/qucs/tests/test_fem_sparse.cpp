@@ -15,6 +15,7 @@
 #include <QtTest>
 
 #include <complex>
+#include <cstdint>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -579,6 +580,71 @@ private slots:
         }
         init();
         setDirectSolver(DirectSolver::Automatic);
+    }
+
+    // Accelerate's LDLT keeps the last pattern's analysis, and takes it for
+    // that pattern alone: a grid's operator, and the same numbered in
+    // another order - as many unknowns, as many entries, another pattern -;
+    // a band of each unknown and the next, and of each and the one after
+    // - as many in each column too, in other rows -; each analysed for
+    // itself, each solved; each again, its own taken. Real and complex.
+    void anAnalysisIsKeptForItsPatternAlone()
+    {
+        if (!accelerateInBuild()) QSKIP("no Accelerate in this build");
+        const ChoiceReset reset;
+        setDirectSolver(DirectSolver::Accelerate);
+        const int m = 30, n = m * m;
+        Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, int> order(n);
+        for (int i = 0; i < n; ++i) order.indices()[i] = int((std::int64_t(i) * 7919) % n);   // (7919 prime to 900)
+        const Eigen::SparseMatrix<double> a = laplacian(m, false);
+        Eigen::SparseMatrix<double> b;
+        b = a.twistedBy(order);
+        const Eigen::SparseMatrix<std::complex<double>> ac = helmholtz(m, 0.5);
+        Eigen::SparseMatrix<std::complex<double>> bc;
+        bc = ac.twistedBy(order);
+        QCOMPARE(Eigen::SparseMatrix<double>(b.triangularView<Eigen::Lower>()).nonZeros(),
+                 Eigen::SparseMatrix<double>(a.triangularView<Eigen::Lower>()).nonZeros());
+        // (Each column's entry below the diagonal one row down, or two -
+        //  the next to last's one.)
+        const auto band = [n](int skip) {
+            std::vector<Eigen::Triplet<double>> t;
+            for (int j = 0; j < n; ++j) {
+                t.emplace_back(j, j, 4.0);
+                const int i = j + (j + skip < n ? skip : 1);
+                if (i < n) {
+                    t.emplace_back(i, j, -1.0);
+                    t.emplace_back(j, i, -1.0);
+                }
+            }
+            Eigen::SparseMatrix<double> m(n, n);
+            m.setFromTriplets(t.begin(), t.end());
+            return m;
+        };
+        const Eigen::SparseMatrix<double> c = band(1), d = band(2);
+        const Eigen::SparseMatrix<std::complex<double>> cc = c.cast<std::complex<double>>(), dc = d.cast<std::complex<double>>();
+        // (reused: -1 either - the first may meet what an earlier test left
+        //  kept.)
+        const auto solved = [](const auto& matrix, auto ldlt, int reused) {
+            using Vector = Eigen::Matrix<typename std::decay_t<decltype(matrix)>::Scalar, Eigen::Dynamic, 1>;
+            ldlt->compute(matrix);
+            QVERIFY2(ldlt->info() == Eigen::Success, ldlt->lastErrorMessage().c_str());
+            QCOMPARE(ldlt->name(), QStringLiteral("Accelerate's LDLT"));
+            if (reused >= 0) QCOMPARE(ldlt->reusedAnalysis(), reused == 1);
+            const Vector rhs = Vector::LinSpaced(matrix.rows(), 1, 2);
+            QVERIFY(residual(matrix, Vector(ldlt->solve(rhs)), rhs) < 1e-12);
+        };
+        for (const int complex : {0, 1})
+            for (const bool banded : {false, true})
+                for (const auto& [second, reused] : {std::pair{false, -1}, std::pair{false, 1}, std::pair{true, 0}, std::pair{true, 1}, std::pair{false, 0}}) {
+                    if (complex == 0) {
+                        SparseRealLdlt l;
+                        solved(banded ? (second ? d : c) : (second ? b : a), &l, reused);
+                    } else {
+                        SparseComplexLdlt l;
+                        solved(banded ? (second ? dc : cc) : (second ? bc : ac), &l, reused);
+                    }
+                    if (QTest::currentTestFailed()) return;
+                }
     }
 
     // Its Cholesky: a symmetric positive definite matrix solved; one that is

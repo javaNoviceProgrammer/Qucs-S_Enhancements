@@ -513,6 +513,10 @@ QStringList valueProblemsOf(const Stack& stack)
         //  program ended.)
         if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate || l.kind == Layer::Metal || l.kind == Layer::Cover) && l.thickness > 1)
             out << tr("%1 is %2 m thick: more than a metre, no layer of a layout's.").arg(l.name).arg(l.thickness);
+        // (Below nought, no layer at all: a metal of -1e308 m was said to
+        //  have no thickness, and solved as a sheet.)
+        if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate || l.kind == Layer::Metal) && l.thickness < 0)
+            out << tr("%1 is %2 m thick: below nought.").arg(l.name).arg(l.thickness);
         if (l.kind == Layer::Dielectric || l.kind == Layer::Substrate) {
             if (l.epsr < 1) out << tr("%1 has a relative permittivity below 1 (%2).").arg(l.name).arg(l.epsr);
             // (Past 1e12, no material's: the wavelength in it a hair, the

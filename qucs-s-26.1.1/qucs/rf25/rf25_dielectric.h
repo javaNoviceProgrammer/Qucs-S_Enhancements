@@ -263,6 +263,21 @@ void setDielectricFacesShared(bool shared);
 /// every cell, not their grid's near ones alone - what the grid must come
 /// to, to the bit (on unless set).
 void setDielectricPlanIndexed(bool indexed);
+/// Tests: the planning of the panels stopped, as by its stop, once it has
+/// taken \a steps steps - each point the panels are graded at (a face's
+/// square, a wall's point), each square cut to its region (-1: never, as
+/// unless set).
+void setDielectricPlanStoppedAt(qint64 steps);
+/// Tests: of the last correction's planning, how many steps it took (as
+/// setDielectricPlanStoppedAt() counts them), how many of the conductors'
+/// edges and cells it read grading its panels, and a digest of every
+/// panel each of its attempts made - their kinds, regions and corners, to
+/// the bit.
+struct DielectricPlanCount {
+    qint64 steps = 0, read = 0;
+    quint64 digest = 0;
+};
+DielectricPlanCount dielectricLastPlanCount();
 
 /// Tests: the potential at \a at of a unit charge spread over a wall from
 /// \a from to \a to (m), \a z0 to \a z1, in slab \a slab of \a layers - as

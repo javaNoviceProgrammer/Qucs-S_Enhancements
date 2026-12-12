@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -73,9 +74,6 @@ class TestRf25Fast : public QObject
     Q_OBJECT
 
 private slots:
-    // The tree: every item once, each node its children's two halves, its
-    // box all of its items', leaves of the size asked or less; and a row of
-    // points along x halved along x.
     // A grid of boxes gives, nearest squares first, every box no farther
     // from the point than the distance it was last told to go on past, and
     // each once: against every box read in turn, over boxes of every kind -
@@ -134,6 +132,29 @@ private slots:
         QCOMPARE(none, 0);
     }
 
+    // Boxes 1e10 squares apart and a point 1e300 m off: the grid's squares
+    // and a point's square held to the grid as doubles, never past what an
+    // int holds, and every box still given. (Run sanitized: an int made of
+    // such a double is undefined.)
+    void aGridOfBoxesFarApartOrAPointFarOffIsHeld()
+    {
+        const std::vector<QRectF> apart{QRectF(0, 0, 1e-6, 1e-14), QRectF(1e6, 1e-14, 1e-6, 0)};
+        const rf::BoxGrid grid(apart, true);
+        for (const QPointF at : {QPointF(0, 0), QPointF(5e5, 0), QPointF(1e300, -1e300), QPointF(-1e300, 1e300),
+                                 QPointF(std::numeric_limits<double>::infinity(), 0)}) {
+            std::vector<int> given(apart.size(), 0);
+            grid.near(at, [&](int i) { ++given[std::size_t(i)]; }, [](double) { return false; });
+            QVERIFY2(given == std::vector<int>({1, 1}), qPrintable(QStringLiteral("(%1, %2)").arg(at.x()).arg(at.y())));
+        }
+        const std::vector<QRectF> huge{QRectF(-1e300, 0, 1e-300, 1), QRectF(1e300, 0, 0, 1), QRectF(0, -1e300, 1, 2e300)};
+        int all = 0;
+        rf::BoxGrid(huge, true).near(QPointF(3, 4), [&](int) { ++all; }, [](double) { return false; });
+        QCOMPARE(all, 3);
+    }
+
+    // The tree: every item once, each node its children's two halves, its
+    // box all of its items', leaves of the size asked or less; and a row of
+    // points along x halved along x.
     void aClusterTreeHalvesItsItemsAlongTheirLongestSide()
     {
         const QList<rf::Box> items = grid(20, 1e-3, 0) + grid(10, 1e-3, 2e-4);

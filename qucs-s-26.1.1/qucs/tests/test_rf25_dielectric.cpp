@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <random>
 
 namespace rf = qucs_s::rf25;
 using Point3 = std::array<double, 3>;
@@ -145,6 +146,12 @@ bool slowBuild()
 }
 
 } // namespace
+
+/// How many random plans randomPlansAreGradedAsEveryEdgeWouldGradeThem()
+/// grades both ways.
+constexpr int kRandomPlans = 60;
+/// aDielectricsEdgeUnderAPlateIsGradedAsTheMetalIsNear()'s panels.
+constexpr int kPanelsUnderAPlate = 2256;
 
 class TestRf25Dielectric : public QObject
 {
@@ -781,9 +788,6 @@ private slots:
         }
     }
 
-    // What the plan says where there is nothing to do: no shape within the
-    // box (as beyond its shapes there), the same permittivity beyond, a layer
-    // that is no dielectric of the stack.
     // The panels' grading reads the conductors' edges and cells near each
     // point by a grid of them, the nearer first, and stops where none
     // farther can change it: what it comes to is what reading every one in
@@ -822,8 +826,12 @@ private slots:
         } reset;
         rf::setDielectricPlanIndexed(false);
         const rf::DielectricCorrection every = rf::dielectricCorrection(plan, cells);
+        const qint64 everyRead = rf::dielectricLastPlanCount().read;
         rf::setDielectricPlanIndexed(true);
         const rf::DielectricCorrection near = rf::dielectricCorrection(plan, cells);
+        const qint64 nearRead = rf::dielectricLastPlanCount().read;
+        // (Every box read in turn indeed: many times what the grid reads.)
+        QVERIFY2(everyRead > 2 * nearRead, qPrintable(QStringLiteral("%1 boxes read in turn, %2 by the grid").arg(everyRead).arg(nearRead)));
         QVERIFY2(every.ok() && every.panels > 0, qPrintable(every.problems.join(" | ")));
         QCOMPARE(near.panels, every.panels);
         QCOMPARE(near.lines, every.lines);
@@ -831,6 +839,222 @@ private slots:
         // (Exactly: QCOMPARE takes doubles near nought as nought.)
         const double off = (near.delta - every.delta).cwiseAbs().maxCoeff();
         QVERIFY2(off == 0.0, qPrintable(QString::number(off)));
+    }
+
+    // So over random plans: blocks, lines and staircase rings of cells on a
+    // micrometre's grid, of a few widths (ties as to which is nearest), on
+    // or over a substrate, a dielectric's edges across and among them -
+    // with the grid as with every box read in turn, every attempt of the
+    // planning the same panels to the bit, and the same words.
+    void randomPlansAreGradedAsEveryEdgeWouldGradeThem()
+    {
+        std::mt19937 random(20261212);
+        // (Of the engine's own numbers, which every library gives alike.)
+        const auto pick = [&random](int n) { return int(random() % unsigned(n)); };
+        const struct Reset {
+            ~Reset() { rf::setDielectricPlanIndexed(true); }
+        } reset;
+        // (Most refused, past a few hundred panels after all four of the
+        // planning's attempts: its panels each time, without their solve.)
+        const int most = 300;
+        int solved = 0, refused = 0;
+        const auto bothWays = [&](const rf::Layers& layers, const QList<rf::ChargedCell>& cells, const rf::Extent& e, const QString& which) {
+            QRectF around;
+            for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+            const rf::DielectricPlan plan = rf::dielectricPlan(layers, {e}, around);
+            QVERIFY2(plan.ok(), qPrintable(which + plan.problems.join(" | ")));
+            rf::setDielectricPlanIndexed(false);
+            const rf::DielectricCorrection every = rf::dielectricCorrection(plan, cells, false, nullptr, most);
+            const rf::DielectricPlanCount everyPlan = rf::dielectricLastPlanCount();
+            rf::setDielectricPlanIndexed(true);
+            const rf::DielectricCorrection near = rf::dielectricCorrection(plan, cells, false, nullptr, most);
+            const rf::DielectricPlanCount nearPlan = rf::dielectricLastPlanCount();
+            QVERIFY2(nearPlan.digest == everyPlan.digest && near.problems == every.problems,
+                     qPrintable(which + QStringLiteral(", %1 cells: %2 (%3) by the grid, %4 (%5) by every box")
+                                            .arg(cells.size())
+                                            .arg(near.problems.join(" | "))
+                                            .arg(nearPlan.digest, 16, 16)
+                                            .arg(every.problems.join(" | "))
+                                            .arg(everyPlan.digest, 16, 16)));
+            (every.ok() ? solved : refused) += 1;
+        };
+        const auto cellsOf = [](const QList<QRectF>& um, double z) {
+            QList<rf::ChargedCell> cells;
+            for (const QRectF& r : um) {
+                rf::ChargedCell c;
+                c.rect = QRectF(r.x() * 1e-6, r.y() * 1e-6, r.width() * 1e-6, r.height() * 1e-6);
+                c.z = z;
+                cells << c;
+            }
+            return cells;
+        };
+        // First two laid out so: a field of 1 µm dots making the grid's
+        // squares a few µm, beside it
+        // - a line of cells 25 µm long, the nearest cell to points beside
+        //   it not in their own squares;
+        // - two lines 2 µm either side of x = 24 µm - a face's squares'
+        //   centres there -, their cells 12 and 25 µm long, the line
+        //   listed first on the one side and on the other: a tie as to
+        //   which is nearest, the one in the point's own square the later.
+        const rf::Layers onSubstrate = substrate(9.8);
+        QList<QRectF> dots;
+        for (int i = 0; i < 7; ++i)
+            for (int j = 0; j < 20; ++j) dots << QRectF(40 + 3 * i, 3 * j, 1, 1);
+        rf::Extent laidOut;
+        laidOut.layer = QStringLiteral("SUB");
+        laidOut.beyond = 1;
+        {
+            QList<QRectF> um = dots;
+            for (int i = 0; i < 4; ++i) um << QRectF(-60 + 25 * i, 70, 25, 2);
+            laidOut.shapes = {QPolygonF(QRectF(-64, 0, 128, 128))};
+            bothWays(onSubstrate, cellsOf(um, 100e-6), laidOut, QStringLiteral("a line of long cells by dots"));
+            if (QTest::currentTestFailed()) return;
+        }
+        for (const bool shortFirst : {true, false}) {
+            QList<QRectF> um;
+            for (const bool shortOnes : {shortFirst, !shortFirst})
+                for (int i = 0; i < (shortOnes ? 8 : 4); ++i) um << (shortOnes ? QRectF(20, 12 * i, 2, 12) : QRectF(26, 25 * i, 2, 25));
+            um << dots;
+            laidOut.shapes = {QPolygonF(QRectF(0, 0, 64, 64))};
+            bothWays(onSubstrate, cellsOf(um, 100e-6), laidOut, QStringLiteral("unlike lines either side, the %1 first").arg(shortFirst ? "short" : "long"));
+            if (QTest::currentTestFailed()) return;
+        }
+        for (int round = 0; round < kRandomPlans; ++round) {
+            const rf::Layers layers = substrate(9.8, pick(2) == 0 ? 0 : 3);
+            const double z = layers.slabs.last().z1 + (pick(3) == 0 ? 5e-6 : 0);
+            QList<rf::ChargedCell> cells;
+            const auto add = [&cells, z](double x, double y, double w, double h) {
+                rf::ChargedCell c;
+                c.rect = QRectF(x * 1e-6, y * 1e-6, w * 1e-6, h * 1e-6);
+                c.z = z;
+                cells << c;
+            };
+            const double widths[] = {1, 2, 3, 4, 5, 8, 12, 25};
+            // (Some plans a few tens of µm across: the grid's squares finer
+            //  than the cells, the nearest not in the point's own.)
+            const int span = pick(2) == 0 ? 150 : 20;
+            for (int shape = 1 + pick(4); shape > 0; --shape) {
+                const double x0 = pick(2 * span + 1) - span, y0 = pick(2 * span + 1) - span;
+                switch (pick(4)) {
+                case 0: {   // a block of cells
+                    const double w = widths[pick(7)], h = widths[pick(7)];
+                    for (int i = 0, n = 1 + pick(6); i < n; ++i)
+                        for (int j = 0, m = 1 + pick(6); j < m; ++j) add(x0 + i * w, y0 + j * h, w, h);
+                    break;
+                }
+                case 1: {   // a line along x or y
+                    const double w = widths[pick(4)], l = widths[3 + pick(5)];
+                    const bool alongX = pick(2) == 0;
+                    for (int i = 0, n = 2 + pick(15); i < n; ++i) alongX ? add(x0 + i * l, y0, l, w) : add(x0, y0 + i * l, w, l);
+                    break;
+                }
+                case 2: {   // two lines either side of a gap, their cells unlike (ties)
+                    const double gap = 1 + pick(6), w = widths[pick(3)], a = widths[2 + pick(6)], b = widths[2 + pick(6)];
+                    const bool leftFirst = pick(2) == 0;
+                    for (int i = 0, n = 1 + pick(5); i < n; ++i)
+                        for (const bool left : {leftFirst, !leftFirst}) left ? add(x0 - gap - w, y0 + i * a, w, a) : add(x0 + gap, y0 + i * b, w, b);
+                    for (int i = 0, n = pick(30); i < n; ++i) add(x0 + pick(41) - 20, y0 - 30 - pick(20), 1, 1);   // dots
+                    break;
+                }
+                default: {   // a staircase ring
+                    const double radius = 8 + pick(40), wide = 1 + pick(4), w = widths[pick(4)];
+                    for (double x = -radius - w; x < radius + w; x += w)
+                        for (double y = -radius - w; y < radius + w; y += w) {
+                            const double rr = std::hypot(x + w / 2, y + w / 2);
+                            if (rr < radius && rr > radius - wide - w) add(x0 + x, y0 + y, w, w);
+                        }
+                    break;
+                }
+                }
+            }
+            // (Listed in no order: of two cells as near, the one the grid
+            //  gives first now the earlier listed, now the later.)
+            for (qsizetype i = cells.size() - 1; i > 0; --i) cells.swapItemsAt(i, pick(int(i) + 1));
+            rf::Extent e;
+            e.layer = QStringLiteral("SUB");
+            const double ex = pick(2 * span + 1) - span, ey = pick(2 * span + 1) - span, reach = 8.0 * span / 3;
+            // (A side of a power of two µm at times: the faces' squares'
+            //  centres then on whole µm, as midway between cells.)
+            const double side = std::exp2(3 + pick(5));
+            e.shapes = {pick(2) == 0 ? QPolygonF(QRectF(ex, ey, side, side))
+                                     : QPolygonF(QRectF(QPointF(ex, ey), QPointF(ex + 10 + pick(int(reach)), ey + 10 + pick(int(reach)))))};
+            if (pick(2) == 0)
+                e.shapes << QPolygonF(QRectF(QPointF(ex - reach / 2, ey + reach / 6), QPointF(ex - reach / 3 + pick(int(reach / 2)), ey + reach / 4 + pick(int(reach / 4)))));
+            e.beyond = pick(2) == 0 ? 1 : 4;
+            bothWays(layers, cells, e, QStringLiteral("plan %1").arg(round));
+            if (QTest::currentTestFailed()) return;
+        }
+        QVERIFY2(refused > kRandomPlans / 2, qPrintable(QStringLiteral("%1 solved, %2 refused").arg(solved).arg(refused)));
+    }
+
+    // A dielectric's edge under a plate's middle, far from the plate's own
+    // edges: the conductors there are as near as the plate is above it, and
+    // its panels about the edge as fine as under the plate's edge would
+    // be - not graded by how far the plate's edges are, as if the point
+    // were beside the plate. (The count as the grading gives it now; read
+    // as beside the plate, 2116.)
+    void aDielectricsEdgeUnderAPlateIsGradedAsTheMetalIsNear()
+    {
+        const rf::Layers layers = substrate(9.8);
+        // (A dot of 2 µm far off: the panels no coarser than that at the
+        //  least, as they may be about the edge under the plate.)
+        QList<rf::ChargedCell> cells = plate(400, 100e-6, 50);
+        rf::ChargedCell dot;
+        dot.rect = QRectF(-300e-6, -300e-6, 2e-6, 2e-6);
+        dot.z = 100e-6;
+        cells << dot;
+        QRectF around;
+        for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+        rf::Extent e;
+        e.layer = QStringLiteral("SUB");
+        e.shapes = {QPolygonF(QRectF(QPointF(-100, -100), QPointF(200, 500)))};
+        e.beyond = 1;
+        const rf::DielectricPlan plan = rf::dielectricPlan(layers, {e}, around);
+        const rf::DielectricCorrection c = rf::dielectricCorrection(plan, cells);
+        QVERIFY2(c.ok(), qPrintable(c.problems.join(" | ")));
+        QCOMPARE(c.panels, kPanelsUnderAPlate);
+    }
+
+    // Stopped as it plans - at each of many steps of it, a face's squares
+    // graded, cut to the region, a wall's points walked -, the planning
+    // goes not a step further, and no panel is made: "Stopped.".
+    void aStopAsItPlansEndsThePlanningThere()
+    {
+        const rf::Layers layers = substrate(9.8, 3);
+        QList<rf::ChargedCell> cells = plate(100, 103e-6);
+        for (int k = 0; k < 12; ++k) {
+            rf::ChargedCell c;
+            c.rect = QRectF((150 + 4 * k) * 1e-6, (-40 + 3 * k) * 1e-6, 4e-6, 3e-6);
+            c.z = 103e-6;
+            cells << c;
+        }
+        QRectF around;
+        for (const rf::ChargedCell& c : cells) around = around.united(c.rect);
+        rf::Extent e;
+        e.layer = QStringLiteral("SUB");
+        e.shapes = {QPolygonF(QRectF(QPointF(-60, -60), QPointF(170, 160)))};
+        e.beyond = 1;
+        const rf::DielectricPlan plan = rf::dielectricPlan(layers, {e}, around);
+        const rf::DielectricCorrection whole = rf::dielectricCorrection(plan, cells);
+        QVERIFY2(whole.ok() && whole.panels > 0, qPrintable(whole.problems.join(" | ")));
+        const qint64 steps = rf::dielectricLastPlanCount().steps;
+        QVERIFY2(steps > 500, qPrintable(QString::number(steps)));
+        const struct Reset {
+            ~Reset() { rf::setDielectricPlanStoppedAt(-1); }
+        } reset;
+        for (int i = 1; i < 100; ++i) {
+            const qint64 at = steps * i / 100;
+            rf::setDielectricPlanStoppedAt(at);
+            const rf::DielectricCorrection stopped = rf::dielectricCorrection(plan, cells);
+            const qint64 taken = rf::dielectricLastPlanCount().steps;
+            QVERIFY2(taken == at && stopped.panels == 0 && stopped.problems == QStringList{QStringLiteral("Stopped.")},
+                     qPrintable(QStringLiteral("stopped at step %1 of %2: %3 steps taken, %4 panels; %5")
+                                    .arg(at)
+                                    .arg(steps)
+                                    .arg(taken)
+                                    .arg(stopped.panels)
+                                    .arg(stopped.problems.join(" | "))));
+        }
     }
 
     // Stopped before it begins, the planning of the panels is not done: no
@@ -856,6 +1080,9 @@ private slots:
                  qPrintable(QStringLiteral("%1 panels; %2").arg(stopped.panels).arg(stopped.problems.join(" | "))));
     }
 
+    // What the plan says where there is nothing to do: no shape within the
+    // box (as beyond its shapes there), the same permittivity beyond, a layer
+    // that is no dielectric of the stack.
     void whatNeedsNoRegionIsSaid()
     {
         const rf::Layers layers = substrate(9.8);

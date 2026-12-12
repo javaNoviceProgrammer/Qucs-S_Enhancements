@@ -278,8 +278,9 @@ double physicalMemory();
  * near enough to matter, as the caller judges by the least distance one can
  * be. What the caller keeps of them - a least distance, a least size - is
  * then what every box would have given it: every box no farther from the
- * point than the distance \a enough last declined is given. Not for two
- * threads at once: each search marks what it has given.
+ * point than the distance \a enough last declined is given. The boxes
+ * normalized (left no more than right, top than bottom), and no point NaN.
+ * Not for two threads at once: each search marks what it has given.
  */
 class BoxGrid
 {
@@ -301,8 +302,8 @@ public:
         // (About a box a square, as near square as the boxes' extent is.)
         a_side = w * h > 0 ? std::sqrt(w * h / n) : std::max(w, h) / n;
         if (!(a_side > 0) || !std::isfinite(a_side)) a_side = 1;
-        a_nx = std::clamp(int(std::floor(w / a_side)) + 1, 1, 2048);
-        a_ny = std::clamp(int(std::floor(h / a_side)) + 1, 1, 2048);
+        a_nx = squareOf(std::floor(w / a_side) + 1, 1, 2048);
+        a_ny = squareOf(std::floor(h / a_side) + 1, 1, 2048);
         a_side = std::max({a_side, w / a_nx, h / a_ny});
         a_squares.resize(std::size_t(a_nx) * std::size_t(a_ny));
         for (int i = 0; i < n; ++i) {
@@ -355,19 +356,25 @@ public:
             // is not the grid's own edge (nothing lies beyond that): at
             // least so far from the point. (A square's width short of it, a
             // box by rounding in the next square.)
+            // (The whole grid taken when no side is left - not when what is
+            //  left is infinitely far, as from a point that is.)
+            if (lx <= 0 && hx >= a_nx - 1 && ly <= 0 && hy >= a_ny - 1) return;
             double least = std::numeric_limits<double>::infinity();
             if (lx > 0) least = std::min(least, std::max(0.0, at.x() - (a_x0 + lx * a_side)));
             if (hx < a_nx - 1) least = std::min(least, std::max(0.0, a_x0 + (hx + 1) * a_side - at.x()));
             if (ly > 0) least = std::min(least, std::max(0.0, at.y() - (a_y0 + ly * a_side)));
             if (hy < a_ny - 1) least = std::min(least, std::max(0.0, a_y0 + (hy + 1) * a_side - at.y()));
-            if (!std::isfinite(least)) return;   // (the whole grid taken)
             if (enough(std::max(0.0, least - 1e-9 * a_side))) return;
         }
     }
 
 private:
-    int column(double x) const { return std::clamp(int(std::floor((x - a_x0) / a_side)), 0, a_nx - 1); }
-    int row(double y) const { return std::clamp(int(std::floor((y - a_y0) / a_side)), 0, a_ny - 1); }
+    /// \a v between \a least and \a most, held there as a double before it
+    /// is an int (a point 1e300 m off, or boxes 1e10 squares across, past
+    /// what an int holds); \a least where it is NaN.
+    static int squareOf(double v, int least, int most) { return v >= least ? (v < most ? int(v) : most) : least; }
+    int column(double x) const { return squareOf(std::floor((x - a_x0) / a_side), 0, a_nx - 1); }
+    int row(double y) const { return squareOf(std::floor((y - a_y0) / a_side), 0, a_ny - 1); }
 
     std::vector<QRectF> a_boxes;
     bool a_indexed = true;

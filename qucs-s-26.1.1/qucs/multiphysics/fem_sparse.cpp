@@ -1089,13 +1089,26 @@ namespace {
 /// wavelength - the same mesh, the same pattern - one analysis (9 s of a
 /// 956,000-unknown solve's 45), a model solved again the same. One kept,
 /// a reference of its own (SparseRetain): each factorization made from it
-/// holds one too.
+/// holds one too. Its pattern kept whole, beside it, and compared whole:
+/// another pattern of as many unknowns and entries is analysed anew. (By a
+/// 64-bit digest of it, two that met in it would have shared an analysis
+/// that is not the other's.)
 struct KeptSymbolic {
     std::mutex lock;
     bool held = false;
-    int n = 0;
-    long nonZeros = 0;
-    quint64 hash = 0;
+    std::vector<long> starts;
+    std::vector<int> rows;
+    /// Whether \a starts and \a rows (\a n + 1 and \a nonZeros) are the
+    /// kept pattern. Under the lock.
+    bool isKept(const std::vector<long>& s, const int* r, long nonZeros) const
+    {
+        return held && s == starts && long(rows.size()) == nonZeros && std::equal(rows.begin(), rows.end(), r);
+    }
+    void keep(const std::vector<long>& s, const int* r, long nonZeros)
+    {
+        starts = s;
+        rows.assign(r, r + nonZeros);
+    }
     SparseOpaqueSymbolicFactorization symbolic{};
     ~KeptSymbolic()
     {
@@ -1108,21 +1121,6 @@ KeptSymbolic& keptLdltSymbolic(bool real = false)
 {
     static KeptSymbolic kept, keptReal;
     return real ? keptReal : kept;
-}
-
-/// A pattern's digest (FNV-1a over its column starts and row indices).
-quint64 patternDigest(const long* starts, int n, const int* rows, long nonZeros)
-{
-    quint64 h = 1469598103934665603ULL;
-    for (int i = 0; i <= n; ++i) {
-        h ^= quint64(starts[i]);
-        h *= 1099511628211ULL;
-    }
-    for (long k = 0; k < nonZeros; ++k) {
-        h ^= quint64(unsigned(rows[k]));
-        h *= 1099511628211ULL;
-    }
-    return h;
 }
 
 } // namespace
@@ -1235,12 +1233,11 @@ void SparseComplexLdlt::compute(const Matrix& a)
             // The pattern's analysis kept from the last of the same pattern,
             // or made and kept.
             const long nonZeros = long(d.lower.nonZeros());
-            const quint64 digest = patternDigest(d.starts.data(), d.n, d.lower.innerIndexPtr(), nonZeros);
             KeptSymbolic& kept = keptLdltSymbolic();
             bool reused = false;
             {
                 std::lock_guard<std::mutex> lock(kept.lock);
-                if (kept.held && kept.n == d.n && kept.nonZeros == nonZeros && kept.hash == digest) {
+                if (kept.isKept(d.starts, d.lower.innerIndexPtr(), nonZeros)) {
                     d.symbolic = SparseRetain(kept.symbolic);
                     reused = true;
                 }
@@ -1254,9 +1251,7 @@ void SparseComplexLdlt::compute(const Matrix& a)
                     if (kept.held) SparseCleanup(kept.symbolic);
                     kept.symbolic = SparseRetain(d.symbolic);
                     kept.held = true;
-                    kept.n = d.n;
-                    kept.nonZeros = nonZeros;
-                    kept.hash = digest;
+                    kept.keep(d.starts, d.lower.innerIndexPtr(), nonZeros);
                 }
             }
             d.reusedAnalysis = reused;
@@ -1488,11 +1483,10 @@ void SparseRealLdlt::compute(const Matrix& a)
         // The pattern's analysis kept from the last real LDLT of the same
         // pattern, or made and kept.
         const long nonZeros = long(d.lower.nonZeros());
-        const quint64 digest = patternDigest(d.starts.data(), d.n, d.lower.innerIndexPtr(), nonZeros);
         KeptSymbolic& kept = keptLdltSymbolic(true);
         {
             std::lock_guard<std::mutex> lock(kept.lock);
-            if (kept.held && kept.n == d.n && kept.nonZeros == nonZeros && kept.hash == digest) {
+            if (kept.isKept(d.starts, d.lower.innerIndexPtr(), nonZeros)) {
                 d.symbolic = SparseRetain(kept.symbolic);
                 d.reusedAnalysis = true;
             }
@@ -1509,9 +1503,7 @@ void SparseRealLdlt::compute(const Matrix& a)
                 if (kept.held) SparseCleanup(kept.symbolic);
                 kept.symbolic = SparseRetain(d.symbolic);
                 kept.held = true;
-                kept.n = d.n;
-                kept.nonZeros = nonZeros;
-                kept.hash = digest;
+                kept.keep(d.starts, d.lower.innerIndexPtr(), nonZeros);
             }
         }
         d.analysed = d.symbolic.status == SparseStatusOK;
