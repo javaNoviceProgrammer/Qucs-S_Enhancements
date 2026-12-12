@@ -20,6 +20,7 @@
  * (at your option) any later version.
  */
 #include "fem3_estimate.h"
+#include "fem3_export.h"
 #include "fem3_fe.h"
 #include "fem3_geometry.h"
 #include "fem3_mesh.h"
@@ -178,6 +179,16 @@ Node* physicsIn(Model& m)
     return nullptr;
 }
 
+/// \a m, its 2.5D physics' cladding variational and solved near ε = 0
+/// all the same - the method's own form, a silicon wire's oxide near nought.
+Model variationalCladding(Model m)
+{
+    Node* p = physicsIn(m);
+    p->props.insert(QStringLiteral("cladding"), QStringLiteral("variational"));
+    p->props.insert(QStringLiteral("force"), true);
+    return m;
+}
+
 const Node* physicsOf(const Model& m)
 {
     for (const Node* p : m.physics())
@@ -321,11 +332,11 @@ private slots:
         }
     }
 
-    // A wire: the plan's guide its core column's N, its cladding's below the
-    // oxide's (the variational form's), its port's index near the 3D mode's
-    // (2.39 against a 3D mode solver's 2.44 at 1550 nm: the reduction's own
-    // error); no loss, its S reciprocal; a half of it, walled where it was
-    // cut, the whole.
+    // A wire: the plan's guide its core column's N, its cladding's the
+    // oxide's (its bulk; variational, near nought), its port's index near
+    // the 3D mode's (2.49 against a 3D mode solver's 2.44 at 1550 nm, 2.39
+    // its cladding variational: the reduction's own error); no loss, its S
+    // reciprocal; a half of it, walled where it was cut, the whole.
     void aWireKeepsItsPower()
     {
         const double L = 2, w = 1.5;
@@ -334,17 +345,36 @@ private slots:
         QCOMPARE(int(full.run.results.size()), 2);
         const PlanReduction& red = full.run.reductions.front();
         QCOMPARE(red.classes, 2);
-        // (The cladding's N² the slab's n_r² less (ε_Si - ε_ox) Γ, Γ the
-        // reference mode's share in the core: near nought for silicon - at
-        // 1550 nm some 0.01, below nought past some 1570 nm.)
+        // (The cladding, guiding no slab mode of its own, its bulk: its own
+        // ε weighed by the reference's mode - oxide alone, the oxide's. Its
+        // variational N², the slab's n_r² less (ε_Si - ε_ox) Γ, Γ the
+        // reference mode's share in the core, said beside it: near nought
+        // for silicon - at 1550 nm some 0.01, below nought past some
+        // 1570 nm.)
         const cd nCore = red.classIndex[std::size_t(red.referenceClass)];
-        const cd n2Clad = red.epsilon[std::size_t(red.columnClass[0] == red.referenceClass ? 1 : 0)];
+        const int clad = red.columnClass[0] == red.referenceClass ? 1 : 0;
+        const cd n2Clad = red.epsilon[std::size_t(clad)];
         const cd gamma = red.reference.I0[1];
-        qInfo("wire: N core %.5f, cladding N² %.5f (core's share of X² %.4f)", nCore.real(), n2Clad.real(), gamma.real());
+        const cd n2Var = red.nRef * red.nRef + (nOx * nOx - nSi * nSi) * gamma;
+        qInfo("wire: N core %.5f, cladding N² %.5f (variational %.5f; core's share of X² %.4f)", nCore.real(), n2Clad.real(), n2Var.real(), gamma.real());
         QVERIFY(std::abs(nCore - red.nRef) < 1e-9);
-        QVERIFY(std::abs(n2Clad - (red.nRef * red.nRef + (nOx * nOx - nSi * nSi) * gamma)) < 1e-9);
-        QVERIFY(n2Clad.real() < nOx * nOx);
-        QVERIFY(red.log.join(QLatin1Char('\n')).contains(QStringLiteral("N² ")));
+        QVERIFY(std::abs(n2Clad - nOx * nOx) < 1e-9);
+        QVERIFY(red.log.join(QLatin1Char('\n')).contains(QStringLiteral("N² %1 (its bulk: its own ε weighed by the reference's mode; variational 0.0")
+                                                             .arg(nOx * nOx, 0, 'f', 4)));
+        {
+            // (Variational, forced: that N².)
+            const Solved v = solve(variationalCladding(wire(L, w, false, QStringLiteral("te"))), {1.55e-6});
+            QVERIFY2(v.run.ok(), qPrintable(v.run.error));
+            const PlanReduction& vr = v.run.reductions.front();
+            const cd n2 = vr.epsilon[std::size_t(vr.columnClass[0] == vr.referenceClass ? 1 : 0)];
+            QVERIFY(std::abs(n2 - n2Var) < 1e-9);
+            QVERIFY(n2.real() > 0 && n2.real() < 0.01 * std::norm(vr.nRef));
+            // (2.39 against a 3D mode solver's 2.44: its oxide's N² below
+            // the bulk one, the lateral contrast the larger.)
+            const double nv = v.run.results.front().portModes[0].neff.real();
+            qInfo("wire, its cladding variational: port beta/k0 %.5f", nv);
+            QVERIFY(std::abs(nv - 2.39) < 0.02);
+        }
         for (const EmeResult& e : full.run.results) {
             const double n = e.portModes[0].neff.real();
             const double p1 = std::norm(e.S(0, 0)) + std::norm(e.S(1, 0)), p2 = std::norm(e.S(0, 1)) + std::norm(e.S(1, 1));
@@ -358,8 +388,10 @@ private slots:
             QVERIFY(std::abs(e.S(1, 0) - e.S(0, 1)) < 1e-6);
             QVERIFY(n > nOx && n < nCore.real());
         }
+        // (2.49 against a 3D mode solver's 2.44 at 1550 nm: the reduction's
+        // own error, its cladding bulk.)
         const double n1550 = full.run.results.front().portModes[0].neff.real();
-        QVERIFY(std::abs(n1550 - 2.44) < 0.06);
+        QVERIFY(std::abs(n1550 - 2.49) < 0.02);
         // (Its dispersion: shorter, more of it in the core.)
         QVERIFY(full.run.results[1].portModes[0].neff.real() > n1550);
         QVERIFY(full.run.results.front().log.join(QLatin1Char('\n')).contains(QLatin1String("the fed port's core")));
@@ -378,6 +410,10 @@ private slots:
             QVERIFY2(whole.run.ok(), qPrintable(whole.run.error));
             QVERIFY2(half.run.ok(), qPrintable(half.run.error));
             const EmeResult &a = whole.run.results.front(), &b = half.run.results.front();
+            // (Slab-TM's cladding bulk: µ 1, ε ∫ X² / ∫ X²/ε - the oxide's.)
+            const PlanReduction& wr = whole.run.reductions.front();
+            const int wc = wr.columnClass[0] == wr.referenceClass ? 1 : 0;
+            QVERIFY(std::abs(wr.epsilon[std::size_t(wc)] - nOx * nOx) < 1e-9 && wr.mu[std::size_t(wc)] == cd(1.0));
             qInfo("slab-%s: whole beta/k0 %.6f, S21 %.5f%+.5fj; half %.6f, %.5f%+.5fj", qPrintable(pol), a.portModes[0].neff.real(), a.S(1, 0).real(),
                   a.S(1, 0).imag(), b.portModes[0].neff.real(), b.S(1, 0).real(), b.S(1, 0).imag());
             QVERIFY(std::abs(a.portModes[0].neff - b.portModes[0].neff) < 2e-3);
@@ -432,10 +468,11 @@ private slots:
     }
 
     // What it refuses, said: a port on a floor, a reference point in no
-    // plan domain, a reference column guiding no mode; a variational
-    // permittivity of nought (the wire's cladding's N² crossing it near
-    // 1567 nm, found by bisection) - a hair to either side solved, below
-    // nought too.
+    // plan domain, a reference column guiding no mode; a plan N² near
+    // nought (the wire's cladding variational), unless forced; forced, a
+    // variational permittivity of nought (the wire's cladding's N²
+    // crossing it near 1567 nm, found by bisection) - a hair to either side
+    // solved, below nought too.
     void itRefusesWhatItCannot()
     {
         {
@@ -479,8 +516,26 @@ private slots:
             QVERIFY(!s.run.ok());
             QVERIFY2(s.run.error.contains(QLatin1String("reference column")), qPrintable(s.run.error));
         }
+        // Its cladding variational: near nought at 1550 nm (some 0.01, under
+        // 1 % of n_r²), refused - its plan domains, N² and wavelength said,
+        // and what to take instead; forced, solved and said.
         {
             Model m = wire(2, 1.5, false, QStringLiteral("te"));
+            physicsIn(m)->props.insert(QStringLiteral("cladding"), QStringLiteral("variational"));
+            const Solved s = solve(m, {1.55e-6});
+            QVERIFY(s.error.isEmpty());
+            QVERIFY(!s.run.ok());
+            qInfo("%s", qPrintable(s.run.error));
+            QVERIFY2(s.run.error.startsWith(QStringLiteral("plan domains 1, 3: the plan's N² 0.0")) && s.run.error.contains(QStringLiteral(" at 1.55 µm, near nought (under 1 % of the reference's n_r² 8.1"))
+                         && s.run.error.endsWith(QLatin1String("take its cladding bulk (they guide no slab mode of their own), or force it")),
+                     qPrintable(s.run.error));
+            // (Forced: solved, said.)
+            const Solved forced = solve(variationalCladding(wire(2, 1.5, false, QStringLiteral("te"))), {1.55e-6});
+            QVERIFY2(forced.run.ok(), qPrintable(forced.run.error));
+            QVERIFY(forced.run.results.front().warnings.join(QLatin1Char('\n')).contains(QStringLiteral("the plan's permittivity N² near nought")));
+        }
+        {
+            Model m = variationalCladding(wire(2, 1.5, false, QStringLiteral("te")));
             // (Its slab's elements fixed: N² smooth in λ.)
             physicsIn(m)->props.insert(QStringLiteral("zmesh"), QStringLiteral("0.005"));
             auto ps = evaluateParameters(m);
@@ -516,10 +571,11 @@ private slots:
         }
     }
 
-    // The wire's cladding's N² near nought over 1500-1600 nm (0.035 down to
-    // -0.013, crossing it near 1567 nm): said once, its band and its
-    // crossing; a band short of it, the band near it alone. A port column
-    // carrying out more than is fed said, its wavelengths and its worst.
+    // The wire's cladding's N² variational, forced, near nought over
+    // 1500-1600 nm (0.035 down to -0.013, crossing it near 1567 nm): said
+    // once, its band and its crossing; a band short of it, the band near it
+    // alone. A port column carrying out more than is fed said, its
+    // wavelengths, its worst and each.
     void aPlanNearEpsilonZeroIsSaid()
     {
         auto said = [](const Solved& s) {
@@ -530,7 +586,7 @@ private slots:
             return near;
         };
         auto at = [&](const std::vector<double>& lambdas) {
-            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), lambdas);
+            const Solved s = solve(variationalCladding(wire(2, 1.5, false, QStringLiteral("te"))), lambdas);
             [&] { QVERIFY2(s.run.ok(), qPrintable(s.run.error)); }();
             const QStringList near = said(s);
             [&] { QCOMPARE(near.size(), 1); }();
@@ -596,7 +652,13 @@ private slots:
         const QString gained = powerGained(results);
         qInfo("%s", qPrintable(gained));
         QVERIFY2(gained.startsWith(QLatin1String("at 2 of the 3 wavelengths")), qPrintable(gained));
-        QVERIFY2(gained.contains(QStringLiteral("most: 1.250 times, at 1.6 µm")), qPrintable(gained));
+        QVERIFY2(gained.contains(QStringLiteral("(most: 1.250 times, at 1.6 µm; each: 1.5 µm 1.004, 1.6 µm 1.250) - ")), qPrintable(gained));
+        {
+            const std::vector<std::pair<int, double>> at = powerGainedAt(results);
+            QCOMPARE(int(at.size()), 2);
+            QVERIFY(at[0].first == 0 && std::abs(at[0].second - 1.002 * 1.002) < 1e-12);
+            QVERIFY(at[1].first == 2 && std::abs(at[1].second - 1.25) < 1e-12);
+        }
         QVERIFY(powerGained(results, 0.3).isEmpty());
         results[1].S(0, 0) = std::numeric_limits<double>::quiet_NaN();
         QVERIFY(powerGained(results, 0.3).isEmpty());
@@ -608,12 +670,96 @@ private slots:
         const QString unequal = powerGained(results);
         qInfo("%s", qPrintable(unequal));
         QVERIFY2(unequal.startsWith(QLatin1String("at 3 of the 3 wavelengths")), qPrintable(unequal));
-        QVERIFY2(unequal.contains(QStringLiteral("most: 1.500 times, at 1.55 µm")), qPrintable(unequal));
+        QVERIFY2(unequal.contains(QStringLiteral("most: 1.500 times, at 1.55 µm; each: 1.5 µm 1.004, 1.55 µm 1.500, 1.6 µm 1.250)")), qPrintable(unequal));
         // (The larger first.)
         results[1].S(1, 0) = std::sqrt(1.5);
         results[1].S(0, 1) = 1.005;
         results[1].S(1, 1) = 0;
         QVERIFY2(powerGained(results).contains(QStringLiteral("most: 1.500 times, at 1.55 µm")), qPrintable(powerGained(results)));
+    }
+
+    // A silicon wire in oxide over 1500-1600 nm, its cladding bulk: every
+    // column's N² the oxide's at least (variational, near nought - the
+    // plan's cladding nearly ε = 0, resonating, its PMLs giving out power
+    // past what is fed), every wavelength's ports carrying out no more than
+    // is fed, S21 smooth, S11 small, nothing said. A width step - its plan
+    // radiating into the cladding, a PML beside it -: none carrying out more
+    // than is fed either.
+    void aSiliconDeviceInOxideKeepsItsPower()
+    {
+        auto passive = [](const Solved& s) {
+            for (const EmeResult& e : s.run.results)
+                for (int j = 0; j < int(e.S.cols()); ++j)
+                    if (!(e.S.col(j).squaredNorm() <= 1 + 1e-3)) return false;
+            return powerGained(s.run.results).isEmpty();
+        };
+        auto said = [](const Solved& s) {
+            QStringList all;
+            for (const EmeResult& e : s.run.results) all << e.warnings;
+            return all.join(QLatin1Char('\n'));
+        };
+        {
+            std::vector<double> lambdas;
+            for (int k = 0; k <= 10; ++k) lambdas.push_back(1.5e-6 + 10e-9 * k);
+            const Solved s = solve(wire(2, 1.5, false, QStringLiteral("te")), lambdas);
+            QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+            double previous = NaN, step = 0, back = -std::numeric_limits<double>::infinity();
+            for (std::size_t w = 0; w < lambdas.size(); ++w) {
+                const PlanReduction& r = s.run.reductions[w];
+                for (const cd& n2 : r.epsilon) QVERIFY(n2.real() >= nOx * nOx - 1e-9);
+                const EmeResult& e = s.run.results[w];
+                const double s21 = 20 * std::log10(std::abs(e.S(1, 0)));
+                if (std::isfinite(previous)) step = std::max(step, std::abs(s21 - previous));
+                previous = s21;
+                back = std::max(back, 20 * std::log10(std::abs(e.S(0, 0))));
+            }
+            qInfo("wire, 1500-1600 nm: S21 steps at most %.2e dB, S11 at most %.1f dB", step, back);
+            QVERIFY(passive(s));
+            QVERIFY(step < 0.05);
+            QVERIFY(back < -30);
+            QVERIFY2(!said(s).contains(QLatin1String("near nought")), qPrintable(said(s)));
+        }
+        auto device = [] {
+            Model m = model3d(0.6);
+            addBox(m, QStringLiteral("ox"), 0, 6, 0, 2.5, -1.2, 1.42);
+            addBox(m, QStringLiteral("pml"), 0, 6, 2.5, 3.5, -1.2, 1.42);
+            addBox(m, QStringLiteral("in"), 0, 2, 0, 0.25, 0, 0.22);
+            addBox(m, QStringLiteral("wide"), 2, 4, 0, 1.0, 0, 0.22);
+            addBox(m, QStringLiteral("out"), 4, 6, 0, 0.25, 0, 0.22);
+            addMaterial(m, QStringLiteral("oxide"), nOx, {QStringLiteral("ox"), QStringLiteral("pml")});
+            addMaterial(m, QStringLiteral("silicon"), nSi, {QStringLiteral("in"), QStringLiteral("wide"), QStringLiteral("out")});
+            Node ewv = m.make(QStringLiteral("waves25"));
+            const QString tag = ewv.tag;
+            m.add(m.component().tag, ewv);
+            for (int k = 0; k < 2; ++k) {
+                Node port = m.make(QStringLiteral("waves25/port"));
+                port.props.insert(QStringLiteral("name"), QString::number(k + 1));
+                port.props.insert(QStringLiteral("selection"), plane("x", k == 0 ? 0.0 : 6.0));
+                m.add(tag, port);
+            }
+            Node wall = m.make(QStringLiteral("waves25/pec"));
+            wall.props.insert(QStringLiteral("selection"), plane("y", 0));
+            m.add(tag, wall);
+            Node pml = m.make(QStringLiteral("waves25/pml"));
+            pml.props.insert(QStringLiteral("selection"), objects({QStringLiteral("pml")}));
+            m.add(tag, pml);
+            return m;
+        };
+        std::vector<double> lambdas;
+        for (int k = 0; k <= 20; ++k) lambdas.push_back(1.5e-6 + 5e-9 * k);
+        const Solved s = solve(device(), lambdas);
+        QVERIFY2(s.run.ok(), qPrintable(s.run.error));
+        double least = 1;
+        for (const EmeResult& e : s.run.results) least = std::min(least, e.S.col(0).squaredNorm());
+        qInfo("a width step, 1500-1600 nm: its ports carry out %.3f of what is fed at least", least);
+        QVERIFY(passive(s));
+        QVERIFY2(!said(s).contains(QLatin1String("near nought")), qPrintable(said(s)));
+        // (Variational, refused; forced, said near nought.)
+        const Solved refused = solve(variationalCladding(device()), {1.55e-6}, [](Wave25Settings& st) { st.force = false; });
+        QVERIFY2(!refused.run.ok() && refused.run.error.contains(QLatin1String("take its cladding bulk")), qPrintable(refused.run.error));
+        const Solved forced = solve(variationalCladding(device()), {1.55e-6});
+        QVERIFY2(forced.run.ok(), qPrintable(forced.run.error));
+        QVERIFY2(said(forced).contains(QStringLiteral("the plan's permittivity N² near nought")), qPrintable(said(forced)));
     }
 
     // Slab-TM's plan of a uniform stack: ε2 µ2 = n_r², its µ2 below one - its
@@ -697,8 +843,9 @@ private slots:
     }
 
     // A column with no solid where the reference has one (the wire's top
-    // oxide over its core alone): taken as the reference there - its N² the
-    // wire's, n_r² + (ε_ox - ε_Si) ∫core X² -, said.
+    // oxide over its core alone): taken as the reference there, said - its
+    // bulk N² the oxide's, its variational one the wire's, n_r² + (ε_ox -
+    // ε_Si) ∫core X².
     void aVoidSlabIsTakenAsTheReference()
     {
         Model m = model3d(0.6);
@@ -722,19 +869,24 @@ private slots:
         Wave25Settings st;
         QString why;
         QVERIFY2(readWave25Settings(m, *physicsOf(m), *g.topology, *ps, &st, &why), qPrintable(why));
-        PlanReduction r;
-        QVERIFY2(reducePlan(m, *ps, *g.topology, st, C0 / 1.55e-6, &r, &why), qPrintable(why));
-        QCOMPARE(r.classes, 2);
-        QCOMPARE(int(r.reference.I0.size()), 3);
-        const int clad = 1 - r.referenceClass;
-        cd n2 = 0;
-        for (int d = 0; d < int(r.columnClass.size()); ++d)
-            if (r.columnClass[std::size_t(d)] == clad) n2 = r.epsilon[std::size_t(d)];
-        const cd want = r.nRef * r.nRef + (nOx * nOx - nSi * nSi) * r.reference.I0[1];
-        qInfo("a void over the cladding: N² %.9f, the reference's there %.9f (the top's share of X² %.4f)", n2.real(), want.real(), r.reference.I0[2].real());
-        QVERIFY(r.reference.I0[2].real() > 0.01);
-        QVERIFY(std::abs(n2 - want) < 1e-9);
-        QVERIFY2(r.warnings.join(QLatin1Char('\n')).contains(QLatin1String("have no solid where")), qPrintable(r.warnings.join(QLatin1Char('\n'))));
+        for (bool bulk : {true, false}) {
+            st.bulkCladding = bulk;
+            st.force = !bulk;
+            PlanReduction r;
+            QVERIFY2(reducePlan(m, *ps, *g.topology, st, C0 / 1.55e-6, &r, &why), qPrintable(why));
+            QCOMPARE(r.classes, 2);
+            QCOMPARE(int(r.reference.I0.size()), 3);
+            const int clad = 1 - r.referenceClass;
+            cd n2 = 0;
+            for (int d = 0; d < int(r.columnClass.size()); ++d)
+                if (r.columnClass[std::size_t(d)] == clad) n2 = r.epsilon[std::size_t(d)];
+            const cd want = bulk ? cd(nOx * nOx) : r.nRef * r.nRef + (nOx * nOx - nSi * nSi) * r.reference.I0[1];
+            qInfo("a void over the cladding, %s: N² %.9f, the reference's there %.9f (the top's share of X² %.4f)", bulk ? "bulk" : "variational",
+                  n2.real(), want.real(), r.reference.I0[2].real());
+            QVERIFY(r.reference.I0[2].real() > 0.01);
+            QVERIFY(std::abs(n2 - want) < 1e-9);
+            QVERIFY2(r.warnings.join(QLatin1Char('\n')).contains(QLatin1String("have no solid where")), qPrintable(r.warnings.join(QLatin1Char('\n'))));
+        }
     }
 
     // A rib ending in its slab, one port: a PML through the far columns' whole
@@ -807,7 +959,8 @@ private slots:
         m.add(tag, pml);
         return m;
         };
-        Model m = build(true);
+        // (Its cladding variational, forced: near nought, said.)
+        Model m = variationalCladding(build(true));
         const Solved s = solve(m, {1.55e-6});
         QVERIFY2(s.error.isEmpty() && s.run.ok(), qPrintable(s.error + s.run.error));
         QCOMPARE(s.settings.ports[0].betweenPmls, 0);
@@ -1216,8 +1369,9 @@ private slots:
                 const QString n = QString::number(compared + 1);
                 QVERIFY2(l.startsWith(QStringLiteral("Port %1: the full wave's port %1 ").arg(n)), qPrintable(l));
                 qInfo("%s", qPrintable(l));
-                QVERIFY2(l.contains(QLatin1String("TE0 neff 2.4")) && l.contains(QStringLiteral("the plan's β/k0 2.3")) && l.endsWith(QLatin1String("apart"))
-                         && l.contains(QLatin1String(": -0.0")), qPrintable(l));
+                // (2.44 and 2.49: its cladding bulk; variational, 2.39.)
+                QVERIFY2(l.contains(QLatin1String("TE0 neff 2.4")) && l.contains(QStringLiteral("the plan's β/k0 2.49")) && l.endsWith(QLatin1String("apart"))
+                         && l.contains(QLatin1String(": 0.04")), qPrintable(l));
                 ++compared;
             }
         QCOMPARE(compared, 2);
@@ -1437,6 +1591,25 @@ private slots:
             QVERIFY(core > 1e7 && core < 1e9);
             QVERIFY(far < 1e-2 * core);
         }
+        // Its Touchstone file: passive, nothing said; a wavelength whose
+        // ports carry out more than is fed (its S made so), said in its
+        // comments - its wavelength, frequency and how much - and its
+        // summary, so that a circuit simulator's user does not take it.
+        Node ts = m.make(QStringLiteral("touchstone"));
+        const Export3 plain = export3(run.solutions, ts, QStringLiteral("wire"));
+        QVERIFY2(plain.main.error.isEmpty(), qPrintable(plain.main.error));
+        QVERIFY(!plain.main.text.contains(QLatin1String("Not passive")) && !plain.main.summary.contains(QLatin1String("not passive")));
+        s->optics.front().results[1].S *= 1.1;
+        const Export3 gained = export3(run.solutions, ts, QStringLiteral("wire"));
+        QVERIFY2(gained.main.error.isEmpty(), qPrintable(gained.main.error));
+        qInfo("%s", qPrintable(gained.main.summary));
+        QVERIFY2(gained.main.text.contains(QStringLiteral("! Not passive at 1 of the 2 wavelengths: the ports carry out more power than is fed - ")), qPrintable(gained.main.text));
+        QVERIFY2(gained.main.text.contains(QStringLiteral("\n!   1.6 µm (187.4 THz): 1.2100 times what is fed\n")), qPrintable(gained.main.text));
+        QVERIFY(!gained.main.text.contains(QStringLiteral("1.5 µm (")));
+        QVERIFY2(gained.main.summary.endsWith(QLatin1String(" - not passive at 1 of them, listed in its comments")), qPrintable(gained.main.summary));
+        // (Its rows as before: comments alone added.)
+        const auto rows = [](const QString& t) { return t.split(QLatin1Char('\n')).filter(QRegularExpression(QStringLiteral("^[0-9]"))).size(); };
+        QCOMPARE(rows(gained.main.text), rows(plain.main.text));
     }
 };
 

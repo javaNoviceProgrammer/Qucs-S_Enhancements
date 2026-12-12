@@ -13,6 +13,7 @@
 #include "fem3_export.h"
 
 #include "fem3_geometry.h"
+#include "fem3_var.h"
 
 #include <QCoreApplication>
 
@@ -573,6 +574,23 @@ Export3 touchstone3(const Solutions3& set, const Node& node)
     }
     QStringList comments{tr("%1, %2 of %3").arg(o->physics, s.studyTag, s.model().fileName.isEmpty() ? tr("a model") : s.model().fileName)};
     if (!s.label.isEmpty()) comments << s.label;
+    // Light's wavelengths whose ports carry out more than is fed - a 2.5D
+    // plan's cladding near ε = 0 -: each said, so that a circuit simulator's
+    // user does not take them as the device's.
+    std::vector<std::pair<int, double>> gained;
+    if (!o->rf) gained = powerGainedAt(o->results);
+    if (!gained.empty()) {
+        comments << tr("Not passive at %1 of the %2 wavelengths: the ports carry out more power than is fed - no field of the device, whose "
+                       "materials have no gain; not to be taken as its S there")
+                        .arg(gained.size())
+                        .arg(o->results.size());
+        for (const auto& [w, most] : gained) {
+            const double f = o->results[std::size_t(w)].frequency;
+            comments << tr("  %1 (%2): %3 times what is fed")
+                            .arg(formatQuantity(299792458.0 / f, Dim::length()), formatQuantity(f, Dim::of(0, 0, -1)))
+                            .arg(most, 0, 'f', 4);
+        }
+    }
     int ports = 0;
     QString why;
     out.main.text = emeTouchstone(o->device, o->results, comments, &ports, &why, o->rf);
@@ -598,6 +616,7 @@ Export3 touchstone3(const Solutions3& set, const Node& node)
                            .arg(o->results.size())
                            .arg(formatQuantity(299792458.0 / o->results.front().frequency, Dim::length()),
                                 formatQuantity(299792458.0 / o->results.back().frequency, Dim::length()));
+    if (!gained.empty()) out.main.summary += tr(" - not passive at %1 of them, listed in its comments").arg(gained.size());
     return out;
 }
 

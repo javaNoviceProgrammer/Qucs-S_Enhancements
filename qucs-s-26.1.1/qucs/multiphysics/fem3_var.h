@@ -32,6 +32,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace qucs_s::fem {
@@ -95,6 +96,14 @@ struct Wave25Port {
 struct Wave25Settings {
     bool tm = false;                ///< slab-TM (the plan's Ez), else slab-TE (Hz)
     bool plain = false;             ///< each column's own slab index, not the variational one
+    /// The variational method's column that guides no slab mode of its own
+    /// (a wire's oxide): its own ε weighed by the reference mode, not its
+    /// variational N² - which, the reference's mode silicon's, comes near
+    /// or below nought, the plan's cladding then resonating and its PMLs
+    /// giving out power.
+    bool bulkCladding = true;
+    /// A plan whose N² comes near nought solved all the same (else refused).
+    bool force = false;
     int order = 2;                  ///< the plan's elements'
     double resolution = 10;         ///< the plan's elements per wavelength in each domain (λ0/N)
     double zStep = 0;               ///< the slab's elements (m); 0: λ0/(40 n) in its largest index
@@ -124,9 +133,13 @@ bool readWave25Settings(const Model& model, const Node& physics, const Topology3
  * from. Slab-TE: ε = N² = n_r² + ∫(ε - ε_r) X² dz / ∫ X² dz, µ 1. Slab-TM:
  * ε = ∫ X² / ∫ X²/ε, µ = 1 - ∫ X'²/ε / (k0² ∫ X²) - in the reference column
  * ε µ = n_r², as N² is slab-TE's. (The plain method: each column's own
- * slab index squared, µ 1.) A lossy stack's reference mode its column's
- * without the losses (X real): each column's N² takes its own losses, to
- * first order - Im N² = ∫ Im ε X² dz slab-TE -, none a gain.
+ * slab index squared, µ 1.) A column that guides no slab mode of its own,
+ * its cladding bulk (Wave25Settings::bulkCladding): slab-TE ε = ∫ ε X² dz
+ * / ∫ X² dz, slab-TM µ 1 - the variational form without its X'² term. A
+ * lossy stack's reference mode its column's without the losses (X real):
+ * each column's N² takes its own losses, to first order - Im N² = ∫ Im ε
+ * X² dz slab-TE -, none a gain. A plan N² near nought - under 1 % of n_r²
+ * - refused unless Wave25Settings::force.
  */
 struct PlanReduction {
     std::vector<std::complex<double>> epsilon;   ///< by plan domain
@@ -167,9 +180,12 @@ struct Wave25Run {
     bool ok() const { return error.isEmpty(); }
 };
 
-/// What \a results' ports carry out past what is fed - some fed port's
-/// column of S above 1 + \a tolerance in power, no field of a lossless plan
-/// (the plan's cladding near ε = 0) -: at how many wavelengths, the most; or
+/// Each of \a results whose ports carry out more than is fed - some fed
+/// port's column of S above 1 + \a tolerance in power, no field of a
+/// lossless plan (the plan's cladding near ε = 0) -: its index in \a
+/// results and the most, of 1 fed.
+std::vector<std::pair<int, double>> powerGainedAt(const std::vector<EmeResult>& results, double tolerance = 1e-3);
+/// powerGainedAt() said: at how many wavelengths, the most, and each; or
 /// nothing.
 QString powerGained(const std::vector<EmeResult>& results, double tolerance = 1e-3);
 
