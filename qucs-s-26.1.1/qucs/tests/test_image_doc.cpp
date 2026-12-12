@@ -58,7 +58,9 @@
 #include "qucs.h"
 #include "qucscontrol.h"
 #include "schematic.h"
+#include "svgguard.h"
 #include "textdoc.h"
+#include "zipfile.h"
 
 using qucs_s::image::ImageView;
 namespace markup = qucs_s::markup;
@@ -1936,9 +1938,10 @@ private slots:
         const QPointF middle = view->toPicture(QRectF(view->viewport()->rect()).center());
         QVERIFY2(middle.x() > 2100 && middle.y() > 1100, qPrintable(QStringLiteral("%1, %2").arg(middle.x()).arg(middle.y())));
         QVERIFY2(colourAt(middle) == kRed, qPrintable(describe(colourAt(middle))));
-        // Every tile drawn: their renderers let go.
+        // Every tile drawn: their renderers let go. As many threads as its
+        // file's size gives.
         QTRY_COMPARE_WITH_TIMEOUT(view->svgRenderersKept(), 0, 10000);
-        QVERIFY(view->svgTileThreads() >= 1);
+        QCOMPARE(view->svgTileThreads(), ImageView::tileThreads(QFileInfo(file).size()));
         app->slotFileClose(app->DocumentTab->currentIndex());
         // Fewer threads for a large file: at 20 times it, 512 MB of
         // renderers at most.
@@ -1946,6 +1949,84 @@ private slots:
         QCOMPARE(ImageView::tileThreads(100 * 1000), most);
         QCOMPARE(ImageView::tileThreads(qint64(30) << 20), 1);
         QVERIFY(ImageView::tileThreads(qint64(5) << 20) <= 5);
+    }
+
+    // The threads draw from the file as the tab's renderer read it - the
+    // one the SVG guard counted - and no other: written again, the file is
+    // refused by them (the tab's renderer draws, until the file is read
+    // again); a file that could not be read again leaves no thread on it;
+    // an .svgz is sized by what it inflates to.
+    void anSvgsTileThreadsReadOnlyTheFileCounted()
+    {
+        const auto svgOf = [](const char* colour) {
+            return QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'><rect width='100' "
+                              "height='50' fill='") + colour + "'/></svg>";
+        };
+        const QString file = dir.filePath("ws/rewritten.svg");
+        QVERIFY(writeBytes(file, svgOf("#ff0000")));
+        QSvgRenderer svg(file);
+        QVERIFY(svg.isValid());
+        {
+            ImageView view;
+            view.resize(600, 400);
+            view.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&view));
+            view.setSvg(&svg, QSize(4000, 2000), file);
+            view.setZoom(8.0);
+            shot(&view);
+            QTRY_COMPARE_WITH_TIMEOUT(view.svgTilesPending(), 0, 20000);
+            QTRY_COMPARE_WITH_TIMEOUT(view.svgRenderersKept(), 0, 10000);
+            // Written again, blue - the same size, its time put back as it
+            // was (a rewrite within the file system's time resolution): the
+            // threads refuse it all the same, by its bytes, and the tiles
+            // still to come are drawn here - red, as read.
+            const QDateTime written = QFileInfo(file).lastModified();
+            QVERIFY(writeBytes(file, svgOf("#0000fe")));
+            {
+                QFile f(file);
+                QVERIFY(f.open(QIODevice::ReadWrite));
+                QVERIFY(f.setFileTime(written, QFileDevice::FileModificationTime));
+            }
+            QCOMPARE(QFileInfo(file).lastModified(), written);
+            QCOMPARE(QFileInfo(file).size(), qint64(svgOf("#ff0000").size()));
+            view.horizontalScrollBar()->setValue(view.horizontalScrollBar()->maximum());
+            shot(&view);
+            QTRY_VERIFY_WITH_TIMEOUT(!view.svgTilesOnThreads(), 10000);
+            QTRY_COMPARE_WITH_TIMEOUT((shot(&view), view.svgTilesPending()), 0, 20000);
+            const QImage screen = shot(&view);
+            const QColor middle = screen.pixelColor(screen.width() / 2, screen.height() / 2);
+            QVERIFY2(middle == kRed, qPrintable(describe(middle)));
+            view.clear();
+        }
+        // In a tab: read again and refused, no thread left on it.
+        QVERIFY(writeBytes(file, svgOf("#ff0000")));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
+        QVERIFY(writeBytes(file, "this is no SVG"));
+        QVERIFY(!d->reload());
+        QVERIFY(!d->problem().isEmpty());
+        QVERIFY(!d->view()->svgTilesOnThreads());
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        // An .svgz of 30 MB once inflated - a comment, mostly - and a few
+        // kilobytes packed: as few threads as 30 MB gives, not as many as
+        // its kilobytes would.
+        QByteArray big = "<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'><!--";
+        big += QByteArray(30 << 20, 'x');
+        big += "--><rect width='100' height='50' fill='#ff0000'/></svg>";
+        QByteArray gz = QByteArray::fromHex("1f8b0800000000000003") + qucs_s::zip::deflate(big);
+        const quint32 crc = qucs_s::zip::crc32(big), length = quint32(big.size());
+        for (const quint32 v : {crc, length})
+            for (int b = 0; b < 4; ++b) gz += char((v >> (8 * b)) & 0xff);
+        QVERIFY(gz.size() < 1 << 20);
+        const QString packed = dir.filePath("ws/packed.svgz");
+        QVERIFY(writeBytes(packed, gz));
+        QCOMPARE(qucs_s::svg::fileSvgSize(packed), qint64(big.size()));
+        QCOMPARE(qucs_s::svg::fileSvgSize(file), QFileInfo(file).size());
+        ImageDoc* z = open(packed);
+        QVERIFY(z != nullptr && z->isVector() && z->view()->svgTilesOnThreads());
+        QCOMPARE(z->view()->svgTileThreads(), ImageView::tileThreads(big.size()));
+        QCOMPARE(z->view()->svgTileThreads(), 1);
+        app->slotFileClose(app->DocumentTab->currentIndex());
     }
 
     // Closed like any document.

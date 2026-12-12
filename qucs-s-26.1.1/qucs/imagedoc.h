@@ -110,7 +110,18 @@ public:
     /// as \a svg was - an <image>'s relative path found beside it -, while
     /// what there is shows (an animated one's, or one without, on this
     /// one, a paint's budget at a time).
-    void setSvg(QSvgRenderer* svg, QSize size, const QString& file = QString());
+    /// \a fileHash, fileHash() of the file as \a svg was read from it -
+    /// counted by the SVG guard: a thread draws from no other (a file
+    /// written again since is the GUI's, by \a svg, until it is read again;
+    /// not given, the file as it is now).
+    void setSvg(QSvgRenderer* svg, QSize size, const QString& file = QString(), const QByteArray& fileHash = QByteArray());
+    /// What tells a file's bytes from any others': their SHA-1 (a rewrite
+    /// that keeps the size, within the file system's time resolution, is
+    /// told too); empty for a file that cannot be read.
+    static QByteArray fileHash(const QString& path);
+    /// The threads its tiles are drawn on let go (its file could not be
+    /// read again): drawn on the GUI's from now, by the renderer it has.
+    void stopTileThreads();
     void clear();
     bool isEmpty() const { return a_size.isEmpty(); }
     bool isVector() const { return a_svg != nullptr; }
@@ -219,7 +230,7 @@ public:
     int svgRenderersKept() const;
     /// The threads an SVG of \a fileBytes is drawn on: half the cores, at
     /// most 8, fewer when their renderers would hold more than 512 MB (a
-    /// parse taken as 20 times the file).
+    /// parse taken as 20 times the SVG: an .svgz's inflated size).
     static int tileThreads(qint64 fileBytes);
     static constexpr int TileSide = 256;
     static constexpr int TileBudgetMs = 30;

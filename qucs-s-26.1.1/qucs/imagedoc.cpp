@@ -31,6 +31,7 @@
 #include <QColorDialog>
 #include <QColorSpace>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QDir>
@@ -440,9 +441,10 @@ QImage drawTile(QSvgRenderer& svg, qint64 i, qint64 j, qreal k, QSize size, QSiz
 class ImageView::TileDrawers
 {
 public:
-    explicit TileDrawers(QString file) : a_file(std::move(file))
+    TileDrawers(QString file, QByteArray hash) : a_file(std::move(file)), a_hash(std::move(hash))
     {
-        a_pool.setMaxThreadCount(tileThreads(QFileInfo(a_file).size()));
+        if (a_hash.isEmpty()) a_hash = fileHash(a_file);
+        a_pool.setMaxThreadCount(tileThreads(qucs_s::svg::fileSvgSize(a_file)));
     }
     ~TileDrawers() { stop(); }
     /// The tiles not begun forgotten, those begun waited for.
@@ -491,7 +493,7 @@ public:
         return a_wanted.contains(tile);
     }
     /// A tile drawn on the calling thread; a null image when the file is no
-    /// SVG that can be drawn.
+    /// SVG that can be drawn, or not the one the view's renderer read.
     QImage draw(qint64 i, qint64 j, qreal k, QSize size, QSizeF picture)
     {
         std::unique_ptr<QSvgRenderer> svg;
@@ -503,6 +505,14 @@ public:
             }
         }
         if (svg == nullptr) {
+            // Only the file the view's renderer was read from - counted by
+            // the SVG guard -, by its bytes' hash: one written again since
+            // is not read here (a null tile: the GUI's renderer draws until
+            // it is read again). Read from the file, not those bytes, so an
+            // <image>'s relative path is found beside it; a rewrite between
+            // the hash and that read is the same moment's chance the
+            // guard's count and the tab's read have.
+            if (fileHash(a_file) != a_hash) return QImage();
             svg = std::make_unique<QSvgRenderer>(a_file);
             svg->moveToThread(QCoreApplication::instance()->thread());   // (freed on the GUI's)
         }
@@ -514,6 +524,7 @@ public:
 
 private:
     QString a_file;
+    QByteArray a_hash;   // the file as the view's renderer read it
     std::atomic<int> a_outstanding{0};   // tiles asked and not yet done
     QMutex a_mutex;
     QRect a_wanted;
@@ -614,11 +625,26 @@ void ImageView::setImage(const QImage& image)
     viewport()->update();
 }
 
-void ImageView::setSvg(QSvgRenderer* svg, QSize size, const QString& file)
+void ImageView::stopTileThreads()
+{
+    a_drawers.reset();
+    forgetAsked();
+    viewport()->update();
+}
+
+QByteArray ImageView::fileHash(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QByteArray();
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    return hash.addData(&f) ? hash.result() : QByteArray();
+}
+
+void ImageView::setSvg(QSvgRenderer* svg, QSize size, const QString& file, const QByteArray& fileHash)
 {
     // (The threads of the SVG before let go first: they may be drawing.)
     a_drawers.reset();
-    if (svg != nullptr && !file.isEmpty() && !svg->animated()) a_drawers = std::make_unique<TileDrawers>(file);
+    if (svg != nullptr && !file.isEmpty() && !svg->animated()) a_drawers = std::make_unique<TileDrawers>(file, fileHash);
     const bool same = a_svg != nullptr && size == a_size;
     a_svg = svg;
     a_image = QImage();
@@ -1619,6 +1645,7 @@ struct ImageDoc::Picture {
     bool resolutionSaid = false;   // the file says how large its pixels are
     std::unique_ptr<QSvgRenderer> svg;
     QString svgFile;
+    QByteArray svgHash;
 };
 
 ImageDoc::ImageDoc(QucsApp* app, const QString& name) : QFrame(), QucsDoc(app, name)
@@ -1979,7 +2006,10 @@ bool ImageDoc::read(const QString& path, Picture* into, QString* why)
         into->format = suffix;
         into->size = qucs_s::image::svgSize(*svg);
         into->svg = std::move(svg);
-        into->svgFile = path;   // (read again by the threads its tiles are drawn on)
+        // (Read again by the threads its tiles are drawn on - this file,
+        //  as it is now, and no other.)
+        into->svgFile = path;
+        into->svgHash = qucs_s::image::ImageView::fileHash(path);
         return true;
     }
 
@@ -2066,7 +2096,7 @@ void ImageDoc::show(Picture& picture, bool keepView)
     a_svg = std::move(picture.svg);
     if (a_svg != nullptr) {
         a_frame = 0;
-        a_view->setSvg(a_svg.get(), picture.size, picture.svgFile);
+        a_view->setSvg(a_svg.get(), picture.size, picture.svgFile, picture.svgHash);
         // (An animated one is drawn again as it goes.)
         connect(a_svg.get(), &QSvgRenderer::repaintNeeded, a_view, &ImageView::refresh);
     } else {
@@ -2120,6 +2150,8 @@ bool ImageDoc::reload()
 
 void ImageDoc::showProblem(const QString& text)
 {
+    // (Its file refused: no thread reads it again.)
+    a_view->stopTileThreads();
     a_problem = text;
     a_problemLabel->setText(text);
     a_playTimer->stop();
