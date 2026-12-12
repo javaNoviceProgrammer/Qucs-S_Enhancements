@@ -1243,9 +1243,10 @@ QList<NodeKind> makeKinds()
                 "needed at rest too. A turbulent flow's (k-ε) mean velocity, its eddies conducting too, k + Cp µt/Prt (ht.kt): on "
                 "its walls ht.T its fluid's at δw, as its velocity is, the wall's own beyond the thermal law of the wall "
                 "(Jayatilleke's), hw = ρ Cp uτ/T+ (ht.hw) - a Temperature there held beyond it, a Heat Flux's h in series with "
-                "it, a heat flux given there taken in (the wall's own temperature ht.T + q/ht.hw). A pipe's Nusselt number "
-                "Gnielinski's within 3 %. A solid beyond such a wall in the same heat transfer is not taken: give the wall's "
-                "Temperature or Heat Flux.")});
+                "it, a heat flux given there taken in (the wall's own temperature ht.T + q/ht.hw). A solid beyond such a wall "
+                "in the same heat transfer conducts to the wall's own temperature: the fluid's nodes on it twins of the "
+                "solid's, the two hw apart (ht.T on the solid's side the wall's). A pipe's Nusselt number Gnielinski's within "
+                "3 %, a steel tube's round it too.")});
     }
     add({QStringLiteral("heat/init"), tr("Initial Values"), QStringLiteral("ht"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), spatial(QStringLiteral("T0"), tr("Temperature T"), QStringLiteral("K"), QStringLiteral("293.15[K]"),

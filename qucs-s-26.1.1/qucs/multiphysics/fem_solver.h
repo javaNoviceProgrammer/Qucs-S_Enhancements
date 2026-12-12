@@ -117,6 +117,11 @@ struct Field {
     /// a wall.
     std::shared_ptr<const std::vector<char>> wallBoundaries;
     std::shared_ptr<const std::vector<double>> wallCells;
+    /// A field of one component with two values at some nodes (a heat
+    /// transfer's turbulent wall with a solid beyond it: its fluid's side
+    /// twins of the solid's): by triangle and its element's dof, the index
+    /// in values of the value it takes (-1: its dof's own). Null: none.
+    std::shared_ptr<const std::vector<int>> twins;
     /// Where its mesh was when it was solved - an electrostatics whose
     /// solid's Electrostatic Force moves its gap: by degree of freedom of
     /// its space, x's then y's (m), from the mesh as it is. Its gradient

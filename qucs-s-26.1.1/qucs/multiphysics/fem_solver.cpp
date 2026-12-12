@@ -2414,10 +2414,14 @@ void PointEvaluator::component(int f, int comp, double& u, double& gx, double& g
             const Space::Map m = sp.map(a_t, a_xi, a_eta);
             const int* dofs = sp.dofs(a_t);
             const std::size_t n = std::size_t(sp.size());
+            // (A node with two values: the one its triangle takes.)
+            const int* twins = field.twins && field.count() == 1 ? &(*field.twins)[std::size_t(a_t) * std::size_t(sp.perElement())] : nullptr;
             for (int k = 0; k < std::min(int(std::size(c.u)), field.count()); ++k) {
                 double uu = 0, rx = 0, ry = 0;
                 for (int i = 0; i < s.count; ++i) {
-                    const double v = field.values[std::size_t(k) * n + std::size_t(dofs[i])];
+                    const double v = twins && twins[i] >= 0 && std::size_t(twins[i]) < field.values.size()
+                                         ? field.values[std::size_t(twins[i])]
+                                         : field.values[std::size_t(k) * n + std::size_t(dofs[i])];
                     uu += s.n[i] * v;
                     rx += s.dxi[i] * v;
                     ry += s.deta[i] * v;
