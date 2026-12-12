@@ -3218,7 +3218,7 @@ QList<NodeKind> makeKinds()
                  tr("Where its domains meet an insulator of the physics (an oxide): a wall - √n nought at the interface, an infinite "
                     "barrier's (as Schrödinger-Poisson's states have it); a barrier - ∂√n/∂n = -√n/δ, the carriers' wave decaying into "
                     "it, δ = ħ/√(2 m_ins ΔE) (silicon's electrons into SiO2, 3.1 eV and 0.5 m0: 0.16 nm); free - ∂√n/∂n = 0. "
-                    "Elsewhere its edges are free, its ohmic contacts classical (Λ = 0)")),
+                    "Elsewhere its edges are free, its contacts - ohmic and Schottky - classical (Λ = 0)")),
           shownIf(expr(QStringLiteral("deltan"), tr("Electrons' decay length δ"), QStringLiteral("m"), QStringLiteral("0.16[nm]")),
                   QStringLiteral("insulators=barrier&electrons=true")),
           shownIf(expr(QStringLiteral("deltap"), tr("Holes' decay length δ"), QStringLiteral("m"), QStringLiteral("0.12[nm]")),

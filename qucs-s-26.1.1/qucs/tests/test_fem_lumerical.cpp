@@ -425,6 +425,16 @@ private slots:
         QCOMPARE(solver->text(QStringLiteral("simulation region")), region->name());
         QCOMPARE(region->number(QStringLiteral("dimension")), 2.0);
         QVERIFY(near(region->number(QStringLiteral("x span")), 10.2e-6, 1e-9));   // (the strips with it)
+        // A density gradient: not taken, said.
+        Model dg = m;
+        Node feature = dg.make(QStringLiteral("semiconductor/densitygradient"));
+        feature.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("all"), true}});
+        dg.add(QStringLiteral("semi"), feature);
+        const LumericalScript t = exported(dg, QStringLiteral("lumericalcharge"));
+        QVERIFY2(t.error.isEmpty(), qPrintable(t.error));
+        const QString notes = t.notes.join(QLatin1Char('\n'));
+        QVERIFY2(notes.contains(QLatin1String("not taken - set them there: ")) && notes.contains(QLatin1String("Density Gradient")), qPrintable(notes));
+        QVERIFY2(!s.notes.join(QLatin1Char('\n')).contains(QLatin1String("Density Gradient")), qPrintable(s.notes.join(QLatin1Char('\n'))));
     }
 
     // The script made a model again (its strips left out, each contact on

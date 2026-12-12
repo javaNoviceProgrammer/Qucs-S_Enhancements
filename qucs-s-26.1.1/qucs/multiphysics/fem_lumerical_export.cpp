@@ -1706,7 +1706,7 @@ LumericalScript exportCharge(const Model& model, const Node& node, const QString
     for (const Node& f : phys->children) {
         if (!f.enabled) continue;
         static const QStringList notTaken = {QStringLiteral("semiconductor/impact"), QStringLiteral("semiconductor/btbt"), QStringLiteral("semiconductor/quantum"),
-                                             QStringLiteral("semiconductor/optical"), QStringLiteral("semiconductor/charge"),
+                                             QStringLiteral("semiconductor/densitygradient"), QStringLiteral("semiconductor/optical"), QStringLiteral("semiconductor/charge"),
                                              QStringLiteral("semiconductor/polarization"), QStringLiteral("semiconductor/fn"), QStringLiteral("semiconductor/traps")};
         const QString kind = f.kind() ? f.kind()->title : f.type;
         const QString named = f.name() == kind ? kind : tr("%1 (%2)").arg(f.name(), kind);

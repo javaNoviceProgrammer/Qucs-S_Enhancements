@@ -1849,7 +1849,7 @@ private slots:
 
     void densityGradientAtAWall()
     {
-        // n-type silicon (1e15 cm⁻³) under an oxide with nothing on it, at
+        // n-type silicon (1e13 cm⁻³) under an oxide with nothing on it, at
         // rest - its bands flat -, solved on a line (0.05 nm), its
         // electrons' density gradient (γ 1, m0): held off the oxide over
         // L = √(2b/Vt), 2b = ħ²/(6 q m0) (0.70 nm). Exact, of 2b (√n)'' =
@@ -1880,7 +1880,7 @@ private slots:
             }
             s0 = 0.5 * (a + c);
         }
-        for (const QString insulators : {QStringLiteral("wall"), QStringLiteral("barrier"), QStringLiteral("free")}) {
+        for (const QString& insulators : {QStringLiteral("wall"), QStringLiteral("barrier"), QStringLiteral("free")}) {
             const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
       "components": [{"unit": "um",
         "geometry": [{"type": "rectangle", "name": "si", "position": ["0", "-0.06"], "size": ["0.01", "0.06"]},
@@ -1935,7 +1935,8 @@ private slots:
         // of valleys) and its holes at -2.5 V, n-type (heavy and light,
         // 0.49 and 0.16 m0) - a density gradient of its defaults (γ 5 and
         // 2.6, the density of states' masses) the states' carriers per area
-        // to 1.5 % and their centroid to 5 %, both fewer than classically
+        // to 1.5 % and their centroid to 2.5 % (1.3 % and 0.3 %; γ 4, -4 %),
+        // both fewer than classically
         // and farther out; at rest its quasi-Fermi level flat with the
         // quantum potential in its band; at rest in a few turns (the
         // set-up's own walk to its voltages first, then the step's).
@@ -1986,6 +1987,13 @@ private slots:
                     for (const QString& line : s.log)
                         if (const QRegularExpressionMatch mt = in.match(line); mt.hasMatch()) turns = mt.captured(1).toInt();
                     QVERIFY2(turns >= 1 && turns <= 15, qPrintable(s.log.join(QLatin1String("; "))));
+                    // (From the classical carriers in 7 and 8 turns - 11
+                    // were its depleted nodes' moves counted too.)
+                    static const QRegularExpression walk(QStringLiteral("density gradient at rest from the classical carriers in (\\d+) turns"));
+                    int walked = 0;
+                    for (const QString& line : s.log)
+                        if (const QRegularExpressionMatch mt = walk.match(line); mt.hasMatch()) walked = mt.captured(1).toInt();
+                    QVERIFY2(walked >= 2 && walked <= 9, qPrintable(s.log.join(QLatin1String("; "))));
                     const QString level = holes ? QStringLiteral("semi.Efp") : QStringLiteral("semi.Efn");
                     const double top = at(level, -0.0002), down = at(level, -0.015);
                     QVERIFY2(std::abs(top - down) < 1e-6 * Q, qPrintable(QStringLiteral("%1 %2 and %3 eV").arg(level).arg(top / Q).arg(down / Q)));
@@ -1993,9 +2001,81 @@ private slots:
             }
             const QString all = what + QStringLiteral(": ") + said.join(QLatin1String("; "));
             QVERIFY2(std::abs(sheet[2] / sheet[1] - 1) < 0.015, qPrintable(all));
-            QVERIFY2(std::abs(centroid[2] / centroid[1] - 1) < 0.05, qPrintable(all));
+            QVERIFY2(std::abs(centroid[2] / centroid[1] - 1) < 0.025, qPrintable(all));
             QVERIFY2(sheet[2] < 0.97 * sheet[0] && centroid[2] > 1.5 * centroid[0], qPrintable(all));
         }
+    }
+
+    void densityGradientSwept()
+    {
+        // The MOS capacitor's electrons swept from 1.5 V to 2 V: its second
+        // point started from the first's quantum potentials, at rest in a
+        // few turns - 4: more than one, Anderson's mixing at work (6
+        // without) - and the same as 2 V solved alone to 1e-4 (3.9e-5).
+        const QString dg = QStringLiteral(R"(, {"type": "densitygradient", "holes": false, "selection": {"only": ["bulk", "surface"]}})");
+        auto sheetOf = [](const Solution& s) {
+            const Locator locator(s.mesh());
+            const int k = 2000;
+            double sum = 0;
+            for (int j = 0; j < k; ++j) sum += evaluateAt(s, locator, QStringLiteral("semi.n"), QPointF(0.002, -(j + 0.5) * 0.02 / k)).value_or(NAN) * 0.02e-6 / k;
+            return sum;
+        };
+        auto turnsOf = [](const Solution& s) {
+            static const QRegularExpression in(QStringLiteral("density gradient at rest in (\\d+) turns"));
+            QList<int> turns;
+            for (const QString& line : s.log)
+                if (const QRegularExpressionMatch mt = in.match(line); mt.hasMatch()) turns << mt.captured(1).toInt();
+            return turns;
+        };
+        const Run swept = run(modelOf(mosCapacitor(dg, QStringLiteral(R"({"type": "sweep", "parameters": [["Vg", "1.5, 2", "V"]]}, {"type": "stationary"})"),
+                                                   QStringLiteral("0.004"), QStringLiteral("0.0002"))));
+        QVERIFY2(swept.error.isEmpty(), qPrintable(swept.error));
+        QCOMPARE(int(swept.study.solutions.size()), 2);
+        QByteArray json = mosCapacitor(dg, QStringLiteral(R"({"type": "stationary"})"), QStringLiteral("0.004"), QStringLiteral("0.0002"));
+        json.replace(R"("expression": "0[V]")", R"("expression": "2[V]")");
+        const Run alone = run(modelOf(json));
+        QVERIFY2(alone.error.isEmpty(), qPrintable(alone.error));
+        const double a = sheetOf(*swept.study.solutions.back()), b = sheetOf(*alone.study.solutions.front());
+        const QList<int> turns = turnsOf(*swept.study.solutions.back());
+        QStringList words;
+        for (int t : turns) words << QString::number(t);
+        const QString said = QStringLiteral("swept %1 cm⁻², alone %2 (%3); its turns %4").arg(a * 1e-4).arg(b * 1e-4).arg(a / b - 1).arg(words.join(QLatin1String(", ")));
+        QVERIFY2(std::abs(a / b - 1) < 1e-4, qPrintable(said));
+        QVERIFY2(!turns.isEmpty() && turns.back() >= 2 && turns.back() <= 5, qPrintable(said));
+    }
+
+    void densityGradientAtASchottkyContact()
+    {
+        // n-type silicon (1e17 cm⁻³) on a line, a Schottky contact (0.6 eV)
+        // at its top, at rest: its electrons' density gradient classical at
+        // the contact (Λ nought, as at an ohmic one) - the electrons there
+        // the classical ones, though depleted beside it.
+        auto line = [](const QString& dg) {
+            return modelOf(QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "um",
+        "geometry": [{"type": "rectangle", "name": "si", "position": ["0", "-0.1"], "size": ["0.01", "0.1"]}],
+        "materials": [{"material": "Silicon", "selection": {"only": ["si"]}}],
+        "physics": [{"type": "semiconductor", "tag": "semi", "space": "1d", "axis": "y", "h1d": "0.05[nm]", "features": [
+          {"type": "doping", "dopant": "donor", "N0": "1e17[1/cm^3]", "selection": {"only": ["si"]}},
+          {"type": "ohmic", "name": "b", "V0": "0[V]", "selection": {"of": ["si"], "side": "bottom"}},
+          {"type": "schottky", "name": "a", "V0": "0[V]", "phiB": "0.6[eV]", "selection": {"of": ["si"], "side": "top"}} %1]}],
+        "mesh": {"size": "normal"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+                                 .arg(dg)
+                                 .toUtf8());
+        };
+        const Run classical = run(line(QString()));
+        QVERIFY2(classical.error.isEmpty(), qPrintable(classical.error));
+        const Run quantum = run(line(QStringLiteral(R"(, {"type": "densitygradient", "holes": false, "gamman": "1", "mn": "1", "selection": {"only": ["si"]}})")));
+        QVERIFY2(quantum.error.isEmpty(), qPrintable(quantum.error));
+        auto n = [](const Run& r, double y) {
+            const Solution& s = *r.study.solutions.front();
+            return evaluateAt(s, Locator(s.mesh()), QStringLiteral("semi.n"), QPointF(0.005, y)).value_or(NAN);
+        };
+        const QString said = QStringLiteral("at the contact %1 against classically %2; 2 nm in %3 against %4")
+                                 .arg(n(quantum, -1e-7)).arg(n(classical, -1e-7)).arg(n(quantum, -0.002)).arg(n(classical, -0.002));
+        QVERIFY2(std::abs(n(quantum, -1e-7) / n(classical, -1e-7) - 1) < 1e-3, qPrintable(said));
+        QVERIFY2(std::abs(n(quantum, -0.002) / n(classical, -0.002) - 1) > 1e-2, qPrintable(said));
     }
 
     void densityGradientUnderBias()
@@ -2067,7 +2147,7 @@ private slots:
         few.replace(QStringLiteral(R"("holes": false)"), QStringLiteral(R"("holes": false, "dgiterations": 1)"));
         const Run cut = run(bar(few, atRest));
         const QString words = cut.error + cut.study.warnings.join(QLatin1String("; "));
-QVERIFY2(words.contains(QLatin1String("its density gradient did not converge in 1 turns")), qPrintable(words));
+        QVERIFY2(words.contains(QLatin1String("its density gradient did not converge in 1 turns")), qPrintable(words));
     }
 
     void densityGradientRefused()
@@ -2109,6 +2189,9 @@ QVERIFY2(words.contains(QLatin1String("its density gradient did not converge in 
         // (Two: their own γ by domain, the rest shared.)
         const QString two = refused(QStringLiteral(R"(, "selection": {"only": ["a"]}}, {"type": "densitygradient", "gamman": "3", "selection": {"only": ["b"]})"));
         QVERIFY2(!two.contains(QLatin1String("Density Gradient")), qPrintable(two));
+        // (Their tolerance a number: 1e-4 and 0.0001 the same.)
+        const QString same = refused(QStringLiteral(R"(, "dgtolerance": "1e-4", "selection": {"only": ["a"]}}, {"type": "densitygradient", "dgtolerance": "0.0001", "selection": {"only": ["b"]})"));
+        QVERIFY2(!same.contains(QLatin1String("Density Gradient")), qPrintable(same));
         const QString apart = refused(QStringLiteral(R"(, "selection": {"only": ["a"]}}, {"type": "densitygradient", "insulators": "free", "selection": {"only": ["b"]})"));
         QVERIFY2(apart.contains(QLatin1String("its insulators, tolerance and iterations another Density Gradient's")), qPrintable(apart));
         const QString lengths = refused(QStringLiteral(R"(, "insulators": "barrier", "selection": {"only": ["a"]}}, {"type": "densitygradient", "insulators": "barrier", "deltan": "0.2[nm]", "selection": {"only": ["b"]})"));
