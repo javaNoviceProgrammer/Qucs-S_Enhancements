@@ -756,6 +756,8 @@ private slots:
             QCOMPARE(d.Graphs.size(), 2);
             QVERIFY(d.Graphs.at(1)->hidden && !d.Graphs.at(0)->hidden);
             QCOMPARE(d.Graphs.at(1)->valuePart, Graph::ValuePart::Magnitude);   // (its part kept)
+            const auto top = [&] { return QString::number(d.yAxis.max); };
+            QVERIFY2(d.yAxis.max < 2, qPrintable(top()));   // the axes of v(out) alone
             // Selected again: the box says so; a part shows it again, as that.
             select(0);
             select(1);
@@ -765,6 +767,16 @@ private slots:
             QMetaObject::invokeMethod(dialog, "slotApply");
             QVERIFY(!d.Graphs.at(1)->hidden);
             QCOMPARE(d.Graphs.at(1)->valuePart, Graph::ValuePart::Magnitude);
+            // The axes of both again; hidden again, of v(out) alone.
+            QVERIFY2(d.yAxis.max >= 6, qPrintable(top()));
+            select(1);
+            choose(6);
+            QMetaObject::invokeMethod(dialog, "slotApply");
+            QVERIFY(d.Graphs.at(1)->hidden);
+            QVERIFY2(d.yAxis.max < 2, qPrintable(top()));
+            select(1);
+            choose(int(Graph::ValuePart::Magnitude));
+            QMetaObject::invokeMethod(dialog, "slotApply");
             dialog->close();
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             // In the diagram: the axes' limits and the legend of those shown.
@@ -782,6 +794,17 @@ private slots:
             qInfo("the y axis's top with sw shown %g, hidden %g; the legend %g and %g high", both, d.yAxis.max, legendBoth, d.legendRect(fm).height());
             QVERIFY2(both >= 6 && d.yAxis.max < 2, qPrintable(QStringLiteral("%1 %2").arg(both).arg(d.yAxis.max)));
             QVERIFY(d.legendRect(fm).height() < legendBoth);
+            // Its data read already: loadGraphData lays the diagram out again
+            // when only the hidden set changed. (Apply and edit_trace read
+            // the data again; a path that only hides would keep the axes.)
+            d.loadGraphData(folder + "/amp.dat");
+            QVERIFY2(d.yAxis.max < 2, qPrintable(top()));
+            sw->hidden = false;
+            d.loadGraphData(folder + "/amp.dat");
+            QVERIFY2(d.yAxis.max >= 6, qPrintable(top()));
+            sw->hidden = true;
+            d.loadGraphData(folder + "/amp.dat");
+            QVERIFY2(d.yAxis.max < 2, qPrintable(top()));
             // Through the file: hidden, its part and no ghost.
             Graph back(&d, QString());
             QVERIFY(back.load(sw->save().trimmed()));
