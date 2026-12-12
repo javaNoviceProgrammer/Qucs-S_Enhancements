@@ -722,6 +722,19 @@ private slots:
         };
         QVERIFY(redNear(4.5e-3, 4.5) > 0);   // beyond: red
         QCOMPARE(redNear(3.5e-3, 3.5), 0);   // within: its colour
+        // A limit taken away with no layout since: its violation, kept from
+        // the last layout, names a limit past the list's end - left out of
+        // the answer. (It was read past the end: a crash.)
+        {
+            const QList<lm::Limit> both = d->limits;
+            d->limits.removeLast();
+            QCOMPARE(d->violations().size(), 2);
+            const QJsonObject o = json(call("get_schematic", {})).value("diagrams").toArray().first().toObject();
+            const QJsonArray kept = o.value("verdict").toObject().value("beyond").toArray();
+            QCOMPARE(kept.size(), 1);
+            QCOMPARE(kept.at(0).toObject().value("limit").toInt(), 1);
+            d->limits = both;
+        }
         // Replaced, and cleared.
         r = call("edit_diagram", {{"limits", QJsonArray{QJsonObject{{"upper", 10}}}}});
         QVERIFY(json(r).value("verdict").toObject().value("pass").toBool());

@@ -1781,6 +1781,10 @@ void insertLimits(QJsonObject* o, const Diagram* d)
     if (!data) return;
     QJsonArray beyond;
     for (const qucs_s::limits::Violation& v : d->violations()) {
+        // (Kept from the last layout: a limit taken away since is left out,
+        // as the schematic's check leaves it - it was read past the list's
+        // end.)
+        if (v.limit < 0 || v.limit >= d->limits.size()) continue;
         const Graph* g = d->Graphs.value(v.graph);
         const qucs_s::limits::Limit& l = d->limits.at(v.limit);
         QJsonObject vo{{QStringLiteral("trace"), v.graph + 1},
