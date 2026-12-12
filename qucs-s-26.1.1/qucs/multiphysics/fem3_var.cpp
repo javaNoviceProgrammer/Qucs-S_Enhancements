@@ -343,6 +343,8 @@ bool readWave25Settings(const Model& model, const Node& physics, const Topology3
     st = Wave25Settings();
     st.tm = physics.text(QStringLiteral("polarization")) == QLatin1String("tm");
     st.plain = physics.text(QStringLiteral("method")) == QLatin1String("plain");
+    st.bulkCladding = physics.text(QStringLiteral("cladding")) != QLatin1String("variational");
+    st.force = physics.flag(QStringLiteral("force"));
     st.order = physics.text(QStringLiteral("order")) == QLatin1String("1") ? 1 : 2;
     auto number = [&](const Node& n, const QString& key, double fallback, const QString& what) {
         const QString text = n.text(key).trimmed();
@@ -593,6 +595,8 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
     r.nRef = ref.neff();
     // Each class's ε and µ in the plan.
     std::vector<cd> classEps(std::size_t(r.classes)), classMu(std::size_t(r.classes), 1.0);
+    // (A class taken as its bulk: its variational N², said beside it.)
+    std::vector<cd> variational(std::size_t(r.classes), NaN);
     r.classIndex.assign(std::size_t(r.classes), 0.0);
     for (int c = 0; c < r.classes; ++c) {
         const SlabColumn& col = columns[std::size_t(c)];
@@ -607,7 +611,7 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
             // (A slab of no solid in this column where the reference has
             // one: taken as the reference's, nothing to add - said where its
             // mode is.)
-            cd sumE = 0, A = 0, B = 0, C = 0;
+            cd sumE = 0, sumOwn = 0, A = 0, B = 0, C = 0;
             double voidShare = 0;
             for (int k = 0; k < S; ++k) {
                 const cd I0 = ref.I0[std::size_t(k)], I1 = ref.I1[std::size_t(k)];
@@ -615,8 +619,9 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
                 const cd eps = solid ? col.eps[std::size_t(k)] : rc.eps[std::size_t(k)];
                 if (!solid && rc.solid[std::size_t(k)]) voidShare += std::abs(I0);
                 C += I0;
-                if (!rc.solid[std::size_t(k)]) continue;
+                if (!rc.solid[std::size_t(k)]) continue;   // (X nought there)
                 sumE += (eps - rc.eps[std::size_t(k)].real()) * I0;
+                sumOwn += eps * I0;
                 A += I0 / eps;
                 B += I1 / eps;
             }
@@ -629,12 +634,25 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
                 classMu[std::size_t(c)] = 1.0 - B / (k0 * k0 * C);
             } else
                 classEps[std::size_t(c)] = ref.beta2 / (k0 * k0) + sumE / C;
+            // A column guiding no slab mode of its own - the light there
+            // the cladding's, not a guide's -, its cladding bulk: its own ε
+            // weighed by the reference's mode, the variational form without
+            // its X'² term (slab-TM: µ 1). Variational, a silicon wire's
+            // oxide takes n_r² less (ε_Si - ε_ox) Γ, near nought (0.036 at
+            // 1500 nm, below it past some 1570 nm): its plan nearly ε = 0,
+            // the field reaching its PMLs evanescent, which they give back
+            // power from - a junction's spectrum resonating, its ports
+            // carrying out more power than is fed.
+            if (settings.bulkCladding && r.classOwn[std::size_t(c)] == cd(0)) {
+                variational[std::size_t(c)] = classEps[std::size_t(c)] * classMu[std::size_t(c)];
+                if (settings.tm) classMu[std::size_t(c)] = 1.0;
+                else classEps[std::size_t(c)] = sumOwn / C;
+            }
         }
-        // (Below nought is allowed: a high-contrast stack's cladding weighed
-        // by its core's mode - silicon's - takes N² near or below nought,
-        // a region where the plan's field dies as in a metal (Hammer and
-        // Ivanova found the method sound there). At nought itself the
-        // plan's problem has no 1/ε.)
+        // (Below nought is allowed, forced: a high-contrast stack's cladding
+        // weighed by its core's mode - silicon's - takes N² near or below
+        // nought, a region where the plan's field dies as in a metal. At
+        // nought itself the plan's problem has no 1/ε.)
         if (std::abs(classEps[std::size_t(c)]) < 1e-9 || std::abs(classMu[std::size_t(c)]) < 1e-9) {
             *error = tr("plan domains %1: the variational %2 is nought at %3 - the plan's problem undefined there: take a wavelength a "
                         "little to one side")
@@ -643,7 +661,19 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
                          .arg(formatQuantity(lambda, Dim::length()));
             return false;
         }
-        r.classIndex[std::size_t(c)] = std::sqrt(classEps[std::size_t(c)] * classMu[std::size_t(c)]);
+        // Near it - under 1 % of n_r², a plan contrast past 100 to 1 -
+        // refused unless forced: the plan's medium there nearly ε = 0.
+        const cd n2 = classEps[std::size_t(c)] * classMu[std::size_t(c)];
+        if (!settings.force && std::abs(n2) < 0.01 * std::abs(ref.beta2) / (k0 * k0)) {
+            const bool bulkWould = !settings.plain && !settings.bulkCladding && r.classOwn[std::size_t(c)] == cd(0);
+            *error = tr("plan domains %1: the plan's N² %2 at %3, near nought (under 1 % of the reference's n_r² %4) - the plan's medium there "
+                        "nearly ε = 0, resonating where the device does not, its PMLs giving out power: %5, or force it")
+                         .arg(domainsOfClass(c).join(QLatin1String(", ")), shownIndex(n2), formatQuantity(lambda, Dim::length()),
+                              shownIndex(ref.beta2 / (k0 * k0)),
+                              bulkWould ? tr("take its cladding bulk (they guide no slab mode of their own)") : tr("take another reference column"));
+            return false;
+        }
+        r.classIndex[std::size_t(c)] = std::sqrt(n2);
     }
     r.epsilon.resize(static_cast<std::size_t>(P));
     r.mu.resize(static_cast<std::size_t>(P));
@@ -670,11 +700,15 @@ bool reducePlan(const Model& model, const ParameterScope& parameters, const Topo
     for (int c = 0; c < r.classes; ++c) {
         const QString ownText = r.classOwn[std::size_t(c)] == cd(0) ? tr("none") : shownIndex(r.classOwn[std::size_t(c)]);
         const cd n2 = classEps[std::size_t(c)] * classMu[std::size_t(c)];
+        const cd var = variational[std::size_t(c)];
+        const QString how = std::isfinite(var.real())
+                                ? tr(" (its bulk: its own ε weighed by the reference's mode; variational %1)").arg(shownIndex(var))
+                                : n2.real() < 0 ? tr(" (below nought: the plan's field dies there, as in a metal)") : QString();
         r.log << tr("Column class %1 (plan domains %2, %3 % of the plan): N² %4%5, its own slab index %6")
                      .arg(c + 1)
                      .arg(domainsOfClass(c).join(QLatin1String(", ")))
                      .arg(planArea > 0 ? 100 * r.classArea[std::size_t(c)] / planArea : 0.0, 0, 'f', 1)
-                     .arg(shownIndex(n2), n2.real() < 0 ? tr(" (below nought: the plan's field dies there, as in a metal)") : QString(), ownText);
+                     .arg(shownIndex(n2), how, ownText);
         if (!settings.plain && r.classOwn[std::size_t(c)] != cd(0) && std::abs(r.classOwn[std::size_t(c)] - r.classIndex[std::size_t(c)]) > 0.3)
             r.warnings << tr("plan domains %1: N %2 against their own slab index %3 - the variational form doing most of the work here, "
                              "where a 3D check matters most")
@@ -892,29 +926,44 @@ std::optional<CrossSection> fullWaveCut(const Topology3& topology, const std::ve
 
 } // namespace
 
-QString powerGained(const std::vector<EmeResult>& results, double tolerance)
+std::vector<std::pair<int, double>> powerGainedAt(const std::vector<EmeResult>& results, double tolerance)
 {
-    int over = 0;
-    double worst = 0, worstLambda = 0;
-    for (const EmeResult& e : results) {
+    std::vector<std::pair<int, double>> out;
+    for (int w = 0; w < int(results.size()); ++w) {
+        const EmeResult& e = results[std::size_t(w)];
         // (A wavelength counted once, by its largest fed column.)
         double most = 0;
         for (int j = 0; j < int(e.S.cols()); ++j) {
-            double out = 0;
-            for (int i = 0; i < int(e.S.rows()); ++i) out += std::norm(e.S(i, j));
-            if (std::isfinite(out)) most = std::max(most, out);  // (NaN, infinity: no balance to say)
+            double carried = 0;
+            for (int i = 0; i < int(e.S.rows()); ++i) carried += std::norm(e.S(i, j));
+            if (std::isfinite(carried)) most = std::max(most, carried);  // (NaN, infinity: no balance to say)
         }
-        if (!(most > 1 + tolerance)) continue;
-        if (most > worst) worst = most, worstLambda = e.frequency > 0 ? C0 / e.frequency : 0;
-        ++over;
+        if (most > 1 + tolerance) out.push_back({w, most});
     }
-    if (over == 0) return {};
-    return tr("at %1 of the %2 wavelengths the ports carry out more power than is fed (most: %3 times, at %4) - no field of the device, "
-              "whose materials have no gain")
-        .arg(over)
+    return out;
+}
+
+QString powerGained(const std::vector<EmeResult>& results, double tolerance)
+{
+    const std::vector<std::pair<int, double>> over = powerGainedAt(results, tolerance);
+    if (over.empty()) return {};
+    auto lambdaOf = [&](int w) {
+        const double f = results[std::size_t(w)].frequency;
+        return formatQuantity(f > 0 ? C0 / f : 0, Dim::length());
+    };
+    // Each said, in the order solved; the most apart.
+    std::size_t worst = 0;
+    QStringList each;
+    for (std::size_t k = 0; k < over.size(); ++k) {
+        if (over[k].second > over[worst].second) worst = k;
+        each << tr("%1 %2").arg(lambdaOf(over[k].first)).arg(over[k].second, 0, 'f', 3);
+    }
+    return tr("at %1 of the %2 wavelengths the ports carry out more power than is fed (most: %3 times, at %4; each: %5) - no field of the "
+              "device, whose materials have no gain")
+        .arg(over.size())
         .arg(results.size())
-        .arg(worst, 0, 'f', 3)
-        .arg(formatQuantity(worstLambda, Dim::length()));
+        .arg(over[worst].second, 0, 'f', 3)
+        .arg(lambdaOf(over[worst].first), each.join(QLatin1String(", ")));
 }
 
 Wave25Run solveWave25(const Model& model, std::shared_ptr<ParameterScope> parameters, const Topology3& topology, const Wave25Settings& settings,

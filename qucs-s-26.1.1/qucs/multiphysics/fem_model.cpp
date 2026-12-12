@@ -2455,10 +2455,21 @@ QList<NodeKind> makeKinds()
           choice(QStringLiteral("method"), tr("Effective index"), {QStringLiteral("variational"), QStringLiteral("plain")},
                  {tr("Variational: each column weighed by the reference column's mode"), tr("Plain: each column's own slab index")},
                  QStringLiteral("variational"),
-                 tr("Variational (Hammer and Ivanova 2009): defined for every column - a silicon wire's cladding near or below nought, "
-                    "its field dying there. Plain: kept for comparison with the literature; a column that guides no slab mode of its own "
-                    "(a wire's oxide) has no plain index. A 500 by 220 nm silicon wire's TE0 at 1550 nm: 2.39 by the one, some 2.49 by "
-                    "the other, 2.44 in 3D")),
+                 tr("Variational (Hammer and Ivanova 2009): defined for every column. Plain: kept for comparison with the literature; a "
+                    "column that guides no slab mode of its own (a wire's oxide) has no plain index. A 500 by 220 nm silicon wire's TE0 at "
+                    "1550 nm: 2.39 by the one (its cladding variational; 2.49 bulk), some 2.49 by the other, 2.44 in 3D")),
+          shownIf(choice(QStringLiteral("cladding"), tr("Cladding"), {QStringLiteral("bulk"), QStringLiteral("variational")},
+                         {tr("Bulk: its own ε weighed by the reference column's mode"), tr("Variational: as every other column")},
+                         QStringLiteral("bulk"),
+                         tr("A column that guides no slab mode of its own (a wire's oxide). Variational, a silicon wire's oxide takes N² near "
+                            "nought - 0.036 at 1500 nm, below it past some 1570 nm: the plan's cladding nearly ε = 0, its spectrum "
+                            "resonating where the device does not and its PMLs giving out power. Bulk: its N² its own ε weighed by the "
+                            "reference's mode, the variational form without its X'² term (slab-TM: µ 1) - the oxide's own 2.085; the "
+                            "variational kept for low-contrast stacks, where it holds")),
+                  QStringLiteral("method=variational")),
+          flag(QStringLiteral("force"), tr("Solve near ε = 0"), false,
+               tr("A plan whose N² comes near nought - under 1 % of the reference column's n_r² - is refused: its medium there nearly "
+                  "ε = 0, resonating where the device does not. On: solved all the same, said")),
           choice(QStringLiteral("reference"), tr("Reference column"), {QStringLiteral("auto"), QStringLiteral("point")},
                  {tr("The fed port's core"), tr("At a point of the plan")}, QStringLiteral("auto"),
                  tr("The column whose slab mode X(z) the others are weighed by: the fed port's most guiding column, or the one at a point")),
@@ -2478,7 +2489,9 @@ QList<NodeKind> makeKinds()
             "effective-index method (Hammer and Ivanova, Opt. Quantum Electron. 41, 267 (2009); what varFDTD solves): the reference "
             "column's fundamental slab mode X(z) found along z, each column of the plan weighed by it into the permittivity N² of a 2D "
             "problem in the plan (slab-TM: its permeability too), which the plane's frequency-domain wave solver solves - Hz for "
-            "slab-TE, Ez for slab-TM; each wavelength's N² its own (the slab's dispersion). Its ports, PMLs and walls take the full "
+            "slab-TE, Ez for slab-TM; each wavelength's N² its own (the slab's dispersion); a column that guides no slab mode of its own "
+            "(a wire's oxide) its own ε weighed by the reference's mode, as its Cladding says - its variational N² near nought for "
+            "silicon. Its ports, PMLs and walls take the full "
             "wave's selections, so one model holds both, a study's Physics choosing; its globals the full wave's names with its own tag: "
             "ewv.S21, ewv.S21dB, ewv.R, ewv.T, ewv.L; its field (ewv.normE...) the method's - slab-TE E = X(z) E(x, y); slab-TM H = X(z) "
             "H(x, y), its E across the layers jumping as the device's ε does; a lossy stack's loss each column's own. What it does not capture: radiation "
