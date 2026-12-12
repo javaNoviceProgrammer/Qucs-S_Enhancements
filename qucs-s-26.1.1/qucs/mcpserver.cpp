@@ -38,6 +38,18 @@ QJsonObject failure(const QJsonValue& id, int code, const QString& text)
             {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), code}, {QStringLiteral("message"), text}}}};
 }
 
+// The protocol's version the server answers with: the client's, if it is
+// one the server knows; else the latest it knows (MCP: "another protocol
+// version it supports"). (Any was given back - "1999-01-01" too, a text
+// of a version none has.)
+QString protocolVersionFor(const QJsonValue& asked)
+{
+    static const QStringList known{QStringLiteral("2024-11-05"), QStringLiteral("2025-03-26"), QStringLiteral("2025-06-18"),
+                                   QStringLiteral("2025-11-25")};
+    const QString version = asked.toString();
+    return known.contains(version) ? version : known.last();
+}
+
 QString idKey(const QJsonValue& id)
 {
     return id.isString() ? id.toString() : QString::number(id.toDouble(), 'g', 17);
@@ -93,17 +105,21 @@ bool cuttable(const QJsonValue& v)
     return v.isArray() || v.isObject() || (v.isString() && v.toString().size() > 60);
 }
 
-void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last)
+// (\a all, given, gets every spot that could be cut, in the order walked.)
+void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last, QList<Spot>* all = nullptr)
 {
     if (v.isArray()) {
         const QJsonArray a = v.toArray();
         const qsizetype items = a.size() - (moreOf(a) >= 0 ? 1 : 0);
         if (items > 1 || (last && items == 1 && !cuttable(a.first()))) {
-            if (const qsizetype size = compact(v).size(); size > best.size && size > 24) best = Spot{path, size};
+            if (const qsizetype size = compact(v).size(); size > 24) {
+                if (size > best.size) best = Spot{path, size};
+                if (all != nullptr) all->append(Spot{path, size});
+            }
         }
         for (int i = 0; i < a.size(); ++i) {
             path.append(i);
-            biggest(a.at(i), path, best, last);
+            biggest(a.at(i), path, best, last, all);
             path.removeLast();
         }
     } else if (v.isObject()) {
@@ -115,16 +131,20 @@ void biggest(const QJsonValue& v, QList<QJsonValue>& path, Spot& best, bool last
             return QJsonValue();
         };
         if (!path.isEmpty() && (keys >= (last ? 2 : 8) || (last && keys == 1 && !cuttable(only())))) {
-            if (const qsizetype size = compact(v).size(); size > best.size && size > 24) best = Spot{path, size};
+            if (const qsizetype size = compact(v).size(); size > 24) {
+                if (size > best.size) best = Spot{path, size};
+                if (all != nullptr) all->append(Spot{path, size});
+            }
         }
         for (auto it = o.begin(); it != o.end(); ++it) {
             if (it.key() == kMoreKey) continue;
             path.append(it.key());
-            biggest(it.value(), path, best, last);
+            biggest(it.value(), path, best, last, all);
             path.removeLast();
         }
-    } else if (v.isString() && v.toString().size() > (last ? 60 : 80) && v.toString().size() > best.size) {
-        best = Spot{path, v.toString().size()};
+    } else if (v.isString() && v.toString().size() > (last ? 60 : 80)) {
+        if (v.toString().size() > best.size) best = Spot{path, v.toString().size()};
+        if (all != nullptr) all->append(Spot{path, v.toString().size()});
     }
 }
 
@@ -175,6 +195,30 @@ QJsonValue halvedAt(const QJsonValue& v, const QList<QJsonValue>& path, int dept
     return a;
 }
 
+// \a v with the spots at \a paths halved, none of them in another, in one
+// rebuild (halvedAt() for each copied a list as long as its siblings at
+// each of them).
+QJsonValue halvedAll(const QJsonValue& v, const QList<const QList<QJsonValue>*>& paths, int depth = 0)
+{
+    for (const QList<QJsonValue>* p : paths)
+        if (p->size() == depth) return halvedAt(v, *p, depth);
+    if (v.isObject()) {
+        QHash<QString, QList<const QList<QJsonValue>*>> under;
+        for (const QList<QJsonValue>* p : paths) under[p->at(depth).toString()] << p;
+        QJsonObject o = v.toObject();
+        for (auto it = under.cbegin(); it != under.cend(); ++it) o.insert(it.key(), halvedAll(o.value(it.key()), it.value(), depth + 1));
+        return o;
+    }
+    if (v.isArray()) {
+        QHash<int, QList<const QList<QJsonValue>*>> under;
+        for (const QList<QJsonValue>* p : paths) under[p->at(depth).toInt()] << p;
+        QJsonArray a = v.toArray();
+        for (auto it = under.cbegin(); it != under.cend(); ++it) a.replace(it.key(), halvedAll(a.at(it.key()), it.value(), depth + 1));
+        return a;
+    }
+    return v;
+}
+
 // \a text cut to \a most characters. JSON stays JSON: its biggest lists,
 // maps and texts halved, the biggest first, until it fits - then single
 // items and a record's fields, then the top's own fields left out, the
@@ -211,17 +255,55 @@ QString trimmedText(const QString& text, int most)
             return QString::fromUtf8(compact(o));
         };
         const auto fits = [&](const QJsonValue& v) { return noted(v, 2).size() <= most; };
+        // More than twice too long: every spot at least half as big as the
+        // biggest halved in the same round - not one a round, each round
+        // all of it written out again: 300 fields of lists of records took
+        // 8 s, the window waiting. Then one a round, the biggest, to fit.
+        const auto step = [](const QJsonValue& k) { return (k.isString() ? k.toString() : QString::number(k.toInt())) + QChar(k.isString() ? 1 : 2); };
         for (const bool last : {false, true})
-            for (int round = 0; round < 2000 && !fits(value); ++round) {
+            for (int round = 0; round < 2000; ++round) {
+                const qsizetype now = noted(value, 2).size();
+                if (now <= most) break;
                 QList<QJsonValue> path;
                 Spot best;
-                biggest(value, path, best, last);
+                QList<Spot> all;
+                biggest(value, path, best, last, now > 2 * qsizetype(most) ? &all : nullptr);
                 if (best.size == 0) break;
-                value = halvedAt(value, best.path);
-                QStringList where;
-                for (const QJsonValue& k : std::as_const(best.path)) where << (k.isString() ? k.toString() : QStringLiteral("[]"));
-                const QString at = where.isEmpty() ? QStringLiteral("the list") : where.join(QLatin1Char('.')).replace(QStringLiteral(".[]"), QStringLiteral("[]"));
-                if (!cut.contains(at)) cut << at;
+                QList<Spot> chosen{best};
+                if (!all.isEmpty()) {
+                    // (The biggest first: a spot's parts are smaller than it,
+                    // and come after it - left, as it is halved.)
+                    std::stable_sort(all.begin(), all.end(), [](const Spot& a, const Spot& b) { return a.size > b.size; });
+                    chosen.clear();
+                    QSet<QString> taken;
+                    for (const Spot& s : std::as_const(all)) {
+                        if (2 * s.size < best.size) break;
+                        // (Inside one taken: a path of it is.)
+                        QString key;
+                        bool inside = taken.contains(key);
+                        for (const QJsonValue& k : s.path) {
+                            if (inside) break;
+                            key += step(k);
+                            inside = taken.contains(key);
+                        }
+                        if (inside) continue;
+                        taken.insert(key);
+                        chosen << s;
+                    }
+                }
+                if (chosen.size() == 1) {
+                    value = halvedAt(value, chosen.first().path);
+                } else {
+                    QList<const QList<QJsonValue>*> paths;
+                    for (const Spot& s : std::as_const(chosen)) paths << &s.path;
+                    value = halvedAll(value, paths);
+                }
+                for (const Spot& s : std::as_const(chosen)) {
+                    QStringList where;
+                    for (const QJsonValue& k : s.path) where << (k.isString() ? k.toString() : QStringLiteral("[]"));
+                    const QString at = where.isEmpty() ? QStringLiteral("the list") : where.join(QLatin1Char('.')).replace(QStringLiteral(".[]"), QStringLiteral("[]"));
+                    if (!cut.contains(at)) cut << at;
+                }
             }
         // Still too long: the top's own fields, the biggest first, left out.
         if (value.isObject()) {
@@ -436,8 +518,20 @@ void Server::handle(const QJsonObject& message, const Reply& reply)
 {
     const QJsonValue id = message.value(QLatin1String("id"));
     const QString method = message.value(QLatin1String("method")).toString();
+    // (A request's id is a string or a number, its method a text: a method
+    // of 5 or null was taken for an answer to the server's own question,
+    // and answered as one - {"id": 0, "result": {}} -, an id of {} given
+    // back with initialize's answer.)
+    if (message.contains(QLatin1String("id")) && !id.isString() && !id.isDouble() && !id.isNull()) {
+        reply(failure(QJsonValue(QJsonValue::Null), -32600, QStringLiteral("Invalid Request: 'id' is a string or a number")));
+        return;
+    }
+    if (message.contains(QLatin1String("method")) && !message.value(QLatin1String("method")).isString()) {
+        reply(failure(id, -32600, QStringLiteral("Invalid Request: 'method' is the method's name, a text")));
+        return;
+    }
     // An answer to one of the server's own requests (a question asked).
-    if (method.isEmpty() && message.contains(QLatin1String("id"))) {
+    if (!message.contains(QLatin1String("method")) && message.contains(QLatin1String("id"))) {
         if (auto done = a_pending.take(idKey(id))) {
             if (message.contains(QLatin1String("error"))) done(QJsonObject{{QStringLiteral("action"), QStringLiteral("cancel")}});
             else done(message.value(QLatin1String("result")).toObject());
@@ -450,7 +544,7 @@ void Server::handle(const QJsonObject& message, const Reply& reply)
         a_canElicit = params.value(QLatin1String("capabilities")).toObject().contains(QLatin1String("elicitation"));
         a_initialized = true;
         QJsonObject result{
-            {QStringLiteral("protocolVersion"), params.value(QLatin1String("protocolVersion")).toString(QStringLiteral("2025-06-18"))},
+            {QStringLiteral("protocolVersion"), protocolVersionFor(params.value(QLatin1String("protocolVersion")))},
             {QStringLiteral("capabilities"),
              QJsonObject{{QStringLiteral("tools"), QJsonObject{{QStringLiteral("listChanged"), false}}},
                          {QStringLiteral("resources"), QJsonObject{{QStringLiteral("subscribe"), true}, {QStringLiteral("listChanged"), true}}}}},
@@ -462,12 +556,6 @@ void Server::handle(const QJsonObject& message, const Reply& reply)
         for (const QJsonValue& r : a_host->resources()) a_listVersion += r.toObject().value(QLatin1String("uri")).toString() + QLatin1Char('\n');
         if (a_send) a_poll->start();
         reply(response(id, result));
-        return;
-    }
-    // (A request's id is a string or a number; its params, when given, an
-    // object: [1, 2] was read as no tool at all.)
-    if (message.contains(QLatin1String("id")) && !id.isString() && !id.isDouble() && !id.isNull()) {
-        reply(failure(QJsonValue(QJsonValue::Null), -32600, QStringLiteral("Invalid Request: 'id' is a string or a number")));
         return;
     }
     if (method == QLatin1String("notifications/cancelled")) {
@@ -487,6 +575,7 @@ void Server::handle(const QJsonObject& message, const Reply& reply)
         reply(response(id, QJsonObject()));
         return;
     }
+    // (Its params, when given, an object: [1, 2] was read as no tool at all.)
     if (message.contains(QLatin1String("params")) && !message.value(QLatin1String("params")).isObject()) {
         reply(failure(id, -32602, QStringLiteral("Invalid params: 'params' is an object")));
         return;
@@ -531,6 +620,12 @@ void Server::handle(const QJsonObject& message, const Reply& reply)
         reply(response(id, {{QStringLiteral("resources"), a_host->resources()}}));
     } else if (method == QLatin1String("resources/templates/list")) {
         reply(response(id, {{QStringLiteral("resourceTemplates"), a_host->resourceTemplates()}}));
+    } else if ((method == QLatin1String("resources/read") || method == QLatin1String("resources/subscribe")
+                || method == QLatin1String("resources/unsubscribe"))
+               && (!params.value(QLatin1String("uri")).isString() || params.value(QLatin1String("uri")).toString().isEmpty())) {
+        // (Read, subscribe, unsubscribe: no uri was a subscription to "", a
+        // read of " is not a Qucs-S resource".)
+        reply(failure(id, -32602, QStringLiteral("Invalid params: 'uri' is the resource's URI (qucs://...)")));
     } else if (method == QLatin1String("resources/read")) {
         const QString uri = params.value(QLatin1String("uri")).toString();
         QString error;
