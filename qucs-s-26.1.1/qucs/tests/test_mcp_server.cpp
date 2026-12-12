@@ -953,6 +953,9 @@ private slots:
             const QJsonObject o = QJsonDocument::fromJson(cut.toUtf8()).object();
             QVERIFY2(o.contains("trimmed"), qPrintable(cut.left(400)));
             if (most == 40000) {
+                // (Cut no more than it must: near max_chars, not halved
+                // again and again until it fits.)
+                QVERIFY2(cut.size() >= most * 9 / 10, qPrintable(QString::number(cut.size())));
                 QVERIFY2(o.value("trimmed").toString().contains(QStringLiteral("40000 of %1 characters").arg(text.size()))
                              || o.value("trimmed").toString().startsWith(QStringLiteral("to 40000 characters or less of %1").arg(text.size())),
                          qPrintable(o.value("trimmed").toString()));
@@ -2135,10 +2138,11 @@ private slots:
                 return false;
             }
         };
-        const auto start = [&](Server& server, const char* seconds) {
+        const auto start = [&](Server& server, const char* seconds, bool nonBlocking = false) {
             QFile::remove(home.filePath("pid"));
             int toServer[2], fromServer[2];
             if (::pipe(toServer) != 0 || ::pipe(fromServer) != 0) return false;
+            if (nonBlocking) ::fcntl(fromServer[1], F_SETFL, O_NONBLOCK);   // (the server's end of its answers)
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             env.insert("QT_QPA_PLATFORM", "offscreen");
             env.insert("QUCS_CLAUDE", "/nonexistent/claude");
@@ -2236,6 +2240,36 @@ private slots:
         waiting.drain();
         ::close(waiting.out);
         QVERIFY2(waiting.said.contains("\"id\":2"), waiting.said.right(400).constData());
+        // Its answers' end not blocking, and the client slow to read an
+        // answer longer than a pipe holds: the answer whole when read, the
+        // server on - a full pipe is not the client gone.
+        Server slow;
+        QVERIFY(start(slow, "1", true));
+        const QByteArray list = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/list"}}).toJson(QJsonDocument::Compact) + '\n';
+        QVERIFY(::write(slow.in, list.constData(), size_t(list.size())) == list.size());
+        QTest::qWait(2000);   // (not read meanwhile)
+        t.restart();
+        QByteArray answer;
+        while (answer.isEmpty() && t.elapsed() < 30000) {
+            slow.drain();
+            const QList<QByteArray> lines = slow.said.split('\n');
+            for (qsizetype i = 0; i + 1 < lines.size(); ++i)   // (whole lines: the last may be going on)
+                if (lines.at(i).contains("\"id\":4")) answer = lines.at(i);
+            if (answer.isEmpty()) QTest::qWait(50);
+        }
+        const bool slowOn = ::waitpid(slow.pid, &slow.status, WNOHANG) == 0;
+        ::close(slow.in);
+        const bool slowEnded = slow.ended(60000);
+        if (!slowEnded) ::kill(slow.pid, SIGKILL), ::waitpid(slow.pid, nullptr, 0);
+        ::close(slow.out);
+        QVERIFY2(!answer.isEmpty(), slow.said.right(400).constData());
+        QVERIFY2(answer.size() > 65536, qPrintable(QString::number(answer.size())));   // (more than the pipe holds)
+        QJsonParseError error;
+        const QJsonDocument tools = QJsonDocument::fromJson(answer, &error);
+        QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(error.errorString() + QStringLiteral(" at %1 of %2").arg(error.offset).arg(answer.size())));
+        QVERIFY(tools.object().value("result").toObject().value("tools").toArray().size() > 50);
+        QVERIFY2(slowOn, "the server ended with its answers' pipe full");
+        QVERIFY(slowEnded);
 #endif
     }
 

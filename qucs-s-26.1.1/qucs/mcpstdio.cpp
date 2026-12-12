@@ -41,6 +41,7 @@
 #define QUCS_DUP2 _dup2
 #define QUCS_FILENO _fileno
 #else
+#include <cerrno>
 #include <csignal>
 #include <poll.h>
 #include <unistd.h>
@@ -53,9 +54,36 @@ namespace qucs_s::mcp {
 
 namespace {
 #ifndef Q_OS_WIN
-// (A handler, not SIG_IGN: a program the server runs - git, ngspice - gets
-// the default back at its exec, as SIG_IGN it would keep.)
+// (A handler, not SIG_IGN: whatever runs a program for the server, the
+// program gets the default back at its exec, as SIG_IGN it would keep -
+// QProcess restores it in its child itself. Qt may well have set SIGPIPE
+// aside already; the server does not lean on it.)
 void noSigpipe(int) {}
+
+// The line written whole. Where the answers' end does not block - a client
+// that made it so, or a parent that left it so - a full pipe is waited on
+// until the client reads, as a blocking end waits: not the client gone.
+// (It was: the answer cut at the pipe's size, and the server ended.)
+bool writeAll(int fd, const QByteArray& line)
+{
+    const char* p = line.constData();
+    qsizetype left = line.size();
+    while (left > 0) {
+        const ssize_t n = ::write(fd, p, size_t(left));
+        if (n > 0) {
+            p += n;
+            left -= n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd w{fd, POLLOUT, 0};   // (its end closed meanwhile: the next write says so)
+            if (::poll(&w, 1, -1) < 0 && errno != EINTR) return false;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
 #endif
 // The server is over: lines still read are dropped.
 std::atomic<bool> s_over{false};
@@ -192,10 +220,16 @@ int runStdio(QApplication& app, QucsApp* window, QTimer* startupCloser)
             finish();
         });
     };
-    const auto write = [out, pending, clientGone](const QJsonObject& message) {
+    const auto write = [out, fd, pending, clientGone](const QJsonObject& message) {
         if (pending->gone) return;
         const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+#ifdef Q_OS_WIN
+        Q_UNUSED(fd)
         if (out->write(line) != line.size() || !out->flush()) clientGone("its end of the answers closed");
+#else
+        Q_UNUSED(out)   // (open only to own the descriptor)
+        if (!writeAll(fd, line)) clientGone("its end of the answers closed");
+#endif
     };
     server->setSend(write);
     const auto take = [server, write, closer, pending, finish](const QByteArray& line) {
