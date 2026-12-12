@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QtTest>
 
+#include <algorithm>
 #include <complex>
 #include <cstdint>
 #include <thread>
@@ -586,8 +587,11 @@ private slots:
     // that pattern alone: a grid's operator, and the same numbered in
     // another order - as many unknowns, as many entries, another pattern -;
     // a band of each unknown and the next, and of each and the one after
-    // - as many in each column too, in other rows -; each analysed for
-    // itself, each solved; each again, its own taken. Real and complex.
+    // - as many in each column too, in other rows -; two saddle points
+    // whose lower triangles hold the same rows, one after another, in
+    // other columns - only where each column starts tells them apart -;
+    // each analysed for itself, each solved; each again, its own taken.
+    // Real and complex.
     void anAnalysisIsKeptForItsPatternAlone()
     {
         if (!accelerateInBuild()) QSKIP("no Accelerate in this build");
@@ -606,7 +610,7 @@ private slots:
                  Eigen::SparseMatrix<double>(a.triangularView<Eigen::Lower>()).nonZeros());
         // (Each column's entry below the diagonal one row down, or two -
         //  the next to last's one.)
-        const auto band = [n](int skip) {
+        const auto band = [&](int skip) {
             std::vector<Eigen::Triplet<double>> t;
             for (int j = 0; j < n; ++j) {
                 t.emplace_back(j, j, 4.0);
@@ -622,6 +626,38 @@ private slots:
         };
         const Eigen::SparseMatrix<double> c = band(1), d = band(2);
         const Eigen::SparseMatrix<std::complex<double>> cc = c.cast<std::complex<double>>(), dc = d.cast<std::complex<double>>();
+        // (Blocks of four, their lower triangles' columns rows {0, 1, 3},
+        //  {}, {2, 3}, {} - or {0, 1}, {3}, {2, 3}, {}: the same rows in the
+        //  same order. A column whose diagonal is held starts at it; these
+        //  hold no diagonal in their empty columns, nor at 1 and 3.)
+        const auto saddle = [&](bool other) {
+            std::vector<Eigen::Triplet<double>> t;
+            const auto both = [&t](int i, int j, double v) {
+                t.emplace_back(i, j, v);
+                if (i != j) t.emplace_back(j, i, v);
+            };
+            for (int k = 0; k + 3 < n; k += 4) {
+                both(k, k, 4.0);
+                both(k + 1, k, 1.0);
+                if (other) both(k + 3, k + 1, 1.0);
+                else both(k + 3, k, 1.0);
+                both(k + 2, k + 2, 4.0);
+                both(k + 3, k + 2, 1.0);
+            }
+            Eigen::SparseMatrix<double> m(n, n);
+            m.setFromTriplets(t.begin(), t.end());
+            return m;
+        };
+        const Eigen::SparseMatrix<double> e = saddle(false), f = saddle(true);
+        const Eigen::SparseMatrix<std::complex<double>> ec = e.cast<std::complex<double>>(), fc = f.cast<std::complex<double>>();
+        {
+            Eigen::SparseMatrix<double> le = e.triangularView<Eigen::Lower>(), lf = f.triangularView<Eigen::Lower>();
+            le.makeCompressed();
+            lf.makeCompressed();
+            QCOMPARE(le.nonZeros(), lf.nonZeros());
+            QVERIFY(std::equal(le.innerIndexPtr(), le.innerIndexPtr() + le.nonZeros(), lf.innerIndexPtr()));
+            QVERIFY(!std::equal(le.outerIndexPtr(), le.outerIndexPtr() + n + 1, lf.outerIndexPtr()));
+        }
         // (reused: -1 either - the first may meet what an earlier test left
         //  kept.)
         const auto solved = [](const auto& matrix, auto ldlt, int reused) {
@@ -634,14 +670,14 @@ private slots:
             QVERIFY(residual(matrix, Vector(ldlt->solve(rhs)), rhs) < 1e-12);
         };
         for (const int complex : {0, 1})
-            for (const bool banded : {false, true})
+            for (const int pair : {0, 1, 2})
                 for (const auto& [second, reused] : {std::pair{false, -1}, std::pair{false, 1}, std::pair{true, 0}, std::pair{true, 1}, std::pair{false, 0}}) {
                     if (complex == 0) {
                         SparseRealLdlt l;
-                        solved(banded ? (second ? d : c) : (second ? b : a), &l, reused);
+                        solved(pair == 2 ? (second ? f : e) : pair == 1 ? (second ? d : c) : (second ? b : a), &l, reused);
                     } else {
                         SparseComplexLdlt l;
-                        solved(banded ? (second ? dc : cc) : (second ? bc : ac), &l, reused);
+                        solved(pair == 2 ? (second ? fc : ec) : pair == 1 ? (second ? dc : cc) : (second ? bc : ac), &l, reused);
                     }
                     if (QTest::currentTestFailed()) return;
                 }
