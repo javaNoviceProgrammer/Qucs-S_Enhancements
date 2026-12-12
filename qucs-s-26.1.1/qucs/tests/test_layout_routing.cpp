@@ -825,6 +825,17 @@ private slots:
         o = json(call("route_report", {{"path", chip}, {"what", "net"}, {"net", "d"}}));
         QVERIFY2(o.value("run headings (h, v, d+, d-)").toArray().contains(QStringLiteral("d-")), qPrintable(text(call("route_report", {{"path", chip}, {"what", "net"}, {"net", "d"}}))));
         QVERIFY(o.contains("bends at 45°") && o.contains("bends at 90°"));
+        // Findings of a 45° run under min_diagonal asked for by their kind,
+        // offered as one by the tool's schema (a client keeping to it, and
+        // the dock's form, offer only what it lists).
+        r = call("route_report", {{"path", chip}, {"what", "findings"}, {"kind", "diagonal"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QStringList kinds;
+        for (const QJsonValue& v : control->tools())
+            if (v.toObject().value("name").toString() == QLatin1String("route_report"))
+                for (const QJsonValue& k : v.toObject().value("inputSchema").toObject().value("properties").toObject().value("kind").toObject().value("enum").toArray())
+                    kinds << k.toString();
+        QVERIFY2(kinds.contains(QStringLiteral("diagonal")), qPrintable(kinds.join(QLatin1Char(' '))));
         QVERIFY2(std::abs(o.value("length µm").toDouble() - 50 * std::sqrt(2.0)) < 2, qPrintable(QString::number(o.value("length µm").toDouble())));
         r = call("route_commit", {{"path", chip}, {"save_as", "diagonal_routed.gds"}});
         QVERIFY2(!failed(r), qPrintable(text(r)));

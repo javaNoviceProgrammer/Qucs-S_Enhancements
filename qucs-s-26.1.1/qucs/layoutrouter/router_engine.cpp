@@ -3163,8 +3163,16 @@ void Router::closeNotches(Result* r, const Progress& progress)
     };
     QVector<int> shorts = shortOf();
     QStringList all, straightened;   // the nets routed again, for the notes
-    // Three times at most: a way round one slot may leave another.
-    for (int round = 0; round < 3 && (!open.isEmpty() || !shorts.isEmpty()); ++round) {
+    // Three times at most: a way round one slot may leave another. Then once
+    // more for the nets with a short 45° run not yet routed along x and y (one
+    // kept through the third, say, and routed again with its diagonals then):
+    // a net is only said to have none along x and y once it was routed so.
+    const auto untried = [&] {
+        for (int n : std::as_const(shorts))
+            if (!d->straightOnly.contains(d->p.nets.at(n).name)) return true;
+        return false;
+    };
+    for (int round = 0; (round < 3 && (!open.isEmpty() || !shorts.isEmpty())) || (round == 3 && untried()); ++round) {
         QStringList again;
         for (int n : std::as_const(shorts)) {
             const QString& name = d->p.nets.at(n).name;
@@ -3173,6 +3181,7 @@ void Router::closeNotches(Result* r, const Progress& progress)
             if (!straightened.contains(name)) straightened << name;
         }
         for (const OpenNotch& o : std::as_const(open)) {
+            if (round == 3) break;   // (the last round is the short runs' alone)
             const QString& name = d->p.nets.at(o.net).name;
             KeepOut k;
             k.name = QStringLiteral("%1's slot on %2").arg(name, d->p.tech.metals.at(o.metal).name);
