@@ -669,8 +669,11 @@ private slots:
         shot(view);
         QCOMPARE(view->svgScale(), 8.0 * dpr);
         QVERIFY(view->svgRenders() > renders);
-        // 6400%: the part in sight.
+        // 6400%: the part in sight, in tiles.
         view->setZoom(64.0);
+        shot(view);
+        QVERIFY(view->svgTiled());
+        QTRY_COMPARE_WITH_TIMEOUT((shot(view), view->svgTilesPending()), 0, 10000);
         screen = shot(view);
         QCOMPARE(view->svgScale(), 64.0 * dpr);
         const QPointF red = view->toViewport(view->toPicture(QPointF(view->viewport()->rect().center()))) * dpr;
@@ -1774,6 +1777,127 @@ private slots:
             QVERIFY2(near(screen.pixelColor(corner * screen.devicePixelRatio()), kRed, 40),
                      qPrintable(describe(screen.pixelColor(corner * screen.devicePixelRatio()))));
         view.clear();
+    }
+
+    // An SVG too large at its zoom to be drawn whole is drawn in tiles, on
+    // other threads, while the whole of it drawn small shows under those
+    // still to come: scrolling a heavy plot at 600% drew the part in sight
+    // and a quarter around again every few steps, 2 s each (a plot of
+    // 400,000 points: 165 ms a step on average; in tiles on threads, 2.8).
+    // Each tile is where it belongs, seam to seam; a scroll draws the tiles
+    // that come into sight and no others, scrolling back none; another
+    // scale draws them anew; no more are kept than MostTiles; a tab closed
+    // while they are drawn waits for them. Without the file's bytes (and
+    // for an animated SVG) they are drawn here, a paint's budget at a time.
+    void anSvgTooLargeToDrawWholeIsDrawnInTiles()
+    {
+        // 4000 × 2000: red on the left half, blue on the right, with thin
+        // black lines across both, a tile's side apart nowhere.
+        QByteArray text = "<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'>"
+                          "<rect x='0' y='0' width='50' height='50' fill='#ff0000'/>"
+                          "<rect x='50' y='0' width='50' height='50' fill='#0000ff'/>";
+        for (int n = 1; n < 100; n += 3) text += "<rect x='" + QByteArray::number(n + 0.37) + "' y='0' width='0.13' height='50' fill='#000000'/>";
+        for (int n = 1; n < 50; n += 3) text += "<rect x='0' y='" + QByteArray::number(n + 0.61) + "' width='100' height='0.17' fill='#000000'/>";
+        text += "</svg>";
+        QSvgRenderer svg{text};
+        QVERIFY(svg.isValid());
+        for (const bool threads : {true, false}) {
+            ImageView view;
+            view.resize(600, 400);
+            view.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&view));
+            view.setSvg(&svg, QSize(4000, 2000), threads ? text : QByteArray());
+            QCOMPARE(view.svgTilesOnThreads(), threads);
+            // (Here, one tile a paint: the rest come in the paints after.)
+            if (!threads) view.setTileBudget(0);
+            QWidget* port = view.viewport();
+            view.setZoom(8.0);
+            const qreal dpr = port->devicePixelRatioF();
+            QImage screen = shot(&view);
+            QVERIFY(view.svgTiled());
+            QVERIFY2(view.svgPlaceholderScale() > 0 && view.svgPlaceholderScale() < 8.0 * dpr, qPrintable(QString::number(view.svgPlaceholderScale())));
+            // Before the tiles, nothing blank: the small drawing under them.
+            const auto at = [&view, &screen](QPointF point) {
+                return screen.pixelColor((view.toViewport(point) * screen.devicePixelRatio()).toPoint());
+            };
+            QVERIFY2(near(at(QPointF(1970, 1000)), kRed, 40), qPrintable(describe(at(QPointF(1970, 1000)))));
+            QVERIFY(near(at(QPointF(2030, 1000)), kBlue, 40));
+            // Drawn as they come, by themselves (no paint asked here), all at
+            // the zoom it has.
+            QTRY_COMPARE_WITH_TIMEOUT(view.svgTilesPending(), 0, 20000);
+            QCOMPARE(view.svgScale(), 8.0 * dpr);
+            screen = shot(&view);
+            // Each where it belongs, seam to seam: the view as the SVG drawn
+            // at once into it, pixel for pixel.
+            QImage whole(screen.size(), QImage::Format_ARGB32_Premultiplied);
+            whole.fill(Qt::transparent);
+            {
+                QPainter q(&whole);
+                q.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+                q.scale(dpr, dpr);
+                q.translate(view.toViewport(QPointF(0, 0)));
+                q.scale(view.zoom(), view.zoom());
+                svg.render(&q, QRectF(0, 0, 4000, 2000));
+            }
+            int wrong = 0;
+            for (int yy = 0; yy < whole.height(); ++yy)
+                for (int x = 0; x < whole.width(); ++x) {
+                    const QColor a = screen.pixelColor(x, yy), b = whole.pixelColor(x, yy);
+                    wrong += std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) > 12 ? 1 : 0;
+                }
+            QVERIFY2(wrong == 0, qPrintable(QStringLiteral("%1 pixels unlike the SVG drawn at once").arg(wrong)));
+            // A scroll draws the tiles that come into sight (and a ring
+            // around), not those there; back, none.
+            const auto settled = [&view] {
+                QTRY_COMPARE_WITH_TIMEOUT((shot(&view), view.svgTilesPending()), 0, 20000);
+                QTest::qWait(300);   // (the ring around)
+                shot(&view);
+                QTest::qWait(300);
+                shot(&view);
+            };
+            settled();
+            const int before = view.svgTilesDrawn();
+            const int at0 = view.horizontalScrollBar()->value();
+            view.horizontalScrollBar()->setValue(at0 + 100);
+            settled();
+            const int scrolled = view.svgTilesDrawn() - before;
+            const int aColumn = int(std::ceil(port->height() * dpr / ImageView::TileSide)) + 3;
+            QVERIFY2(scrolled <= aColumn, qPrintable(QStringLiteral("%1 tiles for 100 pixels").arg(scrolled)));
+            view.horizontalScrollBar()->setValue(at0);
+            settled();
+            QCOMPARE(view.svgTilesDrawn(), before + scrolled);
+            // Another scale: drawn anew, at it.
+            view.setZoom(10.0);
+            settled();
+            QCOMPARE(view.svgScale(), 10.0 * dpr);
+            QVERIFY(view.svgTilesDrawn() > before + scrolled);
+            // Scrolled far, again and again, in a larger view: no more kept
+            // than MostTiles (twelve views of it hold more).
+            view.resize(1400, 1000);
+            settled();
+            int drawnThere = view.svgTilesDrawn();
+            for (int n = 0; n < 12; ++n) {
+                view.horizontalScrollBar()->setValue((n % 2 == 0 ? n : 11 - n) * view.horizontalScrollBar()->maximum() / 11);
+                view.verticalScrollBar()->setValue((n * 7 % 12) * view.verticalScrollBar()->maximum() / 11);
+                settled();
+            }
+            drawnThere = view.svgTilesDrawn() - drawnThere;
+            QVERIFY2(drawnThere > ImageView::MostTiles, qPrintable(QString::number(drawnThere)));
+            QVERIFY2(view.svgTilesKept() <= ImageView::MostTiles, qPrintable(QString::number(view.svgTilesKept())));
+            view.clear();
+        }
+        // A tab closed while its tiles are drawn: it waits for them, and
+        // nothing comes to it after.
+        const QString file = dir.filePath("ws/tiles.svg");
+        QVERIFY(writeBytes(file, text));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
+        d->view()->setZoom(8.0);
+        d->view()->viewport()->repaint();
+        QVERIFY(d->view()->svgTilesPending() > 0);
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        QTest::qWait(300);
+        QVERIFY(app->findDoc(file) == nullptr);
     }
 
     // Closed like any document.

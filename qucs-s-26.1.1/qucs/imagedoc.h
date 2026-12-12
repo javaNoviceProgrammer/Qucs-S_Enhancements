@@ -19,6 +19,8 @@
 
 #include <QAbstractScrollArea>
 #include <QFrame>
+#include <QHash>
+#include <QSet>
 #include <QImage>
 #include <QList>
 #include <QRect>
@@ -96,12 +98,18 @@ public:
     enum class Background { Checkers, Light, Dark };
 
     explicit ImageView(QWidget* parent = nullptr);
+    /// (Waits for a tile being drawn on another thread.)
+    ~ImageView() override;
 
     /// A bitmap - a frame of an animation: the view is kept when it has
     /// the size of the one before.
     void setImage(const QImage& image);
     /// An SVG (not owned), \a size its own size; drawn anew at each scale.
-    void setSvg(QSvgRenderer* svg, QSize size);
+    /// \a source, its file's bytes: the tiles of a zoom too large to draw it
+    /// whole are drawn from them on other threads, each with a renderer of
+    /// its own, while what there is shows (an animated one's, or one
+    /// without, on this one, a paint's budget at a time).
+    void setSvg(QSvgRenderer* svg, QSize size, const QByteArray& source = QByteArray());
     void clear();
     bool isEmpty() const { return a_size.isEmpty(); }
     bool isVector() const { return a_svg != nullptr; }
@@ -186,7 +194,31 @@ public:
     /// How often an SVG was drawn, and at which scale (device pixels per
     /// pixel of it) the last time - for the tests.
     int svgRenders() const { return a_svgRenders; }
-    qreal svgScale() const { return a_svgCacheScale; }
+    qreal svgScale() const { return a_svgTiled ? a_tileScale : a_svgCacheScale; }
+    /// An SVG too large at its zoom to be drawn whole is drawn in tiles of
+    /// TileSide device pixels, kept at the scale they were drawn at: a
+    /// scroll draws the tiles that come into sight, not the part in sight
+    /// again (a plot of 400,000 points at 600% took 2 s at every few
+    /// steps). A paint draws them for TileBudgetMs at most, those in the
+    /// middle first, the rest in the paints after it, then a ring around
+    /// what is in sight; until a tile is drawn, the whole SVG drawn small
+    /// (svgPlaceholderScale()) shows under it.
+    bool svgTiled() const { return a_svgTiled; }
+    /// Tiles drawn, in all; those of the part in sight not drawn yet at the
+    /// last paint; those kept.
+    int svgTilesDrawn() const { return a_tilesDrawn; }
+    int svgTilesPending() const { return a_tilesPending; }
+    int svgTilesKept() const { return int(a_tiles.size()); }
+    qreal svgPlaceholderScale() const { return a_svgBaseScale; }
+    /// Whether its tiles are drawn on other threads.
+    bool svgTilesOnThreads() const { return a_drawers != nullptr; }
+    static constexpr int TileSide = 256;
+    static constexpr int TileBudgetMs = 30;
+    /// The budget, ms, a paint draws tiles here for (at least one): 0, one
+    /// a paint - for the tests.
+    void setTileBudget(int ms) { a_tileBudgetMs = ms; }
+    /// The most tiles kept: 64 MB of them.
+    static constexpr int MostTiles = 256;
     /// Whether a wheel's or a pinch's zoom is under way: an SVG is shown from
     /// the drawing it has, scaled, and drawn anew once it has stopped for
     /// SettleMs - a heavy one took the time of a whole drawing at every step.
@@ -254,6 +286,12 @@ private:
     void keepAt(QPointF shown, QPointF pos);
     void drawBitmap(QPainter& p, const QRectF& visible, qreal dpr);
     void drawSvg(QPainter& p, const QRectF& visible, qreal dpr);
+    void drawSvgTiles(QPainter& p, const QRectF& visible, qreal k);
+    /// Tile \a i, \a j of the SVG drawn at \a k device pixels to one of its.
+    QImage svgTile(qint64 i, qint64 j, qreal k) const;
+    QSize tileSize(qint64 i, qint64 j, qreal k) const;
+    /// Every drawing of the SVG let go: it changed, or another is shown.
+    void dropSvgDrawings();
     void drawGrid(QPainter& p, const QRectF& visible);
     /// The bitmap halved \a level times (smooth), made when first asked for.
     const QImage& halved(int level);
@@ -268,9 +306,26 @@ private:
     QList<QImage> a_halves;      // a_paint halved, quartered...
     QSvgRenderer* a_svg = nullptr;
     QSize a_size;
-    QImage a_svgCache;
+    QImage a_svgCache;           // the whole SVG drawn, at a_svgCacheScale
+    QImage a_svgBase;            // the whole SVG drawn small, under tiles not drawn yet
+    qreal a_svgBaseScale = 0;
+    QHash<quint64, QImage> a_tiles;   // by column and row
+    qreal a_tileScale = 0;
+    bool a_svgTiled = false;     // drawn in tiles at the last paint
+    int a_tilesDrawn = 0;
+    int a_tilesPending = 0;
+    int a_tileBudgetMs = TileBudgetMs;
+    QTimer* a_tileTimer = nullptr;   // more tiles to draw: the next paint
+    class TileDrawers;
+    std::unique_ptr<TileDrawers> a_drawers;   // the threads tiles are drawn on
+    QSet<quint64> a_requested;   // tiles asked of them, not come yet
+    quint64 a_generation = 0;    // moves on when what is asked changes
+    /// A tile drawn on another thread, for what was asked at \a generation.
+    /// \a skipped: not drawn, out of what is wanted by the time its turn came.
+    void tileArrived(quint64 generation, quint64 key, const QImage& tile, bool skipped);
+    /// What was asked of the threads forgotten: another scale, another SVG.
+    void forgetAsked();
     qreal a_svgCacheScale = 0;
-    QRectF a_svgCacheRect;       // picture pixels
     int a_svgRenders = 0;
     QTimer* a_settle = nullptr;  // a wheel's or a pinch's zoom under way
 
