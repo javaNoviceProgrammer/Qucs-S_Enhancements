@@ -967,9 +967,10 @@ void TestFemFlow::turbulentPipeAgainstBlasius()
 void TestFemFlow::turbulenceRefused()
 {
     // A thin wall (its wall functions on the flow's edge only), an inlet's
-    // intensity or length scale not more than 0 (where they vary too), a
-    // flow too slow for its wall functions, the turns' tolerance not
-    // more than 0; too few turns said as not converged; a step in time.
+    // intensity or length scale not more than 0 (where they vary too, but
+    // for its ends), a flow too slow for its wall functions (warned), the
+    // turns' tolerance not more than 0; too few turns said as not
+    // converged; a step in time.
     QByteArray thin = duct(QStringLiteral(R"(
           {"type": "inlet", "U0": "0.01[m/s]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}},
           {"type": "outlet", "selection": {"box": [19.99, -0.01, 20.01, 2.01]}},
@@ -982,15 +983,29 @@ void TestFemFlow::turbulenceRefused()
     QVERIFY2(intensity.error.contains(QLatin1String("its turbulence intensity must be more than 0")), qPrintable(intensity.error));
     const Run length = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("LT": "1.4[mm]")", R"("LT": "-1[mm]")")));
     QVERIFY2(length.error.contains(QLatin1String("its turbulence length scale must be more than 0")), qPrintable(length.error));
-    // ... nor where they vary: below nought over half the inlet, or nought.
-    const Run half = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("IT": "0.05")", R"x("IT": "if(y < 5[mm], -0.05, 0.05)")x")));
-    QVERIFY2(half.error.contains(QLatin1String("its turbulence intensity must be more than 0 all along it (-0.05 at a point of it)")), qPrintable(half.error));
-    const Run none = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("LT": "1.4[mm]")", R"x("LT": "if(y < 5[mm], 0[mm], 1.4[mm])")x")));
-    QVERIFY2(none.error.contains(QLatin1String("its turbulence length scale must be more than 0 all along it (0 at a point of it)")), qPrintable(none.error));
-    // Too slow a flow for its wall functions (1 m/s, Re 1333): said why.
+    // ... nor where they vary: below nought, or nought, over most of it.
+    const Run half = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("IT": "0.05")", R"x("IT": "if(y < 8[mm], -0.05, 0.05)")x")));
+    QVERIFY2(half.error.contains(QLatin1String("Inlet: its turbulence intensity must be more than 0 all along it (-0.05 at a point of it)")), qPrintable(half.error));
+    const Run none = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5")).replace(R"("LT": "1.4[mm]")", R"x("LT": "if(y < 8[mm], 0[mm], 1.4[mm])")x")));
+    QVERIFY2(none.error.contains(QLatin1String("Inlet: its turbulence length scale must be more than 0 all along it (0 at a point of it)")), qPrintable(none.error));
+    // ... but nought at its ends, where it meets the wall and the symmetry:
+    // a mixing length's, an intensity of its profile's.
+    const Run ends = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"))
+                                     .replace(R"("IT": "0.05")", R"("IT": "0.05*y*(10[mm]-y)/25[mm^2]")")
+                                     .replace(R"("LT": "1.4[mm]")", R"("LT": "0.4*y*(10[mm]-y)/10[mm]")")));
+    QVERIFY2(ends.error.isEmpty(), qPrintable(ends.error));
+    // Too slow a flow for its wall functions (1 m/s, Re 1333): solved,
+    // its walls' y+ (all under 11.06) said with why.
     const Run slow = run(modelOf(turbulentDuct(false, 1200, QStringLiteral("2.5")).replace(R"("U0": "20[m/s]")", R"("U0": "1[m/s]")")));
-    QVERIFY2(slow.error.contains(QStringLiteral("under the log law's 11.06: too slow a flow, or too thin a cell at its walls, for k-ε's wall functions")),
-             qPrintable(slow.error));
+    QVERIFY2(slow.error.isEmpty(), qPrintable(slow.error));
+    const QString slowSaid = slow.study.warnings.join(QLatin1String("; "));
+    QVERIFY2(slowSaid.contains(QStringLiteral("Laminar Flow - its walls' y+ at most")) &&
+                 slowSaid.contains(QStringLiteral("under the log law's 11.06: too slow a flow, or too thin a cell at its walls, for k-ε's wall functions, "
+                                                  "its wall shear and eddies not to be trusted")),
+             qPrintable(slowSaid));
+    // ... but not the 20 m/s channel (its y+ some 50).
+    const Run fast = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"))));
+    QVERIFY2(fast.error.isEmpty() && !fast.study.warnings.join(QLatin1String("; ")).contains(QLatin1String("y+")), qPrintable(fast.study.warnings.join(QLatin1String("; "))));
     const Run tolerance = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"), QStringLiteral(R"(, "turbtol": "0")"))));
     QVERIFY2(tolerance.error.contains(QLatin1String("its turns' tolerance: it must be more than 0")), qPrintable(tolerance.error));
     const Run few = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"), QStringLiteral(R"(, "turns": 2)"))));
