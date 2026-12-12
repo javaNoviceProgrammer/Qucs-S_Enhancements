@@ -2115,9 +2115,34 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
         double scale = 0;
         for (int a = 0; a < nb; ++a) scale += loopKernel(out.runs.at(a), out.runs.at(a));
         scale = scale > 0 ? scale / nb : 1.0;
+        // (The near pairs' kernels on every thread, in blocks taken in turn,
+        //  each entry as one thread made it: on one thread they were some
+        //  two-fifths of the measured spirals' solves (test_rf25_benchmarks),
+        //  the machine's other cores idle.)
+        const qsizetype pairs = l.near.size();
+        std::vector<double> kernel(std::size_t(pairs), 0.0);
+        {
+            constexpr qsizetype block = 2048;
+            std::atomic<qsizetype> next{0};
+            onThreads(int(std::clamp<qsizetype>(pairs / block, 1, threads)), [&](int) {
+                for (qsizetype from = next.fetch_add(block); from < pairs; from = next.fetch_add(block)) {
+                    if (stop != nullptr && stop->load()) return;
+                    for (qsizetype k = from; k < std::min(pairs, from + block); ++k) {
+                        const QPair<int, int>& p = l.near.at(k);
+                        kernel[std::size_t(k)] = loopKernel(out.runs.at(p.first), out.runs.at(p.second));
+                    }
+                }
+            });
+        }
+        if (stop != nullptr && stop->load()) {
+            out.problems << tr("The inductance was stopped.");
+            return out;
+        }
         std::vector<Eigen::Triplet<Complex>> near;
-        for (const QPair<int, int>& p : l.near) {
-            const double v = l.cosine(p.first, p.second) * loopKernel(out.runs.at(p.first), out.runs.at(p.second)) / scale;
+        near.reserve(std::size_t(2 * pairs) + 2 * incidence.size());
+        for (qsizetype k = 0; k < pairs; ++k) {
+            const QPair<int, int>& p = l.near.at(k);
+            const double v = l.cosine(p.first, p.second) * kernel[std::size_t(k)] / scale;
             near.emplace_back(p.first, p.second, v);
             if (p.first != p.second) near.emplace_back(p.second, p.first, v);
         }
@@ -2125,6 +2150,7 @@ Inductance inductanceOf(const Mesh& mesh, const QList<Conductor>& conductors, co
             near.emplace_back(nb + t.row(), t.col(), t.value());
             near.emplace_back(t.col(), nb + t.row(), t.value());
         }
+        std::vector<double>().swap(kernel);
         Eigen::SparseMatrix<Complex> pre(rows, rows);
         pre.setFromTriplets(near.begin(), near.end());
         pre.makeCompressed();
