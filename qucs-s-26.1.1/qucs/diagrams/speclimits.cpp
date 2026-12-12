@@ -112,7 +112,7 @@ QList<int> unchecked(const Diagram* d)
     for (int li = 0; li < d->limits.size(); ++li) {
         const Axis* axis = d->limitAxis(d->limits.at(li));
         bool checked = false;
-        for (const Graph* g : d->Graphs) checked = checked || (axis != nullptr && g->cPointsY != nullptr && d->graphAxis(g) == axis);
+        for (const Graph* g : d->Graphs) checked = checked || (axis != nullptr && !g->hidden && g->cPointsY != nullptr && d->graphAxis(g) == axis);
         if (!checked) out << li;
     }
     return out;
@@ -153,7 +153,9 @@ QList<Violation> check(const Diagram* d)
         const bool logY = axis && axis->log && axis->Units == Axis::NoUnits;
         for (int gi = 0; gi < d->Graphs.size(); ++gi) {
             const Graph* g = d->Graphs.at(gi);
-            if (axis == nullptr || d->graphAxis(g) != axis || g->cPointsY == nullptr) continue;
+            // (A hidden trace is not drawn, so not judged: neither red nor
+            // a FAIL for what is not shown.)
+            if (axis == nullptr || g->hidden || d->graphAxis(g) != axis || g->cPointsY == nullptr) continue;
             // Each curve's stretches beyond it, with the worst in each.
             QList<Violation> found;
             QVector<double> xs, ys;
