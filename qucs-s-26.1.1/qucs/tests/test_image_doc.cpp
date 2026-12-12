@@ -31,11 +31,14 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMimeData>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
 #include <QPainter>
 #include <QPrinter>
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QSvgRenderer>
 #include <QTemporaryDir>
 #include <QToolButton>
 
@@ -1565,6 +1568,13 @@ private slots:
         QVERIFY(writeBytes(aspectFile, jpeg));
         QVERIFY(qucs_s::image::saysResolution(jpegFile, QImage(jpegFile)));
         QVERIFY(!qucs_s::image::saysResolution(aspectFile, QImage(aspectFile)));
+        // 0xFF fill bytes before a marker, as JPEG allows: still read.
+        QByteArray filled = readBytes(jpegFile);
+        filled.insert(2, QByteArray(3, char(0xff)));
+        const QString filledFile = dir.filePath("ws/filled.jpg");
+        QVERIFY(writeBytes(filledFile, filled));
+        QVERIFY(!QImage(filledFile).isNull());
+        QVERIFY(qucs_s::image::saysResolution(filledFile, QImage(filledFile)));
         // Another format: Qt's default is "nothing said".
         QImage bmp(4, 4, QImage::Format_RGB32);
         QVERIFY(!qucs_s::image::saysResolution(dir.filePath("ws/none.bmp"), bmp));
@@ -1682,9 +1692,88 @@ private slots:
         QVERIFY(app->saveDocumentAs(d, copy));
         QVERIFY(near(QImage(copy).pixelColor(1, 1), kGreen));
         const QString said = app->statusBar()->currentMessage();
-        QVERIFY2(said.contains(QStringLiteral("saved-as.png")) && said.contains(QStringLiteral("2 of the 3")) && said.contains(QStringLiteral("PNG")),
+        QVERIFY2(said.contains(QStringLiteral("saved-as.png")) && said.contains(QStringLiteral("2 of the 3"))
+                     && said.contains(QStringLiteral("saved as one picture")) && !said.contains(QStringLiteral("a PNG holds")),
                  qPrintable(said));
         app->slotFileClose(app->DocumentTab->currentIndex());
+    }
+
+    // An SVG zoomed with the wheel (or a pinch) is shown from the drawing it
+    // has, scaled, while the zoom goes on, and drawn anew once it has stopped:
+    // a heavy plot was drawn whole at every step of the wheel (a plot of
+    // 400,000 points, 28 ms a step at about 50 %). A zoom set at once - the
+    // zoom box, a fit - is drawn at once.
+    void anSvgZoomedWithTheWheelIsDrawnOnceItStops()
+    {
+        QSvgRenderer svg{QByteArray(kSvg)};
+        QVERIFY(svg.isValid());
+        ImageView view;
+        view.resize(600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        view.setSvg(&svg, QSize(100, 50));
+        view.setZoom(2.0);
+        QWidget* port = view.viewport();
+        port->repaint();
+        const int first = view.svgRenders();
+        QVERIFY(first > 0);
+        const QPoint middle = port->rect().center();
+        for (int i = 0; i < 8; ++i) {
+            QWheelEvent wheel(QPointF(middle), port->mapToGlobal(QPointF(middle)), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(port, &wheel);
+            port->repaint();
+        }
+        QVERIFY(view.zoom() > 2.5);
+        QVERIFY(view.zoomSettling());
+        QCOMPARE(view.svgRenders(), first);   // the drawing it had, scaled
+        // ... and still the picture where it is: red on the left, blue on
+        // the right.
+        QImage screen = shot(&view);
+        const auto at = [&view, &screen](QPointF point) {
+            return screen.pixelColor((view.toViewport(point) * screen.devicePixelRatio()).toPoint());
+        };
+        QVERIFY2(near(at(QPointF(45, 25)), kRed, 40), qPrintable(describe(at(QPointF(45, 25)))));
+        QVERIFY(near(at(QPointF(55, 25)), kBlue, 40));
+        // Stopped: drawn once more, at the zoom it has now - by itself.
+        QTRY_COMPARE_WITH_TIMEOUT(view.svgRenders(), first + 1, 2000);
+        QVERIFY(!view.zoomSettling());
+        QVERIFY(std::abs(view.svgScale() - view.zoom() * port->devicePixelRatioF()) < 1e-9);
+        // A pinch, the same.
+        QNativeGestureEvent pinch(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(), 2, QPointF(middle), QPointF(middle),
+                                  port->mapToGlobal(QPointF(middle)), 0.2, QPointF());
+        QApplication::sendEvent(port, &pinch);
+        port->repaint();
+        QVERIFY(view.zoomSettling());
+        QCOMPARE(view.svgRenders(), first + 1);
+        QTRY_COMPARE_WITH_TIMEOUT(view.svgRenders(), first + 2, 2000);
+        // A zoom set at once is drawn at once.
+        view.setZoom(1.0);
+        port->repaint();
+        QCOMPARE(view.svgRenders(), first + 3);
+        view.clear();
+        // Drawn in parts (too large at this zoom to be drawn whole): a wheel
+        // step out that shows more than the part drawn draws it at once,
+        // not a view with what lies outside the part left blank.
+        QSvgRenderer large{QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'>"
+                                      "<rect x='0' y='0' width='100' height='50' fill='#ff0000'/></svg>")};
+        view.setSvg(&large, QSize(4000, 2000));
+        view.setZoom(8.0);
+        port->repaint();
+        const int parts = view.svgRenders();
+        for (int i = 0; i < 6; ++i) {
+            QWheelEvent wheel(QPointF(middle), port->mapToGlobal(QPointF(middle)), QPoint(), QPoint(0, -240), Qt::NoButton, Qt::ControlModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(port, &wheel);
+            port->repaint();
+        }
+        QVERIFY(view.zoom() < 4.0);
+        QVERIFY(view.svgRenders() > parts);
+        screen = shot(&view);
+        for (const QPoint& corner : {QPoint(5, 5), QPoint(port->width() - 5, port->height() - 5)})
+            QVERIFY2(near(screen.pixelColor(corner * screen.devicePixelRatio()), kRed, 40),
+                     qPrintable(describe(screen.pixelColor(corner * screen.devicePixelRatio()))));
+        view.clear();
     }
 
     // Closed like any document.

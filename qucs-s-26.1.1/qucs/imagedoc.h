@@ -187,6 +187,11 @@ public:
     /// pixel of it) the last time - for the tests.
     int svgRenders() const { return a_svgRenders; }
     qreal svgScale() const { return a_svgCacheScale; }
+    /// Whether a wheel's or a pinch's zoom is under way: an SVG is shown from
+    /// the drawing it has, scaled, and drawn anew once it has stopped for
+    /// SettleMs - a heavy one took the time of a whole drawing at every step.
+    bool zoomSettling() const;
+    static constexpr int SettleMs = 150;
 
     static constexpr qreal MinZoom = 0.01;
     static constexpr qreal MaxZoom = 64.0;
@@ -267,6 +272,7 @@ private:
     qreal a_svgCacheScale = 0;
     QRectF a_svgCacheRect;       // picture pixels
     int a_svgRenders = 0;
+    QTimer* a_settle = nullptr;  // a wheel's or a pinch's zoom under way
 
     qreal a_zoom = 1.0;
     Fit a_fit = Fit::Auto;

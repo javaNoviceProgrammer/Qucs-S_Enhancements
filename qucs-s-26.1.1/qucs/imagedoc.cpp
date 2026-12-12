@@ -338,14 +338,22 @@ bool saysResolution(const QString& path, const QImage& frame)
         // centimetre) - 0 is an aspect ratio alone. (Qt reads no other.)
         file.seek(2);
         for (int n = 0; n < 64; ++n) {
-            const QByteArray marker = file.read(4);
-            if (marker.size() < 4 || quint8(marker[0]) != 0xff) return false;
-            const int length = (quint8(marker[2]) << 8) | quint8(marker[3]);
-            if (quint8(marker[1]) == 0xe0) {
+            // A marker: 0xFF, any number of 0xFF fill bytes (T.81, B.1.1.2),
+            // its code, its segment's length.
+            char c = 0;
+            if (!file.getChar(&c) || quint8(c) != 0xff) return false;
+            int fill = 0;
+            while (file.getChar(&c) && quint8(c) == 0xff && ++fill < 4096) {
+            }
+            const quint8 code = quint8(c);
+            const QByteArray size = file.read(2);
+            if (code == 0xff || size.size() < 2) return false;
+            const int length = (quint8(size[0]) << 8) | quint8(size[1]);
+            if (code == 0xe0) {
                 const QByteArray jfif = file.read(std::max(0, length - 2));
                 return jfif.startsWith(QByteArray("JFIF\0", 5)) && jfif.size() > 7 && (jfif[7] == 1 || jfif[7] == 2);
             }
-            if (quint8(marker[1]) == 0xda || length < 2 || !file.seek(file.pos() + length - 2)) return false;
+            if (code == 0xda || length < 2 || !file.seek(file.pos() + length - 2)) return false;
         }
         return false;
     }
@@ -400,6 +408,10 @@ QImage thumbnail(const QString& path, int side, QSize* size)
 
 ImageView::ImageView(QWidget* parent) : QAbstractScrollArea(parent)
 {
+    a_settle = new QTimer(this);
+    a_settle->setSingleShot(true);
+    a_settle->setInterval(SettleMs);
+    connect(a_settle, &QTimer::timeout, viewport(), qOverload<>(&QWidget::update));
     setFrameShape(QFrame::NoFrame);
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setMouseTracking(true);
@@ -578,6 +590,11 @@ void ImageView::updateScrollBars()
     horizontalScrollBar()->setPageStep(vp.width());
     verticalScrollBar()->setRange(0, std::max(0, a_contentSize.height() - vp.height()));
     verticalScrollBar()->setPageStep(vp.height());
+}
+
+bool ImageView::zoomSettling() const
+{
+    return a_settle->isActive();
 }
 
 qreal ImageView::maxZoom() const
@@ -904,7 +921,11 @@ void ImageView::drawSvg(QPainter& p, const QRectF& visible, qreal dpr)
     QRectF wanted = whole ? all : v.inverted().mapRect(visible).intersected(all);
     if (wanted.isEmpty()) return;
     const bool fresh = !a_svgCache.isNull() && std::abs(a_svgCacheScale - k) < 1e-9 && a_svgCacheRect.contains(wanted);
-    if (!fresh) {
+    // A wheel's or a pinch's zoom under way: the drawing there is, scaled,
+    // when it holds what is in sight; drawn anew once the zoom has stopped.
+    const bool stale = !fresh && zoomSettling() && !a_svgCache.isNull()
+                       && a_svgCacheRect.contains(v.inverted().mapRect(visible).intersected(all));
+    if (!fresh && !stale) {
         if (!whole) {
             // The part in sight and some around it: a little scrolling
             // draws nothing new.
@@ -929,8 +950,11 @@ void ImageView::drawSvg(QPainter& p, const QRectF& visible, qreal dpr)
     }
     p.save();
     p.setClipRect(visible);
-    // A pixel of the drawing on a pixel of the screen.
-    p.setWorldTransform(QTransform::fromScale(1 / k, 1 / k) * QTransform::fromTranslate(a_svgCacheRect.left(), a_svgCacheRect.top()) * v);
+    // A pixel of the drawing on a pixel of the screen (scaled, smooth, while
+    // a zoom is under way).
+    if (stale) p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p.setWorldTransform(QTransform::fromScale(1 / a_svgCacheScale, 1 / a_svgCacheScale)
+                        * QTransform::fromTranslate(a_svgCacheRect.left(), a_svgCacheRect.top()) * v);
     p.drawImage(QPointF(0, 0), a_svgCache);
     p.restore();
 }
@@ -973,7 +997,10 @@ void ImageView::wheelEvent(QWheelEvent* event)
 {
     if (event->modifiers() & Qt::ControlModifier) {
         const int delta = event->angleDelta().y();
-        if (delta != 0) zoomBy(std::pow(1.0015, delta), event->position().toPoint());
+        if (delta != 0) {
+            a_settle->start();
+            zoomBy(std::pow(1.0015, delta), event->position().toPoint());
+        }
         event->accept();
         return;
     }
@@ -986,6 +1013,7 @@ bool ImageView::viewportEvent(QEvent* event)
     case QEvent::NativeGesture: {
         auto* g = static_cast<QNativeGestureEvent*>(event);
         if (g->gestureType() == Qt::ZoomNativeGesture) {
+            a_settle->start();
             zoomBy(1.0 + g->value(), g->position().toPoint());
             return true;
         }
@@ -2213,11 +2241,10 @@ int ImageDoc::save()
     // Converted: shown as it is now - its format, its colours.
     if (!same) reload();
     if (!same && frames > 1 && a_App != nullptr)
-        a_App->statusBar()->showMessage(tr("%1 holds the picture that was shown alone, %2 of the %3: a %4 holds one picture.")
+        a_App->statusBar()->showMessage(tr("%1 holds the picture that was shown alone, %2 of the %3: it was saved as one picture.")
                                             .arg(QFileInfo(a_DocName).fileName())
                                             .arg(shown)
-                                            .arg(frames)
-                                            .arg(to.toUpper()),
+                                            .arg(frames),
                                         10000);
     return 0;
 }
