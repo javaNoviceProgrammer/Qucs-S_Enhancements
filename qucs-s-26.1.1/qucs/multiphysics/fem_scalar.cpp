@@ -951,11 +951,14 @@ namespace {
 /// The thermal law of the wall's T+ at y+ = \a y (Jayatilleke's, with the
 /// flow's κ 0.41 and B 5.2): Pr y+ in the conduction layer, Prt (u+ + P)
 /// past it, P = 9.24 ((Pr/Prt)^¾ - 1)(1 + 0.28 e^(-0.007 Pr/Prt)) - the
-/// lesser of the two.
+/// lesser of the two past y+ = Prt/(κ Pr), where the log's slope falls
+/// below Pr. (Before it, a Prandtl number below about 0.5 has the log
+/// below the conduction line - below nought near y+ 1 - as it rises to
+/// cross it: the layer's edge is where it crosses back.)
 double thermalPlus(double y, double pr, double prt)
 {
     const double conduction = pr * y;
-    if (!(y > 1)) return conduction;
+    if (!(y > 1) || !(y > prt / (0.41 * pr))) return conduction;
     const double r = pr / prt;
     const double P = 9.24 * (std::pow(r, 0.75) - 1) * (1 + 0.28 * std::exp(-0.007 * r));
     return std::min(conduction, prt * (std::log(y) / 0.41 + 5.2 + P));

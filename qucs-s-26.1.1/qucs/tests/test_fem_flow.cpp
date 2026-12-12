@@ -124,6 +124,7 @@ private slots:
     void turbulentPipeHeated();
     void turbulentHeatRefused();
     void turbulentPipeThroughASolid();
+    void turbulentHeatLowPrandtl();
 };
 
 void TestFemFlow::poiseuilleChannel()
@@ -1135,6 +1136,50 @@ void TestFemFlow::turbulentPipeThroughASolid()
     QVERIFY2(std::abs(air - 293.15) < 0.01, qPrintable(says(air, 293.15)));
     QVERIFY2(steel > 293.15 + 1, qPrintable(says(steel, 295.0)));
     QVERIFY2(nu > 0.95 * Gnielinski && nu < 1.05 * Gnielinski, qPrintable(said));
+}
+
+void TestFemFlow::turbulentHeatLowPrandtl()
+{
+    // A fluid of the air's flow and Prandtl number 0.025 (a liquid
+    // metal's), then 0.0125: its walls' y+ 6 to 12, inside the conduction
+    // layer (below Prt/(κ Pr), 83 and 166) where the log law alone is
+    // below nought; their hw k/δw - twice as much for twice the
+    // conductivity, never below nought; its temperature between the
+    // inlet's and the wall's.
+    auto model = [](double k) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "duct", "size": ["100", "10"]}],
+            "materials": [{"label": "melt", "rho": "1.2[kg/m^3]", "mu": "1.8e-5[Pa*s]", "k": "%1[W/(m*K)]", "Cp": "1005[J/(kg*K)]",
+                           "selection": {"all": true}}],
+            "physics": [{"type": "heat", "tag": "ht", "features": [
+              {"type": "fluid", "selection": {"all": true}},
+              {"type": "temperature", "T0": "300[K]", "selection": {"of": ["duct"], "side": "left"}},
+              {"type": "temperature", "T0": "350[K]", "selection": {"of": ["duct"], "side": "bottom"}}]},
+              {"type": "flow", "tag": "spf", "turbulence": "kepsilon", "features": [
+              {"type": "inlet", "U0": "2[m/s]", "IT": "0.05", "LT": "1.4[mm]", "selection": {"of": ["duct"], "side": "left"}},
+              {"type": "outlet", "selection": {"of": ["duct"], "side": "right"}},
+              {"type": "symmetry", "selection": {"of": ["duct"], "side": "top"}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "5"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(k)
+            .toUtf8();
+    };
+    const double k = 1.8e-5 * 1005 / 0.025;
+    const Run one = run(modelOf(model(k))), two = run(modelOf(model(2 * k)));
+    QVERIFY2(one.error.isEmpty(), qPrintable(one.error));
+    QVERIFY2(two.error.isEmpty(), qPrintable(two.error));
+    QString said;
+    for (double x : {20.0, 40.0, 60.0, 80.0}) {
+        const double h1 = at(one, QStringLiteral("ht.hw"), {x, 0.01}), h2 = at(two, QStringLiteral("ht.hw"), {x, 0.01});
+        said += QStringLiteral("x %1 mm: hw %2, %3; ").arg(x).arg(h1, 0, 'f', 1).arg(h2, 0, 'f', 1);
+        QVERIFY2(h1 > 0 && h2 > 0, qPrintable(said));
+        QVERIFY2(std::abs(h2 / h1 - 2) < 0.01, qPrintable(said));
+        for (const Run* r : {&one, &two}) {
+            const double t = at(*r, QStringLiteral("ht.T"), {x, 2});
+            QVERIFY2(t > 299.9 && t < 350.1, qPrintable(says(t, 325)));
+        }
+    }
+    qInfo("a low Prandtl number's walls: %s", qPrintable(said));
 }
 
 QTEST_GUILESS_MAIN(TestFemFlow)
