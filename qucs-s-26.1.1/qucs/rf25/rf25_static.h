@@ -370,6 +370,12 @@ struct ExtractControl {
     /// Tests: the most pairs each Green's function's expansion may form
     /// (Green::limitPairs; 0, its own).
     double mostPairs = 0;
+    /// Tests: set - the test's own stop, as if pressed then - once a dense
+    /// matrix's fill reaches its column fillStoppedAt; and how many columns
+    /// the fills filled, counted in filled.
+    std::atomic_bool* fillStop = nullptr;
+    int fillStoppedAt = 0;
+    std::atomic_int* filled = nullptr;
     /// The stack's layers that end: there only inside their shapes
     /// (rf25_dielectric.h). Not stopping's or counting's, but an input the
     /// solve's callers already hand it through here.

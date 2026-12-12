@@ -3649,6 +3649,36 @@ private slots:
         }
     }
 
+    // Stopped as its dense matrix is filled - a third of the way, as the
+    // test's own stop is set there -, the fill goes no further than the
+    // columns its threads had in hand, and the extraction is stopped. (Its
+    // fill now takes a tenth of a second on every core: a stop measured in
+    // milliseconds could not tell one heeded from one not.)
+    void aStopAsTheMatrixIsFilledEndsTheFillThere()
+    {
+        const QList<rf::Conductor> line{strip(0, -25, 1000, 50), strip(0, 31, 1000, 150), strip(0, -181, 1000, 150)};
+        rf::MeshSettings how;
+        how.cellsAcross = 8;
+        how.maximum = 10e-6;
+        const rf::Mesh mesh = rf::meshOf(line, how, rf::Stack(), 0);
+        QVERIFY2(mesh.ok(), qPrintable(mesh.problems.join(" | ")));
+        const int n = int(mesh.cells.size());
+        for (const double share : {0.0, 1.0 / 3, 0.9}) {
+            std::atomic_bool stop{false};
+            std::atomic_int filled{0};
+            rf::ExtractControl control;
+            control.stop = &stop;
+            control.fillStop = &stop;
+            control.fillStoppedAt = int(share * n);
+            control.filled = &filled;
+            const rf::Extraction e = rf::extract(mesh, line, grounded(9.8, 200e-6), 1e-6, {}, &control);
+            const int threads = std::max(1, QThread::idealThreadCount());
+            QVERIFY2(!e.ok() && e.problems.contains(QStringLiteral("Stopped.")), qPrintable(e.problems.join(" | ")));
+            QVERIFY2(filled.load() >= control.fillStoppedAt - threads && filled.load() <= control.fillStoppedAt + threads,
+                     qPrintable(QStringLiteral("stopped at column %1 of %2: %3 filled").arg(control.fillStoppedAt).arg(n).arg(filled.load())));
+        }
+    }
+
     void whatItCannotSolveIsRefused()
     {
         // A conductor sent to a layer that is not a metal.

@@ -592,8 +592,10 @@ Eigen::MatrixXd coefficients(const QList<MeshCell>& cells, const QList<int>& whi
     std::atomic_int next{0};
     onThreads(std::clamp(QThread::idealThreadCount(), 1, std::max(1, n / 16)), [&](int) {
         for (int j = next++; j < n; j = next++) {
+            if (control != nullptr && control->fillStop != nullptr && j >= control->fillStoppedAt) control->fillStop->store(true);
             if (control != nullptr && control->stopped()) return;
             for (int i = 0; i < n; ++i) p(i, j) = entry(i, j);
+            if (control != nullptr && control->filled != nullptr) ++*control->filled;
         }
     });
     return p;
