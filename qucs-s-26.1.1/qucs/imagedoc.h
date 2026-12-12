@@ -105,11 +105,12 @@ public:
     /// the size of the one before.
     void setImage(const QImage& image);
     /// An SVG (not owned), \a size its own size; drawn anew at each scale.
-    /// \a source, its file's bytes: the tiles of a zoom too large to draw it
-    /// whole are drawn from them on other threads, each with a renderer of
-    /// its own, while what there is shows (an animated one's, or one
-    /// without, on this one, a paint's budget at a time).
-    void setSvg(QSvgRenderer* svg, QSize size, const QByteArray& source = QByteArray());
+    /// \a file, its file: the tiles of a zoom too large to draw it whole are
+    /// drawn on other threads, each with a renderer of its own read from it
+    /// as \a svg was - an <image>'s relative path found beside it -, while
+    /// what there is shows (an animated one's, or one without, on this
+    /// one, a paint's budget at a time).
+    void setSvg(QSvgRenderer* svg, QSize size, const QString& file = QString());
     void clear();
     bool isEmpty() const { return a_size.isEmpty(); }
     bool isVector() const { return a_svg != nullptr; }
@@ -210,8 +211,16 @@ public:
     int svgTilesPending() const { return a_tilesPending; }
     int svgTilesKept() const { return int(a_tiles.size()); }
     qreal svgPlaceholderScale() const { return a_svgBaseScale; }
-    /// Whether its tiles are drawn on other threads.
+    /// Whether its tiles are drawn on other threads; on how many; how many
+    /// of their renderers are kept for the next tiles - none once all are
+    /// drawn (a parse can hold 20 times the file).
     bool svgTilesOnThreads() const { return a_drawers != nullptr; }
+    int svgTileThreads() const;
+    int svgRenderersKept() const;
+    /// The threads an SVG of \a fileBytes is drawn on: half the cores, at
+    /// most 8, fewer when their renderers would hold more than 512 MB (a
+    /// parse taken as 20 times the file).
+    static int tileThreads(qint64 fileBytes);
     static constexpr int TileSide = 256;
     static constexpr int TileBudgetMs = 30;
     /// The budget, ms, a paint draws tiles here for (at least one): 0, one

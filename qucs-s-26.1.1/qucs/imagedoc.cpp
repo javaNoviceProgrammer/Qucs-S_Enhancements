@@ -431,15 +431,18 @@ QImage drawTile(QSvgRenderer& svg, qint64 i, qint64 j, qreal k, QSize size, QSiz
 
 /*
  * The threads an SVG's tiles are drawn on. Each draws with a renderer of
- * its own, made from the file's bytes the first time (a QSvgRenderer is
- * used by one thread at a time); those not in use are kept for the next.
+ * its own, read from the file the first time as the view's was (a
+ * QSvgRenderer is used by one thread at a time; from the file, an
+ * <image>'s relative path is found beside it, an .svgz read by its
+ * suffix). Those not in use are kept for the next tile, and let go once
+ * no tile is left to draw.
  */
 class ImageView::TileDrawers
 {
 public:
-    explicit TileDrawers(QByteArray source) : a_source(std::move(source))
+    explicit TileDrawers(QString file) : a_file(std::move(file))
     {
-        a_pool.setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 1, 8));
+        a_pool.setMaxThreadCount(tileThreads(QFileInfo(a_file).size()));
     }
     ~TileDrawers() { stop(); }
     /// The tiles not begun forgotten, those begun waited for.
@@ -448,7 +451,31 @@ public:
         a_pool.clear();
         a_pool.waitForDone();
     }
-    QThreadPool& pool() { return a_pool; }
+    int threads() const { return a_pool.maxThreadCount(); }
+    int kept()
+    {
+        const QMutexLocker lock(&a_mutex);
+        return int(a_free.size());
+    }
+    /// \a job run on one of the threads; once the last has run, the
+    /// renderers kept are let go (on the GUI's thread, theirs).
+    void run(std::function<void()> job, int priority)
+    {
+        ++a_outstanding;
+        a_pool.start(
+            [this, job = std::move(job)] {
+                job();
+                if (a_outstanding.fetch_sub(1) == 1) {
+                    std::vector<std::unique_ptr<QSvgRenderer>> spare;
+                    {
+                        const QMutexLocker lock(&a_mutex);
+                        spare.swap(a_free);
+                    }
+                    for (auto& svg : spare) svg.release()->deleteLater();
+                }
+            },
+            priority);
+    }
     /// What the view asks for now: a tile asked for before is not drawn.
     std::atomic<quint64> generation{0};
     /// The tiles wanted now - in sight, and a ring around -, by column and
@@ -463,8 +490,8 @@ public:
         const QMutexLocker lock(&a_mutex);
         return a_wanted.contains(tile);
     }
-    /// A tile drawn on the calling thread; a null image when the bytes are
-    /// no SVG that can be drawn.
+    /// A tile drawn on the calling thread; a null image when the file is no
+    /// SVG that can be drawn.
     QImage draw(qint64 i, qint64 j, qreal k, QSize size, QSizeF picture)
     {
         std::unique_ptr<QSvgRenderer> svg;
@@ -476,7 +503,7 @@ public:
             }
         }
         if (svg == nullptr) {
-            svg = std::make_unique<QSvgRenderer>(a_source);
+            svg = std::make_unique<QSvgRenderer>(a_file);
             svg->moveToThread(QCoreApplication::instance()->thread());   // (freed on the GUI's)
         }
         const QImage tile = svg->isValid() ? drawTile(*svg, i, j, k, size, picture, TileSide) : QImage();
@@ -486,7 +513,8 @@ public:
     }
 
 private:
-    QByteArray a_source;
+    QString a_file;
+    std::atomic<int> a_outstanding{0};   // tiles asked and not yet done
     QMutex a_mutex;
     QRect a_wanted;
     std::vector<std::unique_ptr<QSvgRenderer>> a_free;
@@ -496,6 +524,23 @@ private:
 ImageView::~ImageView()
 {
     a_drawers.reset();
+}
+
+int ImageView::tileThreads(qint64 fileBytes)
+{
+    const int most = std::clamp(QThread::idealThreadCount() / 2, 1, 8);
+    const qint64 each = std::max<qint64>(fileBytes, 1) * 20;
+    return int(std::clamp<qint64>((qint64(512) << 20) / each, 1, most));
+}
+
+int ImageView::svgTileThreads() const
+{
+    return a_drawers != nullptr ? a_drawers->threads() : 0;
+}
+
+int ImageView::svgRenderersKept() const
+{
+    return a_drawers != nullptr ? a_drawers->kept() : 0;
 }
 
 void ImageView::forgetAsked()
@@ -569,11 +614,11 @@ void ImageView::setImage(const QImage& image)
     viewport()->update();
 }
 
-void ImageView::setSvg(QSvgRenderer* svg, QSize size, const QByteArray& source)
+void ImageView::setSvg(QSvgRenderer* svg, QSize size, const QString& file)
 {
     // (The threads of the SVG before let go first: they may be drawing.)
     a_drawers.reset();
-    if (svg != nullptr && !source.isEmpty() && !svg->animated()) a_drawers = std::make_unique<TileDrawers>(source);
+    if (svg != nullptr && !file.isEmpty() && !svg->animated()) a_drawers = std::make_unique<TileDrawers>(file);
     const bool same = a_svg != nullptr && size == a_size;
     a_svg = svg;
     a_image = QImage();
@@ -1200,7 +1245,7 @@ void ImageView::drawSvgTiles(QPainter& p, const QRectF& visible, qreal k)
                 if (a_requested.contains(key) || size.isEmpty()) continue;
                 a_requested.insert(key);
                 TileDrawers* drawers = a_drawers.get();
-                drawers->pool().start(
+                drawers->run(
                     [this, drawers, generation, key, t, k, size, picture] {
                         if (drawers->generation.load() != generation) return;   // (another scale since)
                         // (The view waits for this before it goes: see ~ImageView.)
@@ -1573,7 +1618,7 @@ struct ImageDoc::Picture {
     int skipped = 0;   // frames not read: they would not fit in memory
     bool resolutionSaid = false;   // the file says how large its pixels are
     std::unique_ptr<QSvgRenderer> svg;
-    QByteArray svgSource;
+    QString svgFile;
 };
 
 ImageDoc::ImageDoc(QucsApp* app, const QString& name) : QFrame(), QucsDoc(app, name)
@@ -1934,8 +1979,7 @@ bool ImageDoc::read(const QString& path, Picture* into, QString* why)
         into->format = suffix;
         into->size = qucs_s::image::svgSize(*svg);
         into->svg = std::move(svg);
-        // (Its bytes, for the threads its tiles are drawn on.)
-        if (QFile file(path); file.open(QIODevice::ReadOnly)) into->svgSource = file.readAll();
+        into->svgFile = path;   // (read again by the threads its tiles are drawn on)
         return true;
     }
 
@@ -2022,7 +2066,7 @@ void ImageDoc::show(Picture& picture, bool keepView)
     a_svg = std::move(picture.svg);
     if (a_svg != nullptr) {
         a_frame = 0;
-        a_view->setSvg(a_svg.get(), picture.size, picture.svgSource);
+        a_view->setSvg(a_svg.get(), picture.size, picture.svgFile);
         // (An animated one is drawn again as it goes.)
         connect(a_svg.get(), &QSvgRenderer::repaintNeeded, a_view, &ImageView::refresh);
     } else {

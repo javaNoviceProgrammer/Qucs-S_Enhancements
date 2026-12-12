@@ -40,6 +40,7 @@
 #include <QStatusBar>
 #include <QSvgRenderer>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QToolButton>
 
 #include <functional>
@@ -1801,12 +1802,14 @@ private slots:
         text += "</svg>";
         QSvgRenderer svg{text};
         QVERIFY(svg.isValid());
+        const QString file = dir.filePath("ws/tiles.svg");
+        QVERIFY(writeBytes(file, text));
         for (const bool threads : {true, false}) {
             ImageView view;
             view.resize(600, 400);
             view.show();
             QVERIFY(QTest::qWaitForWindowExposed(&view));
-            view.setSvg(&svg, QSize(4000, 2000), threads ? text : QByteArray());
+            view.setSvg(&svg, QSize(4000, 2000), threads ? file : QString());
             QCOMPARE(view.svgTilesOnThreads(), threads);
             // (Here, one tile a paint: the rest come in the paints after.)
             if (!threads) view.setTileBudget(0);
@@ -1888,8 +1891,6 @@ private slots:
         }
         // A tab closed while its tiles are drawn: it waits for them, and
         // nothing comes to it after.
-        const QString file = dir.filePath("ws/tiles.svg");
-        QVERIFY(writeBytes(file, text));
         ImageDoc* d = open(file);
         QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
         d->view()->setZoom(8.0);
@@ -1898,6 +1899,53 @@ private slots:
         app->slotFileClose(app->DocumentTab->currentIndex());
         QTest::qWait(300);
         QVERIFY(app->findDoc(file) == nullptr);
+    }
+
+    // The threads read the SVG from its file as the tab does: an <image>
+    // with a relative path is found beside it, in the tiles as in the
+    // whole drawing (read from its bytes, the threads looked for it in the
+    // working folder, and the tiles came without it). Their renderers are
+    // let go once every tile is drawn - a parse can hold 20 times the file
+    // -, and a large file is drawn on fewer threads.
+    void anSvgsTilesFindItsImagesAndLetTheirRenderersGo()
+    {
+        QImage red(20, 20, QImage::Format_RGB32);
+        red.fill(kRed);
+        QDir().mkpath(dir.filePath("ws/pictured"));
+        QVERIFY(red.save(dir.filePath("ws/pictured/pic.png")));
+        QVERIFY(!QFileInfo::exists(QDir::current().filePath("pic.png")));
+        const QString file = dir.filePath("ws/pictured/framed.svg");
+        QVERIFY(writeBytes(file, "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='4000' height='2000' "
+                                 "viewBox='0 0 100 50'><rect width='100' height='50' fill='#ffffff'/>"
+                                 "<image xlink:href='pic.png' x='50' y='25' width='50' height='25' preserveAspectRatio='none'/></svg>"));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
+        ImageView* view = d->view();
+        const auto colourAt = [view](QPointF point) {
+            const QImage screen = shot(view);
+            return screen.pixelColor((view->toViewport(point) * screen.devicePixelRatio()).toPoint());
+        };
+        view->setZoom(0.1);   // (whole)
+        QVERIFY2(near(colourAt(QPointF(3000, 1500)), kRed), qPrintable(describe(colourAt(QPointF(3000, 1500)))));
+        view->setZoom(8.0);
+        view->horizontalScrollBar()->setValue(view->horizontalScrollBar()->maximum() * 3 / 4);
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum() * 3 / 4);
+        shot(view);
+        QVERIFY(view->svgTiled());
+        QTRY_COMPARE_WITH_TIMEOUT(view->svgTilesPending(), 0, 20000);
+        const QPointF middle = view->toPicture(QRectF(view->viewport()->rect()).center());
+        QVERIFY2(middle.x() > 2100 && middle.y() > 1100, qPrintable(QStringLiteral("%1, %2").arg(middle.x()).arg(middle.y())));
+        QVERIFY2(colourAt(middle) == kRed, qPrintable(describe(colourAt(middle))));
+        // Every tile drawn: their renderers let go.
+        QTRY_COMPARE_WITH_TIMEOUT(view->svgRenderersKept(), 0, 10000);
+        QVERIFY(view->svgTileThreads() >= 1);
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        // Fewer threads for a large file: at 20 times it, 512 MB of
+        // renderers at most.
+        const int most = std::clamp(QThread::idealThreadCount() / 2, 1, 8);
+        QCOMPARE(ImageView::tileThreads(100 * 1000), most);
+        QCOMPARE(ImageView::tileThreads(qint64(30) << 20), 1);
+        QVERIFY(ImageView::tileThreads(qint64(5) << 20) <= 5);
     }
 
     // Closed like any document.
