@@ -1229,6 +1229,10 @@ QList<NodeKind> makeKinds()
               choice(QStringLiteral("velocity"), tr("Velocity"), {QStringLiteral("flow"), QStringLiteral("user")},
                      {tr("A laminar flow's"), tr("User defined")}, QStringLiteral("flow")),
               flowTag,
+              shownIf(spatial(QStringLiteral("Prt"), tr("Turbulent Prandtl number Prt"), QString(), QStringLiteral("0.85"),
+                              tr("A turbulent flow's (k-ε's): its eddies conduct Cp µt/Prt (ht.kt), and the thermal law of the "
+                                 "wall takes it (air 0.85)")),
+                      QStringLiteral("velocity=flow")),
               shownIf(spatial(QStringLiteral("ux"), tr("Velocity ux"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
               shownIf(spatial(QStringLiteral("uy"), tr("Velocity uy"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
               inSpaces(shownIf(spatial(QStringLiteral("uz"), tr("Velocity uz"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
@@ -1236,7 +1240,12 @@ QList<NodeKind> makeKinds()
              {}, {}, false, false, QStringLiteral("fld"),
              tr("Heat a moving fluid carries as it conducts: ρ Cp (∂T/∂t + u·∇T) - ∇·(k ∇T) = Q, u a laminar flow's velocity (or as "
                 "given) - streamline upwind stabilized (SUPG), so a flow fast against its conduction stays smooth. Its ρ and Cp "
-                "needed at rest too.")});
+                "needed at rest too. A turbulent flow's (k-ε) mean velocity, its eddies conducting too, k + Cp µt/Prt (ht.kt): on "
+                "its walls ht.T its fluid's at δw, as its velocity is, the wall's own beyond the thermal law of the wall "
+                "(Jayatilleke's), hw = ρ Cp uτ/T+ (ht.hw) - a Temperature there held beyond it, a Heat Flux's h in series with "
+                "it, a heat flux given there taken in (the wall's own temperature ht.T + q/ht.hw). A pipe's Nusselt number "
+                "Gnielinski's within 3 %. A solid beyond such a wall in the same heat transfer is not taken: give the wall's "
+                "Temperature or Heat Flux.")});
     }
     add({QStringLiteral("heat/init"), tr("Initial Values"), QStringLiteral("ht"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), spatial(QStringLiteral("T0"), tr("Temperature T"), QStringLiteral("K"), QStringLiteral("293.15[K]"),
@@ -1559,8 +1568,8 @@ QList<NodeKind> makeKinds()
             "on Taylor-Hood elements (the velocity quadratic, the pressure linear), by Newton's method; in the plane, about an "
             "axis, or in 3D (u, v, w) on prisms. Laminar unless its turbulence model is k-ε (in the plane and about an axis): "
             "air through a fan (a Reynolds number of 10⁴ and more) is turbulent, and the laminar flow there indicative. With "
-            "k-ε also spf.k, spf.ep and spf.mut; its p then p + 2ρk/3. Heat Transfer's Fluid takes its velocity (not its "
-            "eddies' heat).")});
+            "k-ε also spf.k, spf.ep and spf.mut; its p then p + 2ρk/3. Heat Transfer's Fluid takes its velocity, and with "
+            "k-ε its eddies' heat and its walls' wall functions.")});
     add({QStringLiteral("flow/fluid"), tr("Fluid Properties"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")),

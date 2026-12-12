@@ -1961,10 +1961,23 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             coefficient(p + QStringLiteral("k"), Dim::of(1, 1, -3, 0, -1), tr("thermal conductivity (where it is a tensor, the mean of its xx and yy)"), f, QString());
             const std::array<int, 4> k = tensor(QStringLiteral("k"), Dim::of(1, 1, -3, 0, -1), tr("thermal conductivity"));
             // (gradients' signs: Ex is -dV/dx; gradTx is +dT/dx)
-            const int qx = define(p + QStringLiteral("qx"), heatFlux, tr("conductive heat flux, x component"), K::Derived, f,
-                                  [k, gx, gy](PointEvaluator& e) { return -(e.value(k[0]) * e.value(gx) + e.value(k[1]) * e.value(gy)); });
-            const int qy = define(p + QStringLiteral("qy"), heatFlux, tr("conductive heat flux, y component"), K::Derived, f,
-                                  [k, gx, gy](PointEvaluator& e) { return -(e.value(k[2]) * e.value(gx) + e.value(k[3]) * e.value(gy)); });
+            // (A turbulent flow's eddies conduct too, Cp µt/Prt; its walls'
+            // fluid at δw the thermal law of the wall's hw from the wall.)
+            const int kt = coefficient(p + QStringLiteral("kt"), Dim::of(1, 1, -3, 0, -1),
+                                       tr("eddy thermal conductivity (a turbulent flow's, Cp µt/Prt)"), f, QStringLiteral("kt"));
+            define(p + QStringLiteral("hw"), Dim::of(0, 1, -3, 0, -1),
+                   tr("wall heat transfer coefficient (a turbulent flow's wall function's, ρ Cp uτ/T+ at its walls' cells)"), K::Derived, f,
+                   [f](PointEvaluator& e) { return detail::wallHeatTransfer(e, f); });
+            auto eddy = [kt](PointEvaluator& e) {
+                const double v = e.value(kt);
+                return std::isfinite(v) ? v : 0.0;
+            };
+            const int qx = define(p + QStringLiteral("qx"), heatFlux, tr("conductive heat flux, x component (a turbulent flow's eddies' too)"),
+                                  K::Derived, f,
+                                  [k, gx, gy, eddy](PointEvaluator& e) { return -((e.value(k[0]) + eddy(e)) * e.value(gx) + e.value(k[1]) * e.value(gy)); });
+            const int qy = define(p + QStringLiteral("qy"), heatFlux, tr("conductive heat flux, y component (a turbulent flow's eddies' too)"),
+                                  K::Derived, f,
+                                  [k, gx, gy, eddy](PointEvaluator& e) { return -(e.value(k[2]) * e.value(gx) + (e.value(k[3]) + eddy(e)) * e.value(gy)); });
             define(p + QStringLiteral("normq"), heatFlux, tr("conductive heat flux, norm"), K::Derived, f,
                    [qx, qy](PointEvaluator& e) { return std::hypot(e.value(qx), e.value(qy)); });
             // (The heat a thermoelectric's current carries, T Sᵀ J.)
@@ -2719,10 +2732,16 @@ bool setupStep(Step& st, QString* error, Telling* tell = nullptr)
             p->setCancelled([&tl] { return tl.stopped(); });
             p->setTold([&tl](const QString& w) { (void)tl.to(tl.fraction, w.isEmpty() ? tl.what : tl.what + QStringLiteral(" - ") + w); });
         }
-        QString why;
-        if (!p->setup(&why)) errors << why;
         st.problems.push_back(std::move(p));
     }
+    // Set up, its flows first: a heat transfer a turbulent one carries
+    // takes its walls (Field::wallBoundaries) as it sets up.
+    for (int pass = 0; pass < 2; ++pass)
+        for (std::size_t i = 0; i < st.problems.size(); ++i) {
+            if ((st.s.fields()[std::size_t(st.which[i])].type == QLatin1String("flow")) != (pass == 0)) continue;
+            QString why;
+            if (!st.problems[i]->setup(&why)) errors << why;
+        }
     if (!errors.isEmpty()) {
         *error = errors.join(QLatin1Char('\n'));
         return false;

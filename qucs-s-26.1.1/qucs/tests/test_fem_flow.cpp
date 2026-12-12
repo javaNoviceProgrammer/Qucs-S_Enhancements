@@ -121,6 +121,8 @@ private slots:
     void turbulentChannelAgainstDean();
     void turbulentPipeAgainstBlasius();
     void turbulenceRefused();
+    void turbulentPipeHeated();
+    void turbulentHeatRefused();
 };
 
 void TestFemFlow::poiseuilleChannel()
@@ -983,6 +985,112 @@ void TestFemFlow::turbulenceRefused()
     inTime.replace(R"({"type": "stationary"})", R"({"type": "transient", "times": "0, 1[ms]"})");
     const Run stepped = run(modelOf(inTime));
     QVERIFY2(stepped.error.contains(QStringLiteral("its k-ε turbulence is solved at rest (a stationary step), not in time")), qPrintable(stepped.error));
+}
+
+
+void TestFemFlow::turbulentPipeHeated()
+{
+    // Air at 20 m/s up a pipe 10 mm round (Re 26,700, Pr 0.704), heated
+    // 1000 W/m² through its wall, then its wall held at 330 K: far up it
+    // (45 to 55 diameters) its Nusselt number against Gnielinski's 64.35,
+    // within 5 % - its eddies conducting Cp µt/Prt, its wall's fluid at δw
+    // joined to the wall by the thermal law of the wall. The wall's own
+    // temperature under the flux T + q/hw; under the held temperature the
+    // flux hw (Tw - T) as the bulk's rise has it.
+    auto heated = [](const QByteArray& wall) {
+        QByteArray json = turbulentDuct(true, 1200, QStringLiteral("2.5"));
+        json.replace(R"("mu": "1.8e-5[Pa*s]")", R"("mu": "1.8e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]")");
+        json.replace(R"({"of": ["duct"], "side": "top"}}]}])", R"({"of": ["duct"], "side": "top"}}]},
+          {"type": "heat", "tag": "ht", "features": [
+            {"type": "fluid", "selection": {"all": true}}, )" + wall + R"(,
+            {"type": "temperature", "T0": "293.15[K]", "selection": {"of": ["duct"], "side": "bottom"}}]}])");
+        return run(modelOf(json));
+    };
+    constexpr double Gnielinski = 64.35, RhoUCp = 1.2 * 20 * 1005, Q = 1000;
+    // The mixing cup's temperature at z (mm).
+    auto bulk = [](const Run& r, double z) {
+        double sut = 0, su = 0;
+        for (int i = 0; i < 200; ++i) {
+            const double rr = (i + 0.5) / 200 * 10, w = at(r, QStringLiteral("spf.v"), {rr, z}) * rr;
+            sut += w * at(r, QStringLiteral("ht.T"), {rr, z});
+            su += w;
+        }
+        return sut / su;
+    };
+    const Run flux = heated(R"({"type": "flux", "kind": "general", "q0": "1000[W/m^2]", "selection": {"of": ["duct"], "side": "right"}})");
+    QVERIFY2(flux.error.isEmpty(), qPrintable(flux.error));
+    double nu = 0;
+    QString said;
+    for (double z : {900.0, 1000.0, 1100.0}) {
+        const double hw = at(flux, QStringLiteral("ht.hw"), {9.999, z}), tw = at(flux, QStringLiteral("ht.T"), {10, z}) + Q / hw;
+        // (Its heat all carried: the bulk's rise q 2πR z/(ṁ Cp).)
+        const double tb = bulk(flux, z), rise = 293.15 + Q * 2 * z * 1e-3 / (RhoUCp * 0.01);
+        QVERIFY2(std::abs(tb - rise) < 0.02, qPrintable(says(tb, rise)));
+        nu += Q / (tw - tb) * 0.02 / 0.0257 / 3;
+        said += QStringLiteral("z %1 mm: hw %2, the wall %3 K, the bulk %4 K; ").arg(z).arg(hw, 0, 'f', 2).arg(tw, 0, 'f', 3).arg(tb, 0, 'f', 3);
+    }
+    said += QStringLiteral("Nu %1 (Gnielinski's %2)").arg(nu, 0, 'f', 2).arg(Gnielinski);
+    qInfo("a heated turbulent pipe: %s", qPrintable(said));
+    QVERIFY2(nu > 0.95 * Gnielinski && nu < 1.05 * Gnielinski, qPrintable(said));
+    // Its eddies conduct, its flux theirs too: in the core some 80 times the
+    // air's; near the wall the heat on its way in.
+    const double kt = at(flux, QStringLiteral("ht.kt"), {5, 1000}), qr = at(flux, QStringLiteral("ht.qx"), {9, 1000});
+    QVERIFY2(kt > 50 * 0.0257 && kt < 150 * 0.0257, qPrintable(says(kt, 2.0)));
+    QVERIFY2(qr < -0.75 * Q && qr > -1.15 * Q, qPrintable(says(qr, -Q)));
+    // Held at 330 K: the flux from the wall's hw as the bulk's rise has it.
+    const Run held = heated(R"({"type": "temperature", "T0": "330[K]", "selection": {"of": ["duct"], "side": "right"}})");
+    QVERIFY2(held.error.isEmpty(), qPrintable(held.error));
+    double nuHeld = 0;
+    said.clear();
+    for (double z : {900.0, 1000.0, 1100.0}) {
+        const double hw = at(held, QStringLiteral("ht.hw"), {9.999, z}), q = hw * (330 - at(held, QStringLiteral("ht.T"), {10, z}));
+        const double tb = bulk(held, z), risen = (bulk(held, z + 20) - bulk(held, z - 20)) / 0.04 * RhoUCp * 0.01 / 2;
+        QVERIFY2(std::abs(q / risen - 1) < 0.03, qPrintable(says(q, risen)));
+        nuHeld += q / (330 - tb) * 0.02 / 0.0257 / 3;
+        said += QStringLiteral("z %1 mm: q %2 W/m² (the bulk's rise %3); ").arg(z).arg(q, 0, 'f', 1).arg(risen, 0, 'f', 1);
+    }
+    said += QStringLiteral("Nu %1").arg(nuHeld, 0, 'f', 2);
+    qInfo("a turbulent pipe's wall held: %s", qPrintable(said));
+    QVERIFY2(nuHeld > 0.95 * Gnielinski && nuHeld < 1.05 * Gnielinski, qPrintable(said));
+}
+
+void TestFemFlow::turbulentHeatRefused()
+{
+    // A solid against a turbulent flow's wall in the same heat transfer:
+    // its wall function holds the wall's temperature apart from its
+    // fluid's - not taken, said (the heat transfer before the flow in the
+    // model: the flow set up first all the same, its walls known). A
+    // turbulent Prandtl number not above 0.
+    auto model = [](const QString& prt, bool solid) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "duct", "size": ["100", "10"]}%1],
+            "materials": [{"label": "air", "rho": "1.2[kg/m^3]", "mu": "1.8e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]",
+                           "selection": {"only": ["duct"]}}%2],
+            "physics": [{"type": "heat", "tag": "ht", "features": [
+              {"type": "fluid", "Prt": "%3", "selection": {"only": ["duct"]}}%4,
+              {"type": "temperature", "T0": "300[K]", "selection": {"of": ["duct"], "side": "left"}}%5]},
+              {"type": "flow", "tag": "spf", "turbulence": "kepsilon", "selection": {"only": ["duct"]}, "features": [
+              {"type": "inlet", "U0": "20[m/s]", "IT": "0.05", "LT": "1.4[mm]", "selection": {"of": ["duct"], "side": "left"}},
+              {"type": "outlet", "selection": {"of": ["duct"], "side": "right"}},
+              {"type": "symmetry", "selection": {"of": ["duct"], "side": "top"}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "5"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(solid ? QStringLiteral(R"(, {"type": "rectangle", "name": "plate", "position": ["0", "-2"], "size": ["100", "2"]})") : QString(),
+                 solid ? QStringLiteral(R"(, {"label": "steel", "k": "15[W/(m*K)]", "rho": "7800[kg/m^3]", "Cp": "500[J/(kg*K)]", "selection": {"only": ["plate"]}})")
+                       : QString(),
+                 prt, solid ? QStringLiteral(R"(, {"type": "solid", "selection": {"only": ["plate"]}})") : QString(),
+                 solid ? QStringLiteral(R"(, {"type": "temperature", "T0": "350[K]", "selection": {"of": ["plate"], "side": "bottom"}})")
+                       : QStringLiteral(R"(, {"type": "temperature", "T0": "350[K]", "selection": {"of": ["duct"], "side": "bottom"}})"))
+            .toUtf8();
+    };
+    const Run solid = run(modelOf(model(QStringLiteral("0.85"), true)));
+    QVERIFY2(solid.error.contains(QStringLiteral("a turbulent flow's wall with this heat transfer's domain beyond it")), qPrintable(solid.error));
+    const Run zero = run(modelOf(model(QStringLiteral("0"), false)));
+    QVERIFY2(zero.error.contains(QStringLiteral("its turbulent Prandtl number must be more than 0")), qPrintable(zero.error));
+    // The same channel alone, its Prandtl number 0.85: taken.
+    const Run alone = run(modelOf(model(QStringLiteral("0.85"), false)));
+    QVERIFY2(alone.error.isEmpty(), qPrintable(alone.error));
+    QVERIFY(at(alone, QStringLiteral("ht.T"), {90, 1}) > 300.5);
 }
 
 QTEST_GUILESS_MAIN(TestFemFlow)

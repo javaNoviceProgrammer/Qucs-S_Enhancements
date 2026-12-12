@@ -47,6 +47,10 @@ struct Natural {
     Expression g;          // inward flux
     Expression q;          // q u: a Robin term (invalid: none)
     bool made = true;      // g is heat (charge) made there, not exchanged (h Text)
+    /// On a turbulent flow's wall (its wall function's coefficient hw): 1
+    /// its q in series with hw (g, q times hw/(q + hw)); 2 a temperature g
+    /// held beyond it (q hw, g hw g).
+    int wall = 0;
 };
 
 struct TerminalDef {
@@ -130,6 +134,18 @@ private:
     /// By domain: a fluid's velocity, the heat it carries (heat's Fluid;
     /// invalid: none).
     std::vector<std::pair<Expression, Expression>> a_velocity;
+    /// By domain: a turbulent flow's (k-ε's) part of a fluid's conduction,
+    /// its eddies' Cp µt/Prt (flow -1: laminar). Its walls' by the thermal
+    /// law of the wall (Natural::wall).
+    struct Eddies {
+        int flow = -1;
+        Expression kt;   // Cp µt/Prt (its coefficient kt too)
+    };
+    std::vector<Eddies> a_eddies;
+    /// Its eddies' conduction added to \a cv (xx, xy, yx, yy) at \a ev's
+    /// point.
+    void eddyConduction(const Eddies& eddies, PointEvaluator& ev, double cv[4]) const;
+
     double a_totalSource = 0;
     double a_energy = 0;
     double a_sink = NaN;
@@ -204,6 +220,7 @@ bool ScalarProblem::setup(QString* error)
     a_terminals.clear();
     a_init.assign(topo.domains.size(), Expression());
     a_velocity.assign(topo.domains.size(), {});
+    a_eddies.assign(topo.domains.size(), Eddies());
     // The volume of each domain (m³; about the axis, round it), for a total
     // power spread over some.
     std::vector<double> volume(topo.domains.size(), 0);
@@ -524,6 +541,32 @@ bool ScalarProblem::setup(QString* error)
                     a_velocity[std::size_t(d)] = {ex, ey};
                     a_symmetric = false;
                 }
+                // A turbulent flow's: its eddies carry heat as they carry
+                // momentum, Cp µt/Prt.
+                if (feat->text(QStringLiteral("velocity")) != QLatin1String("user") && !cp.trimmed().isEmpty()) {
+                    const QStringList tags = feat->list(QStringLiteral("flow"));
+                    const QString tag = tags.isEmpty() ? QStringLiteral("spf") : tags.first();
+                    for (const Node* fl : model.physics())
+                        if (fl->enabled && fl->tag == tag && fl->type == QLatin1String("flow")
+                            && fl->text(QStringLiteral("turbulence")) == QLatin1String("kepsilon")) {
+                            Eddies& e = a_eddies[std::size_t(d)];
+                            const QString prtText = feat->text(QStringLiteral("Prt"));
+                            const Expression prt = compile(prtText, *feat, QStringLiteral("Prt"));
+                            if (!prt.isValid()) continue;
+                            if (prt.isConstant() && !(prt.constant() > 0)) {
+                                problem(tr("%1: its turbulent Prandtl number must be more than 0").arg(feat->name()));
+                                continue;
+                            }
+                            e.kt = Expression::compile(QStringLiteral("(%1)*%2.mut/(%3)").arg(cp, tag, prtText), a_s.pointScope());
+                            if (!e.kt.isValid()) continue;
+                            e.flow = a_s.fieldIndex(tag);
+                            coef.named[QStringLiteral("kt")].resize(topo.domains.size());
+                            coef.named[QStringLiteral("kt")][std::size_t(d)] = e.kt;
+                            coef.named[QStringLiteral("Prt")].resize(topo.domains.size());
+                            coef.named[QStringLiteral("Prt")][std::size_t(d)] = prt;
+                            a_reads.insert(e.flow);
+                        }
+                }
             }
         }
     }
@@ -649,12 +692,63 @@ bool ScalarProblem::setup(QString* error)
             }
         }
     }
+    // A turbulent flow's walls: its fluid's temperature on them its at δw
+    // (as its velocity is), the wall's beyond the thermal law of the wall -
+    // a temperature held there held beyond it, a heat transfer coefficient
+    // there in series with it (a heat flux given there, as given). A solid
+    // beyond such a wall, its temperature the wall's own, not taken.
+    if (a_heat) {
+        bool any = false;
+        for (const Eddies& e : a_eddies) any = any || e.flow >= 0;
+        if (any) {
+            const std::size_t nb = a_conditions.size();
+            std::vector<char> wall(nb, 0), beyond(nb, 0);
+            for (const Mesh::Edge& me : mesh.edges) {
+                const std::size_t b = std::size_t(me.boundary);
+                int fluid = -1, other = -1;
+                for (int side : {me.left, me.right}) {
+                    if (side < 0) continue;
+                    const int dom = mesh.domain[std::size_t(side)];
+                    if (!f.domains[std::size_t(dom)]) continue;
+                    const int fl = a_eddies[std::size_t(dom)].flow;
+                    const auto& wb = fl >= 0 ? a_s.fields()[std::size_t(fl)].wallBoundaries : nullptr;
+                    if (wb && b < wb->size() && (*wb)[b]) fluid = dom;
+                    else other = dom;
+                }
+                if (fluid >= 0) wall[b] = 1;
+                if (fluid >= 0 && other >= 0) beyond[b] = 1;
+            }
+            for (std::size_t b = 0; b < nb; ++b) {
+                if (!wall[b]) continue;
+                if (beyond[b]) {
+                    problem(tr("boundary %1: a turbulent flow's wall with this heat transfer's domain beyond it - its wall function "
+                               "holds the wall's temperature apart from its fluid's, a solid's against it not taken: set the wall's "
+                               "Temperature or Heat Flux")
+                                .arg(b + 1));
+                    continue;
+                }
+                for (Natural& n : a_natural[b])
+                    if (n.q.isValid()) n.wall = 1;
+                Condition& c = a_conditions[b];
+                if (c.kind == Condition::Dirichlet) {
+                    Natural n;
+                    n.g = c.value;
+                    n.q = Expression::compile(QStringLiteral("1"), a_s.pointScope());
+                    n.made = false;
+                    n.wall = 2;
+                    a_natural[b].push_back(n);
+                    c = Condition();
+                }
+            }
+        }
+    }
     // Whether its matrix changes with the fields or time.
     a_matrixVaries = false;
     for (const char* part : parts)
         for (const Expression& e : coef.named[QStringLiteral("c") + QString::fromLatin1(part)]) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
     for (const Expression& e : coef.capacity) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
     for (const auto& [ex, ey] : a_velocity) a_matrixVaries = a_matrixVaries || (ex.isValid() && (a_s.varies(ex) || a_s.varies(ey)));
+    for (const Eddies& e : a_eddies) a_matrixVaries = a_matrixVaries || e.flow >= 0;
     for (const auto& list : a_natural)
         for (const Natural& n : list) a_matrixVaries = a_matrixVaries || (n.q.isValid() && a_s.varies(n.q));
     a_sourcesVary = false;
@@ -771,6 +865,29 @@ void ScalarProblem::initialize()
 
 // ------------------------------------------------------------------ Assembly
 
+namespace {
+/// The thermal law of the wall's T+ at y+ = \a y (Jayatilleke's, with the
+/// flow's κ 0.41 and B 5.2): Pr y+ in the conduction layer, Prt (u+ + P)
+/// past it, P = 9.24 ((Pr/Prt)^¾ - 1)(1 + 0.28 e^(-0.007 Pr/Prt)) - the
+/// lesser of the two.
+double thermalPlus(double y, double pr, double prt)
+{
+    const double conduction = pr * y;
+    if (!(y > 1)) return conduction;
+    const double r = pr / prt;
+    const double P = 9.24 * (std::pow(r, 0.75) - 1) * (1 + 0.28 * std::exp(-0.007 * r));
+    return std::min(conduction, prt * (std::log(y) / 0.41 + 5.2 + P));
+}
+} // namespace
+
+void ScalarProblem::eddyConduction(const Eddies& eddies, PointEvaluator& ev, double cv[4]) const
+{
+    const double kt = ev.eval(eddies.kt);
+    if (!(kt > 0) || !std::isfinite(kt)) return;
+    cv[0] += kt;
+    cv[3] += kt;
+}
+
 void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::vector<double>* history)
 {
     const bool mass = massCoef != 0;
@@ -819,7 +936,9 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                 for (int k = 0; k < 4; ++k) sigma[k] = &cc.named.at(QString::fromLatin1(parts[k]));
             }
             const bool seebeck = !jsxs.empty() && jsxs[std::size_t(dom)].isValid();
-            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck;
+            // (A turbulent flow's: its eddies' conduction.)
+            const Eddies* eddies = a_eddies.empty() || a_eddies[std::size_t(dom)].flow < 0 ? nullptr : &a_eddies[std::size_t(dom)];
+            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck && !eddies;
             for (const Expression* ce : c) constant = constant && ce->isConstant();
             for (const Expression& s : sources) constant = constant && s.isConstant();
             const int degree = sp.curved(t) || a_s.axisymmetric() ? 5 : constant ? (sp.order() == 1 ? 2 : 4) : (sp.order() == 1 ? 2 : 4);
@@ -860,6 +979,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                         dcap = mass ? (cap2 - capv) / du : 0;
                     }
                 }
+                if (eddies) eddyConduction(*eddies, ev, cv);
                 for (int k = 0; k < 4; ++k) {
                     cv[k] *= a_scale;
                     dc[k] *= a_scale;
@@ -1114,16 +1234,26 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
             }
             ev.moveTo(tri, xi, eta);
             double g = 0, qq = 0, made = 0, dg = 0, dq = 0;
+            double hw = NaN;
             auto evaluate = [&](double& gg, double& qv, double* madeOut) {
                 gg = 0;
                 qv = 0;
                 for (const Natural& n : nat) {
-                    if (n.g.isValid()) {
-                        const double v = ev.eval(n.g);
-                        gg += v;
-                        if (madeOut && n.made) *madeOut += v;
+                    double gn = n.g.isValid() ? ev.eval(n.g) : 0.0, qn = n.q.isValid() ? ev.eval(n.q) : 0.0;
+                    if (n.wall) {
+                        if (std::isnan(hw)) hw = detail::wallHeatTransfer(ev, a_fi);
+                        if (n.wall == 2) {
+                            qn = hw;
+                            gn *= hw;
+                        } else if (hw > 0 && qn + hw > 0) {
+                            const double f = hw / (qn + hw);
+                            qn *= f;
+                            gn *= f;
+                        }
                     }
-                    if (n.q.isValid()) qv += ev.eval(n.q);
+                    gg += gn;
+                    if (madeOut && n.made) *madeOut += gn;
+                    qv += qn;
                 }
             };
             evaluate(g, qq, &made);
@@ -2272,6 +2402,39 @@ bool scalarTerminalMatrices(Solution& s, int fi, const QStringList& terminals, b
     s.fields()[std::size_t(fi)] = saved;
     if (!ok && error) *error = why;
     return ok;
+}
+
+double wallHeatTransfer(PointEvaluator& ev, int heat)
+{
+    // The fluid's on the wall at δw (the flow's velocity there too), the
+    // wall's beyond: the law of the wall's ρ Cp uτ*/T+(δw+) between - the
+    // flow's whose wall cell its triangle is. Not yet solved, the cell's
+    // conduction across it.
+    const Solution& s = ev.solution();
+    const int tri = ev.triangle();
+    if (tri < 0) return NaN;
+    const int dom = s.mesh().domain[std::size_t(tri)];
+    const Solution::Coefficients& coef = s.coefficients()[std::size_t(heat)];
+    const auto prts = coef.named.find(QStringLiteral("Prt"));
+    if (dom < 0 || prts == coef.named.end() || dom >= int(prts->second.size()) || !prts->second[std::size_t(dom)].isValid()) return NaN;
+    const double k = ev.eval(coef.c[std::size_t(dom)]), prt = ev.eval(prts->second[std::size_t(dom)]);
+    const double rhoCp = coef.capacity[std::size_t(dom)].isValid() ? ev.eval(coef.capacity[std::size_t(dom)]) : NaN;
+    const double* cell = nullptr;
+    for (const Field& f : s.fields())
+        if (f.type == QLatin1String("flow") && f.wallCells && f.wallCells->size() >= 3 * std::size_t(tri + 1) && (*f.wallCells)[3 * std::size_t(tri)] > 0)
+            cell = &(*f.wallCells)[3 * std::size_t(tri)];
+    if (!cell || !(cell[1] > 0) || !(cell[2] > 0) || !(rhoCp > 0) || !(k > 0) || !(prt > 0)) {
+        const std::array<int, 3>& tv = s.mesh().triangles[std::size_t(tri)];
+        const double scale = s.mesh().unitScale;
+        const QPointF a = s.mesh().nodes[std::size_t(tv[0])] * scale, b = s.mesh().nodes[std::size_t(tv[1])] * scale,
+                      c = s.mesh().nodes[std::size_t(tv[2])] * scale;
+        const double area = 0.5 * std::abs((b.x() - a.x()) * (c.y() - a.y()) - (c.x() - a.x()) * (b.y() - a.y()));
+        const double longest = std::max({std::hypot(b.x() - a.x(), b.y() - a.y()), std::hypot(c.x() - b.x(), c.y() - b.y()),
+                                         std::hypot(a.x() - c.x(), a.y() - c.y())});
+        return k > 0 && area > 0 ? k * longest / area : NaN;
+    }
+    const double delta = cell[0] / 2, ut = cell[1], nu = cell[2];
+    return rhoCp * ut / thermalPlus(ut * delta / nu, nu * rhoCp / k, prt);
 }
 
 } // namespace qucs_s::fem::detail

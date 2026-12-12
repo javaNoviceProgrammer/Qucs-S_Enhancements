@@ -166,6 +166,8 @@ private:
     /// The eddies' viscosity at the nodes, ρ Cµ k²/ε (the middles' their
     /// ends' mean, as k's and ε's).
     void eddyViscosity();
+    /// Its wall cells, for a heat transfer it carries (Field::wallCells).
+    void wallCells();
     static double eddies(double rho, double mu, double k, double ep, double S2);
     /// The flow's scale of speed: the largest its boundaries give, else 1 m/s.
     double speedScale() const;
@@ -656,6 +658,14 @@ bool FlowProblem::setup(QString* error)
     const std::size_t all = std::size_t(components()) * std::size_t(N) + std::size_t(extras);
     f.values.resize(all, 0.0);
     f.sides = extras > 0 ? std::make_shared<const std::vector<int>>(a_split) : nullptr;
+    f.wallCells.reset();
+    f.wallBoundaries.reset();
+    if (a_turbulent) {
+        // (Its walls, for a heat transfer it carries: on the flow's edge.)
+        auto walls = std::make_shared<std::vector<char>>(nb, 0);
+        for (std::size_t b = 0; b < nb; ++b) (*walls)[b] = a_conditions[b].kind == Condition::Wall && !a_axis[b] && sides[b] == 1;
+        f.wallBoundaries = std::move(walls);
+    }
     a_eq.assign(all, -1);
     a_fixedBy.assign(all, -1);
     for (int e = 0; e < extras; ++e) a_eq[std::size_t(3 * N + e)] = 0;
@@ -2046,11 +2056,64 @@ bool FlowProblem::solve(const SolveOptions& o, QString* error)
         if (!momentum(mass, history, o, error)) return false;
         if (!(mass > 0))
             a_s.log << tr("%1: its turbulence at rest in %2 turns (their last move %3 of themselves)").arg(a_node->name()).arg(turn).arg(change, 0, 'g', 3);
+        wallCells();
     }
     pressureBetween();
     fanFlows();
     f.solved = true;
     return true;
+}
+
+void FlowProblem::wallCells()
+{
+    // Each wall node's cell height 2 δw (its walls' mean), uτ* = Cµ^¼ √k
+    // and ν; each triangle's, its wall corners' mean.
+    Field& f = field();
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    const int N = n();
+    std::vector<double> height(std::size_t(N), 0.0), nu(std::size_t(N), 0.0), count(std::size_t(N), 0.0);
+    PointEvaluator ev(a_s);
+    for (const FlowEdge& fe : a_edges) {
+        if (fe.interior || !(fe.delta > 0)) continue;
+        const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+        if (a_axis[std::size_t(me.boundary)] || a_conditions[std::size_t(me.boundary)].kind != Condition::Wall) continue;
+        const int dom = mesh.domain[std::size_t(fe.tri)];
+        const Expression& er = a_rho[std::size_t(dom)];
+        const Expression& em = a_mu[std::size_t(dom)];
+        const std::array<int, 3> ed = sp.edgeDofs(fe.edge);
+        for (int i = 0; i < 2; ++i) {
+            double xi = 0, eta = 0;
+            edgeReference(fe.tri, fe.edge, i == 0 ? 0.0 : 1.0, &xi, &eta);
+            ev.moveTo(fe.tri, xi, eta);
+            const double rho = er.isConstant() ? er.constant() : ev.eval(er), mu = em.isConstant() ? em.constant() : ev.eval(em);
+            if (!(rho > 0) || !(mu > 0)) continue;
+            const std::size_t dof = std::size_t(ed[std::size_t(i)]);
+            height[dof] += 2 * fe.delta;
+            nu[dof] += mu / rho;
+            count[dof] += 1;
+        }
+    }
+    auto cells = std::make_shared<std::vector<double>>(3 * std::size_t(sp.elements()), 0.0);
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int* dofs = sp.dofs(t);
+        double h = 0, u = 0, v = 0;
+        int on = 0;
+        for (int c = 0; c < 3; ++c) {
+            const std::size_t dof = std::size_t(dofs[c]);
+            if (!(count[dof] > 0)) continue;
+            h += height[dof] / count[dof];
+            u += std::pow(Cmu, 0.25) * std::sqrt(std::max(f.values[at(3, dofs[c])], 0.0));
+            v += nu[dof] / count[dof];
+            ++on;
+        }
+        if (on == 0) continue;
+        double* cell = &(*cells)[3 * std::size_t(t)];
+        cell[0] = h / on;
+        cell[1] = u / on;
+        cell[2] = v / on;
+    }
+    f.wallCells = std::move(cells);
 }
 
 void FlowProblem::setGlobals()
