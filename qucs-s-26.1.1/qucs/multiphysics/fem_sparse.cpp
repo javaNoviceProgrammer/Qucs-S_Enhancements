@@ -368,6 +368,89 @@ int externalFrom(const char* variable, bool many, int single, int atOnce)
 }
 } // namespace
 
+namespace {
+/// COLAMD's orderings kept for the next matrix of the same pattern, as
+/// Accelerate's analyses are (Analysed): Eigen's LU took COLAMD again at
+/// each of a sweep's frequencies on one mesh - an RF 2.5D compressed solve
+/// some eighth of its time - where the pattern, and so the ordering, was the
+/// last one's. The last four, by pattern (checked whole, not by its hash
+/// alone), and none past kOrderedMost indices in all - where no other
+/// library is in the build every LU is Eigen's, a 3D model's of millions
+/// of entries too, and eight such kept for the program's life were
+/// hundreds of megabytes; the ordering COLAMD's own, so the factors the
+/// same to the bit.
+struct Ordered {
+    std::uint64_t hash = 0;
+    Eigen::Index rows = 0;
+    std::vector<int> starts, inner, order;
+};
+/// The kept patterns' indices, starts and rows, at the most (128 MB).
+constexpr std::size_t kOrderedMost = 32u << 20;
+std::mutex orderedLock;
+std::atomic<int> orderingsMade{0};
+std::list<Ordered>& orderings()
+{
+    static auto* kept = new std::list<Ordered>();
+    return *kept;
+}
+
+template <typename StorageIndex>
+struct KeptColamdOrdering {
+    using PermutationType = Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, StorageIndex>;
+    template <typename MatrixType>
+    void operator()(const MatrixType& mat, PermutationType& perm)
+    {
+        // (Compressed, as COLAMD takes it: SparseLU's copy of what
+        //  analyseEigen() gives it. One that is not is ordered, not kept.)
+        if (!mat.isCompressed()) {
+            Eigen::COLAMDOrdering<StorageIndex>()(mat, perm);
+            ++orderingsMade;
+            return;
+        }
+        const Eigen::Index n = mat.cols(), nnz = mat.nonZeros();
+        std::vector<int> starts(mat.outerIndexPtr(), mat.outerIndexPtr() + n + 1);
+        std::vector<int> inner(mat.innerIndexPtr(), mat.innerIndexPtr() + nnz);
+        std::uint64_t h = 1469598103934665603ull ^ std::uint64_t(mat.rows());
+        const auto mix = [&h](const std::vector<int>& v) {
+            for (const int x : v) h = (h ^ std::uint64_t(std::uint32_t(x))) * 1099511628211ull;
+        };
+        mix(starts);
+        mix(inner);
+        {
+            std::lock_guard<std::mutex> lock(orderedLock);
+            auto& list = orderings();
+            for (auto it = list.begin(); it != list.end(); ++it)
+                if (it->hash == h && it->rows == mat.rows() && it->starts == starts && it->inner == inner) {
+                    perm.resize(n);
+                    for (Eigen::Index i = 0; i < n; ++i) perm.indices()(i) = StorageIndex(it->order[std::size_t(i)]);
+                    list.splice(list.begin(), list, it);
+                    return;
+                }
+        }
+        Eigen::COLAMDOrdering<StorageIndex>()(mat, perm);
+        ++orderingsMade;
+        const auto sizeOf = [](const Ordered& o) { return o.starts.size() + o.inner.size() + o.order.size(); };
+        Ordered kept{h, mat.rows(), std::move(starts), std::move(inner), std::vector<int>(std::size_t(n))};
+        if (sizeOf(kept) > kOrderedMost / 2) return;
+        for (Eigen::Index i = 0; i < n; ++i) kept.order[std::size_t(i)] = int(perm.indices()(i));
+        std::lock_guard<std::mutex> lock(orderedLock);
+        auto& list = orderings();
+        list.push_front(std::move(kept));
+        std::size_t held = 0;
+        for (const Ordered& o : list) held += sizeOf(o);
+        while (list.size() > 4 || held > kOrderedMost) {
+            held -= sizeOf(list.back());
+            list.pop_back();
+        }
+    }
+};
+} // namespace
+
+int colamdOrderingsMade()
+{
+    return orderingsMade;
+}
+
 // (Measured on 9 November: a 2D grid's LU, where Eigen's and MUMPS's take the
 // same time.)
 int mumpsFrom(bool atOnce)
@@ -555,7 +638,7 @@ struct SparseLu<Scalar>::Impl {
     int analyses = 0;
     Eigen::ComputationInfo info = Eigen::InvalidInput;
     std::string error;
-    std::unique_ptr<Eigen::SparseLU<Matrix>> eigen;
+    std::unique_ptr<Eigen::SparseLU<Matrix, KeptColamdOrdering<typename Matrix::StorageIndex>>> eigen;
     // The pattern Eigen's analysed (P, its values nought), as Accelerate's
     // below: a matrix within it is factorized as P, its other entries
     // nought (eigenFilled); one with an entry outside it, P becomes their
@@ -598,7 +681,7 @@ struct SparseLu<Scalar>::Impl {
             pattern.makeCompressed();
         }
         eigenPattern = std::move(pattern);
-        eigen = std::make_unique<Eigen::SparseLU<Matrix>>();
+        eigen = std::make_unique<Eigen::SparseLU<Matrix, KeptColamdOrdering<typename Matrix::StorageIndex>>>();
         eigen->analyzePattern(eigenPattern);
         ++analyses;
     }

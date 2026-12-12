@@ -297,6 +297,27 @@ private slots:
             QCOMPARE(again.info(), Eigen::Success);
             QCOMPARE(acceleratedAnalysesMade(), before);
             QVERIFY(residual(a, again.solve(rhs), rhs) < 1e-12);
+        } else if (lu.backend() == Backend::Eigen) {
+            // Eigen's: COLAMD's ordering kept, as Accelerate's analysis is -
+            // a second of a pattern takes none - and the answer to the bit
+            // Eigen's own LU's, COLAMD's ordering made fresh.
+            const auto e = grid<double>(26, 0.25, 1);
+            const Eigen::VectorXd r = Eigen::VectorXd::LinSpaced(e.rows(), -1, 2);
+            SparseLu<double> first, second;
+            first.compute(e);
+            const int made = colamdOrderingsMade();
+            second.compute(e);
+            QCOMPARE(second.info(), Eigen::Success);
+            QCOMPARE(colamdOrderingsMade(), made);
+            Eigen::SparseLU<Eigen::SparseMatrix<double>> own;
+            own.compute(e);
+            QCOMPARE(own.info(), Eigen::Success);
+            const Eigen::VectorXd x = second.solve(r), y = own.solve(r);
+            // (Exactly: QCOMPARE takes a double within a part in 1e12 of
+            //  nought as nought, and another ordering's answer is 1e-14 off.)
+            const double off = (x - y).cwiseAbs().maxCoeff();
+            QVERIFY2(off == 0.0, qPrintable(QString::number(off)));
+            QVERIFY(residual(e, x, r) < 1e-12);
         }
         // Another size: analysed again.
         const auto d = grid<double>(20);
