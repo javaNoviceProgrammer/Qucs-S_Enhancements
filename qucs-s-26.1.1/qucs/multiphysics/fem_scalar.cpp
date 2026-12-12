@@ -213,13 +213,21 @@ private:
         const int n = own().space->size();
         return dof < n ? dof : a_twinOf[std::size_t(dof - n)];
     }
-    /// Edge \a e's triangle on this physics (its first side's).
+    /// Edge \a e's triangle on this physics: its first side's - a solid's
+    /// against a turbulent flow's wall (its own temperature the wall's).
     int sideOf(int e) const
     {
         const Mesh::Edge& me = a_s.mesh().edges[std::size_t(e)];
-        for (int side : {me.left, me.right})
-            if (side >= 0 && own().domains[std::size_t(a_s.mesh().domain[std::size_t(side)])]) return side;
-        return -1;
+        int found = -1;
+        for (int side : {me.left, me.right}) {
+            if (side < 0) continue;
+            const int dom = a_s.mesh().domain[std::size_t(side)];
+            if (!own().domains[std::size_t(dom)]) continue;
+            const bool turbulent = !a_eddies.empty() && a_eddies[std::size_t(dom)].flow >= 0;
+            if (found < 0 || !turbulent) found = side;
+            if (!turbulent) break;
+        }
+        return found;
     }
     LinearSystem a_system;
     bool a_patternReady = false;
@@ -755,7 +763,8 @@ bool ScalarProblem::setup(QString* error)
     // there in series with it (a heat flux given there, as given). A solid
     // beyond such a wall in this heat transfer: the fluid's nodes there
     // twins of the solid's, the solid's the wall's own temperature, the
-    // two tied by the same hw.
+    // two tied by the same hw, a condition there the solid's (the wall's
+    // own temperature held, a heat flux into the wall).
     a_interfaces.clear();
     a_dofs.clear();
     a_twinOf.clear();
@@ -765,7 +774,7 @@ bool ScalarProblem::setup(QString* error)
         for (const Eddies& e : a_eddies) any = any || e.flow >= 0;
         if (any) {
             const std::size_t nb = a_conditions.size();
-            std::vector<char> wall(nb, 0);
+            std::vector<char> wall(nb, 0), beyond(nb, 0);
             for (int e = 0; e < int(mesh.edges.size()); ++e) {
                 const Mesh::Edge& me = mesh.edges[std::size_t(e)];
                 const std::size_t b = std::size_t(me.boundary);
@@ -780,10 +789,19 @@ bool ScalarProblem::setup(QString* error)
                     else other = side;
                 }
                 if (fluid < 0) continue;
-                wall[b] = 1;
-                if (other >= 0) a_interfaces.push_back({e, other, fluid});
+                if (other >= 0) {
+                    beyond[b] = 1;
+                    a_interfaces.push_back({e, other, fluid});
+                } else wall[b] = 1;
             }
             for (std::size_t b = 0; b < nb; ++b) {
+                const bool held = a_conditions[b].kind != Condition::None, given = !a_natural[b].empty();
+                if (wall[b] && beyond[b] && (held || given)) {
+                    problem(tr("boundary %1: a turbulent flow's wall, part with a solid beyond it in this heat transfer, part "
+                               "not - a condition on it not taken: give each part its own boundary")
+                                .arg(b + 1));
+                    continue;
+                }
                 if (!wall[b]) continue;
                 for (Natural& n : a_natural[b])
                     if (n.q.isValid()) n.wall = 1;
@@ -1287,13 +1305,8 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
         const Mesh::Edge& me = mesh.edges[std::size_t(e)];
         const std::vector<Natural>& nat = a_natural[std::size_t(me.boundary)];
         if (nat.empty()) continue;
-        // On a domain of this physics.
-        int tri = -1;
-        for (int side : {me.left, me.right})
-            if (side >= 0 && fld.domains[std::size_t(mesh.domain[std::size_t(side)])]) {
-                tri = side;
-                break;
-            }
+        // On a domain of this physics (a solid's against a turbulent wall).
+        const int tri = sideOf(e);
         if (tri < 0) continue;
         const std::array<int, 3>& tv = mesh.triangles[std::size_t(tri)];
         const int k = Space::localEdge(tv, me.a, me.b);
@@ -2526,7 +2539,7 @@ void ScalarProblem::setGlobals()
             const int d = mesh.domain[std::size_t(t)];
             if (d < 0 || !f.domains[std::size_t(d)]) continue;
             for (int i = 0; i < f.space->perElement(); ++i) {
-                const double v = f.values[std::size_t(f.space->dofs(t)[i])];
+                const double v = f.values[std::size_t(dofsOf(t)[i])];
                 tmax = std::max(tmax, v);
                 tmin = std::min(tmin, v);
             }

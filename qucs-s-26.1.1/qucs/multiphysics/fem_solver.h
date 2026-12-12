@@ -122,6 +122,9 @@ struct Field {
     /// twins of the solid's): by triangle and its element's dof, the index
     /// in values of the value it takes (-1: its dof's own). Null: none.
     std::shared_ptr<const std::vector<int>> twins;
+    /// Component \a c's value at triangle \a t's element dof \a i (its
+    /// twin's where it takes one).
+    double valueAt(int t, int i, int c = 0) const;
     /// Where its mesh was when it was solved - an electrostatics whose
     /// solid's Electrostatic Force moves its gap: by degree of freedom of
     /// its space, x's then y's (m), from the mesh as it is. Its gradient

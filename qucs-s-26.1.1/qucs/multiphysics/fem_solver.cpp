@@ -2412,16 +2412,11 @@ void PointEvaluator::component(int f, int comp, double& u, double& gx, double& g
             Shape s;
             shapeAt(sp.order(), a_xi, a_eta, s);
             const Space::Map m = sp.map(a_t, a_xi, a_eta);
-            const int* dofs = sp.dofs(a_t);
-            const std::size_t n = std::size_t(sp.size());
-            // (A node with two values: the one its triangle takes.)
-            const int* twins = field.twins && field.count() == 1 ? &(*field.twins)[std::size_t(a_t) * std::size_t(sp.perElement())] : nullptr;
             for (int k = 0; k < std::min(int(std::size(c.u)), field.count()); ++k) {
                 double uu = 0, rx = 0, ry = 0;
                 for (int i = 0; i < s.count; ++i) {
-                    const double v = twins && twins[i] >= 0 && std::size_t(twins[i]) < field.values.size()
-                                         ? field.values[std::size_t(twins[i])]
-                                         : field.values[std::size_t(k) * n + std::size_t(dofs[i])];
+                    // (A node with two values: the one its triangle takes.)
+                    const double v = field.valueAt(a_t, i, k);
                     uu += s.n[i] * v;
                     rx += s.dxi[i] * v;
                     ry += s.deta[i] * v;
@@ -4553,6 +4548,16 @@ StudyResult solveStudy(const Model& model, std::shared_ptr<ParameterScope> param
     return out;
 }
 
+double Field::valueAt(int t, int i, int c) const
+{
+    const std::size_t per = std::size_t(space->perElement()), at = std::size_t(t) * per + std::size_t(i);
+    if (twins && c == 0 && at < twins->size()) {
+        const int x = (*twins)[at];
+        if (x >= 0 && std::size_t(x) < values.size()) return values[std::size_t(x)];
+    }
+    return values[std::size_t(c) * std::size_t(space->size()) + std::size_t(space->dofs(t)[i])];
+}
+
 std::vector<double> errorIndicators(const Solution& s, int fi)
 {
     const Field& f = s.fields()[std::size_t(fi)];
@@ -4562,7 +4567,6 @@ std::vector<double> errorIndicators(const Solution& s, int fi)
     const int nt = sp.elements();
     const int nn = int(mesh.nodes.size());
     const int comps = std::min(2, f.count());
-    const std::size_t n = std::size_t(sp.size());
     // The gradient recovered at each corner node, by domain: the triangles'
     // gradients there weighed by their areas.
     std::map<std::pair<int, int>, std::array<double, 5>> recovered;   // (node, domain): Σ a gx, gy (each component), Σ a
@@ -4572,7 +4576,7 @@ std::vector<double> errorIndicators(const Solution& s, int fi)
         const Space::Map m = sp.map(t, xi, eta);
         double rx = 0, ry = 0;
         for (int i = 0; i < sh.count; ++i) {
-            const double v = f.values[std::size_t(c) * n + std::size_t(sp.dofs(t)[i])];
+            const double v = f.valueAt(t, i, c);
             rx += sh.dxi[i] * v;
             ry += sh.deta[i] * v;
         }

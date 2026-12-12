@@ -125,6 +125,7 @@ private slots:
     void turbulentHeatRefused();
     void turbulentPipeThroughASolid();
     void turbulentHeatLowPrandtl();
+    void turbulentWallHeldOverASolid();
 };
 
 void TestFemFlow::poiseuilleChannel()
@@ -1136,6 +1137,30 @@ void TestFemFlow::turbulentPipeThroughASolid()
     QVERIFY2(std::abs(air - 293.15) < 0.01, qPrintable(says(air, 293.15)));
     QVERIFY2(steel > 293.15 + 1, qPrintable(says(steel, 295.0)));
     QVERIFY2(nu > 0.95 * Gnielinski && nu < 1.05 * Gnielinski, qPrintable(said));
+    // The error the heat's refinement weighs: the air's cells on the wall
+    // read its values, not the steel's - no jump of q/hw across them, their
+    // largest past the inlet's (z 200 mm on) below the air's largest off
+    // the wall (0.18 against 0.34; the steel's read, 5.5 against 3.7).
+    {
+        int fi = -1;
+        for (int i = 0; i < int(r.solution->fields().size()); ++i)
+            if (r.solution->fields()[std::size_t(i)].tag == QLatin1String("ht")) fi = i;
+        const std::vector<double> eta = errorIndicators(*r.solution, fi);
+        const Mesh& mesh = *r.mesh;
+        double wall = 0, air = 0;
+        for (int t = 0; t < int(mesh.triangles.size()); ++t) {
+            double rmax = 0, zmin = INFINITY;
+            for (int k : mesh.triangles[std::size_t(t)]) {
+                rmax = std::max(rmax, mesh.nodes[std::size_t(k)].x());
+                zmin = std::min(zmin, mesh.nodes[std::size_t(k)].y());
+            }
+            const double e = eta[std::size_t(t)];
+            if (rmax > 10.0001) continue;
+            if (rmax < 9.9999) air = std::max(air, e);
+            else if (zmin > 200) wall = std::max(wall, e);
+        }
+        QVERIFY2(wall < air, qPrintable(QStringLiteral("the wall's cells %1, the air's %2").arg(wall).arg(air)));
+    }
 }
 
 void TestFemFlow::turbulentHeatLowPrandtl()
@@ -1180,6 +1205,56 @@ void TestFemFlow::turbulentHeatLowPrandtl()
         }
     }
     qInfo("a low Prandtl number's walls: %s", qPrintable(said));
+}
+
+void TestFemFlow::turbulentWallHeldOverASolid()
+{
+    // A channel's turbulent air over a steel plate, the wall between them
+    // held at 350 K: the steel's side held (the wall's own temperature),
+    // the air's on it hw apart - whichever side of each edge the mesher
+    // put first.
+    auto model = [](const QString& plate) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm",
+            "geometry": [{"type": "rectangle", "name": "duct", "size": ["100", "10"]},
+                         {"type": "rectangle", "name": "plate", "position": ["0", "-2"], "size": ["%1", "2"]}],
+            "materials": [{"label": "air", "rho": "1.2[kg/m^3]", "mu": "1.8e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]",
+                           "selection": {"only": ["duct"]}},
+                          {"label": "steel", "k": "15[W/(m*K)]", "rho": "7800[kg/m^3]", "Cp": "500[J/(kg*K)]", "selection": {"only": ["plate"]}}],
+            "physics": [{"type": "heat", "tag": "ht", "features": [
+              {"type": "fluid", "selection": {"only": ["duct"]}},
+              {"type": "solid", "selection": {"only": ["plate"]}},
+              {"type": "temperature", "T0": "300[K]", "selection": {"of": ["duct"], "side": "left"}},
+              {"type": "temperature", "T0": "350[K]", "selection": {"of": ["duct"], "side": "bottom"}}]},
+              {"type": "flow", "tag": "spf", "turbulence": "kepsilon", "selection": {"only": ["duct"]}, "features": [
+              {"type": "inlet", "U0": "5[m/s]", "IT": "0.05", "LT": "1.4[mm]", "selection": {"of": ["duct"], "side": "left"}},
+              {"type": "outlet", "selection": {"of": ["duct"], "side": "right"}},
+              {"type": "symmetry", "selection": {"of": ["duct"], "side": "top"}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "2"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(plate)
+            .toUtf8();
+    };
+    const Run r = run(modelOf(model(QStringLiteral("100"))));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QString said;
+    for (double x : {10.0, 30.0, 50.0, 70.0, 90.0}) {
+        const double steel = at(r, QStringLiteral("ht.T"), {x, -0.001}), air = at(r, QStringLiteral("ht.T"), {x, 0.001});
+        const double hw = at(r, QStringLiteral("ht.hw"), {x, 0.001});
+        said += QStringLiteral("x %1 mm: the steel %2 K, the air %3 K, hw %4; ").arg(x).arg(steel, 0, 'f', 4).arg(air, 0, 'f', 3).arg(hw, 0, 'f', 2);
+        QVERIFY2(std::abs(steel - 350) < 1e-6, qPrintable(said));
+        QVERIFY2(air > 300 && air < 349, qPrintable(said));
+        QVERIFY2(hw > 0 && std::isfinite(hw), qPrintable(said));
+    }
+    qInfo("a turbulent wall held over a solid: %s", qPrintable(said));
+    // The plate under half the channel (the wall split where it ends):
+    // over the steel the steel held, past it the air's wall held beyond
+    // its wall function.
+    const Run half = run(modelOf(model(QStringLiteral("50"))));
+    QVERIFY2(half.error.isEmpty(), qPrintable(half.error));
+    const double steel = at(half, QStringLiteral("ht.T"), {25, -0.001}), past = at(half, QStringLiteral("ht.T"), {75, 0.001});
+    QVERIFY2(std::abs(steel - 350) < 1e-6, qPrintable(says(steel, 350)));
+    QVERIFY2(past > 300 && past < 349, qPrintable(says(past, 320)));
 }
 
 QTEST_GUILESS_MAIN(TestFemFlow)

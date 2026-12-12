@@ -1245,7 +1245,8 @@ QList<NodeKind> makeKinds()
                 "(Jayatilleke's), hw = ρ Cp uτ/T+ (ht.hw) - a Temperature there held beyond it, a Heat Flux's h in series with "
                 "it, a heat flux given there taken in (the wall's own temperature ht.T + q/ht.hw). A solid beyond such a wall "
                 "in the same heat transfer conducts to the wall's own temperature: the fluid's nodes on it twins of the "
-                "solid's, the two hw apart (ht.T on the solid's side the wall's). A pipe's Nusselt number Gnielinski's within "
+                "solid's, the two hw apart (ht.T on the solid's side the wall's), a condition there the solid's (a temperature "
+                "held there the wall's own). A pipe's Nusselt number Gnielinski's within "
                 "3 %, a steel tube's round it too.")});
     }
     add({QStringLiteral("heat/init"), tr("Initial Values"), QStringLiteral("ht"), QStringLiteral("domainfeature"), Level::Domain,
