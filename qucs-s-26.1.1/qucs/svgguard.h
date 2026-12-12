@@ -34,8 +34,10 @@ qint64 nodes(const QByteArray& bytes);
 bool expandsTooFar(const QByteArray& bytes, qint64* found = nullptr);
 
 /// expandsTooFar() for the file \a path (false for one that cannot be
-/// read: its reader says what is wrong with it).
-bool fileExpandsTooFar(const QString& path, qint64* found = nullptr);
+/// read: its reader says what is wrong with it). \a hash takes the SHA-1
+/// of the bytes counted, read the once - of the whole file, past what is
+/// counted too -, empty for a file that cannot be read.
+bool fileExpandsTooFar(const QString& path, qint64* found = nullptr, QByteArray* hash = nullptr);
 
 /// The size of the SVG the file \a path holds: an .svgz's inflated - no
 /// further than 64 MB, which one that inflates to more, or not at all, is

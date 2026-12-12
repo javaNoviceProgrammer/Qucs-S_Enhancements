@@ -26,6 +26,7 @@
 #include <QRect>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 
 class QComboBox;
@@ -414,6 +415,9 @@ public:
     void showNoZoom() override;
 
     qucs_s::image::ImageView* view() const { return a_view; }
+    /// For tests: \a hook runs with an SVG's path once QtSvg has parsed it
+    /// (a file written again then); none for an empty one.
+    static void setAfterSvgParse(std::function<void(const QString&)> hook);
     /// The format it was read as ("png", "jpeg", "svg"...).
     QString format() const { return a_format; }
     /// Its size in pixels as in the file (an SVG's own size).

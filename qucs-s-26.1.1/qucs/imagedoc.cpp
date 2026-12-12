@@ -1610,6 +1610,8 @@ namespace {
 const char* const kBackgroundKey = "ImageViewer/background";
 const char* const kGridKey = "ImageViewer/pixelGrid";
 
+std::function<void(const QString&)> afterParse;   // setAfterSvgParse()
+
 QToolButton* toolButton(QWidget* parent, const QIcon& icon, const QString& tip)
 {
     auto* b = new QToolButton(parent);
@@ -1987,13 +1989,19 @@ void ImageDoc::setPixelGrid(bool shown)
 // ----------------------------------------------------------------------
 // Reading
 
+void ImageDoc::setAfterSvgParse(std::function<void(const QString&)> hook)
+{
+    afterParse = std::move(hook);
+}
+
 bool ImageDoc::read(const QString& path, Picture* into, QString* why)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
     // Counted before QtSvg reads it (it expands every <use> as it goes,
     // so a small file can ask for a tree without end) - whatever the file
     // is called, since the reader below decides by content.
-    if (qint64 found = 0; qucs_s::svg::fileExpandsTooFar(path, &found)) {
+    QByteArray counted;
+    if (qint64 found = 0; qucs_s::svg::fileExpandsTooFar(path, &found, &counted)) {
         *why = qucs_s::svg::tooFarSaid(found);
         return false;
     }
@@ -2003,13 +2011,14 @@ bool ImageDoc::read(const QString& path, Picture* into, QString* why)
             *why = tr("it is no SVG that can be drawn");
             return false;
         }
+        if (afterParse) afterParse(path);
         into->format = suffix;
         into->size = qucs_s::image::svgSize(*svg);
         into->svg = std::move(svg);
         // (Read again by the threads its tiles are drawn on - this file,
-        //  as it is now, and no other.)
+        //  as the guard counted it, and no other.)
         into->svgFile = path;
-        into->svgHash = qucs_s::image::ImageView::fileHash(path);
+        into->svgHash = counted;
         return true;
     }
 

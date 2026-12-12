@@ -8,6 +8,7 @@
 #include "zipfile.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QHash>
 #include <QLocale>
@@ -183,14 +184,23 @@ bool expandsTooFar(const QByteArray& bytes, qint64* found)
     return count >= kMaxNodes;
 }
 
-bool fileExpandsTooFar(const QString& path, qint64* found)
+bool fileExpandsTooFar(const QString& path, qint64* found, QByteArray* hash)
 {
+    if (hash != nullptr) hash->clear();
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) {
         if (found != nullptr) *found = 0;
         return false;
     }
-    return expandsTooFar(f.read(kMaxInflated), found);
+    const QByteArray bytes = f.read(kMaxInflated);
+    if (hash != nullptr) {
+        // The bytes counted, not the file read again after: one written
+        // again in between is told apart by what reads it next.
+        QCryptographicHash sha(QCryptographicHash::Sha1);
+        sha.addData(bytes);
+        if (sha.addData(&f)) *hash = sha.result();
+    }
+    return expandsTooFar(bytes, found);
 }
 
 qint64 fileSvgSize(const QString& path)
