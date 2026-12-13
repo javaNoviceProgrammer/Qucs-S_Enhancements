@@ -32,6 +32,13 @@ namespace qucs_s::docx {
 /// XML's (.docx, .docm, .dotx, .dotm). Not Word 97's binary .doc.
 bool isWordFile(const QString& name);
 
+/// \a tex (an equation's TeX) in the pieces a line may break between, as
+/// Word breaks an equation wider than its line: each but the first
+/// starting with an operator (=, +, -, <, ...) outside any group,
+/// delimiters or environment, and not a sign (one after an operator, an
+/// opening bracket, a comma or a script's ^ or _).
+QStringList equationPieces(const QString& tex);
+
 /// A heading of the document: its level (1 the highest), its text and the
 /// page it is on (from 0).
 struct Heading {

@@ -927,6 +927,12 @@ private slots:
         QTest::newRow("bold, script, a backslash")
             << QByteArray("<m:r><m:rPr><m:sty m:val=\"b\"/></m:rPr><m:t>v</m:t></m:r><m:r><m:rPr><m:scr m:val=\"script\"/></m:rPr><m:t>L</m:t></m:r>" + mr("A\\B"))
             << QStringLiteral("\\mathbf{v}\\mathcal{L}A\\backslash B");
+        QTest::newRow("structures deleted whole")
+            << QByteArray(mr("A") + "<m:f><m:fPr><m:ctrlPr><w:del w:id=\"1\" w:author=\"x\"><w:rPr/></w:del></m:ctrlPr></m:fPr><m:num><w:del w:id=\"2\" w:author=\"x\">"
+                          + mr("1") + "</w:del></m:num><m:den><w:del w:id=\"3\" w:author=\"x\">" + mr("2") + "</w:del></m:den></m:f>"
+                          + "<m:rad><m:radPr><m:degHide m:val=\"1\"/><m:ctrlPr><w:rPr><w:moveFrom w:id=\"4\" w:author=\"x\"/></w:rPr></m:ctrlPr></m:radPr><m:deg/><m:e>"
+                          + mr("q") + "</m:e></m:rad>" + mr("+x"))
+            << QStringLiteral("A+x");
         QTest::newRow("not known: its text") << QByteArray("<m:unknownThing>" + mr("q") + "</m:unknownThing>") << QStringLiteral("q");
     }
     void equationsAsTex()
@@ -985,7 +991,8 @@ private slots:
                  + para(sized("<w:sz w:val=\"48\"/>", "m+n")) + para(sized("<w:i/>", "m+n")) + para(sized("<w:vertAlign w:val=\"superscript\"/>", "m+n"))
                  + "<w:p><m:oMathPara><m:oMathParaPr><m:jc m:val=\"right\"/></m:oMathParaPr><m:oMath>" + mr("a=1") + "</m:oMath><m:oMath>" + mr("b=2")
                  + "</m:oMath></m:oMathPara></w:p>"
-                 + para(run("x", "<w:sz w:val=\"48\"/>") + sized("<w:sz w:val=\"48\"/>", "x") + run(" x", "<w:sz w:val=\"48\"/>"));
+                 + para(run("x", "<w:sz w:val=\"48\"/>") + sized("<w:sz w:val=\"48\"/>", "x") + run(" x", "<w:sz w:val=\"48\"/>"))
+                 + para(run("w ") + "<m:oMath><m:m>" + QByteArray("<m:mr><m:e>" + mr("7") + "</m:e></m:mr>").repeated(12) + "</m:m></m:oMath>");
         const auto doc = readDocx(d.build());
         QVERIFY(doc != nullptr);
         constexpr qreal scale = 4;
@@ -1022,8 +1029,17 @@ private slots:
         const QRectF eq = wordAt(*doc, 0, QStringLiteral("$x$"));
         const QList<QRectF> xs = wordsAt(*doc, 0, QStringLiteral("x"));
         QVERIFY(!eq.isEmpty() && xs.size() == 2);
-        const int textFoot = inkBox(page, atScale(xs.at(0), scale)).bottom(), eqFoot = inkBox(page, atScale(eq, scale)).bottom();
-        QVERIFY2(std::abs(eqFoot - textFoot) <= 0.5 * scale, qPrintable(QStringLiteral("%1 against %2 pixels").arg(eqFoot).arg(textFoot)));
+        // (The x after the space: the one before ends where the
+        // equation's box starts.)
+        const int textFoot = inkBox(page, atScale(xs.at(1), scale)).bottom(), eqFoot = inkBox(page, atScale(eq, scale).adjusted(1, 0, -1, 0)).bottom();
+        // A matrix of twelve rows: on its middle (the axis, a little
+        // above the text's baseline).
+        const QRectF w = wordAt(*doc, 0, QStringLiteral("w")), matrix = wordAt(*doc, 0, QStringLiteral("$\\begin{matrix}") + QStringLiteral("7 \\\\ ").repeated(11) + QStringLiteral("7\\end{matrix}$"));
+        QVERIFY(!w.isEmpty() && !matrix.isEmpty());
+        const QRect wInk = inkBox(page, atScale(w, scale)), mInk = inkBox(page, atScale(matrix, scale).adjusted(1, 0, -1, 0));
+        const qreal axisAbove = (wInk.bottom() - mInk.center().y()) / scale;
+        QVERIFY2(axisAbove > 1 && axisAbove < 4, qPrintable(QStringLiteral("its middle %1 points above the text's foot").arg(axisAbove)));
+        QVERIFY2(std::abs(eqFoot - textFoot) <= 0.25 * scale, qPrintable(QStringLiteral("%1 against %2 pixels").arg(eqFoot).arg(textFoot)));
     }
 
     // An equation drawn on whole pixels (its picture's pixels the page's,
@@ -1217,6 +1233,8 @@ private slots:
             QVERIFY2(std::abs(width(escaped) - width(named)) < 0.01, qPrintable(QStringLiteral("%1: %2, %3").arg(QLatin1String(named)).arg(width(escaped)).arg(width(named))));
         for (const char* one : {"\\text{\\$}", "\\text{\\textasciitilde{}}", "\\text{\\textasciicircum{}}", "\\text{\\textbackslash{}}", "\\text{^}"})
             QVERIFY2(width(one) > none + 5, one);
+        // (A dollar as written: none, as TeX's text drops it.)
+        QVERIFY2(std::abs(width("\\text{a$b}") - width("\\text{ab}")) < 0.01, qPrintable(QString::number(width("\\text{a$b}"))));
         // (A dash, and two hyphens: not as wide.)
         QVERIFY2(std::abs(width("\\text{a-{}-b}") - width("\\text{a--b}")) > 1, qPrintable(QString::number(width("\\text{a--b}"))));
         // Grouping braces and a tilde as TeX reads them, as before.
@@ -1300,6 +1318,85 @@ private slots:
         const auto unbroken = readDocx(wide.build());
         QVERIFY(unbroken != nullptr);
         QVERIFY2(unbroken->notShown().join(QLatin1Char(' ')).contains(QStringLiteral("wider than their line")), qPrintable(unbroken->notShown().join(QLatin1Char(' '))));
+    }
+
+    // Where a long equation may break: before an operator outside its
+    // groups, delimiters and environments, not before a sign.
+    void equationPieces_data()
+    {
+        QTest::addColumn<QString>("tex");
+        QTest::addColumn<QStringList>("pieces");
+        QTest::newRow("operators") << QStringLiteral("a+b=c") << QStringList{QStringLiteral("a"), QStringLiteral("+b"), QStringLiteral("=c")};
+        QTest::newRow("minus signs") << QStringLiteral("a\u2212b-c") << QStringList{QStringLiteral("a"), QStringLiteral("\u2212b"), QStringLiteral("-c")};
+        QTest::newRow("a sign after an operator") << QStringLiteral("x=\u2212b+-c")
+                                                  << QStringList{QStringLiteral("x"), QStringLiteral("=\u2212b"), QStringLiteral("+-c")};
+        QTest::newRow("a script's sign") << QStringLiteral("x^-1+y_+") << QStringList{QStringLiteral("x^-1"), QStringLiteral("+y_+")};
+        QTest::newRow("after brackets and commas") << QStringLiteral("+(\u2212a)+f(b,\u2212c)+[-d]")
+                                                   << QStringList{QStringLiteral("+(\u2212a)"), QStringLiteral("+f(b,\u2212c)"), QStringLiteral("+[-d]")};
+        QTest::newRow("groups, delimiters, environments")
+            << QStringLiteral("{a+b}+\\left(c+d\\right)+\\begin{matrix}e+f\\end{matrix}+g")
+            << QStringList{QStringLiteral("{a+b}"), QStringLiteral("+\\left(c+d\\right)"), QStringLiteral("+\\begin{matrix}e+f\\end{matrix}"), QStringLiteral("+g")};
+        QTest::newRow("escaped braces, one unmatched")
+            << QStringLiteral("\\{a+b\\}+\\{-c+d") << QStringList{QStringLiteral("\\{a"), QStringLiteral("+b\\}"), QStringLiteral("+\\{-c"), QStringLiteral("+d")};
+        QTest::newRow("none") << QStringLiteral("xyz") << QStringList{QStringLiteral("xyz")};
+    }
+    void equationPieces()
+    {
+        QFETCH(QString, tex);
+        QFETCH(QStringList, pieces);
+        QCOMPARE(docx::equationPieces(tex), pieces);
+    }
+
+    // An equation wider than its own line, not the page's, broken: in a
+    // paragraph indented 3 inches, in a table's cell 2 inches wide, one
+    // only a little wider than its line.
+    void longEquationsInNarrowLines()
+    {
+        const QByteArray frac = "<m:f><m:num>" + mr("a") + "</m:num><m:den>" + mr("b") + "</m:den></m:f>";
+        const auto terms = [&frac](int n) {
+            QByteArray out;
+            for (int i = 0; i < n; ++i) out += frac + mr("+");
+            return "<m:oMath>" + out + mr("z") + "</m:oMath>";
+        };
+        Docx d;
+        d.body = para(terms(14), "<w:ind w:left=\"4320\"/>")
+                 + "<w:tbl><w:tblPr><w:tblW w:w=\"5760\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2880\"/><w:gridCol w:w=\"2880\"/></w:tblGrid><w:tr><w:tc>"
+                 + para(terms(12)) + "</w:tc><w:tc>" + para("NEXT") + "</w:tc></w:tr></w:tbl>" + para(terms(8));
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        QVERIFY2(doc->notShown().filter(QStringLiteral("equation")).isEmpty(), qPrintable(doc->notShown().join(QLatin1Char(' '))));
+        constexpr qreal scale = 2;
+        const QImage page = doc->render(0, scale);
+        QCOMPARE(inked(page, QRect(qRound(541 * scale), 0, page.width(), page.height())), 0);
+        // (Right of the cell, only its neighbour's word.)
+        const QRectF next = wordAt(*doc, 0, QStringLiteral("NEXT"));
+        QVERIFY(!next.isEmpty());
+        const QRectF eq = wordsAt(*doc, 0, QStringLiteral("$") + QString(QStringLiteral("\\frac{a}{b}+")).repeated(12) + QStringLiteral("z$")).value(0);
+        QVERIFY(!eq.isEmpty());
+        // (Down to the equation after the table.)
+        const QRectF below = wordAt(*doc, 0, QStringLiteral("$") + QString(QStringLiteral("\\frac{a}{b}+")).repeated(8) + QStringLiteral("z$"));
+        QVERIFY(below.top() > eq.top());
+        const QRect right(qRound(216 * scale), qRound(eq.top() * scale), qRound(324 * scale), qRound((below.top() - eq.top()) * scale) - 2);
+        QCOMPARE(inked(page, right) - inked(page, atScale(next, scale) & right), 0);
+
+        // One a little wider than its line: its line made 4 points
+        // narrower than it.
+        Docx plain;
+        plain.body = para(terms(8));
+        const auto one = readDocx(plain.build());
+        QVERIFY(one != nullptr);
+        const QString tex = QStringLiteral("$") + QString(QStringLiteral("\\frac{a}{b}+")).repeated(8) + QStringLiteral("z$");
+        const qreal wide = wordAt(*one, 0, tex).width();
+        QVERIFY(wide > 100 && wide < 400);
+        Docx narrow;
+        narrow.body = para(terms(8), "<w:ind w:right=\"" + QByteArray::number(qRound((468 - wide + 4) * 20)) + "\"/>");
+        const auto cut = readDocx(narrow.build());
+        QVERIFY(cut != nullptr);
+        const qreal first = wordAt(*cut, 0, tex).width();
+        QVERIFY2(first > 0 && first < wide - 4, qPrintable(QStringLiteral("%1 of %2").arg(first).arg(wide)));
+        // (After the table, the page's width again: not broken.)
+        const qreal after = wordAt(*doc, 0, tex).width();
+        QVERIFY2(std::abs(after - wide) < 0.5, qPrintable(QStringLiteral("%1 of %2").arg(after).arg(wide)));
     }
 
     // Equations by the thousand read in time; past 5000, and one too long
@@ -1654,7 +1751,7 @@ private slots:
     // by the ten thousand naming the same headers, a style's many tab
     // stops for every paragraph, a note referred to again and again in
     // one run - each read in seconds, not minutes. (Each took from 18 s
-    // to minutes, or 6 GB, read as it came.)
+    // to minutes, or 6 GB, read as it came; the slowest now 3 to 5 s.)
     void smallFilesReadInReason_data()
     {
         QTest::addColumn<QByteArray>("bytes");
@@ -1759,7 +1856,10 @@ private slots:
         const auto doc = readDocx(bytes, &why);
         const qint64 took = clock.elapsed();
         QVERIFY2(doc != nullptr, qPrintable(why));
-        QVERIFY2(took < (sanitized() ? 40000 : 6000), qPrintable(QStringLiteral("%1 ms").arg(took)));
+        // (Its time said, to see how near the limit it runs: twice the
+        // slowest's on a Mac busy with other builds.)
+        qInfo("%s: %lld ms", QTest::currentDataTag(), static_cast<long long>(took));
+        QVERIFY2(took < (sanitized() ? 40000 : 12000), qPrintable(QStringLiteral("%1 ms").arg(took)));
         if (!said.isEmpty()) QVERIFY2(doc->notShown().join(QLatin1Char(' ')).contains(said), qPrintable(doc->notShown().join(QLatin1Char(' '))));
         // (Not the last page where the paragraphs read in all ran out.)
         QVERIFY2(!doc->find(text).isEmpty(), qPrintable(doc->pageText(doc->pageCount() - 1).left(400)));
