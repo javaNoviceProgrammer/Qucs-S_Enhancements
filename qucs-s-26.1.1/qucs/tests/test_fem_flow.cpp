@@ -2172,7 +2172,9 @@ void TestFemFlow::porousRefused()
     // A porosity of 0 or over 1, a permeability of 0, a packed bed's
     // particles of no size, a porous matrix in a turbulent flow: said; a
     // porosity or permeability that leaves its range somewhere in it, too
-    // (once taken as open fluid there).
+    // (once taken as open fluid there), and a permeability so small its
+    // drag is not finite; each refusal naming its matrix - one on the
+    // second of two domains too, the first clear.
     const struct {
         QString porous, says;
     } cases[] = {
@@ -2188,11 +2190,17 @@ void TestFemFlow::porousRefused()
         {QStringLiteral(R"x(, {"type": "porous", "kappa": "1e-9[m^2]*(1 - x/5[mm])", "selection": {"all": true}})x"),
          QStringLiteral("its permeability is not more than 0 somewhere in it")},
         {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "epsilon": "min(1, 0.5 + x/5[mm])", "selection": {"all": true}})x"),
-         QStringLiteral("a packed bed's porosity is not under 1 somewhere in it")}};
+         QStringLiteral("a packed bed's porosity is not under 1 somewhere in it")},
+        {QStringLiteral(R"x(, {"type": "porous", "kappa": "1e-320[m^2]", "selection": {"all": true}})x"), QStringLiteral("Porous Matrix: its drag is not finite somewhere in it")}};
     for (const auto& c : cases) {
         const Run r = run(modelOf(channel(QStringLiteral(R"("10", "2")"), QStringLiteral("wall"), c.porous, QStringLiteral("1"))));
         QVERIFY2(r.error.contains(c.says), qPrintable(r.error));
     }
+    const Run upper = run(modelOf(channel(
+        QStringLiteral(R"("10", "1")"), QStringLiteral("wall"),
+        QStringLiteral(R"x(, {"type": "porous", "label": "Upper Bed", "kappa": "1e-9[m^2]*(1 - x/5[mm])", "selection": {"only": ["clear"]}})x"), QStringLiteral("0.5"),
+        QStringLiteral(R"x(, {"type": "rectangle", "name": "clear", "position": ["0", "1"], "size": ["10", "1"]})x"), 2)));
+    QVERIFY2(upper.error.contains(QStringLiteral("Laminar Flow: Upper Bed: its permeability is not more than 0 somewhere in it")), qPrintable(upper.error));
     QByteArray json = turbulentDuct(false, 100, QStringLiteral("5"));
     json.replace(R"({"type": "outlet")", R"({"type": "porous", "selection": {"all": true}}, {"type": "outlet")");
     const Run turbulent = run(modelOf(json));
