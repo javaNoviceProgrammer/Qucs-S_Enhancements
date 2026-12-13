@@ -222,6 +222,8 @@ public:
     int svgTilesDrawn() const { return a_tilesDrawn; }
     int svgTilesPending() const { return a_tilesPending; }
     int svgTilesKept() const { return int(a_tiles.size()); }
+    /// The column and row of each tile kept.
+    QList<QPoint> svgTilesKeptAt() const;
     qreal svgPlaceholderScale() const { return a_svgBaseScale; }
     /// Whether its tiles are drawn on other threads; on how many; how many
     /// of their renderers are kept for the next tiles - none once all are
@@ -229,6 +231,9 @@ public:
     bool svgTilesOnThreads() const { return a_drawers != nullptr; }
     int svgTileThreads() const;
     int svgRenderersKept() const;
+    /// Tiles asked of the threads and not yet drawn or passed over - those
+    /// of a scale before too.
+    int svgTilesInFlight() const;
     /// The threads an SVG of \a fileBytes is drawn on: half the cores, at
     /// most 8, fewer when their renderers would hold more than 512 MB (a
     /// parse taken as 20 times the SVG: an .svgz's inflated size).
