@@ -193,6 +193,16 @@ bool fileExpandsTooFar(const QString& path, qint64* found)
     return expandsTooFar(f.read(kMaxInflated), found);
 }
 
+qint64 fileSvgSize(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return 0;
+    const QByteArray head = f.peek(2);
+    if (head.size() < 2 || uchar(head.at(0)) != 0x1F || uchar(head.at(1)) != 0x8B) return f.size();
+    const QByteArray svg = unzipped(f.read(kMaxInflated));
+    return svg.isEmpty() ? qint64(kMaxInflated) : qint64(svg.size());
+}
+
 QString tooFarSaid(qint64 found)
 {
     Q_UNUSED(found);

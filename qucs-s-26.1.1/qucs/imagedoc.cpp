@@ -31,9 +31,11 @@
 #include <QColorDialog>
 #include <QColorSpace>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
@@ -59,11 +61,15 @@
 #include <QStyle>
 #include <QSvgRenderer>
 #include <QTimer>
+#include <QMutex>
+#include <QThread>
+#include <QThreadPool>
 #include <QToolButton>
 #include <QUrl>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace qucs_s::image {
@@ -338,14 +344,22 @@ bool saysResolution(const QString& path, const QImage& frame)
         // centimetre) - 0 is an aspect ratio alone. (Qt reads no other.)
         file.seek(2);
         for (int n = 0; n < 64; ++n) {
-            const QByteArray marker = file.read(4);
-            if (marker.size() < 4 || quint8(marker[0]) != 0xff) return false;
-            const int length = (quint8(marker[2]) << 8) | quint8(marker[3]);
-            if (quint8(marker[1]) == 0xe0) {
+            // A marker: 0xFF, any number of 0xFF fill bytes (T.81, B.1.1.2),
+            // its code, its segment's length.
+            char c = 0;
+            if (!file.getChar(&c) || quint8(c) != 0xff) return false;
+            int fill = 0;
+            while (file.getChar(&c) && quint8(c) == 0xff && ++fill < 4096) {
+            }
+            const quint8 code = quint8(c);
+            const QByteArray size = file.read(2);
+            if (code == 0xff || size.size() < 2) return false;
+            const int length = (quint8(size[0]) << 8) | quint8(size[1]);
+            if (code == 0xe0) {
                 const QByteArray jfif = file.read(std::max(0, length - 2));
                 return jfif.startsWith(QByteArray("JFIF\0", 5)) && jfif.size() > 7 && (jfif[7] == 1 || jfif[7] == 2);
             }
-            if (quint8(marker[1]) == 0xda || length < 2 || !file.seek(file.pos() + length - 2)) return false;
+            if (code == 0xda || length < 2 || !file.seek(file.pos() + length - 2)) return false;
         }
         return false;
     }
@@ -398,8 +412,186 @@ QImage thumbnail(const QString& path, int side, QSize* size)
 // ----------------------------------------------------------------------
 // ImageView
 
+namespace {
+
+// Tile \a i, \a j of \a size, of an SVG of \a picture's size drawn by \a svg
+// at \a k device pixels to one of its.
+QImage drawTile(QSvgRenderer& svg, qint64 i, qint64 j, qreal k, QSize size, QSizeF picture, int side)
+{
+    QImage tile(size, QImage::Format_ARGB32_Premultiplied);
+    tile.fill(Qt::transparent);
+    QPainter q(&tile);
+    q.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+    q.translate(-qreal(i * side), -qreal(j * side));
+    q.scale(k, k);
+    svg.render(&q, QRectF(QPointF(0, 0), picture));
+    return tile;
+}
+
+} // namespace
+
+/*
+ * The threads an SVG's tiles are drawn on. Each draws with a renderer of
+ * its own, read from the file the first time as the view's was (a
+ * QSvgRenderer is used by one thread at a time; from the file, an
+ * <image>'s relative path is found beside it, an .svgz read by its
+ * suffix). Those not in use are kept for the next tile, and let go once
+ * no tile is left to draw.
+ */
+class ImageView::TileDrawers
+{
+public:
+    TileDrawers(QString file, QByteArray hash) : a_file(std::move(file)), a_hash(std::move(hash))
+    {
+        if (a_hash.isEmpty()) a_hash = fileHash(a_file);
+        a_pool.setMaxThreadCount(tileThreads(qucs_s::svg::fileSvgSize(a_file)));
+    }
+    ~TileDrawers() { stop(); }
+    /// The tiles not begun forgotten, those begun waited for.
+    void stop()
+    {
+        a_pool.clear();
+        a_pool.waitForDone();
+    }
+    int threads() const { return a_pool.maxThreadCount(); }
+    int kept()
+    {
+        const QMutexLocker lock(&a_mutex);
+        return int(a_free.size());
+    }
+    /// \a job run on one of the threads; once the last has run, the
+    /// renderers kept are let go (on the GUI's thread, theirs).
+    void run(std::function<void()> job, int priority)
+    {
+        ++a_outstanding;
+        a_pool.start(
+            [this, job = std::move(job)] {
+                job();
+                if (a_outstanding.fetch_sub(1) == 1) {
+                    std::vector<std::unique_ptr<QSvgRenderer>> spare;
+                    {
+                        const QMutexLocker lock(&a_mutex);
+                        spare.swap(a_free);
+                    }
+                    for (auto& svg : spare) svg.release()->deleteLater();
+                }
+            },
+            priority);
+    }
+    /// What the view asks for now: a tile asked for before is not drawn.
+    std::atomic<quint64> generation{0};
+    /// The tiles wanted now - in sight, and a ring around -, by column and
+    /// row: one scrolled out of them before its turn is not drawn.
+    void setWanted(const QRect& tiles)
+    {
+        const QMutexLocker lock(&a_mutex);
+        a_wanted = tiles;
+    }
+    bool wants(QPoint tile)
+    {
+        const QMutexLocker lock(&a_mutex);
+        return a_wanted.contains(tile);
+    }
+    /// A tile drawn on the calling thread; a null image when the file is no
+    /// SVG that can be drawn, or not the one the view's renderer read.
+    QImage draw(qint64 i, qint64 j, qreal k, QSize size, QSizeF picture)
+    {
+        std::unique_ptr<QSvgRenderer> svg;
+        {
+            const QMutexLocker lock(&a_mutex);
+            if (!a_free.empty()) {
+                svg = std::move(a_free.back());
+                a_free.pop_back();
+            }
+        }
+        if (svg == nullptr) {
+            // Only the file the view's renderer was read from - counted by
+            // the SVG guard -, by its bytes' hash: one written again since
+            // is not read here (a null tile: the GUI's renderer draws until
+            // it is read again). Read from the file, not those bytes, so an
+            // <image>'s relative path is found beside it; a rewrite between
+            // the hash and that read is the same moment's chance the
+            // guard's count and the tab's read have.
+            if (fileHash(a_file) != a_hash) return QImage();
+            svg = std::make_unique<QSvgRenderer>(a_file);
+            svg->moveToThread(QCoreApplication::instance()->thread());   // (freed on the GUI's)
+        }
+        const QImage tile = svg->isValid() ? drawTile(*svg, i, j, k, size, picture, TileSide) : QImage();
+        const QMutexLocker lock(&a_mutex);
+        a_free.push_back(std::move(svg));
+        return tile;
+    }
+
+private:
+    QString a_file;
+    QByteArray a_hash;   // the file as the view's renderer read it
+    std::atomic<int> a_outstanding{0};   // tiles asked and not yet done
+    QMutex a_mutex;
+    QRect a_wanted;
+    std::vector<std::unique_ptr<QSvgRenderer>> a_free;
+    QThreadPool a_pool;
+};
+
+ImageView::~ImageView()
+{
+    a_drawers.reset();
+}
+
+int ImageView::tileThreads(qint64 fileBytes)
+{
+    const int most = std::clamp(QThread::idealThreadCount() / 2, 1, 8);
+    const qint64 each = std::max<qint64>(fileBytes, 1) * 20;
+    return int(std::clamp<qint64>((qint64(512) << 20) / each, 1, most));
+}
+
+int ImageView::svgTileThreads() const
+{
+    return a_drawers != nullptr ? a_drawers->threads() : 0;
+}
+
+int ImageView::svgRenderersKept() const
+{
+    return a_drawers != nullptr ? a_drawers->kept() : 0;
+}
+
+void ImageView::forgetAsked()
+{
+    ++a_generation;
+    if (a_drawers != nullptr) a_drawers->generation = a_generation;
+    a_requested.clear();
+}
+
+void ImageView::tileArrived(quint64 generation, quint64 key, const QImage& tile, bool skipped)
+{
+    if (generation != a_generation) return;
+    a_requested.remove(key);
+    if (skipped) {
+        // (Asked again if it comes back into sight.)
+        viewport()->update();
+        return;
+    }
+    if (tile.isNull()) {
+        // The bytes are no SVG its threads can draw: drawn here from now.
+        a_drawers.reset();
+        forgetAsked();
+    } else {
+        a_tiles.insert(key, tile);
+        ++a_tilesDrawn;
+        ++a_svgRenders;
+    }
+    viewport()->update();
+}
+
 ImageView::ImageView(QWidget* parent) : QAbstractScrollArea(parent)
 {
+    a_settle = new QTimer(this);
+    a_settle->setSingleShot(true);
+    a_settle->setInterval(SettleMs);
+    connect(a_settle, &QTimer::timeout, viewport(), qOverload<>(&QWidget::update));
+    a_tileTimer = new QTimer(this);
+    a_tileTimer->setSingleShot(true);
+    a_tileTimer->setInterval(0);
+    connect(a_tileTimer, &QTimer::timeout, viewport(), qOverload<>(&QWidget::update));
     setFrameShape(QFrame::NoFrame);
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setMouseTracking(true);
@@ -410,10 +602,10 @@ ImageView::ImageView(QWidget* parent) : QAbstractScrollArea(parent)
 
 void ImageView::setImage(const QImage& image)
 {
+    a_drawers.reset();
     const bool same = a_svg == nullptr && !a_size.isEmpty() && image.size() == a_size;
     a_svg = nullptr;
-    a_svgCache = QImage();
-    a_svgCacheScale = 0;
+    dropSvgDrawings();
     a_image = image;
     // Drawn in the screen's formats (fast); read - the pointer's colour - as it is.
     a_paint = image;
@@ -433,15 +625,32 @@ void ImageView::setImage(const QImage& image)
     viewport()->update();
 }
 
-void ImageView::setSvg(QSvgRenderer* svg, QSize size)
+void ImageView::stopTileThreads()
 {
+    a_drawers.reset();
+    forgetAsked();
+    viewport()->update();
+}
+
+QByteArray ImageView::fileHash(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QByteArray();
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    return hash.addData(&f) ? hash.result() : QByteArray();
+}
+
+void ImageView::setSvg(QSvgRenderer* svg, QSize size, const QString& file, const QByteArray& fileHash)
+{
+    // (The threads of the SVG before let go first: they may be drawing.)
+    a_drawers.reset();
+    if (svg != nullptr && !file.isEmpty() && !svg->animated()) a_drawers = std::make_unique<TileDrawers>(file, fileHash);
     const bool same = a_svg != nullptr && size == a_size;
     a_svg = svg;
     a_image = QImage();
     a_paint = QImage();
     a_halves.clear();
-    a_svgCache = QImage();
-    a_svgCacheScale = 0;
+    dropSvgDrawings();
     if (!same) {
         a_size = svg != nullptr ? size : QSize();
         clearSelection();
@@ -455,12 +664,12 @@ void ImageView::setSvg(QSvgRenderer* svg, QSize size)
 
 void ImageView::clear()
 {
+    a_drawers.reset();
     a_svg = nullptr;
     a_image = QImage();
     a_paint = QImage();
     a_halves.clear();
-    a_svgCache = QImage();
-    a_svgCacheScale = 0;
+    dropSvgDrawings();
     a_size = QSize();
     clearSelection();
     relayout();
@@ -469,8 +678,7 @@ void ImageView::clear()
 
 void ImageView::refresh()
 {
-    a_svgCache = QImage();
-    a_svgCacheScale = 0;
+    dropSvgDrawings();
     viewport()->update();
 }
 
@@ -578,6 +786,11 @@ void ImageView::updateScrollBars()
     horizontalScrollBar()->setPageStep(vp.width());
     verticalScrollBar()->setRange(0, std::max(0, a_contentSize.height() - vp.height()));
     verticalScrollBar()->setPageStep(vp.height());
+}
+
+bool ImageView::zoomSettling() const
+{
+    return a_settle->isActive();
 }
 
 qreal ImageView::maxZoom() const
@@ -895,43 +1108,223 @@ void ImageView::drawBitmap(QPainter& p, const QRectF& visible, qreal dpr)
     p.restore();
 }
 
+void ImageView::dropSvgDrawings()
+{
+    a_svgCache = QImage();
+    a_svgCacheScale = 0;
+    a_svgBase = QImage();
+    a_svgBaseScale = 0;
+    a_tiles.clear();
+    a_tileScale = 0;
+    a_tilesPending = 0;
+    a_svgTiled = false;
+    forgetAsked();
+}
+
 void ImageView::drawSvg(QPainter& p, const QRectF& visible, qreal dpr)
 {
     const qreal k = a_zoom * dpr;   // device pixels for one of its
     const QTransform v = toViewportTransform();
     const QRectF all(QPointF(0, 0), QSizeF(a_size));
     const bool whole = qint64(std::ceil(a_size.width() * k)) * qint64(std::ceil(a_size.height() * k)) <= kSvgWhole;
-    QRectF wanted = whole ? all : v.inverted().mapRect(visible).intersected(all);
-    if (wanted.isEmpty()) return;
-    const bool fresh = !a_svgCache.isNull() && std::abs(a_svgCacheScale - k) < 1e-9 && a_svgCacheRect.contains(wanted);
-    if (!fresh) {
-        if (!whole) {
-            // The part in sight and some around it: a little scrolling
-            // draws nothing new.
-            const QRectF around = v.inverted().mapRect(QRectF(viewport()->rect())).intersected(all);
-            wanted = around.adjusted(-around.width() / 4, -around.height() / 4, around.width() / 4, around.height() / 4).intersected(all);
-        }
-        const QRect pixels = QRectF(wanted.topLeft() * k, wanted.size() * k).toAlignedRect();
+    if (!whole) {
+        drawSvgTiles(p, visible, k);
+        return;
+    }
+    // Drawn whole: the tiles of a larger zoom let go.
+    if (a_svgTiled || !a_tiles.isEmpty()) forgetAsked();
+    a_svgTiled = false;
+    a_tiles.clear();
+    a_tileScale = 0;
+    a_tilesPending = 0;
+    const bool fresh = !a_svgCache.isNull() && std::abs(a_svgCacheScale - k) < 1e-9;
+    // A wheel's or a pinch's zoom under way: the drawing there is, scaled;
+    // drawn anew once the zoom has stopped.
+    const bool stale = !fresh && zoomSettling() && !a_svgCache.isNull();
+    if (!fresh && !stale) {
+        const QSize pixels(int(std::ceil(a_size.width() * k)), int(std::ceil(a_size.height() * k)));
         if (pixels.isEmpty()) return;
-        QImage cache(pixels.size(), QImage::Format_ARGB32_Premultiplied);
+        QImage cache(pixels, QImage::Format_ARGB32_Premultiplied);
         cache.fill(Qt::transparent);
         {
             QPainter q(&cache);
             q.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
-            q.translate(-pixels.topLeft());
             q.scale(k, k);
             a_svg->render(&q, all);
         }
         a_svgCache = cache;
         a_svgCacheScale = k;
-        a_svgCacheRect = QRectF(QPointF(pixels.topLeft()) / k, QSizeF(pixels.size()) / k);
         ++a_svgRenders;
     }
     p.save();
     p.setClipRect(visible);
-    // A pixel of the drawing on a pixel of the screen.
-    p.setWorldTransform(QTransform::fromScale(1 / k, 1 / k) * QTransform::fromTranslate(a_svgCacheRect.left(), a_svgCacheRect.top()) * v);
+    // A pixel of the drawing on a pixel of the screen (scaled, smooth, while
+    // a zoom is under way).
+    if (stale) p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p.setWorldTransform(QTransform::fromScale(1 / a_svgCacheScale, 1 / a_svgCacheScale) * v);
     p.drawImage(QPointF(0, 0), a_svgCache);
+    p.restore();
+}
+
+QSize ImageView::tileSize(qint64 i, qint64 j, qreal k) const
+{
+    const qint64 w = qint64(std::ceil(a_size.width() * k)), h = qint64(std::ceil(a_size.height() * k));
+    return QSize(int(std::min<qint64>(TileSide, w - i * TileSide)), int(std::min<qint64>(TileSide, h - j * TileSide)));
+}
+
+QImage ImageView::svgTile(qint64 i, qint64 j, qreal k) const
+{
+    const QSize size = tileSize(i, j, k);
+    return size.isEmpty() ? QImage() : drawTile(*a_svg, i, j, k, size, QSizeF(a_size), TileSide);
+}
+
+void ImageView::drawSvgTiles(QPainter& p, const QRectF& visible, qreal k)
+{
+    a_svgTiled = true;
+    const QTransform v = toViewportTransform();
+    const QRectF all(QPointF(0, 0), QSizeF(a_size));
+    const QRectF seen = v.inverted().mapRect(visible).intersected(all);
+    if (seen.isEmpty()) return;
+    // What shows under the tiles not drawn yet: the whole SVG drawn small -
+    // the whole drawing there is from a lower zoom, else one made now, of a
+    // megapixel or so (a blank would show otherwise).
+    if (a_svgBase.isNull()) {
+        if (!a_svgCache.isNull()) {
+            a_svgBase = a_svgCache;
+            a_svgBaseScale = a_svgCacheScale;
+        } else {
+            const qreal b = std::min(k, std::sqrt(qreal(1 << 20) / (qreal(a_size.width()) * a_size.height())));
+            QImage base(QSize(int(std::ceil(a_size.width() * b)), int(std::ceil(a_size.height() * b))).expandedTo(QSize(1, 1)),
+                        QImage::Format_ARGB32_Premultiplied);
+            base.fill(Qt::transparent);
+            {
+                QPainter q(&base);
+                q.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+                q.scale(b, b);
+                a_svg->render(&q, all);
+            }
+            a_svgBase = base;
+            a_svgBaseScale = b;
+            ++a_svgRenders;
+        }
+    }
+    const auto keyOf = [](qint64 i, qint64 j) { return (quint64(quint32(i)) << 32) | quint32(j); };
+    const auto drawBase = [&] {
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.setWorldTransform(QTransform::fromScale(1 / a_svgBaseScale, 1 / a_svgBaseScale) * v);
+        p.drawImage(QPointF(0, 0), a_svgBase);
+    };
+    const auto tilesOver = [&](qreal s, qint64* i0, qint64* i1, qint64* j0, qint64* j1) {
+        const qint64 iLast = (qint64(std::ceil(a_size.width() * s)) - 1) / TileSide, jLast = (qint64(std::ceil(a_size.height() * s)) - 1) / TileSide;
+        *i0 = std::clamp<qint64>(qint64(std::floor(seen.left() * s / TileSide)), 0, iLast);
+        *i1 = std::clamp<qint64>(qint64(std::floor((seen.right() * s - 1e-6) / TileSide)), 0, iLast);
+        *j0 = std::clamp<qint64>(qint64(std::floor(seen.top() * s / TileSide)), 0, jLast);
+        *j1 = std::clamp<qint64>(qint64(std::floor((seen.bottom() * s - 1e-6) / TileSide)), 0, jLast);
+        return std::pair(iLast, jLast);
+    };
+    qint64 i0, i1, j0, j1;
+    p.save();
+    p.setClipRect(visible);
+    // A wheel's or a pinch's zoom under way: the tiles there are, scaled,
+    // over the small drawing; drawn anew once the zoom has stopped.
+    if (zoomSettling() && a_tileScale > 0 && std::abs(a_tileScale - k) > 1e-9) {
+        drawBase();
+        const qreal s = a_tileScale;
+        tilesOver(s, &i0, &i1, &j0, &j1);
+        p.setWorldTransform(QTransform::fromScale(1 / s, 1 / s) * v);
+        for (qint64 i = i0; i <= i1; ++i)
+            for (qint64 j = j0; j <= j1; ++j)
+                if (const auto it = a_tiles.constFind(keyOf(i, j)); it != a_tiles.constEnd()) p.drawImage(QPointF(i * TileSide, j * TileSide), *it);
+        p.restore();
+        return;
+    }
+    if (std::abs(a_tileScale - k) > 1e-9) {
+        a_tiles.clear();
+        a_tileScale = k;
+        forgetAsked();
+    }
+    const auto [iLast, jLast] = tilesOver(k, &i0, &i1, &j0, &j1);
+    // Those in sight, the middle first; then a ring around them.
+    const QPointF middle((i0 + i1) / 2.0, (j0 + j1) / 2.0);
+    QList<QPoint> inSight, ring;
+    for (qint64 i = std::max<qint64>(0, i0 - 1); i <= std::min(iLast, i1 + 1); ++i)
+        for (qint64 j = std::max<qint64>(0, j0 - 1); j <= std::min(jLast, j1 + 1); ++j)
+            if (!a_tiles.contains(keyOf(i, j))) (i >= i0 && i <= i1 && j >= j0 && j <= j1 ? inSight : ring) << QPoint(int(i), int(j));
+    const auto nearer = [&middle](const QPoint& a, const QPoint& b) {
+        return QLineF(QPointF(a), middle).length() < QLineF(QPointF(b), middle).length();
+    };
+    std::sort(inSight.begin(), inSight.end(), nearer);
+    std::sort(ring.begin(), ring.end(), nearer);
+    int drawn = 0;
+    if (a_drawers != nullptr) {
+        // Asked of the threads - those in sight before the ring -, each
+        // once; they come in as they are drawn.
+        const quint64 generation = a_generation;
+        const QSizeF picture(a_size);
+        a_drawers->setWanted(QRect(QPoint(int(std::max<qint64>(0, i0 - 1)), int(std::max<qint64>(0, j0 - 1))),
+                                   QPoint(int(std::min(iLast, i1 + 1)), int(std::min(jLast, j1 + 1)))));
+        for (const QList<QPoint>* list : {&inSight, &ring}) {
+            const int priority = list == &inSight ? 1 : 0;
+            for (const QPoint& t : *list) {
+                const quint64 key = keyOf(t.x(), t.y());
+                const QSize size = tileSize(t.x(), t.y(), k);
+                if (a_requested.contains(key) || size.isEmpty()) continue;
+                a_requested.insert(key);
+                TileDrawers* drawers = a_drawers.get();
+                drawers->run(
+                    [this, drawers, generation, key, t, k, size, picture] {
+                        if (drawers->generation.load() != generation) return;   // (another scale since)
+                        // (The view waits for this before it goes: see ~ImageView.)
+                        if (!drawers->wants(t)) {
+                            QMetaObject::invokeMethod(this, [this, generation, key] { tileArrived(generation, key, QImage(), true); }, Qt::QueuedConnection);
+                            return;
+                        }
+                        const QImage tile = drawers->draw(t.x(), t.y(), k, size, picture);
+                        QMetaObject::invokeMethod(this, [this, generation, key, tile] { tileArrived(generation, key, tile, false); }, Qt::QueuedConnection);
+                    },
+                    priority);
+            }
+        }
+    } else {
+        QElapsedTimer clock;
+        clock.start();
+        for (const QList<QPoint>* list : {&inSight, &ring}) {
+            for (const QPoint& t : *list) {
+                if (drawn > 0 && clock.elapsed() >= a_tileBudgetMs) break;
+                a_tiles.insert(keyOf(t.x(), t.y()), svgTile(t.x(), t.y(), k));
+                ++drawn;
+            }
+        }
+    }
+    if (drawn > 0) {
+        ++a_svgRenders;
+        a_tilesDrawn += drawn;
+    }
+    int pending = 0;
+    for (qint64 i = i0; i <= i1; ++i)
+        for (qint64 j = j0; j <= j1; ++j) pending += a_tiles.contains(keyOf(i, j)) ? 0 : 1;
+    a_tilesPending = pending;
+    if (a_drawers == nullptr && drawn < int(inSight.size() + ring.size())) a_tileTimer->start();
+    // No more than MostTiles kept: those furthest from what is in sight
+    // go - never those in sight or in the ring, drawn again at once else.
+    if (a_tiles.size() > MostTiles) {
+        QList<std::pair<qreal, quint64>> far;
+        for (auto it = a_tiles.cbegin(); it != a_tiles.cend(); ++it) {
+            const qint64 i = qint64(it.key() >> 32), j = qint64(it.key() & 0xffffffffu);
+            if (i >= i0 - 1 && i <= i1 + 1 && j >= j0 - 1 && j <= j1 + 1) continue;
+            far.append({QLineF(QPointF(i, j), middle).length(), it.key()});
+        }
+        std::sort(far.begin(), far.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (int n = 0; a_tiles.size() > MostTiles && n < far.size(); ++n) a_tiles.remove(far.at(n).second);
+    }
+    // The small drawing where tiles are still to come; the tiles, a pixel
+    // of the drawing on a pixel of the screen.
+    if (pending > 0) drawBase();
+    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    p.setWorldTransform(QTransform::fromScale(1 / k, 1 / k) * v);
+    for (qint64 i = i0; i <= i1; ++i)
+        for (qint64 j = j0; j <= j1; ++j)
+            if (const auto it = a_tiles.constFind(keyOf(i, j)); it != a_tiles.constEnd()) p.drawImage(QPointF(i * TileSide, j * TileSide), *it);
     p.restore();
 }
 
@@ -973,7 +1366,10 @@ void ImageView::wheelEvent(QWheelEvent* event)
 {
     if (event->modifiers() & Qt::ControlModifier) {
         const int delta = event->angleDelta().y();
-        if (delta != 0) zoomBy(std::pow(1.0015, delta), event->position().toPoint());
+        if (delta != 0) {
+            a_settle->start();
+            zoomBy(std::pow(1.0015, delta), event->position().toPoint());
+        }
         event->accept();
         return;
     }
@@ -986,6 +1382,7 @@ bool ImageView::viewportEvent(QEvent* event)
     case QEvent::NativeGesture: {
         auto* g = static_cast<QNativeGestureEvent*>(event);
         if (g->gestureType() == Qt::ZoomNativeGesture) {
+            a_settle->start();
             zoomBy(1.0 + g->value(), g->position().toPoint());
             return true;
         }
@@ -1247,6 +1644,8 @@ struct ImageDoc::Picture {
     int skipped = 0;   // frames not read: they would not fit in memory
     bool resolutionSaid = false;   // the file says how large its pixels are
     std::unique_ptr<QSvgRenderer> svg;
+    QString svgFile;
+    QByteArray svgHash;
 };
 
 ImageDoc::ImageDoc(QucsApp* app, const QString& name) : QFrame(), QucsDoc(app, name)
@@ -1607,6 +2006,10 @@ bool ImageDoc::read(const QString& path, Picture* into, QString* why)
         into->format = suffix;
         into->size = qucs_s::image::svgSize(*svg);
         into->svg = std::move(svg);
+        // (Read again by the threads its tiles are drawn on - this file,
+        //  as it is now, and no other.)
+        into->svgFile = path;
+        into->svgHash = qucs_s::image::ImageView::fileHash(path);
         return true;
     }
 
@@ -1693,7 +2096,7 @@ void ImageDoc::show(Picture& picture, bool keepView)
     a_svg = std::move(picture.svg);
     if (a_svg != nullptr) {
         a_frame = 0;
-        a_view->setSvg(a_svg.get(), picture.size);
+        a_view->setSvg(a_svg.get(), picture.size, picture.svgFile, picture.svgHash);
         // (An animated one is drawn again as it goes.)
         connect(a_svg.get(), &QSvgRenderer::repaintNeeded, a_view, &ImageView::refresh);
     } else {
@@ -1747,6 +2150,8 @@ bool ImageDoc::reload()
 
 void ImageDoc::showProblem(const QString& text)
 {
+    // (Its file refused: no thread reads it again.)
+    a_view->stopTileThreads();
     a_problem = text;
     a_problemLabel->setText(text);
     a_playTimer->stop();
@@ -2213,11 +2618,10 @@ int ImageDoc::save()
     // Converted: shown as it is now - its format, its colours.
     if (!same) reload();
     if (!same && frames > 1 && a_App != nullptr)
-        a_App->statusBar()->showMessage(tr("%1 holds the picture that was shown alone, %2 of the %3: a %4 holds one picture.")
+        a_App->statusBar()->showMessage(tr("%1 holds the picture that was shown alone, %2 of the %3: it was saved as one picture.")
                                             .arg(QFileInfo(a_DocName).fileName())
                                             .arg(shown)
-                                            .arg(frames)
-                                            .arg(to.toUpper()),
+                                            .arg(frames),
                                         10000);
     return 0;
 }

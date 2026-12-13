@@ -31,12 +31,16 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMimeData>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
 #include <QPainter>
 #include <QPrinter>
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QSvgRenderer>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QToolButton>
 
 #include <functional>
@@ -54,7 +58,9 @@
 #include "qucs.h"
 #include "qucscontrol.h"
 #include "schematic.h"
+#include "svgguard.h"
 #include "textdoc.h"
+#include "zipfile.h"
 
 using qucs_s::image::ImageView;
 namespace markup = qucs_s::markup;
@@ -666,8 +672,11 @@ private slots:
         shot(view);
         QCOMPARE(view->svgScale(), 8.0 * dpr);
         QVERIFY(view->svgRenders() > renders);
-        // 6400%: the part in sight.
+        // 6400%: the part in sight, in tiles.
         view->setZoom(64.0);
+        shot(view);
+        QVERIFY(view->svgTiled());
+        QTRY_COMPARE_WITH_TIMEOUT((shot(view), view->svgTilesPending()), 0, 10000);
         screen = shot(view);
         QCOMPARE(view->svgScale(), 64.0 * dpr);
         const QPointF red = view->toViewport(view->toPicture(QPointF(view->viewport()->rect().center()))) * dpr;
@@ -1565,6 +1574,13 @@ private slots:
         QVERIFY(writeBytes(aspectFile, jpeg));
         QVERIFY(qucs_s::image::saysResolution(jpegFile, QImage(jpegFile)));
         QVERIFY(!qucs_s::image::saysResolution(aspectFile, QImage(aspectFile)));
+        // 0xFF fill bytes before a marker, as JPEG allows: still read.
+        QByteArray filled = readBytes(jpegFile);
+        filled.insert(2, QByteArray(3, char(0xff)));
+        const QString filledFile = dir.filePath("ws/filled.jpg");
+        QVERIFY(writeBytes(filledFile, filled));
+        QVERIFY(!QImage(filledFile).isNull());
+        QVERIFY(qucs_s::image::saysResolution(filledFile, QImage(filledFile)));
         // Another format: Qt's default is "nothing said".
         QImage bmp(4, 4, QImage::Format_RGB32);
         QVERIFY(!qucs_s::image::saysResolution(dir.filePath("ws/none.bmp"), bmp));
@@ -1682,8 +1698,334 @@ private slots:
         QVERIFY(app->saveDocumentAs(d, copy));
         QVERIFY(near(QImage(copy).pixelColor(1, 1), kGreen));
         const QString said = app->statusBar()->currentMessage();
-        QVERIFY2(said.contains(QStringLiteral("saved-as.png")) && said.contains(QStringLiteral("2 of the 3")) && said.contains(QStringLiteral("PNG")),
+        QVERIFY2(said.contains(QStringLiteral("saved-as.png")) && said.contains(QStringLiteral("2 of the 3"))
+                     && said.contains(QStringLiteral("saved as one picture")) && !said.contains(QStringLiteral("a PNG holds")),
                  qPrintable(said));
+        app->slotFileClose(app->DocumentTab->currentIndex());
+    }
+
+    // An SVG zoomed with the wheel (or a pinch) is shown from the drawing it
+    // has, scaled, while the zoom goes on, and drawn anew once it has stopped:
+    // a heavy plot was drawn whole at every step of the wheel (a plot of
+    // 400,000 points, 28 ms a step at about 50 %). A zoom set at once - the
+    // zoom box, a fit - is drawn at once.
+    void anSvgZoomedWithTheWheelIsDrawnOnceItStops()
+    {
+        QSvgRenderer svg{QByteArray(kSvg)};
+        QVERIFY(svg.isValid());
+        ImageView view;
+        view.resize(600, 400);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        view.setSvg(&svg, QSize(100, 50));
+        view.setZoom(2.0);
+        QWidget* port = view.viewport();
+        port->repaint();
+        const int first = view.svgRenders();
+        QVERIFY(first > 0);
+        const QPoint middle = port->rect().center();
+        for (int i = 0; i < 8; ++i) {
+            QWheelEvent wheel(QPointF(middle), port->mapToGlobal(QPointF(middle)), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(port, &wheel);
+            port->repaint();
+        }
+        QVERIFY(view.zoom() > 2.5);
+        QVERIFY(view.zoomSettling());
+        QCOMPARE(view.svgRenders(), first);   // the drawing it had, scaled
+        // ... and still the picture where it is: red on the left, blue on
+        // the right.
+        QImage screen = shot(&view);
+        const auto at = [&view, &screen](QPointF point) {
+            return screen.pixelColor((view.toViewport(point) * screen.devicePixelRatio()).toPoint());
+        };
+        QVERIFY2(near(at(QPointF(45, 25)), kRed, 40), qPrintable(describe(at(QPointF(45, 25)))));
+        QVERIFY(near(at(QPointF(55, 25)), kBlue, 40));
+        // Stopped: drawn once more, at the zoom it has now - by itself.
+        QTRY_COMPARE_WITH_TIMEOUT(view.svgRenders(), first + 1, 2000);
+        QVERIFY(!view.zoomSettling());
+        QVERIFY(std::abs(view.svgScale() - view.zoom() * port->devicePixelRatioF()) < 1e-9);
+        // A pinch, the same.
+        QNativeGestureEvent pinch(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(), 2, QPointF(middle), QPointF(middle),
+                                  port->mapToGlobal(QPointF(middle)), 0.2, QPointF());
+        QApplication::sendEvent(port, &pinch);
+        port->repaint();
+        QVERIFY(view.zoomSettling());
+        QCOMPARE(view.svgRenders(), first + 1);
+        QTRY_COMPARE_WITH_TIMEOUT(view.svgRenders(), first + 2, 2000);
+        // A zoom set at once is drawn at once.
+        view.setZoom(1.0);
+        port->repaint();
+        QCOMPARE(view.svgRenders(), first + 3);
+        view.clear();
+        // Drawn in parts (too large at this zoom to be drawn whole): a wheel
+        // step out that shows more than the part drawn draws it at once,
+        // not a view with what lies outside the part left blank.
+        QSvgRenderer large{QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'>"
+                                      "<rect x='0' y='0' width='100' height='50' fill='#ff0000'/></svg>")};
+        view.setSvg(&large, QSize(4000, 2000));
+        view.setZoom(8.0);
+        port->repaint();
+        const int parts = view.svgRenders();
+        for (int i = 0; i < 6; ++i) {
+            QWheelEvent wheel(QPointF(middle), port->mapToGlobal(QPointF(middle)), QPoint(), QPoint(0, -240), Qt::NoButton, Qt::ControlModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(port, &wheel);
+            port->repaint();
+        }
+        QVERIFY(view.zoom() < 4.0);
+        QVERIFY(view.svgRenders() > parts);
+        screen = shot(&view);
+        for (const QPoint& corner : {QPoint(5, 5), QPoint(port->width() - 5, port->height() - 5)})
+            QVERIFY2(near(screen.pixelColor(corner * screen.devicePixelRatio()), kRed, 40),
+                     qPrintable(describe(screen.pixelColor(corner * screen.devicePixelRatio()))));
+        view.clear();
+    }
+
+    // An SVG too large at its zoom to be drawn whole is drawn in tiles, on
+    // other threads, while the whole of it drawn small shows under those
+    // still to come: scrolling a heavy plot at 600% drew the part in sight
+    // and a quarter around again every few steps, 2 s each (a plot of
+    // 400,000 points: 165 ms a step on average; in tiles on threads, 2.8).
+    // Each tile is where it belongs, seam to seam; a scroll draws the tiles
+    // that come into sight and no others, scrolling back none; another
+    // scale draws them anew; no more are kept than MostTiles; a tab closed
+    // while they are drawn waits for them. Without the file's bytes (and
+    // for an animated SVG) they are drawn here, a paint's budget at a time.
+    void anSvgTooLargeToDrawWholeIsDrawnInTiles()
+    {
+        // 4000 × 2000: red on the left half, blue on the right, with thin
+        // black lines across both, a tile's side apart nowhere.
+        QByteArray text = "<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'>"
+                          "<rect x='0' y='0' width='50' height='50' fill='#ff0000'/>"
+                          "<rect x='50' y='0' width='50' height='50' fill='#0000ff'/>";
+        for (int n = 1; n < 100; n += 3) text += "<rect x='" + QByteArray::number(n + 0.37) + "' y='0' width='0.13' height='50' fill='#000000'/>";
+        for (int n = 1; n < 50; n += 3) text += "<rect x='0' y='" + QByteArray::number(n + 0.61) + "' width='100' height='0.17' fill='#000000'/>";
+        text += "</svg>";
+        QSvgRenderer svg{text};
+        QVERIFY(svg.isValid());
+        const QString file = dir.filePath("ws/tiles.svg");
+        QVERIFY(writeBytes(file, text));
+        for (const bool threads : {true, false}) {
+            ImageView view;
+            view.resize(600, 400);
+            view.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&view));
+            view.setSvg(&svg, QSize(4000, 2000), threads ? file : QString());
+            QCOMPARE(view.svgTilesOnThreads(), threads);
+            // (Here, one tile a paint: the rest come in the paints after.)
+            if (!threads) view.setTileBudget(0);
+            QWidget* port = view.viewport();
+            view.setZoom(8.0);
+            const qreal dpr = port->devicePixelRatioF();
+            QImage screen = shot(&view);
+            QVERIFY(view.svgTiled());
+            QVERIFY2(view.svgPlaceholderScale() > 0 && view.svgPlaceholderScale() < 8.0 * dpr, qPrintable(QString::number(view.svgPlaceholderScale())));
+            // Before the tiles, nothing blank: the small drawing under them.
+            const auto at = [&view, &screen](QPointF point) {
+                return screen.pixelColor((view.toViewport(point) * screen.devicePixelRatio()).toPoint());
+            };
+            QVERIFY2(near(at(QPointF(1970, 1000)), kRed, 40), qPrintable(describe(at(QPointF(1970, 1000)))));
+            QVERIFY(near(at(QPointF(2030, 1000)), kBlue, 40));
+            // Drawn as they come, by themselves (no paint asked here), all at
+            // the zoom it has.
+            QTRY_COMPARE_WITH_TIMEOUT(view.svgTilesPending(), 0, 20000);
+            QCOMPARE(view.svgScale(), 8.0 * dpr);
+            screen = shot(&view);
+            // Each where it belongs, seam to seam: the view as the SVG drawn
+            // at once into it, pixel for pixel.
+            QImage whole(screen.size(), QImage::Format_ARGB32_Premultiplied);
+            whole.fill(Qt::transparent);
+            {
+                QPainter q(&whole);
+                q.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+                q.scale(dpr, dpr);
+                q.translate(view.toViewport(QPointF(0, 0)));
+                q.scale(view.zoom(), view.zoom());
+                svg.render(&q, QRectF(0, 0, 4000, 2000));
+            }
+            int wrong = 0;
+            for (int yy = 0; yy < whole.height(); ++yy)
+                for (int x = 0; x < whole.width(); ++x) {
+                    const QColor a = screen.pixelColor(x, yy), b = whole.pixelColor(x, yy);
+                    wrong += std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) > 12 ? 1 : 0;
+                }
+            QVERIFY2(wrong == 0, qPrintable(QStringLiteral("%1 pixels unlike the SVG drawn at once").arg(wrong)));
+            // A scroll draws the tiles that come into sight (and a ring
+            // around), not those there; back, none.
+            const auto settled = [&view] {
+                QTRY_COMPARE_WITH_TIMEOUT((shot(&view), view.svgTilesPending()), 0, 20000);
+                QTest::qWait(300);   // (the ring around)
+                shot(&view);
+                QTest::qWait(300);
+                shot(&view);
+            };
+            settled();
+            const int before = view.svgTilesDrawn();
+            const int at0 = view.horizontalScrollBar()->value();
+            view.horizontalScrollBar()->setValue(at0 + 100);
+            settled();
+            const int scrolled = view.svgTilesDrawn() - before;
+            const int aColumn = int(std::ceil(port->height() * dpr / ImageView::TileSide)) + 3;
+            QVERIFY2(scrolled <= aColumn, qPrintable(QStringLiteral("%1 tiles for 100 pixels").arg(scrolled)));
+            view.horizontalScrollBar()->setValue(at0);
+            settled();
+            QCOMPARE(view.svgTilesDrawn(), before + scrolled);
+            // Another scale: drawn anew, at it.
+            view.setZoom(10.0);
+            settled();
+            QCOMPARE(view.svgScale(), 10.0 * dpr);
+            QVERIFY(view.svgTilesDrawn() > before + scrolled);
+            // Scrolled far, again and again, in a larger view: no more kept
+            // than MostTiles (twelve views of it hold more).
+            view.resize(1400, 1000);
+            settled();
+            int drawnThere = view.svgTilesDrawn();
+            for (int n = 0; n < 12; ++n) {
+                view.horizontalScrollBar()->setValue((n % 2 == 0 ? n : 11 - n) * view.horizontalScrollBar()->maximum() / 11);
+                view.verticalScrollBar()->setValue((n * 7 % 12) * view.verticalScrollBar()->maximum() / 11);
+                settled();
+            }
+            drawnThere = view.svgTilesDrawn() - drawnThere;
+            QVERIFY2(drawnThere > ImageView::MostTiles, qPrintable(QString::number(drawnThere)));
+            QVERIFY2(view.svgTilesKept() <= ImageView::MostTiles, qPrintable(QString::number(view.svgTilesKept())));
+            view.clear();
+        }
+        // A tab closed while its tiles are drawn: it waits for them, and
+        // nothing comes to it after.
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
+        d->view()->setZoom(8.0);
+        d->view()->viewport()->repaint();
+        QVERIFY(d->view()->svgTilesPending() > 0);
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        QTest::qWait(300);
+        QVERIFY(app->findDoc(file) == nullptr);
+    }
+
+    // The threads read the SVG from its file as the tab does: an <image>
+    // with a relative path is found beside it, in the tiles as in the
+    // whole drawing (read from its bytes, the threads looked for it in the
+    // working folder, and the tiles came without it). Their renderers are
+    // let go once every tile is drawn - a parse can hold 20 times the file
+    // -, and a large file is drawn on fewer threads.
+    void anSvgsTilesFindItsImagesAndLetTheirRenderersGo()
+    {
+        QImage red(20, 20, QImage::Format_RGB32);
+        red.fill(kRed);
+        QDir().mkpath(dir.filePath("ws/pictured"));
+        QVERIFY(red.save(dir.filePath("ws/pictured/pic.png")));
+        QVERIFY(!QFileInfo::exists(QDir::current().filePath("pic.png")));
+        const QString file = dir.filePath("ws/pictured/framed.svg");
+        QVERIFY(writeBytes(file, "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='4000' height='2000' "
+                                 "viewBox='0 0 100 50'><rect width='100' height='50' fill='#ffffff'/>"
+                                 "<image xlink:href='pic.png' x='50' y='25' width='50' height='25' preserveAspectRatio='none'/></svg>"));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
+        ImageView* view = d->view();
+        const auto colourAt = [view](QPointF point) {
+            const QImage screen = shot(view);
+            return screen.pixelColor((view->toViewport(point) * screen.devicePixelRatio()).toPoint());
+        };
+        view->setZoom(0.1);   // (whole)
+        QVERIFY2(near(colourAt(QPointF(3000, 1500)), kRed), qPrintable(describe(colourAt(QPointF(3000, 1500)))));
+        view->setZoom(8.0);
+        view->horizontalScrollBar()->setValue(view->horizontalScrollBar()->maximum() * 3 / 4);
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum() * 3 / 4);
+        shot(view);
+        QVERIFY(view->svgTiled());
+        QTRY_COMPARE_WITH_TIMEOUT(view->svgTilesPending(), 0, 20000);
+        const QPointF middle = view->toPicture(QRectF(view->viewport()->rect()).center());
+        QVERIFY2(middle.x() > 2100 && middle.y() > 1100, qPrintable(QStringLiteral("%1, %2").arg(middle.x()).arg(middle.y())));
+        QVERIFY2(colourAt(middle) == kRed, qPrintable(describe(colourAt(middle))));
+        // Every tile drawn: their renderers let go. As many threads as its
+        // file's size gives.
+        QTRY_COMPARE_WITH_TIMEOUT(view->svgRenderersKept(), 0, 10000);
+        QCOMPARE(view->svgTileThreads(), ImageView::tileThreads(QFileInfo(file).size()));
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        // Fewer threads for a large file: at 20 times it, 512 MB of
+        // renderers at most.
+        const int most = std::clamp(QThread::idealThreadCount() / 2, 1, 8);
+        QCOMPARE(ImageView::tileThreads(100 * 1000), most);
+        QCOMPARE(ImageView::tileThreads(qint64(30) << 20), 1);
+        QVERIFY(ImageView::tileThreads(qint64(5) << 20) <= 5);
+    }
+
+    // The threads draw from the file as the tab's renderer read it - the
+    // one the SVG guard counted - and no other: written again, the file is
+    // refused by them (the tab's renderer draws, until the file is read
+    // again); a file that could not be read again leaves no thread on it;
+    // an .svgz is sized by what it inflates to.
+    void anSvgsTileThreadsReadOnlyTheFileCounted()
+    {
+        const auto svgOf = [](const char* colour) {
+            return QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'><rect width='100' "
+                              "height='50' fill='") + colour + "'/></svg>";
+        };
+        const QString file = dir.filePath("ws/rewritten.svg");
+        QVERIFY(writeBytes(file, svgOf("#ff0000")));
+        QSvgRenderer svg(file);
+        QVERIFY(svg.isValid());
+        {
+            ImageView view;
+            view.resize(600, 400);
+            view.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&view));
+            view.setSvg(&svg, QSize(4000, 2000), file);
+            view.setZoom(8.0);
+            shot(&view);
+            QTRY_COMPARE_WITH_TIMEOUT(view.svgTilesPending(), 0, 20000);
+            QTRY_COMPARE_WITH_TIMEOUT(view.svgRenderersKept(), 0, 10000);
+            // Written again, blue - the same size, its time put back as it
+            // was (a rewrite within the file system's time resolution): the
+            // threads refuse it all the same, by its bytes, and the tiles
+            // still to come are drawn here - red, as read.
+            const QDateTime written = QFileInfo(file).lastModified();
+            QVERIFY(writeBytes(file, svgOf("#0000fe")));
+            {
+                QFile f(file);
+                QVERIFY(f.open(QIODevice::ReadWrite));
+                QVERIFY(f.setFileTime(written, QFileDevice::FileModificationTime));
+            }
+            QCOMPARE(QFileInfo(file).lastModified(), written);
+            QCOMPARE(QFileInfo(file).size(), qint64(svgOf("#ff0000").size()));
+            view.horizontalScrollBar()->setValue(view.horizontalScrollBar()->maximum());
+            shot(&view);
+            QTRY_VERIFY_WITH_TIMEOUT(!view.svgTilesOnThreads(), 10000);
+            QTRY_COMPARE_WITH_TIMEOUT((shot(&view), view.svgTilesPending()), 0, 20000);
+            const QImage screen = shot(&view);
+            const QColor middle = screen.pixelColor(screen.width() / 2, screen.height() / 2);
+            QVERIFY2(middle == kRed, qPrintable(describe(middle)));
+            view.clear();
+        }
+        // In a tab: read again and refused, no thread left on it.
+        QVERIFY(writeBytes(file, svgOf("#ff0000")));
+        ImageDoc* d = open(file);
+        QVERIFY(d != nullptr && d->view()->svgTilesOnThreads());
+        QVERIFY(writeBytes(file, "this is no SVG"));
+        QVERIFY(!d->reload());
+        QVERIFY(!d->problem().isEmpty());
+        QVERIFY(!d->view()->svgTilesOnThreads());
+        app->slotFileClose(app->DocumentTab->currentIndex());
+        // An .svgz of 30 MB once inflated - a comment, mostly - and a few
+        // kilobytes packed: as few threads as 30 MB gives, not as many as
+        // its kilobytes would.
+        QByteArray big = "<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000' viewBox='0 0 100 50'><!--";
+        big += QByteArray(30 << 20, 'x');
+        big += "--><rect width='100' height='50' fill='#ff0000'/></svg>";
+        QByteArray gz = QByteArray::fromHex("1f8b0800000000000003") + qucs_s::zip::deflate(big);
+        const quint32 crc = qucs_s::zip::crc32(big), length = quint32(big.size());
+        for (const quint32 v : {crc, length})
+            for (int b = 0; b < 4; ++b) gz += char((v >> (8 * b)) & 0xff);
+        QVERIFY(gz.size() < 1 << 20);
+        const QString packed = dir.filePath("ws/packed.svgz");
+        QVERIFY(writeBytes(packed, gz));
+        QCOMPARE(qucs_s::svg::fileSvgSize(packed), qint64(big.size()));
+        QCOMPARE(qucs_s::svg::fileSvgSize(file), QFileInfo(file).size());
+        ImageDoc* z = open(packed);
+        QVERIFY(z != nullptr && z->isVector() && z->view()->svgTilesOnThreads());
+        QCOMPARE(z->view()->svgTileThreads(), ImageView::tileThreads(big.size()));
+        QCOMPARE(z->view()->svgTileThreads(), 1);
         app->slotFileClose(app->DocumentTab->currentIndex());
     }
 

@@ -37,6 +37,11 @@ bool expandsTooFar(const QByteArray& bytes, qint64* found = nullptr);
 /// read: its reader says what is wrong with it).
 bool fileExpandsTooFar(const QString& path, qint64* found = nullptr);
 
+/// The size of the SVG the file \a path holds: an .svgz's inflated - no
+/// further than 64 MB, which one that inflates to more, or not at all, is
+/// taken to be -, any other file's own.
+qint64 fileSvgSize(const QString& path);
+
 /// Said where such a picture is not drawn ("it asks for more than
 /// 2,000,000 nodes through its <use> references").
 QString tooFarSaid(qint64 found);
