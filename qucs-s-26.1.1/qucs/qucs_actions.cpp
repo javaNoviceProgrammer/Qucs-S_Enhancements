@@ -89,6 +89,7 @@
 #include "multiphysics3ddoc.h"
 #include "imagedoc.h"
 #include "pptxdoc.h"
+#include "docxdoc.h"
 #include "wire.h"
 #include "wirelabel.h"
 
@@ -536,7 +537,7 @@ void QucsApp::slotSelect(bool on) {
   QWidget *w = DocumentTab->currentWidget();
   if (isTextDocument(w) || isPdfDocument(w) || isSheetDocument(w) || isArchiveDocument(w) || isLayoutDocument(w)
       || isImageDocument(w) || isMultiphysicsDocument(w) || isRf25Document(w) || isMultiphysics3DDocument(w)
-      || isPresentationDocument(w)) {
+      || isPresentationDocument(w) || isWordDocument(w)) {
     if (auto *text = qobject_cast<TextDoc *>(w)) text->viewport()->setFocus();
     else w->setFocus();
     select->blockSignals(true);
@@ -629,6 +630,8 @@ void QucsApp::slotEditCopy() {
     image->copyImage();   // the selection, or the whole picture
   } else if (auto *deck = qobject_cast<PptxDoc *>(Doc)) {
     deck->copySlide();   // the slide in sight, as a picture
+  } else if (auto *word = qobject_cast<DocxDoc *>(Doc)) {
+    word->copyPage();   // the page in sight, as a picture
   } else if (auto *model = qobject_cast<MultiphysicsDoc *>(Doc)) {
     QApplication::clipboard()->setImage(model->view()->picture());   // the Graphics view
   } else if (auto *rf25 = qobject_cast<RF25Doc *>(Doc)) {
@@ -657,7 +660,7 @@ void QucsApp::slotEditPaste(bool on) {
 
   // Nothing is pasted into a PDF document, a layout or a picture.
   if (Doc == nullptr || isPdfDocument(Doc) || isLayoutDocument(Doc) || isImageDocument(Doc) || isMultiphysicsDocument(Doc)
-      || isRf25Document(Doc) || isMultiphysics3DDocument(Doc) || isPresentationDocument(Doc)) {
+      || isRf25Document(Doc) || isMultiphysics3DDocument(Doc) || isPresentationDocument(Doc) || isWordDocument(Doc)) {
     editPaste->blockSignals(true);
     editPaste->setChecked(false);
     editPaste->blockSignals(false);
@@ -1521,8 +1524,8 @@ void QucsApp::slotGettingStarted() {
 // its pane (a component by name, a net by label, a property value).
 void QucsApp::slotEditFind() {
   QWidget *Doc = DocumentTab->currentWidget();
-  if (isPdfDocument(Doc) || isLayoutDocument(Doc) || isPresentationDocument(Doc)) {
-    QMetaObject::invokeMethod(Doc, "showSearch");   // its own find bar (a layout's: its cells; a presentation's: its slides' text)
+  if (isPdfDocument(Doc) || isLayoutDocument(Doc) || isPresentationDocument(Doc) || isWordDocument(Doc)) {
+    QMetaObject::invokeMethod(Doc, "showSearch");   // its own find bar (a layout's: its cells; a presentation's: its slides' text; a Word document's: its pages' text)
     return;
   }
   if (isSheetDocument(Doc) || isImageDocument(Doc) || isMultiphysicsDocument(Doc) || isRf25Document(Doc) || isMultiphysics3DDocument(Doc))
@@ -1551,7 +1554,7 @@ void QucsApp::slotChangeProps() {
   }
   if (isSheetDocument(Doc) || isArchiveDocument(Doc) || isImageDocument(Doc) || isMultiphysicsDocument(Doc) || isRf25Document(Doc)
       || isMultiphysics3DDocument(Doc)
-      || isPresentationDocument(Doc)) return;
+      || isPresentationDocument(Doc) || isWordDocument(Doc)) return;
   if (isTextDocument(Doc)) {
     ((TextDoc *)Doc)->viewport()->setFocus();
 
@@ -2196,7 +2199,8 @@ void QucsApp::slotBuildModule() {
       || isLayoutDocument(DocumentTab->currentWidget()) || isImageDocument(DocumentTab->currentWidget())
       || isMultiphysicsDocument(DocumentTab->currentWidget()) || isRf25Document(DocumentTab->currentWidget())
       || isMultiphysics3DDocument(DocumentTab->currentWidget())
-      || isPresentationDocument(DocumentTab->currentWidget())) return;
+      || isPresentationDocument(DocumentTab->currentWidget())
+      || isWordDocument(DocumentTab->currentWidget())) return;
 
   // reset message dock on entry
   messageDock->reset();

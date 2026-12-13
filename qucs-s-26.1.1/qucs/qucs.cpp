@@ -76,6 +76,8 @@
 #include "imagedoc.h"
 #include "pptx.h"
 #include "pptxdoc.h"
+#include "docx.h"
+#include "docxdoc.h"
 #include "datadisplay.h"
 #include "gitrepo.h"
 #include "gitui.h"
@@ -234,6 +236,7 @@ QucsApp::QucsApp(bool netlist2Console) :
     tr("Layouts") + " (*.gds *.gds2 *.gdsii *.gds.gz *.oas *.oasis);;" +
     tr("Images") + " (*." + qucs_s::image::suffixes().join(" *.") + ");;" +
     tr("Presentations") + " (*.pptx *.pptm *.ppsx *.ppsm *.potx *.potm);;" +
+    tr("Word Documents") + " (*.docx *.docm *.dotx *.dotm);;" +
     tr("Any File")+" (*)";
 
   //updateSchNameHash();
@@ -625,6 +628,11 @@ std::pair<quint64, QString> QucsApp::drawingsOf(const QString &file, quint64 kno
     if (auto *deck = dynamic_cast<PptxDoc *>(doc)) {
       const quint64 revision = deck->view()->drawing().revision();
       return {revision, revision == known ? QString() : penSaid(qucs_s::markup::sentencesOf(deck->readDrawing(true), true), deck->penButton(), "show_pptx")};
+    }
+    // A Word document's pages, read against their words.
+    if (auto *word = dynamic_cast<DocxDoc *>(doc)) {
+      const quint64 revision = word->view()->drawing().revision();
+      return {revision, revision == known ? QString() : penSaid(word->drawingSentences(), word->penButton(), "show_docx")};
     }
     // A picture's strokes: their gestures, boxes and points in its pixels -
     // nothing is known of what is under them.
@@ -3132,6 +3140,13 @@ bool QucsApp::gotoPage(const QString& Name, bool reloadPage, bool checkDataNames
     i = addDocumentTab(deck, Info.fileName());
     is_pdf = true;   // (no word about simulating a read-only one)
   }
+  else if (isWordFile(Name)) {
+    // Its pages, laid out as Word lays them (docxdoc.h).
+    auto *word = new DocxDoc(this, Name);
+    d = word;
+    i = addDocumentTab(word, Info.fileName());
+    is_pdf = true;   // (no word about simulating a read-only one)
+  }
   else if (isSheetFile(Name)) {
     // Its cells in a table (sheetdoc.h).
     auto *sheet = new SheetDoc(this, Name);
@@ -3384,6 +3399,11 @@ bool QucsApp::saveAs()
       const QString own = Info.suffix().toLower();
       Filter = tr("Presentations") + " (*." + (own.isEmpty() ? QStringLiteral("pptx") : own) + ")";
       selfilter = Filter;
+    } else if (isWordDocument (w)) {
+      // A copy, of its kind.
+      const QString own = Info.suffix().toLower();
+      Filter = tr("Word Documents") + " (*." + (own.isEmpty() ? QStringLiteral("docx") : own) + ")";
+      selfilter = Filter;
     } else if (isImageDocument (w)) {
       // Its own kind first (a copy); the others it is converted to.
       const QString own = Info.suffix().toLower();
@@ -3458,6 +3478,10 @@ bool QucsApp::saveAs()
     else if (isPresentationDocument (w)) {
       // A copy of the file: of its kind.
       if (!isPresentationFile(s)) s += "." + QFileInfo(Doc->getDocName()).suffix();
+    }
+    else if (isWordDocument (w)) {
+      // A copy of the file: of its kind.
+      if (!isWordFile(s)) s += "." + QFileInfo(Doc->getDocName()).suffix();
     }
     else if (isImageDocument (w)) {
       // A picture: of its kind unless the name says another.
@@ -3640,7 +3664,7 @@ void QucsApp::slotFileSaveAll()
     for (int i = 0; i < pane->count(); ++i) {
       QWidget *w = pane->widget(i);
       QucsDoc *Doc = docIn(w);
-      if (Doc == nullptr || isPdfDocument(w) || isLayoutDocument(w) || isImageDocument(w) || isPresentationDocument(w)) continue;   // a PDF, a layout, a picture, a presentation: only read
+      if (Doc == nullptr || isPdfDocument(w) || isLayoutDocument(w) || isImageDocument(w) || isPresentationDocument(w) || isWordDocument(w)) continue;   // a PDF, a layout, a picture, a presentation, a Word document: only read
       // Unchanged, and its file there: nothing to write. (Written anyway, every
       // file open was given a new date, and an RF 2.5D model read its layout
       // and made its mesh again.) One with no file yet, or whose file has
@@ -4031,7 +4055,7 @@ void QucsApp::slotChangeView()
   // it, Print Fit prints it as large as the page goes
   else if (isPdfDocument (w) || isSheetDocument (w) || isArchiveDocument (w) || isLayoutDocument (w)
            || isImageDocument (w) || isMultiphysicsDocument (w) || isRf25Document (w) || isMultiphysics3DDocument (w)
-           || isPresentationDocument (w)) {
+           || isPresentationDocument (w) || isWordDocument (w)) {
     magAll->setDisabled(false);
     magSel->setDisabled(false);
     if(cursorLeft->isEnabled())
@@ -4089,7 +4113,7 @@ void QucsApp::slotFileSettings ()
   QWidget * w = DocumentTab->currentWidget ();
   if (isPdfDocument (w) || isSheetDocument (w) || isArchiveDocument (w) || isLayoutDocument (w)
       || isImageDocument (w) || isMultiphysicsDocument (w) || isRf25Document (w) || isMultiphysics3DDocument (w)
-      || isPresentationDocument (w)) return;   // nothing to set
+      || isPresentationDocument (w) || isWordDocument (w)) return;   // nothing to set
   if (qobject_cast<PythonDoc *> (w)) {
     statusBar()->showMessage(tr("A Python script has no document settings: the Python toolbar chooses the Python it "
                                 "runs with."), 5000);
@@ -4458,6 +4482,8 @@ bool QucsApp::reloadDocument(QucsDoc *doc)
     loaded = image->reload();   // (the zoom, the turns, the frame kept)
   } else if (auto *deck = dynamic_cast<PptxDoc *>(doc)) {
     loaded = deck->reload();   // (the slide and the zoom kept)
+  } else if (auto *word = dynamic_cast<DocxDoc *>(doc)) {
+    loaded = word->reload();   // (the page and the zoom kept)
   }
   return loaded;
 }
@@ -5208,6 +5234,10 @@ void QucsApp::slotSimulate(QWidget *w)
       statusBar()->showMessage(tr("A presentation is not simulated: Play shows its slides."), 3000);
       return;
   }
+  if (isWordDocument(w)) {
+      statusBar()->showMessage(tr("A Word document is not simulated."), 3000);
+      return;
+  }
   if (isArchiveDocument(w)) {
       statusBar()->showMessage(tr("An archive is not simulated: open a schematic of it."), 3000);
       return;
@@ -5522,6 +5552,7 @@ void QucsApp::slotToPage()
       || isLayoutDocument(DocumentTab->currentWidget())
       || isImageDocument(DocumentTab->currentWidget())
       || isPresentationDocument(DocumentTab->currentWidget())
+      || isWordDocument(DocumentTab->currentWidget())
       || isMultiphysicsDocument(DocumentTab->currentWidget())
       || isMultiphysics3DDocument(DocumentTab->currentWidget())) return;   // no data display
   if(d->getDataDisplay().isEmpty()) {
@@ -5631,7 +5662,7 @@ void QucsApp::openFileFromProjectView(const QFileInfo &Info, const QString &note
   if (isSheetFile(absolutePath) || isMarkdownFile(absolutePath) || isPythonFile(absolutePath) || qucs_s::xml::isXmlFile(absolutePath)
       || isArchiveFile(absolutePath) || isLayoutFile(absolutePath) || isImageFile(absolutePath)
       || isMultiphysicsFile(absolutePath) || isRf25File(absolutePath) || isMultiphysics3DFile(absolutePath)
-      || isPresentationFile(absolutePath)) {
+      || isPresentationFile(absolutePath) || isWordFile(absolutePath)) {
     openTextOrSchematicTab(absolutePath);
     return;
   }
@@ -5871,7 +5902,7 @@ void QucsApp::openDroppedFile(const QString &file)
                      || textDocumentSuffixes().contains(ext) || textFileSuffixes().contains(ext)
                      || isImageFile(file)   // (an SVG is text: its picture all the same)
                      || isMultiphysicsFile(file) || isRf25File(file) || isMultiphysics3DFile(file)   // (JSON, read as a model and not as text)
-                     || isPresentationFile(file)
+                     || isPresentationFile(file) || isWordFile(file)
                      || !userProgramFor(ext).isEmpty();
   if (known || !misc::isTextFile(info.absoluteFilePath()))
     openFileFromProjectView(info, QString());   // its viewer, the user's or the system's handler
@@ -6167,6 +6198,14 @@ bool QucsApp::isPresentationDocument(QWidget *w) {
 
 bool QucsApp::isPresentationFile(const QString &name) {
   return qucs_s::pptx::isPresentationFile(name);
+}
+
+bool QucsApp::isWordDocument(QWidget *w) {
+  return w != nullptr && w->inherits("DocxDoc");
+}
+
+bool QucsApp::isWordFile(const QString &name) {
+  return qucs_s::docx::isWordFile(name);
 }
 
 bool QucsApp::isImageFile(const QString &name) {

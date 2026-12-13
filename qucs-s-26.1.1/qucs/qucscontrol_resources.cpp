@@ -513,10 +513,10 @@ void QucsControl::filesOutside(const QString& tool, const QJsonObject& a, Guarde
         write(!text("as").isEmpty() ? absolute(text("as")) : doc != nullptr ? doc->getDocName() : QString());
     } else if (tool == QLatin1String("close_document")) {
         if (text("unsaved") == QLatin1String("save") && doc != nullptr && doc->getDocChanged()) write(doc->getDocName());
-    } else if (tool == QLatin1String("export_image") && isSlideExport(a)) {
-        // A presentation's slides: pictures numbered after the name when
-        // there are several.
-        const QStringList files = slideExportFiles(a);
+    } else if (tool == QLatin1String("export_image") && (isSlideExport(a) || isWordExport(a))) {
+        // A presentation's slides, a Word document's pages: pictures
+        // numbered after the name when there are several.
+        const QStringList files = isSlideExport(a) ? slideExportFiles(a) : wordExportFiles(a);
         if (files.isEmpty() && !saveAs.isEmpty()) write(absolute(saveAs));
         for (const QString& f : files) write(f);
     } else if (tool == QLatin1String("export_image") || tool == QLatin1String("export_netlist") || tool == QLatin1String("export_data")
@@ -818,9 +818,10 @@ bool QucsControl::irreversible(const QString& tool, const QJsonObject& given) co
         return doc == nullptr || doc->getDocChanged();
     }
     if (tool == QLatin1String("copy_document")) return a.value(QLatin1String("replace")).toBool();
-    if (tool == QLatin1String("export_image") && isSlideExport(a)) {
-        // (Each picture of a presentation's slides written over.)
-        for (const QString& f : slideExportFiles(a))
+    if (tool == QLatin1String("export_image") && (isSlideExport(a) || isWordExport(a))) {
+        // (Each picture of a presentation's slides or a Word document's
+        //  pages written over.)
+        for (const QString& f : isSlideExport(a) ? slideExportFiles(a) : wordExportFiles(a))
             if (QFileInfo::exists(f)) return true;
         return false;
     }
