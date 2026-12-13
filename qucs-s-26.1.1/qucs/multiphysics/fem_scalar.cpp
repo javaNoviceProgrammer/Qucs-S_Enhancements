@@ -1573,16 +1573,31 @@ bool ScalarProblem::buildEquations(QString* error)
             }
         }
     }
+    // A species' rate of its own c, in a domain or through a boundary's
+    // flux, determines it there as a convective flux does (k (1 - c), say).
+    // Its c read elsewhere - a D(c), a velocity - does not: closed, those
+    // were singular to rounding.
+    const Solution::Coefficients& coef = a_s.coefficients()[std::size_t(a_fi)];
+    auto readsOwn = [this](const Expression& e) {
+        if (!a_species || !e.isValid()) return false;
+        for (int slot : e.variables())
+            if (a_s.definitions()[std::size_t(slot)].field == a_fi) return true;
+        return false;
+    };
+    auto leaves = [&readsOwn](const Natural& n) { return n.q.isValid() || readsOwn(n.g); };
+    std::vector<char> reacting(coef.sources.size(), 0);
+    bool reacts = false;
+    for (std::size_t d = 0; d < coef.sources.size(); ++d)
+        for (const Expression& e : coef.sources[d])
+            if (readsOwn(e)) reacting[d] = 1, reacts = true;
     bool robin = false;
     for (const auto& list : a_natural)
-        for (const Natural& n : list) robin = robin || n.q.isValid();
-    // (A species that reacts - a rate of its own c - is determined by it.)
-    const bool reacts = a_species && a_reads.contains(a_fi);
+        for (const Natural& n : list) robin = robin || leaves(n);
     if (!anyFixed && !robin && !reacts) {
         if (a_species) {
             *error = tr("%1: no concentration is set and none leaves (no Concentration, no mass transfer Flux, no reaction of "
-                        "tds.c): the concentration is not determined")
-                         .arg(a_node->name());
+                        "%2.c): the concentration is not determined")
+                         .arg(a_node->name(), own().tag);
             return false;
         }
         *error = a_heat ? tr("%1: no temperature is set and no heat leaves (no Temperature, no convective Heat Flux): the "
@@ -1622,15 +1637,19 @@ bool ScalarProblem::buildEquations(QString* error)
         for (int dof = 0; dof < nd; ++dof)
             if (a_eq[std::size_t(dof)] == -3) held[std::size_t(find(dof))] = 1;
         for (int e = 0; e < int(mesh.edges.size()); ++e) {
-            bool leaves = false;
-            for (const Natural& n : a_natural[std::size_t(mesh.edges[std::size_t(e)].boundary)]) leaves = leaves || n.q.isValid();
-            if (!leaves) continue;
+            bool out = false;
+            for (const Natural& n : a_natural[std::size_t(mesh.edges[std::size_t(e)].boundary)]) out = out || leaves(n);
+            if (!out) continue;
             for (int dof : edgeDofsOf(e, sideOf(e)))
                 if (dof >= 0 && a_eq[std::size_t(dof)] != -1) held[std::size_t(find(dof))] = 1;
         }
+        for (int t = 0; t < sp.elements(); ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom >= 0 && std::size_t(dom) < reacting.size() && reacting[std::size_t(dom)]) held[std::size_t(find(dofsOf(t)[0]))] = 1;
+        }
         QVector<int> loose;
         const Topology& topo = a_s.topology();
-        for (int t = 0; t < sp.elements() && !reacts; ++t) {
+        for (int t = 0; t < sp.elements(); ++t) {
             const int dom = mesh.domain[std::size_t(t)];
             if (dom < 0 || !fld.domains[std::size_t(dom)] || held[std::size_t(find(dofsOf(t)[0]))] || loose.contains(dom)) continue;
             loose << dom;
@@ -1645,12 +1664,13 @@ bool ScalarProblem::buildEquations(QString* error)
             const QString list = named.join(QLatin1String(", "));
             if (a_species)
                 *error = loose.size() == 1 ? tr("%1: domain %2 touches no set concentration and loses none (no Concentration or "
-                                                "mass transfer Flux on it or on what it touches): its concentration is not determined")
-                                                 .arg(a_node->name(), list)
+                                                "mass transfer Flux on it or on what it touches, no reaction of %3.c in it): its "
+                                                "concentration is not determined")
+                                                 .arg(a_node->name(), list, own().tag)
                                            : tr("%1: domains %2 touch no set concentration and lose none (no Concentration or "
-                                                "mass transfer Flux on them or on what they touch): their concentration is not "
-                                                "determined")
-                                                 .arg(a_node->name(), list);
+                                                "mass transfer Flux on them or on what they touch, no reaction of %3.c in them): "
+                                                "their concentration is not determined")
+                                                 .arg(a_node->name(), list, own().tag);
             else if (a_heat)
                 *error = loose.size() == 1 ? tr("%1: domain %2 touches no set temperature and loses no heat (no Temperature or "
                                                 "convective Heat Flux on it or on what it touches): its temperature is not determined")

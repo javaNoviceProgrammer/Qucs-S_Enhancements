@@ -1767,6 +1767,35 @@ private slots:
         QVERIFY2(tmax[1] < tmax[0] && tmax[1] > 300, qPrintable(QStringLiteral("%1 K against %2 K").arg(tmax[1]).arg(tmax[0])));
     }
 
+    // A diluted species solved through Claude's tools: its default plots,
+    // its concentration's surface and contour, its total flux's surface
+    // and arrows.
+    void aSpeciesGetsItsDefaultPlots()
+    {
+        const QJsonObject model = QJsonDocument::fromJson(R"({"format": "qucs-s multiphysics 1",
+            "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "label": "slab", "size": ["10", "2"]}],
+              "physics": [{"type": "species", "tag": "tds", "features": [
+                  {"type": "transport", "D": "1e-9[m^2/s]", "selection": {"all": true}},
+                  {"type": "concentration", "c0": "1[mol/m^3]", "selection": {"box": [-0.01, -0.01, 0.01, 2.01]}}]}],
+              "mesh": {"size": "normal"}}],
+            "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})").object();
+        QJsonObject r = call("fem_model", {{"action", "new"}, {"path", "species_plots"}, {"model", model}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        r = call("fem_solve");
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc && doc->solution());
+        QMap<QString, QStringList> plots;
+        for (const qucs_s::fem::Node& g : doc->model().results().children)
+            if (g.type == QLatin1String("plotgroup"))
+                for (const qucs_s::fem::Node& p : g.children)
+                    plots[g.name()] << p.type + QLatin1Char(' ') + p.text(QStringLiteral("expression")) + p.text(QStringLiteral("x"));
+        const QStringList c = {QStringLiteral("surface tds.c"), QStringLiteral("contour tds.c")};
+        const QStringList flux = {QStringLiteral("surface tds.normtflux"), QStringLiteral("arrow tds.tfluxx")};
+        QVERIFY2(plots.value(QStringLiteral("Concentration (tds)")) == c, qPrintable(plots.value(QStringLiteral("Concentration (tds)")).join(", ")));
+        QVERIFY2(plots.value(QStringLiteral("Total Flux (tds)")) == flux, qPrintable(plots.value(QStringLiteral("Total Flux (tds)")).join(", ")));
+    }
+
     // An error as the model has it: said, nothing half done.
     void claudesToolsSayWhatIsWrong()
     {
