@@ -1146,6 +1146,364 @@ private slots:
         }
     }
 
+    void aDiagonalOnAnHMetalPaysItsWrongWayShare()
+    {
+        // 100 µm along y between two pads on M1, an h metal taking diagonals,
+        // under the v metal M2 (wrong way 3, a via 30, a diagonal 0.75): at
+        // 45° each step is half the wrong way, 1.06 (1 + 3) / 2 a cell up, so
+        // up on M2 and down again (100 + 2 vias, 160) is cheaper than a
+        // zigzag on M1 (about 212). Charged no wrong way, the zigzag (about
+        // 106) would win.
+        Problem p = problemOf(tech(diagonalJson({"M1"}, 2, 2, 1, QJsonObject{{"via", 30}, {"diagonal", 0.75}})));
+        pad(p, 0, 0, 0, 4);
+        pad(p, 0, 0, 100, 4);
+        p.nets = {net("up", at(p, 0, 0), at(p, 0, 100))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        QVERIFY(usesMetal(r.nets.at(0), 1));
+        Coord slanted = 0;
+        for (const Run& run : r.nets.at(0).runs)
+            if (run.diagonal()) slanted += std::abs(run.b.y - run.a.y);
+        QVERIFY2(p.um(slanted) < 20, qPrintable(QString::number(p.um(slanted))));
+    }
+
+    void aDiagonalCheaperThanAStraightStepIsRefused()
+    {
+        // 'diagonal' under √2/2: a step at 45° would cost less than one along
+        // x, and the octile estimate would overestimate. Refused; √2/2 itself
+        // is taken.
+        for (const double cost : {0.6, 0.71}) {
+            QString error;
+            readTechnology(diagonalJson({"M1"}, 2, 2, 1, QJsonObject{{"diagonal", cost}}), &error);
+            QVERIFY2(error.isEmpty() == (cost > std::numbers::sqrt2 / 2), qPrintable(QStringLiteral("%1: %2").arg(cost).arg(error)));
+            if (!error.isEmpty()) QVERIFY(error.contains("diagonal"));
+        }
+    }
+
+    void aGridCoarserThanTheLineTakesNoDiagonals()
+    {
+        // A grid of 3 µm under a line of 2: a step at 45° crosses cells the
+        // squares at its ends do not cover, and the pen would leave gaps
+        // between its moves' tests. No diagonals there; routed along x and
+        // y, clean.
+        Problem p = oneDiagonalMetal();
+        p.tech.grid = 3;
+        pad(p, 0, 0, 0, 4);
+        pad(p, 0, 60, 60, 4);
+        p.nets = {net("d", at(p, 0, 0), at(p, 60, 60))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        QCOMPARE(diagonalRuns(r.nets.at(0)), 0);
+    }
+
+    void aNetWithAShortDiagonalIsRoutedAgainAlongXAndY()
+    {
+        // The channel of aShortDiagonalNoStaircaseClearsIsNotKept, with a
+        // detour round it 4 µm wide: the jog's one diagonal step is under
+        // min_diagonal and no staircase clears it, so the net is routed again
+        // along x and y - round the detour, no diagonal at all - and the note
+        // says so.
+        Problem p = oneDiagonalMetal({}, 3);
+        const auto u = [&](double v) { return p.units(v); };
+        const Box area{u(-16), u(5), u(42), u(49)};
+        const QVector<Box> free{{u(-16), u(9), u(9.585), u(11)},    {u(9.585), u(9), u(10.415), u(12)}, {u(10.415), u(9), u(11.415), u(12)},
+                                {u(11.415), u(10), u(42), u(12)},   {u(-16), u(9), u(-12), u(49)},      {u(-16), u(45), u(42), u(49)},
+                                {u(38), u(10), u(42), u(49)}};
+        for (const Box& b : wallsAround(area, free)) {
+            KeepOut k;
+            k.name = "wall";
+            k.outline = polyOf(b);
+            k.letThrough = KeepOut::LetThrough::None;
+            p.keepOuts.append(k);
+        }
+        p.tech.box = {-16, 5, 42, 49};
+        p.nets = {net("j", at(p, 0, 10), at(p, 20, 11))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        QCOMPARE(diagonalRuns(r.nets.at(0)), 0);
+        QVERIFY2(p.um(r.nets.at(0).length) > 100, qPrintable(QString::number(p.um(r.nets.at(0).length))));
+        QVERIFY2(r.notes.join(' ').contains("routed again along x and y"), qPrintable(r.notes.join('\n')));
+    }
+
+    void aStaircaseTakesTheOtherOrderWhereTheFirstIsBlocked()
+    {
+        // A channel along x that jogs up a cell at 45°, its 1.41 µm step
+        // under min_diagonal (3): along x first (through (11, 10)) runs into
+        // the wall below right, up first (through (10, 11)) is clear. The step is
+        // made a staircase up first, in the route itself: not routed again.
+        Problem p = oneDiagonalMetal(QJsonObject{{"bend", 4}, {"bend45", 0.5}}, 3);
+        const auto wall = [&](double x0, double y0, double x1, double y1) {
+            KeepOut k;
+            k.name = "wall";
+            k.outline = rect(p, x0, y0, x1, y1);
+            k.letThrough = KeepOut::LetThrough::None;
+            p.keepOuts.append(k);
+        };
+        // (back from the staircase's bends by more than its chamfers, so
+        // the fills squaring them fit)
+        wall(-5, -5, 10.415, 9);
+        wall(11.9, -5, 30, 10);
+        wall(-5, 11, 8.5, 30);
+        wall(9.585, 12, 30, 30);
+        p.tech.box = {-5, -5, 30, 30};
+        p.nets = {net("j", at(p, 0, 10), at(p, 20, 11))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QVERIFY2(r.routed() == 1, qPrintable(r.nets.at(0).reason + QStringLiteral(" | ") + r.notes.join(' ')));
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        QCOMPARE(diagonalRuns(r.nets.at(0)), 0);
+        QVERIFY2(!r.notes.join(' ').contains("routed again along x and y"), qPrintable(r.notes.join('\n')));
+    }
+
+    void keptDiagonalRoutesStayKept()
+    {
+        // The fan-out routed, then routed again with every route kept: each
+        // is still clear, so each is kept as it was.
+        Problem p = oneDiagonalMetal();
+        for (int i = 0; i < 8; ++i) {
+            pad(p, 0, 10 * i, 0, 4);
+            pad(p, 0, 25 + 4 * i, 60, 2);
+            p.nets.append(net(QStringLiteral("f%1").arg(i), at(p, 10 * i, 0), at(p, 25 + 4 * i, 60)));
+        }
+        Router router(p);
+        QVERIFY(router.prepare());
+        const Result first = router.run();
+        QCOMPARE(first.routed(), 8);
+        QVector<Kept> keep;
+        for (int n = 0; n < first.nets.size(); ++n) keep.append({p.nets.at(n).name, first.nets.at(n)});
+        int slanted = 0;
+        for (const NetResult& x : first.nets) slanted += diagonalRuns(x) > 0;
+        QVERIFY(slanted >= 4);
+        const Result again = router.run({}, keep);
+        for (int n = 0; n < again.nets.size(); ++n) {
+            QVERIFY2(again.nets.at(n).status == NetResult::Status::Kept, qPrintable(p.nets.at(n).name));
+            QCOMPARE(again.nets.at(n).runs.size(), first.nets.at(n).runs.size());
+        }
+    }
+
+    void aKeptDiagonalsSideCellsAreTestedAgain()
+    {
+        // A route kept from a run before at 45° from (0, 0) to (21, 21) past
+        // the two dots of aDiagonalCutsNoCorner: the squares at the step's
+        // ends are clear of them, the cells beside it are not (and the line
+        // goes into both). Not kept: routed again, round them.
+        Problem p = oneDiagonalMetal();
+        for (const QVector<double>& d : {QVector<double>{11.2, 9.2, 11.8, 9.8}, QVector<double>{9.2, 11.2, 9.8, 11.8}}) {
+            KeepOut k;
+            k.name = "dot";
+            k.outline = rect(p, d[0], d[1], d[2], d[3]);
+            k.letThrough = KeepOut::LetThrough::None;
+            p.keepOuts.append(k);
+        }
+        pad(p, 0, 0, 0, 2);
+        pad(p, 0, 21, 21, 2);
+        p.nets = {net("d", at(p, 0, 0), at(p, 21, 21))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        Kept k;
+        k.net = "d";
+        k.route.status = NetResult::Status::Routed;
+        k.route.key = router.keyOf(0);
+        k.route.runs = {Run{0, {0, 0}, {p.units(21), p.units(21)}, p.units(2), Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2))), true, true}};
+        for (int c = 0; c <= 21; ++c) k.route.cells.append((quint64(0) << 60) | (quint64(Coord(c) + (Coord(1) << 29)) << 30) | quint64(Coord(c) + (Coord(1) << 29)));
+        const Result r = router.run({}, {k});
+        QCOMPARE(r.nets.at(0).status, NetResult::Status::Routed);   // not kept
+        const Verification v = verify(router.problem(), r);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+    }
+
+    void aDiagonalsFreeEndsAreSquare()
+    {
+        // Pads 1 µm across under a line of 2 at 45°, a width rule of 2: the
+        // line's ends at the pads are squares (the octagon pen alone would
+        // taper off them, narrower than the rule across its chamfers), drawn
+        // and so checked clean.
+        QJsonObject o = diagonalJson({"M1"});
+        QJsonArray ms;
+        QJsonObject m1 = o.value("metals").toArray().at(0).toObject();
+        m1.insert("direction", "any");
+        ms.append(m1);
+        o.insert("metals", ms);
+        o.insert("vias", QJsonArray{});
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", 2}}});
+        Problem p = problemOf(tech(o));
+        pad(p, 0, 0, 0, 1);
+        pad(p, 0, 40, 40, 1);
+        p.nets = {net("d", at(p, 0, 0), at(p, 40, 40))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        int squares = 0;
+        for (const Run& run : r.nets.at(0).runs) squares += run.outlines().size() - 1;
+        QCOMPARE(squares, 2);
+    }
+
+    void aBranchOnARunsMiddleIsNoFreeEnd()
+    {
+        // A net of three pads at 45°: where one run ends on another's middle
+        // it is joined there, no square drawn; an end on no other run has
+        // its square.
+        Problem p = oneDiagonalMetal();
+        pad(p, 0, 0, 0, 4);
+        pad(p, 0, 60, 60, 4);
+        pad(p, 0, 60, 20, 4);
+        Net three = net("t", at(p, 0, 0), at(p, 60, 60));
+        three.terminals.append(at(p, 60, 20));
+        p.nets = {three};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        const auto onRun = [](const Pt& q, const Run& run) {
+            const double cross = double(q.x - run.a.x) * double(run.b.y - run.a.y) - double(q.y - run.a.y) * double(run.b.x - run.a.x);
+            return cross == 0 && q.x >= std::min(run.a.x, run.b.x) && q.x <= std::max(run.a.x, run.b.x) && q.y >= std::min(run.a.y, run.b.y)
+                   && q.y <= std::max(run.a.y, run.b.y);
+        };
+        const QVector<Run>& runs = r.nets.at(0).runs;
+        int middles = 0;
+        for (const Run& run : runs) {
+            if (run.chamfer <= 0) continue;
+            for (const auto& [end, cap] : {std::pair{run.a, run.capA}, std::pair{run.b, run.capB}}) {
+                bool joined = false, middle = false;
+                for (const Run& other : runs)
+                    if (&other != &run && onRun(end, other)) {
+                        joined = true;
+                        middle = middle || (end != other.a && end != other.b);
+                    }
+                QCOMPARE(cap, !joined);
+                middles += middle;
+            }
+        }
+        QVERIFY(middles >= 1);
+    }
+
+    void shapesWhoseBoxesMeetAreNotJoined()
+    {
+        // A net drawn by hand as two runs at 45°, (0, 0) - (10, 10) and
+        // (10, 0) - (20, 10): their boxes overlap, their lines are 7 µm
+        // apart. Not joined: the net is open.
+        QJsonObject o = diagonalJson({"M1"});
+        Problem p = problemOf(tech(o));
+        pad(p, 0, 0, 0, 2);
+        pad(p, 0, 20, 10, 2);
+        p.nets = {net("o", at(p, 0, 0), at(p, 20, 10))};
+        const Coord pen = Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2)));
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {0, 0}, {p.units(10), p.units(10)}, p.units(2), pen, true, true}, Run{0, {p.units(10), 0}, {p.units(20), p.units(10)}, p.units(2), pen, true, true}};
+        Result r;
+        r.nets = {x};
+        bool open = false;
+        for (const Finding& f : verify(p, r).findings) open = open || f.kind == QLatin1String("open");
+        QVERIFY(open);
+    }
+
+    void aSliverOfALineAt45IsNoRounding()
+    {
+        // A line at 45° drawn by hand 10 nm wide under a width rule of 2 µm:
+        // a sliver, but ten times what an offset's rounding leaves - found.
+        QJsonObject o = diagonalJson({"M1"});
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", 2}}});
+        Problem p = problemOf(tech(o));
+        pad(p, 0, 0, 0, 2);
+        pad(p, 0, 40, 40, 2);
+        p.nets = {net("thin", at(p, 0, 0), at(p, 40, 40))};
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {0, 0}, {p.units(40), p.units(40)}, 10, 2}};
+        Result r;
+        r.nets = {x};
+        bool width = false;
+        const Verification v = verify(p, r);
+        for (const Finding& f : v.findings) width = width || f.kind == QLatin1String("width");
+        QVERIFY2(width, qPrintable(describe(v)));
+    }
+
+    // One metal taking diagonals and a width rule of 3 µm, for the check's
+    // width test on a plane with 45° runs, drawn by hand.
+    static Problem widthAt45()
+    {
+        QJsonObject o = diagonalJson({"M1"}, 3, 2);
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", 3}}});
+        return problemOf(tech(o));
+    }
+
+    // Width findings of \a x checked alone, whose place lies in \a where.
+    static int widthFindingsIn(const Problem& p, const NetResult& x, const Box& where)
+    {
+        Result r;
+        r.nets = {x};
+        int n = 0;
+        for (const Finding& f : verify(p, r).findings) n += f.kind == QLatin1String("width") && where.contains(f.at);
+        return n;
+    }
+
+    void aNeckUnderTheRuleAt45IsFound()
+    {
+        // Two of a net's pads 6 µm across, 2 µm apart, joined by a neck 2 and
+        // 10 nm narrower than the rule (3 µm), on a plane with a 45° run (to
+        // the third pad): the neck is shorter than the rule, but no square
+        // of the rule's side fits in the neck, whatever play the check allows
+        // for rounding - found.
+        for (const Coord under : {2, 10}) {
+            Problem p = widthAt45();
+            pad(p, 0, 0, 0);
+            pad(p, 0, 8, 0);
+            pad(p, 0, 20, 12, 4);
+            p.nets = {net("n", at(p, 0, 0), at(p, 8, 0))};
+            p.nets[0].terminals.append(at(p, 20, 12));
+            const Coord ch = Coord(std::floor(3000 * (1 - std::numbers::sqrt2 / 2)));
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, {p.units(1), 0}, {p.units(7), 0}, p.units(3) - under, 0}, Run{0, {p.units(8), 0}, {p.units(20), p.units(12)}, 3000, ch, true, true}};
+            QVERIFY2(widthFindingsIn(p, x, Box{p.units(3), p.units(-2), p.units(5), p.units(2)}) == 1, qPrintable(QString::number(under)));
+        }
+    }
+
+    void aNarrowLWrappingAPadIsFound()
+    {
+        // Lines 1 µm wide round two sides of a pad 6 µm across, 1 µm from it,
+        // under a width rule of 3 µm, on a plane with a 45° run: the L is
+        // narrow from end to end. A square of the rule's side fits in the pad
+        // inside its bounds, but holds none of it - found.
+        Problem p = widthAt45();
+        pad(p, 0, 3, 3);
+        pad(p, 0, 30, 12, 4);
+        p.nets = {net("n", at(p, 3, 3), at(p, 30, 12))};
+        const Coord ch = Coord(std::floor(3000 * (1 - std::numbers::sqrt2 / 2)));
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {p.units(0.5), p.units(7.5)}, {p.units(7.5), p.units(7.5)}, p.units(1), 0}, Run{0, {p.units(7.5), p.units(7.5)}, {p.units(7.5), p.units(0.5)}, p.units(1), 0},
+                  Run{0, {p.units(18), 0}, {p.units(30), p.units(12)}, 3000, ch, true, true}};
+        QVERIFY(widthFindingsIn(p, x, Box{0, 0, p.units(8), p.units(8)}) >= 1);
+    }
+
+    void aFillBesideAChamferIsNoNarrowness()
+    {
+        // The fuzzer's seed 283 drawn by hand: a line 3 µm wide leaving a pad
+        // (73 - 77, 75 - 79) at 45°, and the fill squaring the pad's corner
+        // beside the line's chamfer (76.5 - 77, 74.378 - 75). A square of the
+        // rule's side inside the metal holds the fill: no width finding.
+        Problem p = widthAt45();
+        p.metal.append({rect(p, 73, 75, 77, 79), 0});
+        pad(p, 0, 74, 40, 3);
+        p.nets = {net("n", at(p, 75, 77), at(p, 74, 40))};
+        const Coord ch = Coord(std::floor(3000 * (1 - std::numbers::sqrt2 / 2)));
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {p.units(75), p.units(77)}, {p.units(75), p.units(75)}, 3000, ch}, Run{0, {p.units(75), p.units(75)}, {p.units(74), p.units(74)}, 3000, ch},
+                  Run{0, {p.units(74), p.units(74)}, {p.units(74), p.units(40)}, 3000, ch}};
+        x.fills = {{0, rect(p, 76.5, 74.378, 77, 75)}};
+        QCOMPARE(widthFindingsIn(p, x, Box{p.units(70), p.units(70), p.units(80), p.units(80)}), 0);
+    }
+
     void diagonalsOffChangeNothing()
     {
         // A technology that names no diagonals, and one that turns them off
