@@ -1082,12 +1082,38 @@ private slots:
         o = json(call("show_docx", {{"pen", false}, {"drawings", "clear"}}));
         QVERIFY(!doc->view()->penActive());
         QVERIFY(doc->view()->drawing().isEmpty());
+        // Written by export_image: the page shown as a picture; some pages,
+        // numbered; all of them as a PDF, its text kept as text; refused
+        // what a Word document has not.
+        doc->goToPage(1);
+        o = json(call("export_image", {{"save_as", "page.png"}}));
+        QCOMPARE(o.value("pages").toArray(), QJsonArray{2});
+        QImage written(dir.filePath("workspace/page.png"));
+        QCOMPARE(written.size(), QSize(1224, 1584));
+        o = json(call("export_image", {{"path", file}, {"save_as", "part.jpg"}, {"pages", "1-2"}, {"scale", 1}, {"colours", "grayscale"}}));
+        QCOMPARE(o.value("written").toArray().size(), 2);
+        QVERIFY(QFileInfo::exists(dir.filePath("workspace/part-1.jpg")) && QFileInfo::exists(dir.filePath("workspace/part-2.jpg")));
+        QCOMPARE(QImage(dir.filePath("workspace/part-2.jpg")).width(), 612);
+        o = json(call("export_image", {{"path", file}, {"save_as", "all.pdf"}}));
+        QCOMPARE(o.value("pages").toArray().size(), 3);
+        const QByteArray pdfBytes = readFile(dir.filePath("workspace/all.pdf"));
+        QVERIFY(pdfBytes.startsWith("%PDF"));
+        QCOMPARE(int(pdfBytes.count("/Type /Page\n") + pdfBytes.count("/Type /Page\r") + pdfBytes.count("/Type /Page ")
+                     + pdfBytes.count("/Type /Page/") + pdfBytes.count("/Type /Page>")), 3);
+        QVERIFY(pdfBytes.contains("/Font"));
+        QVERIFY(QucsControl::textOf(call("export_image", {{"path", file}, {"save_as", "x.png"}, {"slides", 1}})).contains("'pages'"));
+        QVERIFY(failed(call("export_image", {{"path", file}, {"save_as", "x.svg"}})));
+        QVERIFY(failed(call("export_image", {{"path", file}, {"save_as", "x.png"}, {"pages", 9}})));
         // Opened at a page by open_document.
         app.closeAllFiles();
         QVERIFY(!control->inEveryTurn().contains("read_docx"));
         r = call("open_document", {{"path", file}, {"page", "Discussion"}});
         QVERIFY2(QucsControl::textOf(r).contains("At page 3 of 3"), qPrintable(QucsControl::textOf(r)));
         app.closeAllFiles();
+        // A document not open written all the same.
+        o = json(call("export_image", {{"path", "claude.docx"}, {"save_as", "closed.png"}, {"pages", 3}}));
+        QVERIFY(QFileInfo::exists(dir.filePath("workspace/closed.png")));
+        QCOMPARE(o.value("pages").toArray(), QJsonArray{3});
     }
 
     // The pen: drawn on a page, where it was drawn, read against the words

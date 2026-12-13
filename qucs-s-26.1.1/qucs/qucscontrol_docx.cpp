@@ -1,7 +1,8 @@
 /*
  * qucscontrol_docx.cpp - read_docx and show_docx: a Word document's pages
  *                        read and shown; its tab driven as the user
- *                        drives it; its pages drawn for screenshot
+ *                        drives it; its pages drawn for screenshot and
+ *                        written by export_image
  *
  * This file is part of Qucs-S.
  *
@@ -23,8 +24,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QImageWriter>
 #include <QJsonDocument>
+#include <QPageSize>
 #include <QPainter>
+#include <QPdfWriter>
+#include <QSaveFile>
 
 #include <algorithm>
 #include <cmath>
@@ -144,6 +149,111 @@ QString headingOf(const Document& doc, int page)
         under = h.text;
     }
     return under;
+}
+
+
+/// What an export of pages writes: the formats, by name and suffix.
+struct PageFormat {
+    const char* name;
+    const char* suffix;
+    const char* writer;   // QImageWriter's (empty: a PDF)
+};
+const PageFormat kPageFormats[] = {{"png", "png", "png"},  {"jpeg", "jpg", "jpeg"}, {"jpg", "jpg", "jpeg"}, {"bmp", "bmp", "bmp"},
+                                   {"tiff", "tiff", "tiff"}, {"tif", "tif", "tiff"}, {"webp", "webp", "webp"}, {"pdf", "pdf", ""}};
+
+/// What an export of pages is to write: its format, pages and files.
+struct PageExport {
+    const PageFormat* format = nullptr;
+    QList<int> pages;   // from 1
+    QStringList files;
+    qreal scale = 2;
+    int left = 0;   ///< pages named beyond kMostPages, said in the answer
+};
+
+/// The plan of export_image's \a args for \a doc (the page in sight
+/// \a current, from 0); false, and why, when it cannot be.
+bool planPageExport(const Document& doc, int current, const QJsonObject& args, PageExport* plan, QString* error)
+{
+    QString file = args.value(QLatin1String("save_as")).toString().trimmed();
+    if (file.isEmpty()) {
+        *error = tr("'save_as' names the file to write.");
+        return false;
+    }
+    if (const QString bad = badFileName(QFileInfo(file).fileName()); !bad.isEmpty()) {
+        *error = tr("'save_as': %1.").arg(bad);
+        return false;
+    }
+    file = absolute(file);
+    for (const char* key : {"diagram", "selection", "slides"})
+        if (args.contains(QLatin1String(key))) {
+            *error = tr("A Word document has no diagrams, selection or slides: 'pages' names the pages written.");
+            return false;
+        }
+    // The format: as given, else the file's suffix.
+    const QString name = args.value(QLatin1String("format")).toString().trimmed().toLower();
+    const QString suffix = QFileInfo(file).suffix().toLower();
+    for (const PageFormat& f : kPageFormats)
+        if (name.isEmpty() ? suffix == QLatin1String(f.name) || suffix == QLatin1String(f.suffix) : name == QLatin1String(f.name)) {
+            plan->format = &f;
+            break;
+        }
+    if (plan->format == nullptr) {
+        *error = name.isEmpty() || name == QLatin1String("svg") || name == QLatin1String("eps") || name == QLatin1String("pdf_tex")
+                     ? tr("A Word document's pages are written as png, jpeg, bmp, tiff or webp pictures, or as one pdf: give 'format', or a "
+                          "name ending so.")
+                     : tr("'format' is png, jpeg, bmp, tiff, webp or pdf for a Word document's pages.");
+        return false;
+    }
+    const bool pdf = QLatin1String(plan->format->writer).isEmpty();
+    if (!pdf && !QImageWriter::supportedImageFormats().contains(QByteArray(plan->format->writer))) {
+        *error = tr("This build of Qucs-S does not write %1 pictures.").arg(QString::fromLatin1(plan->format->name));
+        return false;
+    }
+    if (suffix != QLatin1String(plan->format->suffix) && suffix != QLatin1String(plan->format->name)) file += QLatin1Char('.') + QLatin1String(plan->format->suffix);
+    if (!QFileInfo(QFileInfo(file).absolutePath()).isDir()) {
+        *error = tr("There is no folder %1.").arg(QDir::toNativeSeparators(QFileInfo(file).absolutePath()));
+        return false;
+    }
+    const QString colours = args.value(QLatin1String("colours")).toString(QStringLiteral("colour")).trimmed().toLower();
+    if (colours != QLatin1String("colour") && colours != QLatin1String("color") && (pdf || (colours != QLatin1String("grayscale") && colours != QLatin1String("greyscale")))) {
+        *error = pdf ? tr("A Word document's PDF is written in colour.") : tr("'colours' is colour or grayscale for a Word document's pages.");
+        return false;
+    }
+    // Pixels a point: 2 (a 612-point page 1224 pixels wide), a PDF's 4 (its
+    // pictures' resolution).
+    const QJsonValue scale = args.value(QLatin1String("scale"));
+    if (!scale.isUndefined() && (!scale.isDouble() || scale.toDouble() < 0.1 || scale.toDouble() > 12)) {
+        *error = tr("'scale' is a page's pixels a point, 0.1 to 12 (2: a 612-point page 1224 pixels wide).");
+        return false;
+    }
+    plan->scale = scale.isDouble() ? scale.toDouble() : pdf ? 4.0 : 2.0;
+    const QSizeF largest = doc.largestPageSize();
+    if (!pdf && largest.width() * plan->scale * largest.height() * plan->scale > 120e6) {
+        *error = tr("At 'scale' %1 a page would be %2 x %3 pixels: 120 million at most.").arg(plan->scale)
+                     .arg(qRound(largest.width() * plan->scale)).arg(qRound(largest.height() * plan->scale));
+        return false;
+    }
+    // The pages: as asked; a PDF all of them, a picture the page in sight.
+    const int count = doc.pageCount();
+    QList<int> all;
+    for (int n = 1; n <= count; ++n) all << n;
+    plan->pages = pagesNamed(args.value(QLatin1String("pages")), count, pdf ? all : QList<int>{std::clamp(current + 1, 1, std::max(1, count))}, &plan->left);
+    if (count == 0 || plan->pages.isEmpty()) {
+        *error = count == 0 ? tr("The document has no pages.") : tr("'pages': the document has pages 1 to %1.").arg(count);
+        return false;
+    }
+    // One file; pictures of several pages numbered after its name
+    // ("report.png": report-03.png, report-10.png).
+    plan->files.clear();
+    if (pdf || plan->pages.size() == 1) {
+        plan->files << file;
+    } else {
+        const QFileInfo at(file);
+        const int digits = int(QString::number(count).size());
+        for (int n : plan->pages)
+            plan->files << at.absoluteDir().filePath(QStringLiteral("%1-%2.%3").arg(at.completeBaseName()).arg(n, digits, 10, QLatin1Char('0')).arg(at.suffix()));
+    }
+    return true;
 }
 
 } // namespace
@@ -532,4 +642,91 @@ QJsonObject QucsControl::wordPagePicture(DocxDoc* doc, const QJsonObject& args)
                                     {QStringLiteral("text"), tr("%1, %2 - drawn at %3 pixels a point, %4 x %5 pixels; its tab left as it is.")
                                                                  .arg(titleOf(doc), what).arg(scale, 0, 'g', 3).arg(image.width()).arg(image.height())}}}},
             {QStringLiteral("isError"), false}};
+}
+
+bool QucsControl::isWordExport(const QJsonObject& args) const
+{
+    const QString path = args.value(QLatin1String("path")).toString().trimmed();
+    if (path.isEmpty()) return dynamic_cast<DocxDoc*>(a_app->DocumentTab->count() > 0 ? a_app->getDoc() : nullptr) != nullptr;
+    // (Open by its tab's title, or a Word document's file.)
+    QString error;
+    return wordFound(args, &error) != nullptr || qucs_s::docx::isWordFile(path);
+}
+
+QStringList QucsControl::wordExportFiles(const QJsonObject& args) const
+{
+    QString error, file;
+    const auto doc = wordOf(args, &file, &error);
+    PageExport plan;
+    const DocxDoc* open = wordFound(args, &error);
+    const int current = open != nullptr ? open->currentPage() : 0;
+    if (doc == nullptr || !planPageExport(*doc, current, args, &plan, &error)) return {};
+    return plan.files;
+}
+
+QJsonObject QucsControl::exportWordPages(const QJsonObject& args)
+{
+    QString error, file;
+    const auto doc = wordOf(args, &file, &error);
+    if (doc == nullptr) return errorResult(error);
+    const DocxDoc* open = wordFound(args, &error);
+    const int current = open != nullptr ? open->currentPage() : 0;
+    PageExport plan;
+    if (!planPageExport(*doc, current, args, &plan, &error)) return errorResult(error);
+    for (const QString& f : std::as_const(plan.files))
+        if (const QString no = aboutToWrite(f); !no.isEmpty()) return errorResult(no);
+    const bool pdf = QLatin1String(plan.format->writer).isEmpty();
+    const bool grey = args.value(QLatin1String("colours")).toString().trimmed().toLower().startsWith(QLatin1String("gr"));
+    if (pdf) {
+        // A page a page, each its own size; its text drawn as text.
+        QPdfWriter writer(plan.files.first());
+        writer.setCreator(QStringLiteral("Qucs-S"));
+        writer.setTitle(doc->title().isEmpty() ? QFileInfo(file).completeBaseName() : doc->title());
+        writer.setPageMargins(QMarginsF(0, 0, 0, 0));
+        writer.setResolution(std::max(1, qRound(72 * plan.scale)));
+        writer.setPageSize(QPageSize(doc->pageSize(plan.pages.first() - 1), QPageSize::Point));
+        QPainter painter;
+        if (!painter.begin(&writer)) return errorResult(tr("%1 could not be written.").arg(QDir::toNativeSeparators(plan.files.first())));
+        for (int i = 0; i < plan.pages.size(); ++i) {
+            if (i > 0) {
+                writer.setPageSize(QPageSize(doc->pageSize(plan.pages.at(i) - 1), QPageSize::Point));
+                writer.newPage();
+            }
+            doc->render(plan.pages.at(i) - 1, &painter, QRectF(painter.viewport()));
+        }
+        painter.end();
+    } else {
+        for (int i = 0; i < plan.pages.size(); ++i) {
+            QImage image = doc->render(plan.pages.at(i) - 1, plan.scale);
+            if (image.isNull()) return errorResult(tr("Page %1 could not be drawn.").arg(plan.pages.at(i)));
+            if (grey) image = image.convertToFormat(QImage::Format_Grayscale8);
+            QSaveFile out(plan.files.at(i));
+            QImageWriter writer(&out, QByteArray(plan.format->writer));
+            if (!out.open(QIODevice::WriteOnly) || !writer.write(image) || !out.commit())
+                return errorResult(tr("%1 was not written: %2").arg(QDir::toNativeSeparators(plan.files.at(i)), writer.errorString()));
+        }
+    }
+    QJsonArray written, pages;
+    qint64 bytes = 0;
+    for (const QString& f : std::as_const(plan.files)) {
+        written.append(QDir::toNativeSeparators(f));
+        bytes += QFileInfo(f).size();
+    }
+    for (int n : std::as_const(plan.pages)) pages.append(n);
+    QJsonObject result{{QStringLiteral("written"), written},
+                       {QStringLiteral("format"), QString::fromLatin1(plan.format->name)},
+                       {QStringLiteral("pages"), pages},
+                       {QStringLiteral("bytes"), bytes}};
+    const QSizeF first = doc->pageSize(plan.pages.first() - 1);
+    if (pdf) {
+        result.insert(QStringLiteral("first page in points"), QJsonArray{qRound(first.width()), qRound(first.height())});
+        result.insert(QStringLiteral("note"), tr("Each page its own size, its text drawn as text."));
+    } else {
+        result.insert(QStringLiteral("pixels of the first"), QJsonArray{qRound(first.width() * plan.scale), qRound(first.height() * plan.scale)});
+    }
+    if (plan.left > 0)
+        result.insert(QStringLiteral("left out"),
+                      tr("%1 pages more were asked for: %2 at a time at most - ask for the rest by their numbers").arg(plan.left).arg(kMostPages));
+    if (args.value(QLatin1String("transparent")).toBool()) result.insert(QStringLiteral("transparent"), tr("no: a page keeps its white"));
+    return jsonResult(result);
 }

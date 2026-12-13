@@ -747,6 +747,12 @@ private:
     /// screenshot of a Word document's 'page' or 'region': drawn from the
     /// document, its tab left as it is.
     QJsonObject wordPagePicture(DocxDoc* doc, const QJsonObject& args);
+    /// export_image of a Word document: whether args name one (open, or
+    /// its file); its pages written - a picture each, or one PDF; the files
+    /// that writes (empty: none, or what is asked is not right).
+    bool isWordExport(const QJsonObject& args) const;
+    QJsonObject exportWordPages(const QJsonObject& args);
+    QStringList wordExportFiles(const QJsonObject& args) const;
     /// What the pen drew on the open layouts and presentations, read.
     QJsonObject readDrawings(const QJsonObject& args);
     /// show_schematic (qucscontrol_showschematic.cpp): a schematic's or
