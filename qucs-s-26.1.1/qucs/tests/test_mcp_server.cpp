@@ -926,6 +926,54 @@ private slots:
         callTool("close_document", {{"unsaved", "discard"}});
     }
 
+    // An answer whose fields are lists of records, hundreds of them: cut in
+    // rounds that halve every list near the biggest at once while it is
+    // far too long - one a round, all of it written out again each round,
+    // took 8 s with the window waiting.
+    void aMapOfListsIsCutAtOnce()
+    {
+        QJsonObject fields;
+        for (int i = 0; i < 300; ++i) {
+            QJsonArray list;
+            for (int j = 0; j < 20; ++j)
+                list.append(QJsonObject{{QStringLiteral("name%1").arg(j), QStringLiteral("value \"%1\"\n").repeated(j % 7 + 1)},
+                                        {"n", j},
+                                        {"sub", QJsonArray{j, true, QJsonValue()}}});
+            fields.insert(QStringLiteral("key%1").arg(i, 3, 10, QLatin1Char('0')), QJsonObject{{"list", list}, {"text", QStringLiteral("λ").repeated(i % 90)}});
+        }
+        const QString text = QString::fromUtf8(QJsonDocument(fields).toJson(QJsonDocument::Compact));
+        QVERIFY(text.size() > 300000);
+        const QJsonObject result{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}};
+        for (const int most : {1000, 40000}) {
+            QElapsedTimer clock;
+            clock.start();
+            const QString cut = qucs_s::mcp::trimmedTo(result, most).value("content").toArray().first().toObject().value("text").toString();
+            const qint64 ms = clock.elapsed();
+            QVERIFY2(cut.size() <= most, qPrintable(QString::number(cut.size())));
+            const QJsonObject o = QJsonDocument::fromJson(cut.toUtf8()).object();
+            QVERIFY2(o.contains("trimmed"), qPrintable(cut.left(400)));
+            if (most == 40000) {
+                // (Cut no more than it must: near max_chars, not halved
+                // again and again until it fits.)
+                QVERIFY2(cut.size() >= most * 9 / 10, qPrintable(QString::number(cut.size())));
+                QVERIFY2(o.value("trimmed").toString().contains(QStringLiteral("40000 of %1 characters").arg(text.size()))
+                             || o.value("trimmed").toString().startsWith(QStringLiteral("to 40000 characters or less of %1").arg(text.size())),
+                         qPrintable(o.value("trimmed").toString()));
+                // (Every field kept, its list cut and saying so.)
+                QCOMPARE(o.size(), 301);
+                const QJsonArray list = o.value("key123").toObject().value("list").toArray();
+                QVERIFY2(!list.isEmpty() && list.last().toString().startsWith(QStringLiteral("… ")) && list.last().toString().endsWith(" more"),
+                         qPrintable(QJsonDocument(o.value("key123").toObject()).toJson(QJsonDocument::Compact)));
+            }
+#ifdef NDEBUG
+#if !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))
+            QVERIFY2(ms < 2000, qPrintable(QStringLiteral("%1 ms to cut to %2").arg(ms).arg(most)));
+#endif
+#endif
+            Q_UNUSED(ms)
+        }
+    }
+
     // Structured where the answer is JSON - an object as it is, a list as
     // its items - and an error as the error; a text answer not: Claude Code
     // gives the model a result's structuredContent in place of its text, a
@@ -1393,6 +1441,47 @@ private slots:
         QCOMPARE(a.value("error").toObject().value("code").toInt(), -32602);
         a = handled({{"jsonrpc", "2.0"}, {"id", QJsonObject{{"a", 1}}}, {"method", "ping"}});
         QCOMPARE(a.value("error").toObject().value("code").toInt(), -32600);
+
+        // A method that is not a text: refused, under the request's id (it
+        // was taken for an answer to the server's own question - id 0, an
+        // empty result).
+        for (const QJsonValue& method : {QJsonValue(5), QJsonValue(), QJsonValue(QJsonArray{"ping"})}) {
+            a = handled({{"jsonrpc", "2.0"}, {"id", 21}, {"method", method}});
+            QCOMPARE(a.value("error").toObject().value("code").toInt(), -32600);
+            QCOMPARE(a.value("id").toInt(), 21);
+        }
+        a = handled({{"jsonrpc", "2.0"}, {"id", 22}, {"method", ""}});
+        QCOMPARE(a.value("error").toObject().value("code").toInt(), -32601);
+        QCOMPARE(a.value("id").toInt(), 22);
+        // A resource's request with no URI: refused, nothing subscribed.
+        for (const char* method : {"resources/read", "resources/subscribe", "resources/unsubscribe"})
+            for (const QJsonObject& params : {QJsonObject(), QJsonObject{{"uri", 7}}, QJsonObject{{"uri", ""}}}) {
+                a = handled({{"jsonrpc", "2.0"}, {"id", 23}, {"method", method}, {"params", params}});
+                QVERIFY2(a.value("error").toObject().value("code").toInt() == -32602, qPrintable(QJsonDocument(a).toJson(QJsonDocument::Compact)));
+            }
+        QVERIFY(!server->subscriptions().contains(QString()));
+        a = handled({{"jsonrpc", "2.0"}, {"id", 24}, {"method", "resources/nothing"}});
+        QCOMPARE(a.value("error").toObject().value("code").toInt(), -32601);
+
+        // initialize: its id checked as any request's; the protocol's
+        // version the client's if the server knows it, else the latest it
+        // knows. (A server of its own: initialize starts a conversation.)
+        Server other(control);
+        const auto initialized = [&other](const QJsonValue& id, const QJsonObject& params) {
+            QJsonObject answer;
+            other.handle({{"jsonrpc", "2.0"}, {"id", id}, {"method", "initialize"}, {"params", params}}, [&answer](const QJsonObject& r) { answer = r; });
+            return answer;
+        };
+        a = initialized(QJsonObject(), {{"protocolVersion", "2025-06-18"}});
+        QCOMPARE(a.value("error").toObject().value("code").toInt(), -32600);
+        QVERIFY(a.value("id").isNull());
+        for (const auto& [asked, answered] : {std::pair("2025-06-18", "2025-06-18"), std::pair("2025-11-25", "2025-11-25"), std::pair("2025-03-26", "2025-03-26"),
+                                              std::pair("2024-11-05", "2024-11-05"), std::pair("1999-01-01", "2025-11-25"), std::pair("", "2025-11-25")}) {
+            a = initialized(1, {{"protocolVersion", asked}});
+            QCOMPARE(a.value("result").toObject().value("protocolVersion").toString(), QString::fromLatin1(answered));
+        }
+        a = initialized(2, {});
+        QCOMPARE(a.value("result").toObject().value("protocolVersion").toString(), QStringLiteral("2025-11-25"));
     }
 
     // The Qucs-S tools' jobs, with what really does the work: a model's solve
@@ -2029,7 +2118,7 @@ private slots:
         // QProcess's closeReadChannel() only stops reading).
         struct Server {
             pid_t pid = -1;
-            int in = -1, out = -1;
+            int in = -1, out = -1, status = 0;
             QByteArray said;
             void drain()
             {
@@ -2043,17 +2132,17 @@ private slots:
                 t.start();
                 do {
                     drain();
-                    int status = 0;
                     if (::waitpid(pid, &status, WNOHANG) == pid) return true;
                     QTest::qWait(50);
                 } while (t.elapsed() < ms);
                 return false;
             }
         };
-        const auto start = [&](Server& server, const char* seconds) {
+        const auto start = [&](Server& server, const char* seconds, bool nonBlocking = false) {
             QFile::remove(home.filePath("pid"));
             int toServer[2], fromServer[2];
             if (::pipe(toServer) != 0 || ::pipe(fromServer) != 0) return false;
+            if (nonBlocking) ::fcntl(fromServer[1], F_SETFL, O_NONBLOCK);   // (the server's end of its answers)
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             env.insert("QT_QPA_PLATFORM", "offscreen");
             env.insert("QUCS_CLAUDE", "/nonexistent/claude");
@@ -2120,6 +2209,29 @@ private slots:
         if (alive) ::kill(clone, SIGKILL);
         QVERIFY2(ended, "the server waited for the clone with its client gone");
         QVERIFY2(!alive, "the clone's git outlived the server");
+        // Its answers' end alone closed, its input open: gone at the next
+        // answer, the clone stopped, the server ended as it ends - not by
+        // SIGPIPE at that write, the clone going on.
+        Server half;
+        QVERIFY(start(half, "299"));
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const pid_t halfClone = pid_t(pidFile.readAll().trimmed().toInt());
+        pidFile.close();
+        QVERIFY(halfClone > 0 && halfClone != clone && ::kill(halfClone, 0) == 0);
+        ::close(half.out);
+        half.out = -1;
+        const QByteArray ping = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "ping"}}).toJson(QJsonDocument::Compact) + '\n';
+        QVERIFY(::write(half.in, ping.constData(), size_t(ping.size())) == ping.size());
+        const bool halfEnded = half.ended(20000);
+        if (!halfEnded) ::kill(half.pid, SIGKILL), ::waitpid(half.pid, nullptr, 0);
+        t.restart();
+        while (::kill(halfClone, 0) == 0 && t.elapsed() < 10000) QTest::qWait(50);
+        const bool halfAlive = ::kill(halfClone, 0) == 0;
+        if (halfAlive) ::kill(halfClone, SIGKILL);
+        ::close(half.in);
+        QVERIFY2(halfEnded, "the server went on with its client's answers closed");
+        QVERIFY2(!WIFSIGNALED(half.status), qPrintable(QStringLiteral("ended by signal %1").arg(WTERMSIG(half.status))));
+        QVERIFY2(!halfAlive, "the clone's git outlived the server");
         // Its input alone ended (the client waits): answered.
         Server waiting;
         QVERIFY(start(waiting, "2"));
@@ -2128,6 +2240,36 @@ private slots:
         waiting.drain();
         ::close(waiting.out);
         QVERIFY2(waiting.said.contains("\"id\":2"), waiting.said.right(400).constData());
+        // Its answers' end not blocking, and the client slow to read an
+        // answer longer than a pipe holds: the answer whole when read, the
+        // server on - a full pipe is not the client gone.
+        Server slow;
+        QVERIFY(start(slow, "1", true));
+        const QByteArray list = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/list"}}).toJson(QJsonDocument::Compact) + '\n';
+        QVERIFY(::write(slow.in, list.constData(), size_t(list.size())) == list.size());
+        QTest::qWait(2000);   // (not read meanwhile)
+        t.restart();
+        QByteArray answer;
+        while (answer.isEmpty() && t.elapsed() < 30000) {
+            slow.drain();
+            const QList<QByteArray> lines = slow.said.split('\n');
+            for (qsizetype i = 0; i + 1 < lines.size(); ++i)   // (whole lines: the last may be going on)
+                if (lines.at(i).contains("\"id\":4")) answer = lines.at(i);
+            if (answer.isEmpty()) QTest::qWait(50);
+        }
+        const bool slowOn = ::waitpid(slow.pid, &slow.status, WNOHANG) == 0;
+        ::close(slow.in);
+        const bool slowEnded = slow.ended(60000);
+        if (!slowEnded) ::kill(slow.pid, SIGKILL), ::waitpid(slow.pid, nullptr, 0);
+        ::close(slow.out);
+        QVERIFY2(!answer.isEmpty(), slow.said.right(400).constData());
+        QVERIFY2(answer.size() > 65536, qPrintable(QString::number(answer.size())));   // (more than the pipe holds)
+        QJsonParseError error;
+        const QJsonDocument tools = QJsonDocument::fromJson(answer, &error);
+        QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(error.errorString() + QStringLiteral(" at %1 of %2").arg(error.offset).arg(answer.size())));
+        QVERIFY(tools.object().value("result").toObject().value("tools").toArray().size() > 50);
+        QVERIFY2(slowOn, "the server ended with its answers' pipe full");
+        QVERIFY(slowEnded);
 #endif
     }
 
@@ -2367,6 +2509,7 @@ private slots:
         QVERIFY2(t.elapsed() < 20000, qPrintable(QString::number(t.elapsed())));
 #endif
     }
+
 };
 
 QTEST_MAIN(TestMcpServer)

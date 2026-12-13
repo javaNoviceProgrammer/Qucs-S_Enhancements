@@ -29,6 +29,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <atomic>
 #include <cstdio>
 #include <iostream>
 #include <string>
@@ -40,6 +41,8 @@
 #define QUCS_DUP2 _dup2
 #define QUCS_FILENO _fileno
 #else
+#include <cerrno>
+#include <csignal>
 #include <poll.h>
 #include <unistd.h>
 #define QUCS_DUP dup
@@ -48,6 +51,43 @@
 #endif
 
 namespace qucs_s::mcp {
+
+namespace {
+#ifndef Q_OS_WIN
+// (A handler, not SIG_IGN: whatever runs a program for the server, the
+// program gets the default back at its exec, as SIG_IGN it would keep -
+// QProcess restores it in its child itself. Qt may well have set SIGPIPE
+// aside already; the server does not lean on it.)
+void noSigpipe(int) {}
+
+// The line written whole. Where the answers' end does not block - a client
+// that made it so, or a parent that left it so - a full pipe is waited on
+// until the client reads, as a blocking end waits: not the client gone.
+// (It was: the answer cut at the pipe's size, and the server ended.)
+bool writeAll(int fd, const QByteArray& line)
+{
+    const char* p = line.constData();
+    qsizetype left = line.size();
+    while (left > 0) {
+        const ssize_t n = ::write(fd, p, size_t(left));
+        if (n > 0) {
+            p += n;
+            left -= n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd w{fd, POLLOUT, 0};   // (its end closed meanwhile: the next write says so)
+            if (::poll(&w, 1, -1) < 0 && errno != EINTR) return false;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+// The server is over: lines still read are dropped.
+std::atomic<bool> s_over{false};
+} // namespace
 
 bool askedFor(int argc, char* argv[])
 {
@@ -113,6 +153,17 @@ int runStdio(QApplication& app, QucsApp* window, QTimer* startupCloser)
         fprintf(stderr, "qucs-s --mcp-server: stdout cannot be written\n");
         return 1;
     }
+#ifndef Q_OS_WIN
+    // A client that closes its end of the answers - stdin left open - is
+    // gone: the write fails, and the server stops what it waited for and
+    // ends. (The failure went unseen and the server on, a clone's git with
+    // it; and where nothing had set SIGPIPE aside, its default would end
+    // the server at that write, the git going on.)
+    struct sigaction quiet {};
+    quiet.sa_handler = noSigpipe;
+    sigemptyset(&quiet.sa_mask);
+    ::sigaction(SIGPIPE, &quiet, nullptr);
+#endif
     control->setHeadless(true);   // (a message box in a call: answered for no one)
     // (Its jobs are its own, this run's: the file of the window's jobs is the
     // application's, which a server neither reads nor writes.)
@@ -128,21 +179,20 @@ int runStdio(QApplication& app, QucsApp* window, QTimer* startupCloser)
     server->setCall([control](const QString& tool, const QJsonObject& arguments, std::function<void(const QJsonObject&)> done) {
         control->callToolFor(caller, tool, arguments, done);
     });
-    const auto write = [out](const QJsonObject& message) {
-        out->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
-        out->flush();
-    };
-    server->setSend(write);
     QPointer<QTimer> closer(startupCloser);
-    // The requests being answered, and whether stdin has ended: the server
-    // ends when both are over, not before the last answer is written.
+    // The requests being answered, whether stdin has ended, and whether the
+    // client is gone: the server ends when the first two are over, not
+    // before the last answer is written - or when the client is gone.
     struct Pending {
         int open = 0;
         bool ended = false;
+        bool gone = false;      // the client gone: nothing more written
+        bool stopped = false;   // ... and what it waited for stopped: the end
     };
     auto* pending = new Pending;
     const auto finish = [pending] {
-        if (!pending->ended || pending->open > 0) return;
+        if (!pending->stopped && (pending->gone || !pending->ended || pending->open > 0)) return;
+        if (s_over.exchange(true)) return;
         // Unsaved changes are the client's to save: left, and said.
         int unsaved = 0;
         if (QucsMain != nullptr)
@@ -155,6 +205,33 @@ int runStdio(QApplication& app, QucsApp* window, QTimer* startupCloser)
         if (unsaved > 0) fprintf(stderr, "qucs-s --mcp-server: %d document(s) with unsaved changes left as they were saved\n", unsaved);
         QCoreApplication::quit();
     };
+    // The client gone: what it waited for stopped (a clone could take ten
+    // minutes, and its git outlive the server), and the server ends. (Later,
+    // from the event loop: a write that finds it gone may be a git job's
+    // own answer, its job not to be deleted under it.)
+    const auto clientGone = [server, window, pending, finish](const char* how) {
+        if (pending->gone) return;
+        pending->gone = true;
+        QTimer::singleShot(0, server, [window, pending, finish, how] {
+            const QList<qucs_s::git::Job*> jobs = window->findChildren<qucs_s::git::Job*>();
+            fprintf(stderr, "qucs-s --mcp-server: the client is gone (%s); %d git job(s) stopped\n", how, int(jobs.size()));
+            for (qucs_s::git::Job* job : jobs) delete job;   // (its git stopped, as Cancel stops it)
+            pending->stopped = true;
+            finish();
+        });
+    };
+    const auto write = [out, fd, pending, clientGone](const QJsonObject& message) {
+        if (pending->gone) return;
+        const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+#ifdef Q_OS_WIN
+        Q_UNUSED(fd)
+        if (out->write(line) != line.size() || !out->flush()) clientGone("its end of the answers closed");
+#else
+        Q_UNUSED(out)   // (open only to own the descriptor)
+        if (!writeAll(fd, line)) clientGone("its end of the answers closed");
+#endif
+    };
+    server->setSend(write);
     const auto take = [server, write, closer, pending, finish](const QByteArray& line) {
         if (line.trimmed().isEmpty()) return;
         if (closer) closer->deleteLater();   // (the client is here: dialogs from now on are the tools')
@@ -194,32 +271,35 @@ int runStdio(QApplication& app, QucsApp* window, QTimer* startupCloser)
     // them (it sent its last request), or gone - its end of the answers'
     // pipe closed too. Gone, what it waited for is stopped (a clone could
     // take ten minutes, and its git outlive the server) and the server ends.
-    const auto watchTheClient = [server, window, pending, finish, fd] {
+    const auto watchTheClient = [server, clientGone, fd] {
 #ifndef Q_OS_WIN
         auto* watch = new QTimer(server);
         watch->setInterval(250);
-        QObject::connect(watch, &QTimer::timeout, server, [watch, window, pending, finish, fd] {
+        QObject::connect(watch, &QTimer::timeout, server, [watch, clientGone, fd] {
             pollfd answers{fd, POLLOUT, 0};
             if (::poll(&answers, 1, 0) <= 0 || (answers.revents & (POLLHUP | POLLERR)) == 0) return;
             watch->stop();
-            const QList<qucs_s::git::Job*> jobs = window->findChildren<qucs_s::git::Job*>();
-            fprintf(stderr, "qucs-s --mcp-server: the client is gone; %d git job(s) stopped\n", int(jobs.size()));
-            for (qucs_s::git::Job* job : jobs) delete job;   // (its git stopped, as Cancel stops it)
-            pending->open = 0;
-            finish();
+            clientGone("both its ends closed");
         });
         watch->start();
 #else
-        Q_UNUSED(server) Q_UNUSED(window) Q_UNUSED(pending) Q_UNUSED(finish) Q_UNUSED(fd)
+        Q_UNUSED(server) Q_UNUSED(clientGone) Q_UNUSED(fd)
 #endif
     };
-    std::thread reader([server, take, pending, finish, watchTheClient] {
+    // (The lines go by an object never deleted: the server may end with
+    // stdin still open - its client gone - and a line read then finds the
+    // server, and the application, deleted.)
+    auto* relay = new QObject;
+    std::thread reader([relay, take, pending, finish, watchTheClient] {
         std::string line;
-        while (std::getline(std::cin, line)) {
+        while (std::getline(std::cin, line) && !s_over) {
             const QByteArray bytes = QByteArray::fromStdString(line);
-            QMetaObject::invokeMethod(server, [take, bytes] { take(bytes); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(relay, [take, bytes] {
+                if (!s_over) take(bytes);
+            }, Qt::QueuedConnection);
         }
-        QMetaObject::invokeMethod(server, [pending, finish, watchTheClient] {
+        QMetaObject::invokeMethod(relay, [pending, finish, watchTheClient] {
+            if (s_over) return;
             pending->ended = true;
             finish();
             if (pending->open > 0) watchTheClient();

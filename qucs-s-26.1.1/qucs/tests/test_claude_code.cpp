@@ -2038,26 +2038,57 @@ private slots:
                 if (v.toObject().value("id").toString() == id) return v.toObject().value("tool").toInt(-1);
             return -1;
         };
-        const int failedState = 2, deniedState = 3;   // (Entry::ToolState, as kept)
-        tool("t1", "Bash");
-        failed("t1", "ls: /root: Permission denied");
-        tool("t2", "Bash");
-        failed("t2", "Permission to use Bash with command rm -rf build has been denied.");
-        tool("t3", "Write");
-        failed("t3", "Refused by a rule.");
-        tool("t4", "Bash");
-        failed("t4", "The user did not allow this.");
-        QCOMPARE(state("t1"), failedState);
-        QCOMPARE(state("t2"), deniedState);
-        QCOMPARE(state("t3"), failedState);
-        QCOMPARE(state("t4"), deniedState);
+        const int runningState = 0, succeededState = 1, failedState = 2, deniedState = 3;   // (Entry::ToolState, as kept)
+        // Refused in so many words: at once. Failed, saying "permission",
+        // "did not allow", "haven't granted", "Permission to use " in
+        // passing: failed.
+        const QList<std::tuple<const char*, const char*, int>> said{
+            {"t1", "ls: /root: Permission denied", failedState},
+            {"t2", "Permission to use Bash with command rm -rf build has been denied.", deniedState},
+            {"t3", "Refused by a rule.", failedState},
+            {"t4", "The user did not allow this.", deniedState},
+            {"t5", "curl: (22) the server did not allow the method", failedState},
+            {"t6", "Claude requested permissions to use Bash, but you haven't granted it yet.", deniedState},
+            {"t7", "<tool_use_error>\nThe user did not allow this.\n</tool_use_error>", deniedState},
+            {"t8", "make: You haven't granted Terminal access to the folder.\nPermission to use the port was refused", failedState},
+            {"t9", "The test log says: The user did not allow this.", failedState}};
+        for (const auto& [id, text, expected] : said) {
+            tool(id, "Bash");
+            failed(id, text);
+            QVERIFY2(state(id) == expected, id);
+        }
+        // One that went well, one still running at the end, one running and
+        // refused.
+        tool("t10", "Read");
+        feed({{"type", "user"},
+              {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "tool_result"}, {"tool_use_id", "t10"}, {"content", "fine"}}}}}}});
+        QCOMPARE(state("t10"), succeededState);
+        tool("t11", "Bash");
+        tool("t12", "Bash");
+        QCOMPARE(state("t11"), runningState);
+        // The turn's end: those it lists refused, but one that went well; each
+        // counted once, an entry that is none not at all, one with no id
+        // counted, an id of no tool not.
         feed({{"type", "result"}, {"subtype", "success"}, {"is_error", false}, {"num_turns", 4}, {"result", "x"}, {"session_id", "s-r"},
               {"permission_denials", QJsonArray{QJsonObject{{"tool_name", "Write"}, {"tool_use_id", "t3"}, {"tool_input", QJsonObject()}},
-                                                QJsonObject{{"tool_name", "Bash"}, {"tool_use_id", "t2"}, {"tool_input", QJsonObject()}}}}});
+                                                QJsonObject{{"tool_name", "Bash"}, {"tool_use_id", "t2"}, {"tool_input", QJsonObject()}},
+                                                QJsonObject{{"tool_name", "Bash"}, {"tool_use_id", "t2"}, {"tool_input", QJsonObject()}},
+                                                QJsonObject{{"tool_name", "Read"}, {"tool_use_id", "t10"}, {"tool_input", QJsonObject()}},
+                                                QJsonObject{{"tool_name", "Bash"}, {"tool_use_id", "t12"}, {"tool_input", QJsonObject()}},
+                                                QJsonObject{{"tool_name", "Bash"}, {"tool_use_id", "no-such-tool"}},
+                                                QJsonObject{{"tool_name", "Edit"}},
+                                                "t5", 7}}});
         QCOMPARE(state("t1"), failedState);
         QCOMPARE(state("t3"), deniedState);
+        QCOMPARE(state("t5"), failedState);
+        QCOMPARE(state("t10"), succeededState);
+        QCOMPARE(state("t11"), failedState);
+        QCOMPARE(state("t12"), deniedState);
         panel.renderNow();
-        QVERIFY2(panel.transcriptText().contains(QStringLiteral("1 failed, 3 not allowed")), qPrintable(panel.transcriptText()));
+        // (t1, t5, t8, t9, t11 failed; t2, t3, t4, t6, t7, t12 not allowed; of
+        // the list: t2, t3, t12 and the one with no id.)
+        QVERIFY2(panel.transcriptText().contains(QStringLiteral("5 failed, 6 not allowed")), qPrintable(panel.transcriptText()));
+        QVERIFY2(panel.transcriptText().contains(QStringLiteral("4 actions not allowed")), qPrintable(panel.transcriptText()));
     }
 
     // A long reply being written: drawn in pieces - each before a paragraph
@@ -2075,61 +2106,135 @@ private slots:
             QVERIFY(QTest::qWaitForWindowExposed(p));
         }
         const auto feed = [](ClaudeCodePanel& p, const QJsonObject& m) { p.session()->handleLine(QJsonDocument(m).toJson(QJsonDocument::Compact)); };
-        feed(panel, {{"type", "stream_event"},
-                     {"event", QJsonObject{{"type", "content_block_start"}, {"content_block", QJsonObject{{"type", "text"}, {"text", ""}}}}}});
         // Paragraphs, and places no piece may begin at - an empty line in a
         // fence, a formula, a list; a table's first row -, each after a
         // paragraph long enough that it would be the next place a piece
-        // began.
-        QString text, along;
+        // began. (Also: a fence closed only by its own character, as long or
+        // longer, nothing after; the paragraph after a rule, a setext
+        // heading; a paragraph's second line, or a list or quote breaking in
+        // on it; a heading's second line that only looks as if it broke in;
+        // HTML - after it, no piece. And at the start a $$ and a \[ in
+        // code: no formula, the pieces go on.)
+        QString text = QStringLiteral("```sh\necho $$ \\[\n```\n\n"), along;
         while (along.size() < 2100) along += QStringLiteral("A paragraph long enough to end a piece, its words on one line. ");
+        const QString inCode = QStringLiteral("\n\nWords in the code\n\nMore words in the code\n");
         const QStringList traps{QStringLiteral("```\nfirst line\n\nWords in the code\n```"),
                                 QStringLiteral("\\begin{align}\na &= b\n\nc &= d\n\\end{align}"),
                                 QStringLiteral("$$\na = b\n\nc = d\n$$"),
                                 QStringLiteral("Name | Value\n--- | ---\nR1 | 1k"),
-                                QStringLiteral("- an item\n\n- another\n\n  More of it")};
-        for (int i = 0; i < 30; ++i) {
-            text += QStringLiteral("Paragraph %1 of a long reply, with **bold** words, `code` and $x^%1$ in it to wrap across the width.\n\n").arg(i);
-            if (i % 5 == 2) text += along + QStringLiteral("\n\n") + traps.at(i / 5 % traps.size()) + QStringLiteral("\n\n");
-        }
+                                QStringLiteral("- an item\n\n- another\n\n  More of it"),
+                                QStringLiteral("````\n```") + inCode + QStringLiteral("````"),
+                                QStringLiteral("```\n```python") + inCode + QStringLiteral("```"),
+                                QStringLiteral("```\n~~~") + inCode + QStringLiteral("```"),
+                                QStringLiteral("***\n\nWords after a rule"),
+                                QStringLiteral("A setext heading\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\nits second line\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\nits second line\nand its third\n---\n\nWords after it"),
+                                QStringLiteral("A setext heading\n2024 was its year\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\n-5 dB at its edge\n---\n\nWords after it"),
+                                QStringLiteral("A setext heading\n#3 on the list\n===\n\nWords after it"),
+                                QStringLiteral("A setext heading\n+1 on the count\n===\n\nWords after it"),
+                                QStringLiteral("\n1. an item\n\nWords after it"),
+                                QStringLiteral("\n> quoted\n\nWords after it"),
+                                QStringLiteral("Words over a rule\n***\n\nWords after the rule"),
+                                QStringLiteral("\f"),   // (a formula opened at a long paragraph's end: below)
+                                QStringLiteral("\b")};   // (a paragraph's second line: below)
+        const auto paragraphs = [&along, &traps](int from, int n) {
+            QString t;
+            for (int i = from; i < from + n; ++i) {
+                t += QStringLiteral("Paragraph %1 of a long reply, with **bold** words, `code` and $x^%1$ in it to wrap across the width.\n\n").arg(i);
+                if (i % 2 == 1) {
+                    const QString trap = traps.at(i / 2 % traps.size());
+                    t += trap == QStringLiteral("\b")   ? along + QStringLiteral("\nIts second line, the same paragraph\n\n")
+                         : trap == QStringLiteral("\f") ? along + QStringLiteral(" \\[\na = b\n\nc = d\n\\]\n\n")
+                         : trap.startsWith(QLatin1Char('\n')) ? along + trap + QStringLiteral("\n\n")   // (a list, a quote breaking in)
+                                                     : along + QStringLiteral("\n\n") + trap + QStringLiteral("\n\n");
+                }
+            }
+            return t;
+        };
+        text += paragraphs(0, 2 * int(traps.size()) + 2);
+        text += along + QStringLiteral("\n\n<pre>") + inCode + QStringLiteral("</pre>\n\n") + along + QStringLiteral("\n\nThe end.\n");
+        // A task list: its tick on the paragraphs after it, drawn whole -
+        // after it, no piece.
+        const QString tasks = paragraphs(0, 6) + along + QStringLiteral("\n\n- [x] done\n- [ ] not yet\n\nWords after the list\n\n") + paragraphs(6, 6);
         const auto strip = [](QString dump) {
             const qsizetype at = dump.lastIndexOf(QLatin1String("\n  "));
             if (at >= 0 && dump.indexOf(QStringLiteral("▍"), at) >= 0) dump.truncate(at);
             return dump;
         };
-        qsizetype sent = 0, checks = 0, latest = 0;
-        while (sent < text.size()) {
-            const qsizetype n = std::min<qsizetype>(137, text.size() - sent);
+        for (const QString& reply : {text, tasks}) {
+            panel.newConversation();
             feed(panel, {{"type", "stream_event"},
-                         {"event", QJsonObject{{"type", "content_block_delta"},
-                                               {"delta", QJsonObject{{"type", "text_delta"}, {"text", text.mid(sent, n)}}}}}});
-            sent += n;
-            if ((sent / 137) % 3 != 0 && sent < text.size()) continue;
-            panel.renderNow();
-            latest = panel.renderedFrom();
-            whole.newConversation();
-            feed(whole, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text.left(sent)}}}}}}});
-            whole.renderNow();
-            const QString part = strip(drawn(panel.transcript()->document())), all = drawn(whole.transcript()->document());
-            if (part != all) {
-                const QStringList a = part.split(QLatin1Char('\n')), b = all.split(QLatin1Char('\n'));
-                qsizetype i = 0;
-                while (i < a.size() && i < b.size() && a.at(i) == b.at(i)) ++i;
-                qWarning("at %lld: line %lld\n  in pieces: %s\n  whole:     %s", qint64(sent), qint64(i), qPrintable(a.value(i).left(300)), qPrintable(b.value(i).left(300)));
+                         {"event", QJsonObject{{"type", "content_block_start"}, {"content_block", QJsonObject{{"type", "text"}, {"text", ""}}}}}});
+            qsizetype sent = 0, checks = 0, latest = 0;
+            while (sent < reply.size()) {
+                const qsizetype n = std::min<qsizetype>(137, reply.size() - sent);
+                feed(panel, {{"type", "stream_event"},
+                             {"event", QJsonObject{{"type", "content_block_delta"},
+                                                   {"delta", QJsonObject{{"type", "text_delta"}, {"text", reply.mid(sent, n)}}}}}});
+                sent += n;
+                if ((sent / 137) % 3 != 0 && sent < reply.size()) continue;
+                panel.renderNow();
+                latest = panel.renderedFrom();
+                whole.newConversation();
+                feed(whole, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", reply.left(sent)}}}}}}});
+                whole.renderNow();
+                const QString part = strip(drawn(panel.transcript()->document())), all = drawn(whole.transcript()->document());
+                if (part != all) {
+                    const QStringList a = part.split(QLatin1Char('\n')), b = all.split(QLatin1Char('\n'));
+                    qsizetype i = 0;
+                    while (i < a.size() && i < b.size() && a.at(i) == b.at(i)) ++i;
+                    qWarning("at %lld: line %lld\n  in pieces: %s\n  whole:     %s", qint64(sent), qint64(i), qPrintable(a.value(i).left(300)), qPrintable(b.value(i).left(300)));
+                }
+                QVERIFY2(part == all, qPrintable(QString::number(sent)));
+                ++checks;
             }
-            QVERIFY2(part == all, qPrintable(QString::number(sent)));
-            ++checks;
+            QVERIFY(checks > 10);
+            // (Drawn from a piece well on: those before it stayed; pieces of
+            // 2000 characters or more.)
+            QVERIFY2(latest >= (reply == text ? 6 : 2) && latest <= reply.size() / 2000, qPrintable(QString::number(latest)));
+            // Ended: one reply, drawn whole - from its start - as the other.
+            feed(panel, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", reply}}}}}}});
+            panel.renderNow();
+            QCOMPARE(panel.renderedFrom(), 0);
+            whole.newConversation();
+            feed(whole, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", reply}}}}}}});
+            whole.renderNow();
+            QCOMPARE(drawn(panel.transcript()->document()), drawn(whole.transcript()->document()));
         }
-        QVERIFY(checks > 10);
-        // (Drawn from a piece well on: those before it stayed.)
-        QVERIFY2(latest >= 2, qPrintable(QString::number(latest)));
-        // Ended: one reply, drawn whole, as the other.
-        feed(panel, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}}}});
+    }
+
+    // A slow render: the next one waits twice as long as it took, at most
+    // 0.2 s; after a quick one, 40 ms again.
+    void aSlowRenderPacesTheNext()
+    {
+        ClaudeCodePanel panel;
+        panel.setDefaultDirectory(fresh("paced"));
+        panel.session()->setProgram("claude");   // (not run)
+        panel.resize(440, 700);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        const auto reply = [&panel](const QString& text) {
+            const QJsonObject m{{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}}}};
+            panel.session()->handleLine(QJsonDocument(m).toJson(QJsonDocument::Compact));
+        };
+        reply(QStringLiteral("Short."));
         panel.renderNow();
-        whole.newConversation();
-        feed(whole, {{"type", "assistant"}, {"message", QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}}}});
-        whole.renderNow();
-        QCOMPARE(drawn(panel.transcript()->document()), drawn(whole.transcript()->document()));
+        QCOMPARE(panel.renderInterval(), 40);
+        QString code = QStringLiteral("```\n");
+        for (int i = 0; i < 40000; ++i) code += QStringLiteral("line %1 of a long block of code, every one of them laid out\n").arg(i);
+        reply(code + QStringLiteral("```"));
+        QElapsedTimer clock;
+        clock.start();
+        panel.renderNow();
+        const qint64 spent = clock.elapsed();
+        QVERIFY2(spent > 100, qPrintable(QString::number(spent)));
+        QCOMPARE(panel.renderInterval(), 200);
+        panel.newConversation();
+        reply(QStringLiteral("Short again."));
+        panel.renderNow();
+        QCOMPARE(panel.renderInterval(), 40);
     }
 
     void longRepliesMathRendersAtOnce()

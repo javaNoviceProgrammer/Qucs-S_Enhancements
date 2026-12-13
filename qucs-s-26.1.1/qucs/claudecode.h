@@ -108,8 +108,8 @@ struct TurnResult {
     TokenUsage tokens;                  ///< this turn's
     TokenUsage conversationTokens;      ///< the conversation's so far
     int turns = 0;
-    int denials = 0;        ///< tool uses that were not allowed
-    QStringList denied;     ///< their ids, as the program lists them (permission_denials)
+    int denials = 0;        ///< tool uses that were not allowed: those of denied, and those listed with no id
+    QStringList denied;     ///< their ids, as the program lists them (permission_denials), each once
     bool stopped = false;   ///< the user stopped it
     QStringList changedFiles;   ///< files Write or Edit changed in the turn
 };

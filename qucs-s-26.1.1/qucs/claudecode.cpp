@@ -1842,10 +1842,18 @@ void Session::handleResult(const QJsonObject& m)
     a_conversationTokens += r.tokens;
     r.conversationTokens = a_conversationTokens;
     r.turns = m.value(QLatin1String("num_turns")).toInt();
-    const QJsonArray denials = m.value(QLatin1String("permission_denials")).toArray();
-    r.denials = int(denials.size());
-    for (const QJsonValue& d : denials)
-        if (const QString id = d.toObject().value(QLatin1String("tool_use_id")).toString(); !id.isEmpty()) r.denied << id;
+    // (Each once: an entry that is no object, an id repeated, counted
+    // no more. One with no id but its tool's name counts, unmatched.)
+    r.denials = 0;
+    for (const QJsonValue& d : m.value(QLatin1String("permission_denials")).toArray()) {
+        const QJsonObject o = d.toObject();
+        if (const QString id = o.value(QLatin1String("tool_use_id")).toString(); !id.isEmpty()) {
+            if (!r.denied.contains(id)) r.denied << id;
+        } else if (o.value(QLatin1String("tool_name")).isString()) {
+            ++r.denials;
+        }
+    }
+    r.denials += int(r.denied.size());
     r.changedFiles = a_changedFiles;
     r.stopped = a_interrupted && !r.ok;
     const QString sessionId = m.value(QLatin1String("session_id")).toString();

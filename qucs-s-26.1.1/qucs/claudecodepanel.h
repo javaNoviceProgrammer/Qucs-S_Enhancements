@@ -311,6 +311,9 @@ public:
     /// render drew from: 0 all of it, the number of parts when nothing had
     /// changed, -1 the welcome. For tests.
     qsizetype renderedFrom() const { return a_renderedFrom; }
+    /// How long after a change the next render waits, in ms: 40, or after a
+    /// slow render twice what it took (at most 200). For tests.
+    int renderInterval() const;
     /// Where in the transcript the last render drew from (its end: nothing
     /// drawn); whether the view follows the conversation's end. For tests.
     int renderedAt() const { return a_renderedAt; }
