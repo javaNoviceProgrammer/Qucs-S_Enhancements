@@ -490,6 +490,20 @@ int turnsOf(const Run& r)
     return -1;
 }
 
+/// Why its turbulence is not at rest - a turn limit reached, or no turn
+/// said at rest -; empty, at rest. (A test's checks on a field still
+/// moving pass or fail by chance: a Couette flow's 300 turns, still
+/// moving 7 % a turn, passed its checks.)
+QString unsettled(const Run& r)
+{
+    if (!r.solution) return r.error;
+    const QString said = r.solution->log.join(QLatin1String("; ")) + QLatin1String("; ") + r.study.warnings.join(QLatin1String("; "));
+    if (said.contains(QLatin1String("its turbulence did not converge")) || !said.contains(QLatin1String("turbulence at rest in"))) return said;
+    return QString();
+}
+
+#define QVERIFY_SETTLED(r) QVERIFY2(unsettled(r).isEmpty(), qPrintable(unsettled(r)))
+
 } // namespace
 
 void TestFemFlow::fanAtTheIntake()
@@ -915,6 +929,7 @@ void TestFemFlow::turbulentChannelAgainstDean()
     for (int fine = 0; fine < 2; ++fine) {
         const Run r = run(modelOf(turbulentDuct(false, 1200, QStringLiteral("2.5"), QString(), fine ? QStringLiteral("1.25") : QString())));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY_SETTLED(r);
         const int turns = turnsOf(r);
         const double delta = wallDistance(*r.mesh, 0, false);
         double dp = 0;
@@ -953,6 +968,7 @@ void TestFemFlow::turbulentPipeAgainstBlasius()
     // is under Dean's: 0.88 of it.
     const Run r = run(modelOf(turbulentDuct(true, 1200, QStringLiteral("2.5"))));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
     const int turns = turnsOf(r);
     const double rho = 1.2, mu = 1.8e-5, nu = mu / rho, U = 20;
     double dp = 0;
@@ -994,10 +1010,12 @@ void TestFemFlow::turbulenceRefused()
                                      .replace(R"("IT": "0.05")", R"("IT": "0.05*y*(10[mm]-y)/25[mm^2]")")
                                      .replace(R"("LT": "1.4[mm]")", R"("LT": "0.4*y*(10[mm]-y)/10[mm]")")));
     QVERIFY2(ends.error.isEmpty(), qPrintable(ends.error));
+    QVERIFY_SETTLED(ends);
     // Too slow a flow for its wall functions (1 m/s, Re 1333): solved,
     // its walls' y+ (all under 11.06) said with why.
     const Run slow = run(modelOf(turbulentDuct(false, 1200, QStringLiteral("2.5")).replace(R"("U0": "20[m/s]")", R"("U0": "1[m/s]")")));
     QVERIFY2(slow.error.isEmpty(), qPrintable(slow.error));
+    QVERIFY_SETTLED(slow);
     const QString slowSaid = slow.study.warnings.join(QLatin1String("; "));
     QVERIFY2(slowSaid.contains(QStringLiteral("Laminar Flow - its walls' y+ at most")) &&
                  slowSaid.contains(QStringLiteral("under the log law's 11.06: too slow a flow, or too thin a cell at its walls, for k-ε's wall functions, "
@@ -1006,6 +1024,7 @@ void TestFemFlow::turbulenceRefused()
     // ... but not the 20 m/s channel (its y+ some 50).
     const Run fast = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"))));
     QVERIFY2(fast.error.isEmpty() && !fast.study.warnings.join(QLatin1String("; ")).contains(QLatin1String("y+")), qPrintable(fast.study.warnings.join(QLatin1String("; "))));
+    QVERIFY_SETTLED(fast);
     const Run tolerance = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"), QStringLiteral(R"(, "turbtol": "0")"))));
     QVERIFY2(tolerance.error.contains(QLatin1String("its turns' tolerance: it must be more than 0")), qPrintable(tolerance.error));
     const Run few = run(modelOf(turbulentDuct(false, 100, QStringLiteral("5"), QStringLiteral(R"(, "turns": 2)"))));
@@ -1049,6 +1068,7 @@ void TestFemFlow::turbulentPipeHeated()
     };
     const Run flux = heated(R"({"type": "flux", "kind": "general", "q0": "1000[W/m^2]", "selection": {"of": ["duct"], "side": "right"}})");
     QVERIFY2(flux.error.isEmpty(), qPrintable(flux.error));
+    QVERIFY_SETTLED(flux);
     double nu = 0;
     QString said;
     for (double z : {900.0, 1000.0, 1100.0}) {
@@ -1070,6 +1090,7 @@ void TestFemFlow::turbulentPipeHeated()
     // Held at 330 K: the flux from the wall's hw as the bulk's rise has it.
     const Run held = heated(R"({"type": "temperature", "T0": "330[K]", "selection": {"of": ["duct"], "side": "right"}})");
     QVERIFY2(held.error.isEmpty(), qPrintable(held.error));
+    QVERIFY_SETTLED(held);
     double nuHeld = 0;
     said.clear();
     for (double z : {900.0, 1000.0, 1100.0}) {
@@ -1109,6 +1130,7 @@ void TestFemFlow::turbulentHeatRefused()
     QVERIFY2(zero.error.contains(QStringLiteral("its turbulent Prandtl number must be more than 0")), qPrintable(zero.error));
     const Run taken = run(modelOf(model(QStringLiteral("0.85"))));
     QVERIFY2(taken.error.isEmpty(), qPrintable(taken.error));
+    QVERIFY_SETTLED(taken);
     QVERIFY(at(taken, QStringLiteral("ht.T"), {90, 1}) > 300.5);
 }
 
@@ -1138,6 +1160,7 @@ void TestFemFlow::turbulentPipeThroughASolid()
         "mesh": {"size": "normal", "custom": true, "hmax": "2.5"}}],
       "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json"));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
     constexpr double Q = 1000, Gnielinski = 64.35;
     double nu = 0;
     QString said;
@@ -1219,7 +1242,9 @@ void TestFemFlow::turbulentHeatLowPrandtl()
     const double k = 1.8e-5 * 1005 / 0.025;
     const Run one = run(modelOf(model(k))), two = run(modelOf(model(2 * k)));
     QVERIFY2(one.error.isEmpty(), qPrintable(one.error));
+    QVERIFY_SETTLED(one);
     QVERIFY2(two.error.isEmpty(), qPrintable(two.error));
+    QVERIFY_SETTLED(two);
     QString said;
     for (double x : {20.0, 40.0, 60.0, 80.0}) {
         const double h1 = at(one, QStringLiteral("ht.hw"), {x, 0.01}), h2 = at(two, QStringLiteral("ht.hw"), {x, 0.01});
@@ -1264,6 +1289,7 @@ void TestFemFlow::turbulentWallHeldOverASolid()
     };
     const Run r = run(modelOf(model(QStringLiteral("100"))));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
     QString said;
     for (double x : {10.0, 30.0, 50.0, 70.0, 90.0}) {
         const double steel = at(r, QStringLiteral("ht.T"), {x, -0.001}), air = at(r, QStringLiteral("ht.T"), {x, 0.001});
@@ -1279,6 +1305,7 @@ void TestFemFlow::turbulentWallHeldOverASolid()
     // its wall function.
     const Run half = run(modelOf(model(QStringLiteral("50"))));
     QVERIFY2(half.error.isEmpty(), qPrintable(half.error));
+    QVERIFY_SETTLED(half);
     const double steel = at(half, QStringLiteral("ht.T"), {25, -0.001}), past = at(half, QStringLiteral("ht.T"), {75, 0.001});
     QVERIFY2(std::abs(steel - 350) < 1e-6, qPrintable(says(steel, 350)));
     QVERIFY2(past > 300 && past < 349, qPrintable(says(past, 320)));
@@ -1295,6 +1322,7 @@ void TestFemFlow::turbulentChannelSlowAndTilted()
     {
         const Run r = run(modelOf(turbulentDuct(false, 1200, QStringLiteral("2.5")).replace(R"("U0": "20[m/s]")", R"("U0": "3[m/s]")")));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY_SETTLED(r);
         double dp = 0;
         for (double y : {1.0, 3.0, 5.0, 7.0, 9.0}) dp += (at(r, QStringLiteral("spf.p"), {1100, y}) - at(r, QStringLiteral("spf.p"), {900, y})) / 5;
         const double ratio = -dp / 0.2 * 0.01 / dean(3);
@@ -1322,6 +1350,7 @@ void TestFemFlow::turbulentChannelSlowAndTilted()
                              .arg(-H * sn - 0.01).arg(H * c - 0.01).arg(L * c - H * sn + 0.01).arg(L * sn + H * c + 0.01);
     const Run r = run(modelOf(json.toUtf8()));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
     double dp = 0, through = 0;
     for (double y : {1.0, 3.0, 5.0, 7.0, 9.0}) {
         const QPointF p1 = pt(1100, y), p0 = pt(900, y);
@@ -1356,6 +1385,7 @@ void TestFemFlow::turbulentCouette()
       "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json");
     const Run r = run(modelOf(json.toUtf8()));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
     QString said;
     double worst = 0;
     for (double y : {1.0, 3.0, 5.0}) {
