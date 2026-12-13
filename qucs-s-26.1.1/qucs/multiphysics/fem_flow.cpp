@@ -1281,6 +1281,17 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
             const auto& forces = a_force[std::size_t(dom)];
             const Porous& porous = a_porous[std::size_t(dom)];
             const bool constant = er.isConstant() && em.isConstant() && forces.empty() && porous.constant();
+            // (A porosity varying: its values on the triangle's six nodes, for
+            // its gradient.)
+            const bool epsVaries = porous.valid() && !porous.eps.isConstant();
+            double EPS[6] = {1, 1, 1, 1, 1, 1};
+            if (epsVaries) {
+                static constexpr double node[6][2] = {{0, 0}, {1, 0}, {0, 1}, {0.5, 0}, {0.5, 0.5}, {0, 0.5}};
+                for (int i = 0; i < 6; ++i) {
+                    ev.moveTo(t, node[i][0], node[i][1]);
+                    EPS[i] = ev.eval(porous.eps);
+                }
+            }
             std::fill(R, R + 15, 0.0);
             std::fill(K, K + 225, 0.0);
             Shape s2, s1;
@@ -1321,8 +1332,13 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                         if (std::isfinite(b)) fy += b;
                     }
                 }
-                // A porous matrix's: its capacity ρ/εp, its inertia ρ/εp², its
-                // viscosity µ/εp, its drag (µ/κ + βF |u|) u (Brinkman's).
+                // A porous matrix's: its capacity ρ/εp, its inertia
+                // (ρ/εp)(u·∇)(u/εp), its viscosity µ/εp, its drag (µ/κ + βF
+                // |u|) u (Brinkman's). (Its inertia (ρ/εp²)(u·∇)u where εp
+                // is uniform; where it varies its pores' speed u/εp changes
+                // along the flow too, -(ρ/εp³) u (u·∇εp) - without it a bed
+                // whose εp rose 0.5 to 0.9 got back no pressure, fed at 30 Pa
+                // 0.1 m/s for 0.154.)
                 double eps = 1, drag = 0, bf = 0;
                 if (const Porous::Out out = porous.at(ev, rho, mu, &eps, &drag, &bf)) {
                     int none = 0;
@@ -1330,7 +1346,15 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 }
                 const double speed = std::hypot(u, v);
                 const double ri = rho * rhoInertia / (eps * eps);
-                const double cx = ri * (u * ux + v * uy) + (drag + bf * speed) * u, cy = ri * (u * vx + v * vy) + (drag + bf * speed) * v;
+                double ex = 0, ey = 0;
+                if (epsVaries)
+                    for (int i = 0; i < 6; ++i) {
+                        ex += gx[i] * EPS[i];
+                        ey += gy[i] * EPS[i];
+                    }
+                const double c3 = epsVaries && std::isfinite(ex) && std::isfinite(ey) ? ri / eps : 0.0, along = u * ex + v * ey;
+                const double cx = ri * (u * ux + v * uy) - c3 * u * along + (drag + bf * speed) * u;
+                const double cy = ri * (u * vx + v * vy) - c3 * v * along + (drag + bf * speed) * v;
                 const double rm = rho / eps;
                 mu /= eps;
                 const double mx = mass > 0 ? rm * (mass * u - hu) : 0.0, my = mass > 0 ? rm * (mass * v - hv) : 0.0;
@@ -1367,10 +1391,11 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                         // (Forchheimer's βF |u| u: its slope βF (|u| I + u uᵀ/|u|).)
                         const double nn = Ni * Nj, dd = drag + bf * speed, fu = speed > 0 ? bf / speed : 0.0;
                         const double base = rm * mass * nn + mu * (gx[i] * gx[j] + gy[i] * gy[j]) + ri * Ni * (u * gx[j] + v * gy[j]) + dd * nn;
-                        K[i * 15 + j] += w * (base + ri * nn * ux + mu * nn * inv * inv + fu * u * u * nn);
-                        K[i * 15 + 6 + j] += w * (ri * nn * uy + fu * u * v * nn);
-                        K[(6 + i) * 15 + j] += w * (ri * nn * vx + fu * u * v * nn);
-                        K[(6 + i) * 15 + 6 + j] += w * (base + ri * nn * vy + fu * v * v * nn);
+                        // (And -(ρ/εp³) u (u·∇εp)'s: -c3 (along I + u ∇εpᵀ).)
+                        K[i * 15 + j] += w * (base + ri * nn * ux + mu * nn * inv * inv + fu * u * u * nn - c3 * (along + u * ex) * nn);
+                        K[i * 15 + 6 + j] += w * (ri * nn * uy + fu * u * v * nn - c3 * u * ey * nn);
+                        K[(6 + i) * 15 + j] += w * (ri * nn * vx + fu * u * v * nn - c3 * v * ex * nn);
+                        K[(6 + i) * 15 + 6 + j] += w * (base + ri * nn * vy + fu * v * v * nn - c3 * (along + v * ey) * nn);
                     }
                     for (int k = 0; k < 3; ++k) {
                         const double qk = s1.n[k];
