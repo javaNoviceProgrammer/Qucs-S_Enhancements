@@ -1485,6 +1485,16 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                         ev.moveTo(fe.tri, xi, eta);
                         rho = ev.eval(erho);
                     }
+                    // (Into a porous matrix: its pores' speed u/εp, ρ/εp² as
+                    // its inertia's - a bed fed at 30 Pa once ran at the open
+                    // fluid's speed, 0.165 m/s for 0.1 at εp 0.5.)
+                    const Porous& pm = a_porous[std::size_t(mesh.domain[std::size_t(fe.tri)])];
+                    if (pm.valid()) {
+                        ev.moveTo(fe.tri, xi, eta);
+                        double eps = 1, drag = 0, bf = 0;
+                        pm.at(ev, std::isfinite(rho) ? rho : 0.0, 0, &eps, &drag, &bf);
+                        rho /= eps * eps;
+                    }
                     const double k = -0.5 * (std::isfinite(rho) ? rho : 0.0) * rhoInertia * w;
                     const double n2[2] = {nrm.x(), nrm.y()};
                     for (int i = 0; i < 3; ++i)

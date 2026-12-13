@@ -148,6 +148,10 @@ private slots:
     void porousWallForce();
     void porousInertia();
     void porousTurned();
+    void porousForchheimerNewton();
+    void porousPressureInlet();
+    void porousLikeAViscousFluid();
+    void porousReadsItsPressure();
     void porousRefused();
 };
 
@@ -1678,10 +1682,13 @@ void TestFemFlow::speciesRefused()
         const Run closed = run(modelOf(model(readsC)));
         QVERIFY2(closed.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(closed.error));
     }
-    // A rate of c's gradient alone does not set it, nor one of another
-    // field alone - here a heat transfer's T.
-    const Run gradient = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "1e-6[m/s]*tds.gradcx", "selection": {"all": true}})x"))));
-    QVERIFY2(gradient.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(gradient.error));
+    // A rate of c's gradient alone does not set it - its x or y part or its
+    // size - nor one of another field alone, here a heat transfer's T.
+    for (const QString& gradient : {QStringLiteral("1e-6[m/s]*tds.gradcx"), QStringLiteral("1e-6[m/s]*tds.gradcy"), QStringLiteral("1e-6[m/s]*tds.gradc")}) {
+        const Run byGradient =
+            run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "%1", "selection": {"all": true}})x").arg(gradient))));
+        QVERIFY2(byGradient.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(gradient + QLatin1String(": ") + byGradient.error));
+    }
     QByteArray heated = model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "1e-3[mol/(m^3*s)]*(ht.T/300[K] - 1)", "selection": {"all": true}})x"));
     heated.replace(R"("physics": [)", R"("materials": [{"label": "m", "k": "1[W/(m*K)]", "selection": {"all": true}}],
             "physics": [{"type": "heat", "tag": "ht", "features": [
@@ -2045,6 +2052,94 @@ void TestFemFlow::porousTurned()
     }
 }
 
+void TestFemFlow::porousForchheimerNewton()
+{
+    // A bed 100 mm long between slip walls, without the flow's inertia, fed
+    // at 11000 Pa: µu/κ + βF u² = p0/L, Forchheimer's part ten times
+    // Darcy's - u 1 mm/s in 9 of Newton's steps (its slope 2 βF u, not
+    // βF u, the bed's - either half of it left 1 % to go at 8, kept with
+    // a warning).
+    QByteArray json = channel(QStringLiteral(R"("100", "10")"), QStringLiteral("symmetry"),
+                              QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5", "kappa": "1e-10[m^2]", "betaF": "1e11[kg/m^4]", "selection": {"all": true}})x"),
+                              QStringLiteral("2"));
+    json.replace(R"({"type": "stationary"})", R"({"type": "stationary", "maxiter": 9})");
+    json.replace(R"("tag": "spf", )", R"("tag": "spf", "inertia": false, )");
+    json.replace(R"({"type": "inlet", "U0": "1[mm/s]")", R"({"type": "inlet", "kind": "pressure", "p0": "11000[Pa]")");
+    const Run r = run(modelOf(json));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double u = at(r, QStringLiteral("spf.u"), {50, 5});
+    qInfo("a Forchheimer bed fed at a pressure: u %.9g m/s (0.001)", u);
+    QVERIFY2(r.study.warnings.isEmpty(), qPrintable(r.study.warnings.join(QLatin1String("; "))));
+    QVERIFY2(near(u, 1e-3, 1e-6), qPrintable(says(u, 1e-3)));
+}
+
+void TestFemFlow::porousPressureInlet()
+{
+    // A bed 100 mm long between slip walls fed at 30 Pa from fluid at rest,
+    // the flow's inertia on: p0 = ρ (u/εp)²/2 + µ u L/κ - its pores' speed
+    // u/εp. At εp 1 u 0.1646 m/s; at εp 0.5 0.1 (once the open fluid's
+    // 0.1646 too).
+    const double rho = 1000, mu = 1e-3, kappa = 1e-6, L = 0.1, p0 = 30;
+    for (const double eps : {1.0, 0.5}) {
+        QByteArray json = channel(QStringLiteral(R"("100", "10")"), QStringLiteral("symmetry"),
+                                  QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"all": true}})x").arg(eps),
+                                  QStringLiteral("2"));
+        json.replace(R"({"type": "inlet", "U0": "1[mm/s]")", R"({"type": "inlet", "kind": "pressure", "p0": "30[Pa]")");
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double a = rho / (2 * eps * eps), b = mu * L / kappa, want = (-b + std::sqrt(b * b + 4 * a * p0)) / (2 * a);
+        const double u = at(r, QStringLiteral("spf.u"), {50, 5}), p = at(r, QStringLiteral("spf.p"), {50, 5});
+        qInfo("a bed fed at 30 Pa, εp %g: u %.9g m/s (%.9g), p at its middle %.9g Pa (%.9g)", eps, u, want, p, mu / kappa * want * L / 2);
+        QVERIFY2(near(u, want, 1e-6), qPrintable(QStringLiteral("εp %1: ").arg(eps) + says(u, want)));
+        QVERIFY2(near(p, mu / kappa * want * L / 2, 1e-6), qPrintable(QStringLiteral("εp %1: ").arg(eps) + says(p, mu / kappa * want * L / 2)));
+    }
+}
+
+void TestFemFlow::porousLikeAViscousFluid()
+{
+    // Without the flow's inertia a bed of porosity 0.5 and permeability κ
+    // is an open fluid of twice its viscosity, its drag µ/κ = 2µ/(2κ): the
+    // same flow, and the same force on its walls - the plug inlet's
+    // corners' too, their viscosity µ/εp.
+    auto model = [](const QString& mu, const QString& porous) {
+        QByteArray json = channel(QStringLiteral(R"("20", "2")"), QStringLiteral("wall"), porous, QStringLiteral("0.25"));
+        json.replace(R"("tag": "spf", )", R"("tag": "spf", "inertia": false, )");
+        json.replace(R"("mu": "1e-3[Pa*s]")", QStringLiteral(R"("mu": "%1")").arg(mu).toUtf8());
+        return run(modelOf(json));
+    };
+    const Run bed = model(QStringLiteral("1e-3[Pa*s]"), QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5", "kappa": "1e-8[m^2]", "selection": {"all": true}})x"));
+    const Run open = model(QStringLiteral("2e-3[Pa*s]"), QStringLiteral(R"x(, {"type": "porous", "epsilon": "1", "kappa": "2e-8[m^2]", "selection": {"all": true}})x"));
+    QVERIFY2(bed.error.isEmpty(), qPrintable(bed.error));
+    QVERIFY2(open.error.isEmpty(), qPrintable(open.error));
+    for (const QString& name : {QStringLiteral("spf.Fx_wall1"), QStringLiteral("spf.Fx_wall2"), QStringLiteral("spf.Fy_wall1")}) {
+        const double a = global(bed, name), b = global(open, name);
+        qInfo("%s: a bed's %.9g N/m, a fluid twice as viscous %.9g", qPrintable(name), a, b);
+        QVERIFY2(std::abs(a - b) <= 1e-9 * std::abs(global(open, QStringLiteral("spf.Fx_wall1"))), qPrintable(name + QLatin1String(": ") + says(a, b)));
+    }
+    const double a = at(bed, QStringLiteral("spf.u"), {0.5, 0.1}), b = at(open, QStringLiteral("spf.u"), {0.5, 0.1});
+    QVERIFY2(near(a, b, 1e-9), qPrintable(says(a, b)));
+}
+
+void TestFemFlow::porousReadsItsPressure()
+{
+    // A bed whose permeability its pressure opens, κ0 (1 + p/P), without
+    // the flow's inertia, water through it at 1 mm/s: κ0 (p + p²/(2P)) =
+    // µ U (L - x) - solved to it, not in one step from rest (κ0's 1000 Pa
+    // at the inlet for 732), to its elements' 3e-5.
+    QByteArray json = channel(QStringLiteral(R"("100", "10")"), QStringLiteral("symmetry"),
+                              QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5", "kappa": "1e-10[m^2]*(1 + spf.p/1000[Pa])", "selection": {"all": true}})x"),
+                              QStringLiteral("2"));
+    json.replace(R"("tag": "spf", )", R"("tag": "spf", "inertia": false, )");
+    const Run r = run(modelOf(json));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double P = 1000, G = 1e-3 * 1e-3 / 1e-10;
+    for (const double x : {25.0, 75.0}) {
+        const double rhs = G * (0.1 - x / 1000), want = -P + std::sqrt(P * P + 2 * P * rhs), p = at(r, QStringLiteral("spf.p"), {x, 5});
+        qInfo("a bed its pressure opens, at %g mm: %.9g Pa (%.9g)", x, p, want);
+        QVERIFY2(near(p, want, 1e-4), qPrintable(says(p, want)));
+    }
+}
+
 void TestFemFlow::porousRefused()
 {
     // A porosity of 0 or over 1, a permeability of 0, a packed bed's
@@ -2059,6 +2154,7 @@ void TestFemFlow::porousRefused()
         {QStringLiteral(R"x(, {"type": "porous", "kappa": "0[m^2]", "selection": {"all": true}})x"), QStringLiteral("its permeability must be more than 0")},
         {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "dp": "0[m]", "selection": {"all": true}})x"), QStringLiteral("its particle diameter must be more than 0")},
         {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "epsilon": "1", "selection": {"all": true}})x"), QStringLiteral("a packed bed's porosity must be under 1")},
+        {QStringLiteral(R"x(, {"type": "porous", "betaF": "-1[kg/m^4]", "selection": {"all": true}})x"), QStringLiteral("its Forchheimer coefficient must not be less than 0")},
         {QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5 + x/10[mm]", "selection": {"all": true}})x"), QStringLiteral("porosity is not in (0, 1]")},
         {QStringLiteral(R"x(, {"type": "porous", "kappa": "1e-9[m^2]*(1 - x/5[mm])", "selection": {"all": true}})x"),
          QStringLiteral("or its permeability or particle diameter not more than 0")},
