@@ -1951,10 +1951,11 @@ private slots:
         QVERIFY(ImageView::tileThreads(qint64(5) << 20) <= 5);
     }
 
-    // The threads draw from the file as the tab's renderer read it - the
-    // one the SVG guard counted - and no other: written again, the file is
-    // refused by them (the tab's renderer draws, until the file is read
-    // again); a file that could not be read again leaves no thread on it;
+    // The threads draw from the file as the SVG guard counted it and no
+    // other: written again - after the tab's renderer read it, or while it
+    // parsed it -, the file is refused by them (the tab's renderer draws,
+    // until the file is read again); a file that could not be read again
+    // leaves no thread on it;
     // an .svgz is sized by what it inflates to.
     void anSvgsTileThreadsReadOnlyTheFileCounted()
     {
@@ -1998,6 +1999,31 @@ private slots:
             QVERIFY2(middle == kRed, qPrintable(describe(middle)));
             view.clear();
         }
+        // In a tab, written again while QtSvg parses it - after the guard
+        // counted it: the threads have the bytes counted, so they refuse
+        // what is there now, and the tiles are drawn here, red, as parsed.
+        QVERIFY(writeBytes(file, svgOf("#ff0000")));
+        bool rewritten = false;
+        ImageDoc::setAfterSvgParse([&](const QString& path) {
+            if (path == file && !rewritten) rewritten = writeBytes(file, svgOf("#0000fe"));
+        });
+        ImageDoc* p = open(file);
+        ImageDoc::setAfterSvgParse({});
+        QVERIFY(rewritten);
+        QVERIFY(p != nullptr && p->view()->svgTilesOnThreads());
+        {
+            ImageView* view = p->view();
+            view->setZoom(8.0);
+            view->horizontalScrollBar()->setValue(view->horizontalScrollBar()->maximum() / 2);
+            shot(view);
+            QVERIFY(view->svgTiled());
+            QTRY_VERIFY_WITH_TIMEOUT(!view->svgTilesOnThreads(), 10000);
+            QTRY_COMPARE_WITH_TIMEOUT((shot(view), view->svgTilesPending()), 0, 20000);
+            const QImage screen = shot(view);
+            const QColor middle = screen.pixelColor(screen.width() / 2, screen.height() / 2);
+            QVERIFY2(middle == kRed, qPrintable(describe(middle)));
+        }
+        app->slotFileClose(app->DocumentTab->currentIndex());
         // In a tab: read again and refused, no thread left on it.
         QVERIFY(writeBytes(file, svgOf("#ff0000")));
         ImageDoc* d = open(file);
