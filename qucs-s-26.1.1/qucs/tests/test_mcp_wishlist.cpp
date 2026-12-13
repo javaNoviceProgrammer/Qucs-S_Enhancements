@@ -1108,13 +1108,23 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(app->statusBar()->currentMessage().contains(QStringLiteral("being computed")) || !doc->isBusy(), 10000);
         const QString other = QStringLiteral("Another message in the bar");
         app->statusBar()->showMessage(other);
+        // Nor looked at again and again till then: the timer that looks
+        // fired every 400 ms of the job, some seven times in these 3 s.
+        // (Once or twice at most now: the watch set again on a file
+        // written anew.)
+        auto* looks = app->findChild<QTimer*>(QStringLiteral("changedOnDisk"));
+        QVERIFY(looks != nullptr);
+        int looked = 0;
+        const QMetaObject::Connection counted = connect(looks, &QTimer::timeout, this, [&looked] { ++looked; });
         QElapsedTimer held;
         held.start();
-        while (held.elapsed() < 2000 && doc->isBusy()) {
+        while (held.elapsed() < 3000 && doc->isBusy()) {
             QTest::qWait(50);
             QVERIFY2(!doc->model().toJson().contains("\"air again\""), "read from under its solve");
             QCOMPARE(app->statusBar()->currentMessage(), other);
         }
+        disconnect(counted);
+        QVERIFY2(looked <= 2, qPrintable(QString::number(looked)));
         QVERIFY2(doc->isBusy(), qPrintable(doc->messages().join(" | ")));
         doc->cancel();
         QTRY_VERIFY_WITH_TIMEOUT(doc->model().toJson().contains("\"air again\""), 60000);
@@ -1524,6 +1534,60 @@ private slots:
         const QJsonArray objects = now.value("geometry").toObject().value("objects").toArray();
         QVERIFY2(objects.contains(QJsonValue(QStringLiteral("core"))),
                  qPrintable(QJsonDocument(objects).toJson(QJsonDocument::Compact)));
+    }
+
+    // Nor while its Compute waits on its process flow's geometry, built in
+    // the background: the Compute is no job till the build ends, so the
+    // model written over meanwhile was read before it, and the study
+    // asked of one model was solved for the other.
+    void aFlowsComputeWaitingOnItsBuildIsAJob()
+    {
+        const QString from = QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/");
+        // (Under the sanitizers, a coarser grid: the same a fifth of the time.)
+        const QString grid = slowBuild() ? QStringLiteral(R"("dx": "100[nm]", "dy": "4[nm]")") : QStringLiteral(R"("dx": "50[nm]", "dy": "2[nm]")");
+        QVERIFY(writeFile(path("flow_job.qfem"), QStringLiteral(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+              "geometry": [{"type": "process", "tag": "pf1", "width": "2", %1, "depth": "1", "features": [
+                  {"type": "substrate", "tag": "sub", "label": "si", "material": "Silicon", "thickness": "2", "dopant": "P", "concentration": "1e15"},
+                  {"type": "implant", "tag": "imp", "species": "B", "energy": "40", "dose": "1e15"},
+                  {"type": "diffuse", "tag": "anl", "temperature": "1000[degC]", "time": "30[min]"}]},
+                {"type": "form union", "tag": "fin"}],
+              "materials": [{"tag": "m1", "material": "Silicon", "selection": {"all": true}}],
+              "physics": [{"type": "electrostatics", "tag": "es", "features": [
+                  {"type": "terminal", "name": "1", "V0": "1[V]", "selection": {"of": ["si"], "side": "top"}},
+                  {"type": "ground", "selection": {"of": ["si"], "side": "bottom"}}]}],
+              "mesh": {"size": "normal", "custom": true, "hmax": "0.2"}}],
+              "studies": [{"type": "study", "tag": "std1", "steps": [{"type": "stationary"}]}]})")
+                                                          .arg(grid)));
+        QVERIFY(!failed(must("open_document", {{"path", "flow_job.qfem"}})));
+        auto* doc = dynamic_cast<MultiphysicsDoc*>(app->getDoc());
+        QVERIFY(doc != nullptr);
+        // Computed as it opens: after the geometry, being built.
+        QVERIFY2(doc->geometryBeingBuilt(), "built before it could be met");
+        doc->compute();
+        QVERIFY(!doc->isBusy() && doc->buildAwaited());
+        // (Its solve is quick: when it began and when the file was read,
+        //  kept as they come.)
+        QObject watching;
+        bool solving = false, solvedFirst = false, wasRead = false;
+        connect(doc, &MultiphysicsDoc::stateChanged, &watching, [&] {
+            if (doc->isBusy()) solving = true;
+        });
+        connect(doc, &MultiphysicsDoc::modelChanged, &watching, [&] {
+            if (!std::exchange(wasRead, true)) solvedFirst = solving && !doc->isBusy();
+        });
+
+        QVERIFY(writeFile(path("flow_job.qfem"), read(from + QStringLiteral("coax.qfem"))));
+        QVERIFY(newerThanAnySave(path("flow_job.qfem")));
+        app->reloadChangedDocumentsNow();
+        QVERIFY(!doc->getDocChanged());
+        QVERIFY2(doc->model().find(QStringLiteral("pf1")) != nullptr, "read from under its Compute");
+        QVERIFY(control->busyWithAJob(doc));
+        // Its solve, of the flow, once its geometry is built; and only once
+        // that is over the file read.
+        QTRY_VERIFY_WITH_TIMEOUT(doc->model().objectNames().size() == 2, 120000);   // shield, core
+        QVERIFY2(solvedFirst, solving ? "read under its solve" : "read between its build and its solve");
+        QVERIFY(!doc->getDocChanged());
+        QVERIFY(doc->waitForJob(120000));
     }
 
     // The two tools that handed their numbers to a program and
