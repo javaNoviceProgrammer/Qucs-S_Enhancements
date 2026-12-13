@@ -1629,12 +1629,20 @@ void TestFemFlow::speciesBoundaries()
         QVERIFY2(near(global(r, QStringLiteral("tds.cmax")), c.A * 0.01, 1e-9), qPrintable(says(global(r, QStringLiteral("tds.cmax")), c.A * 0.01)));
         QVERIFY2(std::abs(global(r, QStringLiteral("tds.cmin"))) < 1e-12, qPrintable(QString::number(global(r, QStringLiteral("tds.cmin")))));
     }
+    // A No Flux after a Concentration on the right: in its place, the slab
+    // all at its left's nought.
+    const Run over = run(modelOf(model(QStringLiteral(R"({"type": "concentration", "c0": "1[mol/m^3]", "selection": {"of": ["slab"], "side": "right"}},
+              {"type": "noflux", "selection": {"of": ["slab"], "side": "right"}})"))));
+    QVERIFY2(over.error.isEmpty(), qPrintable(over.error));
+    QVERIFY2(std::abs(at(over, QStringLiteral("tds.c"), {10, 1})) < 1e-12, qPrintable(QString::number(at(over, QStringLiteral("tds.c"), {10, 1}))));
 }
 
 void TestFemFlow::speciesRefused()
 {
-    // Nothing that sets c: said. A reaction of c sets it - k (1 - c): 1
-    // everywhere. A flow's velocity without the flow, a turbulent Schmidt
+    // Nothing that sets c: said - c read only by its D or its velocity
+    // too. A reaction of c sets it - k (1 - c): 1 everywhere -, and so
+    // does a flux of c, N0 (1 - c). A reaction in one of two parts: the
+    // other said. A flow's velocity without the flow, a turbulent Schmidt
     // number not more than 0: said.
     auto model = [](const QString& features) {
         return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
@@ -1651,6 +1659,33 @@ void TestFemFlow::speciesRefused()
     const Run reacts = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "1e-3[1/s]*(1[mol/m^3] - tds.c)", "selection": {"all": true}})x"))));
     QVERIFY2(reacts.error.isEmpty(), qPrintable(reacts.error));
     QVERIFY2(near(at(reacts, QStringLiteral("tds.c"), {3, 1}), 1, 1e-6), qPrintable(QString::number(at(reacts, QStringLiteral("tds.c"), {3, 1}))));
+    for (const QString& readsC :
+         {QStringLiteral(R"x({"type": "transport", "D": "1e-9[m^2/s]*(1 + tds.c/1[mol/m^3])", "selection": {"all": true}})x"),
+          QStringLiteral(R"x({"type": "transport", "D": "1e-9[m^2/s]", "velocity": "user", "ux": "1e-7[m/s]*tds.c/1[mol/m^3]", "selection": {"all": true}})x")}) {
+        const Run closed = run(modelOf(model(readsC)));
+        QVERIFY2(closed.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(closed.error));
+    }
+    const Run fed = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "flux", "N0": "1e-6[mol/(m^2*s)]*(1 - tds.c/1[mol/m^3])", "selection": {"of": ["slab"], "side": "right"}})x"))));
+    QVERIFY2(fed.error.isEmpty(), qPrintable(fed.error));
+    QVERIFY2(near(at(fed, QStringLiteral("tds.c"), {3, 1}), 1, 1e-6), qPrintable(QString::number(at(fed, QStringLiteral("tds.c"), {3, 1}))));
+    auto parts = [](const QString& where) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "a", "size": ["10", "2"]},
+              {"type": "rectangle", "name": "b", "position": ["20", "0"], "size": ["10", "2"]}],
+            "physics": [{"type": "species", "tag": "tds", "features": [
+              {"type": "transport", "D": "1e-9[m^2/s]", "selection": {"all": true}},
+              {"type": "reaction", "R": "1e-3[1/s]*(1[mol/m^3] - tds.c)", "selection": %1}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(where)
+            .toUtf8();
+    };
+    const Run half = run(modelOf(parts(QStringLiteral(R"x({"only": ["a"]})x"))));
+    QVERIFY2(half.error.contains(QStringLiteral("(b) touches no set concentration")) && !half.error.contains(QStringLiteral("(a)")),
+             qPrintable(half.error));
+    const Run both = run(modelOf(parts(QStringLiteral(R"x({"all": true})x"))));
+    QVERIFY2(both.error.isEmpty(), qPrintable(both.error));
+    QVERIFY2(near(at(both, QStringLiteral("tds.c"), {25, 1}), 1, 1e-6), qPrintable(QString::number(at(both, QStringLiteral("tds.c"), {25, 1}))));
     const Run noFlow = run(modelOf(model(QStringLiteral(R"({"type": "transport", "D": "1e-9[m^2/s]", "velocity": "flow", "selection": {"all": true}},
               {"type": "concentration", "selection": {"of": ["slab"], "side": "left"}})"))));
     QVERIFY2(noFlow.error.contains(QStringLiteral("there is no laminar flow spf (enabled) to take its velocity from")), qPrintable(noFlow.error));
