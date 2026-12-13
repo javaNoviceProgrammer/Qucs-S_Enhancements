@@ -255,6 +255,21 @@ private:
     std::vector<Expression> a_rho, a_mu;    // by domain
     std::vector<std::vector<std::pair<Expression, Expression>>> a_force;   // by domain
     std::vector<Porous> a_porous;           // by domain (invalid: open)
+    struct Step {
+        FlowEdge edge;
+        double a, b;   // the porosities either side
+    };
+    std::vector<Step> a_steps;              // where a porosity steps between two domains
+    /// Where the flow crosses a step of a porosity between two domains: its
+    /// pores' speed u/εp jumps there, and what that costs or gives back,
+    /// ρ (u/εp)²/2 across it, is not taken - its inertia's ∇εp is inside
+    /// the domains alone - said. (Spread over the triangles beside the step
+    /// it grew worse as they shrank, 2.6 % off at 0.5 mm, 4.5 % at 0.25;
+    /// as a force on the edge alone Newton's method ran away.) A ramp
+    /// across a layer is taken; a flow along the step loses nothing - said
+    /// where what is not taken, ρ/2 |1/εa² - 1/εb²| (u·n)², passes a
+    /// thousandth of the flow's range of pressures.
+    void stepsCrossed() const;
     mutable std::atomic<int> a_porousOut{0};   // the first porous matrix's value out of its range met in assembly: its domain * 8 + Porous::Out
     std::vector<std::array<Expression, 3>> a_init;   // by domain: u0, v0, p0
     double a_size = 1;                      // the flow's extent (m), for its scales
@@ -695,6 +710,30 @@ bool FlowProblem::setup(QString* error)
         if (fan.p0.isValid() && a_s.varies(fan.p0)) a_varies = true;
     for (const Condition& c : a_conditions)
         if ((c.kind == Condition::Pressure || c.kind == Condition::Outlet) && c.a.isValid() && a_s.varies(c.a)) a_varies = true;
+    // The edges where a porosity steps between two domains (with the
+    // flow's inertia), for saying, once solved, where the flow crosses them
+    // (stepsCrossed()).
+    a_steps.clear();
+    if (a_inertia && std::any_of(a_porous.begin(), a_porous.end(), [](const Porous& pm) { return pm.valid(); })) {
+        PointEvaluator pev(a_s);
+        auto epsAt = [&](int tri, int e) {
+            const Porous& pm = a_porous[std::size_t(mesh.domain[std::size_t(tri)])];
+            if (!pm.valid()) return 1.0;
+            if (pm.eps.isConstant()) return pm.eps.constant();
+            if (a_s.varies(pm.eps)) return NaN;
+            double xi = 0, eta = 0;
+            edgeReference(tri, e, 0.5, &xi, &eta);
+            pev.moveTo(tri, xi, eta);
+            return pev.eval(pm.eps);
+        };
+        for (const FlowEdge& fe : a_edges) {
+            if (!fe.interior) continue;
+            const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+            if (mesh.domain[std::size_t(me.left)] == mesh.domain[std::size_t(me.right)]) continue;
+            const double ea = epsAt(me.left, fe.edge), eb = epsAt(me.right, fe.edge);
+            if (std::isfinite(ea) && std::isfinite(eb) && std::abs(ea - eb) > 1e-9 * std::max(ea, eb)) a_steps.push_back({fe, ea, eb});
+        }
+    }
     if (!a_problems.isEmpty()) {
         *error = a_problems.join(QLatin1Char('\n'));
         return false;
@@ -1825,6 +1864,51 @@ bool FlowProblem::momentum(double mass, const std::vector<double>* history, cons
     return true;
 }
 
+void FlowProblem::stepsCrossed() const
+{
+    if (a_steps.empty()) return;
+    const Field& f = field();
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    double pmin = std::numeric_limits<double>::infinity(), pmax = -pmin;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !f.domains[std::size_t(dom)]) continue;
+        for (int k = 0; k < 3; ++k) {
+            const double p = f.values[pressureAt(t, k)];
+            pmin = std::min(pmin, p);
+            pmax = std::max(pmax, p);
+        }
+    }
+    PointEvaluator ev(a_s);
+    double most = 0;
+    const Step* worst = nullptr;
+    for (const Step& st : a_steps) {
+        const int mid = sp.edgeDofs(st.edge.edge)[2];
+        if (mid < 0) continue;
+        const QPointF nrm = normalAt(st.edge, 0.5, nullptr, nullptr);
+        const double un = f.values[at(0, mid)] * nrm.x() + f.values[at(1, mid)] * nrm.y();
+        const int tri = mesh.edges[std::size_t(st.edge.edge)].left;
+        double xi = 0, eta = 0;
+        edgeReference(tri, st.edge.edge, 0.5, &xi, &eta);
+        ev.moveTo(tri, xi, eta);
+        const double jump = 0.5 * std::abs(ev.eval(a_rho[std::size_t(mesh.domain[std::size_t(tri)])])) *
+                            std::abs(1 / (st.a * st.a) - 1 / (st.b * st.b)) * un * un;
+        if (jump > most) {
+            most = jump;
+            worst = &st;
+        }
+    }
+    if (!worst || !(most > 1e-3 * (pmax - pmin))) return;
+    const QString said = tr("Warning: %1: its porosity steps from %2 to %3 between two domains and the flow crosses it - its pores' speed "
+                            "jumps there, and its inertia across the step (ρ (u/εp)²/2) is not taken: make it a ramp across a layer "
+                            "to take it, or turn the flow's inertia off")
+                             .arg(a_node->name())
+                             .arg(std::min(worst->a, worst->b))
+                             .arg(std::max(worst->a, worst->b));
+    if (!a_s.log.contains(said)) a_s.log << said;
+}
+
 double FlowProblem::wallFriction(double ut, double k, double rho, double mu, double delta)
 {
     // uτ from k (the log layer's equilibrium, k = uτ²/√Cµ) - at least the
@@ -2212,6 +2296,7 @@ bool FlowProblem::solve(const SolveOptions& o, QString* error)
     else a_lastHistory.clear();
     a_converged = true;
     if (a_neq > 0 && !a_turbulent && !momentum(mass, history, o, error)) return false;
+    if (a_neq > 0 && !a_turbulent) stepsCrossed();
     if (a_neq > 0 && a_turbulent && mass > 0) {
         // (In time its turns did not settle within a step - the wall
         // functions' switches at a ramp's low speeds -, nor did a step's
