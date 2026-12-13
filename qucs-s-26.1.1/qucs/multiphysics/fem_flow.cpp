@@ -156,6 +156,10 @@ public:
     bool solve(const SolveOptions& options, QString* error) override;
     void setGlobals() override;
     bool hasMass() const override { return true; }
+    /// Its velocity's (u, v): its pressure algebraic - a flow pushed from
+    /// rest between open ends has none, and its rounding against the
+    /// velocity's change shrank the steps to nothing.
+    std::size_t steppedValues() const override { return 2 * std::size_t(n()); }
     bool converged() const override { return a_converged; }
 
 private:

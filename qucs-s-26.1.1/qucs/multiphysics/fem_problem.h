@@ -339,6 +339,10 @@ public:
     virtual void setGlobals() = 0;
     /// Whether it has a time derivative (heat), for a step in time.
     virtual bool hasMass() const { return false; }
+    /// How many of its field's values, from the first, a step in time
+    /// measures its error by (the rest algebraic: a flow's pressure,
+    /// whatever its rounding makes it where it has no level of its own).
+    virtual std::size_t steppedValues() const { return std::size_t(-1); }
     /// What a step in time is measured on besides the field (as solved
     /// last): a semiconductor's contacts' currents, which the field's own
     /// largest change does not see - its majority carriers' moves swamp

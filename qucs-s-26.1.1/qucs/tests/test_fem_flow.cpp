@@ -144,6 +144,7 @@ private slots:
     void porousBrinkmanChannel();
     void porousBesideAClearChannel();
     void porousSpinUp();
+    void aForcePushesFromRest();
     void porousWallForce();
     void porousInertia();
     void porousRefused();
@@ -1958,6 +1959,45 @@ void TestFemFlow::porousInertia()
           inertia, darcy, u, u1);
     QVERIFY2(near(u, u1, 5e-4), qPrintable(says(u, u1)));
     QVERIFY2(near(drop, inertia + darcy, 1e-3), qPrintable(says(drop, inertia + darcy)));
+}
+
+void TestFemFlow::aForcePushesFromRest()
+{
+    // Water at rest between slip walls, open at both ends (0 Pa), pushed by
+    // 100 N/m³ from t 0: its flow uniform, its pressure none - u = F t/ρ;
+    // in a bed (κ 1e-9 m², εp 0.5) (F κ/µ)(1 - exp(-t/τ)), τ = ρκ/(εp µ).
+    // (The pressure, there by rounding alone, once took the time steps'
+    // error with the velocity's: they shrank to nothing at 500 ns.)
+    const double rho = 1000, mu = 1e-3, F = 100, kappa = 1e-9, eps = 0.5, tau = rho * kappa / (eps * mu);
+    for (const bool bed : {false, true}) {
+        const QByteArray json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "chan", "size": ["10", "2"]}],
+            "physics": [{"type": "flow", "tag": "spf", "features": [
+              {"type": "fluid", "source": "user", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}},
+              {"type": "symmetry", "selection": {"of": ["chan"], "side": ["top", "bottom"]}},
+              {"type": "outlet", "selection": {"of": ["chan"], "side": ["left", "right"]}},
+              {"type": "force", "Fx": "100[N/m^3]", "selection": {"all": true}}%1]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "transient", "times": "range(0, 0.5[ms], 6[ms])", "rtol": "1e-6"}]}]})json")
+                                    .arg(bed ? QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5", "kappa": "1e-9[m^2]", "selection": {"all": true}})x")
+                                             : QString())
+                                    .toUtf8();
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        double worst = 0, top = 0;
+        QString said;
+        for (int k = 1; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            const double t = s.snapshotTime(k), want = bed ? F * kappa / mu * (1 - std::exp(-t / tau)) : F * t / rho;
+            const double got = at(r, QStringLiteral("spf.u"), {5, 1});
+            worst = std::max(worst, std::abs(got - want));
+            top = std::max(top, std::abs(want));
+            if (k % 4 == 0) said += QStringLiteral("t %1 ms: %2 (%3); ").arg(t * 1e3).arg(got, 0, 'g', 6).arg(want, 0, 'g', 6);
+        }
+        qInfo("pushed from rest%s: %s", bed ? " through a bed" : "", qPrintable(said));
+        QVERIFY2(s.snapshotCount() == 13 && worst < 5e-3 * top, qPrintable(said));
+    }
 }
 
 void TestFemFlow::porousRefused()
