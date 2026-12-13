@@ -28,6 +28,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QRandomGenerator>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -2307,7 +2308,7 @@ private slots:
             env.insert("QUCS_NO_SHELL_ENV", "1");
             env.insert("QUCS_SETTINGS_DIR", home.filePath("settings"));
             env.insert("HOME", home.path());
-            if (clone) env.insert("QUCS_GIT", shim);
+            env.insert("QUCS_GIT", clone ? shim : QStringLiteral("/nonexistent/git"));
             env.insert("SLOW_CLONE", seconds);
             QList<QByteArray> envBytes;
             for (const QString& kv : env.toStringList()) envBytes << kv.toLocal8Bit();
@@ -2325,7 +2326,18 @@ private slots:
             server.errors = home.filePath(QStringLiteral("stderr-%1").arg(seconds));
             const QByteArray errors = QFile::encodeName(server.errors);
             posix_spawn_file_actions_addopen(&actions, 2, errors.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            const int spawned = posix_spawn(&server.pid, exe.constData(), &actions, nullptr, argv, envp.data());
+            // SIGPIPE at its default, as a client starting it would leave it
+            // - not ignored, as this test has it: the server's own handler
+            // what keeps it alive when the signal comes.
+            posix_spawnattr_t attributes;
+            posix_spawnattr_init(&attributes);
+            sigset_t defaults;
+            sigemptyset(&defaults);
+            sigaddset(&defaults, SIGPIPE);
+            posix_spawnattr_setsigdefault(&attributes, &defaults);
+            posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+            const int spawned = posix_spawn(&server.pid, exe.constData(), &actions, &attributes, argv, envp.data());
+            posix_spawnattr_destroy(&attributes);
             posix_spawn_file_actions_destroy(&actions);
             ::close(toServer[0]);
             ::close(fromServer[1]);
@@ -2479,9 +2491,19 @@ private slots:
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
         // Its answers' end blocking, the pipe full, and signals meanwhile -
         // each interrupting the write that waits: the write goes on, not
-        // the client gone. (No clone, nor git of its own named: Qt sets
-        // SIGPIPE aside as it starts a program - a git run at the start
-        // for one named - and the signals would interrupt nothing.)
+        // the client gone. (No program run: Qt sets SIGPIPE aside as it
+        // starts its first, the server's handler with it, and the signals
+        // would interrupt nothing - a clone, a git at the start, the check
+        // on macOS that git is there, the simulator's version asked. No
+        // git then, nor a simulator. And without a handler of its own, the
+        // first signal would end it.)
+        {
+            const QString ini = home.filePath("settings/qucs/qucs_s.ini");
+            QVERIFY2(QFile::exists(ini), qPrintable(ini));   // (the servers' before, written whole)
+            QSettings settings(ini, QSettings::IniFormat);
+            settings.setValue("DefaultSimulator", int(spicecompat::simNotSpecified));
+            settings.setValue("NgspiceExecutable", QString());
+        }
         Server busy;
         QVERIFY(start(busy, "3", false, false));
         wrong = listedWhole(busy, 5, [&busy] {
