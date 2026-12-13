@@ -1641,9 +1641,10 @@ void TestFemFlow::speciesRefused()
 {
     // Nothing that sets c: said - c read only by its D or its velocity
     // too, or by a reaction of its gradient or of T alone. A reaction of c
-    // sets it - k (1 - c): 1 everywhere -, and so does a flux of c, N0 (1 -
-    // c). A reaction in one of two parts: the other said. A flow's velocity
-    // without the flow, a turbulent Schmidt number not more than 0: said.
+    // sets it - k (1 - c): 1 everywhere -, and so does one of its total
+    // flux or of a D of c, and a flux of c, N0 (1 - c). A reaction in one
+    // of two parts: the other said. A flow's velocity without the flow, a
+    // turbulent Schmidt number not more than 0: said.
     auto model = [](const QString& features) {
         return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
           "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]}],
@@ -1677,6 +1678,18 @@ void TestFemFlow::speciesRefused()
               )");
     const Run byT = run(modelOf(heated));
     QVERIFY2(byT.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(byT.error));
+    // A rate of c's other variables that carry its value: its total flux,
+    // carried (u c), and a D of c read as tds.D - each set to c 1.
+    for (const QString& rate :
+         {QStringLiteral(R"x({"type": "transport", "D": "1e-9[m^2/s]", "velocity": "user", "ux": "1e-6[m/s]", "selection": {"all": true}},
+              {"type": "reaction", "R": "1[1/m]*(1e-6[mol/(m^2*s)] - tds.tfluxx)", "selection": {"all": true}})x"),
+          QStringLiteral(R"x({"type": "transport", "D": "1e-9[m^2/s]*(1 + tds.c/1[mol/m^3])", "selection": {"all": true}},
+              {"type": "reaction", "R": "1[mol/m^5]*(2e-9[m^2/s] - tds.D)", "selection": {"all": true}})x")}) {
+        const Run set = run(modelOf(model(rate)));
+        QVERIFY2(set.error.isEmpty(), qPrintable(set.error));
+        for (double x : {1.0, 5.0, 9.0})
+            QVERIFY2(near(at(set, QStringLiteral("tds.c"), {x, 1}), 1, 1e-6), qPrintable(QString::number(at(set, QStringLiteral("tds.c"), {x, 1}))));
+    }
     const Run fed = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "flux", "N0": "1e-6[mol/(m^2*s)]*(1 - tds.c/1[mol/m^3])", "selection": {"of": ["slab"], "side": "right"}})x"))));
     QVERIFY2(fed.error.isEmpty(), qPrintable(fed.error));
     QVERIFY2(near(at(fed, QStringLiteral("tds.c"), {3, 1}), 1, 1e-6), qPrintable(QString::number(at(fed, QStringLiteral("tds.c"), {3, 1}))));

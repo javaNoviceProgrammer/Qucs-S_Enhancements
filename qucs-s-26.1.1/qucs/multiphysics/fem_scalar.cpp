@@ -1575,15 +1575,18 @@ bool ScalarProblem::buildEquations(QString* error)
     }
     // A species' rate of its own c, in a domain or through a boundary's
     // flux, determines it there as a convective flux does (k (1 - c), say).
-    // Its c read elsewhere - a D(c), a velocity - does not, nor a rate of
-    // its gradient alone or of other fields: closed, those were singular
-    // to rounding.
+    // A rate of its other variables that carry c's value counts too - its
+    // total flux, u c; its D or velocity of c, read as tds.D, tds.ux -:
+    // Newton's derivative moves c in them as well. c read only by its D or
+    // its velocity does not, nor a rate of its gradient alone (nor of other
+    // fields): closed, those were singular to rounding.
     const Solution::Coefficients& coef = a_s.coefficients()[std::size_t(a_fi)];
     auto readsOwn = [this](const Expression& e) {
         if (!a_species || !e.isValid()) return false;
+        using K = Solution::VariableDef;
         for (int slot : e.variables()) {
-            const Solution::VariableDef& d = a_s.definitions()[std::size_t(slot)];
-            if (d.field == a_fi && d.kind == Solution::VariableDef::Value) return true;
+            const K& d = a_s.definitions()[std::size_t(slot)];
+            if (d.field == a_fi && d.kind != K::GradX && d.kind != K::GradY && d.kind != K::GradNorm) return true;
         }
         return false;
     };
