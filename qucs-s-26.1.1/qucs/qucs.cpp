@@ -629,11 +629,10 @@ std::pair<quint64, QString> QucsApp::drawingsOf(const QString &file, quint64 kno
       const quint64 revision = deck->view()->drawing().revision();
       return {revision, revision == known ? QString() : penSaid(qucs_s::markup::sentencesOf(deck->readDrawing(true), true), deck->penButton(), "show_pptx")};
     }
-    // A Word document's pages, read against their words. (No tool takes its
-    // pen up or down: the prompt's note is what Claude has.)
+    // A Word document's pages, read against their words.
     if (auto *word = dynamic_cast<DocxDoc *>(doc)) {
       const quint64 revision = word->view()->drawing().revision();
-      return {revision, revision == known ? QString() : word->drawingSentences()};
+      return {revision, revision == known ? QString() : penSaid(word->drawingSentences(), word->penButton(), "show_docx")};
     }
     // A picture's strokes: their gestures, boxes and points in its pixels -
     // nothing is known of what is under them.

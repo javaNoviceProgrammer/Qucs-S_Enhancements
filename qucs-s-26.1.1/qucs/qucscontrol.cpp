@@ -28,6 +28,8 @@
 #include "paintings/painting.h"
 #include "pptx.h"
 #include "pptxdoc.h"
+#include "docx.h"
+#include "docxdoc.h"
 #include "imagedoc.h"
 #include "layoutdoc.h"
 #include "multiphysicsdoc.h"
@@ -136,7 +138,7 @@ const char* const kTools = R"JSON([
  "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The document: its file or its tab's title; the one in front when not given"}, "pane": {"description": "A pane's number, or \"right\" or \"below\""}}, "required": ["pane"]}},
 {"name": "open_document",
  "description": "Opens a file in a Qucs-S tab, or brings it to the front if it is already open: a schematic (.sch), a symbol (.sym), a data display (.dpl), a netlist or any text file, or a PDF (shown in Qucs-S's own viewer, for example a datasheet or a report). A relative path is resolved against the open project's folder, otherwise the workspace folder; a bare file name finds an open document with that name. If a component line in a schematic has more values than its type has properties, the result says so: values are read in order, so one extra value shifts every value after it. A schematic whose dataset and data display are named after another file (copied outside Qucs-S) is pointed out: its runs and its diagrams would use that file; 'own_data_names' names them after this one.",
- "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The file"}, "own_data_names": {"type": "boolean", "description": "A schematic whose dataset and data display are named after another file (a copy made outside Qucs-S, which the answer points out): name them after this one, as the window offers when it opens such a file"}, "page": {"description": "A PDF: opened at this page - a number, a page's label, or an outline destination's title (as show_pdf); a presentation: at this slide - a number or a title (as show_pptx)"}, "find": {"type": "string", "description": "A PDF or a presentation: opened at the first hit of this text, every hit's page or slide returned (as show_pdf, show_pptx)"}}, "required": ["path"]}},
+ "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The file"}, "own_data_names": {"type": "boolean", "description": "A schematic whose dataset and data display are named after another file (a copy made outside Qucs-S, which the answer points out): name them after this one, as the window offers when it opens such a file"}, "page": {"description": "A PDF: opened at this page - a number, a page's label, or an outline destination's title (as show_pdf); a presentation: at this slide - a number or a title (as show_pptx); a Word document: at this page - a number or a heading (as show_docx)"}, "find": {"type": "string", "description": "A PDF, a presentation or a Word document: opened at the first hit of this text, every hit's page or slide returned (as show_pdf, show_pptx, show_docx)"}}, "required": ["path"]}},
 {"name": "new_document",
  "description": "Creates a new, untitled document and brings it to the front: a schematic or a text document. An untitled schematic nothing was done in (the one Qucs-S opens at start) is closed, so there is one \"untitled\" to name. With kind data_display it opens a schematic's data display instead (its .dpl file, created if it has none; 'path' is the schematic, the one in front if not given). A data display holds diagrams and paintings for a report and keeps the schematic itself clean; export_image can write a picture of it.",
  "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["schematic", "text", "data_display"], "description": "schematic (the default), text, or data_display: a schematic's data display (.dpl)"}, "path": {"type": "string", "description": "With data_display: the schematic whose data display opens; the one in front when not given"}}}},
@@ -299,9 +301,9 @@ const char* const kTools = R"JSON([
  "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The document: its file or its tab's title; the one in front when not given"}, "steps": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "How many changes to redo, 1 by default"},
    "to": {"type": "integer", "minimum": 0, "description": "A later step as undo_history lists them: the schematic (or a model) as it was after it"}}}},
 {"name": "screenshot",
- "description": "Takes a picture (PNG). 'diagram' (its number) or 'region' ([x1, y1, x2, y2] in schematic units) captures only that, as printed, to check a plot without the whole page. 'area' chooses what is captured: paper (or all, the default) is the whole schematic as it is printed and exported, on white paper in its print colors whatever the theme; screen (or visible) is the canvas exactly as the user sees it now, with the theme's colors (a dark canvas in the dark theme), its zoom and what is scrolled into view - use it to see what the user sees, especially for a problem with how something looks on screen; window is the whole Qucs-S window (panes, tabs, docks, status bar), plus each dialog open over it as a separate picture. For a text document, a PDF or a presentation, paper and screen show what its tab shows, and the answer says what is in view in the document's own measures - the pages or slides, each one's part in points, and the zoom - so that read_pdf or read_pptx can follow the same lines; for a PDF, 'page' and 'region' draw that page, or a part of it, from the file at a resolution to read it, the tab left as it is - for a presentation, 'slide' and 'region' a slide, or a part of it. Every picture's longer side is 1500 pixels at most; 'max_width', 'scale', 'gray' and 'format' make it smaller still, which costs fewer tokens.",
+ "description": "Takes a picture (PNG). 'diagram' (its number) or 'region' ([x1, y1, x2, y2] in schematic units) captures only that, as printed, to check a plot without the whole page. 'area' chooses what is captured: paper (or all, the default) is the whole schematic as it is printed and exported, on white paper in its print colors whatever the theme; screen (or visible) is the canvas exactly as the user sees it now, with the theme's colors (a dark canvas in the dark theme), its zoom and what is scrolled into view - use it to see what the user sees, especially for a problem with how something looks on screen; window is the whole Qucs-S window (panes, tabs, docks, status bar), plus each dialog open over it as a separate picture. For a text document, a PDF or a presentation, paper and screen show what its tab shows, and the answer says what is in view in the document's own measures - the pages or slides, each one's part in points, and the zoom - so that read_pdf or read_pptx can follow the same lines; for a PDF, 'page' and 'region' draw that page, or a part of it, from the file at a resolution to read it, the tab left as it is - for a presentation, 'slide' and 'region' a slide, or a part of it; for a Word document, 'page' and 'region' a page, or a part of it. Every picture's longer side is 1500 pixels at most; 'max_width', 'scale', 'gray' and 'format' make it smaller still, which costs fewer tokens.",
  "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The document: its file or its tab's title; the one in front when not given"}, "area": {"type": "string", "enum": ["paper", "screen", "window", "all", "visible"], "description": "paper (or all): the whole schematic as printed, the default; screen (or visible): the canvas as the user sees it; window: the whole Qucs-S window and its dialogs"},
-   "diagram": {"type": "integer", "description": "Only this diagram, by its number, as printed"}, "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "Only [x1, y1, x2, y2] of the schematic, as printed; of a PDF's page or a presentation's slide, in points from its top left or as fractions of it"}, "page": {"type": "integer", "minimum": 1, "description": "A PDF: this page (from 1) drawn, all of it or 'region' of it, without moving its tab"}, "slide": {"type": "integer", "minimum": 1, "description": "A presentation: this slide (from 1) drawn, all of it or 'region' of it, without moving its tab"},
+   "diagram": {"type": "integer", "description": "Only this diagram, by its number, as printed"}, "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "Only [x1, y1, x2, y2] of the schematic, as printed; of a PDF's page or a presentation's slide, in points from its top left or as fractions of it"}, "page": {"type": "integer", "minimum": 1, "description": "A PDF or a Word document: this page (from 1) drawn, all of it or 'region' of it, without moving its tab"}, "slide": {"type": "integer", "minimum": 1, "description": "A presentation: this slide (from 1) drawn, all of it or 'region' of it, without moving its tab"},
    "max_width": {"type": "integer", "minimum": 100, "maximum": 4000, "description": "The picture's longer side at most this many pixels (1500 unless given): a smaller one costs fewer tokens and is as readable for a whole page"},
    "scale": {"type": "number", "minimum": 0.05, "maximum": 4, "description": "The natural size times this (0.5: half as wide and high), instead of the 1500-pixel default; with 'max_width', cut to it after"},
    "gray": {"type": "boolean", "description": "In grey, not colour: smaller again, for text"},
@@ -792,8 +794,20 @@ const char* const kTools = R"JSON([
    "play": {"type": ["boolean", "string"], "description": "true: the slides played full screen from the one shown; \"first\": from the first; false: the slide show ended"},
    "reload": {"type": "boolean", "description": "Its file read again first (changed elsewhere)"}, "copy": {"type": "string", "enum": ["picture", "text"], "description": "The slide shown to the clipboard: a picture 1920 pixels wide, or its text with its notes"},
    "pen": {"type": "boolean", "description": "The user's pen taken up (true: a drag over a slide draws on it) or put down (false)"}, "drawings": {"type": "string", "enum": ["clear"], "description": "clear: what the pen drew on the slides taken away (the pen's Undo gives it back)"}}}},
+{"name": "read_docx",
+ "description": "Reads a Word document (.docx, .docm, .dotx, .dotm) - a report, a specification, a paper's draft - as Qucs-S lays it out in pages: each page's text line by line (a table's cells in order, a list's numbers), how many pictures it holds, its size where the pages differ; the headings with their levels and pages; what is not drawn as Word draws it (a chart, an EMF picture, text in columns). An open one is read as its tab shows it. 'path' is relative to the project, otherwise the workspace (the Word document in front if not given); 'pages' is [3, 4], \"2-5\" or 7 (all by default, 40,000 characters at most - the rest named); 'search' finds a word or value in the pages' text, the lines that have it. An open one's answer has 'its tab': the page shown, the zoom, the sidebar, the find bar, the pen. 'image' draws the pages too, as pictures (four at most; 'region' a part of each, sharp enough to read). show_docx drives its tab; screenshot with 'page' draws a page.",
+ "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The Word document, relative to the project (else the workspace), or its tab's title; the one in front when not given"}, "pages": {"description": "Which pages: [3, 4], \"2-5\" or 7; all by default"}, "search": {"type": "string", "description": "A word or value to find in the pages' text: the lines that have it"}, "image": {"type": "boolean", "description": "The pages drawn as pictures too (four at most)"}, "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "image: only [x1, y1, x2, y2] of each page, in points from its top left or as fractions of it"}}}},
+{"name": "show_docx",
+ "description": "Drives a Word document's tab as the user does - opened when it is not, brought to the front: 'page' a number (1 the first), a heading (or its start), or next, previous, first, last; 'find' text: the tab's find bar open with it, the first page with it from the one shown on (the pages with it returned), \"\" closes the bar; 'find_next' next or previous: the next page with it, or the one before; 'zoom' a percentage (150) or \"fit width\" / \"fit page\"; 'region' [x1, y1, x2, y2] of the page ('page''s, else the one shown) as large as the tab takes it (points from its top left, or fractions of it); 'sidebar' shows or hides the pages and headings; 'reload' reads its file again first; 'copy' picture or text puts the page shown on the clipboard. Done in that order, none of it when an argument is wrong. Returns what the tab shows then: the page and the heading it is under, the pages there are, the zoom, the sidebar, the find bar and its hits. screenshot takes a picture of the tab, or with 'page' of a page; get_ui and set_ui with area \"document\" use its bar. 'pen' takes the user's pen up (a drag over a page draws on it) or puts it down, 'drawings': \"clear\" takes away what it drew; the answer gives what the user drew, page by page (strokes, their box in points, their colours, the paragraphs, cells and pictures they mark), and screenshot's and read_docx's pictures show it.",
+ "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "The Word document, relative to the project (else the workspace), or its tab's title; the one in front when not given"},
+   "page": {"description": "A page's number (from 1), a heading (or its start), or next, previous, first, last"}, "find": {"type": "string", "description": "Text found in the pages' text, the find bar open with it: the pages with it returned, the first from the one shown on shown; \"\" closes the bar"},
+   "find_next": {"type": "string", "enum": ["next", "previous"], "description": "The next page with the find bar's text, or the one before (Return, Shift+Return in the bar)"},
+   "zoom": {"description": "A percentage (150) or \"fit width\" / \"fit page\""}, "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[x1, y1, x2, y2] of the page ('page''s, else the one shown), as large as the tab takes it: points from its top left, or fractions of it"},
+   "sidebar": {"type": "boolean", "description": "The pages' thumbnails and the headings shown (true) or hidden (false)"},
+   "reload": {"type": "boolean", "description": "Its file read again first (changed elsewhere)"}, "copy": {"type": "string", "enum": ["picture", "text"], "description": "The page shown to the clipboard: a picture at 150 dots an inch, or its text"},
+   "pen": {"type": "boolean", "description": "The user's pen taken up (true: a drag over a page draws on it) or put down (false)"}, "drawings": {"type": "string", "enum": ["clear"], "description": "clear: what the pen drew on the pages taken away (the pen's Undo gives it back)"}}}},
 {"name": "read_drawings",
- "description": "Reads what the user drew with the pen on open layouts, RF 2.5D and multiphysics models, presentations, schematics, data displays and pictures. Each stroke: where (a slide, a layout's cell, a schematic's page or symbol, a picture or its frame, a model), how it was drawn (a ring, a line, an arrow - its head in it, or a stroke of its own, its arrowhead - a corner, an L or V, a mark, a dot), its tool (pen or highlighter), colour and box, and what it marks. On a slide: the paragraphs, table cells, pictures, charts and shapes (or some of their words) a ring is round, a line underlines or strikes through, a highlighter or mark lies on, a line or arrow begins at and points at, a dot or corner's point is on. On a schematic: the components (by ref), wires (by ends), net labels and paintings, as on a slide; per diagram ('in diagrams'): the values it spans ('x', 'y'; across a stacked one's panes, 'panes'), the traces it is round or on, where it points ('at', 'nearest trace'). On a layout: the shapes by layer, the texts and the cells placed, of the layers shown to the depth drawn (far larger shapes apart, in 'over'); and what it is about: 'holds part of' (a ring: a large shape's vertices or edges inside), an arrow's 'tip', 'tail', 'comes from' and 'nearest its tip', 'follows' (a path or edge, and where it leaves it), 'polyline' (straight runs snapped to what is near or to round values). On a picture: an arrow's 'tip' and 'tail' (not what it shows). On a 2D multiphysics model: the domains, boundaries and points it is round, on, along or points at; a color map's value where it points, a ring's least and greatest. A 3D one's too, and its edges. Strokes keep their numbers; 'addressed' marks one dealt with. Its points simplified, in the part's measures. 'path' one document (its file or tab's title), else all drawn on. The show_ tools and fem_plot give them without points; a prompt brings what changed. send_input draws one as a mouse does ('target' layout, slide, picture or canvas, 'drag_through' its shape, the pen up).",
+ "description": "Reads what the user drew with the pen on layouts, RF 2.5D and multiphysics models, presentations, Word documents, schematics, data displays and pictures. Each stroke: where (a slide, a layout's cell, a schematic's page or symbol, a picture or its frame, a model), how it was drawn (a ring, a line, an arrow - its head in it, or a stroke of its own, its arrowhead - a corner, an L or V, a mark, a dot), its tool (pen or highlighter), colour and box, and what it marks. On a slide: the paragraphs, table cells, pictures, charts and shapes (or some of their words) a ring is round, a line underlines or strikes through, a highlighter or mark lies on, a line or arrow begins at and points at, a dot or corner's point is on. On a schematic: the components (by ref), wires (by ends), net labels and paintings, as on a slide; per diagram ('in diagrams'): the values it spans ('x', 'y'; across a stacked one's panes, 'panes'), the traces it is round or on, where it points ('at', 'nearest trace'). On a layout: the shapes by layer, the texts and the cells placed, of the layers shown to the depth drawn (far larger shapes apart, in 'over'); and what it is about: 'holds part of' (a ring: a large shape's vertices or edges inside), an arrow's 'tip', 'tail', 'comes from' and 'nearest its tip', 'follows' (a path or edge, and where it leaves it), 'polyline' (straight runs snapped to what is near or to round values). On a picture: an arrow's 'tip' and 'tail' (not what it shows). On a 2D multiphysics model: the domains, boundaries and points it is round, on, along or points at; a color map's value where it points, a ring's least and greatest. A 3D one's too, and its edges. Strokes keep their numbers; 'addressed' marks one dealt with. Its points simplified, in the part's measures. 'path' one document (its file or tab's title), else all drawn on. The show_ tools and fem_plot give them without points; a prompt brings what changed. send_input draws one as a mouse does ('target' layout, slide, picture or canvas, 'drag_through' its shape, the pen up).",
  "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "An open layout, RF 2.5D or 2D or 3D multiphysics model, presentation, schematic, data display or picture, its file or its tab's title; every one drawn on when not given"},
    "points": {"type": "boolean", "description": "Each stroke's points, simplified (true by default)"}}}},
 {"name": "show_schematic",
@@ -1260,6 +1274,8 @@ const struct {
     {"get_digitized", QT_TRANSLATE_NOOP("QucsControl", "read the plots digitized in a PDF in Qucs-S")},
     {"read_pptx", QT_TRANSLATE_NOOP("QucsControl", "read a presentation's slides in Qucs-S")},
     {"show_pptx", QT_TRANSLATE_NOOP("QucsControl", "drive a presentation's tab in Qucs-S")},
+    {"read_docx", QT_TRANSLATE_NOOP("QucsControl", "read a Word document's pages in Qucs-S")},
+    {"show_docx", QT_TRANSLATE_NOOP("QucsControl", "drive a Word document's tab in Qucs-S")},
     {"read_drawings", QT_TRANSLATE_NOOP("QucsControl", "read what was drawn with the pen in Qucs-S")},
     {"show_schematic", QT_TRANSLATE_NOOP("QucsControl", "drive a schematic's or data display's page and its pen in Qucs-S")},
     {"show_picture", QT_TRANSLATE_NOOP("QucsControl", "drive a picture's tab and its pen in Qucs-S")},
@@ -1358,7 +1374,7 @@ const struct {
 const char* const kReadOnly[] = {"get_state", "get_schematic", "screenshot", "list_component_types", "list_actions",
                                  "get_dialog", "show_document", "select", "zoom", "get_netlist", "get_dataset",
                                  "reload_data", "describe_component_type", "describe_format", "list_documents", "check_schematic",
-                                 "read_pdf", "find_plots", "get_digitized", "read_pptx", "read_drawings", "find_library_component", "describe_part", "undo_history", "describe_tool", "diff",
+                                 "read_pdf", "find_plots", "get_digitized", "read_pptx", "read_docx", "read_drawings", "find_library_component", "describe_part", "undo_history", "describe_tool", "diff",
                                  "get_text", "goto_line", "get_ui", "get_settings", "wait_for", "simulation_status", "read_help",
                                  "ngspice_commands", "list_libraries", "line_calc", "receiver_budget", "get_layout",
                                  "find_shapes", "find_placements", "route_report", "list_background_jobs", "get_background_job", "git_status", "git_diff", "git_log", "git_show", "git_blame",
@@ -1370,7 +1386,7 @@ const char* const kReadOnly[] = {"get_state", "get_schematic", "screenshot", "li
 const char* const kAdditive[] = {"add_component", "add_wire", "connect", "set_label", "add_diagram", "add_trace", "add_marker",
                                  "add_painting", "add_analysis", "new_document", "open_document", "new_project", "open_project",
                                  "simulate", "synthesize_filter", "synthesize_attenuator", "synthesize_matching", "synthesize_power_combiner",
-                                 "show_layout", "show_pdf", "digitize_plot", "show_pptx", "show_schematic", "show_picture", "git_init", "git_clone"};
+                                 "show_layout", "show_pdf", "digitize_plot", "show_pptx", "show_docx", "show_schematic", "show_picture", "git_init", "git_clone"};
 
 // Each tool's description in the tool list: a summary (the list is in
 // every turn); describe_tool gives the whole of it.
@@ -1471,6 +1487,8 @@ const struct {
     {"show_pdf", QT_TRANSLATE_NOOP("QucsControl", "Shows a PDF in its tab at a page, an outline's destination, the hits of a search, a zoom or a region of a page.")},
     {"read_pptx", QT_TRANSLATE_NOOP("QucsControl", "Reads a PowerPoint presentation's slides - titles, text, tables' rows, notes, what is not drawn - and draws them with 'image'.")},
     {"show_pptx", QT_TRANSLATE_NOOP("QucsControl", "Drives a presentation's tab: a slide (next, previous, by title), its find bar, the zoom or a region, its panes; plays it full screen and steps the show; reloads; copies a slide.")},
+    {"read_docx", QT_TRANSLATE_NOOP("QucsControl", "Reads a Word document's pages - text line by line, headings and their pages, pictures, what is not drawn - and draws them with 'image'.")},
+    {"show_docx", QT_TRANSLATE_NOOP("QucsControl", "Drives a Word document's tab: a page (next, previous, by heading), its find bar, the zoom or a region, its sidebar; reloads; copies a page; takes up the pen.")},
     {"read_drawings", QT_TRANSLATE_NOOP("QucsControl", "Reads what the user drew with the pen on open layouts, slides, data displays, pictures and 2D and 3D multiphysics models - each stroke's gesture, what it marks, its points - without a picture.")},
     {"show_schematic", QT_TRANSLATE_NOOP("QucsControl", "Drives a schematic's or data display's page (.sch, .dpl): takes the user's pen up or puts it down, clears or marks its strokes; returns its diagrams and traces and what the pen drew, read against its components, wires, labels and diagrams.")},
     {"show_picture", QT_TRANSLATE_NOOP("QucsControl", "Drives a picture's tab (PNG, JPEG, SVG...): takes the user's pen up or puts it down, clears or marks its strokes; returns its size, frame, zoom and turns, and what the pen drew, in its pixels.")},
@@ -1537,6 +1555,8 @@ const char* const kRf[] = {"rf25_solve", "rf25_edit", "rf25_draw", "rf25_inducta
 const char* const kPdf[] = {"read_pdf", "show_pdf", "digitize_plot"};
 // A presentation's, where one is open.
 const char* const kPptx[] = {"read_pptx", "show_pptx"};
+// A Word document's, where one is open.
+const char* const kDocx[] = {"read_docx", "show_docx"};
 const struct {
     const char* tool;
     const char* hint;
@@ -1699,6 +1719,8 @@ const struct {
     {"get_digitized", "pdf plot digitized digitizer points kept saved read what the user marked curve data"},
     {"read_pptx", "powerpoint pptx presentation slides deck talk notes text read"},
     {"show_pptx", "powerpoint pptx presentation slide show play deck go to next previous find zoom region notes thumbnails reload copy clipboard"},
+    {"read_docx", "word docx document report specification pages headings outline text read"},
+    {"show_docx", "word docx document page go to next previous heading find zoom fit width page region sidebar reload copy clipboard pen"},
     {"read_drawings", "pen drawing drawn draw marks markup annotation ink highlighter circle ring arrow underline sketch layout slide data display dpl plot picture image multiphysics fem model user"},
     {"show_schematic", "schematic sch data display dpl page plot diagram pen marker draw drawing markup annotation highlighter toolbar ink circle trace component wire symbol user"},
     {"show_picture", "picture image png jpeg jpg gif svg photo plot viewer tab pen marker draw drawing markup annotation highlighter ink circle arrow frame zoom user"},
@@ -4188,7 +4210,7 @@ QSet<QString> QucsControl::inEveryTurn() const
 {
     QSet<QString> out;
     for (const char* t : kCore) out << QString::fromLatin1(t);
-    bool model = false, parts = false, pdf = false, deck = false, page = false, rf = false, schematic = false, other = false;
+    bool model = false, parts = false, pdf = false, deck = false, word = false, page = false, rf = false, schematic = false, other = false;
     for (QucsDoc* doc : a_app->allDocuments()) {
         QWidget* w = QucsApp::documentWidget(doc);
         // (A data display, or a schematic the pen is up on or drew on.)
@@ -4201,6 +4223,7 @@ QSet<QString> QucsControl::inEveryTurn() const
         model = model || QucsApp::isMultiphysicsDocument(w);
         pdf = pdf || QucsApp::isPdfDocument(w);
         deck = deck || QucsApp::isPresentationDocument(w);
+        word = word || QucsApp::isWordDocument(w);
         rf = rf || QucsApp::isRf25Document(w);
         other = other || QucsApp::isLayoutDocument(w);
     }
@@ -4208,6 +4231,8 @@ QSet<QString> QucsControl::inEveryTurn() const
         for (const char* t : kPdf) out << QString::fromLatin1(t);
     if (deck)
         for (const char* t : kPptx) out << QString::fromLatin1(t);
+    if (word)
+        for (const char* t : kDocx) out << QString::fromLatin1(t);
     if (page) out << QStringLiteral("show_schematic");
     // (While something is drawn on with the pen: its reading. A picture's
     //  tab has no tool of its own but show_picture: in every turn while its
@@ -4222,10 +4247,12 @@ QSet<QString> QucsControl::inEveryTurn() const
     for (QucsDoc* doc : a_app->allDocuments()) {
         auto* layout = qobject_cast<LayoutDoc*>(QucsApp::documentWidget(doc));
         auto* drawn = dynamic_cast<PptxDoc*>(doc);
+        auto* word = dynamic_cast<DocxDoc*>(doc);
         auto* sch = dynamic_cast<Schematic*>(doc);
         auto* picture = dynamic_cast<ImageDoc*>(doc);
         auto* fem = dynamic_cast<MultiphysicsDoc*>(doc);   // (its pen's tool, fem_plot, is a model's: kModel)
         if ((layout != nullptr && !layout->view()->drawing().isEmpty()) || (drawn != nullptr && !drawn->view()->drawing().isEmpty())
+            || (word != nullptr && !word->view()->drawing().isEmpty())
             || (sch != nullptr && !sch->penDrawing().isEmpty()) || (picture != nullptr && !picture->view()->drawing().isEmpty())
             || (fem != nullptr && !fem->view()->drawing().isEmpty())) {
             out << QStringLiteral("read_drawings");
@@ -4242,7 +4269,7 @@ QSet<QString> QucsControl::inEveryTurn() const
     // A schematic's tools where one is open, or where nothing of another kind
     // is (a session's first prompt before anything is open); its wiring where
     // one has parts, or nothing of another kind is open.
-    other = other || model || rf || pdf || deck;
+    other = other || model || rf || pdf || deck || word;
     if (schematic || !other)
         for (const char* t : kSchematic) out << QString::fromLatin1(t);
     if (parts || !other)
@@ -4332,7 +4359,7 @@ namespace {
 // docks, raw input, consoles), changes the settings, git, scripts, the
 // Verilog-A compiler. A tool not named here is checked as before.
 const char* const kAutonomous[] = {
-    "move_to_pane", "open_document", "new_document", "save_document", "close_document", "show_layout", "show_pdf", "digitize_plot", "show_pptx", "show_schematic", "show_picture", "show_background_jobs",
+    "move_to_pane", "open_document", "new_document", "save_document", "close_document", "show_layout", "show_pdf", "digitize_plot", "show_pptx", "show_docx", "show_schematic", "show_picture", "show_background_jobs",
     "set_schematic", "add_component", "edit_component", "replace_component", "delete", "move", "arrange", "connect",
     "add_wire", "set_label", "rename_net", "add_analysis", "create_subcircuit", "make_symbol", "set_subcircuit_parameters",
     "add_painting", "edit_painting", "add_diagram", "edit_diagram", "add_trace", "edit_trace", "add_marker",
@@ -4543,6 +4570,7 @@ QString QucsControl::subjectOf(const QString& tool, const QJsonObject& a) const
         else if (tool == QLatin1String("goto_line")) subject += tr(", line %1").arg(a.value(QLatin1String("line")).toInt());
     } else if (tool == QLatin1String("read_pdf")) subject = s("search").isEmpty() ? s("path") : tr("%1 in %2").arg(s("search"), s("path"));
     else if (tool == QLatin1String("read_pptx")) subject = s("search").isEmpty() ? s("path") : tr("%1 in %2").arg(s("search"), s("path"));
+    else if (tool == QLatin1String("read_docx")) subject = s("search").isEmpty() ? s("path") : tr("%1 in %2").arg(s("search"), s("path"));
     else if (tool == QLatin1String("read_drawings")) subject = s("path").isEmpty() ? tr("the pen's drawings") : tr("the pen's drawings on %1").arg(s("path"));
     else if (tool == QLatin1String("show_schematic"))
         subject = (s("path").isEmpty() ? tr("the schematic in front") : s("path"))
@@ -4558,6 +4586,12 @@ QString QucsControl::subjectOf(const QString& tool, const QJsonObject& a) const
                   + (s("find").isEmpty() ? (a.value(QLatin1String("slide")).isUndefined() ? QString() : tr(", slide %1").arg(a.value(QLatin1String("slide")).toVariant().toString()))
                                          : tr(", %1").arg(s("find")))
                   + (s("copy").isEmpty() ? QString() : tr(", its slide copied as %1").arg(s("copy")))
+                  + (a.value(QLatin1String("reload")).toBool() ? tr(", read again") : QString());
+    else if (tool == QLatin1String("show_docx"))
+        subject = (s("path").isEmpty() ? tr("the Word document in front") : s("path"))
+                  + (s("find").isEmpty() ? (a.value(QLatin1String("page")).isUndefined() ? QString() : tr(", page %1").arg(a.value(QLatin1String("page")).toVariant().toString()))
+                                         : tr(", %1").arg(s("find")))
+                  + (s("copy").isEmpty() ? QString() : tr(", its page copied as %1").arg(s("copy")))
                   + (a.value(QLatin1String("reload")).toBool() ? tr(", read again") : QString());
     else if (tool == QLatin1String("show_pdf"))
         subject = (s("path").isEmpty() ? tr("the PDF in front") : s("path"))
@@ -4650,7 +4684,7 @@ QString QucsControl::instructions() const
         "write the library's own file), and taken away with its model when no "
         "schematic uses the device; a part named by its library's name is taken from the first library of that name that "
         "has the part (of two that have it, the one the project linked its Verilog-A from: check_schematic warns which); "
-        "read_pdf reads a datasheet's text; digitize_plot reads the numbers off a plot in a PDF in one call (find_plots lists a document's plots, get_digitized what is kept with it): use it rather than reading values off a picture by eye; read_pptx a presentation's slides and notes (show_pptx drives its tab and plays them; export_image writes slides as pictures or a PDF); fem_describe, fem_model, fem_edit, fem_solve, fem_evaluate, fem_plot and fem_export "
+        "read_pdf reads a datasheet's text; digitize_plot reads the numbers off a plot in a PDF in one call (find_plots lists a document's plots, get_digitized what is kept with it): use it rather than reading values off a picture by eye; read_pptx a presentation's slides and notes (show_pptx drives its tab and plays them; export_image writes slides as pictures or a PDF); read_docx a Word document's pages and headings (show_docx drives its tab); fem_describe, fem_model, fem_edit, fem_solve, fem_evaluate, fem_plot and fem_export "
         "read, make, change, solve, show and export a 2D multiphysics model (.qfem: electrostatics, currents, heat at rest or in "
         "time, solid mechanics, laminar flow - fans by their curves, the heat it carries -, magnetic fields at rest - B-H curves - "
         "or in frequency - eddy currents -, waveguides' modes "
@@ -5582,7 +5616,7 @@ QJsonObject QucsControl::call(const QString& tool, const QJsonObject& args, cons
         QStringLiteral("list_component_types"), QStringLiteral("list_actions"), QStringLiteral("get_dialog"),
         QStringLiteral("set_dialog"), QStringLiteral("get_netlist"), QStringLiteral("get_dataset"), QStringLiteral("get_ui"),
         QStringLiteral("describe_component_type"), QStringLiteral("describe_format"), QStringLiteral("batch"),
-        QStringLiteral("list_documents"), QStringLiteral("check_schematic"), QStringLiteral("read_pdf"), QStringLiteral("find_plots"), QStringLiteral("get_digitized"), QStringLiteral("read_pptx"), QStringLiteral("read_drawings"), QStringLiteral("get_text"),
+        QStringLiteral("list_documents"), QStringLiteral("check_schematic"), QStringLiteral("read_pdf"), QStringLiteral("find_plots"), QStringLiteral("get_digitized"), QStringLiteral("read_pptx"), QStringLiteral("read_docx"), QStringLiteral("read_drawings"), QStringLiteral("get_text"),
         QStringLiteral("find_library_component"), QStringLiteral("describe_part"), QStringLiteral("undo_history"),
         QStringLiteral("ngspice_commands"), QStringLiteral("wait_for"), QStringLiteral("simulation_status"), QStringLiteral("read_help"),
         QStringLiteral("list_libraries"), QStringLiteral("get_layout"), QStringLiteral("find_shapes"), QStringLiteral("find_placements"), QStringLiteral("route_report"),
@@ -5750,6 +5784,8 @@ QJsonObject QucsControl::call(const QString& tool, const QJsonObject& args, cons
     if (tool == QLatin1String("get_digitized")) return getDigitized(args);
     if (tool == QLatin1String("read_pptx")) return readPptx(args);
     if (tool == QLatin1String("show_pptx")) return showPptx(args);
+    if (tool == QLatin1String("read_docx")) return readDocx(args);
+    if (tool == QLatin1String("show_docx")) return showDocx(args);
     if (tool == QLatin1String("show_schematic")) return showSchematic(args);
     if (tool == QLatin1String("show_picture")) return showPicture(args);
     if (tool == QLatin1String("read_drawings")) return readDrawings(args);
@@ -6308,6 +6344,7 @@ QJsonObject QucsControl::getState(const QJsonObject& args)
         if (every.contains(QStringLiteral("connect"))) tiers << tr("the wiring");
         if (every.contains(QStringLiteral("read_pdf"))) tiers << tr("a PDF's");
         if (every.contains(QStringLiteral("read_pptx"))) tiers << tr("a presentation's");
+        if (every.contains(QStringLiteral("read_docx"))) tiers << tr("a Word document's");
         state.insert(QStringLiteral("tools in every turn"), tr("%1 - as a session starting now has them").arg(tiers.join(QStringLiteral(", "))));
     }
     // Every project of the workspace: one is open at a time ('project').
@@ -6404,6 +6441,27 @@ QJsonObject QucsControl::openDocument(const QJsonObject& args)
             text += QLatin1Char(' ') + (slides.isEmpty() ? tr("%1 is not in its slides' text or notes.").arg(args.value(QLatin1String("find")).toString())
                                                          : tr("%1: on slides %2 - the first from it shown, the find bar open.")
                                                                .arg(args.value(QLatin1String("find")).toString(), slides.join(QStringLiteral(", "))));
+        }
+    }
+    // A Word document opened at a page, or at a text's first hit.
+    if (auto* word = dynamic_cast<DocxDoc*>(doc); word != nullptr && (args.contains(QLatin1String("page")) || args.contains(QLatin1String("find")))) {
+        QJsonObject view, at;
+        if (args.contains(QLatin1String("page"))) view.insert(QStringLiteral("page"), args.value(QLatin1String("page")));
+        if (args.contains(QLatin1String("find"))) view.insert(QStringLiteral("find"), args.value(QLatin1String("find")));
+        QString why;
+        // (Open whatever 'page' said: a page it has not is said with the
+        //  rest.)
+        const bool went = viewDocx(word, view, &at, &why);
+        if (!went) text += QLatin1Char(' ') + why;
+        else
+            text += QLatin1Char(' ')
+                    + tr("At page %1 of %2.").arg(at.value(QStringLiteral("page shown")).toInt()).arg(at.value(QStringLiteral("pages in all")).toInt());
+        if (went && args.contains(QLatin1String("find"))) {
+            QStringList pages;
+            for (const QJsonValue& v : at.value(QStringLiteral("hits")).toArray()) pages << QString::number(v.toObject().value(QStringLiteral("page")).toInt());
+            text += QLatin1Char(' ') + (pages.isEmpty() ? tr("%1 is not in its pages' text.").arg(args.value(QLatin1String("find")).toString())
+                                                        : tr("%1: on pages %2 - the first from it shown, the find bar open.")
+                                                              .arg(args.value(QLatin1String("find")).toString(), pages.join(QStringLiteral(", "))));
         }
     }
     // (What the window says in a box - which would wait for no one here.)
@@ -11921,6 +11979,32 @@ QString QucsControl::shownInView(QucsDoc* doc) const
             .arg(qRound(zoom * 100)).arg(slides.join(QStringLiteral("; ")))
             .arg(deck->slideCount());
     }
+    if (auto* word = dynamic_cast<DocxDoc*>(doc); word != nullptr && word->document() && word->view() != nullptr) {
+        qucs_s::docx::PageView* view = word->view();
+        const QRect seen = view->viewport()->rect();
+        const qreal zoom = view->zoom();
+        if (!(zoom > 0)) return {};
+        QStringList pages;
+        for (int step : {0, 1}) {
+            for (int page = view->currentPage() + (step == 0 ? 0 : -1); page >= 0 && page < word->pageCount(); page += step == 0 ? 1 : -1) {
+                const QRect where = view->pageRect(page);
+                const QRect part = where.intersected(seen);
+                if (part.isEmpty()) break;
+                const QSizeF size = word->document()->pageSize(page);
+                const QRectF of(QPointF((part.left() - where.left()) / zoom, (part.top() - where.top()) / zoom),
+                                QSizeF(part.width() / zoom, part.height() / zoom));
+                const QString said = of.contains(QRectF(QPointF(0, 0), size).adjusted(0.5, 0.5, -0.5, -0.5))
+                                         ? tr("page %1 whole").arg(page + 1)
+                                         : tr("page %1, %2 of its %3 x %4").arg(page + 1).arg(points(of)).arg(size.width(), 0, 'f', 0).arg(size.height(), 0, 'f', 0);
+                if (step == 0) pages << said;
+                else pages.prepend(said);
+            }
+        }
+        if (pages.isEmpty()) return {};
+        return tr("In view at %1 %: %2 (of %3). read_docx reads the same pages; screenshot with 'page' draws one sharper.")
+            .arg(qRound(zoom * 100)).arg(pages.join(QStringLiteral("; ")))
+            .arg(word->pageCount());
+    }
     if (auto* text = dynamic_cast<TextDoc*>(doc); text != nullptr) {
         const QTextCursor top = text->cursorForPosition(QPoint(0, 0));
         const QTextCursor bottom = text->cursorForPosition(QPoint(0, text->viewport()->height() - 1));
@@ -11989,6 +12073,10 @@ QJsonObject QucsControl::screenshot(const QJsonObject& args)
     if (auto* deck = dynamic_cast<PptxDoc*>(doc); deck != nullptr && (args.contains(QLatin1String("slide")) || args.contains(QLatin1String("region"))))
         return slidePicture(deck, args);
     if (args.contains(QLatin1String("slide"))) return errorResult(tr("%1 is not a presentation: 'slide' is of a presentation.").arg(titleOf(doc)));
+    // A Word document's page, or a region of it: drawn from the document,
+    // its tab left as it is.
+    if (auto* word = dynamic_cast<DocxDoc*>(doc); word != nullptr && (args.contains(QLatin1String("page")) || args.contains(QLatin1String("region"))))
+        return wordPagePicture(word, args);
 #ifdef QUCS_HAVE_QTPDF
     // A PDF's page, or a region of it: drawn from the file, its tab left as
     // it is.

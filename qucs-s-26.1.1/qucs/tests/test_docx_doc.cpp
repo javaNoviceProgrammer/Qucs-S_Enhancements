@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QImageWriter>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
@@ -34,6 +35,7 @@
 #include "misc.h"
 #include "module.h"
 #include "qucs.h"
+#include "qucscontrol.h"
 #include "settings.h"
 #include "zipfile.h"
 #include "extsimkernels/spicecompat.h"
@@ -933,6 +935,159 @@ private slots:
         doc->setName(copy);
         QCOMPARE(doc->save(), 0);
         QCOMPARE(readFile(copy), readFile(file));
+    }
+
+    // For Claude: read_docx reads a document (open or not) - its pages'
+    // text, headings, pictures, what is not drawn; finds in its text; draws
+    // pages; refuses what is no Word document. show_docx opens it at a page
+    // (by number, heading or step), a search's hit, a zoom or a region,
+    // its sidebar, the pen. screenshot draws a page, open_document opens at
+    // one, read_drawings reads the pen's strokes. Its tools in every turn
+    // while one is open.
+    void claudesTools()
+    {
+        QucsApp app(false);
+        MainGuard guard(&app);
+        app.resize(1100, 800);
+        app.show();
+        auto* control = app.findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        const auto call = [control](const QString& tool, const QJsonObject& args) { return control->callNow(tool, args, 30000); };
+        const auto json = [](const QJsonObject& r) { return QJsonDocument::fromJson(QucsControl::textOf(r).section(QLatin1Char('\n'), 0, 0).toUtf8()).object(); };
+        const auto failed = [](const QJsonObject& r) { return r.value("isError").toBool(); };
+        const auto picture = [](const QJsonObject& r) {
+            for (const QJsonValue& v : r.value("content").toArray())
+                if (v.toObject().value("type").toString() == "image")
+                    return QImage::fromData(QByteArray::fromBase64(v.toObject().value("data").toString().toLatin1()), "PNG");
+            return QImage();
+        };
+        // Three pages under their headings; a picture on the second.
+        Docx d;
+        d.title = QStringLiteral("The report");
+        const char* const headings[] = {"Introduction", "Measured results", "Discussion"};
+        for (int i = 0; i < 3; ++i)
+            d.body += para(QString::fromLatin1(headings[i]), i == 0 ? QByteArray("<w:pStyle w:val=\"Heading1\"/>")
+                                                                    : QByteArray("<w:pStyle w:val=\"Heading1\"/><w:pageBreakBefore/>"))
+                      + para(i == 1 ? QStringLiteral("The loss is 3 dB at the band's edge.") : QStringLiteral("Some text on page %1.").arg(i + 1))
+                      + (i == 1 ? para(pictureRun("rIdPic", 100, 50)) : QByteArray());
+        d.rels = rel("rIdPic", "image", "media/image1.png");
+        d.extra << zip::Entry{QStringLiteral("word/media/image1.png"), png(Qt::red, QSize(20, 10))};
+        const QString file = dir.filePath("workspace/claude.docx");
+        QVERIFY(writeFile(file, d.build()));
+        // Not open: read from its file.
+        QJsonObject r = call("read_docx", {{"path", "claude.docx"}});
+        QVERIFY2(!failed(r), qPrintable(QucsControl::textOf(r)));
+        QJsonObject o = json(r);
+        QCOMPARE(o.value("pages in all").toInt(), 3);
+        QCOMPARE(o.value("title").toString(), QStringLiteral("The report"));
+        QCOMPARE(o.value("page size").toString(), QStringLiteral("612 x 792 points"));
+        QVERIFY(!o.contains("its tab"));
+        const QJsonArray outline = o.value("headings").toArray();
+        QCOMPARE(outline.size(), 3);
+        QCOMPARE(outline.at(1).toObject().value("text").toString(), QStringLiteral("Measured results"));
+        QCOMPARE(outline.at(1).toObject().value("page").toInt(), 2);
+        QCOMPARE(outline.at(1).toObject().value("level").toInt(), 1);
+        const QJsonArray pages = o.value("pages").toArray();
+        QCOMPARE(pages.size(), 3);
+        QVERIFY(pages.at(1).toObject().value("text").toString().contains("3 dB"));
+        QCOMPARE(pages.at(1).toObject().value("pictures").toInt(), 1);
+        QVERIFY(!pages.at(0).toObject().contains("pictures"));
+        // Found: the lines with it; some pages; drawn.
+        o = json(call("read_docx", {{"path", "claude.docx"}, {"search", "3 DB"}}));
+        QCOMPARE(o.value("found").toArray().size(), 1);
+        QCOMPARE(o.value("found").toArray().at(0).toObject().value("page").toInt(), 2);
+        QVERIFY(json(call("read_docx", {{"path", "claude.docx"}, {"search", "nowhere"}})).value("note").toString().contains("Not found"));
+        o = json(call("read_docx", {{"path", "claude.docx"}, {"pages", "2-9"}}));
+        QCOMPARE(o.value("pages").toArray().size(), 2);
+        QCOMPARE(o.value("pages").toArray().at(0).toObject().value("page").toInt(), 2);
+        r = call("read_docx", {{"path", "claude.docx"}, {"pages", 2}, {"image", true}});
+        QImage drawn = picture(r);
+        QVERIFY(!drawn.isNull());
+        QVERIFY(std::abs(double(drawn.width()) / drawn.height() - 612.0 / 792) < 0.02);
+        r = call("read_docx", {{"path", "claude.docx"}, {"pages", 1}, {"image", true}, {"region", QJsonArray{0, 0, 1, 0.5}}});
+        drawn = picture(r);
+        QVERIFY(!drawn.isNull() && drawn.width() > drawn.height());
+        // Refused: no such page, no such file, no Word document, none named.
+        QVERIFY(failed(call("read_docx", {{"path", "claude.docx"}, {"pages", 9}})));
+        QVERIFY(QucsControl::textOf(call("read_docx", {{"path", "missing.docx"}})).contains("There is no file"));
+        QVERIFY(writeFile(dir.filePath("workspace/notes.txt"), "text"));
+        QVERIFY(QucsControl::textOf(call("read_docx", {{"path", "notes.txt"}})).contains("is no Word document"));
+        QVERIFY(QucsControl::textOf(call("read_docx", {})).contains("Which Word document?"));
+        QVERIFY(!control->inEveryTurn().contains("read_docx"));
+        // Opened at page 2, then driven.
+        o = json(call("show_docx", {{"path", "claude.docx"}, {"page", 2}}));
+        auto* doc = qobject_cast<DocxDoc*>(app.DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        QCOMPARE(o.value("pages in all").toInt(), 3);
+        QCOMPARE(o.value("page shown").toInt(), 2);
+        QCOMPARE(o.value("under the heading").toString(), QStringLiteral("Measured results"));
+        QCOMPARE(doc->currentPage(), 1);
+        QCOMPARE(json(call("show_docx", {{"page", "next"}})).value("page shown").toInt(), 3);
+        QVERIFY(json(call("show_docx", {{"page", "next"}})).value("done").toString().contains("Already the last page"));
+        QCOMPARE(json(call("show_docx", {{"page", "first"}})).value("page shown").toInt(), 1);
+        QCOMPARE(json(call("show_docx", {{"page", "Discussion"}})).value("page shown").toInt(), 3);
+        QCOMPARE(json(call("show_docx", {{"page", "results"}})).value("page shown").toInt(), 2);
+        QVERIFY(QucsControl::textOf(call("show_docx", {{"page", "Nowhere"}})).contains("No heading is Nowhere"));
+        QVERIFY(failed(call("show_docx", {{"page", 7}})));
+        QVERIFY(failed(call("show_docx", {{"zoom", "sideways"}})));
+        QCOMPARE(doc->currentPage(), 1);   // (nothing done when an argument is wrong)
+        // Found: the pages with it, the bar open; on to the next.
+        o = json(call("show_docx", {{"page", 1}, {"find", "page"}}));
+        QCOMPARE(o.value("hits").toArray().size(), 2);
+        QCOMPARE(o.value("find bar").toObject().value("pages with it").toArray(), (QJsonArray{1, 3}));
+        QVERIFY(doc->findShown());
+        QCOMPARE(json(call("show_docx", {{"find_next", "next"}})).value("page shown").toInt(), 3);
+        call("show_docx", {{"find", ""}});
+        QVERIFY(!doc->findShown());
+        QVERIFY(failed(call("show_docx", {{"find_next", "next"}})));
+        // The zoom, a region, the sidebar, the page's text copied.
+        QCOMPARE(json(call("show_docx", {{"zoom", "fit page"}})).value("zoom").toString(), QStringLiteral("fit page"));
+        QCOMPARE(json(call("show_docx", {{"zoom", 150}})).value("zoom").toString(), QStringLiteral("150%"));
+        o = json(call("show_docx", {{"page", 2}, {"region", QJsonArray{0, 0, 0.5, 0.25}}}));
+        QVERIFY(o.value("done").toString().contains("Page 2"));
+        QVERIFY(doc->view()->zoom() > 1.5);
+        QCOMPARE(json(call("show_docx", {{"sidebar", false}})).value("sidebar shown").toBool(), false);
+        QVERIFY(!doc->sidebarShown());
+        call("show_docx", {{"page", 2}, {"copy", "text"}});
+        QVERIFY(QApplication::clipboard()->text().contains("3 dB"));
+        // Open: read as its tab shows it; its tools in every turn.
+        o = json(call("read_docx", {}));
+        QCOMPARE(o.value("its tab").toObject().value("page shown").toInt(), 2);
+        QVERIFY(control->inEveryTurn().contains("read_docx") && control->inEveryTurn().contains("show_docx"));
+        QVERIFY(control->readOnlyTools().contains("read_docx"));
+        QVERIFY(control->autonomousTools().contains("show_docx"));
+        // A page drawn by screenshot, its tab left as it is; a region.
+        r = call("screenshot", {{"path", file}, {"page", 3}});
+        QVERIFY2(!failed(r), qPrintable(QucsControl::textOf(r)));
+        QVERIFY(!picture(r).isNull());
+        QVERIFY(QucsControl::textOf(r).contains("page 3 of 3"));
+        QCOMPARE(doc->currentPage(), 1);
+        QVERIFY(failed(call("screenshot", {{"path", file}, {"page", 4}})));
+        // The pen: taken up, a stroke read, cleared.
+        o = json(call("show_docx", {{"pen", true}}));
+        QVERIFY(doc->view()->penActive());
+        QVERIFY(o.value("pen").toString().contains("taken up"));
+        markup::Stroke stroke;
+        stroke.on = docx::PageView::partOf(1);
+        stroke.points = QPolygonF{QPointF(80, 120), QPointF(300, 122)};
+        stroke.color = Qt::red;
+        stroke.width = 2;
+        doc->view()->addStroke(stroke);
+        o = json(call("read_drawings", {{"path", file}}));
+        const QJsonObject one = o.value("documents").toArray().at(0).toObject();
+        QCOMPARE(one.value("measures").toString(), QStringLiteral("points from the page's top left"));
+        QCOMPARE(one.value("strokes").toArray().size(), 1);
+        QCOMPARE(one.value("strokes").toArray().at(0).toObject().value("page").toInt(), 2);
+        QVERIFY(json(call("show_docx", {})).contains("drawings"));
+        o = json(call("show_docx", {{"pen", false}, {"drawings", "clear"}}));
+        QVERIFY(!doc->view()->penActive());
+        QVERIFY(doc->view()->drawing().isEmpty());
+        // Opened at a page by open_document.
+        app.closeAllFiles();
+        QVERIFY(!control->inEveryTurn().contains("read_docx"));
+        r = call("open_document", {{"path", file}, {"page", "Discussion"}});
+        QVERIFY2(QucsControl::textOf(r).contains("At page 3 of 3"), qPrintable(QucsControl::textOf(r)));
+        app.closeAllFiles();
     }
 
     // The pen: drawn on a page, where it was drawn, read against the words

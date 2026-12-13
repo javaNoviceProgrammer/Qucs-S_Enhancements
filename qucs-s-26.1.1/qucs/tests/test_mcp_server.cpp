@@ -429,9 +429,22 @@ private slots:
             QFile f(dir.filePath("alone.pptx"));
             QVERIFY(f.open(QIODevice::WriteOnly) && f.write(deck) == deck.size());
         }
+        {
+            const QByteArray word = qucs_s::zip::write(QList<qucs_s::zip::Entry>{
+                {"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                                        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument."
+                                        "wordprocessingml.document.main+xml\"/></Types>"},
+                {"_rels/.rels", "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                                "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+                                "officeDocument\" Target=\"word/document.xml\"/></Relationships>"},
+                {"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+                                      "<w:body><w:p><w:r><w:t>a page</w:t></w:r></w:p></w:body></w:document>"}});
+            QFile f(dir.filePath("alone.docx"));
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(word) == word.size());
+        }
         QFile::remove(dir.filePath("alone.oas"));
         QVERIFY(QFile::copy(QStringLiteral(QUCS_TEST_DATA "/klayout_sample.oas"), dir.filePath("alone.oas")));
-        const QList<QPair<QString, const char*>> kinds{{"alone.pdf", "read_pdf"}, {"alone.pptx", "read_pptx"}, {"alone.oas", nullptr}};
+        const QList<QPair<QString, const char*>> kinds{{"alone.pdf", "read_pdf"}, {"alone.pptx", "read_pptx"}, {"alone.docx", "read_docx"}, {"alone.oas", nullptr}};
         for (const auto& [file, own] : kinds) {
             const QJsonObject opened = callTool("open_document", {{"path", dir.filePath(file)}});
             QVERIFY2(!opened.value("isError").toBool(), qPrintable(QJsonDocument(opened).toJson()));

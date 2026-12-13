@@ -45,9 +45,13 @@ class MultiphysicsDoc;
 class Multiphysics3DDoc;
 class PdfDoc;
 class PptxDoc;
+class DocxDoc;
 class ImageDoc;
 namespace qucs_s::pptx {
 class Presentation;
+}
+namespace qucs_s::docx {
+class Document;
 }
 namespace qucs_s::layout {
 struct Layout;
@@ -717,6 +721,32 @@ private:
     /// What \a deck's tab shows: the slide, the zoom, the panes, the find
     /// bar, the show.
     QJsonObject pptxView(PptxDoc* deck) const;
+    /// read_docx, show_docx (qucscontrol_docx.cpp): a Word document's pages
+    /// read - the open one's as its tab shows it -, its outline, its tab
+    /// driven.
+    QJsonObject readDocx(const QJsonObject& args);
+    QJsonObject showDocx(const QJsonObject& args);
+    /// The Word document \a args name ('path': its file or its tab's
+    /// title; the one in front when not given), open - opened first when
+    /// \a open says so. Null and why (empty: a file not open, which may be
+    /// read).
+    DocxDoc* wordDocument(const QJsonObject& args, bool open, QString* error);
+    /// The same, never opened.
+    DocxDoc* wordFound(const QJsonObject& args, QString* error) const;
+    /// The Word document \a args name: the open one's as its tab shows it,
+    /// else its file read; its file too.
+    std::shared_ptr<const qucs_s::docx::Document> wordOf(const QJsonObject& args, QString* file, QString* error) const;
+    /// \a doc's tab set as args asks - 'reload', 'page', 'find',
+    /// 'find_next', 'zoom', 'region', 'sidebar', 'copy', 'pen', 'drawings' -
+    /// and what it shows then into \a out; false, with \a error, when it
+    /// cannot be.
+    bool viewDocx(DocxDoc* doc, const QJsonObject& args, QJsonObject* out, QString* error);
+    /// What \a doc's tab shows: the page, the zoom, the sidebar, the find
+    /// bar, the pen.
+    QJsonObject docxView(DocxDoc* doc) const;
+    /// screenshot of a Word document's 'page' or 'region': drawn from the
+    /// document, its tab left as it is.
+    QJsonObject wordPagePicture(DocxDoc* doc, const QJsonObject& args);
     /// What the pen drew on the open layouts and presentations, read.
     QJsonObject readDrawings(const QJsonObject& args);
     /// show_schematic (qucscontrol_showschematic.cpp): a schematic's or

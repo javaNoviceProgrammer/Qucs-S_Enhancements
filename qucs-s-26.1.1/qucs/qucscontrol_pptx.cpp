@@ -20,6 +20,7 @@
 #include "layoutdoc.h"
 #include "rf25doc.h"
 #include "pptxdoc.h"
+#include "docxdoc.h"
 #include "imagedoc.h"
 #include "multiphysicsdoc.h"
 #include "multiphysics3ddoc.h"
@@ -432,11 +433,11 @@ QJsonObject QucsControl::readDrawings(const QJsonObject& args)
         QucsDoc* doc = document(QJsonObject{{QStringLiteral("path"), path}}, &error);
         if (doc == nullptr) return errorResult(error.isEmpty() ? tr("%1 is not open.").arg(path) : error);
         auto* page = dynamic_cast<Schematic*>(doc);
-        if (qobject_cast<LayoutDoc*>(QucsApp::documentWidget(doc)) == nullptr && dynamic_cast<PptxDoc*>(doc) == nullptr && page == nullptr
+        if (qobject_cast<LayoutDoc*>(QucsApp::documentWidget(doc)) == nullptr && dynamic_cast<PptxDoc*>(doc) == nullptr && dynamic_cast<DocxDoc*>(doc) == nullptr && page == nullptr
             && dynamic_cast<RF25Doc*>(doc) == nullptr && dynamic_cast<ImageDoc*>(doc) == nullptr && dynamic_cast<MultiphysicsDoc*>(doc) == nullptr
             && dynamic_cast<Multiphysics3DDoc*>(doc) == nullptr)
-            return errorResult(tr("%1 is not a layout, a presentation, a schematic or a data display, nor an RF 2.5D model, a 2D or 3D multiphysics model or "
-                                  "a picture: the pen draws on those.").arg(titleOf(doc)));
+            return errorResult(tr("%1 is not a layout, a presentation, a schematic or a data display, nor a Word document, an RF 2.5D model, a 2D or 3D "
+                                  "multiphysics model or a picture: the pen draws on those.").arg(titleOf(doc)));
         docs << doc;
     } else {
         docs = a_app->allDocuments();
@@ -446,16 +447,18 @@ QJsonObject QucsControl::readDrawings(const QJsonObject& args)
     for (QucsDoc* doc : std::as_const(docs)) {
         auto* layout = qobject_cast<LayoutDoc*>(QucsApp::documentWidget(doc));
         auto* deck = dynamic_cast<PptxDoc*>(doc);
+        auto* word = dynamic_cast<DocxDoc*>(doc);
         auto* page = dynamic_cast<Schematic*>(doc);
         auto* model = dynamic_cast<RF25Doc*>(doc);   // (its layout, drawn on as a layout's tab is)
         auto* picture = dynamic_cast<ImageDoc*>(doc);
         auto* fem = dynamic_cast<MultiphysicsDoc*>(doc);   // (its Graphics view: the geometry, mesh or results)
         auto* fem3 = dynamic_cast<Multiphysics3DDoc*>(doc);   // (its 3D view: the strokes laid on its faces)
-        if (layout == nullptr && deck == nullptr && page == nullptr && model == nullptr && picture == nullptr && fem == nullptr && fem3 == nullptr) continue;
+        if (layout == nullptr && deck == nullptr && word == nullptr && page == nullptr && model == nullptr && picture == nullptr && fem == nullptr && fem3 == nullptr) continue;
         const QJsonArray strokes = fem3 != nullptr    ? fem3->readDrawing(points)
                                  : layout != nullptr  ? layout->view()->readDrawing(points)
                                  : model != nullptr   ? model->view()->readDrawing(points)
                                  : deck != nullptr    ? deck->readDrawing(points)
+                                 : word != nullptr    ? word->readDrawing(points)
                                  : picture != nullptr ? picture->readDrawing(points)
                                  : fem != nullptr     ? fem->readDrawing(points)
                                                       : qucs_s::datadisplay::readDrawing(page, points);
@@ -468,6 +471,7 @@ QJsonObject QucsControl::readDrawings(const QJsonObject& args)
                                                                .arg(fem3->geometryUnit().isEmpty() ? tr("none built") : fem3->geometryUnit())
                                                      : layout != nullptr || model != nullptr ? tr("µm of the cell, y up")
                                                      : deck != nullptr ? tr("points from the slide's top left")
+                                                     : word != nullptr ? tr("points from the page's top left")
                                                      : fem != nullptr
                                                          ? tr("the geometry's unit (%1), y up; domains, boundaries and points by the numbers the model's "
                                                               "selections use; values: the color map shown")
@@ -485,7 +489,7 @@ QJsonObject QucsControl::readDrawings(const QJsonObject& args)
         documents.append(one);
     }
     if (documents.isEmpty())
-        return jsonResult(QJsonObject{{QStringLiteral("drawings"), tr("Nothing is drawn on an open layout, RF 2.5D model, 2D or 3D multiphysics model, presentation, picture, schematic or data display: the pen "
+        return jsonResult(QJsonObject{{QStringLiteral("drawings"), tr("Nothing is drawn on an open layout, RF 2.5D model, 2D or 3D multiphysics model, presentation, Word document, picture, schematic or data display: the pen "
                                                                                        "is in each one's toolbar.")}});
     return jsonResult(QJsonObject{{QStringLiteral("documents"), documents}});
 }
