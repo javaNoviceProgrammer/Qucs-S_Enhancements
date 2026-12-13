@@ -727,6 +727,24 @@ private slots:
         QCOMPARE(doc->save(), 0);
         QVERIFY2(doc->waitForLayout(60000), "the layout was read");
         QVERIFY2(doc->layout() == nullptr && doc->layoutProblem().contains(QStringLiteral("is not there")), qPrintable(doc->layoutProblem()));
+        // Copied there afterwards: a Solve reads it, and solves on it. (The
+        // tab kept its read that found nothing, "not there", until it was
+        // closed and opened again.)
+        QVERIFY(QFile::copy(path(QStringLiteral("heater.gds")), path(QStringLiteral("elsewhere/heater.gds"))));
+        RF25Doc::SolveRequest q;
+        q.solver = QStringLiteral("quasi_static");
+        doc->solveWith(q);
+        QVERIFY2(doc->waitForLayout(60000) && doc->layout() != nullptr, qPrintable(doc->layoutProblem()));
+        QVERIFY(doc->layoutProblem().isEmpty());
+        QVERIFY2(doc->waitForSolved(300000), qPrintable(doc->solveProblem()));
+        QVERIFY2(!doc->solveProblem().contains(QStringLiteral("not there")), qPrintable(doc->solveProblem()));
+        // And taken away again: said, and not read in a loop.
+        QVERIFY(QFile::remove(path(QStringLiteral("elsewhere/heater.gds"))));
+        doc->refreshLayout();
+        QVERIFY2(doc->waitForLayout(60000), "the layout was read");
+        doc->solveWith(q);
+        QVERIFY2(doc->waitForSolved(60000), qPrintable(doc->solveProblem()));
+        QVERIFY2(doc->solveProblem().contains(QStringLiteral("is not there")), qPrintable(doc->solveProblem()));
         doc->setDocChanged(false);
         app->closeAllFiles();
     }
@@ -4862,6 +4880,12 @@ private slots:
             const QString said2 = doc->extraction()->lines.join(QStringLiteral(" | "));
             QVERIFY2(doc->extraction()->perMetre.maxwell.isEmpty() && said2.contains(QStringLiteral("No per metre of the line")), qPrintable(said2));
             QVERIFY(std::abs(doc->extraction()->maxwell.at(0).at(0) / q0 - 1) < 1e-9);
+            // The line's own refusal says that reason, not that it is no
+            // uniform line - which it is.
+            const QString refused = rf::lineParameters(*doc->extraction(), 0, 1e-3).problems.join(QLatin1Char(' '));
+            QVERIFY2(refused.contains(QStringLiteral("has no values per metre and no S parameters as a line: with a layer that ends"))
+                         && !refused.contains(QStringLiteral("no uniform line")),
+                     qPrintable(refused));
             doc->undo();   // (Most panels)
             QVERIFY(doc->waitForPrepared(60000));
             doc->undo();
@@ -4975,6 +4999,21 @@ private slots:
         QVERIFY2(trl.contains(QStringLiteral("calibrated by TRL, at 10 GHz")) && trl.contains(QStringLiteral("standards"))
                      && !trl.contains(QStringLiteral("strips")),
                  qPrintable(trl));
+        // A warning of poor frequencies pointed to where there is one, and
+        // not where there is none - as the calibration tells it
+        // (FullWave::trlPoorlyTold), not by its warning's words, which a
+        // translation changes.
+        QVERIFY2(!trl.contains(QStringLiteral("its warning names as poor")), qPrintable(trl));
+        {
+            rf::FullWave poor = w;
+            poor.trlPoorlyTold = true;
+            QVERIFY2(RF25Doc::passivityNote(poor).contains(QStringLiteral(": most near a frequency its warning names as poor.")),
+                     qPrintable(RF25Doc::passivityNote(poor)));
+            rf::FullWave worded = w;
+            worded.warnings << QStringLiteral("At 20 GHz no line's phase beside the thru's is further than 8 from 0 or 180 degrees: e^-gl "
+                                              "and e^gl hardly differ there and the error boxes are poorly told - add a line of another length.");
+            QVERIFY2(!RF25Doc::passivityNote(worded).contains(QStringLiteral("its warning names as poor")), qPrintable(RF25Doc::passivityNote(worded)));
+        }
         QString of;
         QCOMPARE(rf::reciprocalWithin(w, &of), 1e-4);
         QVERIFY2(of.contains(QStringLiteral("TRL calibration's standards")) && !of.contains(QStringLiteral("strips")), qPrintable(of));
@@ -5158,6 +5197,9 @@ private slots:
         QVERIFY2(w != nullptr && w->ok(), qPrintable(doc->solveProblem() + (w ? w->problems.join(" | ") : QString())));
         // (TRL's answer, so said: its notes name no calibration strips.)
         QVERIFY(w->trlCalibrated);
+        // (Its error boxes poorly told as its calibration found, a warning
+        //  naming where: the flag the notes go by, carried with the answer.)
+        QCOMPARE(w->trlPoorlyTold, w->warnings.join(' ').contains(QStringLiteral("hardly differ")));
         const QString lines = w->lines.join(QStringLiteral(" | "));
         static const QRegularExpression eps(QStringLiteral("effective permittivity ([0-9.]+) at the top"));
         const QRegularExpressionMatch m = eps.match(lines);
@@ -6125,6 +6167,12 @@ private slots:
             QVERIFY2(doc->currentsSaid().contains(QStringLiteral("each cell linear between the currents across its edges"))
                          && doc->currentsSaid().contains(QStringLiteral("smoothed by a Gaussian of 10 µm within the metal"))
                          && doc->currentsSaid().contains(QStringLiteral("The arrows: the way the current goes at 0 degrees")),
+                     qPrintable(doc->currentsSaid()));
+            // Its top said as the smoothing's, with the cells' own beside it;
+            // and the cells drawn, from the finest to the coarsest - not the
+            // mesh's largest "or so".
+            QVERIFY2(doc->currentsSaid().contains(QRegularExpression(QStringLiteral("up to [0-9.e+]+ A/m smoothed \\([0-9.e+]+ A/m in its cells, unsmoothed\\)")))
+                         && doc->currentsSaid().contains(QRegularExpression(QStringLiteral("whose cells here are [0-9.e+]+ to [0-9.e+]+ µm across"))),
                      qPrintable(doc->currentsSaid()));
             // (Its page says so too, and has the drive's row.)
             panel()->selectNode(drawing->tag);

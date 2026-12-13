@@ -803,6 +803,7 @@ private:
     std::shared_ptr<const qucs_s::layout::Layout> a_layout;
     QString a_layoutRead;       ///< the file a_layout was read from
     QString a_layoutProblem;
+    bool a_layoutMissing = false;   ///< its last read found no file there
     std::shared_ptr<PrepareJob> a_prepareJob;
     bool a_prepareAgain = false;   ///< it changed while that run went on
     int a_preparedRuns = 0;

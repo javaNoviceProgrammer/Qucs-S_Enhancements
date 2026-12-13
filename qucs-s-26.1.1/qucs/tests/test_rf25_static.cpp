@@ -14,6 +14,7 @@
 
 #include "rf25/rf25_dense.h"
 #include "rf25/rf25_kept.h"
+#include "rf25/rf25_layout.h"
 #include "rf25/rf25_sparams.h"
 #include "rf25/rf25_solve.h"
 #include "rf25/rf25_static.h"
@@ -650,6 +651,103 @@ private slots:
         QVERIFY2(std::abs(c11.at(1) / c11.at(0) - 1) < 0.01 && std::abs(c12.at(1) / c12.at(0) - 1) < 0.01,
                  qPrintable(QStringLiteral("C11 %1 and %2, C12 %3 and %4 fF")
                                 .arg(c11.at(0) * 1e15).arg(c11.at(1) * 1e15).arg(c12.at(0) * 1e15).arg(c12.at(1) * 1e15)));
+    }
+
+    // A pair drawn as polygons and solved as the tab solves it: each a
+    // strip, meshed along its centreline in cells of its own frame
+    // (MeshCell::angle). Its walls facing across the gap hold their charge
+    // however the pair is turned - C12 within 1 %: two straight strips 10
+    // µm wide and 2 apart turned 45 degrees against the two along x, and
+    // two mitred bends - along x, at 45 degrees, along y - against the
+    // two turned 22.5 degrees, none of their runs then along an axis. The
+    // walls of a strip's turned cells left out, the straight pair read C12
+    // 13 % low and a spiral's turns as much, its self-resonance 6 % high;
+    // those along an axis left out, the mitred pair along x 11 % low.
+    void aTurnedStripPairsFacingWallsHoldTheirCharge()
+    {
+        const auto shape = [](const QString& tag, const QPolygonF& outline, double degrees) {
+            QTransform turn;
+            turn.rotate(degrees);
+            QStringList points;
+            for (const QPointF& p : turn.map(outline))
+                points << QStringLiteral("[\"%1\", \"%2\"]").arg(p.x(), 0, 'g', 12).arg(p.y(), 0, 'g', 12);
+            return QStringLiteral(R"({"type": "rf_shape", "tag": "%1", "label": "%1", "properties": {"layer": "M2", "shape": "polygon", "points": [%2]}})")
+                .arg(tag, points.join(QStringLiteral(", ")));
+        };
+        // The pair \a a, \a b turned \a degrees: its smaller self C and its
+        // C12; whether any of its cells is turned (a strip's), and any of
+        // those runs along an axis.
+        const auto solve = [&shape](const QPolygonF& a, const QPolygonF& b, double degrees, QList<double>* c11, QList<double>* c12,
+                                    bool* anyTurned, bool* axisTurned) {
+            const QString json = QStringLiteral(R"({"format": "qucs-s rf 2.5d 1", "tree": {"type": "rf_model", "tag": "model", "label": "Model", "children": [
+            {"type": "rf_stack", "tag": "stack", "label": "Stack", "children": [
+                {"type": "rf_ground", "tag": "gnd", "label": "Ground", "properties": {"kind": "perfect"}},
+                {"type": "rf_substrate", "tag": "sub", "label": "Sub", "properties": {"epsr": "4", "sigma": "0", "tand": "0", "thickness": "12[um]"}},
+                {"type": "rf_metal", "tag": "m2", "label": "M2", "properties": {"model": "faces", "sigma": "3e7", "thickness": "3[um]"}},
+                {"type": "rf_cover", "tag": "cov", "label": "Cover", "properties": {"kind": "open"}}]},
+            {"type": "rf_layout", "tag": "lay", "label": "Layout", "properties": {"unit": "1[um]"}, "children": [
+                {"type": "rf_processing", "tag": "proc", "label": "Processing"},
+                {"type": "rf_shapes", "tag": "shapes", "label": "Shapes", "children": [%1, %2]}]},
+            {"type": "rf_ports", "tag": "ports", "label": "Ports"},
+            {"type": "rf_mesh", "tag": "mesh", "label": "Mesh", "properties": {"cells_across": "8"}},
+            {"type": "rf_study", "tag": "study", "label": "Study", "properties": {"kind": "quasi_static", "from": "1[GHz]", "to": "1[GHz]",
+                "points": "1"}}]}})")
+                                     .arg(shape(QStringLiteral("a"), a, degrees), shape(QStringLiteral("b"), b, degrees));
+            QString error;
+            const std::optional<rf::Model> model = rf::Model::fromJson(json.toUtf8(), &error);
+            QVERIFY2(model.has_value(), qPrintable(error));
+            qucs_s::layout::Layout none;
+            qucs_s::layout::Cell top;
+            top.name = QStringLiteral("TOP");
+            none.cells << top;
+            none.topCells << 0;
+            none.byName.insert(top.name, 0);
+            rf::SolveJob job;
+            rf::SolveRequest quasi;
+            quasi.solver = QStringLiteral("quasi_static");
+            const rf::ModelSolution solved = rf::solveModel(job, *model, none, QString(), QDir::tempPath(), quasi);
+            QVERIFY2(solved.extraction != nullptr && solved.extraction->ok(), qPrintable(solved.problem));
+            const rf::Extraction& e = *solved.extraction;
+            QVERIFY2(says(e.lines, "facing across the narrow gaps hold their charge on cells of their own"), qPrintable(e.lines.join(" | ")));
+            QCOMPARE(e.maxwell.size(), 2);
+            *c11 << std::min(e.maxwell.at(0).at(0), e.maxwell.at(1).at(1));   // (the nets in either order)
+            *c12 << e.maxwell.at(0).at(1);
+            QVERIFY(solved.mesh != nullptr);
+            *anyTurned = *axisTurned = false;
+            for (const rf::MeshCell& c : solved.mesh->cells) {
+                if (!c.turned()) continue;
+                *anyTurned = true;
+                if (std::abs(std::sin(2 * c.angle)) < 1e-6) *axisTurned = true;
+            }
+        };
+        const auto within = [](const QList<double>& c11, const QList<double>& c12) {
+            return std::abs(c11.at(1) / c11.at(0) - 1) < 0.01 && std::abs(c12.at(1) / c12.at(0) - 1) < 0.01;
+        };
+        const auto said = [](const QList<double>& c11, const QList<double>& c12) {
+            return QStringLiteral("C11 %1 and %2, C12 %3 and %4 fF").arg(c11.at(0) * 1e15).arg(c11.at(1) * 1e15).arg(c12.at(0) * 1e15).arg(c12.at(1) * 1e15);
+        };
+        bool anyTurned = false, axisTurned = false;
+        // Straight: along x (no strip - a shape of x and y alone), then 45 degrees.
+        QList<double> c11, c12;
+        const QPolygonF a(QRectF(QPointF(-100, -11), QPointF(100, -1))), b(QRectF(QPointF(-100, 1), QPointF(100, 11)));
+        solve(a, b, 0, &c11, &c12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        solve(a, b, 45, &c11, &c12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        QVERIFY2(anyTurned, "the straight pair at 45 degrees: no cell of a strip's frame");
+        QVERIFY2(within(c11, c12), qPrintable(said(c11, c12)));
+        // Mitred: the inner bend and the outer, 12 µm apart, each 10 wide.
+        const double d = 12, t = std::tan(M_PI / 8) * d;
+        const QPolygonF inner = rf::stripOutline(QPolygonF({QPointF(-100, 0), QPointF(0, 0), QPointF(30, 30), QPointF(30, 130)}), 10);
+        const QPolygonF outer = rf::stripOutline(QPolygonF({QPointF(-100, -d), QPointF(t, -d), QPointF(30 + d, 30 - t), QPointF(30 + d, 130)}), 10);
+        QList<double> m11, m12;
+        solve(inner, outer, 0, &m11, &m12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        QVERIFY2(axisTurned, "the mitred pair along x: no cell of a strip's frame along an axis");
+        solve(inner, outer, 22.5, &m11, &m12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        QVERIFY2(!axisTurned, "the mitred pair turned 22.5 degrees: a strip's cell along an axis");
+        QVERIFY2(within(m11, m12), qPrintable(said(m11, m12)));
     }
 
     // A metal's walls facing across a narrow gap take what the solve leaves
@@ -1892,6 +1990,224 @@ private slots:
         QList<QList<double>> c, loss;
         back->extraction->perMetre.at(1e9, &c, &loss);
         QCOMPARE(std::complex<double>(c.at(0).at(0), -loss.at(0).at(0)), at(1e9));
+    }
+
+    // The current solve of a cross-section: a copper bar over a plane,
+    // at direct current the resistance of its whole area, as the frequency
+    // rises its current to its faces - R up, L down -; and a bar of copper
+    // with a rail of a semiconductor beside it, one net, its R at direct
+    // current both in parallel and its L the copper's own, the rail's
+    // current next to none.
+    void theCurrentSolveFindsWhereTheCurrentRuns()
+    {
+        const double sigma = 5.8e7;
+        const auto bar = [](int net, double x0, double x1, double sigma) {
+            rf::CurrentBox2D b;
+            b.net = net;
+            for (int i = 0; i <= 8; ++i) b.across << x0 + (x1 - x0) * i / 8;
+            b.z0 = 10e-6;
+            b.z1 = 12e-6;
+            b.sigma = sigma;
+            return b;
+        };
+        const QList<double> at{1e3, 1e8, 1e10, 1e11};
+        const rf::CurrentSolve2D alone = rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last());
+        QCOMPARE(alone.frequencies.size(), at.size());
+        const double dc = 1 / (sigma * 10e-6 * 2e-6);
+        QVERIFY2(std::abs(alone.r.at(0).at(0).at(0) / dc - 1) < 1e-3, qPrintable(QString::number(alone.r.at(0).at(0).at(0))));
+        for (int k = 1; k < at.size(); ++k)
+            QVERIFY2(alone.r.at(k).at(0).at(0) > alone.r.at(k - 1).at(0).at(0) && alone.l.at(k).at(0).at(0) < alone.l.at(k - 1).at(0).at(0),
+                     qPrintable(QStringLiteral("R %1, L %2 at %3 Hz").arg(alone.r.at(k).at(0).at(0)).arg(alone.l.at(k).at(0).at(0)).arg(at.at(k))));
+        // (At 100 GHz the skin is 0.21 µm of the 2: some times the
+        //  resistance at direct current.)
+        QVERIFY2(alone.r.last().at(0).at(0) > 3 * dc, qPrintable(QString::number(alone.r.last().at(0).at(0) / dc)));
+        const rf::CurrentSolve2D railed =
+            rf::currentSolve2D({bar(0, 0, 10e-6, sigma), bar(0, 10e-6, 12e-6, 3000)}, {0}, true, at, at.last());
+        const double both = 1 / (sigma * 10e-6 * 2e-6 + 3000 * 2e-6 * 2e-6);
+        QVERIFY2(std::abs(railed.r.at(0).at(0).at(0) / both - 1) < 1e-3, qPrintable(QString::number(railed.r.at(0).at(0).at(0))));
+        for (int k = 0; k < at.size(); ++k)
+            QVERIFY2(std::abs(railed.l.at(k).at(0).at(0) / alone.l.at(k).at(0).at(0) - 1) < 1e-3,
+                     qPrintable(QStringLiteral("%1 against %2 at %3 Hz").arg(railed.l.at(k).at(0).at(0)).arg(alone.l.at(k).at(0).at(0)).arg(at.at(k))));
+        // Held to its most filaments: the bar cut coarser to come within 30 -
+        // its R at direct current the same, of its area whatever its cut -,
+        // and refused, and why, where even its coarsest is more than 2.
+        QVERIFY(alone.filaments > 30);
+        const rf::CurrentSolve2D coarse = rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last(), 30);
+        QVERIFY2(coarse.refused.isEmpty() && coarse.frequencies.size() == at.size() && coarse.filaments > 0 && coarse.filaments <= 30,
+                 qPrintable(QStringLiteral("%1 filaments; %2").arg(coarse.filaments).arg(coarse.refused)));
+        QVERIFY2(std::abs(coarse.r.at(0).at(0).at(0) / dc - 1) < 1e-3, qPrintable(QString::number(coarse.r.at(0).at(0).at(0))));
+        const rf::CurrentSolve2D refused = rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last(), 2);
+        QVERIFY2(refused.frequencies.isEmpty() && refused.refused.contains(QStringLiteral("more than the 2 it may")), qPrintable(refused.refused));
+        // Stopped: as far as it got, and nothing said - here after its fill
+        // and its first frequency.
+        int asked = 0;
+        const rf::CurrentSolve2D stopped =
+            rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last(), 0, [&] { return ++asked > alone.filaments + 1; });
+        QVERIFY2(stopped.frequencies.size() == 1 && stopped.refused.isEmpty(), qPrintable(QString::number(stopped.frequencies.size())));
+        QCOMPARE(stopped.r.first(), alone.r.first());
+    }
+
+    // A line whose nets each join an aluminium electrode and a rail of a
+    // doped semiconductor (3000 S/m) beside it, the rails 140 nm apart
+    // across a slot: its charge crowds to the slot, on the rails, and its
+    // current keeps to the aluminium. L and R by the current: the
+    // aluminium's own, as the line without its rails gives them - not L as
+    // 1/(c^2 C0), which the rails' charge put 2.7 times too low, nor R by
+    // Wheeler's rule on the rails' crowding, 3 times too high. Said; and
+    // kept with the solution.
+    void aNetOfMetalsFarApartInConductivityTakesItsLAndRFromItsCurrent()
+    {
+        const auto layer = [](rf::Layer::Kind kind, const QString& name, double thickness, double er, double sigma) {
+            rf::Layer l;
+            l.kind = kind;
+            l.name = name;
+            l.tag = name.toLower();
+            l.thickness = thickness;
+            l.epsr = er;
+            l.sigma = sigma;
+            return l;
+        };
+        rf::Layer ground = layer(rf::Layer::Ground, QStringLiteral("GND"), 0, 1, 0);
+        ground.variant = QStringLiteral("open");
+        rf::Layer via = layer(rf::Layer::Via, QStringLiteral("V1"), 0, 1, 3.5e7);
+        via.from = QStringLiteral("RAIL");
+        via.to = QStringLiteral("AL");
+        // (The aluminium as its two faces: its C0 of its thickness, as the
+        //  current solve's L is - as a sheet its 1/(c^2 C0) is 17 % over.)
+        rf::Layer al = layer(rf::Layer::Metal, QStringLiteral("AL"), 1e-6, 1, 3.5e7);
+        al.twoSheets = true;
+        rf::Stack stack;
+        stack.layers << ground << layer(rf::Layer::Substrate, QStringLiteral("SUB"), 20e-6, 11.7, 0)
+                     << layer(rf::Layer::Metal, QStringLiteral("RAIL"), 0.09e-6, 1, 3000)
+                     << layer(rf::Layer::Dielectric, QStringLiteral("ILD"), 0.2e-6, 3.9, 0) << via << al;
+        const double l = 200;
+        // (Along x; the signal above the slot, the ground below it.)
+        const QList<rf::Conductor> electrodes = {strip(0, 1.5, l, 10, QStringLiteral("AL")), strip(0, -21.5, l, 20, QStringLiteral("AL"))};
+        QList<rf::Conductor> railed = electrodes;
+        railed << strip(0, 0.07, l, 2, QStringLiteral("RAIL")) << strip(0, -2.07, l, 2, QStringLiteral("RAIL"))
+               << strip(0, 1.6, l, 0.4, QStringLiteral("V1")) << strip(0, -2.0, l, 0.4, QStringLiteral("V1"));
+        const QList<rf::ReturnMark> marks = {{QPointF(100, -10), QStringLiteral("AL")}};
+        const auto solve = [&](const QList<rf::Conductor>& c) {
+            rf::MeshSettings how;
+            how.maximum = 20e-6;
+            how.cellsAcross = 4;
+            return rf::extract(rf::meshOf(c, how, rf::Stack(), 0), c, stack, 1e-6, marks);
+        };
+        const rf::Extraction bare = solve(electrodes), mixed = solve(railed);
+        QVERIFY2(bare.ok() && bare.perMetre.fromMiddle && bare.perMetre.currentAt.isEmpty(), qPrintable(bare.problems.join(" | ") + bare.perMetre.said));
+        QVERIFY2(mixed.ok() && mixed.perMetre.fromMiddle, qPrintable(mixed.problems.join(" | ") + mixed.perMetre.said));
+        QCOMPARE(mixed.names.size(), 2);
+        QCOMPARE(mixed.signalNets().size(), 1);
+        QVERIFY2(!mixed.perMetre.currentAt.isEmpty(), qPrintable(mixed.lines.join(" | ")));
+        QVERIFY2(says(mixed.lines, "joins metals of 3e+03 to 3.5e+07 S/m: its charge sits on both and its current runs in the better"),
+                 qPrintable(mixed.lines.join(" | ")));
+        const int signal = mixed.signalNets().first(), bareSignal = bare.signalNets().first();
+        for (const double f : {10e9, 100e9}) {
+            const rf::LineParameters with = rf::lineParameters(mixed, signal, l * 1e-6, f),
+                                     without = rf::lineParameters(bare, bareSignal, l * 1e-6, f);
+            QVERIFY2(with.ok() && without.ok(), qPrintable(with.problems.join(" | ") + without.problems.join(" | ")));
+            // (The rails' charge: C some times the electrodes' alone.)
+            QVERIFY2(with.c0 > 1.5 * without.c0, qPrintable(QStringLiteral("C0 %1 against %2").arg(with.c0).arg(without.c0)));
+            // L the aluminium's: its external L, as 1/(c^2 C0) of the line
+            // without its rails (456 nH/m in a 2D solve of the pair alone),
+            // and its own inside it - some 15 % at 10 GHz, where its skin is
+            // 0.85 µm of its 1, and 7 % at 100.
+            QVERIFY2(with.l > 0.98 * without.l && with.l < (f < 50e9 ? 1.3 : 1.15) * without.l,
+                     qPrintable(QStringLiteral("L %1 against %2 at %3 GHz (1/(c^2 C0) %4)")
+                                    .arg(with.l).arg(without.l).arg(f / 1e9).arg(1 / (299792458.0 * 299792458.0 * with.c0))));
+            QVERIFY2(with.r > 0.6 * without.r && with.r < 1.5 * without.r,
+                     qPrintable(QStringLiteral("R %1 against %2 at %3 GHz").arg(with.r).arg(without.r).arg(f / 1e9)));
+            QVERIFY2(std::abs(with.z0 - std::sqrt(with.l / with.c)) < 1e-9 * with.z0
+                         && std::abs(with.nEff - 299792458.0 * std::sqrt(with.l * with.c)) < 1e-9 * with.nEff,
+                     qPrintable(QStringLiteral("Z0 %1, n %2").arg(with.z0).arg(with.nEff)));
+            // The coupled lines' L is the same.
+            const qucs_s::fem::CoupledLines lines = rf::asCoupledLines(mixed, l * 1e-6, f);
+            QVERIFY2(lines.error.isEmpty() && std::abs(lines.L[0][0] / with.l - 1) < 1e-9 && std::abs(lines.R[0][0] / with.r - 1) < 1e-9,
+                     qPrintable(lines.error));
+        }
+        // Its rails drawn as sheets, of no thickness: not solved for its
+        // current, and said so.
+        {
+            rf::Stack sheets = stack;
+            for (rf::Layer& layer : sheets.layers)
+                if (layer.name == QLatin1String("RAIL")) layer.thickness = 0;
+            rf::MeshSettings how;
+            how.maximum = 20e-6;
+            how.cellsAcross = 4;
+            const rf::Extraction thin = rf::extract(rf::meshOf(railed, how, rf::Stack(), 0), railed, sheets, 1e-6, marks);
+            QVERIFY2(thin.ok() && thin.perMetre.currentAt.isEmpty(), qPrintable(thin.problems.join(" | ")));
+            QVERIFY2(says(thin.warnings, "joins metals of 3e+03 to 3.5e+07 S/m: its charge sits on both and its current runs in the "
+                                         "better, but its L and R per metre are of where the charge sits"),
+                     qPrintable(thin.warnings.join(" | ")));
+            QVERIFY2(!says(mixed.warnings, "joins metals of"), qPrintable(mixed.warnings.join(" | ")));
+        }
+        // Its current solve held to fewer filaments than its coarsest: of
+        // where the charge sits, and said why - once, not with the thin
+        // metal's reason too.
+        {
+            rf::MeshSettings how;
+            how.maximum = 20e-6;
+            how.cellsAcross = 4;
+            rf::ExtractControl few;
+            few.mostCurrentFilaments = 4;
+            const rf::Extraction held = rf::extract(rf::meshOf(railed, how, rf::Stack(), 0), railed, stack, 1e-6, marks, &few);
+            QVERIFY2(held.ok() && held.perMetre.currentAt.isEmpty(), qPrintable(held.problems.join(" | ")));
+            QStringList joined;
+            for (const QString& w : held.warnings)
+                if (w.contains(QStringLiteral("joins metals of"))) joined << w;
+            QVERIFY2(joined.size() == 1 && joined.first().contains(QStringLiteral("filaments at its coarsest, more than the 4 it may"))
+                         && joined.first().contains(QStringLiteral("its L and R per metre are of where the charge sits")),
+                     qPrintable(held.warnings.join(" | ")));
+        }
+        // Kept with the solution, and read back as solved.
+        QTemporaryDir dir;
+        rf::KeptSolution kept;
+        kept.extraction = std::make_shared<rf::Extraction>(mixed);
+        kept.solvedAt = QDateTime::currentDateTimeUtc();
+        QString why;
+        QVERIFY2(rf::writeSolution(dir.filePath(QStringLiteral("m.solution")), kept, &why), qPrintable(why));
+        const std::optional<rf::KeptSolution> back = rf::readSolution(dir.filePath(QStringLiteral("m.solution")), &why);
+        QVERIFY2(back && back->extraction, qPrintable(why));
+        QCOMPARE(back->extraction->perMetre.currentAt, mixed.perMetre.currentAt);
+        QCOMPARE(back->extraction->perMetre.currentL, mixed.perMetre.currentL);
+        QCOMPARE(back->extraction->perMetre.currentR, mixed.perMetre.currentR);
+        // A solution of format 9, before them, read as it was: the line
+        // without its rails written, its four last items - none, an empty
+        // string and three empty lists, 28 bytes - taken off.
+        rf::KeptSolution plain;
+        plain.extraction = std::make_shared<rf::Extraction>(bare);
+        plain.solvedAt = QDateTime::currentDateTimeUtc();
+        QVERIFY2(rf::writeSolution(dir.filePath(QStringLiteral("p.solution")), plain, &why), qPrintable(why));
+        {
+            QFile file(dir.filePath(QStringLiteral("p.solution")));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QDataStream in(&file);
+            in.setVersion(QDataStream::Qt_6_0);
+            QByteArray magic(8, '\0');
+            QCOMPARE(in.readRawData(magic.data(), 8), 8);
+            quint32 format = 0;
+            QByteArray model, layout, packed;
+            qint32 cells = 0;
+            QString by;
+            QDateTime at;
+            quint8 kind = 0;
+            in >> format >> model >> layout >> cells >> by >> at >> kind >> packed;
+            QVERIFY(in.status() == QDataStream::Ok && format >= 10u);
+            QByteArray body = qUncompress(packed);
+            body.chop(28);
+            QByteArray bytes;
+            {
+                QDataStream out(&bytes, QIODevice::WriteOnly);
+                out.setVersion(QDataStream::Qt_6_0);
+                out.writeRawData(magic.constData(), 8);
+                out << quint32(9) << model << layout << cells << by << at << kind << qCompress(body, 6);
+            }
+            QFile nine(dir.filePath(QStringLiteral("nine.solution")));
+            QVERIFY(nine.open(QIODevice::WriteOnly) && nine.write(bytes) == bytes.size());
+        }
+        const std::optional<rf::KeptSolution> old = rf::readSolution(dir.filePath(QStringLiteral("nine.solution")), &why);
+        QVERIFY2(old && old->extraction && old->extraction->perMetre.currentAt.isEmpty(), qPrintable(why));
+        QCOMPARE(old->extraction->perMetre.maxwell0, bare.perMetre.maxwell0);
     }
 
     // R and G of a microstrip: the resistance from the surface impedance

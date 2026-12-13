@@ -238,6 +238,7 @@ TrlCalibration calibrateTrl(const TrlStandards& st, double epsGuess)
                          .arg(most, 0, 'g', 2);
     }
     if (!poor.isEmpty()) {
+        out.poorlyTold = true;
         QStringList where;
         for (const Run& r : std::as_const(poor))
             where << (r.count == 1 ? tr("at %1 GHz").arg(ghz(r.from))

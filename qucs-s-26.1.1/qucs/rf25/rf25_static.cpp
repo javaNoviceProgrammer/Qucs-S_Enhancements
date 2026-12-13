@@ -711,6 +711,185 @@ Eigen::MatrixXd inductance2D(const QList<Box2D>& boxes, const QList<int>& signal
     return c.inverse() / (kLightSpeed * kLightSpeed);
 }
 
+// The antiderivative of ln(x^2 + z^2) in x and z: a rectangle's even
+// current, in 2D, integrated over it.
+double lnSquaredArea(double x, double z)
+{
+    const double r2 = x * x + z * z;
+    double v = -3 * x * z;
+    if (r2 > 0) v += x * z * std::log(r2);
+    if (x != 0) v += x * x * std::atan(z / x);
+    if (z != 0) v += z * z * std::atan(x / z);
+    return v;
+}
+
+/// A filament of a conductor's cross-section, m: the current in it even.
+struct Filament2D {
+    int net = 0;
+    double x0 = 0, x1 = 0, z0 = 0, z1 = 0;
+    double sigma = 0;   ///< S/m (nought: perfect)
+};
+
+// The mean of ln(1/r) at (x, z) from the points of \a f - or of its image
+// below z = 0 -, in closed form.
+double filamentLog(double x, double z, const Filament2D& f, bool image)
+{
+    const double za = image ? -f.z1 : f.z0, zb = image ? -f.z0 : f.z1;
+    const double a0 = f.x0 - x, a1 = f.x1 - x, b0 = za - z, b1 = zb - z;
+    const double whole = 0.5 * (lnSquaredArea(a1, b1) - lnSquaredArea(a0, b1) - lnSquaredArea(a1, b0) + lnSquaredArea(a0, b0));
+    return -whole / ((f.x1 - f.x0) * (zb - za));
+}
+
+} // namespace
+
+CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>& signalNets, bool plane,
+                              const QList<double>& frequencies, double resolvedAt, int mostFilaments,
+                              const std::function<bool()>& stopped)
+{
+    CurrentSolve2D out;
+    constexpr double mu0 = 4e-7 * M_PI;
+    const int ns = int(signalNets.size());
+    if (ns == 0 || boxes.isEmpty() || frequencies.isEmpty()) return out;
+    // The filaments: each rectangle's cells across as they are, and up it
+    // in layers finest at its faces - a skin depth at \a resolvedAt over
+    // two, or a 64th of it, at least -, twice as thick each further in.
+    // (At most \a mostAcross cells across - past that its middle ones
+    //  merged in twos, the three at either edge, where the current crowds,
+    //  kept - and \a mostSteps layers from either face.)
+    const auto filamentsOf = [&](int mostAcross, int mostSteps) {
+        QList<Filament2D> filaments;
+        for (const CurrentBox2D& b : boxes) {
+            const double t = b.z1 - b.z0;
+            if (!(t > 0) || b.across.size() < 2) continue;
+            QList<double> across = b.across;
+            for (int pass = 0; pass < 20 && across.size() > mostAcross + 1; ++pass) {
+                QList<double> merged = across.mid(0, 4);
+                for (int i = 5; i < across.size() - 4; i += 2) merged << across.at(i);
+                if (merged.last() != across.at(across.size() - 4)) merged << across.at(across.size() - 4);
+                merged << across.mid(across.size() - 3);
+                if (merged.size() >= across.size()) break;
+                across = merged;
+            }
+            const double skin = b.sigma > 0 ? std::sqrt(1.0 / (M_PI * resolvedAt * mu0 * b.sigma)) : 0.0;
+            const double first = std::clamp(skin > 0 ? skin / 2 : t / 64, t / 64, t / 2);
+            QList<double> zs{0.0};
+            for (double step = first; zs.last() + step < t / 2 && zs.size() < mostSteps; step *= 2) zs << zs.last() + step;
+            QList<double> up = zs;
+            up << t / 2;
+            for (int i = int(zs.size()) - 1; i >= 0; --i) up << t - zs.at(i);
+            // (A layer of nothing, where the steps met the middle, dropped.)
+            QList<double> levels;
+            for (const double z : std::as_const(up))
+                if (levels.isEmpty() || z - levels.last() > 1e-9 * t) levels << z;
+            for (int i = 0; i + 1 < across.size(); ++i)
+                for (int k = 0; k + 1 < levels.size(); ++k)
+                    filaments << Filament2D{b.net, across.at(i), across.at(i + 1), b.z0 + levels.at(k), b.z0 + levels.at(k + 1), b.sigma};
+        }
+        return filaments;
+    };
+    // (Coarser till they fit: across first, 48 to 6 cells, then up, 8 to 2
+    //  layers from either face.)
+    const int most = mostFilaments > 0 ? mostFilaments : kMostCurrentFilaments;
+    int mostAcross = 48, mostSteps = 8;
+    QList<Filament2D> filaments = filamentsOf(mostAcross, mostSteps);
+    while (filaments.size() > most && (mostAcross > 6 || mostSteps > 2)) {
+        if (mostAcross > 6) mostAcross = std::max(6, mostAcross / 2);
+        else --mostSteps;
+        filaments = filamentsOf(mostAcross, mostSteps);
+    }
+    if (filaments.size() > most) {
+        out.refused = tr("its current solve would take %1 filaments at its coarsest, more than the %2 it may").arg(filaments.size()).arg(most);
+        return out;
+    }
+    const int n = int(filaments.size());
+    if (n == 0) return out;
+    // The partial inductances, per metre: the mean of ln(1/r) over the
+    // target (Gauss's points, six by six at itself and its near ones, its
+    // middle from afar) of the source's in closed form; less its image's
+    // over a plane.
+    static const double g6[6] = {-0.9324695142031521, -0.6612093864662645, -0.2386191860831969,
+                                 0.2386191860831969, 0.6612093864662645, 0.9324695142031521};
+    static const double w6[6] = {0.1713244923791704, 0.3607615730481386, 0.4679139345726910,
+                                 0.4679139345726910, 0.3607615730481386, 0.1713244923791704};
+    Eigen::MatrixXd lp(n, n);
+    for (int i = 0; i < n; ++i) {
+        if (stopped && stopped()) return out;
+        const Filament2D& a = filaments.at(i);
+        const double cx = (a.x0 + a.x1) / 2, cz = (a.z0 + a.z1) / 2, size = std::max(a.x1 - a.x0, a.z1 - a.z0);
+        for (int j = 0; j < n; ++j) {
+            const Filament2D& b = filaments.at(j);
+            const double bx = (b.x0 + b.x1) / 2, bz = (b.z0 + b.z1) / 2, bs = std::max(b.x1 - b.x0, b.z1 - b.z0);
+            const bool near = std::hypot(cx - bx, cz - bz) < 2 * (size + bs);
+            const auto at = [&](double x, double z) { return filamentLog(x, z, b, false) - (plane ? filamentLog(x, z, b, true) : 0.0); };
+            double v = 0;
+            if (near) {
+                for (int p = 0; p < 6; ++p)
+                    for (int q = 0; q < 6; ++q)
+                        v += w6[p] * w6[q] / 4 * at(cx + g6[p] * (a.x1 - a.x0) / 2, cz + g6[q] * (a.z1 - a.z0) / 2);
+            } else {
+                v = at(cx, cz);
+            }
+            lp(i, j) = mu0 / (2 * M_PI) * v;
+        }
+    }
+    lp = 0.5 * (lp + lp.transpose()).eval();
+    // Each filament's own R per metre; a perfect one none.
+    Eigen::VectorXd r(n);
+    for (int i = 0; i < n; ++i) {
+        const Filament2D& f = filaments.at(i);
+        r(i) = f.sigma > 0 ? 1.0 / (f.sigma * (f.x1 - f.x0) * (f.z1 - f.z0)) : 0.0;
+    }
+    // The unknowns: the filaments' currents, each signal's voltage drop per
+    // metre, and with no plane a constant (ln's scale) - the currents then
+    // none in all. A signal's filaments each at its drop, a return's at
+    // nought; each signal's current in all a given one.
+    QList<int> netRow;   // (a filament's signal's row, or -1: a return's)
+    for (const Filament2D& f : std::as_const(filaments)) netRow << int(signalNets.indexOf(f.net));
+    const int order = n + ns + (plane ? 0 : 1);
+    out.filaments = n;
+    for (const double frequency : frequencies) {
+        if (stopped && stopped()) return out;
+        const double omega = 2 * M_PI * frequency;
+        Eigen::MatrixXcd a = Eigen::MatrixXcd::Zero(order, order);
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) a(i, j) = std::complex<double>(i == j ? r(i) : 0.0, omega * lp(i, j));
+            if (netRow.at(i) >= 0) {
+                a(i, n + netRow.at(i)) = -1;
+                a(n + netRow.at(i), i) = 1;
+            }
+            if (!plane) {
+                a(i, n + ns) = 1;
+                a(n + ns, i) = 1;
+            }
+        }
+        const Eigen::PartialPivLU<Eigen::MatrixXcd> lu(a);
+        Eigen::MatrixXcd z(ns, ns);
+        for (int e = 0; e < ns; ++e) {
+            Eigen::VectorXcd rhs = Eigen::VectorXcd::Zero(order);
+            rhs(n + e) = 1;
+            const Eigen::VectorXcd x = lu.solve(rhs);
+            for (int s2 = 0; s2 < ns; ++s2) z(s2, e) = x(n + s2);
+        }
+        QList<QList<double>> rr, ll;
+        for (int i = 0; i < ns; ++i) {
+            QList<double> rowR, rowL;
+            for (int j = 0; j < ns; ++j) {
+                const std::complex<double> v = 0.5 * (z(i, j) + z(j, i));
+                rowR << v.real();
+                rowL << v.imag() / omega;
+            }
+            rr << rowR;
+            ll << rowL;
+        }
+        out.frequencies << frequency;
+        out.r << rr;
+        out.l << ll;
+    }
+    return out;
+}
+
+namespace {
+
 /// The most entries the compressed charge solve's near field's LU may be
 /// estimated to hold (ExtractControl::mostNearFill: tests'), past which its
 /// reach is halved as past its cap of pairs: some 1.2 GB of factors. A
@@ -1134,11 +1313,18 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
             const int m = thick.wallOn.value(w);
             const MeshCell& wall = thick.mesh.cells.at(w);
             const MeshCell& cell = thick.mesh.cells.at(m);
-            if (cell.turned() || wall.outline.size() < 4 || !thick.topOf.contains(m)) continue;
+            // (A strip's cell - turned, MeshCell::angle - is paired here
+            //  whichever way its walls run, along the layout's axes too:
+            //  facingWallSides() pairs none of its walls. Left out, a pair
+            //  of strips 10 µm wide, 3 µm thick and 2 µm apart, turned 45
+            //  degrees, read its C12 13 % under the pair's along x, and a
+            //  spiral's turns as much under each other.)
+            if (wall.outline.size() < 4 || !thick.topOf.contains(m)) continue;
             const QPointF a = wall.outline.at(0), b = wall.outline.at(1), in = wall.outline.at(2) - wall.outline.at(1);
             const QPointF d = b - a;
             const double len = std::hypot(d.x(), d.y()), inward = std::hypot(in.x(), in.y());
-            if (!(len > 0) || !(inward > 0) || std::abs(d.x()) <= 1e-9 * len || std::abs(d.y()) <= 1e-9 * len) continue;
+            if (!(len > 0) || !(inward > 0)) continue;
+            if (!cell.turned() && (std::abs(d.x()) <= 1e-9 * len || std::abs(d.y()) <= 1e-9 * len)) continue;
             const Layer* metal = thick.stack.named(cell.layer);
             if (metal == nullptr || !(metal->thickness > 0)) continue;
             const double t = metal->thickness / micrometre;   // µm
@@ -1526,6 +1712,30 @@ QList<QList<std::complex<double>>> Extraction::PerMetre::Conducting::at(double f
             for (int j = 0; j < n; ++j) out[i][j] += weights.at(p).at(i).value(j) * share;
     }
     return out;
+}
+
+bool Extraction::PerMetre::byCurrent(double frequency, QList<QList<double>>* r, QList<QList<double>>* l) const
+{
+    const int m = int(currentAt.size());
+    if (m == 0 || int(currentR.size()) != m || int(currentL.size()) != m) return false;
+    // (Between the two about it: log R and L linear in log f - R goes as
+    //  its root once the skin is thin, which that holds exactly -, or R
+    //  linear where either is nought or less, a mutual one.)
+    const double f = std::clamp(frequency > 0 ? frequency : currentAt.first(), currentAt.first(), currentAt.last());
+    int k = 0;
+    while (k + 2 < m && currentAt.at(k + 1) < f) ++k;
+    const int k1 = std::min(k + 1, m - 1);
+    const double t = k1 == k ? 0.0 : std::log(f / currentAt.at(k)) / std::log(currentAt.at(k1) / currentAt.at(k));
+    const int ns = int(currentR.at(k).size());
+    if (r != nullptr) *r = QList<QList<double>>(ns, QList<double>(ns, 0.0));
+    if (l != nullptr) *l = QList<QList<double>>(ns, QList<double>(ns, 0.0));
+    for (int i = 0; i < ns; ++i)
+        for (int j = 0; j < ns; ++j) {
+            const double r0 = currentR.at(k).at(i).at(j), r1 = currentR.at(k1).at(i).at(j);
+            if (r != nullptr) (*r)[i][j] = r0 > 0 && r1 > 0 ? r0 * std::pow(r1 / r0, t) : r0 + t * (r1 - r0);
+            if (l != nullptr) (*l)[i][j] = currentL.at(k).at(i).at(j) + t * (currentL.at(k1).at(i).at(j) - currentL.at(k).at(i).at(j));
+        }
+    return true;
 }
 
 void Extraction::PerMetre::at(double frequency, QList<QList<double>>* c, QList<QList<double>>* loss) const
@@ -2196,6 +2406,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // (In a box, no line is the same along its length as a cross-section
     //  without end: the walls across it are its ends.)
     bool uniform = lineLength > 0 && !nets.isEmpty() && !stackLayers.walls;
+    // (A net of metals far apart whose current solve was refused, and said so.)
+    bool currentRefused = false;
     if (uniform) {
         const auto middleSection = sectionAt(middle);
         for (const double at : {lineFrom + lineLength / 4, lineFrom + 3 * lineLength / 4}) {
@@ -2299,6 +2511,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     Eigen::MatrixXd endOnly;
     QMap<QString, Green> fullGreens;
     DielectricCorrection whole;
+    QString refusedPerMetre;   // (why a uniform line has no per metre: the correction drawn everywhere)
     if (corrected && uniform) {
         QList<Extent> everywhere = control->extents;
         for (Extent& e : everywhere) e.shapes = {QPolygonF(QRectF(-1e7, -1e7, 2e7, 2e7))};
@@ -2325,6 +2538,11 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                             "and the end's own difference, which wants the correction with the layer drawn everywhere too, and "
                             "that did not solve - %1 A shorter piece of the line gives its per metre.")
                              .arg(whole.problems.join(QLatin1Char(' ')));
+            // (Kept for the line's own refusal: it said the line was "not
+            //  the same along its whole length", a uniform one.)
+            refusedPerMetre = tr("with a layer that ends, its per metre wants the correction with the layer drawn everywhere "
+                                 "too, and that did not solve - %1 A shorter piece of the line gives its per metre.")
+                                  .arg(whole.problems.join(QLatin1Char(' ')));
             uniform = false;
         }
     }
@@ -2767,6 +2985,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
             spans[{netOf.at(a), cell.layer}] << acrossOf(cell.outline.boundingRect());
         }
         QList<Box2D> boxes;
+        QList<double> boxSigma;   // (each box's metal's conductivity, S/m)
         QList<double> conductance(nets.size(), 0.0);   // S of a metre of each net at direct current
         QStringList thin;
         double finest = 0, thinnest = 0;
@@ -2805,6 +3024,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 }
                 conductance[box.net] += metal->sigma * (box.across.last() - box.across.first()) * t;
                 boxes << box;
+                boxSigma << metal->sigma;
             };
             Box2D box;
             for (const auto& [t0, t1] : cells) {
@@ -2849,6 +3069,63 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 else out.perMetre.dcResistance << (conductance.at(i) > 0 ? 1.0 / conductance.at(i) : 0.0);
             }
             out.perMetre.dcReturn = back > 0 ? 1.0 / back : 0.0;
+            // A net that joins metals more than a hundred times apart in
+            // conductivity - a doped semiconductor's rail on an aluminium
+            // electrode - holds its charge on both and carries its current
+            // in the better one: L and R by the current in them, a 2D solve
+            // of filaments over the frequencies, and not of where the
+            // charge sits.
+            QStringList mixed;
+            double lowest = 0, highest = 0;
+            for (int k = 0; k < count; ++k) {
+                double lo = 0, hi = 0;
+                for (int b = 0; b < boxes.size(); ++b) {
+                    if (boxes.at(b).net != k || !(boxSigma.at(b) > 0)) continue;
+                    lo = lo > 0 ? std::min(lo, boxSigma.at(b)) : boxSigma.at(b);
+                    hi = std::max(hi, boxSigma.at(b));
+                }
+                if (lo > 0 && hi > 100 * lo) {
+                    mixed << nets.at(k).name;
+                    lowest = lowest > 0 ? std::min(lowest, lo) : lo;
+                    highest = std::max(highest, hi);
+                }
+            }
+            if (!mixed.isEmpty()) {
+                QList<CurrentBox2D> current;
+                for (int b = 0; b < boxes.size(); ++b)
+                    current << CurrentBox2D{boxes.at(b).net, boxes.at(b).across, boxes.at(b).z0, boxes.at(b).z1, boxSigma.at(b)};
+                // Four a decade from 1 MHz to 1 THz, the skin resolved at
+                // the top.
+                QList<double> at;
+                for (int k = 0; k <= 24; ++k) at << 1e6 * std::pow(10.0, k / 4.0);
+                const CurrentSolve2D solved =
+                    currentSolve2D(current, signalNets, plane, at, at.last(), control != nullptr ? control->mostCurrentFilaments : 0,
+                                   [control] { return control != nullptr && control->stopped(); });
+                if (!solved.refused.isEmpty()) {
+                    currentRefused = true;
+                    out.warnings << tr("%1 joins metals of %2 to %3 S/m: its charge sits on both and its current runs in the "
+                                       "better, but %4 - a cross-section of many conductors -, so its L and R per metre are of "
+                                       "where the charge sits: L as 1/(c^2 C0) too little, R too much.")
+                                        .arg(mixed.join(QStringLiteral(", ")))
+                                        .arg(lowest, 0, 'g', 3)
+                                        .arg(highest, 0, 'g', 3)
+                                        .arg(solved.refused);
+                }
+                if (solved.frequencies.size() == at.size()) {
+                    out.perMetre.currentAt = solved.frequencies;
+                    out.perMetre.currentR = solved.r;
+                    out.perMetre.currentL = solved.l;
+                    out.lines << tr("%1 joins metals of %2 to %3 S/m: its charge sits on both and its current runs in "
+                                    "the better, so its R and L per metre are of the current - a 2D solve of %4 "
+                                    "filaments of the cross-section at %5 frequencies, 1 MHz to 1 THz -, not 1/(c^2 C0) "
+                                    "and Wheeler's rule, which put the current where the charge is.")
+                                     .arg(mixed.join(QStringLiteral(", ")))
+                                     .arg(lowest, 0, 'g', 3)
+                                     .arg(highest, 0, 'g', 3)
+                                     .arg(solved.filaments)
+                                     .arg(at.size());
+                }
+            }
             QStringList each;
             for (int p = 0; p < ns; ++p)
                 each << tr("%1's faces %2/m").arg(nets.at(signalNets.at(p)).name)
@@ -2876,6 +3153,27 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                         "the mesh is refined: Wheeler's rule wants what the current returns through - a ground plane, or "
                         "a coplanar line's grounds (a Return Conductor under Ports).");
     }
+    // A net that joins metals more than a hundred times apart in
+    // conductivity and was not solved for its current - a metal without
+    // its thickness, no return - has L and R of where its charge sits: said.
+    if (uniform && out.perMetre.currentAt.isEmpty() && !currentRefused)
+        for (int k = 0; k < nets.size(); ++k) {
+            double lo = 0, hi = 0;
+            for (const QString& name : nets.at(k).layers) {
+                const Layer* metal = stack.named(name);
+                if (metal == nullptr || metal->kind != Layer::Metal || !(metal->sigma > 0)) continue;
+                lo = lo > 0 ? std::min(lo, metal->sigma) : metal->sigma;
+                hi = std::max(hi, metal->sigma);
+            }
+            if (lo > 0 && hi > 100 * lo)
+                out.warnings << tr("%1 joins metals of %2 to %3 S/m: its charge sits on both and its current runs in the "
+                                   "better, but its L and R per metre are of where the charge sits - L as 1/(c^2 C0) too "
+                                   "little, R too much. Give its metals their thickness, and a ground or a return, and "
+                                   "they are of its current.")
+                                    .arg(nets.at(k).name)
+                                    .arg(lo, 0, 'g', 3)
+                                    .arg(hi, 0, 'g', 3);
+        }
 
     // Each dielectric's share of the field, for the loss it adds. The
     // energy a layer holds is eps dC/deps, so G = w sum(tand_k eps_k
@@ -3153,6 +3451,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     {
         Extraction::PerMetre& pm = out.perMetre;
         pm.fromMiddle = uniform && pm.maxwell.size() == nets.size() && pm.maxwell0.size() == nets.size();
+        pm.refused = refusedPerMetre;
         pm.length = lineLength * micrometre;
         pm.reach = pm.fromMiddle ? reach : 0;
         if (pm.fromMiddle) {
@@ -3418,16 +3717,27 @@ QList<QList<double>> resistancePerMetre(const Extraction& extraction, double fre
         || int(pm.dcResistance.size()) != ns || !(frequency > 0))
         return {};
     QList<QList<double>> r(ns, QList<double>(ns, 0.0)), g(ns, QList<double>(ns, 0.0));
+    // Where a net mixes metals, by the current in them (PerMetre::currentR),
+    // the metals' own conductivities in it, their roughness each signal's
+    // own metal's.
+    QList<QList<double>> byCurrent;
+    if (pm.byCurrent(frequency, &byCurrent, nullptr) && int(byCurrent.size()) == ns) {
+        const QList<int> signal = extraction.signalNets();
+        for (int i = 0; i < ns; ++i)
+            for (int j = 0; j < ns; ++j)
+                r[i][j] = byCurrent.at(i).at(j)
+                          * std::sqrt(extraction.roughnessAt(signal.at(i), frequency) * extraction.roughnessAt(signal.at(j), frequency));
+    } else
     // Each metal's slab surface resistance times its own factor: a slab's
     // and not a half space's, so that a metal thin beside its skin depth
     // loses as the slab it is. Every conductor's, a return's too: the
     // signals' current comes back through it.
-    for (int k = 0; k < n; ++k) {
-        const double rs = surfaceImpedance(extraction.sigma.value(k), extraction.thickness.value(k), frequency).real()
-                          * extraction.roughnessAt(k, frequency);
-        for (int i = 0; i < ns; ++i)
-            for (int j = 0; j < ns; ++j) r[i][j] += rs * pm.wheeler.at(k).at(i).at(j);
-    }
+        for (int k = 0; k < n; ++k) {
+            const double rs = surfaceImpedance(extraction.sigma.value(k), extraction.thickness.value(k), frequency).real()
+                              * extraction.roughnessAt(k, frequency);
+            for (int i = 0; i < ns; ++i)
+                for (int j = 0; j < ns; ++j) r[i][j] += rs * pm.wheeler.at(k).at(i).at(j);
+        }
     const double rsg = groundSurfaceResistance(extraction, frequency);
     for (int i = 0; i < ns; ++i)
         for (int j = 0; j < ns; ++j) {
@@ -3565,6 +3875,12 @@ LineParameters lineParameters(const Extraction& extraction, int index, double le
     // capacitance stands whole, and its
     // ports' S are the full-wave solve's.
     const Extraction::PerMetre& pm = extraction.perMetre;
+    if (!pm.fromMiddle && !pm.refused.isEmpty()) {
+        out.problems << tr("%1 has no values per metre and no S parameters as a line: %2 Its capacitance stands whole, and "
+                           "the full-wave solve gives its ports' S.")
+                            .arg(extraction.names.value(index), pm.refused);
+        return out;
+    }
     if (!pm.fromMiddle || index >= pm.maxwell.size() || index >= pm.maxwell0.size()) {
         out.problems << tr("%1 is no uniform line - it is not the same along its whole length, as a tee, a bend, a step "
                            "or a pad is not - so it has no values per metre and no S parameters as a line: its "
@@ -3620,6 +3936,18 @@ LineParameters lineParameters(const Extraction& extraction, int index, double le
     out.l = 1.0 / (kLightSpeed * kLightSpeed * out.c0);
     out.nEff = std::sqrt(out.epsilonEff);
     out.velocity = kLightSpeed / out.nEff;
+    // Where its net mixes metals, L is of the current in them at that
+    // frequency (PerMetre::currentL), not of the charge's C0; the line's
+    // impedance and speed of that L and C. (epsilonEff stays C/C0, the
+    // dielectrics' share.)
+    QList<QList<double>> byCurrent;
+    const int row = int(extraction.signalNets().indexOf(index));
+    if (row >= 0 && pm.byCurrent(frequency, nullptr, &byCurrent) && row < byCurrent.size() && byCurrent.at(row).at(row) > 0) {
+        out.l = byCurrent.at(row).at(row);
+        out.z0 = std::sqrt(out.l / out.c);
+        out.velocity = 1.0 / std::sqrt(out.l * out.c);
+        out.nEff = kLightSpeed / out.velocity;
+    }
     if (!(frequency > 0)) return out;
 
     // The rest of RLGC, which needs a frequency: the metal's loss and the

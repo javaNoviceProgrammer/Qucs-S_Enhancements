@@ -82,6 +82,10 @@ struct TrlCalibration {
     QStringList problems;
     QStringList lines;                  ///< what it did, in words
     QStringList warnings;               ///< what makes it doubtful
+    /// Whether some frequency has no line whose phase beside the thru's
+    /// tells e^-gl from e^gl (a warning names them): the error boxes poorly
+    /// told there.
+    bool poorlyTold = false;
     bool ok() const { return problems.isEmpty() && !terms.isEmpty(); }
 };
 

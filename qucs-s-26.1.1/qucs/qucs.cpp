@@ -4496,13 +4496,16 @@ QString QucsApp::keptInConflictText(const QString &name)
 }
 
 // Whether \a doc is one the window follows on disk: a PDF follows its file
-// itself, and a document with no file has none to follow.
+// itself, and a document with no file has none to follow. (A 3D model
+// among them: an RF 2.5D model's export written again over an open one,
+// its tab built the old model until it was closed and opened again.)
 bool QucsApp::followsItsFile(QucsDoc *doc)
 {
   return doc != nullptr && !doc->getDocName().isEmpty()
          && (dynamic_cast<Schematic *>(doc) != nullptr || dynamic_cast<TextDoc *>(doc) != nullptr
              || dynamic_cast<SheetDoc *>(doc) != nullptr || dynamic_cast<ZipDoc *>(doc) != nullptr
-             || dynamic_cast<MultiphysicsDoc *>(doc) != nullptr || dynamic_cast<RF25Doc *>(doc) != nullptr);
+             || dynamic_cast<MultiphysicsDoc *>(doc) != nullptr || dynamic_cast<Multiphysics3DDoc *>(doc) != nullptr
+             || dynamic_cast<RF25Doc *>(doc) != nullptr);
 }
 
 // \a doc's file, \a info, read again if it changed since the tab read it.

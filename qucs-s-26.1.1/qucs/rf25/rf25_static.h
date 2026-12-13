@@ -218,6 +218,24 @@ struct Extraction {
         /// together, which every signal's current comes back through.
         double dcReturn = 0;
         QString said;                 ///< what was done, in words
+        /// Why a uniform line has no values per metre all the same: the
+        /// correction of a layer that ends, drawn everywhere, that did not
+        /// solve (past the panels' most). Empty where it is no uniform line.
+        QString refused;
+        /*!
+         * R and L per metre of the signals by the current in the conductors
+         * (currentSolve2D()), at each of \a currentAt (Hz), where a net joins
+         * metals whose conductivities are more than a hundred times apart -
+         * a doped semiconductor's rail on an aluminium electrode: there the
+         * charge sits on both, the current keeps to the better one, and L
+         * as 1/(c^2 C0) and Wheeler's R, both of where the charge sits,
+         * were 2.7 times too little and 3 times too much. Empty elsewhere.
+         */
+        QList<double> currentAt;
+        QList<QList<QList<double>>> currentR, currentL;   ///< [frequency][i][j], Ohm/m and H/m
+        /// R and L at \a frequency (Hz; nought or less: the lowest), from
+        /// the two of \a currentAt about it; false where there are none.
+        bool byCurrent(double frequency, QList<QList<double>>* r, QList<QList<double>>* l) const;
         /*!
          * A dielectric that conducts (Layer::sigma - a silicon substrate's
          * few S/m), its share of the line's C and G per metre of the
@@ -361,6 +379,10 @@ struct ExtractControl {
     /// The most panels a layer that ends sets up (the Mesh node's Most
     /// panels); 0: dielectricMostPanels().
     int mostPanels = 0;
+    /// Tests: the most filaments a net's 2D current solve takes
+    /// (currentSolve2D(); nought: kMostCurrentFilaments) - set lower, to
+    /// reach the bound.
+    int mostCurrentFilaments = 0;
     std::atomic_int* step = nullptr;   ///< a Step
     std::atomic_int* done = nullptr;
     std::atomic_int* all = nullptr;
@@ -522,6 +544,47 @@ struct SignalLines {
     bool ok() const { return problem.isEmpty() && !c.isEmpty(); }
 };
 SignalLines signalsOf(const Extraction& extraction, double length, double frequency = 0);
+
+/// A conductor's cross-section for currentSolve2D(): a rectangle, its
+/// cells across (m), its bottom and top (m), and its metal's conductivity.
+struct CurrentBox2D {
+    int net = 0;
+    QList<double> across;
+    double z0 = 0, z1 = 0;
+    double sigma = 0;   ///< S/m (nought: perfect)
+};
+/// R and L per metre of the signals, each frequency's.
+struct CurrentSolve2D {
+    QList<double> frequencies;
+    QList<QList<QList<double>>> r, l;   ///< Ohm/m and H/m, [frequency][signal][signal]
+    int filaments = 0;
+    /// Why it was not solved - its filaments, at their coarsest, more than
+    /// it may take -, or empty. (Stopped, it says nothing: its frequencies
+    /// are fewer than asked.)
+    QString refused;
+};
+/// The most filaments currentSolve2D() takes: a dense complex matrix of
+/// them factorized at each frequency, some 64 MB and a second or two at
+/// this many - at the 768 a rectangle may have, a few rectangles took
+/// minutes. Past it the rectangles are cut coarser, across and then up.
+constexpr int kMostCurrentFilaments = 2000;
+/*!
+ * R and L per metre of the signals \a signalNets among the conductors
+ * \a boxes - the rest held at nought, their return - by the current in
+ * them: each rectangle in filaments, finest at its faces (half a skin
+ * depth at \a resolvedAt), the partial inductances between them in closed
+ * form, and the current each takes solved for at each frequency. Over a
+ * perfect ground where \a plane, its image below; else the currents are
+ * none in all. Where one net joins metals of conductivities far apart, the
+ * current keeps to the better one - which the charge's L and Wheeler's
+ * rule, of the conductors' shapes alone, cannot tell. At most
+ * \a mostFilaments (nought: kMostCurrentFilaments), each rectangle cut
+ * coarser till they fit, else refused; \a stopped, where given, asked
+ * between frequencies and rows - stopped, it returns the frequencies done.
+ */
+CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>& signalNets, bool plane,
+                              const QList<double>& frequencies, double resolvedAt, int mostFilaments = 0,
+                              const std::function<bool()>& stopped = {});
 
 /// A line's quasi-TEM parameters, per metre, from the capacitance of a
 /// length of it.

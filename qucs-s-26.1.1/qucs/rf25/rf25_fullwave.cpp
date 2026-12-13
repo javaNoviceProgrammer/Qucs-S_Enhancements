@@ -136,6 +136,15 @@ constexpr int kMostDenseCorrection = 5000;
 /// the layer's own reach part there by some per cent. (Its warning says "a
 /// tenth of a radian".)
 constexpr double kStaticReach = 0.1;
+/// The same of a region less dense than what is beyond it that lies clear
+/// of the conductors - a layer drawn as its complement, the conductors on
+/// its own permittivity and the shapes where it is not -: the line's field
+/// reaches it already spread, and its static polarization holds some four
+/// times as far. (A mesa 600 µm wide under a 300 µm microstrip, drawn so,
+/// held its eps_eff within 1 % to 30 GHz and 5 % to 100, where the mesa
+/// drawn as itself was 1 % off at 10 GHz and 7 % at 20 - the warning
+/// said both from 7.6 GHz.)
+constexpr double kStaticReachAside = 0.4;
 std::atomic_int g_mostDenseCorrection{0};
 /// The vias' walls (Context::nw): as many slices up a via at most - each of
 /// a via layer's slices a height of its own, whose Green's functions with
@@ -4863,6 +4872,16 @@ int automaticDenseLimit()
     return kMostUnknowns;
 }
 
+// (512 MB alone, kWallBytes, left a capacitor of 55,680 cells 191 panels
+//  for the walls that face across its gaps, the rest of them spread on
+//  their faces, and its series C 3.8 % under a 3D solve's. The frequencies
+//  side by side are as many as the memory holds with the tie counted:
+//  wallBytes in fullWaveOf().)
+double wallBudget()
+{
+    return std::clamp(physicalMemory() / 16, kWallBytes, 8e9);
+}
+
 double automaticSweepMemory()
 {
     return std::max(kSweepMemory, physicalMemory() / 4);
@@ -6794,10 +6813,11 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     qsizetype mostPanels = kMostWallCells;
     QString panelsBound = tr("the build's bound on them");
     {
-        const qsizetype fits = qsizetype(kWallBytes / (48.0 * std::max(1, nc)));
+        const double budget = wallBudget();
+        const qsizetype fits = qsizetype(budget / (48.0 * std::max(1, nc)));
         if (fits < mostPanels) {
             mostPanels = fits;
-            panelsBound = tr("what %1 MB a frequency leaves them beside %2 cells").arg(kWallBytes / 1e6, 0, 'g', 3).arg(nc);
+            panelsBound = tr("what %1 MB a frequency leaves them beside %2 cells").arg(budget / 1e6, 0, 'f', 0).arg(nc);
         }
         if (control != nullptr && control->mostWallPanels > 0 && control->mostWallPanels < mostPanels) {
             mostPanels = control->mostWallPanels;
@@ -7018,17 +7038,35 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                 const QRectF spans = o.boundingRect();
                 reach = std::max(reach, std::min(height, std::max(spans.width(), spans.height())));
             }
+            // (Whether a conductor lies over or under its shapes.)
+            bool holds = false;
+            for (int i = 0; i < nc && !holds; ++i)
+                for (const QPolygonF& o : r.outline)
+                    if (o.containsPoint(c.rect.at(i).center(), Qt::OddEvenFill)) {
+                        holds = true;
+                        break;
+                    }
+            const bool aside = r.delta < 0 && !holds;
             const double denser = std::max(slab.epsr, slab.epsr + r.delta);
-            const double holdsTo = kStaticReach * kLightSpeed / (2 * M_PI * std::sqrt(denser) * std::max(reach, 1e-12));
+            const double holdsTo = (aside ? kStaticReachAside : kStaticReach) * kLightSpeed
+                                   / (2 * M_PI * std::sqrt(denser) * std::max(reach, 1e-12));
             if (reach <= 0 || topFrequency <= holdsTo) continue;
             const QString w = tr("%1 ends, and its end is solved as a static charge, not as a current: right while it is small "
-                                 "beside the wavelength in it. Its reach, %2 µm, is a tenth of a radian of it at some %3 GHz; "
-                                 "past that %4 Solve it below that, quasi-static, or as a Multiphysics 3D model.")
-                                  .arg(r.layer, micronsText(reach * 1e6), figuresText(holdsTo / 1e9, 2),
+                                 "beside the wavelength in it. Its reach, %2 µm, is %3 of a radian of it at some %4 GHz; "
+                                 "past that %5 Solve it below that, quasi-static, or as a Multiphysics 3D model.%6")
+                                  .arg(r.layer, micronsText(reach * 1e6),
+                                       aside ? tr("four tenths (the conductors beside its shapes, not on them)") : tr("a tenth"),
+                                       figuresText(holdsTo / 1e9, 2),
                                        r.delta > 0 ? tr("a line on it reads its effective permittivity lower, and falling as the "
                                                         "frequency rises where it should rise.")
                                                    : tr("a line on it reads its effective permittivity higher, and rising faster with "
-                                                        "the frequency than it should."));
+                                                        "the frequency than it should."),
+                                       r.delta > 0 && holds
+                                           ? QLatin1Char(' ')
+                                                 + tr("Or draw it as its complement - its shapes where it is not, their "
+                                                      "permittivity what is beyond them now, and its own beyond them -: the "
+                                                      "conductors then on its own, it holds to some four times the frequency.")
+                                           : QString());
             out.warnings << w;
             out.endsStatic << w;
         }

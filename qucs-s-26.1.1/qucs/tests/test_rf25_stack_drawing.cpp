@@ -672,6 +672,12 @@ void TestRf25StackDrawing::aLayerThatEndsIsDrawnWhereItIs()
     QVERIFY2(w.notes.contains(QStringLiteral("Ox2 drawn as there only inside its shapes, what is beyond them beside.")),
              qPrintable(w.notes.join(" | ")));
     QVERIFY(stackPdfOf(m, QStringLiteral("two"), QStringLiteral("a test")).notes.join(' ').indexOf(QLatin1String("only inside")) < 0);
+    // Two of them, "their" shapes.
+    {
+        const StackWritten both = stackPdfOf(m, QStringLiteral("two"), QStringLiteral("a test"), {QStringLiteral("Ox2"), QStringLiteral("Si")});
+        QVERIFY2(both.ok(), qPrintable(both.problems.join(' ')));
+        QVERIFY2(both.notes.join(' ').contains(QStringLiteral("drawn as there only inside their shapes")), qPrintable(both.notes.join(" | ")));
+    }
     // The substrate too.
     const StackDrawing si = stackDrawingOf(m, {}, {QStringLiteral("Si")});
     QVERIFY(si.bands.first().ended && si.bands.first().kind == StackDrawing::Band::Substrate);

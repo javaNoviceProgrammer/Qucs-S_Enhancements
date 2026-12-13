@@ -323,17 +323,32 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
         //  and their mutual 2.5 times over; at four times their height,
         //  their C right and their mutual 6 % over; at eight, 0.3 % and
         //  1.6 %.)
-        double top = 0;   // µm
+        // (Over an open ground the height is from the lowest metal, not
+        //  from nought: there is no plane there for the field to end on,
+        //  and a 0.1 m substrate under a 200 µm line drew an 800 mm window
+        //  - its layers thinner than the 3D union's tolerance at that
+        //  size, the geometry unbuilt.)
+        bool plane = false;
         for (const Layer& l : stack.layers)
-            if (l.kind == Layer::Metal || l.kind == Layer::Via) top = std::max(top, l.z1 * 1e6);
+            if (l.kind == Layer::Ground && l.variant != QLatin1String("open")) plane = true;
+        double top = 0, bottom = INFINITY;   // µm
+        for (const Layer& l : stack.layers)
+            if (l.kind == Layer::Metal || l.kind == Layer::Via) {
+                top = std::max(top, l.z1 * 1e6);
+                bottom = std::min(bottom, l.z0 * 1e6);
+            }
+        const double height = plane || !std::isfinite(bottom) ? top : top - bottom;
         double m = 0.1 * side;
         if (std::isfinite(margin) && margin >= 0) {
             m = margin * 1e6;
-        } else if (kMarginOverHeight * top > m) {
-            m = kMarginOverHeight * top;
-            out.notes << tr("The window reaches %1 µm beyond the shapes, eight times the top metal's height: the box's sides hold no "
-                            "charge, and nearer they would take the fringing field's.")
-                             .arg(um(m * 1e-6));
+        } else if (kMarginOverHeight * height > m) {
+            m = kMarginOverHeight * height;
+            out.notes << (plane ? tr("The window reaches %1 µm beyond the shapes, eight times the top metal's height: the box's sides "
+                                     "hold no charge, and nearer they would take the fringing field's.")
+                                : tr("The window reaches %1 µm beyond the shapes, eight times the metals' height from the lowest "
+                                     "to the top (the ground is open): the box's sides hold no charge, and nearer they would take "
+                                     "the fringing field's."))
+                                 .arg(um(m * 1e-6));
         }
         window = b.adjusted(-m, -m, m, m);
         if (!(window.width() > 0) || !(window.height() > 0)) window = b.adjusted(-1, -1, 1, 1);
@@ -344,8 +359,15 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
     QJsonArray rows;
     QList<Material> dielectrics, conductors;
     QHash<QString, int> dielectricOf;   // a dielectric's name to its material
-    const auto row = [&rows](const QString& name, const QString& layer, double z0, double thickness) {
+    // (Each row's thickness and the rows' reach in z, for the union's
+    //  tolerance below.)
+    QList<std::pair<QString, double>> thicknesses;   // m
+    double zLow = INFINITY, zHigh = -INFINITY;       // m
+    const auto row = [&](const QString& name, const QString& layer, double z0, double thickness) {
         rows.append(QJsonArray{name, layer, um(z0), um(thickness)});
+        thicknesses.append({name, thickness});
+        zLow = std::min(zLow, z0);
+        zHigh = std::max(zHigh, z0 + thickness);
     };
     const auto layerText = [&shapes](const QString& name) {
         const auto n = shapes.numbers.value(name);
@@ -530,6 +552,20 @@ Mp3dExport mp3dOf(const Model& model, const LayoutExport& shapes, const QString&
         if (!wires.isEmpty()) out.notes << tr("Bond wires are not drawn: %1.").arg(wires.join(QStringLiteral(", ")));
     }
     if (!model.ports().children.empty()) out.notes << tr("The ports are not drawn: a 3D model has its own.");
+    // Form Union's tolerance, a millionth of the geometry's extent (its
+    // default): a layer thinner than that is lost to it, and the geometry
+    // does not build. Said here, with the window that made it so.
+    if (std::isfinite(zLow) && zHigh > zLow) {
+        const double w = window.width() * 1e-6, h = window.height() * 1e-6, d = zHigh - zLow;
+        const double tolerance = 1e-6 * std::sqrt(w * w + h * h + d * d);
+        QStringList thin;
+        for (const auto& [name, t] : std::as_const(thicknesses))
+            if (t < tolerance && !thin.contains(name)) thin << name;
+        if (!thin.isEmpty())
+            out.notes << tr("%1 thinner than Form Union's tolerance at this window (%2 µm, a millionth of the geometry's extent): "
+                            "the geometry will not build - a smaller margin, or a smaller tolerance in Form Union.")
+                             .arg(thin.join(QStringLiteral(", ")), um(tolerance));
+    }
 
     QJsonArray materials;
     for (const Material& m : std::as_const(dielectrics)) materials.append(materialJson(m));

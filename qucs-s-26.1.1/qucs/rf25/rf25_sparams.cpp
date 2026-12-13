@@ -148,6 +148,12 @@ fem::CoupledLines asCoupledLines(const Extraction& extraction, double length, do
     out.L.assign(N, std::vector<double>(N, 0));
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) out.L[std::size_t(i)][std::size_t(j)] = 0.5 * (l(i, j) + l(j, i));
+    // Where a net mixes metals, of the current in them at that frequency
+    // (Extraction::PerMetre::currentL), not of where the charge sits.
+    QList<QList<double>> byCurrent;
+    if (extraction.perMetre.byCurrent(frequency, nullptr, &byCurrent) && byCurrent.size() == n)
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) out.L[std::size_t(i)][std::size_t(j)] = byCurrent.at(i).at(j);
 
     // By Wheeler's rule where it was taken: the whole matrix, since one
     // conductor's faces receding moves the other's L too - the proximity

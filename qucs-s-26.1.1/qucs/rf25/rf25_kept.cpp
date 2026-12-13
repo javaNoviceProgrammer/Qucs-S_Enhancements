@@ -50,9 +50,15 @@ QString tr(const char* text) { return QCoreApplication::translate("RF25Kept", te
 // line's attenuation may be off (PortDeembedding::alphaWithin); a file of
 // 1 to 7 is read without it, as nought. Format 9 adds after it whether the
 // answer is TRL's (FullWave::trlCalibrated); a file of 1 to 8 is read as
-// not, its notes then naming calibration strips.
+// not, its notes then naming calibration strips. Format 10 adds, after a
+// quasi-static answer's fit over a layer that conducts, why its line has no
+// values per metre (Extraction::PerMetre::refused) and its R and L by the
+// current where a net mixes metals (currentAt, currentR, currentL); a file
+// of 1 to 9 is read without them. Format 11 adds, after whether a full-wave
+// answer is TRL's, whether its error boxes were poorly told at some
+// frequency (FullWave::trlPoorlyTold); a file of 1 to 10 is read as not.
 const QByteArray kMagic = QByteArrayLiteral("QRF25SOL");
-constexpr quint32 kFormat = 9;
+constexpr quint32 kFormat = 11;
 // A list longer than this is a damaged file's, not a solve's.
 constexpr qint64 kMostItems = qint64(1) << 28;
 
@@ -498,6 +504,7 @@ bool writeSolution(const QString& path, const KeptSolution& kept, QString* error
             for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.seriesR << d.lineR;
             for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.alphaWithin;
             s << kept.fullWave->trlCalibrated;
+            s << kept.fullWave->trlPoorlyTold;
         } else {
             put(s, *kept.extraction);
             put(s, bool(kept.inductance));
@@ -507,6 +514,10 @@ bool writeSolution(const QString& path, const KeptSolution& kept, QString* error
             put(s, kept.extraction->nodule);
             put(s, kept.extraction->surfaceRatio);
             put(s, kept.extraction->perMetre.conducting);
+            put(s, kept.extraction->perMetre.refused);
+            put(s, kept.extraction->perMetre.currentAt);
+            put(s, kept.extraction->perMetre.currentR);
+            put(s, kept.extraction->perMetre.currentL);
         }
     }
     QByteArray all;
@@ -586,6 +597,10 @@ std::optional<KeptSolution> readSolution(const QString& path, QString* why)
             b >> wave->trlCalibrated;
             if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
         }
+        if (format >= 11) {
+            b >> wave->trlPoorlyTold;
+            if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
+        }
         kept.fullWave = wave;
     } else {
         auto extraction = std::make_shared<Extraction>();
@@ -600,6 +615,10 @@ std::optional<KeptSolution> readSolution(const QString& path, QString* why)
         if (format >= 4 && (!get(b, extraction->nodule) || !get(b, extraction->surfaceRatio)))
             return none(tr("%1 is damaged.").arg(path));
         if (format >= 6 && !get(b, extraction->perMetre.conducting)) return none(tr("%1 is damaged.").arg(path));
+        if (format >= 10
+            && (!get(b, extraction->perMetre.refused) || !get(b, extraction->perMetre.currentAt)
+                || !get(b, extraction->perMetre.currentR) || !get(b, extraction->perMetre.currentL)))
+            return none(tr("%1 is damaged.").arg(path));
         kept.extraction = extraction;
     }
     if (!b.atEnd()) return none(tr("%1 is damaged.").arg(path));

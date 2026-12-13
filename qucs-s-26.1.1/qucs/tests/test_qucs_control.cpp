@@ -4052,6 +4052,17 @@ private slots:
         QVERIFY(found != nullptr && found->label == QLatin1String("t1"));
         const QJsonObject own = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "t1"}, {"label", metalTag}}, 60000);
         QVERIFY2(!failed(own), qPrintable(text(own)));
+        // Nor with another's label: the port relabelled d1, the substrate's,
+        // was never found again - "d1" found the substrate alone. And a
+        // node named by nothing is none (it found the model's root).
+        const QJsonObject twin = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "p2"}, {"label", "d1"}}, 60000);
+        QVERIFY2(failed(twin) && text(twin).contains(QStringLiteral("is %1's label already").arg(substrateTag)), qPrintable(text(twin)));
+        const QJsonObject twinAdded = call("rf25_edit", {{"path", model}, {"action", "add"}, {"type", "rf_terminal"}, {"parent", "ports"}, {"label", "p1"}}, 60000);
+        QVERIFY2(failed(twinAdded) && text(twinAdded).contains(QStringLiteral("label already")), qPrintable(text(twinAdded)));
+        const QJsonObject nothing = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", ""}, {"properties", QJsonObject{{"calibrate", true}}}}, 60000);
+        QVERIFY2(failed(nothing) && text(nothing).contains(QStringLiteral("There is no node")), qPrintable(text(nothing)));
+        const QJsonObject same = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "p2"}, {"label", "p2"}}, 60000);
+        QVERIFY2(!failed(same), qPrintable(text(same)));
         QVERIFY(!failed(call("close_document", {{"path", model}, {"unsaved", "discard"}}, 30000)));
     }
 

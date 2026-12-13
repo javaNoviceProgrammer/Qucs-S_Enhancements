@@ -797,6 +797,12 @@ static Calibration calibrateOnce(const Stack& stack, const MeshSettings& how, do
                               .arg(bands.join(tr(", and ")))
                               .arg(eps, 0, 'f', 2);
             }
+            // (What following it costs, said with it: given 2499 µm, that
+            //  microstrip read 22.3 dB/m, and its de-embedded S gave back
+            //  0.24 % more than it was given at 30 GHz.)
+            line += QLatin1Char(' ')
+                    + tr("Read so, the loss is near the line's own, though the de-embedded S may give back a few tenths of a "
+                         "per cent more than it is given at the top frequency - said where it does.");
             out.warnings << line;
         }
     }
