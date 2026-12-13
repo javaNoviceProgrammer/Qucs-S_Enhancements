@@ -952,8 +952,10 @@ bool Router::Impl::buildTypes()
         const Coord s = p.units(std::max(k.spacing, t.sameLayer));
         for (int l = 0; l < planes; ++l) netOnPlane[std::size_t(n)][std::size_t(l)] = t.classOn(net.netClass, l);
         for (int l = 0; l < planes; ++l) {
-            netDiag[std::size_t(n)][std::size_t(l)] = t.metals.at(l).diagonals && pitch <= p.units(k.width) && netOnPlane[std::size_t(n)][std::size_t(l)]
-                                                      && !straightOnly.contains(net.name);
+            // From the class's moves, not the rule again: a net let run at 45°
+            // where its class has no moves would look its moves up at -1.
+            netDiag[std::size_t(n)][std::size_t(l)] = classMove[std::size_t(net.netClass)][std::size_t(l) * 4] >= 0
+                                                      && netOnPlane[std::size_t(n)][std::size_t(l)] && !straightOnly.contains(net.name);
             netAnyDiag[std::size_t(n)] = netAnyDiag[std::size_t(n)] || netDiag[std::size_t(n)][std::size_t(l)];
         }
         for (int pair = 0; pair < pairs; ++pair) {
