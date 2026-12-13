@@ -17,6 +17,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include <numbers>
+
 namespace qucs_s::router {
 
 int Technology::metalIndex(const QString& name) const
@@ -328,7 +330,7 @@ Technology readTechnology(const QJsonObject& o, QString* error)
         *error = why;
         return Technology();
     };
-    if (!onlyKeys(o, {"name", "grid", "metals", "vias", "classes", "default_class", "spacing", "obstacles", "rules", "costs", "area", "comment"},
+    if (!onlyKeys(o, {"name", "grid", "metals", "vias", "classes", "default_class", "spacing", "obstacles", "rules", "costs", "area", "min_diagonal", "comment"},
                   QStringLiteral("The technology"), &e))
         return fail(e);
     t.name = o.value(QLatin1String("name")).toString(QStringLiteral("technology"));
@@ -342,7 +344,7 @@ Technology readTechnology(const QJsonObject& o, QString* error)
         const QString where = QStringLiteral("Metal %1").arg(t.metals.size() + 1);
         if (!mv.isObject()) return fail(where + QStringLiteral(": an object, {\"name\", \"layer\", \"direction\"}"));
         const QJsonObject m = mv.toObject();
-        if (!onlyKeys(m, {"name", "layer", "direction"}, where, &e)) return fail(e);
+        if (!onlyKeys(m, {"name", "layer", "direction", "diagonals"}, where, &e)) return fail(e);
         Metal metal;
         if (!name(m, &metal.name, &e, where)) return fail(e);
         if (t.metalIndex(metal.name) >= 0) return fail(QStringLiteral("Two metals are named %1").arg(metal.name));
@@ -352,6 +354,10 @@ Technology readTechnology(const QJsonObject& o, QString* error)
         else if (dir == QLatin1String("v") || dir == QLatin1String("vertical")) metal.direction = 'v';
         else if (dir != QLatin1String("any") || (m.contains(QLatin1String("direction")) && !m.value(QLatin1String("direction")).isString()))
             return fail(metal.name + QStringLiteral(": 'direction' is h, v or any"));
+        if (m.contains(QLatin1String("diagonals"))) {
+            if (!m.value(QLatin1String("diagonals")).isBool()) return fail(metal.name + QStringLiteral(": 'diagonals' is true or false"));
+            metal.diagonals = m.value(QLatin1String("diagonals")).toBool();
+        }
         t.metals.append(metal);
     }
     for (int i = 0; i < t.metals.size(); ++i)
@@ -496,8 +502,9 @@ Technology readTechnology(const QJsonObject& o, QString* error)
     if (o.contains(QLatin1String("costs"))) {
         if (!o.value(QLatin1String("costs")).isObject()) return fail(QStringLiteral("The technology: 'costs' is an object"));
         const QJsonObject c = o.value(QLatin1String("costs")).toObject();
-        if (!onlyKeys(c, {"bend", "via", "wrong_way"}, QStringLiteral("'costs'"), &e)) return fail(e);
-        for (const auto& [key, out] : {std::pair<const char*, double*>{"bend", &t.bendCost}, {"via", &t.viaCost}, {"wrong_way", &t.wrongWayCost}}) {
+        if (!onlyKeys(c, {"bend", "via", "wrong_way", "bend45", "diagonal"}, QStringLiteral("'costs'"), &e)) return fail(e);
+        for (const auto& [key, out] : {std::pair<const char*, double*>{"bend", &t.bendCost}, {"via", &t.viaCost}, {"wrong_way", &t.wrongWayCost},
+                                       {"bend45", &t.bend45Cost}, {"diagonal", &t.diagonalCost}}) {
             const QJsonValue v = c.value(QLatin1String(key));
             if (v.isUndefined()) continue;
             if (!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble() < 0 || v.toDouble() > 1000)
@@ -505,6 +512,9 @@ Technology readTechnology(const QJsonObject& o, QString* error)
             *out = v.toDouble();
         }
         if (t.wrongWayCost < 1) return fail(QStringLiteral("'costs': 'wrong_way' is 1 at least (a step's own cost)"));
+        // (below √2/2, a diagonal step would cost less than a straight one,
+        // which the search's estimate of the distance left takes as its least)
+        if (t.diagonalCost < std::numbers::sqrt2 / 2) return fail(QStringLiteral("'costs': 'diagonal' is 0.71 at least (√2 times it, a diagonal step, no cheaper than a straight one)"));
     }
 
     if (o.contains(QLatin1String("area"))) {
@@ -523,6 +533,8 @@ Technology readTechnology(const QJsonObject& o, QString* error)
             if (t.box[2] <= t.box[0] || t.box[3] <= t.box[1]) return fail(QStringLiteral("'area': 'box' has its corners the wrong way round"));
         }
     }
+    if (o.contains(QLatin1String("min_diagonal")) && !length(o, "min_diagonal", &t.minDiagonal, &e, QStringLiteral("The technology"), false, false))
+        return fail(e);
     error->clear();
     return t;
 }
@@ -557,9 +569,11 @@ QJsonObject technologyJson(const Technology& t)
 {
     const auto layer = [](const LayerId& l) { return QJsonValue(l.text()); };
     QJsonArray metals, vias, classes, obstacles;
-    for (const Metal& m : t.metals)
-        metals.append(QJsonObject{{"name", m.name}, {"layer", layer(m.layer)},
-                                  {"direction", m.direction == 'h' ? "h" : (m.direction == 'v' ? "v" : "any")}});
+    for (const Metal& m : t.metals) {
+        QJsonObject o{{"name", m.name}, {"layer", layer(m.layer)}, {"direction", m.direction == 'h' ? "h" : (m.direction == 'v' ? "v" : "any")}};
+        if (m.diagonals) o.insert(QStringLiteral("diagonals"), true);
+        metals.append(o);
+    }
     for (const Via& v : t.vias)
         vias.append(QJsonObject{{"name", v.name}, {"layer", layer(v.layer)},
                                 {"between", QJsonArray{t.metals.at(v.lower).name, t.metals.at(v.lower + 1).name}},
@@ -590,7 +604,14 @@ QJsonObject technologyJson(const Technology& t)
     }
     QJsonObject area{{"margin", t.margin}};
     if (t.box.size() == 4) area.insert(QStringLiteral("box"), QJsonArray{t.box[0], t.box[1], t.box[2], t.box[3]});
-    return QJsonObject{{"name", t.name},
+    // The diagonals' costs and rule only when a metal takes diagonals: a
+    // technology without them reads as it always has (and keys its nets so).
+    QJsonObject costs{{"bend", t.bendCost}, {"via", t.viaCost}, {"wrong_way", t.wrongWayCost}};
+    if (t.anyDiagonals()) {
+        costs.insert(QStringLiteral("bend45"), t.bend45());
+        costs.insert(QStringLiteral("diagonal"), t.diagonalCost);
+    }
+    QJsonObject out{{"name", t.name},
                        {"grid", t.grid},
                        {"metals", metals},
                        {"vias", vias},
@@ -599,8 +620,10 @@ QJsonObject technologyJson(const Technology& t)
                        {"spacing", QJsonObject{{"same_layer", t.sameLayer}, {"to_metal", t.toMetal}, {"to_terminal", t.toTerminal}, {"notch", t.notch}}},
                        {"obstacles", obstacles},
                        {"rules", rules},
-                       {"costs", QJsonObject{{"bend", t.bendCost}, {"via", t.viaCost}, {"wrong_way", t.wrongWayCost}}},
+                       {"costs", costs},
                        {"area", area}};
+    if (t.anyDiagonals()) out.insert(QStringLiteral("min_diagonal"), t.minDiagonal > 0 ? t.minDiagonal : t.grid);
+    return out;
 }
 
 } // namespace qucs_s::router

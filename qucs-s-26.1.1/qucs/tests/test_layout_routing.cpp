@@ -790,6 +790,73 @@ private slots:
         QVERIFY2(!failed(call("route_run", {{"path", chip}, {"timeout", 60}})), "the job runs");
     }
 
+    void diagonalsThroughTheTools()
+    {
+        // M1 taking 45° runs: route_setup reads it back with its costs, a net
+        // from (50, 100) to (100, 50) runs one diagonal, route_report says
+        // its headings and turns and how many nets use 45°, and the commit
+        // writes the octagon pen's shapes - every edge at 0°, 45° or 90°.
+        MainGuard guard(app);
+        const QString chip = path("diagonal.gds");
+        writeChip(chip);
+        QJsonObject tech = technology();
+        QJsonArray ms = tech.value("metals").toArray();
+        QJsonObject m1 = ms.at(0).toObject();
+        m1.insert("direction", "any");
+        m1.insert("diagonals", true);
+        ms[0] = m1;
+        tech.insert("metals", ms);
+        tech.insert("costs", QJsonObject{{"bend", 2}, {"bend45", 0.5}, {"diagonal", 1}});
+        QJsonArray nets, pad;
+        pad.append(xy(100, 50));
+        nets.append(QJsonObject{{"name", "d"}, {"start", xy(50, 100)}, {"pads", pad}});
+        QJsonObject r = call("route_setup", {{"path", chip}, {"technology", tech}, {"nets", nets}, {"terminals", "none"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QJsonObject techRead = json(call("route_report", {{"path", chip}, {"what", "job"}})).value("technology read").toObject();
+        QCOMPARE(techRead.value("metals").toArray().at(0).toObject().value("diagonals").toBool(), true);
+        QCOMPARE(techRead.value("costs").toObject().value("bend45").toDouble(), 0.5);
+        QVERIFY(techRead.contains("min_diagonal"));
+        r = call("route_run", {{"path", chip}, {"timeout", 120}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QJsonObject o = json(r);
+        QCOMPARE(o.value("routed").toInt(), 1);
+        QCOMPARE(o.value("clean").toBool(), true);
+        QCOMPARE(o.value("nets with 45° runs").toString(), QStringLiteral("1 of 1"));
+        o = json(call("route_report", {{"path", chip}, {"what", "net"}, {"net", "d"}}));
+        QVERIFY2(o.value("run headings (h, v, d+, d-)").toArray().contains(QStringLiteral("d-")), qPrintable(text(call("route_report", {{"path", chip}, {"what", "net"}, {"net", "d"}}))));
+        QVERIFY(o.contains("bends at 45°") && o.contains("bends at 90°"));
+        // Findings of a 45° run under min_diagonal asked for by their kind,
+        // offered as one by the tool's schema (a client keeping to it, and
+        // the dock's form, offer only what it lists).
+        r = call("route_report", {{"path", chip}, {"what", "findings"}, {"kind", "diagonal"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QStringList kinds;
+        for (const QJsonValue& v : control->tools())
+            if (v.toObject().value("name").toString() == QLatin1String("route_report"))
+                for (const QJsonValue& k : v.toObject().value("inputSchema").toObject().value("properties").toObject().value("kind").toObject().value("enum").toArray())
+                    kinds << k.toString();
+        QVERIFY2(kinds.contains(QStringLiteral("diagonal")), qPrintable(kinds.join(QLatin1Char(' '))));
+        QVERIFY2(std::abs(o.value("length µm").toDouble() - 50 * std::sqrt(2.0)) < 2, qPrintable(QString::number(o.value("length µm").toDouble())));
+        r = call("route_commit", {{"path", chip}, {"save_as", "diagonal_routed.gds"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QString error;
+        const auto back = read(path("diagonal_routed.gds"), &error);
+        QVERIFY2(back, qPrintable(error));
+        const int cell = back->cellIndex("ROUTES");
+        QVERIFY(cell >= 0);
+        bool octagonal = false;
+        const auto& routes = back->cells.at(cell);
+        for (const auto& shape : routes.shapes) {
+            octagonal = octagonal || shape.count > 5;
+            for (quint32 i = 0; i + 1 < shape.count; ++i) {
+                const QPointF u = routes.points.at(shape.first + i), w = routes.points.at(shape.first + i + 1);
+                const double dx = std::abs(w.x() - u.x()), dy = std::abs(w.y() - u.y());
+                QVERIFY2(dx < 1e-6 || dy < 1e-6 || std::abs(dx - dy) < 1e-6, qPrintable(QStringLiteral("an edge %1 by %2").arg(dx).arg(dy)));
+            }
+        }
+        QVERIFY(octagonal);
+    }
+
     void thePanelGoesBeforeItsDocument()
     {
         MainGuard guard(app);

@@ -32,6 +32,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -125,7 +126,8 @@ QJsonObject formatReference()
     const QJsonObject technology{
         {"name", "text"},
         {"grid", "µm, the lattice's pitch (> 0); finer routes closer, coarser runs faster"},
-        {"metals", "[{name, layer \"1/0\", direction h|v|any}], bottom first, 1 to 8"},
+        {"metals", "[{name, layer \"1/0\", direction h|v|any, diagonals (true: lines may run at 45° there as well, drawn with an octagon pen: every edge at 0°, 45° "
+                   "or 90°; a class whose line is narrower than the grid keeps to x and y)}], bottom first, 1 to 8"},
         {"vias", "[{name, layer, between [lower, upper metal], size (a cut's side), cuts [columns, rows] (1 x 1), cut_spacing (inside an array), "
                  "enclosure | landing | landing_lower + landing_upper, spacing (via to via)}]: one at least between each pair of neighbouring metals; "
                  "several between a pair (a 2 x 2 array for power, one cut for signals; names unique, 64 at most) - the first listed is the pair's default"},
@@ -143,7 +145,8 @@ QJsonObject formatReference()
                   "inclusion (a metal, 'of' a layer: lines stay inside its shapes by min; a net's own metal is never in the way), "
                   "enclosure (a via, 'by' a metal it joins: its cuts inside that metal by min - the landing grown), "
                   "area (a metal, µm²: each piece of a net's metal at least this - landings grown to it, in whole steps of two grids), notch (a metal: its own notch rule)"},
-        {"costs", "{bend 2, via 10, wrong_way 2} in lattice steps"},
+        {"costs", "{bend 2 (a 90° turn), via 10, wrong_way 2, bend45 (a 45° turn; bend / 4), diagonal 1 (times a diagonal step's √2; 0.71 at least)} in lattice steps"},
+        {"min_diagonal", "µm: the shortest 45° run (one grid step's); a shorter one is drawn as a staircase of x and y steps"},
         {"area", "{margin µm round the terminals (100), or box [x0, y0, x1, y1]}"},
         {"refused", "any key it does not know, by name; a length that is not a positive number in range"}};
     const QJsonObject net{
@@ -196,6 +199,37 @@ QJsonObject formatReference()
 }
 
 // How the session stands: its job, its run, its result and check.
+// A run's heading: h, v, d+ (up to the right) or d- (down to the right).
+QString headingOf(const Run& run)
+{
+    if (!run.diagonal()) return run.a.y == run.b.y ? QStringLiteral("h") : QStringLiteral("v");
+    return (run.b.x - run.a.x > 0) == (run.b.y - run.a.y > 0) ? QStringLiteral("d+") : QStringLiteral("d-");
+}
+
+// A net's turns where two of its runs on a metal meet end to end: at 45°
+// and at 90° (a run's other end seen from where they meet; a straight
+// continuation is none).
+QPair<int, int> bendsOf(const NetResult& x)
+{
+    int at45 = 0, at90 = 0;
+    for (int i = 0; i < x.runs.size(); ++i)
+        for (int j = i + 1; j < x.runs.size(); ++j) {
+            const Run& u = x.runs.at(i);
+            const Run& w = x.runs.at(j);
+            if (u.metal != w.metal || u.a == u.b || w.a == w.b) continue;
+            for (const Pt& at : {u.a, u.b}) {
+                if (!(at == w.a || at == w.b)) continue;
+                const Pt pu = at == u.a ? u.b : u.a, pw = at == w.a ? w.b : w.a;
+                const double ux = double(pu.x - at.x), uy = double(pu.y - at.y), wx = double(pw.x - at.x), wy = double(pw.y - at.y);
+                const double c = (ux * wx + uy * wy) / (std::hypot(ux, uy) * std::hypot(wx, wy));
+                if (c < -0.99) continue;          // straight on
+                if (c < -0.5) ++at45;             // 135° between them: a 45° turn
+                else if (std::abs(c) < 0.5) ++at90;
+            }
+        }
+    return {at45, at90};
+}
+
 QJsonObject summaryOf(const Session* s, int mostFindings)
 {
     QJsonObject o{{"layout", QDir::toNativeSeparators(s->file())}, {"job file", QDir::toNativeSeparators(s->jobFile())},
@@ -218,10 +252,11 @@ QJsonObject summaryOf(const Session* s, int mostFindings)
     const Result& r = s->result();
     const Verification& v = s->verification();
     const Problem& p = *s->resultProblem();
-    int vias = 0, kept = 0, notRun = 0;
+    int vias = 0, kept = 0, notRun = 0, diagonal = 0;
     double length = 0;
     for (const NetResult& n : r.nets) {
         vias += n.vias.size();
+        diagonal += std::any_of(n.runs.cbegin(), n.runs.cend(), [](const Run& run) { return run.diagonal(); });
         length += p.um(n.length);
         kept += n.status == NetResult::Status::Kept;
         notRun += n.status == NetResult::Status::NotRun;
@@ -235,6 +270,7 @@ QJsonObject summaryOf(const Session* s, int mostFindings)
     if (notRun) o.insert(QStringLiteral("not run"), notRun);
     o.insert(QStringLiteral("vias"), vias);
     o.insert(QStringLiteral("length µm"), um3(length));
+    if (p.tech.anyDiagonals()) o.insert(QStringLiteral("nets with 45° runs"), QStringLiteral("%1 of %2").arg(diagonal).arg(r.routed()));
     // clean: every net routed and no finding - the field a script tests.
     o.insert(QStringLiteral("clean"), v.clean());
     o.insert(QStringLiteral("findings count"), v.findings.size());
@@ -705,6 +741,18 @@ QJsonObject QucsControl::routeReport(const QJsonObject& args)
         }
         QJsonObject o{{"net", name}, {"status", statusName(x.status)}, {"width µm", p.tech.classes.at(p.nets.at(n).netClass).width},
                       {"runs (metal, x0, y0, x1, y1)", runs}, {"vias (via, x, y)", vias}, {"length µm", um3(p.um(x.length))}};
+        if (p.tech.anyDiagonals()) {
+            // Each run's heading, in the order of 'runs', and the turns.
+            QJsonArray headings;
+            for (const Run& run : x.runs) {
+                if (headings.size() >= most) break;
+                headings.append(headingOf(run));
+            }
+            o.insert(QStringLiteral("run headings (h, v, d+, d-)"), headings);
+            const QPair<int, int> bends = bendsOf(x);
+            o.insert(QStringLiteral("bends at 45°"), bends.first);
+            o.insert(QStringLiteral("bends at 90°"), bends.second);
+        }
         if (!fills.isEmpty()) o.insert(QStringLiteral("notch fills"), fills);
         if (!x.reason.isEmpty()) o.insert(QStringLiteral("reason"), x.reason);
         if (x.hasWhere) o.insert(QStringLiteral("where"), pointJson(p, x.where));

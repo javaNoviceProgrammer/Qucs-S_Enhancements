@@ -55,6 +55,42 @@ QJsonObject techJson(double width = 2, double spacing = 2, double grid = 1)
         {"area", QJsonObject{{"margin", 40}}}};
 }
 
+// techJson with lines at 45° on the metals named (and the costs given).
+QJsonObject diagonalJson(const QStringList& metals, double width = 2, double spacing = 2, double grid = 1, const QJsonObject& costs = {})
+{
+    QJsonObject o = techJson(width, spacing, grid);
+    QJsonArray ms = o.value("metals").toArray();
+    for (int i = 0; i < ms.size(); ++i) {
+        QJsonObject m = ms.at(i).toObject();
+        if (metals.contains(m.value("name").toString())) m.insert("diagonals", true);
+        ms[i] = m;
+    }
+    o.insert("metals", ms);
+    QJsonObject c = o.value("costs").toObject();
+    for (auto it = costs.begin(); it != costs.end(); ++it) c.insert(it.key(), it.value());
+    o.insert("costs", c);
+    return o;
+}
+
+// Every edge of the run's outline at 0°, 45° or 90°.
+bool edgesAt45(const Poly& q)
+{
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt& a = q[i];
+        const Pt& b = q[(i + 1) % q.size()];
+        const Coord dx = std::abs(b.x - a.x), dy = std::abs(b.y - a.y);
+        if (dx != 0 && dy != 0 && dx != dy) return false;
+    }
+    return true;
+}
+
+int diagonalRuns(const NetResult& r)
+{
+    int n = 0;
+    for (const Run& run : r.runs) n += run.diagonal();
+    return n;
+}
+
 Technology tech(const QJsonObject& o = techJson())
 {
     QString error;
@@ -767,6 +803,385 @@ private slots:
             for (const Finding& f : v.findings)
                 QVERIFY2(f.kind == QLatin1String("unroutable"), qPrintable(QStringLiteral("stopped after batch %1 of %2: %3").arg(stopAt).arg(batches).arg(f.text)));
             QCOMPARE(r.routed() + r.failed(), 24);
+        }
+    }
+
+    void aNetGoesCornerToCornerOnADiagonal()
+    {
+        // One metal taking diagonals, nothing between (0, 0) and (100, 100):
+        // one diagonal run, its length within a grid of 100 √2, its edges at
+        // 0°, 45° or 90°, and the check clean.
+        QJsonObject o = diagonalJson({"M1"});
+        QJsonArray ms = o.value("metals").toArray();
+        QJsonObject m1 = ms.at(0).toObject();
+        m1.insert("direction", "any");
+        ms[0] = m1;
+        o.insert("metals", ms);
+        Problem p = problemOf(tech(o));
+        pad(p, 0, 0, 0);
+        pad(p, 0, 100, 100);
+        p.nets = {net("d", at(p, 0, 0), at(p, 100, 100))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        const NetResult& d = r.nets.at(0);
+        QCOMPARE(diagonalRuns(d), 1);
+        QVERIFY(d.vias.isEmpty());
+        QVERIFY2(std::abs(p.um(d.length) - 100 * std::numbers::sqrt2) <= 1.0 + 1e-9, qPrintable(QString::number(p.um(d.length))));
+        for (const Run& run : d.runs) {
+            QVERIFY(edgesAt45(run.outline()));
+            if (run.diagonal()) QVERIFY(run.chamfer > 0);   // the octagon pen: as wide across as the line
+        }
+    }
+
+    // One metal, 'any' way, taking diagonals (and the costs given).
+    static Problem oneDiagonalMetal(const QJsonObject& costs = {}, double minDiagonal = 0, char direction = 0)
+    {
+        QJsonObject o = diagonalJson({"M1"}, 2, 2, 1, costs);
+        QJsonArray ms;
+        QJsonObject m1 = o.value("metals").toArray().at(0).toObject();
+        m1.insert("direction", direction == 'h' ? "h" : "any");
+        ms.append(m1);
+        o.insert("metals", ms);
+        o.insert("vias", QJsonArray{});
+        if (minDiagonal > 0) o.insert("min_diagonal", minDiagonal);
+        return problemOf(tech(o));
+    }
+
+    void aDiagonalBusPacksAtItsPitch()
+    {
+        // Four nets at 45° side by side, 7 µm apart along x: 4.95 µm apart
+        // across, 2.95 µm between lines 2 µm wide that need 2 (pads 2.5 µm,
+        // 2.18 µm from the next line). Tested as the
+        // pen swept, each runs one diagonal the whole way (tested as the
+        // squares at the cells round each step, as the first phase did, a
+        // line saw less than 2 µm to its neighbour and they could not).
+        Problem p = oneDiagonalMetal();
+        p.tech.grid = 0.5;
+        for (int i = 0; i < 4; ++i) {
+            pad(p, 0, 7 * i, 0, 2.5);
+            pad(p, 0, 7 * i + 60, 60, 2.5);
+            p.nets.append(net(QStringLiteral("b%1").arg(i), at(p, 7 * i, 0), at(p, 7 * i + 60, 60)));
+        }
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 4);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        for (const NetResult& x : r.nets) {
+            Coord longest = 0;
+            for (const Run& run : x.runs)
+                if (run.diagonal()) longest = std::max(longest, std::abs(run.b.x - run.a.x));
+            QVERIFY2(p.um(longest) >= 50, qPrintable(QString::number(p.um(longest))));
+        }
+    }
+
+    void aKeptDiagonalIsTestedAsItsMoves()
+    {
+        // A route kept from a run before (its key the net's) that runs at 45°
+        // through a keep-out: its cells on that metal are not what it draws -
+        // its moves are, and they are not clear: routed again, round it.
+        Problem p = oneDiagonalMetal();
+        pad(p, 0, 0, 0, 4);
+        pad(p, 0, 40, 40, 4);
+        KeepOut wall;
+        wall.name = "wall";
+        wall.outline = rect(p, 18, 21, 22, 25);
+        wall.letThrough = KeepOut::LetThrough::None;
+        p.keepOuts.append(wall);
+        p.nets = {net("d", at(p, 0, 0), at(p, 40, 40))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        Kept k;
+        k.net = "d";
+        k.route.status = NetResult::Status::Routed;
+        k.route.key = router.keyOf(0);
+        k.route.runs = {Run{0, {0, 0}, {p.units(40), p.units(40)}, p.units(2), Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2))), true, true}};
+        for (int c = 0; c <= 40; ++c) k.route.cells.append((quint64(0) << 60) | (quint64(Coord(c) + (Coord(1) << 29)) << 30) | quint64(Coord(c) + (Coord(1) << 29)));
+        const Result r = router.run({}, {k});
+        QCOMPARE(r.nets.at(0).status, NetResult::Status::Routed);   // not kept
+        const Verification v = verify(router.problem(), r);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+    }
+
+    void aCornerIsChamferedWhenA45BendPays()
+    {
+        // An L of a corridor 10 µm wide: with bend45 a little of bend the
+        // corner is cut at 45°; with bend45 far more, it is not.
+        for (const double bend45 : {0.5, 40.0}) {
+            Problem p = oneDiagonalMetal(QJsonObject{{"bend", 4}, {"bend45", bend45}});
+            const auto u = [&](double v) { return p.units(v); };
+            const Box area{u(-40), u(-40), u(140), u(140)};
+            for (const Box& b : wallsAround(area, {{u(-40), u(-5), u(105), u(5)}, {u(95), u(-5), u(105), u(140)}})) {
+                KeepOut k;
+                k.name = "wall";
+                k.outline = polyOf(b);
+                k.letThrough = KeepOut::LetThrough::None;
+                p.keepOuts.append(k);
+            }
+            p.tech.box = {-40, -40, 140, 140};
+            pad(p, 0, 0, 0, 4);
+            pad(p, 0, 100, 100, 4);
+            p.nets = {net("l", at(p, 0, 0), at(p, 100, 100))};
+            Verification v;
+            const Result r = routeAndCheck(p, &v);
+            QCOMPARE(r.routed(), 1);
+            QVERIFY2(v.clean(), qPrintable(describe(v)));
+            if (bend45 < 1) QVERIFY(diagonalRuns(r.nets.at(0)) >= 1);
+            else QCOMPARE(diagonalRuns(r.nets.at(0)), 0);
+        }
+    }
+
+    void aDiagonalCutsNoCorner()
+    {
+        // Two dots beside the diagonal step (10, 10) - (11, 11): its two ends
+        // free, the cells beside it not. Along it the line (2 µm, its octagon
+        // pen 1.0005 µm from its middle across) would come 0.99 µm from each:
+        // into them. The step is not taken; the line goes round.
+        Problem p = oneDiagonalMetal();
+        for (const QVector<double>& d : {QVector<double>{11.2, 9.2, 11.8, 9.8}, QVector<double>{9.2, 11.2, 9.8, 11.8}}) {
+            KeepOut k;
+            k.name = "dot";
+            k.outline = rect(p, d[0], d[1], d[2], d[3]);
+            k.letThrough = KeepOut::LetThrough::None;
+            p.keepOuts.append(k);
+        }
+        pad(p, 0, 0, 0, 2);
+        pad(p, 0, 21, 21, 2);
+        p.nets = {net("d", at(p, 0, 0), at(p, 21, 21))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+    }
+
+    void aFanOutTakesDiagonals()
+    {
+        // 16 pads 10 µm apart into a channel at 4 µm: diagonals, every edge at
+        // 0°, 45° or 90°, the check clean.
+        Problem p = oneDiagonalMetal();
+        for (int i = 0; i < 16; ++i) {
+            pad(p, 0, 10 * i, 0, 4);
+            pad(p, 0, 45 + 4 * i, 80, 2);
+            p.nets.append(net(QStringLiteral("f%1").arg(i), at(p, 10 * i, 0), at(p, 45 + 4 * i, 80)));
+        }
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 16);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        int diagonal = 0;
+        for (const NetResult& x : r.nets) {
+            diagonal += diagonalRuns(x) > 0;
+            for (const Run& run : x.runs) QVERIFY(edgesAt45(run.outline()));
+        }
+        QVERIFY2(diagonal >= 12, qPrintable(QString::number(diagonal)));
+    }
+
+    void noDiagonalIsShorterThanTheRule()
+    {
+        // min_diagonal 5 µm on a 1 µm grid: no diagonal run under 5 µm.
+        Problem p = oneDiagonalMetal({}, 5);
+        for (int i = 0; i < 16; ++i) {
+            pad(p, 0, 10 * i, 0, 4);
+            pad(p, 0, 45 + 4 * i, 80, 2);
+            p.nets.append(net(QStringLiteral("f%1").arg(i), at(p, 10 * i, 0), at(p, 45 + 4 * i, 80)));
+        }
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 16);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        int diagonal = 0;
+        for (const NetResult& x : r.nets)
+            for (const Run& run : x.runs)
+                if (run.diagonal()) {
+                    ++diagonal;
+                    QVERIFY2(std::numbers::sqrt2 * p.um(std::abs(run.b.x - run.a.x)) >= 5 - 1e-9, qPrintable(QString::number(p.um(std::abs(run.b.x - run.a.x)))));
+                }
+        QVERIFY(diagonal > 0);
+    }
+
+    void aShortDiagonalNoStaircaseClearsIsNotKept()
+    {
+        // A channel as wide as the line (2 µm) that jogs up a cell at 45°
+        // between x = 10 and 11, its walls placed by the octagon pen's
+        // chamfers (0.585 µm): the one diagonal step fits, a staircase either
+        // way runs into a wall, and min_diagonal (3 µm) wants more than the
+        // step's 1.41. Routed again along x and y there is no way either: the
+        // net is reported as not routed, and no diagonal under the rule is
+        // left in what is drawn.
+        Problem p = oneDiagonalMetal({}, 3);
+        const auto wall = [&](std::initializer_list<std::pair<double, double>> pts) {
+            KeepOut k;
+            k.name = "wall";
+            for (const auto& [x, y] : pts) k.outline.push_back(Pt{p.units(x), p.units(y)});
+            k.letThrough = KeepOut::LetThrough::None;
+            p.keepOuts.append(k);
+        };
+        // (rectangles, each touching the diagonal's sweep at an edge or a
+        // corner; a slanted one would be held as boxes a little larger)
+        wall({{-5, -5}, {10.415, -5}, {10.415, 9}, {-5, 9}});
+        wall({{11.415, -5}, {30, -5}, {30, 10}, {11.415, 10}});
+        wall({{-5, 11}, {9.585, 11}, {9.585, 30}, {-5, 30}});
+        wall({{9.585, 12}, {30, 12}, {30, 30}, {9.585, 30}});
+        p.tech.box = {-5, -5, 30, 30};
+        p.nets = {net("j", at(p, 0, 10), at(p, 20, 11))};
+        Router router(p);
+        QVERIFY(router.prepare());
+        const Result r = router.run();
+        const Verification v = verify(router.problem(), r);
+        for (const Finding& f : v.findings) QVERIFY2(f.kind == QLatin1String("unroutable"), qPrintable(f.text));
+        QCOMPARE(r.nets.at(0).status, NetResult::Status::Failed);
+        QVERIFY2(r.nets.at(0).reason.contains("shorter than min_diagonal"), qPrintable(r.nets.at(0).reason));
+        QVERIFY(r.nets.at(0).runs.isEmpty());
+        // The check finds such a run, drawn by hand.
+        Result drawn;
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        const Coord pen = Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2)));
+        x.runs = {Run{0, {0, p.units(10)}, {p.units(10), p.units(10)}, p.units(2), pen, true, false},
+                  Run{0, {p.units(10), p.units(10)}, {p.units(11), p.units(11)}, p.units(2), pen},
+                  Run{0, {p.units(11), p.units(11)}, {p.units(20), p.units(11)}, p.units(2), pen, false, true}};
+        drawn.nets = {x};
+        bool found = false;
+        for (const Finding& f : verify(p, drawn).findings) found = found || f.kind == QLatin1String("diagonal");
+        QVERIFY(found);
+    }
+
+    void aPreferredDirectionStillLeads()
+    {
+        // An h metal with diagonals: a long net runs mostly along x, at 45°
+        // only to change track.
+        Problem p = oneDiagonalMetal({}, 0, 'h');
+        pad(p, 0, 0, 0, 4);
+        pad(p, 0, 200, 20, 4);
+        p.nets = {net("h", at(p, 0, 0), at(p, 200, 20))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 1);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        Coord along = 0, all = 0;
+        for (const Run& run : r.nets.at(0).runs) {
+            const Coord len = run.diagonal() ? Coord(std::llround(std::numbers::sqrt2 * double(std::abs(run.b.x - run.a.x)))) : std::abs(run.b.x - run.a.x) + std::abs(run.b.y - run.a.y);
+            all += len;
+            if (!run.diagonal() && run.a.y == run.b.y) along += len;
+        }
+        QVERIFY2(double(along) >= 0.8 * double(all), qPrintable(QStringLiteral("%1 of %2").arg(along).arg(all)));
+    }
+
+    void theCheckMeasuresADiagonal()
+    {
+        // Diagonals drawn by hand: one too thin (its pen's corners cut by half
+        // its width: √2 µm across), and two nets' 0.12 µm apart across
+        // (centres 3 µm apart along x): the check finds the width and the
+        // spacing. Drawn rightly (the router's pen, 2.24 µm apart): clean.
+        QJsonObject o = diagonalJson({"M1"});
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", 2}}});
+        const Coord pen = Coord(std::floor(2000 * (1 - std::numbers::sqrt2 / 2)));
+        for (const double apart : {3.0, 7.0}) {
+            Problem p = problemOf(tech(o));
+            for (const auto& [x, y] : {std::pair{0.0, 0.0}, {40.0, 40.0}, {100.0, 0.0}, {140.0, 40.0}, {100.0 + apart, 0.0}, {140.0 + apart, 40.0}}) pad(p, 0, x, y, 2);
+            p.nets = {net("thin", at(p, 0, 0), at(p, 40, 40)), net("a", at(p, 100, 0), at(p, 140, 40)), net("b", at(p, 100 + apart, 0), at(p, 140 + apart, 40))};
+            const auto diag = [&](double x0, double y0, double x1, double y1, Coord chamfer) {
+                NetResult x;
+                x.status = NetResult::Status::Routed;
+                x.runs = {Run{0, {p.units(x0), p.units(y0)}, {p.units(x1), p.units(y1)}, p.units(2), chamfer}};
+                return x;
+            };
+            Result r;
+            r.nets = {diag(0, 0, 40, 40, apart < 5 ? p.units(1) : pen), diag(100, 0, 140, 40, pen), diag(100 + apart, 0, 140 + apart, 40, pen)};
+            const Verification v = verify(p, r);
+            if (apart > 5) {
+                QVERIFY2(v.clean(), qPrintable(describe(v)));
+                continue;
+            }
+            bool width = false, spacing = false;
+            for (const Finding& f : v.findings) {
+                width = width || (f.kind == QLatin1String("width") && f.net == QLatin1String("thin"));
+                spacing = spacing || (f.kind == QLatin1String("spacing") && f.net == QLatin1String("a") && f.other == QLatin1String("b"));
+            }
+            QVERIFY2(width && spacing, qPrintable(describe(v)));
+        }
+    }
+
+    void fillsAt45DegreesAreClean()
+    {
+        // Routes drawn by hand with the octagon pen, as the fuzzer found
+        // them: a tail of two short runs 4 µm wide whose chamfers the
+        // notch closing rounded into slivers a nanometre thick (seed 19), and
+        // a branch leaving a straight run at 45° whose wedge the closing
+        // filled with a 22.5° spike (seed 48). Every fill has its edges at
+        // 0°, 45° or 90° and is thicker than the rounding.
+        for (const double notch : {2.0, 3.0}) {
+        QJsonObject o = diagonalJson({"M1"}, 2, 2, 0.5);
+        o.insert("spacing", QJsonObject{{"same_layer", 3}, {"to_metal", 3}, {"to_terminal", 3}, {"notch", notch}});
+        QJsonArray cls = o.value("classes").toArray();
+        cls[1] = QJsonObject{{"name", "wide"}, {"width", 4}};
+        o.insert("classes", cls);
+        Problem p = problemOf(tech(o));
+        p.nets = {net("tail", at(p, 15, 4.5), at(p, 69, 5)), net("branch", at(p, 30, 120), at(p, -13, 152))};
+        p.nets[0].netClass = 1;
+        p.nets[1].terminals.append(at(p, 10, 120));
+        const auto run = [&](double x0, double y0, double x1, double y1, double w) {
+            Run r{0, {p.units(x0), p.units(y0)}, {p.units(x1), p.units(y1)}, p.units(w), Coord(std::floor(double(p.units(w)) * (1 - std::numbers::sqrt2 / 2)))};
+            return r;
+        };
+        Result r;
+        NetResult tail, branch;
+        tail.status = branch.status = NetResult::Status::Routed;
+        tail.runs = {run(15.5, 5, 69, 5, 4), run(15.5, 5, 15, 5, 4), run(15, 5, 15, 4.5, 4)};
+        branch.runs = {run(30, 120, 10, 120, 2), run(19, 120, -13, 152, 2)};
+        r.nets = {tail, branch};
+        fillNotches(p, &r);
+        int fills = 0;
+        for (const NetResult& x : r.nets)
+            for (const auto& [metal, poly] : x.fills) {
+                ++fills;
+                QVERIFY2(edgesAt45(poly), qPrintable(QStringLiteral("a fill with an edge off 0°, 45° and 90°")));
+                double perimeter = 0;
+                for (std::size_t i = 0; i < poly.size(); ++i)
+                    perimeter += std::hypot(double(poly[(i + 1) % poly.size()].x - poly[i].x), double(poly[(i + 1) % poly.size()].y - poly[i].y));
+                QVERIFY2(std::abs(area2(poly)) / perimeter >= 2, qPrintable(QStringLiteral("a fill %1 units thick").arg(std::abs(area2(poly)) / perimeter)));
+            }
+        QVERIFY(fills >= 1);   // (the branch's wedge, filled cleanly)
+        }
+    }
+
+    void diagonalsOffChangeNothing()
+    {
+        // A technology that names no diagonals, and one that turns them off
+        // by name: the same routes, keys and technology as read.
+        QJsonObject off = techJson();
+        QJsonArray ms = off.value("metals").toArray();
+        for (int i = 0; i < ms.size(); ++i) {
+            QJsonObject m = ms.at(i).toObject();
+            m.insert("diagonals", false);
+            ms[i] = m;
+        }
+        off.insert("metals", ms);
+        QCOMPARE(technologyJson(tech(off)), technologyJson(tech()));
+        // (none of the diagonals' keys either: the technology as read, and so
+        // every net's key, as before)
+        const QJsonObject read = technologyJson(tech());
+        QVERIFY(!read.contains("min_diagonal") && !read.value("costs").toObject().contains("bend45") && !read.value("costs").toObject().contains("diagonal"));
+        Result ra, rb;
+        for (const QJsonObject& o : {techJson(), off}) {
+            Problem p = problemOf(tech(o));
+            for (int i = 0; i < 6; ++i) {
+                pad(p, 0, 0, i * 20);
+                pad(p, 0, 200, (5 - i) * 20);
+                p.nets.append(net(QStringLiteral("n%1").arg(i), at(p, 0, i * 20), at(p, 200, (5 - i) * 20)));
+            }
+            Router router(p);
+            QVERIFY(router.prepare());
+            (o == off ? rb : ra) = router.run();
+        }
+        for (int n = 0; n < 6; ++n) {
+            QCOMPARE(ra.nets.at(n).runs.size(), rb.nets.at(n).runs.size());
+            for (int k = 0; k < ra.nets.at(n).runs.size(); ++k) {
+                QVERIFY(ra.nets.at(n).runs.at(k).a == rb.nets.at(n).runs.at(k).a && ra.nets.at(n).runs.at(k).b == rb.nets.at(n).runs.at(k).b);
+                QCOMPARE(ra.nets.at(n).runs.at(k).chamfer, Coord(0));
+            }
+            QCOMPARE(ra.nets.at(n).key, rb.nets.at(n).key);
         }
     }
 
@@ -2430,6 +2845,17 @@ private slots:
         o.insert("vias", QJsonArray{QJsonObject{{"name", "V1"}, {"layer", "3/0"}, {"between", QJsonArray{"M1", "M2"}}, {"size", 4}, {"enclosure", 2}, {"spacing", 4}}});
         o.insert("classes", QJsonArray{QJsonObject{{"name", "signal"}, {"width", width}}});
         o.insert("area", QJsonObject{{"box", QJsonArray{0, 0, 8000, 5000}}});
+        // QUCS_ROUTER_BENCH_DIAGONALS="M1" (or "M1 M2"): those metals take 45° runs.
+        if (qEnvironmentVariableIsSet("QUCS_ROUTER_BENCH_DIAGONALS")) {
+            const QStringList names = qEnvironmentVariable("QUCS_ROUTER_BENCH_DIAGONALS").split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            QJsonArray ms = o.value("metals").toArray();
+            for (int i = 0; i < ms.size(); ++i) {
+                QJsonObject m = ms.at(i).toObject();
+                if (names.contains(m.value("name").toString())) m.insert("diagonals", true);
+                ms[i] = m;
+            }
+            o.insert("metals", ms);
+        }
         Problem p = problemOf(tech(o));
         p.options.threads = qEnvironmentVariableIntValue("QUCS_ROUTER_THREADS");
         p.options.maxMemory = 32768;
@@ -2589,12 +3015,13 @@ private slots:
         if (seconds <= 0) QSKIP("QUCS_ROUTER_FUZZ=<seconds> to run it");
         const quint32 first = quint32(qEnvironmentVariableIntValue("QUCS_ROUTER_FUZZ_SEED"));
         const bool one = qEnvironmentVariableIsSet("QUCS_ROUTER_FUZZ_ONE");
+        const bool diagonals = qEnvironmentVariableIsSet("QUCS_ROUTER_FUZZ_DIAGONALS");
         QElapsedTimer clock;
         clock.start();
         int rounds = 0, faults = 0, notches = 0;
         for (quint32 seed = first; clock.elapsed() < seconds * 1000LL; ++seed) {
             ++rounds;
-            const QString fault = fuzzRound(seed, one, &notches);
+            const QString fault = fuzzRound(seed, one, &notches, nullptr, diagonals);
             if (!fault.isEmpty()) {
                 ++faults;
                 printf("FUZZ seed %u: %s\n", seed, qPrintable(fault));
@@ -2692,10 +3119,28 @@ private slots:
             // takes in the metal that only touches the slot.
             if (seed == 9177) QCOMPARE(givenUp, 0);
         }
+        // With 45° runs (QUCS_ROUTER_FUZZ_DIAGONALS): a width rule a square
+        // measured across a diagonal (15, 39, 101), the rounding along a 45°
+        // edge (19, 104), a line's tapered end off its pad's corner (87), a
+        // branch's acute wedge filled with a spike (48), a step over a pad's
+        // corner (38, 80, 134).
+        // ... a route kept through a notch's re-route next to the keep-out of
+        // another net's slot (142), the opening's rounding beside
+        // a 45° edge taken for a narrowness (40093), a staircase for a short
+        // diagonal through a cell its moves were not tested at (151), and a
+        // slot's keep-out kept for a net that failed after, in another's way
+        // (90145), and a net near a kept route left as it was, the route's
+        // 45° runs not counted in its bounds (130065).
+        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 151u, 40093u, 90145u, 130065u}) {
+            const QString fault = fuzzRound(seed, false, nullptr, nullptr, true);
+            QVERIFY2(fault.isEmpty(), qPrintable(QStringLiteral("seed %1 with diagonals: %2").arg(seed).arg(fault)));
+        }
     }
 
 private:
-    static QString fuzzRound(quint32 seed, bool print, int* notchFindings = nullptr, int* givenUp = nullptr)
+    // \a diagonals: lines at 45° on metals a second stream of the seed picks
+    // (the first's draws as they are, so a round without is its seed's still).
+    static QString fuzzRound(quint32 seed, bool print, int* notchFindings = nullptr, int* givenUp = nullptr, bool diagonals = false)
     {
         int notches = 0;
         int dropped = 0;   // nets given up over a slot no fill fits
@@ -2761,6 +3206,22 @@ private:
             if (chance(50)) rules.append(QJsonObject{{"name", "M1.A.1"}, {"type", "area"}, {"layer", "M1"}, {"min", pick({4, 10, 30})}});
             if (chance(30)) rules.append(QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", width}});
             o.insert("rules", rules);
+        }
+        if (diagonals) {
+            QRandomGenerator d(seed ^ 0x5bd1e995u);
+            QJsonArray withDiagonals = o.value("metals").toArray();
+            bool any = false;
+            for (int m = 0; m < withDiagonals.size(); ++m)
+                if (d.bounded(100) < 60 || (m + 1 == withDiagonals.size() && !any)) {
+                    QJsonObject x = withDiagonals.at(m).toObject();
+                    x.insert("diagonals", true);
+                    withDiagonals[m] = x;
+                    any = true;
+                }
+            o.insert("metals", withDiagonals);
+            const double dCosts[] = {0.75, 1, 1.2, 2};
+            o.insert("costs", QJsonObject{{"bend", 2}, {"bend45", d.bounded(100) < 50 ? 0.5 : 1.5}, {"diagonal", dCosts[d.bounded(4)]}});
+            if (d.bounded(100) < 30) o.insert("min_diagonal", 3 * grid);
         }
         QString error;
         const Technology t = readTechnology(o, &error);
@@ -2876,7 +3337,30 @@ private:
                     printf("%s %s: %d status %s\n", qPrintable(how), qPrintable(router.problem().nets.at(n).name), int(x.status), qPrintable(x.reason));
                     for (const Run& run : x.runs) printf("  run m%d (%g, %g) (%g, %g) w %g\n", run.metal, p.um(run.a.x), p.um(run.a.y), p.um(run.b.x), p.um(run.b.y), p.um(run.width));
                     for (const ViaPlaced& vp : x.vias) printf("  via %d (%g, %g)\n", vp.via, p.um(vp.at.x), p.um(vp.at.y));
+                    for (const auto& [fm, fq] : x.fills) {
+                        printf("  fill m%d:", fm);
+                        for (const Pt& v : fq) printf(" (%g, %g)", p.um(v.x), p.um(v.y));
+                        printf("\n");
+                    }
                 }
+            if (print && qEnvironmentVariableIsSet("QUCS_ROUTER_FUZZ_SHAPES")) {
+                // Every metal shape, for a check outside: "SHAPE how layer x y ..." in units.
+                for (const Shape& m : router.problem().metal) {
+                    printf("SHAPE %s %d", qPrintable(how), m.layer);
+                    for (const Pt& v : m.outline) printf(" %lld %lld", (long long)v.x, (long long)v.y);
+                    printf("\n");
+                }
+                for (int n = 0; n < r.nets.size(); ++n)
+                    for (const DrawnShape& d : drawnShapes(router.problem(), r.nets.at(n), n)) {
+                        int layer = -1;
+                        for (int l = 0; l < router.problem().tech.metals.size(); ++l)
+                            if (router.problem().tech.metals.at(l).layer == d.layer) layer = l;
+                        if (layer < 0) continue;
+                        printf("SHAPE %s %d", qPrintable(how), layer);
+                        for (const QPointF& v : d.points) printf(" %lld %lld", (long long)std::llround(v.x() / p.unit), (long long)std::llround(v.y() / p.unit));
+                        printf("\n");
+                    }
+            }
             return bad.isEmpty() ? QString() : how + QStringLiteral(": ") + bad.join(QStringLiteral(" | "));
         };
         // Whole.

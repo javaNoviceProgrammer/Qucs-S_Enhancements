@@ -25,7 +25,7 @@ namespace qucs_s::router {
 
 struct Finding {
     /// unroutable, open, short, spacing, pad, metal, obstacle, keep_out, via_spacing,
-    /// notch, width, inclusion, enclosure, area
+    /// notch, width, inclusion, enclosure, area, diagonal (a 45° run under min_diagonal)
     QString kind;
     QString rule;               ///< the design rule it breaks, by its name, when one does
     QString net;
