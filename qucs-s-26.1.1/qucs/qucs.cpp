@@ -1053,6 +1053,7 @@ void QucsApp::initView()
   // The open documents' files, changed by another program: loaded again.
   a_docWatcher = new QFileSystemWatcher(this);
   a_changedTimer = new QTimer(this);
+  a_changedTimer->setObjectName(QStringLiteral("changedOnDisk"));   // (the tests count its looks)
   a_changedTimer->setSingleShot(true);
   a_changedTimer->setInterval(400);   // (a file is often written in pieces)
   connect(a_changedTimer, &QTimer::timeout, this, &QucsApp::documentsChangedOnDisk);

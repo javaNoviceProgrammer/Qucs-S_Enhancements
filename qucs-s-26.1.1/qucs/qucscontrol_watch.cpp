@@ -148,7 +148,12 @@ void QucsControl::stopProcess(QObject* process)
 bool QucsControl::busyWithAJob(QucsDoc* doc) const
 {
     if (doc == nullptr) return false;
-    if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) return model->isBusy();
+    // (A FEM model's process flow's geometry built for what waits on it -
+    //  a Compute or a Build Mesh, or its showing on opening -, the Jobs
+    //  window's "awaited": the Compute is no job till the build ends, and
+    //  read again between the two, the study asked of one model solved the
+    //  other.)
+    if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) return model->isBusy() || model->buildAwaited();
     if (auto* model = dynamic_cast<Multiphysics3DDoc*>(doc)) return model->isBusy();
     if (doc->getDocName().isEmpty()) return false;
     for (const SimRun& r : a_simRuns)
