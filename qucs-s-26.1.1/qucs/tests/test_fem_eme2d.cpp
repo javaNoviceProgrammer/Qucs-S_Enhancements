@@ -276,46 +276,60 @@ QByteArray mmiModel(const QString& L, bool waves, const QString& step, const QSt
 }
 
 /// A 90° bend of radius \a R (µm) of a guide \a w wide, of n \a core in
-/// oxide: in along +x at y = 0, the arc about (0, R), out along +y at x = R.
+/// oxide: in along +x at y = 0, the arc about (0, R), out along +y at x = R
+/// - or, \a right, its mirror image, the arc about (0, -R), out along -y.
 /// The frequency domain's (with \a waves) in a box from x = -1 and to
 /// y = R + 1, its ports there, PMLs 1.5 µm deep all round it; the expansion
 /// along a path through (-1, 0), (R, 0) and (R, R + 1), its window ±\a half
-/// and PMLs \a layer deep beyond, \a emeProps more of it.
+/// and PMLs \a layer deep beyond, \a emeProps more of it. The guide's
+/// three pieces its three domains - or, \a merged, one.
 QByteArray bendModel(double R, double w, const QString& core, double half, double layer, bool waves, const QString& pol, double hmax,
-                     const QString& emeProps, const QString& step)
+                     const QString& emeProps, const QString& step, bool right = false, bool merged = false)
 {
     const double x0 = -1, x1 = R + half + 1, y0 = -half - 1, y1 = R + 1, d = 1.5;
     auto n = [](double v) { return QString::number(v, 'g', 17); };
-    const QString geometry = QStringLiteral(R"({"type": "rectangle", "name": "frame", "position": ["%1", "%2"], "size": ["%3", "%4"]},
-                     {"type": "rectangle", "name": "box", "position": ["%5", "%6"], "size": ["%7", "%8"]},
-                     {"type": "rectangle", "name": "in", "position": ["%1", "%9"], "size": ["%10", "%11"]},
-                     {"type": "circle", "name": "outer", "center": ["0", "%12"], "radius": "%13", "sector": "90", "rotation": "-90"},
-                     {"type": "circle", "name": "inner", "center": ["0", "%12"], "radius": "%14", "sector": "90", "rotation": "-90"},
-                     {"type": "difference", "name": "arc", "input": ["outer"], "tools": ["inner"]},
-                     {"type": "rectangle", "name": "out", "position": ["%15", "%12"], "size": ["%11", "%16"]})")
-                                 .arg(n(x0 - d), n(y0 - d), n(x1 - x0 + 2 * d), n(y1 - y0 + 2 * d), n(x0), n(y0), n(x1 - x0), n(y1 - y0))
-                                 .arg(n(-w / 2), n(-(x0 - d)), n(w), n(R), n(R + w / 2), n(R - w / 2), n(R - w / 2), n(y1 + d - R));
+    // (y mirrored for a right turn.)
+    auto y = [&](double v) { return right ? -v : v; };
+    auto rect = [&](const char* name, double x, double yy, double sx, double sy) {
+        return QStringLiteral(R"({"type": "rectangle", "name": "%1", "position": ["%2", "%3"], "size": ["%4", "%5"]})")
+            .arg(QLatin1String(name), n(x), n(right ? -(yy + sy) : yy), n(sx), n(sy));
+    };
+    auto quarter = [&](const char* name, double radius) {
+        return QStringLiteral(R"({"type": "circle", "name": "%1", "center": ["0", "%2"], "radius": "%3", "sector": "90", "rotation": "%4"})")
+            .arg(QLatin1String(name), n(y(R)), n(radius), right ? QStringLiteral("0") : QStringLiteral("-90"));
+    };
+    QStringList geometry{rect("frame", x0 - d, y0 - d, x1 - x0 + 2 * d, y1 - y0 + 2 * d),
+                         rect("box", x0, y0, x1 - x0, y1 - y0),
+                         rect("in", x0 - d, -w / 2, -(x0 - d), w),
+                         quarter("outer", R + w / 2),
+                         quarter("inner", R - w / 2),
+                         QStringLiteral(R"({"type": "difference", "name": "arc", "input": ["outer"], "tools": ["inner"]})"),
+                         rect("out", R - w / 2, R, w, y1 + d - R)};
+    if (merged) geometry << QStringLiteral(R"({"type": "union", "name": "guide", "input": ["in", "arc", "out"]})");
+    // (The box's corners, y ascending.)
+    const double b0 = std::min(y(y0), y(y1)), b1 = std::max(y(y0), y(y1));
     const QString fd = QStringLiteral(R"({"type": "waves", "tag": "ewfd", "enabled": %1, "polarization": "%2", "order": "2", "features": [
                       {"type": "pml", "selection": {"all": true, "except": {"box": [%3, %4, %5, %6]}}},
                       {"type": "port", "name": "1", "selection": {"box": [%3, %4, %3, %6]}},
-                      {"type": "port", "name": "2", "selection": {"box": [%3, %6, %5, %6]}}]})")
-                           .arg(waves ? QStringLiteral("true") : QStringLiteral("false"), pol, n(x0), n(y0), n(x1), n(y1));
+                      {"type": "port", "name": "2", "selection": {"box": [%3, %7, %5, %7]}}]})")
+                           .arg(waves ? QStringLiteral("true") : QStringLiteral("false"), pol, n(x0), n(b0), n(x1), n(b1), n(y(y1)));
     const QString eme = QStringLiteral(R"({"type": "eme", "tag": "eme", "polarization": "%1", "axis": "path",
                       "points": [["%2", "0"], ["%3", "0"], ["%3", "%4"]], "radius": "%3", "window": "box", "across": ["-%5", "%5"],
                       "sides": "pml", "absorberthickness": "%6", %7,
                       "features": [{"type": "port", "name": "1", "end": "start", "modes": "%8"},
                                    {"type": "port", "name": "2", "end": "end", "modes": "%8"}]})")
-                            .arg(pol, n(x0), n(R), n(y1), n(half), n(layer), emeProps,
+                            .arg(pol, n(x0), n(R), n(y(y1)), n(half), n(layer), emeProps,
                                  pol == QLatin1String("hz") ? QStringLiteral("TM0") : QStringLiteral("TE0"));
     return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
       "components": [{"unit": "um",
         "geometry": [%1, {"type": "form union"}],
         "materials": [{"label": "oxide", "n": "1.444", "selection": {"all": true}},
-                      {"label": "core", "n": "%2", "selection": {"only": ["in", "arc", "out"]}}],
+                      {"label": "core", "n": "%2", "selection": {"only": [%7]}}],
         "physics": [%3, %4],
         "mesh": {"size": "fine", "custom": true, "hmax": "%5"}}],
       "studies": [{"type": "study", "steps": [%6]}]})json")
-        .arg(geometry, core, fd, eme, n(hmax), step)
+        .arg(geometry.join(QLatin1String(",\n                     ")), core, fd, eme, n(hmax), step,
+             merged ? QStringLiteral(R"("guide")") : QStringLiteral(R"("in", "arc", "out")"))
         .toUtf8();
 }
 
@@ -403,6 +417,13 @@ FieldMatch compareFields(const Solution& s, const QString& v, const std::vector<
     }
     m.worst /= peak;
     return m;
+}
+
+/// A field \a name (its _im too) of \a s at \a p: NaN outside the mesh.
+cd fieldAt(const Solution& s, const Locator& locator, const QString& name, QPointF p)
+{
+    const std::optional<double> re = evaluateAt(s, locator, name, p), im = evaluateAt(s, locator, name + QStringLiteral("_im"), p);
+    return re && im ? cd(*re, *im) : cd(NAN, NAN);
 }
 
 /// Of a spectrum \a r at wavelengths \a lambda (ascending), its main lobe:
@@ -858,6 +879,19 @@ private slots:
             QVERIFY(std::abs(back.S(1, 0) - sParameter(s, QStringLiteral("eme"), 2, 1)) < 1e-15);
             QVERIFY(std::abs(back.back[0] - global(s, QStringLiteral("eme.Rall"))) < 1e-15);
             QVERIFY(std::abs(back.balance[0] - back.back[0] - global(s, QStringLiteral("eme.Tall"))) < 1e-15);
+            // Kept before the power back was: read, without it; a power back
+            // not finite dropped, the rest read.
+            const std::vector<double>& kept = s.fields()[std::size_t(fi)].extra;
+            EmeResult older, broken;
+            QVERIFY(emeResultOfNumbers(std::vector<double>(kept.begin(), kept.end() - 2), &older));
+            QVERIFY(older.back.empty());
+            QVERIFY(std::abs(older.S(1, 0) - back.S(1, 0)) == 0 && older.balance == back.balance);
+            QVERIFY(!emeResultOfNumbers(std::vector<double>(kept.begin(), kept.end() - 1), &older));
+            std::vector<double> nan = kept;
+            nan[nan.size() - 1] = NAN;
+            QVERIFY(emeResultOfNumbers(nan, &broken));
+            QVERIFY(broken.back.empty());
+            QVERIFY(broken.balance == back.balance);
         }
     }
 
@@ -892,8 +926,10 @@ private slots:
         // over 10 µm (oxide about it, metal walls ±2 µm): cut in cells 0.1 µm
         // long - the material's signature telling them apart -, it passes
         // all, S21's phase that of ∫ β ds (the slab's TE0 at each s) within
-        // 0.01 rad. As one cell, its middle's index, it would be some 0.3 rad
-        // off (a linear grading's middle all but exact).
+        // 0.01 rad (2e-4, the same in cells of 0.05 µm). Its cells all taken
+        // for one cut, the first's, it is 0.32 rad off; two cells, the
+        // fewest a graded stretch is cut in, 0.08 rad (a linear grading's
+        // 0.0014).
         const QByteArray json = slabModel(0.8, QStringLiteral("1.8 + 0.1*(x/10[um])^2"), QStringLiteral("1.444"), 2, 10,
                                           emePhysics(QStringLiteral(R"("modes": 10, "resolution": "30", "cell": "0.1")")).arg(QStringLiteral("TE0")));
         const Run r = run(modelOf(json));
@@ -911,6 +947,32 @@ private slots:
         qInfo("graded: |S21| %.6f, its phase %.4f rad from ∫ β ds (%.4f rad)", std::abs(s21), off, phase);
         QVERIFY(std::abs(s21) > 0.999);
         QVERIFY(std::abs(off) < 0.01);
+    }
+
+    void aLossyGuide()
+    {
+        // A slab 0.8 µm wide of n 1.8 - jκ in oxide, metal walls ±3 µm, 10
+        // µm long: its port mode's loss the slab's, first order in κ -
+        // |S21|² e^(-2 k0 κ ∂neff/∂n L) - within 1 % of what it loses, a κ
+        // of 1e-6 and of 2e-7 (β's imaginary part 5e-7 and 1e-7 of it,
+        // kept).
+        const double lambda = 1.55e-6, k0 = 2 * M_PI / lambda, L = 10e-6;
+        for (const char* pol : {"ez", "hz"}) {
+            const bool hz = QByteArray(pol) == "hz";
+            const double dn = (slabMode(1.8 + 1e-4, 1.444, 0.8e-6, lambda, hz) - slabMode(1.8 - 1e-4, 1.444, 0.8e-6, lambda, hz)) / 2e-4;
+            for (double kappa : {1e-6, 2e-7}) {
+                QByteArray json = slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), 3, 10,
+                                            emePhysics(QStringLiteral(R"("polarization": "%1", "modes": 10, "resolution": "40")").arg(QLatin1String(pol)))
+                                                .arg(hz ? QStringLiteral("TM0") : QStringLiteral("TE0")));
+                json.replace("\"label\": \"core\", \"n\": \"1.8\"", "\"label\": \"core\", \"n\": \"1.8\", \"kappa\": \"" + QByteArray::number(kappa) + "\"");
+                const Run r = run(modelOf(json));
+                QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+                Solution& s = *r.solution;
+                const double loss = -std::log(std::norm(sParameter(s, QStringLiteral("eme"), 2, 1))), expected = 2 * k0 * kappa * dn * L;
+                qInfo("%s, κ %.0e: it loses %.4e of the power, the slab's first order %.4e", pol, kappa, loss, expected);
+                QVERIFY(std::abs(loss / expected - 1) < 0.01);
+            }
+        }
     }
 
     void portModesByNumber()
@@ -942,32 +1004,52 @@ private slots:
         // along and 0.1 µm across the device: the same field - the fed
         // port mode normalized as the frequency domain's port is -, within
         // 2 % of its peak at every point; none before the device's start.
+        // Fed from the end (its first port not excited, in both) the same,
+        // Hz's too - the backward wave's Hz turned. Its norm (normE, normH)
+        // its magnitude.
         const QString cores = QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["-2", "-0.2"], "size": ["4.5", "0.4"]},
                      {"type": "rectangle", "name": "b", "position": ["2.5", "-0.5"], "size": ["4.5", "1"]})");
         std::vector<QPointF> points;
         for (int i = 1; i < 20; ++i)
             for (int k = -20; k <= 20; ++k) points.push_back({0.25 * i, 0.1 * k});
-        for (const char* pol : {"ez", "hz"}) {
-            const bool hz = QByteArray(pol) == "hz";
-            const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2.1, false, QString::fromLatin1(pol), wholePorts(QStringLiteral("5"), 2.1),
-                                                 QStringLiteral(R"("modes": 40, "resolution": "30")"), emeWholePorts(hz ? QStringLiteral("TM0") : QStringLiteral("TE0")),
-                                                 QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
-            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-            const Solution& s = *r.solution;
-            const QString v = hz ? QStringLiteral("Hz") : QStringLiteral("Ez");
-            const FieldMatch m = compareFields(s, v, points);
-            qInfo("%s: the field in the plane at %d points - correlation %.6f, over the frequency domain's %.6f%+.6fi, worst %.2e of its peak", pol, m.points,
-                  m.correlation, m.ratio.real(), m.ratio.imag(), m.worst);
-            QCOMPARE(m.points, int(points.size()));
-            QVERIFY(m.correlation > 0.9999);
-            QVERIFY(std::abs(m.ratio - 1.0) < 1e-3);
-            QVERIFY(m.worst < 0.02);
-            const Locator locator(s.mesh());
-            const std::optional<double> before = evaluateAt(s, locator, QStringLiteral("eme.") + v, {-1, 0});
-            QVERIFY(before && *before == 0);
-            const std::optional<double> norm = evaluateAt(s, locator, hz ? QStringLiteral("eme.normH") : QStringLiteral("eme.normE"), {1, 0});
-            QVERIFY(norm && *norm > 0);
-        }
+        const QString first = QStringLiteral(R"({"type": "port", "name": "1", )");
+        for (const char* pol : {"ez", "hz"})
+            for (bool fromEnd : {false, true}) {
+                const bool hz = QByteArray(pol) == "hz";
+                QString fdPorts = wholePorts(QStringLiteral("5"), 2.1), emePorts = emeWholePorts(hz ? QStringLiteral("TM0") : QStringLiteral("TE0"));
+                if (fromEnd) {
+                    fdPorts.replace(first, first + QStringLiteral(R"("excite": false, )"));
+                    emePorts.replace(first, first + QStringLiteral(R"("excite": false, )"));
+                }
+                const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2.1, false, QString::fromLatin1(pol), fdPorts,
+                                                     QStringLiteral(R"("modes": 40, "resolution": "30")"), emePorts,
+                                                     QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
+                QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+                const Solution& s = *r.solution;
+                const QString v = hz ? QStringLiteral("Hz") : QStringLiteral("Ez");
+                const FieldMatch m = compareFields(s, v, points);
+                qInfo("%s, fed from the %s: the field in the plane at %d points - correlation %.6f, over the frequency domain's %.6f%+.6fi, worst %.2e "
+                      "of its peak",
+                      pol, fromEnd ? "end" : "start", m.points, m.correlation, m.ratio.real(), m.ratio.imag(), m.worst);
+                QCOMPARE(m.points, int(points.size()));
+                QVERIFY(m.correlation > 0.9999);
+                QVERIFY(std::abs(m.ratio - 1.0) < 1e-3);
+                QVERIFY(m.worst < 0.02);
+                const Locator locator(s.mesh());
+                const std::optional<double> before = evaluateAt(s, locator, QStringLiteral("eme.") + v, {-1, 0});
+                QVERIFY(before && *before == 0);
+                const QString norm = hz ? QStringLiteral("eme.normH") : QStringLiteral("eme.normE");
+                double worst = 0, peak = 0;
+                for (QPointF p : points) {
+                    const cd f = fieldAt(s, locator, QStringLiteral("eme.") + v, p);
+                    const std::optional<double> n = evaluateAt(s, locator, norm, p);
+                    QVERIFY(n);
+                    worst = std::max(worst, std::abs(*n - std::abs(f)));
+                    peak = std::max(peak, std::abs(f));
+                }
+                qInfo("  %s against |%s|: %.1e of its peak at worst", qPrintable(norm), qPrintable(v), worst / peak);
+                QVERIFY(worst < 1e-9 * peak);
+            }
     }
 
     void aBendAgainstTheFrequencyDomain()
@@ -977,10 +1059,13 @@ private slots:
         // window ±2 µm and PMLs 1.5 µm deep, its cuts in the arc of the
         // bend's frame (r/R its pt and q times, pn over); the frequency
         // domain's in a box, PMLs all round. |S21|² - what the bend
-        // radiates, some 2.5 dB (Ez) and 3.5 dB (Hz) - within 0.05 dB, and
-        // the field within 1 µm of the guide's centre line the same.
-        // (Hz's |S21|² moves with the PMLs' depth - +0.003 dB at 1.5 µm,
-        // -0.04 dB at 2, -0.14 dB at 2.5, Ez's within 0.0005 dB of it.)
+        // radiates, some 2.5 dB (Ez) and 3.5 dB (Hz) - within 0.01 dB, |S11|
+        // under 2e-4 (the frequency domain's 8e-5 and 4.5e-5), and the field
+        // within 1 µm of the guide's centre line the same. (Hz's |S21|²
+        // within 0.001 dB of it with PMLs 1 to 2.5 µm deep - its guide's TM1,
+        // near its cut-off, growing by 5e-4 of its β there, taken forward;
+        // taken for a backward wave, |S11| was 3e-3 to 5e-2 and |S21|² moved
+        // 0.18 dB.)
         std::vector<QPointF> points;
         for (int i = 0; i <= 88; ++i)
             for (int k = 0; k <= 89; ++k) {
@@ -999,11 +1084,140 @@ private slots:
             const FieldMatch m = compareFields(s, hz ? QStringLiteral("Hz") : QStringLiteral("Ez"), points);
             qInfo("bend, %s: |S21|² %.4f dB, the frequency domain's %.4f dB; the field at %d points - correlation %.5f, over the frequency domain's %.5f%+.5fi",
                   pol, e, fd, m.points, m.correlation, m.ratio.real(), m.ratio.imag());
+            const double s11 = std::abs(sParameter(s, QStringLiteral("eme"), 1, 1));
+            qInfo("  |S11| %.2e, the frequency domain's %.2e", s11, std::abs(sParameter(s, QStringLiteral("ewfd"), 1, 1)));
             QVERIFY(e < -2);
-            QVERIFY(std::abs(e - fd) < 0.05);
+            QVERIFY(std::abs(e - fd) < 0.01);
+            QVERIFY(s11 < 2e-4);
             QCOMPARE(m.points, int(points.size()));
             QVERIFY(m.correlation > 0.999);
             QVERIFY(std::abs(m.ratio - 1.0) < 0.01);
+        }
+    }
+
+    void aBendTurnedAndMerged()
+    {
+        // The bend of 5 µm, its PMLs 1.5 µm deep: turned right, its mirror
+        // image, the same S, and its field at each point the left turn's at
+        // the point's mirror image (a right turn's frame taken for a left
+        // turn's put its field's correlation with it at 0.75, its |S21|² the
+        // same); its guide one domain, not three, the same S - the arc's cuts
+        // told from the straight ones' by their bend, its ends breaks between
+        // cells though no domain's edge.
+        std::vector<QPointF> points;
+        for (int i = 0; i <= 44; ++i)
+            for (int k = 0; k <= 44; ++k) {
+                const double x = -0.9 + 0.2 * i, y = -2.9 + 0.2 * k;
+                const double d = x < 0 ? std::abs(y) : y > 5 ? std::abs(x - 5) : std::abs(std::hypot(x, y - 5) - 5);
+                if (d <= 1) points.push_back({x, y});
+            }
+        const QString props = QStringLiteral(R"("modes": 40, "resolution": "30", "cell": "0.5")");
+        for (const char* pol : {"ez", "hz"}) {
+            const QString v = QByteArray(pol) == "hz" ? QStringLiteral("Hz") : QStringLiteral("Ez");
+            std::vector<Run> runs;
+            for (const auto& [right, merged] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+                runs.push_back(run(modelOf(bendModel(5, 0.8, QStringLiteral("1.8"), 2, 1.5, false, QString::fromLatin1(pol), 0.1, props,
+                                                     atWavelengths(QStringLiteral("1550[nm]")), right, merged))));
+                QVERIFY2(runs.back().error.isEmpty(), qPrintable(runs.back().error));
+            }
+            Solution &left = *runs[0].solution, &right = *runs[1].solution, &merged = *runs[2].solution;
+            double turned = 0, joined = 0;
+            for (int i = 1; i <= 2; ++i)
+                for (int j = 1; j <= 2; ++j) {
+                    const cd s = sParameter(left, QStringLiteral("eme"), i, j);
+                    turned = std::max(turned, std::abs(sParameter(right, QStringLiteral("eme"), i, j) - s));
+                    joined = std::max(joined, std::abs(sParameter(merged, QStringLiteral("eme"), i, j) - s));
+                }
+            const Locator a(left.mesh()), b(right.mesh());
+            cd ab = 0;
+            double aa = 0, bb = 0;
+            for (QPointF p : points) {
+                const cd fa = fieldAt(left, a, QStringLiteral("eme.") + v, p), fb = fieldAt(right, b, QStringLiteral("eme.") + v, {p.x(), -p.y()});
+                QVERIFY(std::isfinite(fa.real()) && std::isfinite(fb.real()));
+                ab += fb * std::conj(fa);
+                aa += std::norm(fa);
+                bb += std::norm(fb);
+            }
+            const double correlation = std::abs(ab) / std::sqrt(aa * bb);
+            const cd ratio = ab / aa;
+            qInfo("%s: |S21|² %.4f dB; turned right, S within %.1e, its field's correlation with the left turn's %.6f, over it %.5f%+.5fi; one "
+                  "domain, S within %.1e",
+                  pol, 10 * std::log10(std::norm(sParameter(left, QStringLiteral("eme"), 2, 1))), turned, correlation, ratio.real(), ratio.imag(), joined);
+            QVERIFY(turned < 1e-6);
+            QVERIFY(correlation > 0.9999);
+            QVERIFY(std::abs(std::abs(ratio) - 1) < 1e-3);
+            QVERIFY(joined < 1e-6);
+        }
+    }
+
+    void aPathEndingInItsArc()
+    {
+        // Between metal walls, the bend's path ending where its arc does - its
+        // end cut the arc's: what it puts out in every mode, Rall + Tall, the
+        // 1 W fed (its end's power of the bend's frame, r/R in its weight;
+        // without it 1.15 W).
+        for (const char* pol : {"ez", "hz"}) {
+            QByteArray json = bendModel(5, 0.8, QStringLiteral("1.8"), 2, 1.5, false, QString::fromLatin1(pol), 0.2,
+                                        QStringLiteral(R"("modes": 30, "resolution": "30", "cell": "0.5")"), atWavelengths(QStringLiteral("1550[nm]")));
+            QVERIFY(json.contains("[\"5\", \"6\"]]") && json.contains("\"sides\": \"pml\""));
+            json.replace("[\"5\", \"6\"]]", "[\"5\", \"5\"]]").replace("\"sides\": \"pml\"", "\"sides\": \"pec\"");
+            const Run r = run(modelOf(json));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            Solution& s = *r.solution;
+            const double rall = global(s, QStringLiteral("eme.Rall")), tall = global(s, QStringLiteral("eme.Tall"));
+            qInfo("%s: Rall %.3e, Tall %.9f, |S21|² %.6f", pol, rall, tall, std::norm(sParameter(s, QStringLiteral("eme"), 2, 1)));
+            QVERIFY(std::abs(rall + tall - 1) < 1e-9);
+            QVERIFY(std::norm(sParameter(s, QStringLiteral("eme"), 2, 1)) <= tall + 1e-12);
+        }
+    }
+
+    void anArcInAUniformMedium()
+    {
+        // A path's bend in oxide alone, between metal walls: no geometry's
+        // vertex at its arc's ends - they are breaks between cells all the
+        // same: three cells (straight, the arc, straight) of two cuts, and
+        // its S the same with cells 0.5 µm and 0.3 µm long (the arc's ends
+        // within cells of either, the cells' cuts' joins moved, its S
+        // 1.4e-2 apart).
+        QByteArray json = R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "um",
+        "geometry": [{"type": "rectangle", "name": "box", "position": ["-4", "-6"], "size": ["15", "15"]}, {"type": "form union"}],
+        "materials": [{"label": "oxide", "n": "1.444", "selection": {"all": true}}],
+        "physics": [{"type": "eme", "tag": "eme", "axis": "path", "points": [["-1", "0"], ["5", "0"], ["5", "6"]], "radius": "5",
+                     "window": "box", "across": ["-2", "2"], "sides": "pec", "modes": 10, "resolution": "30", "cell": "0.5",
+                     "features": [{"type": "port", "name": "1", "end": "start", "modes": "TE0"},
+                                  {"type": "port", "name": "2", "end": "end", "modes": "TE0"}]}],
+        "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "wavelength", "wavelengths": "1550[nm]"}]}]})json";
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const QString log = r.solution->log.join(QLatin1Char('\n'));
+        QVERIFY2(log.contains(QStringLiteral("Eigenmode expansion in 2D at 1.55 µm: 3 cells, 2 distinct cuts")), qPrintable(log));
+        json.replace("\"cell\": \"0.5\"", "\"cell\": \"0.3\"");
+        const Run shorter = run(modelOf(json));
+        QVERIFY2(shorter.error.isEmpty(), qPrintable(shorter.error));
+        double apart = 0;
+        for (int i = 1; i <= 2; ++i)
+            for (int j = 1; j <= 2; ++j)
+                apart = std::max(apart, std::abs(sParameter(*shorter.solution, QStringLiteral("eme"), i, j) - sParameter(*r.solution, QStringLiteral("eme"), i, j)));
+        qInfo("|S21| %.6f; with cells 0.3 µm long, S within %.1e", std::abs(sParameter(*r.solution, QStringLiteral("eme"), 2, 1)), apart);
+        QVERIFY(apart < 1e-9);
+    }
+
+    void itsFeaturesInThePlane()
+    {
+        // A 2D model's expansion takes ports and Periodic Sections - offered
+        // under it, and the model's add command adding them.
+        Model m = modelOf(slabModel(0.4, QStringLiteral("2"), QStringLiteral("1.444"), 2, 5, emePhysics(QStringLiteral(R"("modes": 4)")).arg(QStringLiteral("TE0"))));
+        const Node* eme = m.find(QStringLiteral("eme"));
+        QVERIFY(eme);
+        const QStringList offered = childKinds(*eme, m.space());
+        QVERIFY(offered.contains(QStringLiteral("eme/port")));
+        QVERIFY(offered.contains(QStringLiteral("eme/periodic")));
+        for (const char* type : {"eme/port", "eme/periodic"}) {
+            Node node = m.make(QString::fromLatin1(type));
+            QString why;
+            QVERIFY2(m.add(QStringLiteral("eme"), node, -1, &why), qPrintable(why));
         }
     }
 

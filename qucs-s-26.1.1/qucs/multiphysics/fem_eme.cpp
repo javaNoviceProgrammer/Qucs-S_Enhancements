@@ -495,11 +495,19 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
         cd b = std::sqrt(values(i));
         // Forward: decaying along +s, or propagating along it. A guided
         // mode's imaginary part where its tail reaches a PML is the layer's
-        // (some 1e-8 of it, of either sign: a 0.8 µm guide's TE0 1.6 µm from
-        // a window's edge came out backward, its power through the window
-        // negative) or rounding: under 1e-6 of it taken for none.
-        if (std::abs(b.imag()) <= 1e-6 * std::abs(b)) b = cd(b.real(), 0);
-        if (b.imag() > 0 || (b.imag() == 0 && b.real() < 0)) b = -b;
+        // (of either sign - the tail evanescent, the layer no absorber of
+        // it - and some 1e-8 of it, or 5e-4 for a mode near its cut-off: a
+        // 0.8 µm guide's TM1 at 1.449) or rounding: one that grows by under
+        // 1e-2 of it taken for none, the mode forward. (Taken for a backward
+        // wave decaying, the mode met at the device's ends was the one
+        // coming in: an Hz bend's |S11| 1e-2, its |S21|² 0.14 dB off as the
+        // PML deepened.) One that decays kept, however small: a material's
+        // loss (a core's κ of 1e-6, 0.33 dB/cm, is 5e-7 of β). One that
+        // grows by more is a backward wave's, decaying: a bend's radiation
+        // in its PML, 0.1 of it and more - taken forward, a gain.
+        if (b.real() < 0) b = -b;
+        if (b.imag() > 0 && b.imag() <= 1e-2 * std::abs(b)) b = cd(b.real(), 0);
+        if (b.imag() > 0) b = -b;
         if (!std::isfinite(b.real()) || !std::isfinite(b.imag())) continue;
         Eigen::VectorXcd full = Eigen::VectorXcd::Zero(n);
         for (int j = 0; j < nf; ++j) full(free[std::size_t(j)]) = vectors(j, i);
@@ -909,8 +917,12 @@ void fieldInPlane(const Eme2DDevice& device, const std::vector<EmeCell>& cells, 
         R11[c].resize(0, 0);
     }
     // Each point in its cell: Ez the same forward and back, Hz (H's
-    // transverse part) turned.
+    // transverse part) turned. Fed from the end, the wave fed is a
+    // backward one: its Hz -f, where a port there feeds +f (a frequency-
+    // domain port's mode, the same field whichever way it goes) - the
+    // whole field turned with it.
     const double back = device.settings.hz ? -1.0 : 1.0;
+    const double fed = fromEnd ? back : 1.0;
     Eigen::RowVectorXcd f;
     for (std::size_t i = 0; i < field.points.size(); ++i) {
         double s = 0, w = 0;
@@ -928,7 +940,7 @@ void fieldInPlane(const Eme2DDevice& device, const std::vector<EmeCell>& cells, 
             const cd beta = m.beta[std::size_t(k)];
             sum += f(k) * (X[c](k) * std::exp(-J * beta * a) + back * Y[c](k) * std::exp(-J * beta * b));
         }
-        field.values[i] = sum;
+        field.values[i] = fed * sum;
     }
 }
 
