@@ -280,7 +280,9 @@ private slots:
         };
         const rf::Calibration high = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {30e9});
         QVERIFY2(high.ok(), qPrintable(high.problems.join(" | ")));
-        QVERIFY2(said(high).contains(QStringLiteral("Give the port Calibration strips of 2499 µm or more")), qPrintable(high.warnings.join(" | ")));
+        QVERIFY2(said(high).contains(QStringLiteral("Give the port Calibration strips of 2499 µm or more"))
+                     && said(high).contains(QStringLiteral("may give back a few tenths of a per cent more than it is given at the top frequency")),
+                 qPrintable(high.warnings.join(" | ")));
         // (On 3.8 the length named is no half wave below 30 GHz.)
         QVERIFY2(!said(high).contains(QStringLiteral("half a guided wavelength")), qPrintable(said(high)));
         const rf::Calibration low = rf::calibrate(stack, how, 0, QStringLiteral("M1"), 100, {5e9});

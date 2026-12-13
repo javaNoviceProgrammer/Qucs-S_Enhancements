@@ -654,7 +654,9 @@ StackWritten stackPdfOf(const Model& model, const QString& name, const QString& 
     for (const StackDrawing::Band& b : d.bands)
         if (b.ended && b.kind != StackDrawing::Band::Room) endedNames << b.name;
     if (!endedNames.isEmpty())
-        out.notes << tr("%1 drawn as there only inside its shapes, what is beyond them beside.").arg(endedNames.join(QStringLiteral(", ")));
+        out.notes << (endedNames.size() == 1 ? tr("%1 drawn as there only inside its shapes, what is beyond them beside.")
+                                             : tr("%1 drawn as there only inside their shapes, what is beyond them beside."))
+                         .arg(endedNames.join(QStringLiteral(", ")));
     if (out.pages > 1)
         out.notes << tr("The key of the metals and vias is on a page of its own: the %1 layers fill the first.").arg(out.layers);
     return out;

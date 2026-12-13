@@ -218,6 +218,10 @@ struct Extraction {
         /// together, which every signal's current comes back through.
         double dcReturn = 0;
         QString said;                 ///< what was done, in words
+        /// Why a uniform line has no values per metre all the same: the
+        /// correction of a layer that ends, drawn everywhere, that did not
+        /// solve (past the panels' most). Empty where it is no uniform line.
+        QString refused;
         /*!
          * A dielectric that conducts (Layer::sigma - a silicon substrate's
          * few S/m), its share of the line's C and G per metre of the

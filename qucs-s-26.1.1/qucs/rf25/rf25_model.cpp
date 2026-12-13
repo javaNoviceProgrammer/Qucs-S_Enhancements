@@ -1633,9 +1633,20 @@ Stack stackOf(const Node& node, const QList<fem::Model::Parameter>& parameters)
         if (l.kind == Layer::Cover && l.walls && !(l.box.width() > 0 && l.box.height() > 0) && read("box_x0") && read("box_y0")
             && read("box_x1") && read("box_y1"))
             out.problems << tr("The box's side walls stand round no rectangle: its \"to\" corner must be beyond its \"from\" in x and y.");
-        if ((l.kind == Layer::Substrate || l.kind == Layer::Dielectric || l.kind == Layer::Metal) && !(l.thickness > 0)
+        // (Below nought or past a metre said here, as the value is
+        //  entered, in the words the solve refuses it with - not only
+        //  when it is solved.)
+        if ((l.kind == Layer::Substrate || l.kind == Layer::Dielectric || l.kind == Layer::Metal) && l.thickness < 0
             && read("thickness"))
+            out.problems << tr("%1 is %2 m thick: below nought.").arg(name(l)).arg(l.thickness);
+        else if ((l.kind == Layer::Substrate || l.kind == Layer::Dielectric || l.kind == Layer::Metal) && !(l.thickness > 0)
+                 && read("thickness"))
             out.problems << tr("%1 has no thickness.").arg(name(l));
+        if ((l.kind == Layer::Substrate || l.kind == Layer::Dielectric || l.kind == Layer::Metal) && l.thickness > 1
+            && read("thickness"))
+            out.problems << tr("%1 is %2 m thick: more than a metre, no layer of a layout's.").arg(name(l)).arg(l.thickness);
+        if (l.kind == Layer::Cover && l.thickness > 1 && read("height"))
+            out.problems << tr("The cover's height above the top is %1 m: more than a metre, no layer of a layout's.").arg(l.thickness);
         if ((l.kind == Layer::Dielectric || l.kind == Layer::Substrate) && l.epsr < 1 && read("epsr"))
             out.problems << tr("%1 has a relative permittivity below 1 (%2).").arg(name(l)).arg(l.epsr);
         int which = 0;

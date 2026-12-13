@@ -2299,6 +2299,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     Eigen::MatrixXd endOnly;
     QMap<QString, Green> fullGreens;
     DielectricCorrection whole;
+    QString refusedPerMetre;   // (why a uniform line has no per metre: the correction drawn everywhere)
     if (corrected && uniform) {
         QList<Extent> everywhere = control->extents;
         for (Extent& e : everywhere) e.shapes = {QPolygonF(QRectF(-1e7, -1e7, 2e7, 2e7))};
@@ -2325,6 +2326,11 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                             "and the end's own difference, which wants the correction with the layer drawn everywhere too, and "
                             "that did not solve - %1 A shorter piece of the line gives its per metre.")
                              .arg(whole.problems.join(QLatin1Char(' ')));
+            // (Kept for the line's own refusal: it said the line was "not
+            //  the same along its whole length", a uniform one.)
+            refusedPerMetre = tr("with a layer that ends, its per metre wants the correction with the layer drawn everywhere "
+                                 "too, and that did not solve - %1 A shorter piece of the line gives its per metre.")
+                                  .arg(whole.problems.join(QLatin1Char(' ')));
             uniform = false;
         }
     }
@@ -3153,6 +3159,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     {
         Extraction::PerMetre& pm = out.perMetre;
         pm.fromMiddle = uniform && pm.maxwell.size() == nets.size() && pm.maxwell0.size() == nets.size();
+        pm.refused = refusedPerMetre;
         pm.length = lineLength * micrometre;
         pm.reach = pm.fromMiddle ? reach : 0;
         if (pm.fromMiddle) {
@@ -3565,6 +3572,12 @@ LineParameters lineParameters(const Extraction& extraction, int index, double le
     // capacitance stands whole, and its
     // ports' S are the full-wave solve's.
     const Extraction::PerMetre& pm = extraction.perMetre;
+    if (!pm.fromMiddle && !pm.refused.isEmpty()) {
+        out.problems << tr("%1 has no values per metre and no S parameters as a line: %2 Its capacitance stands whole, and "
+                           "the full-wave solve gives its ports' S.")
+                            .arg(extraction.names.value(index), pm.refused);
+        return out;
+    }
     if (!pm.fromMiddle || index >= pm.maxwell.size() || index >= pm.maxwell0.size()) {
         out.problems << tr("%1 is no uniform line - it is not the same along its whole length, as a tee, a bend, a step "
                            "or a pad is not - so it has no values per metre and no S parameters as a line: its "

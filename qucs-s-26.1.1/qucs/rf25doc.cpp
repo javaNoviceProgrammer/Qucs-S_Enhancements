@@ -1192,6 +1192,7 @@ void RF25Doc::refreshLayout()
     a_prepareAgain = false;
     const QString path = layoutFile();
     a_layoutProblem.clear();
+    a_layoutMissing = !path.isEmpty() && !QFileInfo::exists(path);
     // Nothing named, or nothing that can be read: what is shown says so,
     // and nothing is read.
     const auto nothing = [this](const QString& why) {
@@ -2171,6 +2172,8 @@ void RF25Doc::showOverlays()
             const bool inPlane = how.quantity == CurrentDrawing::AlongX || how.quantity == CurrentDrawing::AlongY;
             QHash<int, double> values;
             double most = 0;
+            double cellsMost = 0;                          // (the cells' own, as no smoothing has them)
+            double finest = INFINITY, coarsest = 0;        // µm, the cells' smaller sides
             for (auto it = vectors.cbegin(); it != vectors.cend(); ++it) {
                 if (it.key() < 0 || it.key() >= a_mesh->cells.size() || leftOutSet.contains(a_mesh->cells.at(it.key()).layer)) continue;
                 const bool via = a_fullWave->viaCells.contains(it.key());
@@ -2178,6 +2181,15 @@ void RF25Doc::showOverlays()
                 const double v = currentValue(*it, how.quantity, how.phase);
                 values.insert(it.key(), v);
                 if (via || !how.sampled()) most = std::max(most, v);
+                cellsMost = std::max(cellsMost, v);
+                if (!via) {
+                    const QRectF r = a_mesh->cells.at(it.key()).outline.boundingRect();
+                    const double side = std::min(r.width(), r.height());
+                    if (side > 0) {
+                        finest = std::min(finest, side);
+                        coarsest = std::max(coarsest, side);
+                    }
+                }
             }
             CurrentPicture picture;
             if (how.sampled() || how.arrows) picture = currentPicture(*a_mesh, *a_fullWave, runs, how, leftOutSet);
@@ -2266,11 +2278,16 @@ void RF25Doc::showOverlays()
                                            : tr("driven by an ampere, the other ports open");
                 const QString scale = how.decibels ? tr("drawn from dark to bright over %1 decade(s) below that").arg(how.decades, 0, 'g', 3)
                                                    : tr("drawn from dark to bright, linearly from nought");
-                drawn.said = tr("The surface current density (%1) at %2 GHz with %3 %4: up to %5 A/m, %6.")
+                // (Smoothed, its top is the smoothing's: a 3 µm Gaussian
+                //  over edges crowding narrower than that brought it from
+                //  1.28e4 A/m to 5.29e3, said as the current's peak.)
+                const bool smoothed = how.sampled() && how.smoothing > 0 && cellsMost > most * (1 + 1e-3);
+                drawn.said = tr("The surface current density (%1) at %2 GHz with %3 %4: up to %5 A/m%6, %7.")
                                  .arg(what)
                                  .arg(f / 1e9, 0, 'g', 4)
                                  .arg(a_fullWave->portNames.at(port), driven)
                                  .arg(most, 0, 'g', 3)
+                                 .arg(smoothed ? tr(" smoothed (%1 A/m in its cells, unsmoothed)").arg(cellsMost, 0, 'g', 3) : QString())
                                  .arg(scale);
                 if (how.sampled()) {
                     QString within = how.interpolation == CurrentDrawing::Linear
@@ -2282,8 +2299,17 @@ void RF25Doc::showOverlays()
                     within = within.arg(picture.step, 0, 'g', 3);
                     if (how.smoothing > 0)
                         within += tr(", smoothed by a Gaussian of %1 µm within the metal").arg(how.smoothing, 0, 'g', 3);
+                    // (The cells drawn, from the finest to the coarsest: the
+                    //  mesh's own size is its largest - "20 µm or so" of a
+                    //  line whose rails' cells were 0.67 µm, 0.17 at their
+                    //  edges.)
+                    const bool range = std::isfinite(finest) && coarsest > 1.5 * finest;
                     drawn.said += QLatin1Char(' ') + within
-                                  + tr(": no finer than the solve, whose cells are %1 µm or so.").arg(a_mesh->cellSize, 0, 'g', 3);
+                                  + (range ? tr(": no finer than the solve, whose cells here are %1 to %2 µm across.")
+                                                 .arg(finest, 0, 'g', 3)
+                                                 .arg(coarsest, 0, 'g', 3)
+                                           : tr(": no finer than the solve, whose cells are %1 µm or so.")
+                                                 .arg(std::isfinite(finest) ? coarsest : a_mesh->cellSize, 0, 'g', 3));
                 }
                 // (The arrows' own measure: the current at that instant, not
                 //  the colour's - at a phase where it is small, none.)
@@ -2506,6 +2532,22 @@ void RF25Doc::solveWith(const SolveRequest& request)
         showProgress();
         emit solvedChanged();
         return;
+    }
+    // A layout that was not there when it was read, and is now - copied
+    // beside the model after it was opened -: read, and solved when its
+    // shapes and mesh are made. (The tab kept its failed read, "not there",
+    // until it was closed and opened again.)
+    if (!a_layout && !a_job && a_layoutMissing) {
+        const QString path = layoutFile();
+        if (!path.isEmpty() && QFileInfo::exists(path)) {
+            a_solveWhenPrepared = true;
+            refreshLayout();
+            if (a_solveButton != nullptr) a_solveButton->setText(tr("Stop"));
+            showProblems();
+            showProgress();
+            emit solvedChanged();
+            return;
+        }
     }
     if (!a_mesh || a_mesh->cells.isEmpty()) {
         // What is missing, said: a layout file that is not there (a relative
@@ -3385,16 +3427,22 @@ QString RF25Doc::passivityNote(const FullWave& w)
     const bool deembedded = !w.zSolved.isEmpty();
     if (w.gain <= 1e-6)
         return tr("Passive: of a wave in at any port, at most %1 % comes back out over the sweep.").arg(100 * (1 + w.gain), 0, 'f', 2);
-    if (deembedded && w.solvedGain <= 1e-6 && w.trlCalibrated)
+    if (deembedded && w.solvedGain <= 1e-6 && w.trlCalibrated) {
         // (TRL has no strips: its standards, solved apart, and this
         //  structure's own fixtures - most apart near the frequencies its
-        //  warning names as poor.)
+        //  warning names as poor, where it names any: a sweep with none
+        //  was pointed to a warning that was not there.)
+        const bool named = std::any_of(w.warnings.cbegin(), w.warnings.cend(), [](const QString& s) {
+            return s.contains(QLatin1String("the error boxes are poorly told"));
+        });
         return tr("Passive as solved; calibrated by TRL, at %3 GHz it gives back %1 % more than it is given - as much as "
                   "a reflection of %2 dB beside a whole transmission gives, and what the calibration's standards, solved "
-                  "apart, and this structure's own fixtures differ by: most near a frequency its warning names as poor.")
+                  "apart, and this structure's own fixtures differ by%4.")
                    .arg(100 * w.gain, 0, 'g', 3)
                    .arg(20 * std::log10(std::max(1e-15, w.gain / 2)), 0, 'f', 0)
-                   .arg(w.gainAt / 1e9, 0, 'g', 4);
+                   .arg(w.gainAt / 1e9, 0, 'g', 4)
+                   .arg(named ? tr(": most near a frequency its warning names as poor") : QString());
+    }
     if (deembedded && w.solvedGain <= 1e-6)
         // (A thru that passes all of a wave and reflects a little more
         //  gives back twice that reflection: the recheck's 0.12 % was -64

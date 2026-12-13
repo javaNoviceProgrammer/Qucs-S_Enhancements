@@ -526,6 +526,74 @@ private slots:
         QVERIFY(!rf::mp3dOf(broken, e, QStringLiteral("x.gds"), QStringLiteral("x")).ok());
     }
 
+    // Over an open ground the window's margin is eight times the metals'
+    // height from the lowest to the top, not from nought: a 0.1 m
+    // substrate drew an 800 mm window round a 200 µm layout, its metals
+    // thinner than the 3D union's tolerance there. A window that makes a
+    // layer so thin is said - and the geometry, built, refuses as said.
+    void anOpenGroundsWindowIsTheMetalsOwnHeight()
+    {
+        rf::Model m = stackedModel();
+        for (rf::Node& n : m.stackNode().children) {
+            if (n.type == QLatin1String("rf_ground")) n.props.insert(QStringLiteral("kind"), QStringLiteral("open"));
+            if (n.type == QLatin1String("rf_substrate")) n.props.insert(QStringLiteral("thickness"), QStringLiteral("0.1"));
+        }
+        const rf::Stack s = m.stack();
+        QVERIFY2(s.ok(), qPrintable(s.problems.join(' ')));
+        double top = 0, bottom = INFINITY;   // µm
+        for (const rf::Layer& l : s.layers)
+            if (l.kind == rf::Layer::Metal || l.kind == rf::Layer::Via) {
+                top = std::max(top, l.z1 * 1e6);
+                bottom = std::min(bottom, l.z0 * 1e6);
+            }
+        QVERIFY(bottom > 99999 && 8 * (top - bottom) > 20);   // (more than a tenth of the 200 µm side)
+        const double g = 8 * (top - bottom);
+        const rf::LayoutExport e = rf::layoutExportOf(m, processedShapes());
+        QVERIFY2(e.ok(), qPrintable(e.problems.join(' ')));
+        QTemporaryDir dir;
+        QString why;
+        QVERIFY(rf::writeLayoutGds(e, dir.filePath(QStringLiteral("x.gds")), QStringLiteral("TOP"), &why));
+        const auto built = [&](const rf::Mp3dExport& x) {
+            std::optional<fem::Model> model = fem::Model::fromJson(x.json, &why);
+            if (!model) return QStringLiteral("unread: ") + why;
+            model->fileName = dir.filePath(QStringLiteral("x.qfem3d"));
+            const fem::GeometryBuild3 b = fem::buildGeometry3(*model, *fem::evaluateParameters(*model));
+            return b.ok() ? QString() : QStringList(b.errors.values()).join(' ');
+        };
+        const rf::Mp3dExport x = rf::mp3dOf(m, e, QStringLiteral("x.gds"), QStringLiteral("x"));
+        QVERIFY2(x.ok(), qPrintable(x.problems.join(' ')));
+        const QString notes = x.notes.join(' ');
+        const QJsonObject stack = QJsonDocument::fromJson(x.json)
+                                      .object()
+                                      .value(QStringLiteral("components"))
+                                      .toArray()
+                                      .first()
+                                      .toObject()
+                                      .value(QStringLiteral("geometry"))
+                                      .toArray()
+                                      .first()
+                                      .toObject();
+        const double left = stack.value(QStringLiteral("from")).toArray().at(0).toString().toDouble();
+        const double right = stack.value(QStringLiteral("to")).toArray().at(0).toString().toDouble();
+        QVERIFY2(std::abs(left + g) < 1e-3 && std::abs(right - 200 - g) < 1e-3 && notes.contains(QStringLiteral("from the lowest to the top")),
+                 qPrintable(QStringLiteral("%1 to %2 against %3: %4").arg(left).arg(right).arg(g).arg(notes)));
+        QVERIFY2(!notes.contains(QStringLiteral("Form Union's tolerance")), qPrintable(notes));
+        QVERIFY2(built(x).isEmpty(), qPrintable(built(x)));
+        // A window of 400 mm asked: M2, 0.9 µm, under the tolerance there.
+        const rf::Mp3dExport wide = rf::mp3dOf(m, e, QStringLiteral("x.gds"), QStringLiteral("x"), 0.4);
+        QVERIFY2(wide.ok(), qPrintable(wide.problems.join(' ')));
+        QVERIFY2(wide.notes.join(' ').contains(QStringLiteral("thinner than Form Union's tolerance at this window"))
+                     && wide.notes.join(' ').contains(QStringLiteral("M2")),
+                 qPrintable(wide.notes.join(' ')));
+        const QString refused = built(wide);
+        QVERIFY2(refused.contains(QStringLiteral("union's tolerance")), qPrintable(refused));
+        // With a ground plane, as before: from nought.
+        for (rf::Node& n : m.stackNode().children)
+            if (n.type == QLatin1String("rf_ground")) n.props.insert(QStringLiteral("kind"), QStringLiteral("perfect"));
+        const rf::Mp3dExport planed = rf::mp3dOf(m, e, QStringLiteral("x.gds"), QStringLiteral("x"));
+        QVERIFY2(planed.notes.join(' ').contains(QStringLiteral("eight times the top metal's height")), qPrintable(planed.notes.join(' ')));
+    }
+
     // Two 60 µm pads, 2 µm thick and 90 µm apart, 130 µm over the ground in
     // air, exported as written and solved there for their capacitances: a
     // boundary-element solve (each pad's six faces in panels with their

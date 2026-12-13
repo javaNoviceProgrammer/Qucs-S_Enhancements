@@ -533,6 +533,30 @@ private slots:
             m.stackNode().children.at(2).props.insert(QStringLiteral("thickness"), QStringLiteral("0.6[um"));
             QVERIFY2(says(m.stack().problems, "is not a number"), qPrintable(m.stack().problems.join(" | ")));
         }
+        {   // Below nought, or past a metre: said as it is entered, in the
+            // solve's own words - each of the substrate, a dielectric and a
+            // metal, and the cover's height - not only when it is solved.
+            for (const int at : {0, 1, 2}) {
+                const char* who = at == 0 ? "Si" : at == 1 ? "ILD1" : "M1";
+                rf::Model m = twoMetals();
+                set(m.stackNode().children[at], "thickness", QStringLiteral("2"));
+                QVERIFY2(says(m.stack().problems, (QByteArray(who) + " is 2 m thick: more than a metre").constData()),
+                         qPrintable(m.stack().problems.join(" | ")));
+                set(m.stackNode().children[at], "thickness", QStringLiteral("-1[um]"));
+                QVERIFY2(says(m.stack().problems, (QByteArray(who) + " is -1e-06 m thick: below nought").constData())
+                             && !says(m.stack().problems, "has no thickness"),
+                         qPrintable(m.stack().problems.join(" | ")));
+                set(m.stackNode().children[at], "thickness", QStringLiteral("1"));
+                QVERIFY2(m.stack().ok(), qPrintable(m.stack().problems.join(" | ")));
+            }
+            rf::Model m = twoMetals();
+            rf::Node& cover = add(m.stackNode(), "rf_cover", QStringLiteral("c1"), QStringLiteral("Lid"));
+            set(cover, "height", QStringLiteral("1.5"));
+            QVERIFY2(says(m.stack().problems, "The cover's height above the top is 1.5 m: more than a metre"),
+                     qPrintable(m.stack().problems.join(" | ")));
+            set(cover, "height", QStringLiteral("1[mm]"));
+            QVERIFY2(m.stack().ok(), qPrintable(m.stack().problems.join(" | ")));
+        }
         {   // A permittivity below 1 and a negative loss tangent.
             rf::Model m = twoMetals();
             m.stackNode().children.at(1).props.insert(QStringLiteral("epsr"), QStringLiteral("0.5"));

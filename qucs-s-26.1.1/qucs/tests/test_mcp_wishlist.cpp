@@ -42,6 +42,7 @@
 #include "misc.h"
 #include "module.h"
 #include "multiphysics/fem_expr.h"
+#include "multiphysics3ddoc.h"
 #include "multiphysicsdoc.h"
 #include "qucs.h"
 #include "qucscontrol.h"
@@ -1050,6 +1051,31 @@ private slots:
         const QJsonArray objects = now.value("geometry").toObject().value("objects").toArray();
         QVERIFY2(objects.contains(QJsonValue(QStringLiteral("dielectric"))),
                  qPrintable(QJsonDocument(objects).toJson(QJsonDocument::Compact)));
+    }
+
+    // A 3D model's tab alike: an RF 2.5D model's export written again over
+    // an open one was not read, its tab building the old model until it
+    // was closed and opened again - the window did not follow a .qfem3d.
+    void aThreeDModelTabFollowsItsFileOnDisk()
+    {
+        const QString from = QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/microstrip_stub_filter.qfem3d");
+        QVERIFY(QFile::copy(from, path("follows.qfem3d")));
+        QVERIFY(!failed(must("open_document", {{"path", "follows.qfem3d"}})));
+        auto* doc = dynamic_cast<Multiphysics3DDoc*>(app->getDoc());
+        QVERIFY(doc != nullptr);
+        QVERIFY(doc->model().toJson().contains("\"air\""));
+        QVERIFY(!doc->model().toJson().contains("\"air over\""));
+        // Its air box renamed, written over it as an export writes it.
+        QString text = read(from);
+        QVERIFY(text.contains(QStringLiteral("\"label\": \"air\"")));
+        text.replace(QStringLiteral("\"label\": \"air\""), QStringLiteral("\"label\": \"air over\""));
+        QVERIFY(QFile::remove(path("follows.qfem3d")));
+        QVERIFY(writeFile(path("follows.qfem3d"), text));
+        QVERIFY(newerThanAnySave(path("follows.qfem3d")));
+        // (Read once its build is over: a build is a job, and a job's
+        //  model is not taken out from under it.)
+        QTRY_VERIFY_WITH_TIMEOUT(doc->model().toJson().contains("\"air over\""), 30000);
+        QVERIFY(!doc->getDocChanged());
     }
 
     // A file replaced by one dated no later than it - a backup put back,

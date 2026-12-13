@@ -1962,6 +1962,9 @@ namespace {
 /// alone in the model - by its kind (\"analyses\", \"rf_shapes\", \"Shapes\").
 const qucs_s::rf25::Node* nodeNamed(const qucs_s::rf25::Model& m, const QString& text)
 {
+    // (Nothing named names nothing: "" found the model's root, its label
+    //  the empty one.)
+    if (text.isEmpty()) return nullptr;
     if (const qucs_s::rf25::Node* n = m.find(text)) return n;
     const qucs_s::rf25::Node* byLabel = nullptr;
     QList<const qucs_s::rf25::Node*> byKind;
@@ -1975,6 +1978,23 @@ const qucs_s::rf25::Node* nodeNamed(const qucs_s::rf25::Model& m, const QString&
     walk(m.root);
     if (byLabel != nullptr) return byLabel;
     return byKind.size() == 1 ? byKind.first() : nullptr;
+}
+
+/// Another node than \a tag that \a label is the label of, but two shapes
+/// or bond wires alike, whose labels name nothing ("shape" many times):
+/// found by its label, one of the two would be found and the other never.
+const qucs_s::rf25::Node* labelledAs(const qucs_s::rf25::Model& m, const QString& label, const QString& tag, const QString& type)
+{
+    if (label.isEmpty()) return nullptr;
+    const auto drawn = [](const QString& t) { return t == QLatin1String("rf_shape") || t == QLatin1String("rf_bondwire"); };
+    const qucs_s::rf25::Node* found = nullptr;
+    std::function<void(const qucs_s::rf25::Node&)> walk = [&](const qucs_s::rf25::Node& n) {
+        if (found != nullptr) return;
+        if (n.label == label && n.tag != tag && !(drawn(n.type) && drawn(type))) found = &n;
+        for (const qucs_s::rf25::Node& c : n.children) walk(c);
+    };
+    walk(m.root);
+    return found;
 }
 
 QJsonValue number(double v)
@@ -2041,6 +2061,9 @@ QJsonObject QucsControl::rf25Edit(const QJsonObject& args)
         if (const rf::Node* other = m.taggedAs(n.label, QString()))
             return errorResult(tr("\"%1\" is %2's tag: a node is found by its tag or its label, so this one would be found as "
                                   "that. Give it another label.").arg(n.label, nameOf(*other)));
+        if (const rf::Node* other = args.contains(QLatin1String("label")) ? labelledAs(m, n.label, QString(), n.type) : nullptr)
+            return errorResult(tr("\"%1\" is %2's label already: a node is found by its label, so one of the two would never "
+                                  "be. Give it another label.").arg(n.label, other->tag));
         if (!setProperties(n)) return errorResult(why);
         QString error;
         const rf::Node* added = m.add(parent->tag, n, -1, &error);
@@ -2063,6 +2086,9 @@ QJsonObject QucsControl::rf25Edit(const QJsonObject& args)
                 if (const rf::Node* other = m.taggedAs(label, tag))
                     return errorResult(tr("\"%1\" is %2's tag: a node is found by its tag or its label, so this one would be "
                                           "found as that. Give it another label.").arg(label, nameOf(*other)));
+                if (const rf::Node* other = labelledAs(m, label, tag, n->type))
+                    return errorResult(tr("\"%1\" is %2's label already: a node is found by its label, so one of the two would "
+                                          "never be. Give it another label.").arg(label, other->tag));
                 n->label = label;
             }
             if (args.contains(QLatin1String("enabled"))) n->enabled = args.value(QLatin1String("enabled")).toBool(true);

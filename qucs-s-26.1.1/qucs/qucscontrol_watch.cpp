@@ -19,6 +19,7 @@
 #include "dialogs/simmessage.h"
 #include "extsimkernels/simulationrun.h"
 #include "qucs.h"
+#include "multiphysics3ddoc.h"
 #include "multiphysicsdoc.h"
 #include "simulationconsole.h"
 
@@ -147,6 +148,7 @@ bool QucsControl::busyWithAJob(QucsDoc* doc) const
 {
     if (doc == nullptr) return false;
     if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) return model->isBusy();
+    if (auto* model = dynamic_cast<Multiphysics3DDoc*>(doc)) return model->isBusy();
     if (doc->getDocName().isEmpty()) return false;
     for (const SimRun& r : a_simRuns)
         if (!r.ended.isValid() && !r.schematic.isEmpty() && sameFile(r.schematic, doc->getDocName())) return true;

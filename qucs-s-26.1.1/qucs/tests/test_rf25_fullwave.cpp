@@ -2293,6 +2293,24 @@ private slots:
                          && said(t.warnings).first().contains(QLatin1String("reads its effective permittivity higher, and rising faster")),
                      qPrintable(t.warnings.join(" | ")));
         }
+        // The mesa said with its complement as the better way to draw it;
+        // drawn so - air in two blocks beside the strip, 9.8 beyond them,
+        // the strip on the 9.8 - said four times as late, at some 60 GHz,
+        // and not at 40.
+        {
+            QVERIFY2(w.contains(QLatin1String("Or draw it as its complement")), qPrintable(w));
+            const QList<QRectF> beside{QRectF(-300, -300, 1200, 150), QRectF(-300, 250, 1200, 150)};
+            const rf::FullWave at40 = solved(grounded(1, 100e-6, 0, 0, 5.8e7), beside, 9.8, {40e9});
+            QVERIFY2(at40.ok(), qPrintable(why(at40)));
+            QVERIFY2(said(at40.warnings).isEmpty(), qPrintable(said(at40.warnings).join(" | ")));
+            const rf::FullWave at80 = solved(grounded(1, 100e-6, 0, 0, 5.8e7), beside, 9.8, {80e9});
+            QVERIFY2(at80.ok(), qPrintable(why(at80)));
+            QVERIFY2(said(at80.warnings).size() == 1
+                         && said(at80.warnings).first().contains(QLatin1String("is four tenths (the conductors beside its shapes, not on them) "
+                                                                               "of a radian of it at some 61 GHz"))
+                         && !said(at80.warnings).first().contains(QLatin1String("Or draw it as its complement")),
+                     qPrintable(said(at80.warnings).join(" | ")));
+        }
         // A region long and narrow - 20 µm across, 1000 along: its length
         // its size, the height its reach.
         {
