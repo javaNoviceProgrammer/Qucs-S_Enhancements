@@ -47,6 +47,10 @@ struct Natural {
     Expression g;          // inward flux
     Expression q;          // q u: a Robin term (invalid: none)
     bool made = true;      // g is heat (charge) made there, not exchanged (h Text)
+    /// On a turbulent flow's wall (its wall function's coefficient hw): 1
+    /// its q in series with hw (g, q times hw/(q + hw)); 2 a temperature g
+    /// held beyond it (q hw, g hw g).
+    int wall = 0;
 };
 
 struct TerminalDef {
@@ -130,6 +134,18 @@ private:
     /// By domain: a fluid's velocity, the heat it carries (heat's Fluid;
     /// invalid: none).
     std::vector<std::pair<Expression, Expression>> a_velocity;
+    /// By domain: a turbulent flow's (k-ε's) part of a fluid's conduction,
+    /// its eddies' Cp µt/Prt (flow -1: laminar). Its walls' by the thermal
+    /// law of the wall (Natural::wall).
+    struct Eddies {
+        int flow = -1;
+        Expression kt;   // Cp µt/Prt (its coefficient kt too)
+    };
+    std::vector<Eddies> a_eddies;
+    /// Its eddies' conduction added to \a cv (xx, xy, yx, yy) at \a ev's
+    /// point.
+    void eddyConduction(const Eddies& eddies, PointEvaluator& ev, double cv[4]) const;
+
     double a_totalSource = 0;
     double a_energy = 0;
     double a_sink = NaN;
@@ -146,8 +162,73 @@ private:
         int edge;
         double K[9], J[9], F[3];
         double made = 0;   // what its sources make (not a film's exchange)
+        std::array<int, 3> dofs{};   // its dofs (edgeDofsOf)
     };
     std::vector<EdgeTerm> a_edges;
+    /// A turbulent flow's wall with a solid beyond it (in this heat
+    /// transfer): its fluid's nodes there twins of the solid's, the two
+    /// tied by the wall function's hw - ∫ hw (Ts - Tf)(vs - vf).
+    struct Interface {
+        int edge, solid, fluid;   // the edge, its solid's and fluid's triangles
+    };
+    std::vector<Interface> a_interfaces;
+    struct Tie {
+        std::array<int, 6> dofs{};   // the solid's ne, then the fluid's ne
+        double K[9];                 // ∫ hw N_i N_j
+    };
+    std::vector<Tie> a_ties;
+    /// Its entry (i, j) over the solid's then the fluid's \a ne dofs.
+    static double tieEntry(const Tie& tie, int ne, int i, int j)
+    {
+        const double v = tie.K[(i % ne) * 3 + j % ne];
+        return (i < ne) == (j < ne) ? v : -v;
+    }
+    std::vector<int> a_dofs;     // by triangle and its element's dof: its dof, a twin's from the space's size on (empty: none)
+    std::vector<int> a_twinOf;   // by twin: the space's dof it twins
+    const Field& own() const { return a_s.fields()[std::size_t(a_fi)]; }
+    int dofCount() const { return own().space->size() + int(a_twinOf.size()); }
+    const int* dofsOf(int t) const
+    {
+        return a_dofs.empty() ? own().space->dofs(t) : &a_dofs[std::size_t(t) * std::size_t(own().space->perElement())];
+    }
+    /// Edge \a e's dofs as triangle \a tri has them (a twin's on its
+    /// fluid's side).
+    std::array<int, 3> edgeDofsOf(int e, int tri) const
+    {
+        const Space& sp = *own().space;
+        std::array<int, 3> d = sp.edgeDofs(e);
+        if (a_dofs.empty() || tri < 0) return d;
+        const int* own = sp.dofs(tri);
+        for (int& x : d)
+            for (int i = 0; i < sp.perElement(); ++i)
+                if (x >= 0 && own[i] == x) {
+                    x = a_dofs[std::size_t(tri) * std::size_t(sp.perElement()) + std::size_t(i)];
+                    break;
+                }
+        return d;
+    }
+    /// The space's dof of \a dof (a twin's, the one it twins).
+    int spaceDof(int dof) const
+    {
+        const int n = own().space->size();
+        return dof < n ? dof : a_twinOf[std::size_t(dof - n)];
+    }
+    /// Edge \a e's triangle on this physics: its first side's - a solid's
+    /// against a turbulent flow's wall (its own temperature the wall's).
+    int sideOf(int e) const
+    {
+        const Mesh::Edge& me = a_s.mesh().edges[std::size_t(e)];
+        int found = -1;
+        for (int side : {me.left, me.right}) {
+            if (side < 0) continue;
+            const int dom = a_s.mesh().domain[std::size_t(side)];
+            if (!own().domains[std::size_t(dom)]) continue;
+            const bool turbulent = !a_eddies.empty() && a_eddies[std::size_t(dom)].flow >= 0;
+            if (found < 0 || !turbulent) found = side;
+            if (!turbulent) break;
+        }
+        return found;
+    }
     LinearSystem a_system;
     bool a_patternReady = false;
     // What the factorization is of: none yet, K + mass M (+ J).
@@ -204,6 +285,7 @@ bool ScalarProblem::setup(QString* error)
     a_terminals.clear();
     a_init.assign(topo.domains.size(), Expression());
     a_velocity.assign(topo.domains.size(), {});
+    a_eddies.assign(topo.domains.size(), Eddies());
     // The volume of each domain (m³; about the axis, round it), for a total
     // power spread over some.
     std::vector<double> volume(topo.domains.size(), 0);
@@ -524,6 +606,32 @@ bool ScalarProblem::setup(QString* error)
                     a_velocity[std::size_t(d)] = {ex, ey};
                     a_symmetric = false;
                 }
+                // A turbulent flow's: its eddies carry heat as they carry
+                // momentum, Cp µt/Prt.
+                if (feat->text(QStringLiteral("velocity")) != QLatin1String("user") && !cp.trimmed().isEmpty()) {
+                    const QStringList tags = feat->list(QStringLiteral("flow"));
+                    const QString tag = tags.isEmpty() ? QStringLiteral("spf") : tags.first();
+                    for (const Node* fl : model.physics())
+                        if (fl->enabled && fl->tag == tag && fl->type == QLatin1String("flow")
+                            && fl->text(QStringLiteral("turbulence")) == QLatin1String("kepsilon")) {
+                            Eddies& e = a_eddies[std::size_t(d)];
+                            const QString prtText = feat->text(QStringLiteral("Prt"));
+                            const Expression prt = compile(prtText, *feat, QStringLiteral("Prt"));
+                            if (!prt.isValid()) continue;
+                            if (prt.isConstant() && !(prt.constant() > 0)) {
+                                problem(tr("%1: its turbulent Prandtl number must be more than 0").arg(feat->name()));
+                                continue;
+                            }
+                            e.kt = Expression::compile(QStringLiteral("(%1)*%2.mut/(%3)").arg(cp, tag, prtText), a_s.pointScope());
+                            if (!e.kt.isValid()) continue;
+                            e.flow = a_s.fieldIndex(tag);
+                            coef.named[QStringLiteral("kt")].resize(topo.domains.size());
+                            coef.named[QStringLiteral("kt")][std::size_t(d)] = e.kt;
+                            coef.named[QStringLiteral("Prt")].resize(topo.domains.size());
+                            coef.named[QStringLiteral("Prt")][std::size_t(d)] = prt;
+                            a_reads.insert(e.flow);
+                        }
+                }
             }
         }
     }
@@ -649,12 +757,98 @@ bool ScalarProblem::setup(QString* error)
             }
         }
     }
+    // A turbulent flow's walls: its fluid's temperature on them its at δw
+    // (as its velocity is), the wall's beyond the thermal law of the wall -
+    // a temperature held there held beyond it, a heat transfer coefficient
+    // there in series with it (a heat flux given there, as given). A solid
+    // beyond such a wall in this heat transfer: the fluid's nodes there
+    // twins of the solid's, the solid's the wall's own temperature, the
+    // two tied by the same hw, a condition there the solid's (the wall's
+    // own temperature held, a heat flux into the wall).
+    a_interfaces.clear();
+    a_dofs.clear();
+    a_twinOf.clear();
+    f.twins.reset();
+    if (a_heat) {
+        bool any = false;
+        for (const Eddies& e : a_eddies) any = any || e.flow >= 0;
+        if (any) {
+            const std::size_t nb = a_conditions.size();
+            std::vector<char> wall(nb, 0), beyond(nb, 0);
+            for (int e = 0; e < int(mesh.edges.size()); ++e) {
+                const Mesh::Edge& me = mesh.edges[std::size_t(e)];
+                const std::size_t b = std::size_t(me.boundary);
+                int fluid = -1, other = -1;
+                for (int side : {me.left, me.right}) {
+                    if (side < 0) continue;
+                    const int dom = mesh.domain[std::size_t(side)];
+                    if (!f.domains[std::size_t(dom)]) continue;
+                    const int fl = a_eddies[std::size_t(dom)].flow;
+                    const auto& wb = fl >= 0 ? a_s.fields()[std::size_t(fl)].wallBoundaries : nullptr;
+                    if (wb && b < wb->size() && (*wb)[b]) fluid = side;
+                    else other = side;
+                }
+                if (fluid < 0) continue;
+                if (other >= 0) {
+                    beyond[b] = 1;
+                    a_interfaces.push_back({e, other, fluid});
+                } else wall[b] = 1;
+            }
+            for (std::size_t b = 0; b < nb; ++b) {
+                const bool held = a_conditions[b].kind != Condition::None, given = !a_natural[b].empty();
+                if (wall[b] && beyond[b] && (held || given)) {
+                    problem(tr("boundary %1: a turbulent flow's wall, part with a solid beyond it in this heat transfer, part "
+                               "not - a condition on it not taken: give each part its own boundary")
+                                .arg(b + 1));
+                    continue;
+                }
+                if (!wall[b]) continue;
+                for (Natural& n : a_natural[b])
+                    if (n.q.isValid()) n.wall = 1;
+                Condition& c = a_conditions[b];
+                if (c.kind == Condition::Dirichlet) {
+                    Natural n;
+                    n.g = c.value;
+                    n.q = Expression::compile(QStringLiteral("1"), a_s.pointScope());
+                    n.made = false;
+                    n.wall = 2;
+                    a_natural[b].push_back(n);
+                    c = Condition();
+                }
+            }
+            if (!a_interfaces.empty()) {
+                const Space& sp = *f.space;
+                const int n = sp.size(), per = sp.perElement();
+                std::vector<int> twin(std::size_t(n), -1);
+                for (const Interface& in : a_interfaces)
+                    for (int dof : sp.edgeDofs(in.edge))
+                        if (dof >= 0 && twin[std::size_t(dof)] < 0) {
+                            twin[std::size_t(dof)] = n + int(a_twinOf.size());
+                            a_twinOf.push_back(dof);
+                        }
+                a_dofs.assign(std::size_t(sp.elements()) * std::size_t(per), -1);
+                auto twins = std::make_shared<std::vector<int>>(a_dofs.size(), -1);
+                for (int t = 0; t < sp.elements(); ++t) {
+                    const int dom = mesh.domain[std::size_t(t)];
+                    const bool fluid = dom >= 0 && a_eddies[std::size_t(dom)].flow >= 0;
+                    for (int i = 0; i < per; ++i) {
+                        const int dof = sp.dofs(t)[i];
+                        const std::size_t at = std::size_t(t) * std::size_t(per) + std::size_t(i);
+                        a_dofs[at] = fluid && twin[std::size_t(dof)] >= 0 ? twin[std::size_t(dof)] : dof;
+                        if (a_dofs[at] >= n) (*twins)[at] = a_dofs[at];
+                    }
+                }
+                f.twins = std::move(twins);
+            }
+        }
+    }
     // Whether its matrix changes with the fields or time.
     a_matrixVaries = false;
     for (const char* part : parts)
         for (const Expression& e : coef.named[QStringLiteral("c") + QString::fromLatin1(part)]) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
     for (const Expression& e : coef.capacity) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
     for (const auto& [ex, ey] : a_velocity) a_matrixVaries = a_matrixVaries || (ex.isValid() && (a_s.varies(ex) || a_s.varies(ey)));
+    for (const Eddies& e : a_eddies) a_matrixVaries = a_matrixVaries || e.flow >= 0;
     for (const auto& list : a_natural)
         for (const Natural& n : list) a_matrixVaries = a_matrixVaries || (n.q.isValid() && a_s.varies(n.q));
     a_sourcesVary = false;
@@ -742,7 +936,7 @@ void ScalarProblem::initialize()
     Field& f = field();
     const Space& sp = *f.space;
     const Mesh& mesh = a_s.mesh();
-    f.values.assign(std::size_t(sp.size()), f.initial);
+    f.values.assign(std::size_t(dofCount()), f.initial);
     if (f.count() > 1) f.values.resize(std::size_t(sp.size()) * std::size_t(f.count()), 0.0);
     if (!a_heat) return;
     std::vector<double> values(std::size_t(a_s.pointScope().slotCount()), NaN);
@@ -752,10 +946,10 @@ void ScalarProblem::initialize()
         if (d < 0 || d >= int(a_init.size()) || !a_init[std::size_t(d)].isValid()) continue;
         const Expression& e = a_init[std::size_t(d)];
         for (int i = 0; i < sp.perElement(); ++i) {
-            const int dof = sp.dofs(t)[i];
+            const int dof = dofsOf(t)[i];
             double v = e.isConstant() ? e.constant() : NaN;
             if (!e.isConstant()) {
-                const QPointF p = sp.point(dof);
+                const QPointF p = sp.point(spaceDof(dof));
                 for (int s = 0; s < int(defs.size()); ++s) {
                     const auto k = defs[std::size_t(s)].kind;
                     values[std::size_t(s)] = k == Solution::VariableDef::X ? p.x() : k == Solution::VariableDef::Y ? p.y()
@@ -770,6 +964,32 @@ void ScalarProblem::initialize()
 }
 
 // ------------------------------------------------------------------ Assembly
+
+namespace {
+/// The thermal law of the wall's T+ at y+ = \a y (Jayatilleke's, with the
+/// flow's κ 0.41 and B 5.2): Pr y+ in the conduction layer, Prt (u+ + P)
+/// past it, P = 9.24 ((Pr/Prt)^¾ - 1)(1 + 0.28 e^(-0.007 Pr/Prt)) - the
+/// lesser of the two past y+ = Prt/(κ Pr), where the log's slope falls
+/// below Pr. (Before it, a Prandtl number below about 0.5 has the log
+/// below the conduction line - below nought near y+ 1 - as it rises to
+/// cross it: the layer's edge is where it crosses back.)
+double thermalPlus(double y, double pr, double prt)
+{
+    const double conduction = pr * y;
+    if (!(y > 1) || !(y > prt / (0.41 * pr))) return conduction;
+    const double r = pr / prt;
+    const double P = 9.24 * (std::pow(r, 0.75) - 1) * (1 + 0.28 * std::exp(-0.007 * r));
+    return std::min(conduction, prt * (std::log(y) / 0.41 + 5.2 + P));
+}
+} // namespace
+
+void ScalarProblem::eddyConduction(const Eddies& eddies, PointEvaluator& ev, double cv[4]) const
+{
+    const double kt = ev.eval(eddies.kt);
+    if (!(kt > 0) || !std::isfinite(kt)) return;
+    cv[0] += kt;
+    cv[3] += kt;
+}
 
 void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::vector<double>* history)
 {
@@ -819,7 +1039,9 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                 for (int k = 0; k < 4; ++k) sigma[k] = &cc.named.at(QString::fromLatin1(parts[k]));
             }
             const bool seebeck = !jsxs.empty() && jsxs[std::size_t(dom)].isValid();
-            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck;
+            // (A turbulent flow's: its eddies' conduction.)
+            const Eddies* eddies = a_eddies.empty() || a_eddies[std::size_t(dom)].flow < 0 ? nullptr : &a_eddies[std::size_t(dom)];
+            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck && !eddies;
             for (const Expression* ce : c) constant = constant && ce->isConstant();
             for (const Expression& s : sources) constant = constant && s.isConstant();
             const int degree = sp.curved(t) || a_s.axisymmetric() ? 5 : constant ? (sp.order() == 1 ? 2 : 4) : (sp.order() == 1 ? 2 : 4);
@@ -828,7 +1050,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
             double* F = &a_F[std::size_t(t) * std::size_t(per)];
             double* M = mass ? &a_M[std::size_t(t) * pp] : nullptr;
             double* J = jacobian ? &a_J[std::size_t(t) * pp] : nullptr;
-            const int* dofs = sp.dofs(t);
+            const int* dofs = dofsOf(t);
             Shape s;
             double gx[6], gy[6];
             for (const auto& q : rule.points) {
@@ -860,6 +1082,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                         dcap = mass ? (cap2 - capv) / du : 0;
                     }
                 }
+                if (eddies) eddyConduction(*eddies, ev, cv);
                 for (int k = 0; k < 4; ++k) {
                     cv[k] *= a_scale;
                     dc[k] *= a_scale;
@@ -1013,7 +1236,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                     if (finite) {
                         // (The T its currents were solved with, at the point.)
                         double hx = Tx, hy = Ty;
-                        if (int(a_heldT.size()) == sp.size()) {
+                        if (int(a_heldT.size()) == dofCount()) {
                             hx = hy = 0;
                             for (int k = 0; k < per; ++k) {
                                 hx += gx[k] * a_heldT[std::size_t(dofs[k])];
@@ -1082,20 +1305,16 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
         const Mesh::Edge& me = mesh.edges[std::size_t(e)];
         const std::vector<Natural>& nat = a_natural[std::size_t(me.boundary)];
         if (nat.empty()) continue;
-        // On a domain of this physics.
-        int tri = -1;
-        for (int side : {me.left, me.right})
-            if (side >= 0 && fld.domains[std::size_t(mesh.domain[std::size_t(side)])]) {
-                tri = side;
-                break;
-            }
+        // On a domain of this physics (a solid's against a turbulent wall).
+        const int tri = sideOf(e);
         if (tri < 0) continue;
         const std::array<int, 3>& tv = mesh.triangles[std::size_t(tri)];
         const int k = Space::localEdge(tv, me.a, me.b);
         const bool same = tv[std::size_t(k)] == me.a;
         EdgeTerm term{e, {}, {}, {}};
         const int ne = sp.order() == 1 ? 2 : 3;
-        const std::array<int, 3> edofs = sp.edgeDofs(e);
+        const std::array<int, 3> edofs = edgeDofsOf(e, tri);
+        term.dofs = edofs;
         for (const auto& q : lineRule(lineN)) {
             double jac = 0;
             const QPointF x = sp.edgePoint(e, q[0], &jac);
@@ -1114,16 +1333,26 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
             }
             ev.moveTo(tri, xi, eta);
             double g = 0, qq = 0, made = 0, dg = 0, dq = 0;
+            double hw = NaN;
             auto evaluate = [&](double& gg, double& qv, double* madeOut) {
                 gg = 0;
                 qv = 0;
                 for (const Natural& n : nat) {
-                    if (n.g.isValid()) {
-                        const double v = ev.eval(n.g);
-                        gg += v;
-                        if (madeOut && n.made) *madeOut += v;
+                    double gn = n.g.isValid() ? ev.eval(n.g) : 0.0, qn = n.q.isValid() ? ev.eval(n.q) : 0.0;
+                    if (n.wall) {
+                        if (std::isnan(hw)) hw = detail::wallHeatTransfer(ev, a_fi);
+                        if (n.wall == 2) {
+                            qn = hw;
+                            gn *= hw;
+                        } else if (hw > 0 && qn + hw > 0) {
+                            const double f = hw / (qn + hw);
+                            qn *= f;
+                            gn *= f;
+                        }
                     }
-                    if (n.q.isValid()) qv += ev.eval(n.q);
+                    gg += gn;
+                    if (madeOut && n.made) *madeOut += gn;
+                    qv += qn;
                 }
             };
             evaluate(g, qq, &made);
@@ -1164,6 +1393,46 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
         }
         a_edges.push_back(term);
     }
+    // A turbulent flow's wall with a solid beyond: its two sides tied by
+    // the wall function's hw, at the fluid's side.
+    a_ties.clear();
+    for (const Interface& in : a_interfaces) {
+        const Mesh::Edge& me = mesh.edges[std::size_t(in.edge)];
+        const std::array<int, 3>& tv = mesh.triangles[std::size_t(in.fluid)];
+        const int k = Space::localEdge(tv, me.a, me.b);
+        const bool same = tv[std::size_t(k)] == me.a;
+        const int ne = sp.order() == 1 ? 2 : 3;
+        Tie tie;
+        const std::array<int, 3> ds = edgeDofsOf(in.edge, in.solid), df = edgeDofsOf(in.edge, in.fluid);
+        for (int i = 0; i < ne; ++i) {
+            tie.dofs[std::size_t(i)] = ds[std::size_t(i)];
+            tie.dofs[std::size_t(ne + i)] = df[std::size_t(i)];
+        }
+        std::fill(std::begin(tie.K), std::end(tie.K), 0.0);
+        for (const auto& q : lineRule(lineN)) {
+            double jac = 0;
+            const QPointF x = sp.edgePoint(in.edge, q[0], &jac);
+            const double sq = same ? q[0] : 1 - q[0];
+            const double xi = k == 0 ? sq : k == 1 ? 1 - sq : 0.0, eta = k == 0 ? 0.0 : k == 1 ? sq : 1 - sq;
+            ev.moveTo(in.fluid, xi, eta);
+            const double hw = detail::wallHeatTransfer(ev, a_fi);
+            if (!(hw > 0) || !std::isfinite(hw)) continue;
+            const double t = q[0];
+            double N[3];
+            if (ne == 2) {
+                N[0] = 1 - t;
+                N[1] = t;
+            } else {
+                N[0] = (1 - t) * (1 - 2 * t);
+                N[1] = t * (2 * t - 1);
+                N[2] = 4 * t * (1 - t);
+            }
+            const double w = q[1] * jac * a_s.weight(x) * hw;
+            for (int i = 0; i < ne; ++i)
+                for (int j = 0; j < ne; ++j) tie.K[i * 3 + j] += w * N[i] * N[j];
+        }
+        a_ties.push_back(tie);
+    }
 }
 
 bool ScalarProblem::buildEquations(QString* error)
@@ -1171,7 +1440,7 @@ bool ScalarProblem::buildEquations(QString* error)
     Field& fld = field();
     const Space& sp = *fld.space;
     const Mesh& mesh = a_s.mesh();
-    const int nd = sp.size();
+    const int nd = dofCount();
     const int per = sp.perElement();
     a_eq.assign(std::size_t(nd), -1);
     a_dofTerminal.assign(std::size_t(nd), -1);
@@ -1179,7 +1448,7 @@ bool ScalarProblem::buildEquations(QString* error)
     for (int t = 0; t < sp.elements(); ++t) {
         const int dom = mesh.domain[std::size_t(t)];
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
-        for (int i = 0; i < per; ++i) a_eq[std::size_t(sp.dofs(t)[i])] = -2;
+        for (int i = 0; i < per; ++i) a_eq[std::size_t(dofsOf(t)[i])] = -2;
     }
     // The boundaries' own conditions, the latest feature's last: a point
     // two share takes the later's.
@@ -1196,7 +1465,7 @@ bool ScalarProblem::buildEquations(QString* error)
     for (int b : byOrder) {
         const Condition& c = a_conditions[std::size_t(b)];
         for (int e : edgesOf[std::size_t(b)]) {
-            const std::array<int, 3> dofs = sp.edgeDofs(e);
+            const std::array<int, 3> dofs = edgeDofsOf(e, sideOf(e));
             for (int dof : dofs) {
                 if (dof < 0 || a_eq[std::size_t(dof)] == -1) continue;
                 if (c.kind == Condition::Dirichlet) {
@@ -1238,9 +1507,11 @@ bool ScalarProblem::buildEquations(QString* error)
         for (int t = 0; t < sp.elements(); ++t) {
             const int dom = mesh.domain[std::size_t(t)];
             if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
-            const int* d = sp.dofs(t);
+            const int* d = dofsOf(t);
             for (int i = 1; i < per; ++i) join(d[0], d[i]);
         }
+        // (A wall's twins tied to the solid's nodes.)
+        for (int x = 0; x < int(a_twinOf.size()); ++x) join(sp.size() + x, a_twinOf[std::size_t(x)]);
         std::vector<int> firstOf(a_terminals.size(), -1);
         for (int dof = 0; dof < nd; ++dof) {
             const int g = group[std::size_t(dof)];
@@ -1255,14 +1526,14 @@ bool ScalarProblem::buildEquations(QString* error)
             bool leaves = false;
             for (const Natural& n : a_natural[std::size_t(mesh.edges[std::size_t(e)].boundary)]) leaves = leaves || n.q.isValid();
             if (!leaves) continue;
-            for (int dof : sp.edgeDofs(e))
+            for (int dof : edgeDofsOf(e, sideOf(e)))
                 if (dof >= 0 && a_eq[std::size_t(dof)] != -1) held[std::size_t(find(dof))] = 1;
         }
         QVector<int> loose;
         const Topology& topo = a_s.topology();
         for (int t = 0; t < sp.elements(); ++t) {
             const int dom = mesh.domain[std::size_t(t)];
-            if (dom < 0 || !fld.domains[std::size_t(dom)] || held[std::size_t(find(sp.dofs(t)[0]))] || loose.contains(dom)) continue;
+            if (dom < 0 || !fld.domains[std::size_t(dom)] || held[std::size_t(find(dofsOf(t)[0]))] || loose.contains(dom)) continue;
             loose << dom;
         }
         if (!loose.isEmpty()) {
@@ -1312,8 +1583,18 @@ bool ScalarProblem::buildEquations(QString* error)
         for (int t = 0; t < sp.elements(); ++t) {
             const int dom = mesh.domain[std::size_t(t)];
             if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
-            for (int i = 0; i < per; ++i) local[i] = a_eq[std::size_t(sp.dofs(t)[i])];
+            for (int i = 0; i < per; ++i) local[i] = a_eq[std::size_t(dofsOf(t)[i])];
             element(local, per);
+        }
+        // (A wall's ties.)
+        const int ne = sp.order() == 1 ? 2 : 3;
+        for (const Interface& in : a_interfaces) {
+            const std::array<int, 3> ds = edgeDofsOf(in.edge, in.solid), df = edgeDofsOf(in.edge, in.fluid);
+            for (int i = 0; i < ne; ++i) {
+                local[i] = a_eq[std::size_t(ds[std::size_t(i)])];
+                local[ne + i] = a_eq[std::size_t(df[std::size_t(i)])];
+            }
+            element(local, 2 * ne);
         }
     });
     a_patternReady = true;
@@ -1324,7 +1605,7 @@ bool ScalarProblem::buildEquations(QString* error)
 void ScalarProblem::dirichletValues()
 {
     const Space& sp = *field().space;
-    const int nd = sp.size();
+    const int nd = dofCount();
     a_dirichlet.assign(std::size_t(nd), NaN);
     std::vector<double> values(std::size_t(a_s.pointScope().slotCount()), NaN);
     const auto& defs = a_s.definitions();
@@ -1336,7 +1617,7 @@ void ScalarProblem::dirichletValues()
         if (e.isConstant()) v = e.constant();
         else if (e.isValid()) {
             // Of x, y and t alone.
-            const QPointF p = sp.point(dof);
+            const QPointF p = sp.point(spaceDof(dof));
             for (int s = 0; s < int(defs.size()); ++s) {
                 const auto k = defs[std::size_t(s)].kind;
                 values[std::size_t(s)] = k == Solution::VariableDef::X ? p.x() : k == Solution::VariableDef::Y ? p.y()
@@ -1362,7 +1643,7 @@ void ScalarProblem::assemble(bool jacobian, double mass)
         const double* K = &a_K[std::size_t(t) * pp];
         const double* M = mass != 0 && !a_M.empty() ? &a_M[std::size_t(t) * pp] : nullptr;
         const double* J = jacobian && !a_J.empty() ? &a_J[std::size_t(t) * pp] : nullptr;
-        const int* dofs = sp.dofs(t);
+        const int* dofs = dofsOf(t);
         for (int i = 0; i < per; ++i) {
             const int qi = a_eq[std::size_t(dofs[i])];
             if (qi < 0) continue;
@@ -1378,7 +1659,7 @@ void ScalarProblem::assemble(bool jacobian, double mass)
     }
     const int ne = sp.order() == 1 ? 2 : 3;
     for (const EdgeTerm& et : a_edges) {
-        const std::array<int, 3> dofs = sp.edgeDofs(et.edge);
+        const std::array<int, 3>& dofs = et.dofs;
         for (int i = 0; i < ne; ++i) {
             const int qi = a_eq[std::size_t(dofs[std::size_t(i)])];
             if (qi < 0) continue;
@@ -1388,6 +1669,15 @@ void ScalarProblem::assemble(bool jacobian, double mass)
             }
         }
     }
+    for (const Tie& tie : a_ties)
+        for (int i = 0; i < 2 * ne; ++i) {
+            const int qi = a_eq[std::size_t(tie.dofs[std::size_t(i)])];
+            if (qi < 0) continue;
+            for (int j = 0; j < 2 * ne; ++j) {
+                const int qj = a_eq[std::size_t(tie.dofs[std::size_t(j)])];
+                if (qj >= 0) a_system.add(qi, qj, tieEntry(tie, ne, i, j));
+            }
+        }
 }
 
 Eigen::VectorXd ScalarProblem::residual(const std::vector<double>& u, bool withSources, double mass, const std::vector<double>* history) const
@@ -1404,7 +1694,7 @@ Eigen::VectorXd ScalarProblem::residual(const std::vector<double>& u, bool withS
         const double* K = &a_K[std::size_t(t) * pp];
         const double* F = &a_F[std::size_t(t) * std::size_t(per)];
         const double* M = mass != 0 && !a_M.empty() ? &a_M[std::size_t(t) * pp] : nullptr;
-        const int* dofs = sp.dofs(t);
+        const int* dofs = dofsOf(t);
         for (int i = 0; i < per; ++i) {
             const int qi = a_eq[std::size_t(dofs[i])];
             if (qi < 0) continue;
@@ -1419,7 +1709,7 @@ Eigen::VectorXd ScalarProblem::residual(const std::vector<double>& u, bool withS
     }
     const int ne = sp.order() == 1 ? 2 : 3;
     for (const EdgeTerm& et : a_edges) {
-        const std::array<int, 3> dofs = sp.edgeDofs(et.edge);
+        const std::array<int, 3>& dofs = et.dofs;
         for (int i = 0; i < ne; ++i) {
             const int qi = a_eq[std::size_t(dofs[std::size_t(i)])];
             if (qi < 0) continue;
@@ -1428,6 +1718,12 @@ Eigen::VectorXd ScalarProblem::residual(const std::vector<double>& u, bool withS
             r[qi] += v;
         }
     }
+    for (const Tie& tie : a_ties)
+        for (int i = 0; i < 2 * ne; ++i) {
+            const int qi = a_eq[std::size_t(tie.dofs[std::size_t(i)])];
+            if (qi < 0) continue;
+            for (int j = 0; j < 2 * ne; ++j) r[qi] -= tieEntry(tie, ne, i, j) * u[std::size_t(tie.dofs[std::size_t(j)])];
+        }
     if (withSources)
         for (int g = 0; g < int(a_terminals.size()); ++g)
             if (a_groupEq[std::size_t(g)] >= 0 && a_terminals[std::size_t(g)].value.isConstant())
@@ -1441,13 +1737,13 @@ std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool 
     const Space& sp = *a_s.fields()[std::size_t(a_fi)].space;
     const Field& fld = a_s.fields()[std::size_t(a_fi)];
     const int per = sp.perElement();
-    std::vector<double> r(std::size_t(sp.size()), 0);
+    std::vector<double> r(std::size_t(dofCount()), 0);
     for (int t = 0; t < sp.elements(); ++t) {
         const int dom = a_s.mesh().domain[std::size_t(t)];
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
         const double* K = &a_K[std::size_t(t) * std::size_t(per * per)];
         const double* F = &a_F[std::size_t(t) * std::size_t(per)];
-        const int* dofs = sp.dofs(t);
+        const int* dofs = dofsOf(t);
         for (int i = 0; i < per; ++i) {
             if (a_eq[std::size_t(dofs[i])] != -3) continue;
             double v = withSources ? -F[i] : 0;
@@ -1457,7 +1753,7 @@ std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool 
     }
     const int ne = sp.order() == 1 ? 2 : 3;
     for (const EdgeTerm& et : a_edges) {
-        const std::array<int, 3> dofs = sp.edgeDofs(et.edge);
+        const std::array<int, 3>& dofs = et.dofs;
         for (int i = 0; i < ne; ++i) {
             if (a_eq[std::size_t(dofs[std::size_t(i)])] != -3) continue;
             double v = withSources ? -et.F[i] : 0;
@@ -1465,6 +1761,12 @@ std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool 
             r[std::size_t(dofs[std::size_t(i)])] += v;
         }
     }
+    for (const Tie& tie : a_ties)
+        for (int i = 0; i < 2 * ne; ++i) {
+            const std::size_t a = std::size_t(tie.dofs[std::size_t(i)]);
+            if (a_eq[a] != -3) continue;
+            for (int j = 0; j < 2 * ne; ++j) r[a] += tieEntry(tie, ne, i, j) * u[std::size_t(tie.dofs[std::size_t(j)])];
+        }
     return r;
 }
 
@@ -1754,10 +2056,11 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
     dirichletValues();
     a_coupledW = 0;
     // The values to start from: the field's own, the fixed ones as set.
+    const int nd = dofCount();
     std::vector<double> u = fld.values;
-    if (int(u.size()) == sp.size() * fld.count()) u.resize(std::size_t(sp.size()));
-    if (int(u.size()) != sp.size()) u.assign(std::size_t(sp.size()), fld.initial);
-    for (int dof = 0; dof < sp.size(); ++dof) {
+    if (fld.count() > 1 && int(u.size()) == sp.size() * fld.count()) u.resize(std::size_t(sp.size()));
+    if (int(u.size()) != nd) u.assign(std::size_t(nd), fld.initial);
+    for (int dof = 0; dof < nd; ++dof) {
         if (a_eq[std::size_t(dof)] == -3) u[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
         else if (a_eq[std::size_t(dof)] == -1) u[std::size_t(dof)] = fld.initial;
     }
@@ -1792,7 +2095,7 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
         Eigen::VectorXd delta;
         if (!a_system.solve(r, delta, a_node->name(), error)) return false;
         double change = 0, size = 0;
-        for (int dof = 0; dof < sp.size(); ++dof) {
+        for (int dof = 0; dof < nd; ++dof) {
             const int q = a_eq[std::size_t(dof)];
             if (q < 0) continue;
             u[std::size_t(dof)] += delta[q];
@@ -1845,14 +2148,14 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
         const int dom = a_s.mesh().domain[std::size_t(t)];
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
         const double* K = &a_K[std::size_t(t) * std::size_t(per * per)];
-        const int* dofs = sp.dofs(t);
+        const int* dofs = dofsOf(t);
         for (int i = 0; i < per; ++i)
             for (int j = 0; j < per; ++j) energy += u[std::size_t(dofs[i])] * K[i * per + j] * u[std::size_t(dofs[j])];
     }
     // (A Seebeck current's power too: J·E = σ |E|² + Js·E, Js·E's ∫ -u·Fs.)
     if (a_seebeck)
         for (int t = 0; t < sp.elements(); ++t) {
-            const int* dofs = sp.dofs(t);
+            const int* dofs = dofsOf(t);
             for (int i = 0; i < per; ++i) energy -= u[std::size_t(dofs[i])] * a_Fs[std::size_t(t) * std::size_t(per) + std::size_t(i)];
         }
     a_energy = energy;
@@ -2085,7 +2388,7 @@ bool ScalarProblem::block(Block* out, QString* error)
     }
     const int ne = sp.order() == 1 ? 2 : 3;
     for (const EdgeTerm& et : a_edges) {
-        const std::array<int, 3> dofs = sp.edgeDofs(et.edge);
+        const std::array<int, 3>& dofs = et.dofs;
         for (int i = 0; i < ne; ++i) {
             const int qi = a_eq[std::size_t(dofs[std::size_t(i)])];
             if (qi < 0) continue;
@@ -2236,7 +2539,7 @@ void ScalarProblem::setGlobals()
             const int d = mesh.domain[std::size_t(t)];
             if (d < 0 || !f.domains[std::size_t(d)]) continue;
             for (int i = 0; i < f.space->perElement(); ++i) {
-                const double v = f.values[std::size_t(f.space->dofs(t)[i])];
+                const double v = f.values[std::size_t(dofsOf(t)[i])];
                 tmax = std::max(tmax, v);
                 tmin = std::min(tmin, v);
             }
@@ -2272,6 +2575,39 @@ bool scalarTerminalMatrices(Solution& s, int fi, const QStringList& terminals, b
     s.fields()[std::size_t(fi)] = saved;
     if (!ok && error) *error = why;
     return ok;
+}
+
+double wallHeatTransfer(PointEvaluator& ev, int heat)
+{
+    // The fluid's on the wall at δw (the flow's velocity there too), the
+    // wall's beyond: the law of the wall's ρ Cp uτ*/T+(δw+) between - the
+    // flow's whose wall cell its triangle is. Not yet solved, the cell's
+    // conduction across it.
+    const Solution& s = ev.solution();
+    const int tri = ev.triangle();
+    if (tri < 0) return NaN;
+    const int dom = s.mesh().domain[std::size_t(tri)];
+    const Solution::Coefficients& coef = s.coefficients()[std::size_t(heat)];
+    const auto prts = coef.named.find(QStringLiteral("Prt"));
+    if (dom < 0 || prts == coef.named.end() || dom >= int(prts->second.size()) || !prts->second[std::size_t(dom)].isValid()) return NaN;
+    const double k = ev.eval(coef.c[std::size_t(dom)]), prt = ev.eval(prts->second[std::size_t(dom)]);
+    const double rhoCp = coef.capacity[std::size_t(dom)].isValid() ? ev.eval(coef.capacity[std::size_t(dom)]) : NaN;
+    const double* cell = nullptr;
+    for (const Field& f : s.fields())
+        if (f.type == QLatin1String("flow") && f.wallCells && f.wallCells->size() >= 3 * std::size_t(tri + 1) && (*f.wallCells)[3 * std::size_t(tri)] > 0)
+            cell = &(*f.wallCells)[3 * std::size_t(tri)];
+    if (!cell || !(cell[1] > 0) || !(cell[2] > 0) || !(rhoCp > 0) || !(k > 0) || !(prt > 0)) {
+        const std::array<int, 3>& tv = s.mesh().triangles[std::size_t(tri)];
+        const double scale = s.mesh().unitScale;
+        const QPointF a = s.mesh().nodes[std::size_t(tv[0])] * scale, b = s.mesh().nodes[std::size_t(tv[1])] * scale,
+                      c = s.mesh().nodes[std::size_t(tv[2])] * scale;
+        const double area = 0.5 * std::abs((b.x() - a.x()) * (c.y() - a.y()) - (c.x() - a.x()) * (b.y() - a.y()));
+        const double longest = std::max({std::hypot(b.x() - a.x(), b.y() - a.y()), std::hypot(c.x() - b.x(), c.y() - b.y()),
+                                         std::hypot(a.x() - c.x(), a.y() - c.y())});
+        return k > 0 && area > 0 ? k * longest / area : NaN;
+    }
+    const double delta = cell[0] / 2, ut = cell[1], nu = cell[2];
+    return rhoCp * ut / thermalPlus(ut * delta / nu, nu * rhoCp / k, prt);
 }
 
 } // namespace qucs_s::fem::detail

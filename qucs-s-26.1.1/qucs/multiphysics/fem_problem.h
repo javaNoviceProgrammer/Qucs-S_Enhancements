@@ -779,6 +779,12 @@ double monitorError(const std::vector<Monitor>& now, const std::vector<std::vect
     return err;
 }
 
+/// A turbulent flow's wall's heat transfer coefficient (W/(m²K)) at \a ev's
+/// point, of heat transfer field \a heat - its wall function's, ρ Cp
+/// uτ*/T+(δw+) of the flow whose wall cell its triangle is (Field::
+/// wallCells); NaN off a turbulent fluid.
+double wallHeatTransfer(PointEvaluator& ev, int heat);
+
 /// \a most, by monitor its largest |value| yet, with \a values (grown to
 /// them).
 inline void keepLargest(std::vector<double>& most, const std::vector<double>& values)

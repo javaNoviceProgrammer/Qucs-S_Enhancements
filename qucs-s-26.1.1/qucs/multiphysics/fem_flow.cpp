@@ -65,6 +65,7 @@ struct Condition {
     int feature = -1;    // its feature (globals)
     Expression a, b;     // Wall: uw, vw (invalid: at rest); Normal: U0; Velocity: u0, v0; Pressure, Outlet: p0
     Expression ti, tl;   // an inlet's turbulence intensity and length scale (k-ε)
+    QString named;       // its feature's name (an inlet's, k-ε)
 };
 
 /// The standard k-ε model's constants (Launder and Spalding), and the log
@@ -166,6 +167,17 @@ private:
     /// The eddies' viscosity at the nodes, ρ Cµ k²/ε (the middles' their
     /// ends' mean, as k's and ε's).
     void eddyViscosity();
+    /// Its wall cells, for a heat transfer it carries (Field::wallCells).
+    /// (Its walls' largest y+, uτ* δw/ν: NaN, no wall.)
+    double wallCells();
+    /// " - its walls' y+ at most \a top, ..." (too slow for wall functions).
+    static QString tooSlow(double top)
+    {
+        return tr(" - its walls' y+ at most %1, under the log law's %2: too slow a flow, or too thin a cell at its walls, for k-ε's "
+                  "wall functions, its wall shear and eddies not to be trusted (solve it laminar, or coarsen the cells at its walls)")
+            .arg(top, 0, 'g', 3)
+            .arg(YPlusLow);
+    }
     static double eddies(double rho, double mu, double k, double ep, double S2);
     /// The flow's scale of speed: the largest its boundaries give, else 1 m/s.
     double speedScale() const;
@@ -366,6 +378,7 @@ bool FlowProblem::setup(QString* error)
             if (a_turbulent) {
                 c.ti = compile(feature.text(QStringLiteral("IT")), feature, QStringLiteral("IT"), false);
                 c.tl = compile(feature.text(QStringLiteral("LT")), feature, QStringLiteral("LT"), false);
+                c.named = feature.name();
                 for (const Expression* e : {&c.ti, &c.tl})
                     if (e->isValid() && e->isConstant() && !(e->constant() > 0))
                         problem(tr("%1: its turbulence %2 must be more than 0").arg(feature.name(), e == &c.ti ? tr("intensity") : tr("length scale")));
@@ -656,6 +669,14 @@ bool FlowProblem::setup(QString* error)
     const std::size_t all = std::size_t(components()) * std::size_t(N) + std::size_t(extras);
     f.values.resize(all, 0.0);
     f.sides = extras > 0 ? std::make_shared<const std::vector<int>>(a_split) : nullptr;
+    f.wallCells.reset();
+    f.wallBoundaries.reset();
+    if (a_turbulent) {
+        // (Its walls, for a heat transfer it carries: on the flow's edge.)
+        auto walls = std::make_shared<std::vector<char>>(nb, 0);
+        for (std::size_t b = 0; b < nb; ++b) (*walls)[b] = a_conditions[b].kind == Condition::Wall && !a_axis[b] && sides[b] == 1;
+        f.wallBoundaries = std::move(walls);
+    }
     a_eq.assign(all, -1);
     a_fixedBy.assign(all, -1);
     for (int e = 0; e < extras; ++e) a_eq[std::size_t(3 * N + e)] = 0;
@@ -1676,6 +1697,17 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
         double ut, rho, mu, delta;
     };
     std::vector<std::vector<WallSide>> wallSides(static_cast<std::size_t>(N));
+    // (An inlet's ends: a node on one of its edges, not two - where it
+    // meets a wall, its intensity or length scale may fall to nought.)
+    std::vector<char> inletEdges(std::size_t(N), 0);
+    for (const FlowEdge& fe : a_edges) {
+        const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+        const Condition::Kind kind = a_conditions[std::size_t(me.boundary)].kind;
+        if (fe.interior || a_axis[std::size_t(me.boundary)] || (kind != Condition::Normal && kind != Condition::Velocity && kind != Condition::Pressure))
+            continue;
+        const std::array<int, 3> ed = sp.edgeDofs(fe.edge);
+        for (int i = 0; i < 2; ++i) ++inletEdges[std::size_t(ed[std::size_t(i)])];
+    }
     PointEvaluator ev(a_s);
     for (const FlowEdge& fe : a_edges) {
         if (fe.interior) continue;
@@ -1717,6 +1749,17 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
                     if (ux * nrm.x() + uy * nrm.y() >= 0) continue;
                 }
                 const double I = c.ti.isConstant() ? c.ti.constant() : ev.eval(c.ti), L = c.tl.isConstant() ? c.tl.constant() : ev.eval(c.tl);
+                // (Varying along it: more than nought all along it too - but
+                // at its ends, where it meets a wall, nought: a mixing
+                // length's or an intensity of its profile's there.)
+                const bool end = inletEdges[std::size_t(dof)] < 2;
+                const bool badI = !std::isfinite(I) || I < 0 || (I == 0 && !end), badL = !std::isfinite(L) || L < 0 || (L == 0 && !end);
+                if (badI || badL) {
+                    *error = tr("%1: its turbulence %2 must be more than 0 all along it (%3 at a point of it)")
+                                 .arg(c.named, badI ? tr("intensity") : tr("length scale"))
+                                 .arg(badI ? I : L);
+                    return false;
+                }
                 if (!(L > 0)) continue;
                 k = std::max(1.5 * (I * speed) * (I * speed), kFloor);
                 e = std::max(std::pow(Cmu, 0.75) * std::pow(k, 1.5) / L, eFloor);
@@ -1728,6 +1771,23 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
             valE[std::size_t(dof)] = e;
         }
     }
+    // (Where its turns fail: its walls' y+ the reason when all are under
+    // the log law's 11 - its flow too slow, or its wall cells too thin, for
+    // wall functions.)
+    auto slowWalls = [&]() -> QString {
+        double top = 0;
+        bool any = false;
+        for (int dof = 0; dof < N; ++dof)
+            for (const WallSide& w : wallSides[std::size_t(dof)]) {
+                const double nu = w.mu / w.rho, k = std::max(f.values[at(3, dof)], 0.0);
+                const double utau = std::max(std::pow(Cmu, 0.25) * std::sqrt(k), std::sqrt(nu * w.ut / w.delta));
+                const double plus = utau * w.delta / nu;
+                if (!std::isfinite(plus)) continue;
+                top = std::max(top, plus);
+                any = true;
+            }
+        return any && top < YPlusLow ? tooSlow(top) : QString();
+    };
     // (A wall node's ε of its k: Cµ^¾/(κ δw), δw its walls' mean.)
     std::vector<double> wallE(std::size_t(N), 0.0);
     for (int dof = 0; dof < N; ++dof) {
@@ -1853,7 +1913,9 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
     // derivatives exact - production µt S² (µt = ρ Cµ k T, T = k/ε or the
     // realizable bound), k's sink ρε, ε's C1 ε/k P - C2 ρ ε²/k -, a wall
     // node's ε its equation of k; the transport as the turn started. A step
-    // takes no value below a quarter of itself (k and ε positive).
+    // takes no value below a quarter of itself (k and ε positive), nor
+    // above ten times it: a sliding lid's corner at an open end, its k
+    // made faster than it went, took k from 0.004 to 10⁶⁷ in one step.
     auto production = [&](int i, double k, double e, double* dk, double* de) {
         const std::size_t si = std::size_t(i);
         const std::vector<WallSide>& ws = wallSides[std::size_t(dofOf[si])];
@@ -1928,18 +1990,18 @@ bool FlowProblem::turbulence(double mass, const std::vector<double>* history, do
         }
         lu.factorize(A);
         if (lu.info() != Eigen::Success) {
-            *error = tr("%1: its k-ε matrix is singular").arg(a_node->name());
+            *error = tr("%1: its k-ε matrix is singular").arg(a_node->name()) + slowWalls();
             return false;
         }
         const Eigen::VectorXd d = lu.solve(-R);
         if (!d.allFinite()) {
-            *error = tr("%1: its k and ε are not finite").arg(a_node->name());
+            *error = tr("%1: its k and ε are not finite").arg(a_node->name()) + slowWalls();
             return false;
         }
         double moved = 0;
         const double topK = z.head(m).maxCoeff(), topE = z.tail(m).maxCoeff();
         for (int i = 0; i < 2 * m; ++i) {
-            const double next = std::max(z(i) + d(i), 0.25 * z(i));
+            const double next = std::min(std::max(z(i) + d(i), 0.25 * z(i)), 10 * z(i));
             moved = std::max(moved, std::abs(next - z(i)) / (i < m ? topK : topE));
             z(i) = next;
         }
@@ -2046,11 +2108,77 @@ bool FlowProblem::solve(const SolveOptions& o, QString* error)
         if (!momentum(mass, history, o, error)) return false;
         if (!(mass > 0))
             a_s.log << tr("%1: its turbulence at rest in %2 turns (their last move %3 of themselves)").arg(a_node->name()).arg(turn).arg(change, 0, 'g', 3);
+        // (Its walls all inside the viscous sublayer: wall functions no
+        // model of them - a slow flow's, a fine mesh's. A channel at 0.1
+        // and 1 m/s, Re 133 and 1333: its wall shear 0.44 and 1.34 times
+        // the same channel's solved laminar.)
+        if (const double top = wallCells(); top < YPlusLow)
+            a_s.log << tr("Warning: %1").arg(a_node->name() + tooSlow(top));
     }
     pressureBetween();
     fanFlows();
     f.solved = true;
     return true;
+}
+
+double FlowProblem::wallCells()
+{
+    // Each wall node's cell height 2 δw (its walls' mean), uτ* = Cµ^¼ √k
+    // and ν; each triangle's, its wall corners' mean.
+    Field& f = field();
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    const int N = n();
+    std::vector<double> height(std::size_t(N), 0.0), nu(std::size_t(N), 0.0), count(std::size_t(N), 0.0);
+    PointEvaluator ev(a_s);
+    for (const FlowEdge& fe : a_edges) {
+        if (fe.interior || !(fe.delta > 0)) continue;
+        const Mesh::Edge& me = mesh.edges[std::size_t(fe.edge)];
+        if (a_axis[std::size_t(me.boundary)] || a_conditions[std::size_t(me.boundary)].kind != Condition::Wall) continue;
+        const int dom = mesh.domain[std::size_t(fe.tri)];
+        const Expression& er = a_rho[std::size_t(dom)];
+        const Expression& em = a_mu[std::size_t(dom)];
+        const std::array<int, 3> ed = sp.edgeDofs(fe.edge);
+        for (int i = 0; i < 2; ++i) {
+            double xi = 0, eta = 0;
+            edgeReference(fe.tri, fe.edge, i == 0 ? 0.0 : 1.0, &xi, &eta);
+            ev.moveTo(fe.tri, xi, eta);
+            const double rho = er.isConstant() ? er.constant() : ev.eval(er), mu = em.isConstant() ? em.constant() : ev.eval(em);
+            if (!(rho > 0) || !(mu > 0)) continue;
+            const std::size_t dof = std::size_t(ed[std::size_t(i)]);
+            height[dof] += 2 * fe.delta;
+            nu[dof] += mu / rho;
+            count[dof] += 1;
+        }
+    }
+    auto cells = std::make_shared<std::vector<double>>(3 * std::size_t(sp.elements()), 0.0);
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int* dofs = sp.dofs(t);
+        double h = 0, u = 0, v = 0;
+        int on = 0;
+        for (int c = 0; c < 3; ++c) {
+            const std::size_t dof = std::size_t(dofs[c]);
+            if (!(count[dof] > 0)) continue;
+            h += height[dof] / count[dof];
+            u += std::pow(Cmu, 0.25) * std::sqrt(std::max(f.values[at(3, dofs[c])], 0.0));
+            v += nu[dof] / count[dof];
+            ++on;
+        }
+        if (on == 0) continue;
+        double* cell = &(*cells)[3 * std::size_t(t)];
+        cell[0] = h / on;
+        cell[1] = u / on;
+        cell[2] = v / on;
+    }
+    f.wallCells = std::move(cells);
+    double top = NaN;
+    for (int dof = 0; dof < N; ++dof)
+        if (count[std::size_t(dof)] > 0) {
+            const double c = count[std::size_t(dof)];
+            const double plus = std::pow(Cmu, 0.25) * std::sqrt(std::max(f.values[at(3, dof)], 0.0)) * height[std::size_t(dof)] / (2 * c) / (nu[std::size_t(dof)] / c);
+            if (std::isfinite(plus)) top = std::isnan(top) ? plus : std::max(top, plus);
+        }
+    return top;
 }
 
 void FlowProblem::setGlobals()

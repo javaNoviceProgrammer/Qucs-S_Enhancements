@@ -453,7 +453,7 @@ void fieldIndicator(const Solution& s, int fi, std::vector<double>& out, Refinem
             for (std::size_t c = 0; c < g.components.size(); ++c) {
                 double rx = 0, ry = 0;
                 for (int i = 0; i < sh.count; ++i) {
-                    double value = f.values[std::size_t(g.components[c]) * n + std::size_t(sp.dofs(t)[i])];
+                    double value = f.valueAt(t, i, g.components[c]);
                     if (g.logarithm) value = std::log(std::max(std::abs(value), 1.0));
                     rx += sh.dxi[i] * value;
                     ry += sh.deta[i] * value;

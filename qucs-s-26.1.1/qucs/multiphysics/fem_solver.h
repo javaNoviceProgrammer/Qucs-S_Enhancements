@@ -109,6 +109,22 @@ struct Field {
     /// pressure - an extra value after its 3n (-1: its node's own). Null:
     /// none.
     std::shared_ptr<const std::vector<int>> sides;
+    /// A turbulent flow's wall functions, for a heat transfer it carries -
+    /// its walls, by boundary (as set up; null: none), and by triangle
+    /// three values (as solved; null: not yet): the height h of its cell
+    /// against a wall (m; 2 δw, its wall corners' mean), uτ* = Cµ^¼ √k
+    /// there (m/s) and the fluid's ν there (m²/s), h 0 where no corner is on
+    /// a wall.
+    std::shared_ptr<const std::vector<char>> wallBoundaries;
+    std::shared_ptr<const std::vector<double>> wallCells;
+    /// A field of one component with two values at some nodes (a heat
+    /// transfer's turbulent wall with a solid beyond it: its fluid's side
+    /// twins of the solid's): by triangle and its element's dof, the index
+    /// in values of the value it takes (-1: its dof's own). Null: none.
+    std::shared_ptr<const std::vector<int>> twins;
+    /// Component \a c's value at triangle \a t's element dof \a i (its
+    /// twin's where it takes one).
+    double valueAt(int t, int i, int c = 0) const;
     /// Where its mesh was when it was solved - an electrostatics whose
     /// solid's Electrostatic Force moves its gap: by degree of freedom of
     /// its space, x's then y's (m), from the mesh as it is. Its gradient

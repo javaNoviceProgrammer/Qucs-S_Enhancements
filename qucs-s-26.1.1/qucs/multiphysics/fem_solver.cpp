@@ -1961,10 +1961,23 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             coefficient(p + QStringLiteral("k"), Dim::of(1, 1, -3, 0, -1), tr("thermal conductivity (where it is a tensor, the mean of its xx and yy)"), f, QString());
             const std::array<int, 4> k = tensor(QStringLiteral("k"), Dim::of(1, 1, -3, 0, -1), tr("thermal conductivity"));
             // (gradients' signs: Ex is -dV/dx; gradTx is +dT/dx)
-            const int qx = define(p + QStringLiteral("qx"), heatFlux, tr("conductive heat flux, x component"), K::Derived, f,
-                                  [k, gx, gy](PointEvaluator& e) { return -(e.value(k[0]) * e.value(gx) + e.value(k[1]) * e.value(gy)); });
-            const int qy = define(p + QStringLiteral("qy"), heatFlux, tr("conductive heat flux, y component"), K::Derived, f,
-                                  [k, gx, gy](PointEvaluator& e) { return -(e.value(k[2]) * e.value(gx) + e.value(k[3]) * e.value(gy)); });
+            // (A turbulent flow's eddies conduct too, Cp µt/Prt; its walls'
+            // fluid at δw the thermal law of the wall's hw from the wall.)
+            const int kt = coefficient(p + QStringLiteral("kt"), Dim::of(1, 1, -3, 0, -1),
+                                       tr("eddy thermal conductivity (a turbulent flow's, Cp µt/Prt)"), f, QStringLiteral("kt"));
+            define(p + QStringLiteral("hw"), Dim::of(0, 1, -3, 0, -1),
+                   tr("wall heat transfer coefficient (a turbulent flow's wall function's, ρ Cp uτ/T+ at its walls' cells)"), K::Derived, f,
+                   [f](PointEvaluator& e) { return detail::wallHeatTransfer(e, f); });
+            auto eddy = [kt](PointEvaluator& e) {
+                const double v = e.value(kt);
+                return std::isfinite(v) ? v : 0.0;
+            };
+            const int qx = define(p + QStringLiteral("qx"), heatFlux, tr("conductive heat flux, x component (a turbulent flow's eddies' too)"),
+                                  K::Derived, f,
+                                  [k, gx, gy, eddy](PointEvaluator& e) { return -((e.value(k[0]) + eddy(e)) * e.value(gx) + e.value(k[1]) * e.value(gy)); });
+            const int qy = define(p + QStringLiteral("qy"), heatFlux, tr("conductive heat flux, y component (a turbulent flow's eddies' too)"),
+                                  K::Derived, f,
+                                  [k, gx, gy, eddy](PointEvaluator& e) { return -(e.value(k[2]) * e.value(gx) + (e.value(k[3]) + eddy(e)) * e.value(gy)); });
             define(p + QStringLiteral("normq"), heatFlux, tr("conductive heat flux, norm"), K::Derived, f,
                    [qx, qy](PointEvaluator& e) { return std::hypot(e.value(qx), e.value(qy)); });
             // (The heat a thermoelectric's current carries, T Sᵀ J.)
@@ -2399,12 +2412,11 @@ void PointEvaluator::component(int f, int comp, double& u, double& gx, double& g
             Shape s;
             shapeAt(sp.order(), a_xi, a_eta, s);
             const Space::Map m = sp.map(a_t, a_xi, a_eta);
-            const int* dofs = sp.dofs(a_t);
-            const std::size_t n = std::size_t(sp.size());
             for (int k = 0; k < std::min(int(std::size(c.u)), field.count()); ++k) {
                 double uu = 0, rx = 0, ry = 0;
                 for (int i = 0; i < s.count; ++i) {
-                    const double v = field.values[std::size_t(k) * n + std::size_t(dofs[i])];
+                    // (A node with two values: the one its triangle takes.)
+                    const double v = field.valueAt(a_t, i, k);
                     uu += s.n[i] * v;
                     rx += s.dxi[i] * v;
                     ry += s.deta[i] * v;
@@ -2719,10 +2731,16 @@ bool setupStep(Step& st, QString* error, Telling* tell = nullptr)
             p->setCancelled([&tl] { return tl.stopped(); });
             p->setTold([&tl](const QString& w) { (void)tl.to(tl.fraction, w.isEmpty() ? tl.what : tl.what + QStringLiteral(" - ") + w); });
         }
-        QString why;
-        if (!p->setup(&why)) errors << why;
         st.problems.push_back(std::move(p));
     }
+    // Set up, its flows first: a heat transfer a turbulent one carries
+    // takes its walls (Field::wallBoundaries) as it sets up.
+    for (int pass = 0; pass < 2; ++pass)
+        for (std::size_t i = 0; i < st.problems.size(); ++i) {
+            if ((st.s.fields()[std::size_t(st.which[i])].type == QLatin1String("flow")) != (pass == 0)) continue;
+            QString why;
+            if (!st.problems[i]->setup(&why)) errors << why;
+        }
     if (!errors.isEmpty()) {
         *error = errors.join(QLatin1Char('\n'));
         return false;
@@ -4530,6 +4548,16 @@ StudyResult solveStudy(const Model& model, std::shared_ptr<ParameterScope> param
     return out;
 }
 
+double Field::valueAt(int t, int i, int c) const
+{
+    const std::size_t per = std::size_t(space->perElement()), at = std::size_t(t) * per + std::size_t(i);
+    if (twins && c == 0 && at < twins->size()) {
+        const int x = (*twins)[at];
+        if (x >= 0 && std::size_t(x) < values.size()) return values[std::size_t(x)];
+    }
+    return values[std::size_t(c) * std::size_t(space->size()) + std::size_t(space->dofs(t)[i])];
+}
+
 std::vector<double> errorIndicators(const Solution& s, int fi)
 {
     const Field& f = s.fields()[std::size_t(fi)];
@@ -4539,7 +4567,6 @@ std::vector<double> errorIndicators(const Solution& s, int fi)
     const int nt = sp.elements();
     const int nn = int(mesh.nodes.size());
     const int comps = std::min(2, f.count());
-    const std::size_t n = std::size_t(sp.size());
     // The gradient recovered at each corner node, by domain: the triangles'
     // gradients there weighed by their areas.
     std::map<std::pair<int, int>, std::array<double, 5>> recovered;   // (node, domain): Σ a gx, gy (each component), Σ a
@@ -4549,7 +4576,7 @@ std::vector<double> errorIndicators(const Solution& s, int fi)
         const Space::Map m = sp.map(t, xi, eta);
         double rx = 0, ry = 0;
         for (int i = 0; i < sh.count; ++i) {
-            const double v = f.values[std::size_t(c) * n + std::size_t(sp.dofs(t)[i])];
+            const double v = f.valueAt(t, i, c);
             rx += sh.dxi[i] * v;
             ry += sh.deta[i] * v;
         }
