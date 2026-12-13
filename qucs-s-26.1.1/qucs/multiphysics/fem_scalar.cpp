@@ -1,7 +1,8 @@
 /*
- * fem_scalar.cpp - the scalar physics: electrostatics, electric currents and
- *                  heat transfer, each -∇·(c ∇u) = f (heat in time:
- *                  ρCp ∂T/∂t too; a thermoelectric's Seebeck current and
+ * fem_scalar.cpp - the scalar physics: electrostatics, electric currents,
+ *                  heat transfer and the transport of diluted species, each
+ *                  -∇·(c ∇u) = f (heat in time: ρCp ∂T/∂t too, a
+ *                  species ∂c/∂t; a thermoelectric's Seebeck current and
  *                  Peltier heat a flux of the other), solved for an
  *                  increment of its field -
  *                  once when it is linear, by Newton's method when it reads
@@ -68,7 +69,7 @@ public:
     void initialize() override;
     bool solve(const SolveOptions& options, QString* error) override;
     void setGlobals() override;
-    bool hasMass() const override { return a_heat; }
+    bool hasMass() const override { return a_heat || a_species; }
     bool converged() const override { return a_converged; }
     /// Terminals \a names at 1 V in turn: the charges and (not in vacuum)
     /// the dielectrics' loss integrals (terminalMatrices).
@@ -108,6 +109,10 @@ private:
 
     bool a_vacuum;
     bool a_es = false, a_ec = false, a_heat = false;
+    /// A transport of diluted species: heat transfer's equation of c, its
+    /// capacity 1, its conductivity D, a flow's eddies' µt/(ρ Sct) - the
+    /// thermal law of the wall's Prandtl number its Schmidt number ν/D.
+    bool a_species = false;
     bool a_symmetric = true;                  // its coefficient's tensor (a Hall effect's is not)
     bool a_polarized = false;                 // a piezoelectric solid's polarization (es)
     bool a_unpolarized = false;               // its element matrices without it (a coupled solve's)
@@ -255,6 +260,7 @@ bool ScalarProblem::setup(QString* error)
     a_es = type == QLatin1String("electrostatics");
     a_ec = type == QLatin1String("currents");
     a_heat = type == QLatin1String("heat");
+    a_species = type == QLatin1String("species");
     a_scale = a_es ? Eps0 : 1.0;
     QString why;
     // Its domains.
@@ -265,9 +271,15 @@ bool ScalarProblem::setup(QString* error)
     if (domains.isEmpty()) problem(tr("%1 is on no domain").arg(a_node->name()));
     const std::vector<const Node*> material = materials();
     // The domain features: the model's (last wins), the sources (they add).
-    const QString modelFeature = a_es ? QStringLiteral("electrostatics/charge") : a_ec ? QStringLiteral("currents/conservation") : QStringLiteral("heat/solid");
-    const QString property = a_es ? QStringLiteral("epsilonr") : a_ec ? QStringLiteral("sigma") : QStringLiteral("k");
-    const QString propertyName = a_es ? tr("relative permittivity") : a_ec ? tr("electrical conductivity") : tr("thermal conductivity");
+    const QString modelFeature = a_es        ? QStringLiteral("electrostatics/charge")
+                                 : a_ec      ? QStringLiteral("currents/conservation")
+                                 : a_species ? QStringLiteral("species/transport")
+                                             : QStringLiteral("heat/solid");
+    const QString property = a_es ? QStringLiteral("epsilonr") : a_ec ? QStringLiteral("sigma") : a_species ? QStringLiteral("D") : QStringLiteral("k");
+    const QString propertyName = a_es        ? tr("relative permittivity")
+                                 : a_ec      ? tr("electrical conductivity")
+                                 : a_species ? tr("diffusion coefficient")
+                                             : tr("thermal conductivity");
     std::vector<const Node*> modelOf(topo.domains.size(), nullptr);
     // (A currents' Thermoelectric Effect, by domain - the last; a heat's
     // domains given a heat source of a current's Joule heat.)
@@ -315,8 +327,9 @@ bool ScalarProblem::setup(QString* error)
                 for (int d : picked) thermoOf[std::size_t(d)] = &feature;
                 continue;
             }
-            if (feature.type == QLatin1String("heat/init")) {
-                const Expression e = compile(feature.text(QStringLiteral("T0")), feature, QStringLiteral("T0"), false);
+            if (feature.type == QLatin1String("heat/init") || feature.type == QLatin1String("species/init")) {
+                const QString key = a_species ? QStringLiteral("c0") : QStringLiteral("T0");
+                const Expression e = compile(feature.text(key), feature, key, false);
                 for (int d : picked) a_init[std::size_t(d)] = e;
                 continue;
             }
@@ -336,7 +349,7 @@ bool ScalarProblem::setup(QString* error)
                 e = Expression::compile(QStringLiteral("1"), a_s.pointScope());
                 scale = *p / total;
             } else {
-                const QString key = a_es ? QStringLiteral("rho") : a_ec ? QStringLiteral("Qj") : QStringLiteral("Q0");
+                const QString key = a_es ? QStringLiteral("rho") : a_ec ? QStringLiteral("Qj") : a_species ? QStringLiteral("R") : QStringLiteral("Q0");
                 e = compile(feature.text(key), feature, key);
                 if (a_heat && feature.text(key).contains(QLatin1String(".Qrh")))
                     for (int d : picked) jouleSource[std::size_t(d)] = 1;
@@ -356,7 +369,8 @@ bool ScalarProblem::setup(QString* error)
         const bool exclusive = t.endsWith(QLatin1String("/zerocharge")) || t.endsWith(QLatin1String("/insulation"))
                                || t.endsWith(QLatin1String("/ground")) || t.endsWith(QLatin1String("/potential"))
                                || t.endsWith(QLatin1String("/terminal")) || t.endsWith(QLatin1String("/floating"))
-                               || t == QLatin1String("heat/temperature");
+                               || t == QLatin1String("heat/temperature") || t == QLatin1String("species/noflux")
+                               || t == QLatin1String("species/concentration");
         if (exclusive) {
             Condition c;
             c.feature = order;
@@ -366,6 +380,9 @@ bool ScalarProblem::setup(QString* error)
             } else if (t.endsWith(QLatin1String("/potential"))) {
                 c.kind = Condition::Dirichlet;
                 c.value = compile(feature.text(QStringLiteral("V0")), feature, QStringLiteral("V0"), false);
+            } else if (t == QLatin1String("species/concentration")) {
+                c.kind = Condition::Dirichlet;
+                c.value = compile(feature.text(QStringLiteral("c0")), feature, QStringLiteral("c0"), false);
             } else if (t == QLatin1String("heat/temperature")) {
                 c.kind = Condition::Dirichlet;
                 c.value = compile(feature.text(QStringLiteral("T0")), feature, QStringLiteral("T0"), false);
@@ -396,7 +413,19 @@ bool ScalarProblem::setup(QString* error)
         if (t == QLatin1String("electrostatics/surfacecharge")) n.g = compile(feature.text(QStringLiteral("rhos")), feature, QStringLiteral("rhos"));
         else if (t == QLatin1String("currents/normalcurrent")) n.g = compile(feature.text(QStringLiteral("Jn")), feature, QStringLiteral("Jn"));
         else if (t == QLatin1String("heat/linesource")) n.g = compile(feature.text(QStringLiteral("Qb")), feature, QStringLiteral("Qb"));
-        else if (t == QLatin1String("heat/flux")) {
+        else if (t == QLatin1String("species/flux")) {
+            if (feature.text(QStringLiteral("kind")) == QLatin1String("masstransfer")) {
+                const Expression kc = compile(feature.text(QStringLiteral("kc")), feature, QStringLiteral("kc"));
+                const Expression cb = compile(feature.text(QStringLiteral("cb")), feature, QStringLiteral("cb"));
+                if (!kc.isValid() || !cb.isValid()) continue;
+                n.q = kc;
+                n.made = false;
+                n.g = Expression::compile(QStringLiteral("(") + feature.text(QStringLiteral("kc")) + QStringLiteral(")*(")
+                                              + feature.text(QStringLiteral("cb")) + QLatin1Char(')'),
+                                          a_s.pointScope());
+            } else
+                n.g = compile(feature.text(QStringLiteral("N0")), feature, QStringLiteral("N0"));
+        } else if (t == QLatin1String("heat/flux")) {
             if (feature.text(QStringLiteral("kind")) == QLatin1String("general")) {
                 n.g = compile(feature.text(QStringLiteral("q0")), feature, QStringLiteral("q0"));
             } else {
@@ -438,7 +467,7 @@ bool ScalarProblem::setup(QString* error)
     // Each domain's coefficient: its feature's own, or its material's - one,
     // or a tensor in the plane (xx, xy, yx, yy: the model's axes, a
     // material's turned by its orientation).
-    const QString prefix = a_es ? QStringLiteral("eps") : a_ec ? QStringLiteral("sigma") : QStringLiteral("k");
+    const QString prefix = a_es ? QStringLiteral("eps") : a_ec ? QStringLiteral("sigma") : a_species ? QStringLiteral("D") : QStringLiteral("k");
     const char* parts[4] = {"xx", "xy", "yx", "yy"};
     for (const char* part : parts) coef.named[QStringLiteral("c") + QString::fromLatin1(part)].assign(topo.domains.size(), Expression());
     if (a_es)
@@ -454,7 +483,8 @@ bool ScalarProblem::setup(QString* error)
             problem(tr("domain %1 has no %2 feature").arg(d + 1).arg(modelFeature.section(QLatin1Char('/'), 1)));
             continue;
         }
-        const bool user = feat->text(QStringLiteral("source")) == QLatin1String("user");
+        // (A species' D its own feature's: a material holds none.)
+        const bool user = a_species || feat->text(QStringLiteral("source")) == QLatin1String("user");
         const Node* m = material[std::size_t(d)];
         const QString object = topo.objectNames.value(topo.domains[std::size_t(d)].owner);
         QString ct[2][2];
@@ -634,6 +664,63 @@ bool ScalarProblem::setup(QString* error)
                 }
             }
         }
+        if (a_species) {
+            // ∂c/∂t: its capacity 1. The velocity that carries it, u·∇c - a
+            // flow's (its tag's u, v) or as given.
+            coef.capacity[std::size_t(d)] = Expression::compile(QStringLiteral("1"), a_s.pointScope());
+            const QString velocity = feat->text(QStringLiteral("velocity"));
+            QString ux, uy, tag;
+            if (velocity == QLatin1String("user")) {
+                ux = feat->text(QStringLiteral("ux"));
+                uy = feat->text(QStringLiteral("uy"));
+            } else if (velocity == QLatin1String("flow")) {
+                const QStringList tags = feat->list(QStringLiteral("flow"));
+                tag = tags.isEmpty() ? QStringLiteral("spf") : tags.first();
+                const int fi = a_s.fieldIndex(tag);
+                if (fi < 0 || a_s.fields()[std::size_t(fi)].type != QLatin1String("flow")) {
+                    problem(tr("%1: there is no laminar flow %2 (enabled) to take its velocity from").arg(feat->name(), tag));
+                    continue;
+                }
+                ux = tag + QStringLiteral(".u");
+                uy = tag + QStringLiteral(".v");
+            }
+            if (!ux.isEmpty()) {
+                const Expression ex = compile(ux, *feat, QStringLiteral("ux")), ey = compile(uy, *feat, QStringLiteral("uy"));
+                if (ex.isValid() && ey.isValid()) {
+                    a_velocity[std::size_t(d)] = {ex, ey};
+                    a_symmetric = false;
+                    for (const QString& key : {QStringLiteral("ux"), QStringLiteral("uy")}) coef.named[key].resize(topo.domains.size());
+                    coef.named[QStringLiteral("ux")][std::size_t(d)] = ex;
+                    coef.named[QStringLiteral("uy")][std::size_t(d)] = ey;
+                }
+            }
+            // A turbulent flow's: its eddies carry c as they carry momentum,
+            // µt/(ρ Sct) - heat's Cp µt/Prt of a Cp of 1/ρ.
+            if (!tag.isEmpty())
+                for (const Node* fl : model.physics())
+                    if (fl->enabled && fl->tag == tag && fl->type == QLatin1String("flow")
+                        && fl->text(QStringLiteral("turbulence")) == QLatin1String("kepsilon")) {
+                        Eddies& e = a_eddies[std::size_t(d)];
+                        const QString sctText = feat->text(QStringLiteral("Sct"));
+                        const Expression sct = compile(sctText, *feat, QStringLiteral("Sct"));
+                        if (!sct.isValid()) continue;
+                        if (sct.isConstant() && !(sct.constant() > 0)) {
+                            problem(tr("%1: its turbulent Schmidt number must be more than 0").arg(feat->name()));
+                            continue;
+                        }
+                        e.kt = Expression::compile(QStringLiteral("%1.mut/(%1.rho*(%2))").arg(tag, sctText), a_s.pointScope());
+                        if (!e.kt.isValid()) {
+                            problem(tr("%1: %2").arg(feat->name(), e.kt.error()));
+                            continue;
+                        }
+                        e.flow = a_s.fieldIndex(tag);
+                        coef.named[QStringLiteral("kt")].resize(topo.domains.size());
+                        coef.named[QStringLiteral("kt")][std::size_t(d)] = e.kt;
+                        coef.named[QStringLiteral("Prt")].resize(topo.domains.size());
+                        coef.named[QStringLiteral("Prt")][std::size_t(d)] = sct;
+                        a_reads.insert(e.flow);
+                    }
+        }
     }
     // A piezoelectric solid's polarization, e S: where a solid mechanics'
     // Piezoelectric Effect names this electrostatics (its strain a field of
@@ -769,7 +856,7 @@ bool ScalarProblem::setup(QString* error)
     a_dofs.clear();
     a_twinOf.clear();
     f.twins.reset();
-    if (a_heat) {
+    if (a_heat || a_species) {
         bool any = false;
         for (const Eddies& e : a_eddies) any = any || e.flow >= 0;
         if (any) {
@@ -938,7 +1025,7 @@ void ScalarProblem::initialize()
     const Mesh& mesh = a_s.mesh();
     f.values.assign(std::size_t(dofCount()), f.initial);
     if (f.count() > 1) f.values.resize(std::size_t(sp.size()) * std::size_t(f.count()), 0.0);
-    if (!a_heat) return;
+    if (!a_heat && !a_species) return;
     std::vector<double> values(std::size_t(a_s.pointScope().slotCount()), NaN);
     const auto& defs = a_s.definitions();
     for (int t = 0; t < sp.elements(); ++t) {
@@ -1124,7 +1211,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                     fv *= Jw;
                 }
                 // A fluid's: ∫ N_i ρCp u·∇N_j, and streamline upwind (SUPG)
-                // - the test function N_i + τ u·∇N_i on what is not
+                // - the test function N_i + τ ρCp u·∇N_i on what is not
                 // diffusion: τ = h/(2 ρCp |u|) (coth Pe - 1/Pe), Pe = ρCp |u|
                 // h / 2k, h the element's size along the flow (a quadratic
                 // one's half).
@@ -1173,10 +1260,14 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                                 lap[j] = -(cv[0] * H[0][0] + cv[1] * H[0][1] + cv[2] * H[1][0] + cv[3] * H[1][1]);
                             }
                         }
+                        // (The upwinding along ρCp u, the advection's own: along u
+                        // alone it was ρCp times too weak - air's a thousandth of
+                        // what it should be, water's none, a heat transfer's answer
+                        // apart from its species twin's, of ρCp 1.)
                         double adv[6], P[6];
                         for (int j = 0; j < per; ++j) {
                             adv[j] = rc * (ux * gx[j] + uy * gy[j]);
-                            P[j] = tau * (ux * gx[j] + uy * gy[j]);
+                            P[j] = tau * adv[j];
                         }
                         for (int i = 0; i < per; ++i) {
                             for (int j = 0; j < per; ++j) {
@@ -1485,7 +1576,15 @@ bool ScalarProblem::buildEquations(QString* error)
     bool robin = false;
     for (const auto& list : a_natural)
         for (const Natural& n : list) robin = robin || n.q.isValid();
-    if (!anyFixed && !robin) {
+    // (A species that reacts - a rate of its own c - is determined by it.)
+    const bool reacts = a_species && a_reads.contains(a_fi);
+    if (!anyFixed && !robin && !reacts) {
+        if (a_species) {
+            *error = tr("%1: no concentration is set and none leaves (no Concentration, no mass transfer Flux, no reaction of "
+                        "tds.c): the concentration is not determined")
+                         .arg(a_node->name());
+            return false;
+        }
         *error = a_heat ? tr("%1: no temperature is set and no heat leaves (no Temperature, no convective Heat Flux): the "
                              "temperature is not determined").arg(a_node->name())
                         : tr("%1: no potential is set (no Ground, Electric Potential or Terminal at a voltage): the "
@@ -1531,7 +1630,7 @@ bool ScalarProblem::buildEquations(QString* error)
         }
         QVector<int> loose;
         const Topology& topo = a_s.topology();
-        for (int t = 0; t < sp.elements(); ++t) {
+        for (int t = 0; t < sp.elements() && !reacts; ++t) {
             const int dom = mesh.domain[std::size_t(t)];
             if (dom < 0 || !fld.domains[std::size_t(dom)] || held[std::size_t(find(dofsOf(t)[0]))] || loose.contains(dom)) continue;
             loose << dom;
@@ -1544,7 +1643,15 @@ bool ScalarProblem::buildEquations(QString* error)
                 named << (object.isEmpty() ? QString::number(d + 1) : QStringLiteral("%1 (%2)").arg(d + 1).arg(object));
             }
             const QString list = named.join(QLatin1String(", "));
-            if (a_heat)
+            if (a_species)
+                *error = loose.size() == 1 ? tr("%1: domain %2 touches no set concentration and loses none (no Concentration or "
+                                                "mass transfer Flux on it or on what it touches): its concentration is not determined")
+                                                 .arg(a_node->name(), list)
+                                           : tr("%1: domains %2 touch no set concentration and lose none (no Concentration or "
+                                                "mass transfer Flux on them or on what they touch): their concentration is not "
+                                                "determined")
+                                                 .arg(a_node->name(), list);
+            else if (a_heat)
                 *error = loose.size() == 1 ? tr("%1: domain %2 touches no set temperature and loses no heat (no Temperature or "
                                                 "convective Heat Flux on it or on what it touches): its temperature is not determined")
                                                  .arg(a_node->name(), list)
@@ -2021,7 +2128,7 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
 {
     Field& fld = field();
     const Space& sp = *fld.space;
-    const bool mass = o.mass != 0 && a_heat;
+    const bool mass = o.mass != 0 && (a_heat || a_species);
     if (mass)
         for (int d = 0; d < int(fld.domains.size()); ++d)
             if (fld.domains[std::size_t(d)] && !a_s.coefficients()[std::size_t(a_fi)].capacity[std::size_t(d)].isValid()) {
@@ -2472,7 +2579,7 @@ void ScalarProblem::setGlobals()
     const Dim charge = a_es ? Dim::charge() : Dim::current();
     const QString q = a_es ? QStringLiteral("Q") : QStringLiteral("I");
     for (const Field::Terminal& t : f.terminals) {
-        if (a_heat) break;
+        if (a_heat || a_species) break;
         s.setGlobal(p + QStringLiteral("V_") + t.name, t.potential, Dim::voltage(), tr("terminal %1's potential").arg(t.name));
         s.setGlobal(p + q + QLatin1Char('_') + t.name, t.charge, charge,
                     a_es ? tr("terminal %1's charge").arg(t.name) : tr("the current out of terminal %1").arg(t.name));
@@ -2532,7 +2639,7 @@ void ScalarProblem::setGlobals()
     }
     if (a_es) s.setGlobal(p + QStringLiteral("W"), 0.5 * a_energy, Dim::of(2, 1, -2), tr("electric energy"));
     if (a_ec) s.setGlobal(p + QStringLiteral("P"), a_energy, Dim::power(), tr("power dissipated"));
-    if (a_heat) {
+    if (a_heat || a_species) {
         double tmax = -INFINITY, tmin = INFINITY;
         const Mesh& mesh = s.mesh();
         for (int t = 0; t < f.space->elements(); ++t) {
@@ -2543,6 +2650,12 @@ void ScalarProblem::setGlobals()
                 tmax = std::max(tmax, v);
                 tmin = std::min(tmin, v);
             }
+        }
+        if (a_species) {
+            const Dim conc = Dim::of(-3, 0, 0, 0, 0, 1);
+            s.setGlobal(p + QStringLiteral("cmax"), tmax, conc, tr("highest concentration"));
+            s.setGlobal(p + QStringLiteral("cmin"), tmin, conc, tr("lowest concentration"));
+            return;
         }
         s.setGlobal(p + QStringLiteral("Tmax"), tmax, Dim::temperature(), tr("highest temperature"));
         s.setGlobal(p + QStringLiteral("Tmin"), tmin, Dim::temperature(), tr("lowest temperature"));

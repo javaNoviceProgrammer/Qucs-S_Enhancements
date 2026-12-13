@@ -726,6 +726,9 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
     if (p.type == QLatin1String("heat")) {
         f.variable = QStringLiteral("T");
         f.dim = Dim::temperature();
+    } else if (p.type == QLatin1String("species")) {
+        f.variable = QStringLiteral("c");
+        f.dim = Dim::of(-3, 0, 0, 0, 0, 1);
     } else if (p.type == QLatin1String("solid")) {
         f.variable = QStringLiteral("u");
         f.dim = Dim::length();
@@ -1877,7 +1880,7 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             }
             continue;
         }
-        define(p + field.variable, field.dim, tr("the dependent variable"), K::Value, f, {});
+        [[maybe_unused]] const int value = define(p + field.variable, field.dim, tr("the dependent variable"), K::Value, f, {});
         // Its plain name too (V, T), when no physics before has it.
         define(field.variable, field.dim, tr("the dependent variable of %1").arg(field.tag), K::Value, f, {});
         // (A coefficient's tensor in the plane, as solved: xx, xy, yx, yy.)
@@ -1983,6 +1986,40 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             // (The heat a thermoelectric's current carries, T Sᵀ J.)
             coefficient(p + QStringLiteral("qPx"), heatFlux, tr("Peltier heat flux, x component (S T J, a thermoelectric's)"), f, QStringLiteral("qPx"));
             coefficient(p + QStringLiteral("qPy"), heatFlux, tr("Peltier heat flux, y component (S T J, a thermoelectric's)"), f, QStringLiteral("qPy"));
+        } else if (field.type == QLatin1String("species")) {
+            const Dim gradc = Dim::of(-4, 0, 0, 0, 0, 1), flux = Dim::of(-2, 0, -1, 0, 0, 1), diffusivity = Dim::of(2, 0, -1);
+            const int gx = define(p + QStringLiteral("gradcx"), gradc, tr("concentration gradient, x component"), K::GradX, f);
+            const int gy = define(p + QStringLiteral("gradcy"), gradc, tr("concentration gradient, y component"), K::GradY, f);
+            define(p + QStringLiteral("gradc"), gradc, tr("concentration gradient, norm"), K::GradNorm, f);
+            coefficient(p + QStringLiteral("D"), diffusivity, tr("diffusion coefficient"), f, QString());
+            const std::array<int, 4> d = tensor(QStringLiteral("D"), diffusivity, tr("diffusion coefficient"));
+            // (A turbulent flow's eddies diffuse too, µt/(ρ Sct); its walls'
+            // fluid at δw the law of the wall's km from the wall.)
+            const int dt = coefficient(p + QStringLiteral("Dt"), diffusivity, tr("eddy diffusivity (a turbulent flow's, µt/(ρ Sct))"), f,
+                                       QStringLiteral("kt"));
+            define(p + QStringLiteral("km"), Dim::of(1, 0, -1),
+                   tr("wall mass transfer coefficient (a turbulent flow's wall function's, uτ/c+ at its walls' cells)"), K::Derived, f,
+                   [f](PointEvaluator& e) { return detail::wallHeatTransfer(e, f); });
+            const int ux = coefficient(p + QStringLiteral("ux"), Dim::of(1, 0, -1), tr("velocity carrying it, x component"), f, QStringLiteral("ux"));
+            const int uy = coefficient(p + QStringLiteral("uy"), Dim::of(1, 0, -1), tr("velocity carrying it, y component"), f, QStringLiteral("uy"));
+            const int c = value;
+            auto finite = [](double v) { return std::isfinite(v) ? v : 0.0; };
+            const int dx = define(p + QStringLiteral("dfluxx"), flux, tr("diffusive flux, x component (a turbulent flow's eddies' too)"), K::Derived, f,
+                                  [d, dt, gx, gy, finite](PointEvaluator& e) {
+                                      return -((e.value(d[0]) + finite(e.value(dt))) * e.value(gx) + e.value(d[1]) * e.value(gy));
+                                  });
+            const int dy = define(p + QStringLiteral("dfluxy"), flux, tr("diffusive flux, y component (a turbulent flow's eddies' too)"), K::Derived, f,
+                                  [d, dt, gx, gy, finite](PointEvaluator& e) {
+                                      return -(e.value(d[2]) * e.value(gx) + (e.value(d[3]) + finite(e.value(dt))) * e.value(gy));
+                                  });
+            define(p + QStringLiteral("normdflux"), flux, tr("diffusive flux, norm"), K::Derived, f,
+                   [dx, dy](PointEvaluator& e) { return std::hypot(e.value(dx), e.value(dy)); });
+            const int tx = define(p + QStringLiteral("tfluxx"), flux, tr("total flux, x component: diffusive and carried, u c"), K::Derived, f,
+                                  [dx, ux, c, finite](PointEvaluator& e) { return e.value(dx) + finite(e.value(ux)) * e.value(c); });
+            const int ty = define(p + QStringLiteral("tfluxy"), flux, tr("total flux, y component: diffusive and carried, v c"), K::Derived, f,
+                                  [dy, uy, c, finite](PointEvaluator& e) { return e.value(dy) + finite(e.value(uy)) * e.value(c); });
+            define(p + QStringLiteral("normtflux"), flux, tr("total flux, norm"), K::Derived, f,
+                   [tx, ty](PointEvaluator& e) { return std::hypot(e.value(tx), e.value(ty)); });
         }
     }
 }
