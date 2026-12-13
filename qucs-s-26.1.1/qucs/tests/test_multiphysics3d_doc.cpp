@@ -416,6 +416,21 @@ class TestMultiphysics3DDoc : public QObject
         QFile(to).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         return to;
     }
+    /// The chip heater on a finer mesh: a job of some 2 s in Release (its
+    /// mesh of 190,000 prisms the most of it), its progress row sure to be
+    /// shown while it works. On its own mesh it is done in 0.4 s, the row
+    /// shown at 0.3. (A coarser one is no surer: at hmax 4 it took 1 s, at
+    /// 3 a quarter of that.)
+    Multiphysics3DDoc* slowHeater()
+    {
+        Multiphysics3DDoc* doc = open(copyOf(QStringLiteral("chip_heater.qfem3d")));
+        if (!doc || !doc->waitForIdle()) return nullptr;
+        Model m = doc->model();
+        m.mesh().props.insert(QStringLiteral("custom"), true);
+        m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("1.5"));
+        if (!doc->setModel(m, QStringLiteral("a finer mesh")) || !doc->waitForIdle()) return nullptr;
+        return doc;
+    }
 
 private slots:
     void initTestCase()
@@ -902,8 +917,7 @@ private slots:
     // own (with a 2 ms nap), which never let it sleep - on Cocoa 312 ms of
     // the GUI thread's 765 - and on macOS a window opened meanwhile (a Save
     // panel) reaches the screen as the run loop goes to sleep. It ends as
-    // the solve does. Its stage, bar and Cancel in their row while it
-    // solves, the row gone once it is solved.
+    // the solve does.
     void aModelWaitedForLeavesTheGuiThreadIdle()
     {
         Multiphysics3DDoc* doc = open(copyOf(QStringLiteral("chip_heater.qfem3d")));
@@ -925,14 +939,8 @@ private slots:
         //  physics and its phase, not "Solving" alone.)
         QStringList progress;
         QTimer poll;
-        const QWidget* row = doc->findChild<QWidget*>(QStringLiteral("mp3ProgressRow"));
-        QVERIFY(row);
-        bool rowShown = false;
         connect(&poll, &QTimer::timeout, this, [&] {
             if (const QString p = doc->jobProgress(); !p.isEmpty() && !progress.contains(p)) progress << p;
-            if (row->isVisible() && doc->findChild<QWidget*>(QStringLiteral("mp3Progress"))->isVisible()
-                && doc->findChild<QWidget*>(QStringLiteral("mp3Cancel"))->isVisible())
-                rowShown = true;
         });
         poll.start(5);
         const double before = threadCpuMs();
@@ -944,8 +952,6 @@ private slots:
         disconnect(s);
         const bool told = std::any_of(progress.begin(), progress.end(), [](const QString& p) { return p.startsWith(QStringLiteral("Solving: ")) && p.contains(QStringLiteral(": solving")); });
         QVERIFY2(told, qPrintable(progress.join(QLatin1Char('\n'))));
-        QVERIFY(rowShown);
-        QVERIFY(!row->isVisible());
         qInfo("solved in %lld ms, the GUI thread busy %.0f ms of it, asleep %d times", wall, used, slept);
         QVERIFY2(slept >= wall / 100, qPrintable(QStringLiteral("the run loop slept %1 times in %2 ms").arg(slept).arg(wall)));
         QVERIFY2(ended >= 0 && wall - ended < 500, qPrintable(QStringLiteral("solved at %1 ms, the wait back at %2").arg(ended).arg(wall)));
@@ -954,6 +960,68 @@ private slots:
         //  once solved, 0.1 to 0.3 s on Cocoa; offscreen, a loop of
         //  processEvents napping 2 ms costs as little as a wait that sleeps.)
         QVERIFY(doc->solution() && !doc->solutionStale());
+    }
+
+    /// The work going on in its row under the toolbars: a job of
+    /// milliseconds never shows it, the view not jumping; a longer one shows
+    /// its stage, its bar and Cancel once it has taken a quarter of a second,
+    /// and Cancel pressed stops it, the row gone.
+    void theProgressRowShowsTheWork()
+    {
+        // A mesh made in milliseconds: the row never seen.
+        const QString file = path(QStringLiteral("quick.qfem3d"));
+        QFile::remove(file);
+        {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(straightWire()).toJson());
+        }
+        Multiphysics3DDoc* doc = open(file);
+        QVERIFY(doc && doc->waitForIdle());
+        const QWidget* row = doc->findChild<QWidget*>(QStringLiteral("mp3ProgressRow"));
+        QVERIFY(row && !row->isVisible());
+        bool seen = false;
+        QTimer poll;
+        connect(&poll, &QTimer::timeout, this, [&] {
+            if (row->isVisible()) seen = true;
+        });
+        poll.start(5);
+        QElapsedTimer t;
+        t.start();
+        doc->buildMesh();
+        QVERIFY(doc->isBusy());
+        QVERIFY(doc->waitForIdle());
+        const qint64 took = t.elapsed();
+        poll.stop();
+        QVERIFY2(doc->mesh(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        // (Past 0.2 s - a slow build, a loaded machine - the row may rightly
+        // show: not judged.)
+        if (took < 200) QVERIFY2(!seen, qPrintable(QStringLiteral("the row shown for a mesh made in %1 ms").arg(took)));
+        else qInfo("the mesh took %lld ms: too long to tell whether the row stays hidden", took);
+
+        // A solve of seconds: its stage, its bar and Cancel, shown while it
+        // works; Cancel pressed, it stops.
+        Multiphysics3DDoc* heater = slowHeater();
+        QVERIFY(heater);
+        row = heater->findChild<QWidget*>(QStringLiteral("mp3ProgressRow"));
+        auto* stage = heater->findChild<QLabel*>(QStringLiteral("mp3Stage"));
+        auto* bar = heater->findChild<QProgressBar*>(QStringLiteral("mp3Progress"));
+        auto* cancel = heater->findChild<QPushButton*>(QStringLiteral("mp3Cancel"));
+        QVERIFY(row && stage && bar && cancel);
+        QVERIFY(!row->isVisible());
+        t.restart();
+        heater->compute();
+        QVERIFY(heater->isBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(row->isVisible(), 10000);
+        QVERIFY2(heater->isBusy(), "the row shown once the solve has ended");
+        QVERIFY(t.elapsed() >= 250);
+        QVERIFY2(stage->isVisible() && stage->text().startsWith(QStringLiteral("Solving")), qPrintable(stage->text()));
+        QVERIFY(bar->isVisible() && cancel->isVisible());
+        QTest::mouseClick(cancel, Qt::LeftButton);
+        QVERIFY(heater->waitForIdle(60000));
+        qInfo("the solve stopped after %lld ms", t.elapsed());
+        QVERIFY2(!heater->solution() && heater->messages().last() == QStringLiteral("Stopped"), qPrintable(heater->messages().join(QStringLiteral("\n"))));
+        QVERIFY(!row->isVisible());
     }
 
     // Closed with the focus in the plot's expression: the tab's widgets go
@@ -4998,11 +5066,11 @@ private slots:
                   doc->findChild<QWidget*>(QStringLiteral("multiphysics3dViewBar"))->minimumSizeHint().width(), doc->width());
         }
         // A solve: its stage, its bar and Cancel in the third row, shown once
-        // it has taken a quarter of a second - a heater's, cancelled once
-        // pictured (a mesh and the model's own solve take milliseconds: the
+        // it has taken a quarter of a second - a heater's on a finer mesh,
+        // cancelled once pictured (a mesh and the model's own solve take milliseconds: the
         // row never shown).
-        Multiphysics3DDoc* heater = open(copyOf(QStringLiteral("chip_heater.qfem3d")));
-        QVERIFY(heater && heater->waitForIdle());
+        Multiphysics3DDoc* heater = slowHeater();
+        QVERIFY(heater);
         for (const auto& [theme, name] : {std::pair{int(qucs_s::apptheme::Light), "light"}, std::pair{int(qucs_s::apptheme::Dark), "dark"}}) {
             qucs_s::apptheme::apply(theme);
             app->resize(1300, 900);
