@@ -27,6 +27,7 @@
 #include <QTextDocument>
 #include <QPdfWriter>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -1102,11 +1103,17 @@ private slots:
         QVERIFY(QFile::remove(path("follows.qfem3d")));
         QVERIFY(writeFile(path("follows.qfem3d"), again));
         QVERIFY(newerThanAnySave(path("follows.qfem3d")));
+        // Said once, and not again till the job ends: every 400 ms it
+        // was said over whatever else the bar said.
+        QTRY_VERIFY_WITH_TIMEOUT(app->statusBar()->currentMessage().contains(QStringLiteral("being computed")) || !doc->isBusy(), 10000);
+        const QString other = QStringLiteral("Another message in the bar");
+        app->statusBar()->showMessage(other);
         QElapsedTimer held;
         held.start();
         while (held.elapsed() < 2000 && doc->isBusy()) {
             QTest::qWait(50);
             QVERIFY2(!doc->model().toJson().contains("\"air again\""), "read from under its solve");
+            QCOMPARE(app->statusBar()->currentMessage(), other);
         }
         QVERIFY2(doc->isBusy(), qPrintable(doc->messages().join(" | ")));
         doc->cancel();
@@ -1505,10 +1512,12 @@ private slots:
         QVERIFY2(!said.contains(QStringLiteral("epsr")), qPrintable(said.left(500)));
         QVERIFY2(!said.contains(QStringLiteral("is not a parameter")), qPrintable(said.left(500)));
         QVERIFY2(!answered->value("isError").toBool(), qPrintable(said.left(500)));
+        // Read once it is over, its end looked for: no other look comes.
+        QTRY_VERIFY_WITH_TIMEOUT(doc->model().objectNames().size() == 2, 15000);   // shield, core
+        QVERIFY(!doc->getDocChanged());
 
-        // And the reload is only put off: with the job over and the file
-        // newer again, the next call reads it. (Written once more because
-        // the end of a solve takes the file's own date for the document's.)
+        // And with the job over, a tool call reads the file written over
+        // it again.
         QVERIFY(writeFile(path("job.qfem"), read(from + QStringLiteral("coax.qfem"))));
         QVERIFY(newerThanAnySave(path("job.qfem")));
         const QJsonObject now = json(must("fem_describe", {{"what", "tree"}}, 60000));

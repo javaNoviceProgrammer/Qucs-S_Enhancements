@@ -1039,6 +1039,7 @@ void QucsApp::initView()
     return files;
   });
   a_control = new QucsControl(this);
+  connect(a_control, &QucsControl::simulationEnded, this, &QucsApp::lookAgainAfterJobs);
   claudeTabs->setToolHost(a_control);
   // The conversations open when Qucs-S last closed, each going on where it
   // was (unless ⋯ > Reopen Conversations at Start is off).
@@ -4538,6 +4539,8 @@ bool QucsApp::followsItsFile(QucsDoc *doc)
 // The one place that decides it, for the watcher and for a tool call alike.
 void QucsApp::reloadOneIfChanged(QucsDoc *doc, const QFileInfo &info)
 {
+  // (Waiting on a job of its own: told so once, below.)
+  const bool waited = a_waitingOnJob.remove(doc->getDocName());
   // Written by Qucs-S itself (saved), or loaded since.
   if (doc->getLastSaved().isValid() && !doc->changedOnDisk(info.lastModified())) return;
   const QString name = info.fileName();
@@ -4550,15 +4553,20 @@ void QucsApp::reloadOneIfChanged(QucsDoc *doc, const QFileInfo &info)
   // A solve, a build or a simulation of it is running: reading the file
   // again now would take the model or the schematic out from under the job,
   // which then finishes against what was written over it.
-  // Left for when the job is over - the timer tries again, the file put
-  // back among the changed: documentsChangedOnDisk() takes them all out
-  // as it looks, so the next look found none, and a model written over
-  // while it solved was never read again, whatever the bar said.
+  // Left for when the job is over, and looked at again then
+  // (lookAgainAfterJobs(), on the job's end). Not by the timer every
+  // 400 ms till then: that said so again at each look, about 150 times a
+  // minute, over whatever else the bar was saying.
   if (auto *control = findChild<QucsControl *>(); control != nullptr && control->busyWithAJob(doc)) {
-    statusBar()->showMessage(tr("%1 was changed by another program; it is being computed, so it is loaded again when that ends.")
-                                 .arg(name), 8000);
-    a_changedOnDisk.insert(doc->getDocName());
-    if (a_changedTimer != nullptr) a_changedTimer->start();
+    if (!waited)
+      statusBar()->showMessage(tr("%1 was changed by another program; it is being computed, so it is loaded again when that ends.")
+                                   .arg(name), 8000);
+    a_waitingOnJob.insert(doc->getDocName());
+    // (A simulation's end is told by QucsControl::simulationEnded.)
+    if (auto *model = dynamic_cast<MultiphysicsDoc *>(doc))
+      connect(model, &MultiphysicsDoc::stateChanged, this, &QucsApp::lookAgainAfterJobs, Qt::UniqueConnection);
+    else if (auto *model3 = dynamic_cast<Multiphysics3DDoc *>(doc))
+      connect(model3, &Multiphysics3DDoc::stateChanged, this, &QucsApp::lookAgainAfterJobs, Qt::UniqueConnection);
     return;
   }
   // The edit is the file's, to the tools: whoever wrote it (a command
@@ -4617,6 +4625,27 @@ void QucsApp::reloadOneIfChanged(QucsDoc *doc, const QFileInfo &info)
   case Reloaded::AsBefore:
     break;
   }
+}
+
+void QucsApp::lookAgainAfterJobs()
+{
+  if (a_waitingOnJob.isEmpty()) return;
+  auto *control = findChild<QucsControl *>();
+  QSet<QString> still;
+  bool over = false;
+  for (QucsDoc *doc : allDocuments()) {
+    const QString file = doc->getDocName();
+    if (!a_waitingOnJob.contains(file)) continue;
+    if (control != nullptr && control->busyWithAJob(doc)) {
+      still.insert(file);
+      continue;
+    }
+    a_changedOnDisk.insert(file);
+    over = true;
+  }
+  // (A document closed meanwhile: forgotten with it.)
+  a_waitingOnJob = still;
+  if (over && a_changedTimer != nullptr) a_changedTimer->start();
 }
 
 void QucsApp::reloadChangedDocumentsNow()
