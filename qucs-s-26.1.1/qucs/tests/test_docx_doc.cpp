@@ -636,6 +636,125 @@ private slots:
         }
     }
 
+    // What is read once and kept is laid out as each place needs it: one
+    // header on pages of two widths, centred on each; one paragraph style
+    // in and out of a table whose style sets paragraphs' properties; a
+    // footer of several lines, above the page's foot.
+    void sharedPartsLaidOutForEach()
+    {
+        // Where the ink of \a area of \a image starts and ends across.
+        const auto inkedAcross = [](const QImage& image, const QRect& area) {
+            int left = image.width(), right = -1;
+            for (int x = area.left(); x <= area.right(); ++x)
+                if (inked(image, QRect(x, area.top(), 1, area.height())) > 0) {
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+            return std::make_pair(left, right);
+        };
+        Docx d;
+        const QByteArray refs = "<w:headerReference w:type=\"default\" r:id=\"rIdH1\"/><w:footerReference w:type=\"default\" r:id=\"rIdF1\"/>";
+        d.body = para(run("Narrow"), sectPr(612, 792, 72, refs)) + para("Wide");
+        d.lastSection = sectPr(1224, 792, 72, refs);
+        d.rels = rel("rIdH1", "header", "header1.xml") + rel("rIdF1", "footer", "footer1.xml");
+        d.extra << zip::Entry{QStringLiteral("word/header1.xml"), headerPart("hdr", para("CENTRED", "<w:jc w:val=\"center\"/>"))};
+        QByteArray lines;
+        for (int i = 0; i < 4; ++i) lines += para("Footer line");
+        d.extra << zip::Entry{QStringLiteral("word/footer1.xml"), headerPart("ftr", lines)};
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        QCOMPARE(doc->pageCount(), 2);
+        for (int p = 0; p < 2; ++p) {
+            const QImage page = doc->render(p, 1.0);
+            const qreal middle = page.width() / 2.0;
+            const auto [left, right] = inkedAcross(page, QRect(0, 36, page.width(), 30));
+            QVERIFY2(right > left && std::abs((left + right) / 2.0 - middle) < 6,
+                     qPrintable(QStringLiteral("page %1: %2 to %3, not about %4").arg(p + 1).arg(left).arg(right).arg(middle)));
+            // The footer's four lines (some 50 points) up from its distance
+            // from the foot, none of them below it.
+            QCOMPARE(inked(page, QRect(0, 792 - 36 + 2, page.width(), 34)), 0);
+            QVERIFY2(inked(page, QRect(0, 792 - 36 - 50, page.width(), 12)) > 20, qPrintable(QString::number(p + 1)));
+        }
+
+        // A table style's paragraphs centred: one style's paragraph in the
+        // table centred, before and after it not.
+        Docx styled;
+        styled.styles = QByteArray(kStyles)
+                        + "<w:style w:type=\"paragraph\" w:styleId=\"Plain\"><w:name w:val=\"Plain\"/><w:basedOn w:val=\"Normal\"/></w:style>"
+                          "<w:style w:type=\"table\" w:styleId=\"Centred\"><w:name w:val=\"Centred\"/><w:pPr><w:jc w:val=\"center\"/></w:pPr></w:style>";
+        const QByteArray plain = "<w:pStyle w:val=\"Plain\"/>";
+        styled.body = para("Before", plain)
+                      + "<w:tbl><w:tblPr><w:tblStyle w:val=\"Centred\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4320\"/></w:tblGrid><w:tr><w:tc>"
+                      + para("Inside", plain) + "</w:tc></w:tr></w:tbl>" + para("After", plain);
+        const auto table = readDocx(styled.build());
+        QVERIFY(table != nullptr);
+        const QRectF inside = wordAt(*table, 0, QStringLiteral("Inside"));
+        // (The cell three inches wide from the margin.)
+        QVERIFY2(std::abs(inside.center().x() - (72 + 108)) < 8, qPrintable(QString::number(inside.center().x())));
+        for (const char* w : {"Before", "After"}) {
+            const qreal left = wordAt(*table, 0, QLatin1String(w)).left();
+            QVERIFY2(std::abs(left - 72) < 1.5, qPrintable(QStringLiteral("%1 at %2").arg(QLatin1String(w)).arg(left)));
+        }
+    }
+
+    // Text read in its order where the reader takes a short way: the
+    // elements of an alternative's fallback (or, with none, its choice),
+    // a table's rows past its cells' cap after it, a note referred to
+    // twice put after the body once.
+    void cutAndAlternateTextInOrder()
+    {
+        const auto allText = [](const docx::Document& doc) {
+            QString text;
+            for (int p = 0; p < doc.pageCount(); ++p) text += doc.pageText(p) + QLatin1Char('\n');
+            return text;
+        };
+        const auto inOrder = [](const QString& text, const QStringList& words) {
+            qsizetype at = -1;
+            for (const QString& w : words) {
+                const qsizetype next = text.indexOf(w);
+                if (next <= at) return false;
+                at = next;
+            }
+            return true;
+        };
+        Docx d;
+        d.body = "<mc:AlternateContent><mc:Choice Requires=\"wps\">" + para("Chosen")
+                 + "</mc:Choice><mc:Fallback>" + para("One") + para("Two") + para("Three") + "</mc:Fallback></mc:AlternateContent>"
+                 + "<mc:AlternateContent><mc:Choice Requires=\"wps\">" + para("Four") + para("Five") + "</mc:Choice></mc:AlternateContent>"
+                 + para("<mc:AlternateContent><mc:Fallback>" + run("Six ") + run("seven") + "</mc:Fallback></mc:AlternateContent>");
+        const auto alternate = readDocx(d.build());
+        QVERIFY(alternate != nullptr);
+        const QString text = allText(*alternate);
+        QVERIFY2(!text.contains("Chosen") && inOrder(text, {"One", "Two", "Three", "Four", "Five", "Six seven"}), qPrintable(text));
+
+        // 50 columns: 200 rows in the table, the rest after it.
+        Docx cut;
+        QByteArray grid, rows;
+        for (int c = 0; c < 50; ++c) grid += "<w:gridCol w:w=\"100\"/>";
+        for (int r = 0; r < 200; ++r) rows += "<w:tr/>";
+        rows += "<w:tr><w:tc>" + para("Past") + "</w:tc><w:tc>" + para("the cap") + "</w:tc></w:tr><w:tr><w:tc>" + para("Last row") + "</w:tc></w:tr>";
+        cut.body = para("Before the table.") + "<w:tbl><w:tblGrid>" + grid + "</w:tblGrid>" + rows + "</w:tbl>" + para("After the table.");
+        const auto table = readDocx(cut.build());
+        QVERIFY(table != nullptr);
+        QVERIFY2(table->notShown().join(QLatin1Char(' ')).contains("the rows of a table past"), qPrintable(table->notShown().join(QLatin1Char(' '))));
+        const QString after = allText(*table);
+        QVERIFY2(inOrder(after, {"Before the table.", "Past", "the cap", "Last row", "After the table."}), qPrintable(after.right(400)));
+
+        // Notes 2, 2 again and 3: numbered 1, 1 and 2, the first put after
+        // the body once.
+        Docx noted;
+        const QByteArray two = "<w:r><w:footnoteReference w:id=\"2\"/></w:r>";
+        noted.body = para(run("A") + two + run(" B") + two + run(" C") + "<w:r><w:footnoteReference w:id=\"3\"/></w:r>");
+        noted.rels = rel("rIdFn", "footnotes", "footnotes.xml");
+        noted.extra << zip::Entry{QStringLiteral("word/footnotes.xml"),
+                                  "<?xml version=\"1.0\"?><w:footnotes " + QByteArray(kNs) + "><w:footnote w:id=\"2\">" + para(run("Note two."))
+                                      + "</w:footnote><w:footnote w:id=\"3\">" + para(run("Note three.")) + "</w:footnote></w:footnotes>"};
+        const auto notes = readDocx(noted.build());
+        QVERIFY(notes != nullptr);
+        const QString said = allText(*notes);
+        QVERIFY2(said.contains("A1 B1 C2") && said.count("Note two.") == 1 && inOrder(said, {"1 Note two.", "2 Note three."}), qPrintable(said));
+    }
+
     // Page breaks, sections of their own page size and margins, a page full
     // going on to the next.
     void pagesAndSections()
@@ -991,10 +1110,16 @@ private slots:
         }
         {
             Docx d;
-            QByteArray tabs;
-            for (int t = 0; t < 1000; ++t) tabs += "<w:tab w:val=\"left\" w:pos=\"" + QByteArray::number(100 + t * 9) + "\"/>";
-            d.styles = QByteArray(kStyles) + "<w:style w:type=\"paragraph\" w:styleId=\"Tabbed\"><w:name w:val=\"Tabbed\"/><w:basedOn w:val=\"Normal\"/>"
-                                             "<w:pPr><w:tabs>" + tabs + "</w:tabs></w:pPr></w:style>";
+            // Styles 32 deep, each of 64 tab stops of its own: all of them
+            // merged for each paragraph, were they not kept.
+            d.styles = kStyles;
+            for (int s = 0; s < 32; ++s) {
+                QByteArray tabs;
+                for (int t = 0; t < 64; ++t) tabs += "<w:tab w:val=\"left\" w:pos=\"" + QByteArray::number(100 + (s * 64 + t) * 4) + "\"/>";
+                d.styles += "<w:style w:type=\"paragraph\" w:styleId=\"" + (s == 31 ? QByteArray("Tabbed") : "T" + QByteArray::number(s))
+                            + "\"><w:name w:val=\"T" + QByteArray::number(s) + "\"/><w:basedOn w:val=\"" + (s == 0 ? QByteArray("Normal") : "T" + QByteArray::number(s - 1))
+                            + "\"/><w:pPr><w:tabs>" + tabs + "</w:tabs></w:pPr></w:style>";
+            }
             for (int i = 0; i < 100000; ++i) d.body += para("a", "<w:pStyle w:val=\"Tabbed\"/>");
             d.body += para("Tabbed to the end.", "<w:pStyle w:val=\"Tabbed\"/>");
             QTest::newRow("tab stops") << d.build() << QString() << QStringLiteral("Tabbed to the end.");
@@ -1008,6 +1133,21 @@ private slots:
             d.extra << zip::Entry{QStringLiteral("word/footnotes.xml"),
                                   "<?xml version=\"1.0\"?><w:footnotes " + QByteArray(kNs) + "><w:footnote w:id=\"2\">" + para(run("The note.")) + "</w:footnote></w:footnotes>"};
             QTest::newRow("note references") << d.build() << QStringLiteral("footnotes") << QStringLiteral("The note.");
+            // A note of more empty paragraphs than are read in all.
+            QByteArray empty;
+            for (int i = 0; i < 200000; ++i) empty += "<w:p/>";
+            d.extra.last().data = "<?xml version=\"1.0\"?><w:footnotes " + QByteArray(kNs) + "><w:footnote w:id=\"2\">" + para(run("The long note.")) + empty
+                                  + "</w:footnote></w:footnotes>";
+            QTest::newRow("a long note's references") << d.build() << QStringLiteral("footnotes") << QStringLiteral("The long note.");
+        }
+        {
+            // One paragraph's own tab stops by the million, at 1200 places
+            // across the page: each taking away any at its place before it.
+            Docx d;
+            QByteArray tabs;
+            for (int t = 0; t < 2400000; ++t) tabs += "<w:tab w:pos=\"" + QByteArray::number(-31000 + t % 1200 * 52) + "\"/>";
+            d.body = para(run("a") + "<w:r><w:tab/></w:r>" + run("Tabbed once."), "<w:tabs>" + tabs + "</w:tabs>");
+            QTest::newRow("own tab stops") << d.build() << QString() << QStringLiteral("Tabbed once.");
         }
     }
     void smallFilesReadInReason()
@@ -1015,7 +1155,7 @@ private slots:
         QFETCH(QByteArray, bytes);
         QFETCH(QString, said);
         QFETCH(QString, text);
-        QVERIFY2(bytes.size() < 400 * 1024, qPrintable(QString::number(bytes.size())));
+        QVERIFY2(bytes.size() < 1024 * 1024, qPrintable(QString::number(bytes.size())));
         QElapsedTimer clock;
         clock.start();
         QString why;
@@ -1024,7 +1164,8 @@ private slots:
         QVERIFY2(doc != nullptr, qPrintable(why));
         QVERIFY2(took < (sanitized() ? 40000 : 6000), qPrintable(QStringLiteral("%1 ms").arg(took)));
         if (!said.isEmpty()) QVERIFY2(doc->notShown().join(QLatin1Char(' ')).contains(said), qPrintable(doc->notShown().join(QLatin1Char(' '))));
-        QVERIFY2(doc->pageText(doc->pageCount() - 1).contains(text), qPrintable(doc->pageText(doc->pageCount() - 1).left(400)));
+        // (Not the last page where the paragraphs read in all ran out.)
+        QVERIFY2(!doc->find(text).isEmpty(), qPrintable(doc->pageText(doc->pageCount() - 1).left(400)));
         QVERIFY(!doc->render(doc->pageCount() - 1, 0.5).isNull());
     }
 

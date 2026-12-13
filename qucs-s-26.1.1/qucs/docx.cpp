@@ -92,6 +92,9 @@ constexpr qint64 kMaxCellsInAll = 20'000;
 // tables for each one put in, the square of their count in all. Past it,
 // a table's text is read as paragraphs.
 constexpr int kMaxTables = 3'000;
+// Tab stops one paragraph's or style's properties keep: Word's own most
+// (each one put in takes away any at its place: millions took long).
+constexpr qsizetype kMaxTabStops = 64;
 // Pictures: none decoded of more pixels than this whole, each decoded no
 // larger than this a side, and all of them together in no more than this.
 constexpr qint64 kMaxPicturePixels = 100'000'000;
@@ -570,7 +573,10 @@ void applyPara(ParaProps& p, const Node* pPr, const Theme& theme)
             if (const Node* id = k->child(u"numId")) p.numId = int(id->num(u"val", 0, 0, 1e6));
             if (const Node* lvl = k->child(u"ilvl")) p.ilvl = int(lvl->num(u"val", 0, 0, 8));
         } else if (n == QLatin1String("tabs")) {
-            for (const Node* t : k->children(u"tab")) p.tabs << std::make_pair(t->num(u"pos", 0, -31680, 31680) / 20.0, t->attr(u"val"));
+            for (const Node* t : k->children(u"tab")) {
+                if (p.tabs.size() >= kMaxTabStops) break;
+                p.tabs << std::make_pair(t->num(u"pos", 0, -31680, 31680) / 20.0, t->attr(u"val"));
+            }
         }
     }
 }
@@ -1463,8 +1469,16 @@ private:
                 const bool foot = name == QLatin1String("footnoteReference");
                 QList<Note>& list = foot ? footnotes : endnotes;
                 const Node* note = noteNode(foot, k->attr(u"id"));
-                const int number = int(list.size()) + 1;
-                if (note != nullptr) list << Note{number, note};
+                // A note referred to again keeps its first number, and is
+                // put after the body once.
+                int number = int(list.size()) + 1;
+                if (note != nullptr) {
+                    if (const auto was = a_noteNumbers.constFind(note); was != a_noteNumbers.cend()) number = *was;
+                    else {
+                        a_noteNumbers.insert(note, number);
+                        list << Note{number, note};
+                    }
+                }
                 QTextCharFormat sup = f;
                 sup.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
                 insert(foot ? QString::number(number) : roman(number, false), sup);
@@ -1734,8 +1748,8 @@ private:
                 if (at > kMaxColumns) break;
                 row << c;
             }
-            const qint64 grid = qint64(rows.size() + 1) * std::clamp(std::max(columns, at), 1, kMaxColumns);
-            if (grid > kMaxCellsInTable && !rows.isEmpty()) {
+            const qint64 cells = qint64(rows.size() + 1) * std::clamp(std::max(columns, at), 1, kMaxColumns);
+            if (cells > kMaxCellsInTable && !rows.isEmpty()) {
                 if (!a_saidBigTable) {
                     a_saidBigTable = true;
                     a_d.notShown << QObject::tr("the rows of a table past %1 cells (their text as paragraphs)").arg(kMaxCellsInTable);
@@ -1979,6 +1993,7 @@ private:
     qint64 a_pictureBytes = 0;
     QHash<QString, QImage> a_decoded;
     mutable QHash<QString, ParaProps> a_styled;   // (paraProps()'s)
+    QHash<const Node*, int> a_noteNumbers;        // each note's number
     bool a_saidMath = false, a_saidAnchored = false, a_saidChart = false, a_saidDiagram = false, a_saidBoxes = false, a_saidBigTable = false, a_saidTables = false, a_saidCells = false;
 };
 
