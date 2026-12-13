@@ -1572,53 +1572,15 @@ void clearEmeCache()
 
 namespace {
 
-/// Where the device's axis or path is at s: its point, its direction, the
-/// cut's direction (a quarter left of it), and on an arc the bend's radius
-/// and its axis's u (+R turning left, -R turning right).
-struct Frame {
-    QPointF point, along, across;
-    double bendRadius = 0, bendCenter = 0;
-    int piece = -1;
-};
-
-Frame frameAt(const EmeDevice& d, double s)
+EmeFrame frameAt(const EmeDevice& d, double s)
 {
-    Frame f;
-    if (d.path.empty()) {
-        f.point = d.origin + d.along * s;
-        f.along = d.along;
-        f.across = d.across;
-        return f;
-    }
-    double from = 0;
-    for (int i = 0; i < int(d.path.size()); ++i) {
-        const EmePiece& p = d.path[std::size_t(i)];
-        if (s <= from + p.length || i + 1 == int(d.path.size())) {
-            const double t = std::clamp(s - from, 0.0, p.length);
-            if (!p.arc) {
-                f.point = p.start + p.dir * t;
-                f.along = p.dir;
-            } else {
-                const double sign = p.sweep >= 0 ? 1.0 : -1.0;
-                const double phi = p.angle0 + sign * t / p.radius;
-                f.point = p.center + QPointF(std::cos(phi), std::sin(phi)) * p.radius;
-                f.along = sign > 0 ? QPointF(-std::sin(phi), std::cos(phi)) : QPointF(std::sin(phi), -std::cos(phi));
-                f.bendRadius = p.radius;
-                f.bendCenter = sign * p.radius;
-            }
-            f.across = QPointF(-f.along.y(), f.along.x());
-            f.piece = i;
-            return f;
-        }
-        from += p.length;
-    }
-    return f;
+    return emeFrameAt(d.path, d.origin, d.along, d.across, s);
 }
 
 /// The cut of \a device at s along its axis or path - a bend's on an arc.
 CrossSection cutAt(const Topology3& topology, const EmeDevice& device, double s, QString* error)
 {
-    const Frame f = frameAt(device, s);
+    const EmeFrame f = frameAt(device, s);
     CrossSection cs = cutAcross(topology, f.point, f.across, device.u0, device.u1, device.z0, device.z1, error);
     cs.bendRadius = f.bendRadius;
     cs.bendCenter = f.bendCenter;
@@ -1844,7 +1806,7 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
         const EmeCell& cell = port.atEnd ? r.cells.back() : r.cells.front();
         const double s = (cell.s0 + cell.s1) / 2;
         QString cutWhy;
-        const Frame f = frameAt(device, s);
+        const EmeFrame f = frameAt(device, s);
         CrossSection cs = cutAcross(topology, f.point, f.across, port.u0, port.u1, port.z0, port.z1, &cutWhy);
         cs.bendRadius = f.bendRadius;
         cs.bendCenter = f.bendCenter;
@@ -2137,56 +2099,9 @@ bool readEmeDevice(const Model& model, const Node& physics, const Topology3& top
             pts.push_back(QPointF(len(xy.at(0).toString(), NaN, tr("a point of its path")), len(xy.at(1).toString(), NaN, tr("a point of its path"))));
         }
         const double R = len(physics.text(QStringLiteral("radius")), 0, tr("its bend radius"));
-        if (pts.size() < 2) problems << tr("%1: its path wants two points at least").arg(physics.name());
-        else if (!(R > 0)) problems << tr("%1: its bend radius must be more than nought").arg(physics.name());
+        QString why;
+        if (!emePath(pts, R, &d.path, &why)) problems << tr("%1: %2").arg(physics.name(), why);
         else {
-            auto unit = [](QPointF v) {
-                const double n = std::hypot(v.x(), v.y());
-                return n > 0 ? v / n : QPointF();
-            };
-            QPointF at = pts.front();
-            double before = 0;   // the last corner's tangent length along this piece
-            for (std::size_t i = 1; i < pts.size(); ++i) {
-                const QPointF d1 = unit(pts[i] - pts[i - 1]);
-                const double piece = std::hypot(pts[i].x() - pts[i - 1].x(), pts[i].y() - pts[i - 1].y());
-                double t = 0, theta = 0;
-                if (i + 1 < pts.size()) {
-                    const QPointF d2 = unit(pts[i + 1] - pts[i]);
-                    theta = std::atan2(d1.x() * d2.y() - d1.y() * d2.x(), d1.x() * d2.x() + d1.y() * d2.y());
-                    t = R * std::tan(std::abs(theta) / 2);
-                }
-                if (piece < before + t - 1e-9 * std::max(1.0, piece) || !(piece > 0)) {
-                    problems << tr("%1: its path's piece %2 is %3 long, its bends need %4 of it: points further apart, or a smaller radius")
-                                    .arg(physics.name())
-                                    .arg(i)
-                                    .arg(formatNumber(piece, 4), formatNumber(before + t, 4));
-                    break;
-                }
-                const QPointF end = pts[i] - d1 * t;
-                const double straight = std::hypot(end.x() - at.x(), end.y() - at.y());
-                if (straight > 1e-9 * std::max(1.0, piece)) {
-                    EmePiece s;
-                    s.start = at;
-                    s.dir = d1;
-                    s.length = straight;
-                    d.path.push_back(s);
-                }
-                if (t > 0 && std::abs(theta) > 1e-12) {
-                    EmePiece a;
-                    a.arc = true;
-                    a.radius = R;
-                    a.sweep = theta;
-                    const QPointF normal = theta > 0 ? QPointF(-d1.y(), d1.x()) : QPointF(d1.y(), -d1.x());
-                    a.center = end + normal * R;
-                    a.angle0 = std::atan2(end.y() - a.center.y(), end.x() - a.center.x());
-                    a.length = R * std::abs(theta);
-                    d.path.push_back(a);
-                    const QPointF d2 = unit(pts[i + 1] - pts[i]);
-                    at = pts[i] + d2 * t;
-                } else
-                    at = end;
-                before = t;
-            }
             double total = 0;
             for (const EmePiece& p : d.path) total += p.length;
             d.s0 = 0;

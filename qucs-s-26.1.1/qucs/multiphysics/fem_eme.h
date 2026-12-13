@@ -1,13 +1,16 @@
 /*
  * fem_eme.h - light through a 2D model's waveguides by eigenmode
- *             expansion: the geometry cut across a straight axis (every
- *             cut a line of intervals, a domain each), each cut's modes
- *             solved on a 1D mesh of its own - the field out of the plane,
- *             Ez or Hz, and all its modes, the walls' absorbing layer's
- *             too -, the cuts joined by mode matching (their overlaps exact
- *             on the two meshes' nodes merged) and each section's modes
- *             carried along it as e^-jβs; the S-matrices cascaded as the 3D
- *             model's are (fem_eme_core.h)
+ *             expansion: the geometry cut across a straight axis or a
+ *             path's pieces and bends (every cut a line of intervals, a
+ *             domain each), each cut's modes solved on a 1D mesh of its
+ *             own - the field out of the plane, Ez or Hz, and all its
+ *             modes, the walls' absorbing layer's too; a bend's in its own
+ *             frame -, the cuts joined by mode matching (their overlaps
+ *             exact on the two meshes' nodes merged) and each section's
+ *             modes carried along it as e^-jβs; the S-matrices cascaded as
+ *             the 3D model's are (fem_eme_core.h), periodic sections by
+ *             squaring; the field in the plane from each cell's modes'
+ *             amplitudes
  *
  * This file is part of Qucs-S.
  *
@@ -41,7 +44,9 @@ class Scope;
  * crosses, u along the line in the geometry's unit, from u0 to u1 (its
  * window). The line runs along `across`, the propagation's direction turned
  * a quarter to the left (along +x, u is y; along +y, u is -x), through
- * `origin` at u = 0.
+ * `origin` at u = 0. A bend's runs along its radius: its modes the bend's,
+ * e^-jβs along the arc of radius bendRadius, its axis at u = bendCenter
+ * (+R turning left, -R turning right).
  */
 struct EmeCut {
     struct Piece {
@@ -51,10 +56,11 @@ struct EmeCut {
     std::vector<Piece> pieces;
     double u0 = 0, u1 = 0;
     QPointF origin, across{0, 1};
+    double bendRadius = 0, bendCenter = 0;   ///< a bend's (the geometry's unit; 0: a straight cut)
     /// The point at \a u along it (the geometry's unit).
     QPointF at(double u) const { return origin + across * u; }
     /// Whether \a o has the same pieces, their ends within \a tolerance (the
-    /// geometry's unit) and their domains the same.
+    /// geometry's unit) and their domains the same - and the same bend.
     bool sameAs(const EmeCut& o, double tolerance) const;
 };
 
@@ -70,9 +76,11 @@ EmeCut cutAcross2D(const Topology& topology, QPointF origin, QPointF across, dou
 struct EmeMedium {
     std::complex<double> pt{1, 0}, pn{1, 0}, q{1, 0};
 };
-/// The medium at a point of a domain (the geometry's unit); false and why
-/// where there is none.
-using EmeMediumAt = std::function<bool(int domain, QPointF at, EmeMedium* out, QString* error)>;
+/// The medium at a point of a domain (the geometry's unit), of a cut along
+/// \a across (a unit vector, the axis a quarter to its right); false and
+/// why where there is none. (A bend's own frame is not in it: the cut's
+/// modes take it.)
+using EmeMediumAt = std::function<bool(int domain, QPointF at, QPointF across, EmeMedium* out, QString* error)>;
 
 /// How a 2D expansion's cuts are solved.
 struct Eme2DSettings {
@@ -95,7 +103,14 @@ struct Eme2DSettings {
     double layerThickness = 1;   ///< the geometry's unit
     double absorberKappa = 1;
     int absorberLayers = 4;
-    double pmlReflection = 1e-6;
+    /// A PML's R: 1e-3, not less. Its modes grow toward its back by some 1/R
+    /// (an incoming wave's share of them), and what two cuts' meshes differ
+    /// by in the window grows with them: at 1e-6 a joint's |S21|² came out
+    /// 0.2 to 0.6 % off the frequency domain's - and its two projections a
+    /// few percent apart - as the layer's depth went from 1 to 3 µm, at 1e-3
+    /// within 3e-4 at every depth; a bend's radiation, which meets its
+    /// outer wall aslant and is absorbed less, within 0.04 dB.
+    double pmlReflection = 1e-3;
     /// Its end at u0, at u1, left free - the field's natural condition (a
     /// magnetic wall for Ez, a metal one for Hz) -, not the sides': a box
     /// port's end inside the window, as a frequency domain port's line's.
@@ -130,6 +145,9 @@ struct EmeCutModes {
     std::complex<double> neff(int m) const { return beta[std::size_t(m)] / k0; }
     /// The stretching at \a u (1 outside a PML).
     std::complex<double> stretch(double u) const;
+    /// A bend's r/R at \a u: its frame's pt and q times it, pn over it (1 on
+    /// a straight cut) - in a PML r stretched as u is, complex.
+    std::complex<double> bend(double u) const;
     /// Whether mode \a m is one of the window's, not a layer's (most of it
     /// out of the layers, losing less than 5 % of its index a radian).
     bool inWindow(int m) const;
@@ -162,19 +180,26 @@ void cutOverlaps(const EmeCutModes& a, const EmeCutModes& b, Eigen::MatrixXcd* a
 Eigen::MatrixXcd cutPowers(const EmeCutModes& m);
 
 /// What a 2D expansion solves: a straight axis (from origin, s along
-/// `along`), its range, the window of its cuts (u across it, to the left),
-/// its ports.
+/// `along`) - or a path of straight pieces and arcs, s its length -, its
+/// range, the window of its cuts (u across it, to the left), its ports, its
+/// periodic sections.
 struct Eme2DDevice {
     QPointF origin, along{1, 0}, across{0, 1};
+    /// A path's pieces in order (empty: the straight axis); its s from 0 at
+    /// its start to the sum of their lengths.
+    std::vector<EmePiece> path;
     double s0 = 0, s1 = 0;      ///< along the axis (the geometry's unit)
     double u0 = 0, u1 = 0;      ///< the window
     double maxCell = 0;         ///< the longest cell where the cut changes
     double unitScale = 1e-6;
     std::vector<EmePort> ports;
+    /// Sections repeated, in order along the axis and apart: no cell crosses
+    /// their ends.
+    std::vector<EmePeriodic> periodic;
     Eme2DSettings settings;
 };
 
-/// The cut of \a device at s along its axis.
+/// The cut of \a device at s along its axis or path - a bend's on an arc.
 EmeCut cutAt2D(const Topology& topology, const Eme2DDevice& device, double s, QString* error);
 
 /// What tells cuts apart beyond their pieces: their media sampled (a
@@ -182,18 +207,42 @@ EmeCut cutAt2D(const Topology& topology, const Eme2DDevice& device, double s, QS
 using EmeCutSignature = std::function<std::vector<std::complex<double>>(const EmeCut&)>;
 
 /// The cells of \a device: a cell from each change of the cut to the next -
-/// a vertex of the geometry across the window, or where a boundary meets
-/// the window's side -, a piece where the cut changes all along it (a
-/// taper) divided into cells no longer than maxCell; its distinct cuts in
-/// \a cuts. Given \a signature, cuts alike only where theirs are too, and
-/// a piece whose signature changes divided as a taper is.
+/// a vertex of the geometry across the window, where a boundary meets the
+/// window's side, a path's piece's end -, a piece where the cut changes all
+/// along it (a taper, a bend whose geometry is not concentric with it)
+/// divided into cells no longer than maxCell, no cell across a periodic
+/// section's end; its distinct cuts in \a cuts. Given \a signature, cuts
+/// alike only where theirs are too, and a piece whose signature changes
+/// divided as a taper is.
 std::vector<EmeCell> emeCells2D(const Topology& topology, const Eme2DDevice& device, std::vector<EmeCut>* cuts, QString* error,
                                 const EmeCutSignature& signature = {});
 
+/// Where a point of the plane is on \a device: s along its axis or path, u
+/// across it (the geometry's unit) - on a path the piece whose own frame
+/// takes it, the nearest to its centre line where two do. False where none
+/// does (beyond a path's ends, or outside its pieces' frames: a bend's
+/// axis's side of it), or past the window's layers.
+bool emeDeviceCoordinates(const Eme2DDevice& device, QPointF point, double* s, double* u);
+
+/// The field in the plane a 2D expansion builds (solveEme2D()): the field
+/// out of the plane (Ez, V/m, or Hz, A/m) of its first port mode fed, as a
+/// frequency-domain port feeds it (∫ p f² du = 1, u in metres; p Ez's
+/// 1/µr, Hz's 1/εr) - each cell's modes forward and back,
+/// Σ (a e^-jβ(s - s0) + b e^-jβ(s1 - s)) f(u) (Hz's b with its sign: H's
+/// transverse part turns with the direction) -, at each point asked for.
+struct Eme2DField {
+    std::vector<QPointF> points;                  ///< in: where (the geometry's unit)
+    std::vector<std::complex<double>> values;     ///< out: by point (0 outside the device's cells)
+    int portMode = -1;                            ///< out: the port mode fed (of the result's)
+    QString why;                                  ///< out: why there is none (empty: there is)
+};
+
 /// \a device of a 2D model's \a topology at \a frequency (Hz), its media
-/// read by \a medium (\a signature as emeCells2D's).
+/// read by \a medium (\a signature as emeCells2D's); given \a field, its
+/// field in the plane at its points - none where a periodic section repeats
+/// (the geometry shows one period of it; its why said).
 EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double frequency, const EmeMediumAt& medium,
-                     const EmeCutSignature& signature = {});
+                     const EmeCutSignature& signature = {}, Eme2DField* field = nullptr);
 /// The cuts solved and kept let go.
 void clearEme2DCache();
 

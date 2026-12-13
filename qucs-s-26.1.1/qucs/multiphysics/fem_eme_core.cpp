@@ -89,6 +89,102 @@ void emeLineCrossings(const Topology& plan, const Topology::Segment& seg, QPoint
 }
 
 
+// ---------------------------------------------------------------- the path
+
+bool emePath(const std::vector<QPointF>& pts, double R, std::vector<EmePiece>* pieces, QString* why)
+{
+    pieces->clear();
+    if (pts.size() < 2) {
+        *why = tr("its path wants two points at least");
+        return false;
+    }
+    if (!(R > 0)) {
+        *why = tr("its bend radius must be more than nought");
+        return false;
+    }
+    auto unit = [](QPointF v) {
+        const double n = std::hypot(v.x(), v.y());
+        return n > 0 ? v / n : QPointF();
+    };
+    QPointF at = pts.front();
+    double before = 0;   // the last corner's tangent length along this piece
+    for (std::size_t i = 1; i < pts.size(); ++i) {
+        const QPointF d1 = unit(pts[i] - pts[i - 1]);
+        const double piece = std::hypot(pts[i].x() - pts[i - 1].x(), pts[i].y() - pts[i - 1].y());
+        double t = 0, theta = 0;
+        if (i + 1 < pts.size()) {
+            const QPointF d2 = unit(pts[i + 1] - pts[i]);
+            theta = std::atan2(d1.x() * d2.y() - d1.y() * d2.x(), d1.x() * d2.x() + d1.y() * d2.y());
+            t = R * std::tan(std::abs(theta) / 2);
+        }
+        if (piece < before + t - 1e-9 * std::max(1.0, piece) || !(piece > 0)) {
+            *why = tr("its path's piece %1 is %2 long, its bends need %3 of it: points further apart, or a smaller radius")
+                       .arg(i)
+                       .arg(formatNumber(piece, 4), formatNumber(before + t, 4));
+            return false;
+        }
+        const QPointF end = pts[i] - d1 * t;
+        const double straight = std::hypot(end.x() - at.x(), end.y() - at.y());
+        if (straight > 1e-9 * std::max(1.0, piece)) {
+            EmePiece s;
+            s.start = at;
+            s.dir = d1;
+            s.length = straight;
+            pieces->push_back(s);
+        }
+        if (t > 0 && std::abs(theta) > 1e-12) {
+            EmePiece a;
+            a.arc = true;
+            a.radius = R;
+            a.sweep = theta;
+            const QPointF normal = theta > 0 ? QPointF(-d1.y(), d1.x()) : QPointF(d1.y(), -d1.x());
+            a.center = end + normal * R;
+            a.angle0 = std::atan2(end.y() - a.center.y(), end.x() - a.center.x());
+            a.length = R * std::abs(theta);
+            pieces->push_back(a);
+            const QPointF d2 = unit(pts[i + 1] - pts[i]);
+            at = pts[i] + d2 * t;
+        } else
+            at = end;
+        before = t;
+    }
+    return true;
+}
+
+EmeFrame emeFrameAt(const std::vector<EmePiece>& path, QPointF origin, QPointF along, QPointF across, double s)
+{
+    EmeFrame f;
+    if (path.empty()) {
+        f.point = origin + along * s;
+        f.along = along;
+        f.across = across;
+        return f;
+    }
+    double from = 0;
+    for (int i = 0; i < int(path.size()); ++i) {
+        const EmePiece& p = path[std::size_t(i)];
+        if (s <= from + p.length || i + 1 == int(path.size())) {
+            const double t = std::clamp(s - from, 0.0, p.length);
+            if (!p.arc) {
+                f.point = p.start + p.dir * t;
+                f.along = p.dir;
+            } else {
+                const double sign = p.sweep >= 0 ? 1.0 : -1.0;
+                const double phi = p.angle0 + sign * t / p.radius;
+                f.point = p.center + QPointF(std::cos(phi), std::sin(phi)) * p.radius;
+                f.along = sign > 0 ? QPointF(-std::sin(phi), std::cos(phi)) : QPointF(std::sin(phi), -std::cos(phi));
+                f.bendRadius = p.radius;
+                f.bendCenter = sign * p.radius;
+            }
+            f.across = QPointF(-f.along.y(), f.along.x());
+            f.piece = i;
+            return f;
+        }
+        from += p.length;
+    }
+    return f;
+}
+
 // ----------------------------------------------------------- the S-matrices
 
 SMatrix identityS(int n)

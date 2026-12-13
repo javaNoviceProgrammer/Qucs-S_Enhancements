@@ -4243,8 +4243,9 @@ void WaveProblem::setGlobals()
  * physics' own - each material's index or permittivity at the solve's
  * wavelength, read where each element of a cut is (a material of x or y,
  * or of another field, at its place) -, its S-parameters the 3D
- * expansion's globals (eme.S21, eme.S21dB...). The field in the plane is
- * not solved: plotted, it is said so.
+ * expansion's globals (eme.S21, eme.S21dB...), its field in the plane (Ez
+ * or Hz, its real and imaginary parts) its first fed port mode's, built
+ * from each cell's modes at the space's nodes.
  */
 class EmeProblem : public Problem
 {
@@ -4318,10 +4319,9 @@ bool EmeProblem::solve(const SolveOptions& options, QString* error)
     const Field& fld = field();
     PointEvaluator ev(a_s);
     // The medium at a point: the plane's P along the cut (pt) and across it
-    // (pn, along the axis), and q - a medium whose axes are turned between
-    // them refused, as a port's is.
-    const double t[2] = {device.across.x(), device.across.y()}, nrm[2] = {device.along.x(), device.along.y()};
-    EmeMediumAt medium = [&](int d, QPointF at, EmeMedium* out, QString* why) {
+    // (pn, along the axis or the path), and q - a medium whose axes are
+    // turned between them refused, as a port's is.
+    EmeMediumAt medium = [&](int d, QPointF at, QPointF across, EmeMedium* out, QString* why) {
         if (d < 0 || d >= int(fld.domains.size()) || !fld.domains[std::size_t(d)]) {
             *why = tr("it crosses domain %1 at (%2, %3), which %4 is not on: the physics on every domain its cuts cross")
                        .arg(d + 1)
@@ -4342,6 +4342,7 @@ bool EmeProblem::solve(const SolveOptions& options, QString* error)
         }
         cd P[4], q;
         planeCoefficientsOf(md, hz, P, &q);
+        const double t[2] = {across.x(), across.y()}, nrm[2] = {across.y(), -across.x()};
         auto form = [&P](const double a[2], const double b[2]) { return a[0] * (P[0] * b[0] + P[1] * b[1]) + a[1] * (P[2] * b[0] + P[3] * b[1]); };
         const cd pn = form(nrm, nrm), pt = form(t, t), mixed = form(nrm, t);
         if (std::abs(mixed) > 1e-9 * std::abs(pn)) {
@@ -4364,12 +4365,18 @@ bool EmeProblem::solve(const SolveOptions& options, QString* error)
             for (double w : {0.25, 0.5, 0.75}) {
                 EmeMedium md;
                 QString why;
-                if (medium(p.domain, cut.at(p.u0 + w * (p.u1 - p.u0)), &md, &why)) sig.insert(sig.end(), {md.pt, md.pn, md.q});
+                if (medium(p.domain, cut.at(p.u0 + w * (p.u1 - p.u0)), cut.across, &md, &why)) sig.insert(sig.end(), {md.pt, md.pn, md.q});
                 else sig.push_back(cd(NaN, NaN));
             }
         return sig;
     };
-    a_result = solveEme2D(a_s.topology(), device, f, medium, signature);
+    // Its field in the plane at the space's nodes (the geometry's unit).
+    Eme2DField inPlane;
+    const Space& space = *fld.space;
+    const double unit = a_s.mesh().unitScale;
+    inPlane.points.reserve(std::size_t(space.size()));
+    for (int i = 0; i < space.size(); ++i) inPlane.points.push_back(space.point(i) / unit);
+    a_result = solveEme2D(a_s.topology(), device, f, medium, signature, &inPlane);
     for (const QString& w : a_media.outOfRange(omega)) a_s.log << w;
     if (!a_result.ok()) {
         *error = a_result.error == QCoreApplication::translate("Eme2D", "cancelled") ? tr("cancelled") : tr("%1: %2").arg(a_node->name(), a_result.error);
@@ -4377,6 +4384,17 @@ bool EmeProblem::solve(const SolveOptions& options, QString* error)
     }
     a_s.log << a_result.log;
     for (const QString& w : a_result.warnings) a_s.log << tr("Warning: %1: %2").arg(a_node->name(), w);
+    {
+        Field& out = field();
+        const int n = space.size();
+        out.values.assign(std::size_t(2 * n), 0.0);
+        if (inPlane.why.isEmpty())
+            for (int i = 0; i < n; ++i) {
+                out.values[std::size_t(i)] = inPlane.values[std::size_t(i)].real();
+                out.values[std::size_t(n + i)] = inPlane.values[std::size_t(i)].imag();
+            }
+        else a_s.log << tr("%1: its field in the plane is not built: %2").arg(a_node->name(), inPlane.why);
+    }
     // (Kept with the snapshot: the Touchstone file's.)
     field().extra = emeResultNumbers(a_result);
     return true;

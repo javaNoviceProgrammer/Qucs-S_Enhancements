@@ -36,6 +36,7 @@ using cd = std::complex<double>;
 constexpr double C0 = 299792458.0;
 constexpr double Mu0 = 1.25663706127e-6;
 constexpr double Eps0 = 8.8541878188e-12;
+const cd J(0, 1);
 const double NaN = std::numeric_limits<double>::quiet_NaN();
 // The most cells a device is cut into (each a cut of the device solved).
 constexpr int kMostCells = 50000;
@@ -123,6 +124,7 @@ bool EmeCut::sameAs(const EmeCut& o, double tolerance) const
 {
     if (pieces.size() != o.pieces.size()) return false;
     if (std::abs(u0 - o.u0) > tolerance || std::abs(u1 - o.u1) > tolerance) return false;
+    if (std::abs(bendRadius - o.bendRadius) > tolerance || std::abs(bendCenter - o.bendCenter) > tolerance) return false;
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         const Piece &a = pieces[i], &b = o.pieces[i];
         if (a.domain != b.domain || std::abs(a.u0 - b.u0) > tolerance || std::abs(a.u1 - b.u1) > tolerance) return false;
@@ -183,6 +185,20 @@ cd EmeCutModes::stretch(double u) const
     else return 1.0;
     const double xi = std::clamp(d / depth, 0.0, 1.0);
     return cd(1.0, -sigma0 * xi * xi);
+}
+
+cd EmeCutModes::bend(double u) const
+{
+    if (!(cut.bendRadius > 0)) return 1.0;
+    // (Its distance from the axis along the cut stretched: u + ∫ (s - 1) du
+    // from the window's edge - the bend's own radiation's PML, r/R analytic
+    // in it.)
+    cd stretched = u;
+    if (sigma0 > 0 && depth > 0) {
+        if (u > inner1) stretched -= J * sigma0 * std::pow(std::min(u - inner1, depth), 3) / (3 * depth * depth);
+        else if (u < inner0) stretched += J * sigma0 * std::pow(std::min(inner0 - u, depth), 3) / (3 * depth * depth);
+    }
+    return (cut.bendCenter > 0 ? cut.bendCenter - stretched : stretched - cut.bendCenter) / cut.bendRadius;
 }
 
 bool EmeCutModes::inWindow(int m) const
@@ -260,7 +276,7 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
     for (const EmeCut::Piece& p : cut.pieces) {
         EmeMedium md;
         QString why;
-        if (!medium(p.domain, cut.at((p.u0 + p.u1) / 2), &md, &why)) {
+        if (!medium(p.domain, cut.at((p.u0 + p.u1) / 2), cut.across, &md, &why)) {
             *error = why;
             return m;
         }
@@ -282,7 +298,7 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
         for (int side = 0; side < 2; ++side) {
             const EmeCut::Piece& p = side == 0 ? cut.pieces.front() : cut.pieces.back();
             QString why;
-            if (!medium(p.domain, cut.at(side == 0 ? cut.u0 + inside : cut.u1 - inside), &edge[side], &why)) {
+            if (!medium(p.domain, cut.at(side == 0 ? cut.u0 + inside : cut.u1 - inside), cut.across, &edge[side], &why)) {
                 *error = why;
                 return m;
             }
@@ -330,7 +346,7 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
             const double um = p.u0 + (p.u1 - p.u0) * (k - 0.5) / n;
             EmeMedium md;
             QString why;
-            if (!medium(p.domain, cut.at(um), &md, &why)) {
+            if (!medium(p.domain, cut.at(um), cut.across, &md, &why)) {
                 *error = why;
                 return m;
             }
@@ -362,7 +378,7 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
     {
         QDataStream out(&key, QIODevice::WriteOnly);
         out << frequency << unitScale << int(st.hz) << m.order << st.modes << st.sides << T << st.absorberKappa << steps << st.pmlReflection
-            << int(st.openLow) << int(st.openHigh);
+            << int(st.openLow) << int(st.openHigh) << cut.bendRadius << cut.bendCenter;
         // (Its element ends to 1e-9 of its span: a geometry's union leaves
         // 0.6 as 0.59999999999999987 at one length and 0.60000000000000031
         // at the next - the same cut.)
@@ -380,7 +396,8 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
             return kept;
         }
     }
-    // K = k0² ∫ q s N N - ∫ (pt/s) N' N', M = ∫ pn s N N (u in metres): K f = β² M f.
+    // K = k0² ∫ q s N N - ∫ (pt/s) N' N', M = ∫ pn s N N (u in metres): K f = β² M f
+    // - a bend's frame's media in them, pt and q times r/R, pn over it.
     const int order = m.order, n = order * E + 1;
     Eigen::MatrixXcd K = Eigen::MatrixXcd::Zero(n, n), M = Eigen::MatrixXcd::Zero(n, n);
     Eigen::MatrixXd Mabs = Eigen::MatrixXd::Zero(n, n);
@@ -393,15 +410,16 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
         for (const auto& g : rule) {
             const double u = a + g[0] * (x[std::size_t(e) + 1] - a);
             const cd s = m.stretch(u);
+            const cd r = m.bend(u);
             double N[3], dN[3];
             shapes(order, g[0], N, dN);
             const double w = g[1] * h;
             for (int i = 0; i <= order; ++i)
                 for (int j = 0; j <= order; ++j) {
                     const int I = order * e + i, Jj = order * e + j;
-                    K(I, Jj) += w * (k0 * k0 * md.q * s * N[i] * N[j] - md.pt / s * dN[i] * dN[j] / (h * h));
-                    M(I, Jj) += w * md.pn * s * N[i] * N[j];
-                    Mabs(I, Jj) += w * std::abs(md.pn * s) * N[i] * N[j];
+                    K(I, Jj) += w * r * (k0 * k0 * md.q * s * N[i] * N[j] - md.pt / s * dN[i] * dN[j] / (h * h));
+                    M(I, Jj) += w * md.pn / r * s * N[i] * N[j];
+                    Mabs(I, Jj) += w * std::abs(md.pn / r * s) * N[i] * N[j];
                 }
         }
     }
@@ -475,7 +493,13 @@ EmeCutModes solveCutModes(const EmeCut& cut, double frequency, double unitScale,
     for (int k = 0; k < nf && int(beta.size()) < wanted; ++k) {
         const int i = order0[std::size_t(k)];
         cd b = std::sqrt(values(i));
-        if (b.imag() > 0) b = -b;
+        // Forward: decaying along +s, or propagating along it. A guided
+        // mode's imaginary part where its tail reaches a PML is the layer's
+        // (some 1e-8 of it, of either sign: a 0.8 µm guide's TE0 1.6 µm from
+        // a window's edge came out backward, its power through the window
+        // negative) or rounding: under 1e-6 of it taken for none.
+        if (std::abs(b.imag()) <= 1e-6 * std::abs(b)) b = cd(b.real(), 0);
+        if (b.imag() > 0 || (b.imag() == 0 && b.real() < 0)) b = -b;
         if (!std::isfinite(b.real()) || !std::isfinite(b.imag())) continue;
         Eigen::VectorXcd full = Eigen::VectorXcd::Zero(n);
         for (int j = 0; j < nf; ++j) full(free[std::size_t(j)]) = vectors(j, i);
@@ -578,10 +602,11 @@ void cutOverlaps(const EmeCutModes& a, const EmeCutModes& b, Eigen::MatrixXcd* a
             b.valuesAt(eb, u, vb);
             Fa.row(q) = va;
             Fb.row(q) = vb;
-            // (A PML's stretching the same in both: the device's.)
+            // (A PML's stretching the same in both: the device's. A bend's h
+            // its frame's: pn over r/R.)
             const cd s = a.depth > 0 ? a.stretch(u) : b.stretch(u);
-            wa(q) = w * s * a.pn[std::size_t(ea)];
-            wb(q) = w * s * b.pn[std::size_t(eb)];
+            wa(q) = w * s * a.pn[std::size_t(ea)] / a.bend(u);
+            wb(q) = w * s * b.pn[std::size_t(eb)] / b.bend(u);
             ++q;
         }
     }
@@ -617,9 +642,10 @@ Eigen::MatrixXcd cutPowers(const EmeCutModes& m)
     for (int e : window) {
         const double u0 = m.x[std::size_t(e)], h = m.x[std::size_t(e) + 1] - u0;
         for (const auto& g : rule) {
-            m.valuesAt(e, u0 + g[0] * h, v);
+            const double u = u0 + g[0] * h;
+            m.valuesAt(e, u, v);
             F.row(q) = v;
-            w(q) = g[1] * h * m.unitScale * m.pn[std::size_t(e)];
+            w(q) = g[1] * h * m.unitScale * m.pn[std::size_t(e)] / m.bend(u);
             ++q;
         }
     }
@@ -636,7 +662,11 @@ Eigen::MatrixXcd cutPowers(const EmeCutModes& m)
 
 EmeCut cutAt2D(const Topology& topology, const Eme2DDevice& device, double s, QString* error)
 {
-    return cutAcross2D(topology, device.origin + device.along * s, device.across, device.u0, device.u1, error);
+    const EmeFrame f = emeFrameAt(device.path, device.origin, device.along, device.across, s);
+    EmeCut cut = cutAcross2D(topology, f.point, f.across, device.u0, device.u1, error);
+    cut.bendRadius = f.bendRadius;
+    cut.bendCenter = f.bendCenter;
+    return cut;
 }
 
 std::vector<EmeCell> emeCells2D(const Topology& topology, const Eme2DDevice& device, std::vector<EmeCut>* cuts, QString* error,
@@ -651,38 +681,79 @@ std::vector<EmeCell> emeCells2D(const Topology& topology, const Eme2DDevice& dev
     const double span = device.s1 - device.s0;
     const double tol = 1e-9 * std::max({1.0, std::abs(device.s0), std::abs(device.s1)});
     const double utol = 1e-9 * std::max({1.0, std::abs(device.u0), std::abs(device.u1)});
-    // Where the cut may change: the geometry's vertices across the window,
-    // where its boundaries cross the window's sides, an arc's extreme along
-    // the axis.
+    // Where the cut may change along a straight line (from origin along
+    // `along`, s from sFrom to sTo there, \a offset more in the device's s):
+    // the geometry's vertices across the window, where its boundaries cross
+    // the window's sides, an arc's extreme along the line.
     std::vector<double> ss{device.s0, device.s1};
-    auto sOf = [&](QPointF p) { return (p.x() - device.origin.x()) * device.along.x() + (p.y() - device.origin.y()) * device.along.y(); };
-    auto uOf = [&](QPointF p) { return (p.x() - device.origin.x()) * device.across.x() + (p.y() - device.origin.y()) * device.across.y(); };
-    auto keep = [&](double s) {
-        if (s >= device.s0 - tol && s <= device.s1 + tol) ss.push_back(s);
+    auto straightBreaks = [&](QPointF origin, QPointF along, QPointF across, double sFrom, double sTo, double offset) {
+        auto sOf = [&](QPointF p) { return (p.x() - origin.x()) * along.x() + (p.y() - origin.y()) * along.y(); };
+        auto uOf = [&](QPointF p) { return (p.x() - origin.x()) * across.x() + (p.y() - origin.y()) * across.y(); };
+        auto keep = [&](double s) {
+            if (s >= sFrom - tol && s <= sTo + tol) ss.push_back(offset + s);
+        };
+        for (const QPointF& v : topology.vertices) {
+            const double u = uOf(v);
+            if (u >= device.u0 - utol && u <= device.u1 + utol) keep(sOf(v));
+        }
+        for (double side : {device.u0, device.u1}) {
+            std::vector<double> at;
+            const QPointF O = origin + across * side;
+            for (const Topology::Segment& seg : topology.segments) emeLineCrossings(topology, seg, O, along, across, at);
+            for (double s : at) keep(s);
+        }
+        for (const Curve& c : topology.curves) {
+            if (c.kind != Curve::Arc) continue;
+            const double aa = c.a.x() * along.x() + c.a.y() * along.y(), ba = c.b.x() * along.x() + c.b.y() * along.y();
+            const double t0 = std::atan2(ba, aa);
+            for (double t : {t0, t0 + M_PI}) {
+                const double lo = std::min(c.t0, c.t1), hi = std::max(c.t0, c.t1);
+                const double tt = t + 2 * M_PI * std::ceil((lo - t) / (2 * M_PI));
+                if (tt > hi) continue;
+                const QPointF p = c.at(tt);
+                const double u = uOf(p);
+                if (u >= device.u0 - utol && u <= device.u1 + utol) keep(sOf(p));
+            }
+        }
     };
-    for (const QPointF& v : topology.vertices) {
-        const double u = uOf(v);
-        if (u >= device.u0 - utol && u <= device.u1 + utol) keep(sOf(v));
-    }
-    for (double side : {device.u0, device.u1}) {
-        std::vector<double> at;
-        const QPointF O = device.origin + device.across * side;
-        for (const Topology::Segment& seg : topology.segments) emeLineCrossings(topology, seg, O, device.along, device.across, at);
-        for (double s : at) keep(s);
-    }
-    for (const Curve& c : topology.curves) {
-        if (c.kind != Curve::Arc) continue;
-        const double aa = c.a.x() * device.along.x() + c.a.y() * device.along.y(), ba = c.b.x() * device.along.x() + c.b.y() * device.along.y();
-        const double t0 = std::atan2(ba, aa);
-        for (double t : {t0, t0 + M_PI}) {
-            const double lo = std::min(c.t0, c.t1), hi = std::max(c.t0, c.t1);
-            const double tt = t + 2 * M_PI * std::ceil((lo - t) / (2 * M_PI));
-            if (tt > hi) continue;
-            const QPointF p = c.at(tt);
-            const double u = uOf(p);
-            if (u >= device.u0 - utol && u <= device.u1 + utol) keep(sOf(p));
+    if (device.path.empty()) straightBreaks(device.origin, device.along, device.across, device.s0, device.s1, 0);
+    else {
+        // A path: each straight piece as an axis of its own; an arc's ends
+        // (within, its cut the same all along where the geometry is
+        // concentric with it - one cell of the bend's modes -, else in
+        // steps). What a cut reaches toward a bend's axis - the window's
+        // inner side and its walls' layer - stays short of it.
+        const double layer = device.settings.sides == QLatin1String("absorbing") || device.settings.sides == QLatin1String("pml")
+                                 ? device.settings.layerThickness
+                                 : 0.0;
+        double from = 0;
+        for (const EmePiece& p : device.path) {
+            ss.push_back(from);
+            ss.push_back(from + p.length);
+            if (!p.arc) straightBreaks(p.start, p.dir, QPointF(-p.dir.y(), p.dir.x()), 0, p.length, from);
+            else {
+                // (Turning left its axis is on the left, +u; turning right, -u.)
+                const double inner = (p.sweep > 0 ? device.u1 : -device.u0) + layer;
+                if (p.radius <= inner + utol) {
+                    *error = tr("a bend of the path is %1 in radius, its cut reaching %2 toward its axis (the window's inner side%3): the cut "
+                                "must stay within the bend's radius - a window narrower on the bend's inner side, or a thinner wall")
+                                 .arg(formatNumber(p.radius, 4), formatNumber(inner, 4), layer > 0 ? tr(" and its wall's layer") : QString());
+                    return cells;
+                }
+            }
+            from += p.length;
         }
     }
+    // (A periodic section's ends: no cell crosses them.)
+    for (const EmePeriodic& p : device.periodic) {
+        ss.push_back(p.s0);
+        ss.push_back(p.s1);
+    }
+    auto periodEnd = [&](double s) {
+        for (const EmePeriodic& p : device.periodic)
+            if (std::abs(s - p.s0) <= tol || std::abs(s - p.s1) <= tol) return true;
+        return false;
+    };
     std::sort(ss.begin(), ss.end());
     std::vector<double> breaks;
     for (double s : ss) {
@@ -743,7 +814,9 @@ std::vector<EmeCell> emeCells2D(const Topology& topology, const Eme2DDevice& dev
                 return cells;
             }
             const int sec = sectionOf(cut, n == 1 ? midSig : sigOf(cut));
-            if (!cells.empty() && cells.back().section == sec) cells.back().s1 = c1;
+            // (Cells of the same cut one after another made one - not across a
+            // periodic section's end.)
+            if (!cells.empty() && cells.back().section == sec && !periodEnd(c0)) cells.back().s1 = c1;
             else cells.push_back({c0, c1, sec});
         }
     }
@@ -753,9 +826,122 @@ std::vector<EmeCell> emeCells2D(const Topology& topology, const Eme2DDevice& dev
 
 // ---------------------------------------------------------------- the solve
 
-EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double frequency, const EmeMediumAt& medium,
-                     const EmeCutSignature& signature)
+bool emeDeviceCoordinates(const Eme2DDevice& d, QPointF p, double* s, double* u)
 {
+    const Eme2DSettings& st = d.settings;
+    const double layer = st.sides == QLatin1String("absorbing") || st.sides == QLatin1String("pml") ? st.layerThickness : 0.0;
+    const double lo = d.u0 - layer, hi = d.u1 + layer, utol = 1e-9 * std::max({1.0, std::abs(lo), std::abs(hi)});
+    auto dot = [](QPointF a, QPointF b) { return a.x() * b.x() + a.y() * b.y(); };
+    if (d.path.empty()) {
+        *s = dot(p - d.origin, d.along);
+        *u = dot(p - d.origin, d.across);
+        return *u >= lo - utol && *u <= hi + utol;
+    }
+    double from = 0, best = std::numeric_limits<double>::infinity();
+    for (const EmePiece& piece : d.path) {
+        double t = 0, w = 0;
+        if (!piece.arc) {
+            t = dot(p - piece.start, piece.dir);
+            w = dot(p - piece.start, QPointF(-piece.dir.y(), piece.dir.x()));
+        } else {
+            // (Its angle from the arc's start, the way it turns; its distance
+            // from the axis: turning left the axis on the left, u = R - r.)
+            const double sign = piece.sweep >= 0 ? 1.0 : -1.0;
+            const QPointF q = p - piece.center;
+            const double dphi = std::remainder(std::atan2(q.y(), q.x()) - piece.angle0, 2 * M_PI);
+            t = sign * dphi * piece.radius;
+            const double r = std::hypot(q.x(), q.y());
+            w = sign > 0 ? piece.radius - r : r - piece.radius;
+        }
+        const double stol = 1e-9 * std::max(1.0, piece.length);
+        if (t >= -stol && t <= piece.length + stol && w >= lo - utol && w <= hi + utol && std::abs(w) < best) {
+            best = std::abs(w);
+            *s = from + std::clamp(t, 0.0, piece.length);
+            *u = w;
+        }
+        from += piece.length;
+    }
+    return std::isfinite(best);
+}
+
+namespace {
+
+/*
+ * The field in the plane of \a in fed - at the start, or (\a fromEnd) at the
+ * end -, by cell: what goes forward at its start (X) and back at its end (Y)
+ * from the cascades on either side of it - L from the device's start to the
+ * cell's (its s22 what comes back into the cell of what leaves it there),
+ * R from the cell's end to the device's (its s11 the same at that end), P
+ * the cell's e^-jβL: X = L21 a + L22 P Y, Y = R12 b + R11 P X. Each from the
+ * end it is at, so that an evanescent mode's e^-jβL only ever damps.
+ */
+void fieldInPlane(const Eme2DDevice& device, const std::vector<EmeCell>& cells, const std::vector<EmeCutModes>& modes,
+                  const std::function<SMatrix(std::size_t)>& carried, const std::function<const SMatrix&(int, int)>& junction, bool fromEnd,
+                  const Eigen::VectorXcd& in, Eme2DField& field)
+{
+    const std::size_t N = cells.size();
+    auto modesOf = [&](std::size_t c) -> const EmeCutModes& { return modes[std::size_t(cells[c].section)]; };
+    std::vector<Eigen::MatrixXcd> L22(N), R11(N);
+    std::vector<Eigen::VectorXcd> u(N), v(N);
+    SMatrix L = identityS(modesOf(0).count());
+    for (std::size_t c = 0; c < N; ++c) {
+        if (c > 0) L = cascade(cascade(L, carried(c - 1)), junction(cells[c - 1].section, cells[c].section));
+        L22[c] = L.s22;
+        u[c] = fromEnd ? Eigen::VectorXcd(Eigen::VectorXcd::Zero(modesOf(c).count())) : Eigen::VectorXcd(L.s21 * in);
+    }
+    SMatrix R = identityS(modesOf(N - 1).count());
+    for (std::size_t c = N; c-- > 0;) {
+        if (c + 1 < N) R = cascade(junction(cells[c].section, cells[c + 1].section), cascade(carried(c + 1), R));
+        R11[c] = R.s11;
+        v[c] = fromEnd ? Eigen::VectorXcd(R.s12 * in) : Eigen::VectorXcd(Eigen::VectorXcd::Zero(modesOf(c).count()));
+    }
+    std::vector<Eigen::VectorXcd> X(N), Y(N);
+    for (std::size_t c = 0; c < N; ++c) {
+        const EmeCutModes& m = modesOf(c);
+        const int M = m.count();
+        Eigen::VectorXcd P(M);
+        const double length = (cells[c].s1 - cells[c].s0) * device.unitScale;
+        for (int k = 0; k < M; ++k) P(k) = std::exp(-J * m.beta[std::size_t(k)] * length);
+        const Eigen::MatrixXcd A = Eigen::MatrixXcd::Identity(M, M) - L22[c] * P.asDiagonal() * R11[c] * P.asDiagonal();
+        X[c] = A.partialPivLu().solve(u[c] + L22[c] * (P.asDiagonal() * v[c]));
+        Y[c] = v[c] + R11[c] * (P.asDiagonal() * X[c]);
+        L22[c].resize(0, 0);
+        R11[c].resize(0, 0);
+    }
+    // Each point in its cell: Ez the same forward and back, Hz (H's
+    // transverse part) turned.
+    const double back = device.settings.hz ? -1.0 : 1.0;
+    Eigen::RowVectorXcd f;
+    for (std::size_t i = 0; i < field.points.size(); ++i) {
+        double s = 0, w = 0;
+        if (!emeDeviceCoordinates(device, field.points[i], &s, &w)) continue;
+        if (s < cells.front().s0 || s > cells.back().s1) continue;
+        std::size_t c = std::size_t(std::upper_bound(cells.begin(), cells.end(), s, [](double v, const EmeCell& cell) { return v < cell.s0; })
+                                    - cells.begin());
+        c = c > 0 ? c - 1 : 0;
+        const EmeCutModes& m = modesOf(c);
+        if (w < m.x.front() || w > m.x.back()) continue;
+        m.valuesAt(elementOf(m.x, w), w, f);
+        const double a = (s - cells[c].s0) * device.unitScale, b = (cells[c].s1 - s) * device.unitScale;
+        cd sum = 0;
+        for (int k = 0; k < m.count(); ++k) {
+            const cd beta = m.beta[std::size_t(k)];
+            sum += f(k) * (X[c](k) * std::exp(-J * beta * a) + back * Y[c](k) * std::exp(-J * beta * b));
+        }
+        field.values[i] = sum;
+    }
+}
+
+} // namespace
+
+EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double frequency, const EmeMediumAt& medium,
+                     const EmeCutSignature& signature, Eme2DField* field)
+{
+    if (field) {
+        field->values.assign(field->points.size(), cd(0, 0));
+        field->portMode = -1;
+        field->why.clear();
+    }
     EmeResult r;
     r.frequency = frequency;
     QElapsedTimer timer;
@@ -816,7 +1002,10 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
         const EmeCell& cell = port.atEnd ? r.cells.back() : r.cells.front();
         const double s = (cell.s0 + cell.s1) / 2;
         QString err;
-        const EmeCut cut = cutAcross2D(topology, device.origin + device.along * s, device.across, port.u0, port.u1, &err);
+        const EmeFrame frame = emeFrameAt(device.path, device.origin, device.along, device.across, s);
+        EmeCut cut = cutAcross2D(topology, frame.point, frame.across, port.u0, port.u1, &err);
+        cut.bendRadius = frame.bendRadius;
+        cut.bendCenter = frame.bendCenter;
         if (!err.isEmpty()) {
             r.error = tr("port %1: %2").arg(port.name, err);
             return r;
@@ -861,7 +1050,7 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
         if (!r.warnings.contains(w)) r.warnings << w;
     }
     const double stol = 1e-9 * std::max({1.0, std::abs(device.s0), std::abs(device.s1)});
-    const std::vector<std::pair<int, int>> pairs = emeJunctions(r.cells, {}, stol);
+    const std::vector<std::pair<int, int>> pairs = emeJunctions(r.cells, device.periodic, stol);
     std::map<std::pair<int, int>, SMatrix> interfaces;
     for (const auto& [a, b] : pairs) {
         Eigen::MatrixXcd ab, ba;
@@ -890,7 +1079,7 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
         const EmeCell& cell = r.cells[c];
         return propagationS(modes[std::size_t(cell.section)].beta, (cell.s1 - cell.s0) * device.unitScale);
     };
-    const EmeCascade cascaded = emeCascade(r.cells, {}, stol, carried, junction);
+    const EmeCascade cascaded = emeCascade(r.cells, device.periodic, stol, carried, junction);
     // The ports' modes: a whole window's its end cut's own; an interval's a
     // projection of the end cut's modes, ½(⟨e_p, h_n⟩ + ⟨e_n, h_p⟩).
     std::vector<Eigen::RowVectorXcd> projL, projR;
@@ -950,11 +1139,40 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
             r.balance[std::size_t(j)] = left + right;
         }
     }
-    const qint64 cascadeMs = stage.elapsed();
+    const qint64 cascadeMs = stage.restart();
+    if (field) {
+        bool repeats = false;
+        for (const EmePeriodic& p : device.periodic) repeats = repeats || p.periods > 1;
+        int fed = -1, li = 0, ri = 0;
+        Eigen::VectorXcd in;
+        for (int j = 0; j < int(r.portModes.size()); ++j) {
+            const EmePort& port = device.ports[std::size_t(r.portModes[std::size_t(j)].port)];
+            const Eigen::RowVectorXcd& row = port.atEnd ? projR[std::size_t(ri++)] : projL[std::size_t(li++)];
+            if (fed < 0 && port.excite) {
+                fed = j;
+                in = row.transpose();
+            }
+        }
+        if (repeats) field->why = tr("a periodic section repeats: the geometry shows one period of it, the S-parameters all its periods");
+        else if (fed < 0) field->why = tr("no port is fed");
+        else {
+            field->portMode = fed;
+            const bool fromEnd = device.ports[std::size_t(r.portModes[std::size_t(fed)].port)].atEnd;
+            fieldInPlane(device, r.cells, modes, carried, junction, fromEnd, in, *field);
+            // Its port mode fed as a frequency-domain port's is, ∫ p f² du
+            // = 1 (p: Ez's 1/µr, Hz's 1/εr), not ∫ e h du = 1: f times
+            // √(β/ωµ0) (Ez) or √(β/ωε0) (Hz) - the two fields compared
+            // point by point.
+            const double z0 = Mu0 * C0;
+            const cd scale = std::sqrt(r.portModes[std::size_t(fed)].neff * (device.settings.hz ? z0 : 1 / z0));
+            for (cd& v : field->values) v *= scale;
+        }
+    }
+    const qint64 fieldMs = stage.elapsed();
     int keptCuts = 0;
     for (const EmeCutModes& m : modes) keptCuts += m.kept ? 1 : 0;
     r.log << tr("Eigenmode expansion in 2D at %1: %2 cells, %3 distinct cuts (%12 of them solved before) of %4 modes (%5), %6 port modes; "
-                "%7 s - the cuts %8 s, the overlaps %9 s (%10 of them), the cascade %11 s")
+                "%7 s - the cuts %8 s, the overlaps %9 s (%10 of them), the cascade %11 s%13")
                  .arg(formatQuantity(C0 / frequency, Dim::length()))
                  .arg(r.cells.size())
                  .arg(cuts.size())
@@ -966,7 +1184,8 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
                  .arg(overlapsMs / 1000.0, 0, 'f', 3)
                  .arg(pairs.size() + boxes.size())
                  .arg(cascadeMs / 1000.0, 0, 'f', 3)
-                 .arg(keptCuts);
+                 .arg(keptCuts)
+                 .arg(field && field->why.isEmpty() ? tr(", the field in the plane %1 s").arg(fieldMs / 1000.0, 0, 'f', 3) : QString());
     return r;
 }
 
@@ -1040,7 +1259,7 @@ bool readEme2DDevice(const Node& physics, const Topology& topology, const Scope&
     d.unitScale = topology.unitScale;
     QStringList problems;
     const QString axis = physics.text(QStringLiteral("axis"));
-    if (axis == QLatin1String("path")) problems << tr("%1: a path is not offered in a 2D model: light along +x or +y").arg(physics.name());
+    const bool onPath = axis == QLatin1String("path");
     const bool alongY = axis == QLatin1String("y");
     d.along = alongY ? QPointF(0, 1) : QPointF(1, 0);
     d.across = alongY ? QPointF(-1, 0) : QPointF(0, 1);
@@ -1052,14 +1271,34 @@ bool readEme2DDevice(const Node& physics, const Topology& topology, const Scope&
         if (!why.isEmpty()) problems << tr("%1: %2: %3").arg(physics.name(), what, why);
         return v;
     };
-    // (s along the axis, u across it: along +y, u is -x.)
+    // (s along the axis, u across it: along +y, u is -x; across a path,
+    // from its centre line, to its left.)
     d.s0 = len(physics.text(QStringLiteral("from")), alongY ? b.top() : b.left(), tr("where the device begins"));
     d.s1 = len(physics.text(QStringLiteral("to")), alongY ? b.bottom() : b.right(), tr("where it ends"));
     auto uRange = [&](const QStringList& pair, double* u0, double* u1, const QString& what) {
         const double a = len(pair.value(0), NaN, what), c = len(pair.value(1), NaN, what);
-        *u0 = alongY ? -std::max(a, c) : std::min(a, c);
-        *u1 = alongY ? -std::min(a, c) : std::max(a, c);
+        *u0 = alongY && !onPath ? -std::max(a, c) : std::min(a, c);
+        *u1 = alongY && !onPath ? -std::min(a, c) : std::max(a, c);
     };
+    if (onPath) {
+        // Its points, its corners rounded: straight pieces and arcs.
+        std::vector<QPointF> pts;
+        for (const QJsonValue& v : physics.value(QStringLiteral("points")).toArray()) {
+            const QJsonArray xy = v.toArray();
+            pts.push_back(QPointF(len(xy.at(0).toString(), NaN, tr("a point of its path")), len(xy.at(1).toString(), NaN, tr("a point of its path"))));
+        }
+        const double R = len(physics.text(QStringLiteral("radius")), 0, tr("its bend radius"));
+        QString why;
+        if (!emePath(pts, R, &d.path, &why)) problems << tr("%1: %2").arg(physics.name(), why);
+        else {
+            double total = 0;
+            for (const EmePiece& p : d.path) total += p.length;
+            d.s0 = 0;
+            d.s1 = total;
+        }
+        if (physics.text(QStringLiteral("window")) != QLatin1String("box"))
+            problems << tr("%1: a path's cross-section is a box of it (Cross-section: a box): across from its centre line").arg(physics.name());
+    }
     if (physics.text(QStringLiteral("window")) == QLatin1String("box")) uRange(physics.pair(QStringLiteral("across")), &d.u0, &d.u1, tr("its cross-section across"));
     else {
         d.u0 = alongY ? -b.right() : b.top();
@@ -1093,12 +1332,7 @@ bool readEme2DDevice(const Node& physics, const Topology& topology, const Scope&
     if (!(d.u1 > d.u0)) problems << tr("%1: its cross-section is empty").arg(physics.name());
     QSet<QString> names;
     for (const Node& c : physics.children) {
-        if (!c.enabled) continue;
-        if (c.type == QLatin1String("eme/periodic")) {
-            problems << tr("%1: a Periodic Section is not offered in a 2D model yet: draw the grating's periods").arg(c.name());
-            continue;
-        }
-        if (c.type != QLatin1String("eme/port")) continue;
+        if (!c.enabled || c.type != QLatin1String("eme/port")) continue;
         EmePort p;
         p.name = c.text(QStringLiteral("name")).trimmed();
         if (p.name.isEmpty()) problems << tr("%1: a port without a name").arg(c.name());
@@ -1132,6 +1366,33 @@ bool readEme2DDevice(const Node& physics, const Topology& topology, const Scope&
         d.ports.push_back(p);
     }
     if (d.ports.empty()) problems << tr("%1 has no Optical Port").arg(physics.name());
+    // Periodic sections: their period's ends along the axis, how many in a row.
+    for (const Node& c : physics.children) {
+        if (!c.enabled || c.type != QLatin1String("eme/periodic")) continue;
+        EmePeriodic p;
+        const double a = len(c.text(QStringLiteral("from")), NaN, tr("%1's start").arg(c.name())),
+                     e = len(c.text(QStringLiteral("to")), NaN, tr("%1's end").arg(c.name()));
+        p.s0 = std::min(a, e);
+        p.s1 = std::max(a, e);
+        const Expression n = Expression::compile(c.text(QStringLiteral("periods")), scope);
+        const double v = n.isValid() && n.isConstant() ? n.constant() : NaN;
+        if (!(v >= 1 && v <= 1e9) || std::abs(v - std::round(v)) > 1e-9 * v)
+            problems << tr("%1: its periods a whole number from 1, not %2").arg(c.name(), c.text(QStringLiteral("periods")));
+        else p.periods = std::llround(v);
+        const double tol = 1e-9 * std::max({1.0, std::abs(d.s0), std::abs(d.s1)});
+        if (!std::isfinite(a) || !std::isfinite(e)) problems << tr("%1: its period's start and end are lengths along the axis").arg(c.name());
+        else if (!(p.s1 > p.s0)) problems << tr("%1: its period ends where it begins").arg(c.name());
+        else if (p.s0 < d.s0 - tol || p.s1 > d.s1 + tol)
+            problems << tr("%1: its period, %2 to %3, reaches outside the device (%4 to %5)")
+                            .arg(c.name(), formatNumber(p.s0, 6), formatNumber(p.s1, 6), formatNumber(d.s0, 6), formatNumber(d.s1, 6));
+        d.periodic.push_back(p);
+    }
+    std::sort(d.periodic.begin(), d.periodic.end(), [](const EmePeriodic& x, const EmePeriodic& y) { return x.s0 < y.s0; });
+    for (std::size_t i = 1; i < d.periodic.size(); ++i)
+        if (d.periodic[i].s0 < d.periodic[i - 1].s1 - 1e-9 * std::max(1.0, std::abs(d.periodic[i].s0)))
+            problems << tr("%1: two periodic sections overlap (%2 to %3 and %4 to %5)")
+                            .arg(physics.name(), formatNumber(d.periodic[i - 1].s0, 6), formatNumber(d.periodic[i - 1].s1, 6),
+                                 formatNumber(d.periodic[i].s0, 6), formatNumber(d.periodic[i].s1, 6));
     if (!problems.isEmpty()) {
         *error = problems.join(QLatin1Char('\n'));
         return false;
