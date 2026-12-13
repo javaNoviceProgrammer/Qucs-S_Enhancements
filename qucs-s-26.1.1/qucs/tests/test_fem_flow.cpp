@@ -7,7 +7,10 @@
  *                     cylinder at Re 20 (Schäfer and Turek 1996), a fan's
  *                     operating point against a duct's resistance, and the
  *                     heat a developed channel flow carries from its walls
- *                     (Nusselt's 7.54)
+ *                     (Nusselt's 7.54); a diluted species carried, reacting
+ *                     and spreading (Danckwerts' plug flow, Sherwood's
+ *                     7.54, Taylor and Aris' dispersion, a turbulent pipe's
+ *                     as its heat)
  *
  * This file is part of Qucs-S.
  *
@@ -128,6 +131,12 @@ private slots:
     void turbulentWallHeldOverASolid();
     void turbulentChannelSlowAndTilted();
     void turbulentCouette();
+    void speciesPlugFlowReaction();
+    void speciesFromTheWalls();
+    void speciesTaylorAris();
+    void speciesTurbulentAsHeat();
+    void speciesBoundaries();
+    void speciesRefused();
 };
 
 void TestFemFlow::poiseuilleChannel()
@@ -790,16 +799,20 @@ void TestFemFlow::aLayerTooThinToResolve()
     // the outflow - a layer 0.1 mm thick there, ten times thinner than an
     // element. Galerkin's alone wiggles from end to end; streamline upwind
     // keeps it at 0 up to the layer, within its bounds short of the last
-    // element (in it a quadratic one's SUPG dips to -0.085).
-    const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1",
+    // element (in it a quadratic one's SUPG dips to -0.085). Its ρCp 1, then
+    // water's 4e6, k with it: the same (its upwinding along ρCp u - along u
+    // alone, water's wiggled).
+    for (const char* props : {R"("k": "1e-4[W/(m*K)]", "rho": "1[kg/m^3]", "Cp": "1[J/(kg*K)]")",
+                              R"("k": "400[W/(m*K)]", "rho": "1000[kg/m^3]", "Cp": "4000[J/(kg*K)]")"}) {
+    const Run r = run(modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
       "components": [{"unit": "m", "geometry": [{"type": "rectangle", "name": "slab", "size": ["1", "0.2"]}],
         "physics": [{"type": "heat", "tag": "ht", "features": [
-          {"type": "fluid", "source": "user", "k": "1e-4[W/(m*K)]", "rho": "1[kg/m^3]", "Cp": "1[J/(kg*K)]", "velocity": "user",
+          {"type": "fluid", "source": "user", %1, "velocity": "user",
            "ux": "1[m/s]", "uy": "0[m/s]", "selection": {"all": true}},
           {"type": "temperature", "T0": "0[K]", "selection": {"of": ["slab"], "side": "left"}},
           {"type": "temperature", "T0": "1[K]", "selection": {"of": ["slab"], "side": "right"}}]}],
         "mesh": {"size": "normal", "custom": true, "hmax": "0.02"}}],
-      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json"));
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json").arg(QLatin1String(props)).toUtf8()));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
     double lo = 1, hi = 0, upstream = 0;
     for (double x = 0.01; x < 0.975; x += 0.0037)
@@ -812,6 +825,7 @@ void TestFemFlow::aLayerTooThinToResolve()
     qInfo("a layer too thin: T from %.4f to %.4f K, upstream within %.2e K", lo, hi, upstream);
     QVERIFY2(lo > -0.02 && hi < 1.02, qPrintable(QStringLiteral("%1 to %2").arg(lo).arg(hi)));
     QVERIFY2(upstream < 1e-3, qPrintable(QString::number(upstream)));
+    }
 }
 
 void TestFemFlow::aPulseCarriedDownstream()
@@ -1400,6 +1414,253 @@ void TestFemFlow::turbulentCouette()
     QVERIFY2(worst < 0.2, qPrintable(said));
     QVERIFY2(std::abs(dp) < 5, qPrintable(said));
     QVERIFY2(still > 0 && lid < 0 && std::abs(still + lid) < 0.15 * still, qPrintable(said));
+}
+
+void TestFemFlow::speciesPlugFlowReaction()
+{
+    // A species carried at U through a channel 200 mm long, held at 1 where
+    // it comes in, consumed at k c and diffusing at D: c = exp(λx), λ = (U
+    // - √(U² + 4kD))/(2D) - Danckwerts' far from the outlet.
+    const QString json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "chan", "size": ["200", "10"]}],
+        "physics": [{"type": "species", "tag": "tds", "features": [
+          {"type": "transport", "D": "1e-5[m^2/s]", "velocity": "user", "ux": "0.01[m/s]", "uy": "0[m/s]", "selection": {"all": true}},
+          {"type": "reaction", "R": "-0.1[1/s]*tds.c", "selection": {"all": true}},
+          {"type": "concentration", "c0": "1[mol/m^3]", "selection": {"of": ["chan"], "side": "left"}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "2.5"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json");
+    const Run r = run(modelOf(json.toUtf8()));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double U = 0.01, k = 0.1, D = 1e-5, lambda = (U - std::sqrt(U * U + 4 * k * D)) / (2 * D);
+    QString said;
+    double worst = 0;
+    for (double x : {25.0, 50.0, 100.0, 150.0}) {
+        const double c = at(r, QStringLiteral("tds.c"), {x, 5}), exact = std::exp(lambda * x * 1e-3);
+        worst = std::max(worst, std::abs(c / exact - 1));
+        said += QStringLiteral("x %1 mm: c %2 (%3); ").arg(x).arg(c, 0, 'g', 6).arg(exact, 0, 'g', 6);
+    }
+    qInfo("a plug flow's first-order reaction: %s", qPrintable(said));
+    QVERIFY2(worst < 1e-4, qPrintable(said));
+    // Its total flux the carried U c and the diffusive -D λ c.
+    const double cx = std::exp(lambda * 0.1), total = at(r, QStringLiteral("tds.tfluxx"), {100, 5});
+    QVERIFY2(near(total, (U - D * lambda) * cx, 1e-3), qPrintable(says(total, (U - D * lambda) * cx)));
+    QVERIFY2(near(at(r, QStringLiteral("tds.dfluxx"), {100, 5}), -D * lambda * cx, 1e-2), qPrintable(says(at(r, QStringLiteral("tds.dfluxx"), {100, 5}), -D * lambda * cx)));
+    // The same consumed at an Arrhenius rate, A exp(-Ea/(R T)) c, of a
+    // heat transfer's 350 K: its k 0.1 1/s.
+    QString hot = json;
+    hot.replace(R"("R": "-0.1[1/s]*tds.c")", R"("R": "-0.1[1/s]*exp(-50[kJ/mol]/R_const*(1/ht.T - 1/350[K]))*tds.c")");
+    hot.replace(R"("mesh":)", R"("materials": [{"label": "m", "k": "1[W/(m*K)]", "selection": {"all": true}}],
+        "mesh":)");
+    hot.replace(R"("physics": [)", R"("physics": [{"type": "heat", "tag": "ht", "features": [
+          {"type": "solid", "selection": {"all": true}},
+          {"type": "temperature", "T0": "350[K]", "selection": {"of": ["chan"], "side": ["left", "right", "top", "bottom"]}}]},
+          )");
+    const Run arrhenius = run(modelOf(hot.toUtf8()));
+    QVERIFY2(arrhenius.error.isEmpty(), qPrintable(arrhenius.error));
+    const double c = at(arrhenius, QStringLiteral("tds.c"), {100, 5}), exact = std::exp(lambda * 0.1);
+    QVERIFY2(near(c, exact, 1e-4), qPrintable(says(c, exact)));
+}
+
+void TestFemFlow::speciesFromTheWalls()
+{
+    // heatCarriedFromTheWalls' channel, a species for its heat: walls held
+    // at nought, 1 coming in, D = k/(ρ Cp) - far down it c decays as
+    // exp(-λx), λ = Sh D/(U H²), the Sherwood number 7.5407 as the
+    // Nusselt number is. The velocity from the flow solved, then as given.
+    auto model = [](const QString& velocity) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "parameters": [{"name": "H", "expression": "1[mm]"}, {"name": "U", "expression": "0.01[m/s]"}],
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "duct", "size": ["40", "1"]}],
+            "materials": [{"label": "fluid", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}}],
+            "physics": [{"type": "flow", "tag": "spf", "features": [
+              {"type": "inlet", "U0": "6*U*y*(H-y)/H^2", "selection": {"of": ["duct"], "side": "left"}},
+              {"type": "outlet", "selection": {"of": ["duct"], "side": "right"}}]},
+              {"type": "species", "tag": "tds", "features": [
+              {"type": "transport", "D": "5e-8[m^2/s]", %1 "selection": {"all": true}},
+              {"type": "concentration", "c0": "0[mol/m^3]", "selection": {"of": ["duct"], "side": ["top", "bottom"]}},
+              {"type": "concentration", "c0": "1[mol/m^3]", "selection": {"of": ["duct"], "side": "left"}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "0.125"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(velocity)
+            .toUtf8();
+    };
+    double shs[2] = {0, 0};
+    for (int k = 0; k < 2; ++k) {
+        const Run r = run(modelOf(model(k == 0 ? QStringLiteral(R"("velocity": "flow",)")
+                                               : QStringLiteral(R"("velocity": "user", "ux": "6*U*y*(H-y)/H^2", "uy": "0[m/s]",)"))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double c1 = at(r, QStringLiteral("tds.c"), {20, 0.5}), c2 = at(r, QStringLiteral("tds.c"), {35, 0.5});
+        const double lambda = std::log(c1 / c2) / 0.015;
+        shs[k] = lambda * 0.01 * 1e-6 / 5e-8;
+        qInfo("a species carried (%s): Sh %.4f (7.5407)", k == 0 ? "the flow's velocity" : "a velocity given", shs[k]);
+        QVERIFY2(near(shs[k], 7.5407, 0.002), qPrintable(says(shs[k], 7.5407)));
+        // Its flux into the walls down the gradient: out of the fluid.
+        QVERIFY(at(r, QStringLiteral("tds.dfluxy"), {20, 0.999}) > 0 && at(r, QStringLiteral("tds.dfluxy"), {20, 0.001}) < 0);
+    }
+    QVERIFY2(near(shs[0], shs[1], 1e-3), qPrintable(says(shs[0], shs[1])));
+}
+
+void TestFemFlow::speciesTaylorAris()
+{
+    // A pulse in a Poiseuille flow between plates H apart, mean speed U:
+    // across the gap its mean spreads as by D (1 + Pe²/210), Pe = U H/D
+    // (Taylor 1953, Aris 1956) - here Pe 10, half as much again as D alone -
+    // and moves at U.
+    const Run r = run(modelOf(R"json({"format": "qucs-s multiphysics 1",
+      "parameters": [{"name": "H", "expression": "1[mm]"}, {"name": "U", "expression": "1[mm/s]"}],
+      "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "gap", "size": ["120", "1"]}],
+        "physics": [{"type": "species", "tag": "tds", "features": [
+          {"type": "transport", "D": "1e-7[m^2/s]", "velocity": "user", "ux": "6*U*y*(H-y)/H^2", "uy": "0[m/s]", "selection": {"all": true}},
+          {"type": "init", "c0": "exp(-((x-20[mm])/2[mm])^2)*1[mol/m^3]", "selection": {"all": true}},
+          {"type": "concentration", "c0": "0[mol/m^3]", "selection": {"of": ["gap"], "side": "left"}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "0.25"}}],
+      "studies": [{"type": "study", "steps": [{"type": "transient", "times": "range(0, 20, 60)", "rtol": "1e-5"}]}]})json"));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    Solution& s = *r.solution;
+    QCOMPARE(s.snapshotCount(), 4);
+    // The gap's mean c along it (Simpson's across), its centre and spread.
+    const Locator locator(*r.mesh);
+    const Expression conc = Expression::compile(QStringLiteral("tds.c"), s.pointScope());
+    auto moments = [&](int k, double* mean, double* variance) {
+        s.select(k);
+        double m0 = 0, m1 = 0, m2 = 0;
+        for (double x = 0.1; x < 120; x += 0.2) {
+            double c = 0;
+            for (int j = 0; j <= 10; ++j) c += (j == 0 || j == 10 ? 1 : j % 2 ? 4 : 2) * evaluateAt(s, locator, conc, {x, j * 0.1}).value_or(NAN);
+            c /= 30;
+            m0 += c;
+            m1 += c * x;
+            m2 += c * x * x;
+        }
+        *mean = m1 / m0;
+        *variance = (m2 / m0 - *mean * *mean) * 1e-6;
+    };
+    double x20 = 0, v20 = 0, x60 = 0, v60 = 0;
+    moments(1, &x20, &v20);
+    moments(3, &x60, &v60);
+    const double D = 1e-7, pe = 1e-3 * 1e-3 / D, taylor = D * (1 + pe * pe / 210), spread = (v60 - v20) / (2 * 40);
+    const double speed = (x60 - x20) / 40;
+    const QString said = QStringLiteral("spread as by %1 m²/s (Taylor-Aris %2, D alone %3); moving at %4 mm/s (1)")
+                             .arg(spread, 0, 'g', 5)
+                             .arg(taylor, 0, 'g', 5)
+                             .arg(D)
+                             .arg(speed, 0, 'g', 5);
+    qInfo("Taylor-Aris dispersion: %s", qPrintable(said));
+    QVERIFY2(near(spread, taylor, 0.005), qPrintable(said));
+    QVERIFY2(near(speed, 1, 0.002), qPrintable(said));
+}
+
+void TestFemFlow::speciesTurbulentAsHeat()
+{
+    // turbulentPipeHeated's pipe, its wall held, with a species for its
+    // heat: D = k/(ρ Cp), so its Schmidt number ν/D the air's Prandtl
+    // number, Sct its Prt - the same equation, its eddies' µt/(ρ Sct) heat's
+    // Cp µt/Prt over ρ Cp, its wall's km heat's hw over ρ Cp. So c the
+    // temperature's rise over the wall's everywhere, the law of the wall's
+    // between (heat's Nu Gnielinski's within 1 %).
+    QByteArray json = turbulentDuct(true, 1200, QStringLiteral("2.5"));
+    json.replace(R"("mu": "1.8e-5[Pa*s]")", R"("mu": "1.8e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]")");
+    json.replace(R"({"of": ["duct"], "side": "top"}}]}])", R"x({"of": ["duct"], "side": "top"}}]},
+          {"type": "heat", "tag": "ht", "features": [
+            {"type": "fluid", "selection": {"all": true}},
+            {"type": "temperature", "T0": "330[K]", "selection": {"of": ["duct"], "side": "right"}},
+            {"type": "temperature", "T0": "293.15[K]", "selection": {"of": ["duct"], "side": "bottom"}}]},
+          {"type": "species", "tag": "tds", "features": [
+            {"type": "transport", "D": "0.0257[W/(m*K)]/(1.2[kg/m^3]*1005[J/(kg*K)])", "velocity": "flow", "Sct": "0.85", "selection": {"all": true}},
+            {"type": "concentration", "c0": "1[mol/m^3]", "selection": {"of": ["duct"], "side": "right"}},
+            {"type": "concentration", "c0": "0[mol/m^3]", "selection": {"of": ["duct"], "side": "bottom"}}]}])x");
+    const Run r = run(modelOf(json));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
+    QString said;
+    double worst = 0;
+    for (const QPointF& p : {QPointF(1, 300), QPointF(5, 900), QPointF(9, 1000), QPointF(10, 1000), QPointF(9.9, 1100)}) {
+        const double c = at(r, QStringLiteral("tds.c"), p), rise = (at(r, QStringLiteral("ht.T"), p) - 293.15) / (330 - 293.15);
+        worst = std::max(worst, std::abs(c - rise));
+        said += QStringLiteral("(%1, %2): c %3, the rise %4; ").arg(p.x()).arg(p.y()).arg(c, 0, 'g', 7).arg(rise, 0, 'g', 7);
+    }
+    const double km = at(r, QStringLiteral("tds.km"), {9.9, 1000}), hw = at(r, QStringLiteral("ht.hw"), {9.9, 1000}) / (1.2 * 1005);
+    const double dt = at(r, QStringLiteral("tds.Dt"), {5, 1000}), kt = at(r, QStringLiteral("ht.kt"), {5, 1000}) / (1.2 * 1005);
+    said += QStringLiteral("km %1 m/s, hw/ρCp %2; Dt %3 m²/s, kt/ρCp %4").arg(km, 0, 'g', 7).arg(hw, 0, 'g', 7).arg(dt, 0, 'g', 7).arg(kt, 0, 'g', 7);
+    qInfo("a species in a turbulent pipe as its heat: %s", qPrintable(said));
+    QVERIFY2(worst < 1e-5, qPrintable(said));
+    QVERIFY2(near(km, hw, 1e-6) && km > 0.01, qPrintable(said));
+    QVERIFY2(near(dt, kt, 1e-6) && dt > 1e-4, qPrintable(said));
+    // Its diffusive flux, its eddies' too, heat's over ρ Cp (330 - 293.15 K).
+    for (const QString& part : {QStringLiteral("x"), QStringLiteral("y")}) {
+        const double flux = at(r, QStringLiteral("tds.dflux") + part, {5, 900}),
+                     heat = at(r, QStringLiteral("ht.q") + part, {5, 900}) / (1.2 * 1005 * (330 - 293.15));
+        QVERIFY2(near(flux, heat, 1e-5) && std::abs(flux) > 0, qPrintable(says(flux, heat)));
+    }
+}
+
+void TestFemFlow::speciesBoundaries()
+{
+    // Diffusion alone across a slab 10 mm wide (D 1e-9 m²/s), held at
+    // nought on its left, its sides passing nothing: c = A x. On its
+    // right exchanged with 1 mol/m³ beyond, kc 1e-7 m/s: D A = kc (1 - A L),
+    // A 50 mol/m⁴; then fed 1e-6 mol/(m²s): D A = N0, A 1000.
+    auto model = [](const QString& right) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]}],
+            "physics": [{"type": "species", "tag": "tds", "features": [
+              {"type": "transport", "D": "1e-9[m^2/s]", "selection": {"all": true}},
+              {"type": "noflux", "selection": {"all": true}},
+              {"type": "concentration", "c0": "0[mol/m^3]", "selection": {"of": ["slab"], "side": "left"}},
+              %1]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(right)
+            .toUtf8();
+    };
+    const struct {
+        QString right;
+        double A;
+    } cases[] = {{QStringLiteral(R"({"type": "flux", "kind": "masstransfer", "kc": "1e-7[m/s]", "cb": "1[mol/m^3]", "selection": {"of": ["slab"], "side": "right"}})"), 50},
+                 {QStringLiteral(R"({"type": "flux", "N0": "1e-6[mol/(m^2*s)]", "selection": {"of": ["slab"], "side": "right"}})"), 1000}};
+    for (const auto& c : cases) {
+        const Run r = run(modelOf(model(c.right)));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        for (double x : {2.5, 5.0, 10.0}) QVERIFY2(near(at(r, QStringLiteral("tds.c"), {x, 1}), c.A * x * 1e-3, 1e-9), qPrintable(says(at(r, QStringLiteral("tds.c"), {x, 1}), c.A * x * 1e-3)));
+        // Its flux down the slope, -D A; nothing carried, the total the same.
+        QVERIFY2(near(at(r, QStringLiteral("tds.dfluxx"), {5, 1}), -1e-9 * c.A, 1e-9), qPrintable(says(at(r, QStringLiteral("tds.dfluxx"), {5, 1}), -1e-9 * c.A)));
+        QVERIFY2(near(at(r, QStringLiteral("tds.tfluxx"), {5, 1}), -1e-9 * c.A, 1e-9), qPrintable(says(at(r, QStringLiteral("tds.tfluxx"), {5, 1}), -1e-9 * c.A)));
+        QVERIFY2(std::abs(at(r, QStringLiteral("tds.dfluxy"), {5, 1})) < 1e-12 * c.A, qPrintable(QString::number(at(r, QStringLiteral("tds.dfluxy"), {5, 1}))));
+        QVERIFY2(near(global(r, QStringLiteral("tds.cmax")), c.A * 0.01, 1e-9), qPrintable(says(global(r, QStringLiteral("tds.cmax")), c.A * 0.01)));
+        QVERIFY2(std::abs(global(r, QStringLiteral("tds.cmin"))) < 1e-12, qPrintable(QString::number(global(r, QStringLiteral("tds.cmin")))));
+    }
+}
+
+void TestFemFlow::speciesRefused()
+{
+    // Nothing that sets c: said. A reaction of c sets it - k (1 - c): 1
+    // everywhere. A flow's velocity without the flow, a turbulent Schmidt
+    // number not more than 0: said.
+    auto model = [](const QString& features) {
+        return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]}],
+            "physics": [{"type": "species", "tag": "tds", "features": [%1]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+            .arg(features)
+            .toUtf8();
+    };
+    const QString transport = QStringLiteral(R"({"type": "transport", "D": "1e-9[m^2/s]", "selection": {"all": true}})");
+    const Run loose = run(modelOf(model(transport)));
+    QVERIFY2(loose.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(loose.error));
+    const Run reacts = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "1e-3[1/s]*(1[mol/m^3] - tds.c)", "selection": {"all": true}})x"))));
+    QVERIFY2(reacts.error.isEmpty(), qPrintable(reacts.error));
+    QVERIFY2(near(at(reacts, QStringLiteral("tds.c"), {3, 1}), 1, 1e-6), qPrintable(QString::number(at(reacts, QStringLiteral("tds.c"), {3, 1}))));
+    const Run noFlow = run(modelOf(model(QStringLiteral(R"({"type": "transport", "D": "1e-9[m^2/s]", "velocity": "flow", "selection": {"all": true}},
+              {"type": "concentration", "selection": {"of": ["slab"], "side": "left"}})"))));
+    QVERIFY2(noFlow.error.contains(QStringLiteral("there is no laminar flow spf (enabled) to take its velocity from")), qPrintable(noFlow.error));
+    QByteArray json = turbulentDuct(false, 100, QStringLiteral("5"));
+    json.replace(R"({"of": ["duct"], "side": "top"}}]}])", R"({"of": ["duct"], "side": "top"}}]},
+          {"type": "species", "tag": "tds", "features": [
+            {"type": "transport", "D": "2e-5[m^2/s]", "velocity": "flow", "Sct": "0", "selection": {"all": true}},
+            {"type": "concentration", "selection": {"of": ["duct"], "side": "left"}}]}])");
+    const Run sct = run(modelOf(json));
+    QVERIFY2(sct.error.contains(QStringLiteral("its turbulent Schmidt number must be more than 0")), qPrintable(sct.error));
 }
 
 QTEST_GUILESS_MAIN(TestFemFlow)

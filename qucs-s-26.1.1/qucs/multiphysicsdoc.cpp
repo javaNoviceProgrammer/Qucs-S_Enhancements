@@ -3952,6 +3952,15 @@ void MultiphysicsDoc::addDefaultPlots(const QString& study)
             plot(g2, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".normq")}, {"colors", QStringLiteral("thermal")}});
             plot(g2, QStringLiteral("arrow"), {{"x", t + QStringLiteral(".qx")}, {"y", t + QStringLiteral(".qy")}, {"scaling", QStringLiteral("normalized")}});
             place(g2);
+        } else if (f.type == QLatin1String("species")) {
+            Node g = group(tr("Concentration (%1)").arg(t));
+            plot(g, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".c")}});
+            plot(g, QStringLiteral("contour"), {{"expression", t + QStringLiteral(".c")}, {"levels", 12}});
+            place(g);
+            Node g2 = group(tr("Total Flux (%1)").arg(t));
+            plot(g2, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".normtflux")}});
+            plot(g2, QStringLiteral("arrow"), {{"x", t + QStringLiteral(".tfluxx")}, {"y", t + QStringLiteral(".tfluxy")}, {"scaling", QStringLiteral("normalized")}});
+            place(g2);
         } else if (f.type == QLatin1String("solid")) {
             // Its stress and displacement, drawn where it has moved.
             const bool axi = sol->axisymmetric();

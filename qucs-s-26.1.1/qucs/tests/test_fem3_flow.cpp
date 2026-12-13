@@ -503,23 +503,41 @@ void TestFem3Flow::aLayerTooThinToResolve()
     // long: 0 in, 1 held at the outflow - a layer 0.1 mm thick, far thinner
     // than a prism. Streamline upwind keeps it at 0 to within a few prisms of
     // the layer (Galerkin's alone wiggles from end to end; the linear prisms
-    // dip 0.07 K two prisms short of it).
+    // dip 0.07 K two prisms short of it). Its ρCp 1, then water's 4e6, k
+    // with it: the same (its upwinding along ρCp u - along u alone, water's
+    // wiggled).
+    double first = std::nan("");
+    for (const auto& props : {std::pair<const char*, const char*>{"1e-4[W/(m*K)]", "1[J/(kg*K)]"},
+                              std::pair<const char*, const char*>{"400[W/(m*K)]", "4e6[J/(kg*K)]"}}) {
     Model m = model3d(0.05);
     addBox(m, QStringLiteral("bar"), 0, 0, 0, 1000, 100, 100);
     m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("50"));
     zDivisions(m, QStringLiteral("bar"), 2);
     const QString ht = addPhysics(m, QStringLiteral("heat"));
     addFeature(m, ht, QStringLiteral("heat/fluid"), QJsonObject{{QStringLiteral("all"), true}},
-               {{"source", "user"}, {"k", "1e-4[W/(m*K)]"}, {"rho", "1[kg/m^3]"}, {"Cp", "1[J/(kg*K)]"}, {"velocity", "user"}, {"ux", "1[m/s]"}});
+               {{"source", "user"}, {"k", props.first}, {"rho", "1[kg/m^3]"}, {"Cp", props.second}, {"velocity", "user"}, {"ux", "1[m/s]"}});
     addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(-0.01, -1, -1, 0.01, 101, 101), {{"T0", "0[K]"}});
     addFeature(m, ht, QStringLiteral("heat/temperature"), boxRule(999.99, -1, -1, 1000.01, 101, 101), {{"T0", "1[K]"}});
     const Solved sv = solve(m);
     QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
-    double upstream = 0;
-    for (double x = 10; x < 800; x += 13)
-        for (double y : {20.0, 50.0, 80.0}) upstream = std::max(upstream, std::abs(valueAt(sv.s(), QStringLiteral("ht.T"), x, y, 50)));
-    qInfo("a layer too thin in 3D: upstream within %.2e K", upstream);
+    double upstream = 0, lo = 1, hi = 0;
+    for (double x = 10; x < 990; x += 13)
+        for (double y : {20.0, 50.0, 80.0}) {
+            const double T = valueAt(sv.s(), QStringLiteral("ht.T"), x, y, 50);
+            lo = std::min(lo, T);
+            hi = std::max(hi, T);
+            if (x < 800) upstream = std::max(upstream, std::abs(T));
+        }
+    qInfo("a layer too thin in 3D: T from %.4f to %.4f K, upstream within %.2e K", lo, hi, upstream);
     QVERIFY2(upstream < 1e-3, qPrintable(QString::number(upstream)));
+    QVERIFY2(lo > -0.1 && hi < 1.02, qPrintable(QStringLiteral("%1 to %2").arg(lo).arg(hi)));
+    // The two the same field: T 50 mm short of the outflow.
+    const double near50 = valueAt(sv.s(), QStringLiteral("ht.T"), 950, 50, 50);
+    if (std::isnan(first))
+        first = near50;
+    else
+        QVERIFY2(std::abs(near50 - first) <= 1e-9 + 1e-6 * std::abs(first), qPrintable(says(near50, first)));
+    }
 }
 
 namespace {

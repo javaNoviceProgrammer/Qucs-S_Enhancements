@@ -163,6 +163,7 @@ QIcon glyph(const QString& icon)
     else if (icon == QLatin1String("es")) letters(QStringLiteral("es"), blue, true);
     else if (icon == QLatin1String("ec")) letters(QStringLiteral("ec"), orange, true);
     else if (icon == QLatin1String("ht")) letters(QStringLiteral("ht"), red, true);
+    else if (icon == QLatin1String("tds")) letters(QStringLiteral("tds"), green, true);
     else if (icon == QLatin1String("solid")) letters(QStringLiteral("sm"), dark ? QColor(90, 200, 200) : QColor(0, 121, 121), true);
     else if (icon == QLatin1String("flow")) letters(QStringLiteral("spf"), dark ? QColor(110, 170, 255) : QColor(20, 80, 200), true);
     else if (icon == QLatin1String("acpr")) letters(QStringLiteral("ac"), dark ? QColor(230, 160, 90) : QColor(170, 90, 10), true);

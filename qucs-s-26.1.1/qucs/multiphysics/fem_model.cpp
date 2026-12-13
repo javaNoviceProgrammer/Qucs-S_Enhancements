@@ -331,8 +331,8 @@ QList<NodeKind> makeKinds()
           shownIf(expr(QStringLiteral("thickness"), tr("Out-of-plane thickness"), QStringLiteral("m"), QStringLiteral("1[m]"),
                        tr("What a charge, a current, a power or a force of the 2D model is for: per this length out of the plane")),
                   QStringLiteral("space=2D"))},
-         {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
-          QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
+         {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("species"), QStringLiteral("solid"),
+          QStringLiteral("flow"), QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
           QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
           QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")},
          {}, true, true, QString(), tr("The model's 2D space: its geometry, materials, physics and mesh.")});
@@ -1290,6 +1290,78 @@ QList<NodeKind> makeKinds()
          {selectionProp(none), spatial(QStringLiteral("Qb"), tr("Heat source per area Qb"), QStringLiteral("W/m^2"), QStringLiteral("0"))},
          {}, {}, false, false, QStringLiteral("bhs"), tr("Heat made on a boundary: a thin heater.")});
 
+    // Transport of diluted species.
+    add({QStringLiteral("species"), tr("Transport of Diluted Species"), QStringLiteral("physics"), QStringLiteral("tds"), Level::Domain,
+         {selectionProp(),
+          choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")}, {tr("Linear"), tr("Quadratic")},
+                 QStringLiteral("2"))},
+         {QStringLiteral("species/transport"), QStringLiteral("species/init"), QStringLiteral("species/reaction"),
+          QStringLiteral("species/noflux"), QStringLiteral("species/concentration"), QStringLiteral("species/flux")},
+         {QStringLiteral("species/transport"), QStringLiteral("species/noflux"), QStringLiteral("species/init")}, false, false,
+         QStringLiteral("tds"),
+         tr("The concentration c of a species diluted in a solvent or a gas, diffusing and carried by a flow: ∂c/∂t + u·∇c - "
+            "∇·(D ∇c) = R (at steady state without its first term). Its reactions R of c, of other physics' fields - an "
+            "Arrhenius rate of ht.T. A boundary with no condition passes no diffusive flux - a wall, or where a flow carries "
+            "it out.")});
+    {
+        P flowTag;
+        flowTag.key = QStringLiteral("flow");
+        flowTag.label = tr("Laminar flow");
+        flowTag.kind = P::Physics;
+        flowTag.defaultValue = QJsonArray{QStringLiteral("spf")};
+        flowTag.tooltip = tr("The laminar flow whose velocity carries the species");
+        flowTag.showIf = QStringLiteral("velocity=flow");
+        add({QStringLiteral("species/transport"), tr("Transport Properties"), QStringLiteral("tds"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(), spatial(QStringLiteral("D"), tr("Diffusion coefficient D"), QStringLiteral("m^2/s"), QStringLiteral("1e-9[m^2/s]"),
+                                       tr("Of c, x and y and other physics' fields (a gas's some 1e-5 m²/s, a liquid's some 1e-9)")),
+              choice(QStringLiteral("velocity"), tr("Velocity"), {QStringLiteral("none"), QStringLiteral("flow"), QStringLiteral("user")},
+                     {tr("None (diffusion alone)"), tr("A laminar flow's"), tr("User defined")}, QStringLiteral("none")),
+              flowTag,
+              shownIf(spatial(QStringLiteral("Sct"), tr("Turbulent Schmidt number Sct"), QString(), QStringLiteral("0.7"),
+                              tr("A turbulent flow's (k-ε's): its eddies diffuse µt/(ρ Sct) (tds.Dt), and the law of the wall "
+                                 "takes it")),
+                      QStringLiteral("velocity=flow")),
+              shownIf(spatial(QStringLiteral("ux"), tr("Velocity ux"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user")),
+              shownIf(spatial(QStringLiteral("uy"), tr("Velocity uy"), QStringLiteral("m/s"), QStringLiteral("0[m/s]")), QStringLiteral("velocity=user"))},
+             {}, {}, false, false, QStringLiteral("tp"),
+             tr("The diffusive flux -D ∇c on its domains, and the velocity that carries c: a laminar flow's (or as given) - "
+                "streamline upwind stabilized (SUPG), so a flow fast against its diffusion stays smooth. A turbulent flow's "
+                "(k-ε) mean velocity, its eddies diffusing too, D + µt/(ρ Sct) (tds.Dt): on its walls tds.c its fluid's at δw, as "
+                "its velocity is, the wall's own beyond the law of the wall (Jayatilleke's of the Schmidt number ν/D for "
+                "the Prandtl number), km = uτ/c+ (tds.km) - a Concentration there held beyond it, a Flux's mass transfer "
+                "coefficient in series with it, a flux given there taken in.")});
+    }
+    add({QStringLiteral("species/init"), tr("Initial Values"), QStringLiteral("tds"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(), spatial(QStringLiteral("c0"), tr("Concentration c"), QStringLiteral("mol/m^3"), QStringLiteral("0[mol/m^3]"),
+                                   tr("Of x and y: where a study in time starts, and Newton's first guess"))},
+         {}, {}, false, false, QStringLiteral("init"), tr("The concentration at the start.")});
+    add({QStringLiteral("species/reaction"), tr("Reactions"), QStringLiteral("tds"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(none),
+          spatial(QStringLiteral("R"), tr("Rate R"), QStringLiteral("mol/(m^3*s)"), QStringLiteral("0[mol/(m^3*s)]"),
+                  tr("What is made (consumed: below nought) per volume and time - of tds.c too: a first-order one -k*tds.c, an "
+                     "Arrhenius one -A*exp(-Ea/(R_const*ht.T))*tds.c; one reading c solved by Newton's method"))},
+         {}, {}, false, false, QStringLiteral("reac"), tr("The species made or consumed on its domains; reactions on several add.")});
+    add({QStringLiteral("species/noflux"), tr("No Flux"), QStringLiteral("tds"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp()}, {}, {}, false, false, QStringLiteral("nflx"),
+         tr("No diffusive flux through the boundary: -n·(-D ∇c) = 0 - a wall, an outlet the flow carries c out by. Where no "
+            "other condition is.")});
+    add({QStringLiteral("species/concentration"), tr("Concentration"), QStringLiteral("tds"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none), spatial(QStringLiteral("c0"), tr("Concentration c0"), QStringLiteral("mol/m^3"), QStringLiteral("1[mol/m^3]"))},
+         {}, {}, false, false, QStringLiteral("conc"), tr("The concentration held: an inlet's, a surface a reaction keeps at nought.")});
+    add({QStringLiteral("species/flux"), tr("Flux"), QStringLiteral("tds"), QStringLiteral("boundaryfeature"), Level::Boundary,
+         {selectionProp(none),
+          choice(QStringLiteral("kind"), tr("Flux"), {QStringLiteral("general"), QStringLiteral("masstransfer")},
+                 {tr("General inward flux"), tr("Mass transfer: kc (cb - c)")}, QStringLiteral("general")),
+          shownIf(spatial(QStringLiteral("N0"), tr("Inward flux N0"), QStringLiteral("mol/(m^2*s)"), QStringLiteral("0[mol/(m^2*s)]")),
+                  QStringLiteral("kind=general")),
+          shownIf(spatial(QStringLiteral("kc"), tr("Mass transfer coefficient kc"), QStringLiteral("m/s"), QStringLiteral("1e-3[m/s]")),
+                  QStringLiteral("kind=masstransfer")),
+          shownIf(spatial(QStringLiteral("cb"), tr("Bulk concentration cb"), QStringLiteral("mol/m^3"), QStringLiteral("0[mol/m^3]")),
+                  QStringLiteral("kind=masstransfer"))},
+         {}, {}, false, false, QStringLiteral("flx"),
+         tr("A flux into the domain: given (mol/(m²s)), or exchanged with a bulk concentration beyond, kc (cb - c) - a surface "
+            "reaction's -k c as kc k, cb 0.")});
+
     // Solid mechanics.
     add({QStringLiteral("solid"), tr("Solid Mechanics"), QStringLiteral("physics"), QStringLiteral("solid"), Level::Domain,
          {selectionProp(),
@@ -1570,8 +1642,8 @@ QList<NodeKind> makeKinds()
             "on Taylor-Hood elements (the velocity quadratic, the pressure linear), by Newton's method; in the plane, about an "
             "axis, or in 3D (u, v, w) on prisms. Laminar unless its turbulence model is k-ε (in the plane and about an axis): "
             "air through a fan (a Reynolds number of 10⁴ and more) is turbulent, and the laminar flow there indicative. With "
-            "k-ε also spf.k, spf.ep and spf.mut; its p then p + 2ρk/3. Heat Transfer's Fluid takes its velocity, and with "
-            "k-ε its eddies' heat and its walls' wall functions.")});
+            "k-ε also spf.k, spf.ep and spf.mut; its p then p + 2ρk/3. Heat Transfer's Fluid and a diluted species' "
+            "Transport Properties take its velocity, and with k-ε its eddies' heat and species and its walls' wall functions.")});
     add({QStringLiteral("flow/fluid"), tr("Fluid Properties"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")),
@@ -5363,8 +5435,8 @@ QStringList childKinds(const Node& parent, unsigned space)
 
 QStringList physicsTypes()
 {
-    return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("solid"), QStringLiteral("flow"),
-            QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
+    return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("species"), QStringLiteral("solid"),
+            QStringLiteral("flow"), QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
             QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
             QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")};
 }

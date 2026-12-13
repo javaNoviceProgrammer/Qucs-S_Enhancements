@@ -899,7 +899,8 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                     for (int k = 0; k < 9; ++k) C[k] = c[std::size_t(k)].isConstant() ? c[std::size_t(k)].constant() : ev.eval(c[std::size_t(k)]);
                 if (massed && !cap.isConstant()) capv = ev.eval(cap);
                 // A fluid's: ∫ N_i ρCp u·∇N_j, streamline upwind (SUPG) - the
-                // test function N_i + τ u·∇N_i on what is not conduction, its
+                // test function N_i + τ ρCp u·∇N_i (along u alone it was ρCp
+                // times too weak: water's none) on what is not conduction, its
                 // capacity too, τ = h/(2 ρCp |u|) (coth Pe - 1/Pe), Pe = ρCp
                 // |u| h / 2k, h the prism's size along the flow (a quadratic
                 // one's half). (The residual's conduction left out: a
@@ -937,7 +938,7 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                             const double* gj = &grads[std::size_t(3 * j)];
                             const double ug = uq[0] * gj[0] + uq[1] * gj[1] + uq[2] * gj[2];
                             adv[std::size_t(j)] = rc * ug;
-                            P[std::size_t(j)] = tau * ug;
+                            P[std::size_t(j)] = tau * adv[std::size_t(j)];
                         }
                         for (int i = 0; i < per; ++i) {
                             for (int j = 0; j < per; ++j) {
