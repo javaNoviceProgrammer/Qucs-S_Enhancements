@@ -1426,6 +1426,84 @@ private slots:
         QVERIFY2(width, qPrintable(describe(v)));
     }
 
+    // One metal taking diagonals and a width rule of 3 µm, for the check's
+    // width test on a plane with 45° runs, drawn by hand.
+    static Problem widthAt45()
+    {
+        QJsonObject o = diagonalJson({"M1"}, 3, 2);
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.W.1"}, {"type", "width"}, {"layer", "M1"}, {"min", 3}}});
+        return problemOf(tech(o));
+    }
+
+    // Width findings of \a x checked alone, whose place lies in \a where.
+    static int widthFindingsIn(const Problem& p, const NetResult& x, const Box& where)
+    {
+        Result r;
+        r.nets = {x};
+        int n = 0;
+        for (const Finding& f : verify(p, r).findings) n += f.kind == QLatin1String("width") && where.contains(f.at);
+        return n;
+    }
+
+    void aNeckUnderTheRuleAt45IsFound()
+    {
+        // Two of a net's pads 6 µm across, 2 µm apart, joined by a neck 2 and
+        // 10 nm narrower than the rule (3 µm), on a plane with a 45° run (to
+        // the third pad): the neck is shorter than the rule, but no square
+        // of the rule's side fits in the neck, whatever play the check allows
+        // for rounding - found.
+        for (const Coord under : {2, 10}) {
+            Problem p = widthAt45();
+            pad(p, 0, 0, 0);
+            pad(p, 0, 8, 0);
+            pad(p, 0, 20, 12, 4);
+            p.nets = {net("n", at(p, 0, 0), at(p, 8, 0))};
+            p.nets[0].terminals.append(at(p, 20, 12));
+            const Coord ch = Coord(std::floor(3000 * (1 - std::numbers::sqrt2 / 2)));
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, {p.units(1), 0}, {p.units(7), 0}, p.units(3) - under, 0}, Run{0, {p.units(8), 0}, {p.units(20), p.units(12)}, 3000, ch, true, true}};
+            QVERIFY2(widthFindingsIn(p, x, Box{p.units(3), p.units(-2), p.units(5), p.units(2)}) == 1, qPrintable(QString::number(under)));
+        }
+    }
+
+    void aNarrowLWrappingAPadIsFound()
+    {
+        // Lines 1 µm wide round two sides of a pad 6 µm across, 1 µm from it,
+        // under a width rule of 3 µm, on a plane with a 45° run: the L is
+        // narrow from end to end. A square of the rule's side fits in the pad
+        // inside its bounds, but holds none of it - found.
+        Problem p = widthAt45();
+        pad(p, 0, 3, 3);
+        pad(p, 0, 30, 12, 4);
+        p.nets = {net("n", at(p, 3, 3), at(p, 30, 12))};
+        const Coord ch = Coord(std::floor(3000 * (1 - std::numbers::sqrt2 / 2)));
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {p.units(0.5), p.units(7.5)}, {p.units(7.5), p.units(7.5)}, p.units(1), 0}, Run{0, {p.units(7.5), p.units(7.5)}, {p.units(7.5), p.units(0.5)}, p.units(1), 0},
+                  Run{0, {p.units(18), 0}, {p.units(30), p.units(12)}, 3000, ch, true, true}};
+        QVERIFY(widthFindingsIn(p, x, Box{0, 0, p.units(8), p.units(8)}) >= 1);
+    }
+
+    void aFillBesideAChamferIsNoNarrowness()
+    {
+        // The fuzzer's seed 283 drawn by hand: a line 3 µm wide leaving a pad
+        // (73 - 77, 75 - 79) at 45°, and the fill squaring the pad's corner
+        // beside the line's chamfer (76.5 - 77, 74.378 - 75). A square of the
+        // rule's side inside the metal holds the fill: no width finding.
+        Problem p = widthAt45();
+        p.metal.append({rect(p, 73, 75, 77, 79), 0});
+        pad(p, 0, 74, 40, 3);
+        p.nets = {net("n", at(p, 75, 77), at(p, 74, 40))};
+        const Coord ch = Coord(std::floor(3000 * (1 - std::numbers::sqrt2 / 2)));
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {p.units(75), p.units(77)}, {p.units(75), p.units(75)}, 3000, ch}, Run{0, {p.units(75), p.units(75)}, {p.units(74), p.units(74)}, 3000, ch},
+                  Run{0, {p.units(74), p.units(74)}, {p.units(74), p.units(40)}, 3000, ch}};
+        x.fills = {{0, rect(p, 76.5, 74.378, 77, 75)}};
+        QCOMPARE(widthFindingsIn(p, x, Box{p.units(70), p.units(70), p.units(80), p.units(80)}), 0);
+    }
+
     void diagonalsOffChangeNothing()
     {
         // A technology that names no diagonals, and one that turns them off
