@@ -247,8 +247,8 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
 void clearEme2DCache();
 
 /// \a r as numbers (a 2D solution's field keeps them with each snapshot):
-/// its frequency, its port modes, S and the balance - not its cells, log
-/// or warnings.
+/// its frequency, its port modes, S, the balance and the power back (Rall)
+/// - not its cells, log or warnings.
 std::vector<double> emeResultNumbers(const EmeResult& r);
 /// emeResultNumbers() read back; false where they are not one's.
 bool emeResultOfNumbers(const std::vector<double>& numbers, EmeResult* r);
