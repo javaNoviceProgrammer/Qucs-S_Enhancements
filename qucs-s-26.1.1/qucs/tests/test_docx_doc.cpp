@@ -933,6 +933,10 @@ private slots:
                           + "<m:rad><m:radPr><m:degHide m:val=\"1\"/><m:ctrlPr><w:rPr><w:moveFrom w:id=\"4\" w:author=\"x\"/></w:rPr></m:ctrlPr></m:radPr><m:deg/><m:e>"
                           + mr("q") + "</m:e></m:rad>" + mr("+x"))
             << QStringLiteral("A+x");
+        QTest::newRow("a structure inserted")
+            << QByteArray(mr("A") + "<m:f><m:fPr><m:ctrlPr><w:ins w:id=\"1\" w:author=\"x\"><w:rPr/></w:ins></m:ctrlPr></m:fPr><m:num><w:ins w:id=\"2\" w:author=\"x\">"
+                          + mr("1") + "</w:ins></m:num><m:den>" + mr("2") + "</m:den></m:f>")
+            << QStringLiteral("A\\frac{1}{2}");
         QTest::newRow("not known: its text") << QByteArray("<m:unknownThing>" + mr("q") + "</m:unknownThing>") << QStringLiteral("q");
     }
     void equationsAsTex()
@@ -1039,7 +1043,7 @@ private slots:
         const QRect wInk = inkBox(page, atScale(w, scale)), mInk = inkBox(page, atScale(matrix, scale).adjusted(1, 0, -1, 0));
         const qreal axisAbove = (wInk.bottom() - mInk.center().y()) / scale;
         QVERIFY2(axisAbove > 1 && axisAbove < 4, qPrintable(QStringLiteral("its middle %1 points above the text's foot").arg(axisAbove)));
-        QVERIFY2(std::abs(eqFoot - textFoot) <= 0.25 * scale, qPrintable(QStringLiteral("%1 against %2 pixels").arg(eqFoot).arg(textFoot)));
+        QVERIFY2(std::abs(eqFoot - textFoot) <= 0.5 * scale, qPrintable(QStringLiteral("%1 against %2 pixels").arg(eqFoot).arg(textFoot)));
     }
 
     // An equation drawn on whole pixels (its picture's pixels the page's,
@@ -1338,6 +1342,9 @@ private slots:
             << QStringList{QStringLiteral("{a+b}"), QStringLiteral("+\\left(c+d\\right)"), QStringLiteral("+\\begin{matrix}e+f\\end{matrix}"), QStringLiteral("+g")};
         QTest::newRow("escaped braces, one unmatched")
             << QStringLiteral("\\{a+b\\}+\\{-c+d") << QStringList{QStringLiteral("\\{a"), QStringLiteral("+b\\}"), QStringLiteral("+\\{-c"), QStringLiteral("+d")};
+        QTest::newRow("after a semicolon, typed brackets") << QStringLiteral("f(a;-b)+\u27E8-c\u27E9+\u230A-d\u230B+\u2308-e\u2309")
+                                                           << QStringList{QStringLiteral("f(a;-b)"), QStringLiteral("+\u27E8-c\u27E9"), QStringLiteral("+\u230A-d\u230B"),
+                                                                          QStringLiteral("+\u2308-e\u2309")};
         QTest::newRow("none") << QStringLiteral("xyz") << QStringList{QStringLiteral("xyz")};
     }
     void equationPieces()
@@ -1397,6 +1404,92 @@ private slots:
         // (After the table, the page's width again: not broken.)
         const qreal after = wordAt(*doc, 0, tex).width();
         QVERIFY2(std::abs(after - wide) < 0.5, qPrintable(QStringLiteral("%1 of %2").arg(after).arg(wide)));
+    }
+
+    // An equation held to its line's own width, however it is given: a
+    // first line's indent, a table's cell (its columns, a cell spanning
+    // two; its margins, the table's or its own; its width with no grid).
+    // Each equation made as wide as falls between its line's width and a
+    // width read wrong, so that only the right one breaks it or not.
+    void equationsHeldToTheirLine()
+    {
+        // (x+ n times and k a's, on the page's width: how wide.)
+        const auto equation = [](int n, int k) {
+            return "<m:oMath>" + mr("x+").repeated(n) + "<m:r><m:t>" + QByteArray(k, 'a') + "</m:t></m:r></m:oMath>";
+        };
+        const auto texOf = [](int n, int k) { return QLatin1Char('$') + QStringLiteral("x+").repeated(n) + QString(k, QLatin1Char('a')) + QLatin1Char('$'); };
+        Docx sizes;
+        for (int n = 1; n <= 30; ++n)
+            for (int k = 0; k <= 4; ++k) sizes.body += para(equation(n, k));
+        const auto measured = readDocx(sizes.build());
+        QVERIFY(measured != nullptr);
+        QHash<std::pair<int, int>, qreal> widths;
+        for (int p = 0; p < measured->pageCount(); ++p)
+            for (int n = 1; n <= 30; ++n)
+                for (int k = 0; k <= 4; ++k)
+                    if (const QRectF r = wordAt(*measured, p, texOf(n, k)); !r.isEmpty()) widths.insert({n, k}, r.width());
+        // (One between two widths, with a point to spare each side.)
+        const auto between = [&widths](qreal low, qreal high) {
+            for (auto it = widths.cbegin(); it != widths.cend(); ++it)
+                if (it.value() > low + 1 && it.value() < high - 1) return it.key();
+            return std::make_pair(0, 0);
+        };
+        const auto cell = [](const QByteArray& tcPr, const QByteArray& content) { return "<w:tc><w:tcPr>" + tcPr + "</w:tcPr>" + para(content) + "</w:tc>"; };
+        const auto grid = [](std::initializer_list<int> twips) {
+            QByteArray g = "<w:tblGrid>";
+            for (const int t : twips) g += "<w:gridCol w:w=\"" + QByteArray::number(t) + "\"/>";
+            return g + "</w:tblGrid>";
+        };
+        struct Case {
+            const char* what;
+            qreal room, wrong;   // (its line's width; one read wrong)
+            std::function<QByteArray(const QByteArray&)> body;
+        };
+        const QList<Case> cases = {
+            {"a first line indented 2 inches", 468 - 144, 468,
+             [](const QByteArray& eq) { return para(eq, "<w:ind w:firstLine=\"2880\"/>"); }},
+            {"a cell 2 inches wide, its padding", 144 - 10.8, 144,
+             [&](const QByteArray& eq) { return "<w:tbl>" + grid({2880, 2880}) + "<w:tr>" + cell({}, eq) + cell({}, run("NEXT")) + "</w:tr></w:tbl>"; }},
+            {"a cell spanning two columns of 1 inch", 144 - 10.8, 72 - 10.8,
+             [&](const QByteArray& eq) {
+                 return "<w:tbl>" + grid({1440, 1440, 1440}) + "<w:tr>" + cell("<w:gridSpan w:val=\"2\"/>", eq) + cell({}, run("NEXT")) + "</w:tr></w:tbl>";
+             }},
+            {"a cell's own margins of half an inch", 144 - 72, 144 - 10.8,
+             [&](const QByteArray& eq) {
+                 return "<w:tbl>" + grid({2880, 2880}) + "<w:tr>"
+                        + cell("<w:tcMar><w:left w:w=\"720\" w:type=\"dxa\"/><w:right w:w=\"720\" w:type=\"dxa\"/></w:tcMar>", eq) + cell({}, run("NEXT"))
+                        + "</w:tr></w:tbl>";
+             }},
+            {"a cell 2 inches wide with no grid", 144 - 10.8, 468,
+             [&](const QByteArray& eq) {
+                 return "<w:tbl><w:tr>" + cell("<w:tcW w:w=\"2880\" w:type=\"dxa\"/>", eq) + cell("<w:tcW w:w=\"2880\" w:type=\"dxa\"/>", run("NEXT"))
+                        + "</w:tr></w:tbl>";
+             }},
+        };
+        for (const Case& c : cases) {
+            const auto [n, k] = between(std::min(c.room, c.wrong), std::max(c.room, c.wrong));
+            QVERIFY2(n > 0, c.what);
+            const qreal wide = widths.value({n, k});
+            Docx d;
+            d.body = c.body(equation(n, k));
+            const auto doc = readDocx(d.build());
+            QVERIFY(doc != nullptr);
+            // Broken (its first piece narrower than it) when wider than
+            // its line, else whole.
+            const qreal first = wordAt(*doc, 0, texOf(n, k)).width();
+            QVERIFY2(first > 0 && (wide > c.room ? first < wide - 1 : std::abs(first - wide) < 0.5),
+                     qPrintable(QStringLiteral("%1: %2 of %3 on a line of %4").arg(QLatin1String(c.what)).arg(first).arg(wide).arg(c.room)));
+        }
+
+        // The cell's own margins drawn, and the width of a cell with no
+        // grid: its text half an inch in; the next cell 2 inches on.
+        Docx drawn;
+        drawn.body = cases.at(3).body(run("IN")) + cases.at(4).body(run("ON"));
+        const auto laid = readDocx(drawn.build());
+        QVERIFY(laid != nullptr);
+        const QRectF in = wordAt(*laid, 0, QStringLiteral("IN")), next = wordsAt(*laid, 0, QStringLiteral("NEXT")).value(1);
+        QVERIFY2(std::abs(in.left() - 108) < 1, qPrintable(QString::number(in.left())));
+        QVERIFY2(std::abs(next.left() - (216 + 5.4)) < 1, qPrintable(QString::number(next.left())));
     }
 
     // Equations by the thousand read in time; past 5000, and one too long

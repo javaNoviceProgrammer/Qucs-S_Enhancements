@@ -1253,8 +1253,6 @@ private slots:
         QVERIFY2(darkest < 100, qPrintable(QString::number(darkest)));
     }
 
-    // Math is typeset at the screen's pixels and drawn on whole ones, a
-    // pixel of it to each (the rendering's was typeset at one to a point,
     // Math in a line of text on its baseline: an x in it sits as the text's
     // x does, at sizes in points and in pixels; a matrix of twelve rows on
     // its middle (the math axis, a little above the baseline). (Set in the
@@ -1328,6 +1326,8 @@ private slots:
         QVERIFY2(top >= 0 && above > 0.1 && above < 0.4, qPrintable(QStringLiteral("its middle %1 em above the text's foot").arg(above)));
     }
 
+    // Math is typeset at the screen's pixels and drawn on whole ones, a
+    // pixel of it to each (the rendering's was typeset at one to a point,
     // scaled up on a Retina screen; and drawn at a fraction of a pixel,
     // blended with its neighbours: blurred). GitHub's math blocks and bare
     // equation environments are typeset; \\( written for MathJax too.
