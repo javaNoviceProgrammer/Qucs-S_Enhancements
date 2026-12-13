@@ -25,6 +25,7 @@
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 
@@ -250,6 +251,19 @@ int inked(const QImage& image, const QRect& region)
     return n;
 }
 
+/// A build with the address sanitizer: everything some times slower.
+bool sanitized()
+{
+#if defined(__SANITIZE_ADDRESS__)
+    return true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    return true;
+#endif
+#endif
+    return false;
+}
+
 std::shared_ptr<docx::Document> readDocx(const QByteArray& bytes, QString* error = nullptr)
 {
     return docx::Document::read(bytes, error);
@@ -421,11 +435,12 @@ private slots:
             return para(text, "<w:numPr><w:ilvl w:val=\"" + QByteArray::number(level) + "\"/><w:numId w:val=\"" + QByteArray::number(num) + "\"/></w:numPr>");
         };
         d.body = item("First", 1, 0) + item("Second", 1, 0) + item("Inner", 1, 1) + item("Inner2", 1, 1) + item("Deep", 1, 2) + item("Third", 1, 0)
-                 + item("Dot", 2, 0) + item("Seventh", 3, 0);
+                 + item("Again", 1, 1) + item("Dot", 2, 0) + item("Seventh", 3, 0);
         const auto doc = readDocx(d.build());
         QVERIFY(doc != nullptr);
         const QString text = doc->pageText(0);
-        for (const char* line : {"1.\tFirst", "2.\tSecond", "a)\tInner", "b)\tInner2", "2.b.I\tDeep", "3.\tThird", "•\tDot", "7.\tSeventh"})
+        // (A level within starts over after an item of the level above.)
+        for (const char* line : {"1.\tFirst", "2.\tSecond", "a)\tInner", "b)\tInner2", "2.b.I\tDeep", "3.\tThird", "a)\tAgain", "•\tDot", "7.\tSeventh"})
             QVERIFY2(text.contains(QString::fromUtf8(line)), qPrintable(QString::fromUtf8(line) + QLatin1String(" in ") + text));
         // The text at the indent (half an inch in, past the page's inch),
         // the label a quarter of an inch before it.
@@ -487,6 +502,138 @@ private slots:
         int across = 0;
         for (int dx = -2; dx <= 2; ++dx) across += inked(page, QRect(x + dx, qRound((wide.top() + 2) * 2), 1, qRound((wide.height() - 4) * 2)));
         QCOMPARE(across, 0);
+    }
+
+    // How Word lays a page out, rule by rule: a heading by its outline
+    // level; the space after a paragraph and the next one's before added
+    // up, none between paragraphs of one style that say so; tab stops from
+    // the margin, not the indent; a cell merged down three rows; a picture
+    // fitted to the text's height; margins wider than the page squeezed;
+    // notes after the last section's text.
+    void layoutRulesHold()
+    {
+        Docx d;
+        d.styles = QByteArray(kStyles) + "<w:style w:type=\"paragraph\" w:styleId=\"Ctx\"><w:name w:val=\"Ctx\"/><w:basedOn w:val=\"Normal\"/>"
+                                         "<w:pPr><w:contextualSpacing/><w:spacing w:before=\"240\" w:after=\"480\"/></w:pPr></w:style>";
+        const auto cell = [](const QString& text, const QByteArray& tcPr = QByteArray()) {
+            return "<w:tc><w:tcPr><w:tcW w:w=\"2880\" w:type=\"dxa\"/>" + tcPr + "</w:tcPr>" + para(text) + "</w:tc>";
+        };
+        const QByteArray down = "<w:vMerge/>";
+        d.body = para("Outlined", "<w:outlineLvl w:val=\"2\"/>") + para("Gamma") + para("Delta") + para("Alpha", "<w:spacing w:after=\"480\"/>")
+                 + para("Beta", "<w:spacing w:before=\"240\"/>") + para("Eta", "<w:pStyle w:val=\"Ctx\"/>") + para("Theta", "<w:pStyle w:val=\"Ctx\"/>")
+                 + para("Iota")
+                 + para(run("a") + "<w:r><w:tab/></w:r>" + run("Tabbed"), "<w:ind w:left=\"1440\"/><w:tabs><w:tab w:val=\"left\" w:pos=\"2880\"/></w:tabs>")
+                 + "<w:tbl><w:tblPr><w:tblStyle w:val=\"Grid\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2880\"/><w:gridCol w:w=\"2880\"/></w:tblGrid>"
+                   "<w:tr>" + cell("Top") + cell("Tall", "<w:vMerge w:val=\"restart\"/><w:vAlign w:val=\"bottom\"/>") + "</w:tr>"
+                   "<w:tr>" + cell("Mid") + cell("", down) + "</w:tr><w:tr>" + cell("Low") + cell("", down) + "</w:tr>"
+                   "<w:tr>" + cell("Under") + cell("Next") + "</w:tr></w:tbl>"
+                 + para(pictureRun("rIdP1", 100, 2000, "A tall one"), "<w:pageBreakBefore/>");
+        d.rels = rel("rIdP1", "image", "media/image1.png");
+        d.extra << zip::Entry{QStringLiteral("word/media/image1.png"), png(Qt::red, QSize(10, 200))};
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        QCOMPARE(doc->pageCount(), 2);
+        // A paragraph of outline level 2 (from 0): a heading of level 3.
+        QCOMPARE(doc->headings().size(), 1);
+        QCOMPARE(doc->headings().at(0).text, QStringLiteral("Outlined"));
+        QCOMPARE(doc->headings().at(0).level, 3);
+        // One line to the next with no space between them; 24 points after
+        // and 12 before: 36 more; Ctx's 12 before and 24 after: none
+        // between two of them, 24 (Theta's after) to the next of another.
+        const auto top = [&doc](const char* w) { return wordAt(*doc, 0, QLatin1String(w)).top(); };
+        const qreal line = top("Delta") - top("Gamma");
+        QVERIFY2(line > 10 && line < 16, qPrintable(QString::number(line)));
+        QVERIFY2(std::abs(top("Beta") - top("Alpha") - line - 36) < 1, qPrintable(QString::number(top("Beta") - top("Alpha") - line)));
+        QVERIFY2(std::abs(top("Theta") - top("Eta") - line) < 1, qPrintable(QString::number(top("Theta") - top("Eta") - line)));
+        QVERIFY2(std::abs(top("Iota") - top("Theta") - line - 24) < 1, qPrintable(QString::number(top("Iota") - top("Theta") - line)));
+        // A tab stop at two inches from the margin, in a paragraph indented
+        // one: there, not two inches past the indent.
+        const qreal tabbed = wordAt(*doc, 0, QStringLiteral("Tabbed")).left();
+        QVERIFY2(std::abs(tabbed - (72 + 144)) < 1.5, qPrintable(QString::number(tabbed)));
+        // Merged down three rows, its text at the foot: level with the
+        // third row's.
+        const QRectF tall = wordAt(*doc, 0, QStringLiteral("Tall"));
+        QVERIFY2(std::abs(tall.top() - top("Low")) < 1.5, qPrintable(QStringLiteral("%1 %2 %3").arg(tall.top()).arg(top("Mid")).arg(top("Low"))));
+        QVERIFY2(std::abs(top("Next") - top("Under")) < 1.5 && top("Under") > top("Low") + 5, qPrintable(QString::number(top("Next"))));
+        // 100 x 2000 points: fitted to the 648 points of text's height.
+        QRectF picture;
+        for (const docx::PagePart& part : doc->parts(1))
+            if (part.kind == docx::PagePart::Picture) picture = part.outline.boundingRect();
+        QVERIFY2(std::abs(picture.height() - 648) < 2 && std::abs(picture.width() - 32.4) < 1,
+                 qPrintable(QStringLiteral("%1 x %2").arg(picture.width()).arg(picture.height())));
+
+        // Margins of 400 points on a 612 x 792 page: squeezed to leave the
+        // text 18 points each way, in their proportion.
+        Docx squeezed;
+        squeezed.body = para("I");
+        squeezed.lastSection = sectPr(612, 792, 400);
+        const auto narrow = readDocx(squeezed.build());
+        QVERIFY(narrow != nullptr);
+        const QRectF word = wordAt(*narrow, 0, QStringLiteral("I"));
+        QVERIFY2(std::abs(word.left() - 400 * 594.0 / 800) < 1.5 && std::abs(word.top() - 400 * 774.0 / 800) < 1.5,
+                 qPrintable(QStringLiteral("%1 %2").arg(word.left()).arg(word.top())));
+
+        // A note referred to in the first of two sections: after the last
+        // one's text.
+        Docx noted;
+        noted.body = para(run("Noted") + "<w:r><w:footnoteReference w:id=\"2\"/></w:r>") + para(run("First section ends."), sectPr())
+                     + para("Second section.");
+        noted.rels = rel("rIdFn", "footnotes", "footnotes.xml");
+        noted.extra << zip::Entry{QStringLiteral("word/footnotes.xml"),
+                                  "<?xml version=\"1.0\"?><w:footnotes " + QByteArray(kNs) + "><w:footnote w:id=\"2\">" + para(run("The note's text."))
+                                      + "</w:footnote></w:footnotes>"};
+        const auto notes = readDocx(noted.build());
+        QVERIFY(notes != nullptr);
+        QCOMPARE(notes->pageCount(), 2);
+        QVERIFY2(!notes->pageText(0).contains("note's text"), qPrintable(notes->pageText(0)));
+        const QString last = notes->pageText(1);
+        QVERIFY2(last.indexOf("The note's text.") > last.indexOf("Second section."), qPrintable(last));
+    }
+
+    // Headers on even pages their own where the settings say so; a page's
+    // number and the count of pages in fields with and without a result,
+    // drawn as the same text written out is.
+    void evenHeadersAndFields()
+    {
+        const auto build = [](const QByteArray& footer) {
+            Docx d;
+            d.settings = "<w:evenAndOddHeaders/>";
+            d.body = para("One") + para(run("Two"), "<w:pageBreakBefore/>") + para(run("Three"), "<w:pageBreakBefore/>");
+            d.lastSection = sectPr(612, 792, 72,
+                                   "<w:headerReference w:type=\"default\" r:id=\"rIdH1\"/><w:headerReference w:type=\"even\" r:id=\"rIdH2\"/>"
+                                   "<w:footerReference w:type=\"default\" r:id=\"rIdF1\"/><w:footerReference w:type=\"even\" r:id=\"rIdF1\"/>");
+            d.rels = rel("rIdH1", "header", "header1.xml") + rel("rIdH2", "header", "header2.xml") + rel("rIdF1", "footer", "footer1.xml");
+            d.extra << zip::Entry{QStringLiteral("word/header1.xml"), headerPart("hdr", para("ODD PAGES HAVE THIS LONG HEADER"))};
+            d.extra << zip::Entry{QStringLiteral("word/header2.xml"), headerPart("hdr", para("E"))};
+            d.extra << zip::Entry{QStringLiteral("word/footer1.xml"), headerPart("ftr", para(footer))};
+            return readDocx(d.build());
+        };
+        const QByteArray fields = run("Page ")
+                                  + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>"
+                                    "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+                                  + run(" of ") + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r>"
+                                                  "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        const auto doc = build(fields);
+        QVERIFY(doc != nullptr);
+        QCOMPARE(doc->pageCount(), 3);
+        const QRect head(72 * 2, 36 * 2, 468 * 2, 30 * 2);
+        const QRect foot(0, (792 - 36 - 20) * 2, 612 * 2, 20 * 2);
+        QList<QImage> pages;
+        for (int p = 0; p < 3; ++p) pages << doc->render(p, 2.0);
+        // Pages 1 and 3 the long header, page 2 the short one.
+        QVERIFY2(inked(pages.at(0), head) > 3 * inked(pages.at(1), head) && inked(pages.at(1), head) > 0,
+                 qPrintable(QStringLiteral("%1 %2").arg(inked(pages.at(0), head)).arg(inked(pages.at(1), head))));
+        QCOMPARE(inked(pages.at(2), head), inked(pages.at(0), head));
+        // Each footer as "Page n of 3" written out.
+        for (int p = 0; p < 3; ++p) {
+            const auto written = build(run(QStringLiteral("Page %1 of 3").arg(p + 1)));
+            QVERIFY(written != nullptr);
+            const QImage want = written->render(p, 2.0).copy(foot), got = pages.at(p).copy(foot);
+            int differ = 0;
+            for (int y = 0; y < foot.height(); ++y)
+                for (int x = 0; x < foot.width(); ++x) differ += near(want.pixelColor(x, y), got.pixelColor(x, y), 24) ? 0 : 1;
+            QVERIFY2(inked(want, want.rect()) > 100 && differ < 20, qPrintable(QStringLiteral("page %1: %2 pixels differ").arg(p + 1).arg(differ)));
+        }
     }
 
     // Page breaks, sections of their own page size and margins, a page full
@@ -784,6 +931,149 @@ private slots:
         QVERIFY2(clock.elapsed() < 120000, qPrintable(QString::number(clock.elapsed())));
         QVERIFY(doc->pageCount() > 100);
         QVERIFY(!doc->render(doc->pageCount() - 1, 1.0).isNull());
+    }
+
+    // Small files that ask for much - alternatives by the hundred
+    // thousand, rows with no cells, tables by the ten thousand, sections
+    // by the ten thousand naming the same headers, a style's many tab
+    // stops for every paragraph, a note referred to again and again in
+    // one run - each read in seconds, not minutes. (Each took from 18 s
+    // to minutes, or 6 GB, read as it came.)
+    void smallFilesReadInReason_data()
+    {
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::addColumn<QString>("said");   // in notShown, if anything
+        QTest::addColumn<QString>("text");   // on the last page
+        {
+            Docx d;
+            QByteArray runs;
+            for (int i = 0; i < 200000; ++i) runs += "<mc:AlternateContent><mc:Fallback><w:r><w:t>x</w:t></w:r></mc:Fallback></mc:AlternateContent>";
+            d.body = para(runs + run("Last"));
+            QTest::newRow("alternatives") << d.build() << QString() << QStringLiteral("Last");
+        }
+        {
+            Docx d;
+            QByteArray grid;
+            for (int c = 0; c < 63; ++c) grid += "<w:gridCol w:w=\"100\"/>";
+            QByteArray rows;
+            for (int r = 0; r < 4000; ++r) rows += "<w:tr/>";
+            d.body = "<w:tbl><w:tblGrid>" + grid + "</w:tblGrid>" + rows + "</w:tbl>" + para("After the table.");
+            QTest::newRow("empty rows") << d.build() << QStringLiteral("the rows of a table past") << QStringLiteral("After the table.");
+            // As many under the cap, table after table.
+            Docx many;
+            rows.clear();
+            for (int r = 0; r < 158; ++r) rows += "<w:tr/>";
+            for (int t = 0; t < 40; ++t) many.body += "<w:tbl><w:tblGrid>" + grid + "</w:tblGrid>" + rows + "</w:tbl>";
+            many.body += para("After the tables.");
+            QTest::newRow("tables of empty rows") << many.build() << QStringLiteral("cells in all") << QStringLiteral("After the tables.");
+        }
+        {
+            Docx d;
+            for (int t = 0; t < 20000; ++t)
+                d.body += "<w:tbl><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc>" + para(QStringLiteral("Cell %1").arg(t + 1)) + "</w:tc></w:tr></w:tbl>";
+            QTest::newRow("tables") << d.build() << QStringLiteral("tables past") << QStringLiteral("Cell 20000");
+        }
+        {
+            Docx d;
+            const QByteArray refs = "<w:headerReference w:type=\"default\" r:id=\"rIdH\"/><w:headerReference w:type=\"first\" r:id=\"rIdH\"/>"
+                                    "<w:headerReference w:type=\"even\" r:id=\"rIdH\"/><w:footerReference w:type=\"default\" r:id=\"rIdF\"/>"
+                                    "<w:footerReference w:type=\"first\" r:id=\"rIdF\"/><w:footerReference w:type=\"even\" r:id=\"rIdF\"/>";
+            for (int i = 0; i < 40000; ++i) d.body += para(QStringLiteral("Section %1").arg(i + 1), "<w:sectPr>" + refs + "</w:sectPr>");
+            d.body += para("The end.");
+            d.rels = rel("rIdH", "header", "header1.xml") + rel("rIdF", "footer", "footer1.xml");
+            // (Headers of 50 paragraphs: read for every section, more
+            // paragraphs than are read in all.)
+            QByteArray head;
+            for (int i = 0; i < 50; ++i) head += para("Head");
+            d.extra << zip::Entry{QStringLiteral("word/header1.xml"), headerPart("hdr", head)};
+            d.extra << zip::Entry{QStringLiteral("word/footer1.xml"), headerPart("ftr", para("Foot"))};
+            QTest::newRow("sections") << d.build() << QStringLiteral("sections past") << QStringLiteral("The end.");
+        }
+        {
+            Docx d;
+            QByteArray tabs;
+            for (int t = 0; t < 1000; ++t) tabs += "<w:tab w:val=\"left\" w:pos=\"" + QByteArray::number(100 + t * 9) + "\"/>";
+            d.styles = QByteArray(kStyles) + "<w:style w:type=\"paragraph\" w:styleId=\"Tabbed\"><w:name w:val=\"Tabbed\"/><w:basedOn w:val=\"Normal\"/>"
+                                             "<w:pPr><w:tabs>" + tabs + "</w:tabs></w:pPr></w:style>";
+            for (int i = 0; i < 100000; ++i) d.body += para("a", "<w:pStyle w:val=\"Tabbed\"/>");
+            d.body += para("Tabbed to the end.", "<w:pStyle w:val=\"Tabbed\"/>");
+            QTest::newRow("tab stops") << d.build() << QString() << QStringLiteral("Tabbed to the end.");
+        }
+        {
+            Docx d;
+            QByteArray refs;
+            for (int i = 0; i < 20000; ++i) refs += "<w:footnoteReference w:id=\"2\"/>";
+            d.body = para(run("Noted") + "<w:r>" + refs + "</w:r>");
+            d.rels = rel("rIdFn", "footnotes", "footnotes.xml");
+            d.extra << zip::Entry{QStringLiteral("word/footnotes.xml"),
+                                  "<?xml version=\"1.0\"?><w:footnotes " + QByteArray(kNs) + "><w:footnote w:id=\"2\">" + para(run("The note.")) + "</w:footnote></w:footnotes>"};
+            QTest::newRow("note references") << d.build() << QStringLiteral("footnotes") << QStringLiteral("The note.");
+        }
+    }
+    void smallFilesReadInReason()
+    {
+        QFETCH(QByteArray, bytes);
+        QFETCH(QString, said);
+        QFETCH(QString, text);
+        QVERIFY2(bytes.size() < 400 * 1024, qPrintable(QString::number(bytes.size())));
+        QElapsedTimer clock;
+        clock.start();
+        QString why;
+        const auto doc = readDocx(bytes, &why);
+        const qint64 took = clock.elapsed();
+        QVERIFY2(doc != nullptr, qPrintable(why));
+        QVERIFY2(took < (sanitized() ? 40000 : 6000), qPrintable(QStringLiteral("%1 ms").arg(took)));
+        if (!said.isEmpty()) QVERIFY2(doc->notShown().join(QLatin1Char(' ')).contains(said), qPrintable(doc->notShown().join(QLatin1Char(' '))));
+        QVERIFY2(doc->pageText(doc->pageCount() - 1).contains(text), qPrintable(doc->pageText(doc->pageCount() - 1).left(400)));
+        QVERIFY(!doc->render(doc->pageCount() - 1, 0.5).isNull());
+    }
+
+    // The reader's own limits, each reached: the elements of a part read,
+    // the characters laid out, the bytes of pictures decoded - the rest
+    // left out, and said.
+    void readerLimitsHold_data()
+    {
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("past");   // text not read
+        {
+            Docx d;
+            d.body.reserve(2'600'000 * 6 + 100);
+            for (int i = 0; i < 2'600'000; ++i) d.body += "<w:x/>";
+            d.body += para("Past the cut.");
+            QTest::newRow("elements") << d.build() << QStringLiteral("first 2.5 million elements") << QStringLiteral("Past the cut.");
+        }
+        {
+            Docx d;
+            const QString words = QStringLiteral("xxxxxxxxx ").repeated(100);
+            for (int i = 0; i < 3100; ++i) d.body += para(words);
+            d.body += para("Past the cut.");
+            QTest::newRow("characters") << d.build() << QStringLiteral("3 million characters") << QStringLiteral("Past the cut.");
+        }
+        {
+            // Nine pictures of 4096 x 4096 pixels decoded, 64 MB each.
+            Docx d;
+            for (int i = 0; i < 9; ++i) d.body += para(pictureRun("rIdP1", 1024 - i * 0.25, 1024 - i * 0.25, "Big"));
+            d.lastSection = sectPr(1100, 1100, 36);
+            d.rels = rel("rIdP1", "image", "media/image1.png");
+            d.extra << zip::Entry{QStringLiteral("word/media/image1.png"), png(Qt::red, QSize(4097, 4097))};
+            QTest::newRow("pictures") << d.build() << QStringLiteral("pictures past 512 MB") << QString();
+        }
+    }
+    void readerLimitsHold()
+    {
+        QFETCH(QByteArray, bytes);
+        QFETCH(QString, said);
+        QFETCH(QString, past);
+        QElapsedTimer clock;
+        clock.start();
+        QString why;
+        const auto doc = readDocx(bytes, &why);
+        QVERIFY2(doc != nullptr, qPrintable(why));
+        QVERIFY2(doc->notShown().join(QLatin1Char(' ')).contains(said), qPrintable(doc->notShown().join(QLatin1Char(' '))));
+        if (!past.isEmpty())
+            for (int p = 0; p < doc->pageCount(); ++p) QVERIFY2(!doc->pageText(p).contains(past), qPrintable(QString::number(p)));
+        QVERIFY2(clock.elapsed() < (sanitized() ? 120000 : 20000), qPrintable(QStringLiteral("%1 ms").arg(clock.elapsed())));
     }
 
     // A part of a page drawn is that part of the page drawn whole.
@@ -1125,7 +1415,10 @@ private slots:
         o = json(call("export_image", {{"path", file}, {"save_as", "part.jpg"}, {"pages", "1-2"}, {"scale", 1}, {"colours", "grayscale"}}));
         QCOMPARE(o.value("written").toArray().size(), 2);
         QVERIFY(QFileInfo::exists(dir.filePath("workspace/part-1.jpg")) && QFileInfo::exists(dir.filePath("workspace/part-2.jpg")));
-        QCOMPARE(QImage(dir.filePath("workspace/part-2.jpg")).width(), 612);
+        const QImage grey(dir.filePath("workspace/part-2.jpg"));
+        QCOMPARE(grey.width(), 612);
+        QVERIFY(grey.allGray());   // (the red picture on it too)
+        QVERIFY(!QImage(dir.filePath("workspace/page.png")).allGray());
         o = json(call("export_image", {{"path", file}, {"save_as", "all.pdf"}}));
         QCOMPARE(o.value("pages").toArray().size(), 3);
         const QByteArray pdfBytes = readFile(dir.filePath("workspace/all.pdf"));
@@ -1146,6 +1439,92 @@ private slots:
         o = json(call("export_image", {{"path", "claude.docx"}, {"save_as", "closed.png"}, {"pages", 3}}));
         QVERIFY(QFileInfo::exists(dir.filePath("workspace/closed.png")));
         QCOMPARE(o.value("pages").toArray(), QJsonArray{3});
+    }
+
+    // The thumbnails of a long document drawn a few at a time, the tab
+    // open at once: one turn of the event loop draws some of them, not
+    // all; then all of them.
+    void thumbnailsDrawnAFewAtATime()
+    {
+        QucsApp app(false);
+        MainGuard guard(&app);
+        app.resize(1100, 800);
+        app.show();
+        Docx d;
+        for (int i = 0; i < 300; ++i)
+            d.body += para(QStringLiteral("Page %1 of words. ").arg(i + 1).repeated(100), i == 0 ? QByteArray() : QByteArray("<w:pageBreakBefore/>"));
+        const QString file = dir.filePath("workspace/thumbnails.docx");
+        QVERIFY(writeFile(file, d.build()));
+        QVERIFY(app.gotoPage(file));
+        auto* doc = qobject_cast<DocxDoc*>(app.DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr);
+        auto* list = doc->findChild<QListWidget*>(QStringLiteral("docxThumbnails"));
+        QVERIFY(list != nullptr);
+        QCOMPARE(list->count(), 300);
+        const auto drawn = [list] {
+            int n = 0;
+            for (int i = 0; i < list->count(); ++i) {
+                const QImage icon = list->item(i)->icon().pixmap(list->iconSize()).toImage();
+                n += !icon.isNull() && qAlpha(icon.pixel(icon.width() / 2, icon.height() / 2)) > 0 ? 1 : 0;
+            }
+            return n;
+        };
+        QTimer* slices = nullptr;
+        for (QTimer* t : doc->findChildren<QTimer*>())
+            if (t->isActive() && t->interval() == 0) slices = t;
+        QVERIFY(slices != nullptr);
+        const int before = drawn();
+        QVERIFY(QMetaObject::invokeMethod(slices, "timeout"));
+        const int after = drawn();
+        QVERIFY2(after > before && after < 300, qPrintable(QStringLiteral("%1 then %2").arg(before).arg(after)));
+        QTRY_COMPARE_WITH_TIMEOUT(drawn(), 300, 60000);
+    }
+
+    // What the tools give at once, each reached: 500 pages, 40,000
+    // characters of text, four pages drawn, a picture of 120 million
+    // pixels.
+    void claudesToolsLimitsHold()
+    {
+        QucsApp app(false);
+        MainGuard guard(&app);
+        auto* control = app.findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        const auto call = [control](const QString& tool, const QJsonObject& args) { return control->callNow(tool, args, 60000); };
+        const auto json = [](const QJsonObject& r) { return QJsonDocument::fromJson(QucsControl::textOf(r).section(QLatin1Char('\n'), 0, 0).toUtf8()).object(); };
+        Docx many;
+        for (int i = 0; i < 510; ++i) many.body += para(QStringLiteral("Page %1.").arg(i + 1), i == 0 ? QByteArray() : QByteArray("<w:pageBreakBefore/>"));
+        QVERIFY(writeFile(dir.filePath("workspace/many.docx"), many.build()));
+        QJsonObject o = json(call("read_docx", {{"path", "many.docx"}, {"pages", "all"}}));
+        QCOMPARE(o.value("pages in all").toInt(), 510);
+        QCOMPARE(o.value("pages").toArray().size(), 500);
+        QVERIFY2(o.value("left out").toString().contains("10 pages more, 500 at a time"), qPrintable(o.value("left out").toString()));
+        // Four pages drawn of the six asked for.
+        const QJsonObject r = call("read_docx", {{"path", "many.docx"}, {"pages", "1-6"}, {"image", true}});
+        int images = 0;
+        for (const QJsonValue& v : r.value("content").toArray()) images += v.toObject().value("type").toString() == "image" ? 1 : 0;
+        QCOMPARE(images, 4);
+        QVERIFY(QucsControl::textOf(r).contains("four at most"));
+        // Thirty pages of 2,500 characters: as many as 40,000 hold, the
+        // rest named.
+        Docx wordy;
+        for (int i = 0; i < 30; ++i)
+            wordy.body += para(QStringLiteral("word ").repeated(500), i == 0 ? QByteArray() : QByteArray("<w:pageBreakBefore/>"));
+        QVERIFY(writeFile(dir.filePath("workspace/wordy.docx"), wordy.build()));
+        o = json(call("read_docx", {{"path", "wordy.docx"}, {"pages", "all"}}));
+        QCOMPARE(o.value("pages in all").toInt(), 30);
+        const int read = int(o.value("pages").toArray().size());
+        QVERIFY2(read >= 14 && read <= 16, qPrintable(QString::number(read)));
+        QVERIFY2(o.value("left out").toString().contains("too much text at once"), qPrintable(o.value("left out").toString()));
+        // A page of 1000 x 1000 points at 12 pixels a point: past 120
+        // million pixels, refused.
+        Docx big;
+        big.body = para("Big page.");
+        big.lastSection = sectPr(1000, 1000, 72);
+        QVERIFY(writeFile(dir.filePath("workspace/big.docx"), big.build()));
+        const QString refused = QucsControl::textOf(call("export_image", {{"path", "big.docx"}, {"save_as", "big.png"}, {"scale", 12}}));
+        QVERIFY2(refused.contains("120 million at most"), qPrintable(refused));
+        QVERIFY(!QFileInfo::exists(dir.filePath("workspace/big.png")));
+        QVERIFY(json(call("export_image", {{"path", "big.docx"}, {"save_as", "big.png"}, {"scale", 1}})).value("pages").toArray() == QJsonArray{1});
     }
 
     // The pen: drawn on a page, where it was drawn, read against the words
@@ -1228,6 +1607,26 @@ private slots:
         // Kept as the file is read again.
         QVERIFY(doc->reload());
         QCOMPARE(view->drawing().strokes().size(), 2);
+        // The eraser takes what it passes over on its own page: a stroke at
+        // the same place on the next page left.
+        markup::Stroke same;
+        for (const markup::Stroke& k : view->drawing().strokes())
+            if (k.on == QLatin1String("2")) same = k;
+        QVERIFY(!same.points.isEmpty());
+        same.on = docx::PageView::partOf(2);
+        view->addStroke(same);
+        QCOMPARE(view->drawing().count(QStringLiteral("3")), 2);
+        markup::Pen eraser = pen;
+        eraser.tool = markup::Tool::Eraser;
+        markup::setCurrentPen(eraser);
+        doc->goToPage(1);
+        QApplication::processEvents();
+        QVERIFY(view->penActive());
+        const QRect r2 = view->pageRect(1);
+        drag(r2.topLeft() + QPointF(word.left() - 4, word.bottom() + 1), r2.topLeft() + QPointF(word.right() + 4, word.bottom() + 1));
+        QCOMPARE(view->drawing().count(QStringLiteral("2")), 0);
+        QCOMPARE(view->drawing().count(QStringLiteral("3")), 2);
+        markup::setCurrentPen(pen);
         emit doc->penButton()->clearAllRequested();
         QVERIFY(view->drawing().isEmpty());
         // Escape puts the pen down.

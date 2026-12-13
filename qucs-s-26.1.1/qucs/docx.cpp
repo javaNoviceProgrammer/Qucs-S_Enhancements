@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -74,11 +75,23 @@ constexpr qint64 kMaxElements = 2'500'000;
 // said.
 constexpr qsizetype kMaxCharacters = 3'000'000;
 constexpr int kMaxParagraphs = 150'000;
+// The most sections, each laid out as a document of its own: past it, the
+// rest of the text in the last.
+constexpr int kMaxSections = 1'000;
 // Tables in tables no deeper than this: past it a table's text is read as
 // paragraphs.
 constexpr int kMaxTableDepth = 8;
 constexpr int kMaxColumns = 63;            // Word's own most
-constexpr int kMaxCellsInTable = 50'000;
+// The most cells of a table's grid (rows times columns, the empty ones
+// too), and of all tables' together: Qt lays out a table's cell, empty or
+// not, in some 100 microseconds. Past them the text of a table's rows is
+// read as paragraphs.
+constexpr int kMaxCellsInTable = 10'000;
+constexpr qint64 kMaxCellsInAll = 20'000;
+// The most tables in a document: Qt looks through all of a document's
+// tables for each one put in, the square of their count in all. Past it,
+// a table's text is read as paragraphs.
+constexpr int kMaxTables = 3'000;
 // Pictures: none decoded of more pixels than this whole, each decoded no
 // larger than this a side, and all of them together in no more than this.
 constexpr qint64 kMaxPicturePixels = 100'000'000;
@@ -234,29 +247,41 @@ Parsed parseXml(const QByteArray& bytes)
     }
     if (xml.hasError() && root->kids.empty()) return out;
     // mc:AlternateContent: its fallback's elements in its place (else its
-    // first choice's). Iterative, the depth held above.
+    // first choice's). Each element's children made again in one pass
+    // (erasing and inserting in place took the square of their count);
+    // iterative, the depth held above.
+    const auto isAlternate = [](const Node* k) { return k->name == QLatin1String("AlternateContent"); };
     std::vector<Node*> todo{root.get()};
     while (!todo.empty()) {
         Node* n = todo.back();
         todo.pop_back();
-        for (std::size_t i = 0; i < n->kids.size(); ++i) {
-            Node* k = n->kids[i].get();
-            if (k->name == QLatin1String("AlternateContent")) {
+        if (std::any_of(n->kids.cbegin(), n->kids.cend(), [&isAlternate](const auto& k) { return isAlternate(k.get()); })) {
+            std::vector<std::unique_ptr<Node>> kept;
+            kept.reserve(n->kids.size());
+            // (What comes in for one is looked at in turn: a stack of what
+            // is still to come, the next last.)
+            std::vector<std::unique_ptr<Node>> pending;
+            pending.reserve(n->kids.size());
+            std::move(n->kids.rbegin(), n->kids.rend(), std::back_inserter(pending));
+            n->kids.clear();
+            while (!pending.empty()) {
+                std::unique_ptr<Node> k = std::move(pending.back());
+                pending.pop_back();
+                if (!isAlternate(k.get())) {
+                    kept.push_back(std::move(k));
+                    continue;
+                }
                 Node* pick = nullptr;
                 for (const auto& c : k->kids)
                     if (c->name == QLatin1String("Fallback")) pick = c.get();
                 if (pick == nullptr)
                     for (const auto& c : k->kids)
                         if (c->name == QLatin1String("Choice") && pick == nullptr) pick = c.get();
-                std::vector<std::unique_ptr<Node>> taken;
-                if (pick != nullptr) taken = std::move(pick->kids);
-                n->kids.erase(n->kids.begin() + std::ptrdiff_t(i));
-                for (std::size_t j = 0; j < taken.size(); ++j) n->kids.insert(n->kids.begin() + std::ptrdiff_t(i + j), std::move(taken[j]));
-                --i;   // (what came in looked at in turn)
-                continue;
+                if (pick != nullptr) std::move(pick->kids.rbegin(), pick->kids.rend(), std::back_inserter(pending));
             }
-            todo.push_back(k);
+            n->kids = std::move(kept);
         }
+        for (const auto& k : n->kids) todo.push_back(k.get());
     }
     out.root = std::move(root);
     return out;
@@ -914,6 +939,17 @@ public:
         a_first = doc->isEmpty();
         a_prevAfter = 0;
         a_prevStyle.clear();
+        // All of it one edit, laid out once at its end: a cursor otherwise
+        // lays out its paragraph again for each piece of text put in it,
+        // the square of a long one's pieces.
+        a_cursor.beginEditBlock();
+        a_editing = doc;
+    }
+    /// The end of what start() began.
+    void finish()
+    {
+        if (a_editing != nullptr) QTextCursor(a_editing).endEditBlock();
+        a_editing = nullptr;
     }
     void blocks(const QList<const Node*>& nodes, int tableDepth = 0)
     {
@@ -1041,17 +1077,26 @@ private:
     /// and \a tableStyle under it).
     ParaProps paraProps(const Node* pPr) const
     {
-        ParaProps p;
-        applyPara(p, a_styles.defaultP, a_theme);
-        for (const Style* s : a_styles.chain(a_tableStyle)) applyPara(p, s->pPr, a_theme);
         ParaProps own;
         applyPara(own, pPr, a_theme);
         const QString style = own.style.value_or(a_styles.defaultParagraph);
-        for (const Style* s : a_styles.chain(style)) {
-            ParaProps st;
-            applyPara(st, s->pPr, a_theme);
-            merge(p, st);
+        // The defaults, the table's style and the paragraph's: once for
+        // each pair (merged for every paragraph, a style's many tab stops
+        // took long).
+        const QString key = a_tableStyle + QChar(0) + style;
+        auto it = a_styled.constFind(key);
+        if (it == a_styled.cend()) {
+            ParaProps base;
+            applyPara(base, a_styles.defaultP, a_theme);
+            for (const Style* s : a_styles.chain(a_tableStyle)) applyPara(base, s->pPr, a_theme);
+            for (const Style* s : a_styles.chain(style)) {
+                ParaProps st;
+                applyPara(st, s->pPr, a_theme);
+                merge(base, st);
+            }
+            it = a_styled.insert(key, base);
         }
+        ParaProps p = *it;
         // A list's level's indents over the style's, the paragraph's own
         // over both.
         const int numId = own.numId.value_or(p.numId.value_or(0));
@@ -1642,11 +1687,19 @@ private:
 
     void table(const Node* tbl, int tableDepth)
     {
-        if (tableDepth >= kMaxTableDepth) {
-            // Too deep: its cells' paragraphs one after the other.
-            for (const Node* tr : tbl->children(u"tr"))
-                for (const Node* tc : tr->children(u"tc")) blocks(kidsOf(tc), tableDepth);
-            return;
+        // Too deep, or too many: its cells' paragraphs one after the
+        // other.
+        const auto asParagraphs = [&] {
+            for (const Node* tr : rowsOf(tbl))
+                for (const Node* tc : cellsOf(tr)) blocks(kidsOf(tc), tableDepth);
+        };
+        if (tableDepth >= kMaxTableDepth) return asParagraphs();
+        if (a_tables >= kMaxTables) {
+            if (!a_saidTables) {
+                a_saidTables = true;
+                a_d.notShown << QObject::tr("tables past %1 (their text as paragraphs)").arg(kMaxTables);
+            }
+            return asParagraphs();
         }
         const Node* tblPr = tbl->child(u"tblPr");
         QString styleId = a_styles.defaultTable;
@@ -1656,11 +1709,15 @@ private:
         QList<qreal> grid;
         if (const Node* g = tbl->child(u"tblGrid"))
             for (const Node* c : g->children(u"gridCol")) grid << c->num(u"w", 0, 0, 31680) / 20.0;
-        // Its rows' cells, where each starts in the grid.
+        // Its rows' cells, where each starts in the grid: as many rows as
+        // the grid's cells allow (rows times columns, the empty rows' too),
+        // the rest read after the table as paragraphs.
         QList<QList<CellSpec>> rows;
         int columns = int(grid.size());
-        int cells = 0;
-        for (const Node* tr : rowsOf(tbl)) {
+        const QList<const Node*> allRows = rowsOf(tbl);
+        qsizetype taken = 0;
+        for (; taken < allRows.size(); ++taken) {
+            const Node* tr = allRows.at(taken);
             QList<CellSpec> row;
             int at = 0;
             if (const Node* trPr = tr->child(u"trPr"))
@@ -1676,20 +1733,28 @@ private:
                 at += c.span;
                 if (at > kMaxColumns) break;
                 row << c;
-                if (++cells > kMaxCellsInTable) break;
             }
-            columns = std::max(columns, at);
-            rows << row;
-            if (cells > kMaxCellsInTable) {
+            const qint64 grid = qint64(rows.size() + 1) * std::clamp(std::max(columns, at), 1, kMaxColumns);
+            if (grid > kMaxCellsInTable && !rows.isEmpty()) {
                 if (!a_saidBigTable) {
                     a_saidBigTable = true;
-                    a_d.notShown << QObject::tr("the cells of a table past %1").arg(kMaxCellsInTable);
+                    a_d.notShown << QObject::tr("the rows of a table past %1 cells (their text as paragraphs)").arg(kMaxCellsInTable);
                 }
                 break;
             }
+            columns = std::max(columns, at);
+            rows << row;
         }
         columns = std::clamp(columns, 1, kMaxColumns);
         if (rows.isEmpty()) return;
+        if (a_cells + qint64(rows.size()) * columns > kMaxCellsInAll) {
+            if (!a_saidCells) {
+                a_saidCells = true;
+                a_d.notShown << QObject::tr("tables past %1 cells in all (their text as paragraphs)").arg(kMaxCellsInAll);
+            }
+            return asParagraphs();
+        }
+        a_cells += qint64(rows.size()) * columns;
         // A continuing cell with no cell above it to continue stands on
         // its own.
         for (int r = 0; r < rows.size(); ++r)
@@ -1718,7 +1783,6 @@ private:
         QTextTableFormat tf;
         tf.setCellSpacing(0);
         tf.setCellPadding(0);
-        tf.setBorderCollapse(true);
         QList<QTextLength> widths;
         qreal total = 0;
         for (int c = 0; c < columns; ++c) total += c < grid.size() ? grid.at(c) : 0;
@@ -1755,6 +1819,9 @@ private:
         for (const Style* s : a_styles.chain(styleId)) readTblPr(s->tblPr);
         readTblPr(tblPr);
         if (borders) {
+            // (Collapsed borders lay out some four times slower: only
+            // where there are lines.)
+            tf.setBorderCollapse(true);
             tf.setBorder(0.5 * a_unit);
             tf.setBorderBrush(QColor(0, 0, 0));
             tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
@@ -1770,6 +1837,7 @@ private:
             tf.setPageBreakPolicy(QTextFormat::PageBreak_AlwaysBefore);
             a_breakPending = false;
         }
+        ++a_tables;
         QTextTable* table = a_cursor.insertTable(int(rows.size()), columns, tf);
         // Merged first, filled after.
         for (int r = 0; r < rows.size(); ++r)
@@ -1825,6 +1893,8 @@ private:
         a_prevAfter = 0;
         a_prevStyle.clear();
         a_prevContextual = false;
+        for (qsizetype r = taken; r < allRows.size(); ++r)
+            for (const Node* tc : cellsOf(allRows.at(r))) blocks(kidsOf(tc), tableDepth);
     }
 
     static QList<const Node*> rowsOf(const Node* tbl)
@@ -1887,6 +1957,7 @@ private:
     Data& a_d;
     qreal a_unit;
     QTextCursor a_cursor;
+    QTextDocument* a_editing = nullptr;
     bool a_first = true;
     qreal a_prevAfter = 0;
     QString a_prevStyle;
@@ -1903,9 +1974,12 @@ private:
     int a_paragraphs = 0;
     bool a_full = false;
     int a_pictures = 0;
+    int a_tables = 0;
+    qint64 a_cells = 0;   // the tables' grids' cells so far
     qint64 a_pictureBytes = 0;
     QHash<QString, QImage> a_decoded;
-    bool a_saidMath = false, a_saidAnchored = false, a_saidChart = false, a_saidDiagram = false, a_saidBoxes = false, a_saidBigTable = false;
+    mutable QHash<QString, ParaProps> a_styled;   // (paraProps()'s)
+    bool a_saidMath = false, a_saidAnchored = false, a_saidChart = false, a_saidDiagram = false, a_saidBoxes = false, a_saidBigTable = false, a_saidTables = false, a_saidCells = false;
 };
 
 /// A section's properties, \a sectPr's, over \a was (the section before's
@@ -2024,6 +2098,7 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
         const Node* sectPr = nullptr;
     };
     QList<Span> spans{Span()};
+    bool saidSections = false;
     if (body != nullptr)
         for (const auto& k : body->kids) {
             if (k->name == QLatin1String("sectPr")) {
@@ -2034,7 +2109,11 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
             const Node* pPr = k->name == QLatin1String("p") ? k->child(u"pPr") : nullptr;
             if (const Node* s = pPr != nullptr ? pPr->child(u"sectPr") : nullptr) {
                 spans.last().sectPr = s;
-                spans << Span();
+                if (spans.size() < kMaxSections) spans << Span();
+                else if (!saidSections) {
+                    saidSections = true;
+                    d.notShown << QObject::tr("sections past %1 (their text in the last)").arg(kMaxSections);
+                }
             }
         }
     // (Nothing after the last break: no section of its own, its properties
@@ -2046,6 +2125,9 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
 
     Section was;
     bool saidColumns = false;
+    // Each header and footer read once for each width it is laid out at:
+    // sections by the thousand may all name the same few.
+    QHash<QString, HeaderFooter> built;
     for (int i = 0; i < spans.size(); ++i) {
         const Span& span = spans.at(i);
         Section s = readSection(span.sectPr, was);
@@ -2059,6 +2141,11 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
                     if (root == nullptr) continue;
                     builder.textWidth = s.page.width() - s.left - s.right;
                     builder.textHeight = std::max(18.0, s.top);
+                    const QString key = rel->target + QChar(0) + QString::number(builder.textWidth) + QChar(0) + QString::number(builder.textHeight);
+                    if (const auto it = built.constFind(key); it != built.cend()) {
+                        (*list)[std::size_t(hfIndex(ref->attr(u"type")))] = *it;
+                        continue;
+                    }
                     builder.part = rel->target;
                     builder.inHeaderFooter = true;
                     builder.sawFields = false;
@@ -2069,7 +2156,9 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
                     QList<const Node*> kids;
                     for (const auto& k : root->kids) kids << k.get();
                     builder.blocks(kids);
+                    builder.finish();
                     hf.fields = builder.sawFields;
+                    built.insert(key, hf);
                     (*list)[std::size_t(hfIndex(ref->attr(u"type")))] = hf;
                 }
         }
@@ -2092,6 +2181,7 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
             builder.notes(builder.endnotes);
             if (any) d.notShown << QObject::tr("footnotes and endnotes, shown at the end of the document");
         }
+        builder.finish();
         was = s;
         d.sections << s;
         if (builder.full()) break;
