@@ -10563,6 +10563,65 @@ private slots:
         QVERIFY(!failed(call("close_document", {{"path", sch}, {"unsaved", "discard"}})));
     }
 
+    // A schematic written over by another program while it is simulated:
+    // not read under the run, and read when the run ends - told by the
+    // run's end, as nothing else looks at the file again once its change
+    // has been seen.
+    void aSchematicWrittenOverWhileSimulatedIsReadWhenItEnds()
+    {
+        const QString simulatorWas = QucsSettings.NgspiceExecutable;
+        const auto back = qScopeGuard([simulatorWas] { QucsSettings.NgspiceExecutable = simulatorWas; });
+        QucsSettings.NgspiceExecutable = slowSimulator(6);
+        const QString sch = QucsSettings.qucsWorkspaceDir.absoluteFilePath("written-over-run.sch");
+        QFile::remove(sch);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/RF/Miscellaneous/RCL_resonance.sch"), sch));
+        QFile::setPermissions(sch, QFile::permissions(sch) | QFileDevice::WriteOwner | QFileDevice::WriteUser);
+        QVERIFY(!failed(call("open_document", {{"path", sch}})));
+        auto* doc = dynamic_cast<Schematic*>(app->findDoc(sch));
+        QVERIFY(doc != nullptr);
+        // (Looked up each time: a reload makes the parts anew.)
+        const auto r1 = [doc] {
+            const Component* c = doc->getComponentByName(QStringLiteral("R1"));
+            return c == nullptr || c->Props.isEmpty() ? QString() : c->Props.first()->Value;
+        };
+        QCOMPARE(r1(), QStringLiteral("30"));
+
+        const QJsonObject r = call("simulate", {{"path", sch}, {"background", true}});
+        QVERIFY2(!failed(r) && json(r).toObject().value("running").toBool(), qPrintable(text(r)));
+        QTRY_VERIFY(app->simulationConsole()->isRunning());
+        QVERIFY(control->busyWithAJob(doc));
+
+        // Written over in place (the watch kept), R1 47 ohms.
+        QByteArray written;
+        {
+            QFile f(sch);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            written = f.readAll();
+        }
+        const QByteArray was = written;
+        written.replace("<R R1 1 350 130 15 -26 0 1 \"30\"", "<R R1 1 350 130 15 -26 0 1 \"47\"");
+        QVERIFY(written != was);
+        {
+            QFile f(sch);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(written), qint64(written.size()));
+        }
+        QVERIFY(doc->changedOnDisk(QFileInfo(sch).lastModified()));   // there is a reload to put off
+        app->reloadChangedDocumentsNow();
+        QVERIFY(app->statusBar()->currentMessage().contains(QStringLiteral("being computed")));
+        // The watcher's own look comes and goes under the run too.
+        QTest::qWait(2500);
+        QVERIFY2(app->simulationConsole()->isRunning(), "the run was over before the watcher had looked");
+        QCOMPARE(r1(), QStringLiteral("30"));
+        QVERIFY(!doc->getDocChanged());
+
+        // Its end: the file read then, with no tool call to ask for it.
+        QTRY_VERIFY_WITH_TIMEOUT(!control->busyWithAJob(doc), 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(r1(), QStringLiteral("47"), 5000);
+        QVERIFY(!doc->getDocChanged());
+        QVERIFY(!failed(call("close_document", {{"path", sch}, {"unsaved", "discard"}})));
+    }
+
     // wait_for: a dialog, a document's change, a file written - now, or
     // when it comes; at its timeout, said so (no error). An edit the user
     // makes while it waits is the user's.
