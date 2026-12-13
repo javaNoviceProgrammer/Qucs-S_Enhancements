@@ -444,6 +444,47 @@ double transferMatrixR(double na, double nb, double period, long long periods, d
     return std::norm(num / den);
 }
 
+/// A guide 0.8 µm wide of n 2 in oxide, 2 µm long, then two of 0.8 µm (its
+/// centre 0.5 µm off the axis) and 0.4 µm (1.3 µm off, the other side),
+/// 2 µm long, between metal walls ±2 µm: along +x, or (\a alongY) the same
+/// turned a quarter turn about the origin, along +y - its cross-section's
+/// u (+y along x) -x there. Its ports: the whole start, the end's upper
+/// half (u from 0 to 2) and its lower - their intervals given in the
+/// model's coordinate across the axis (y along x, x along y).
+QByteArray junctionModel(bool alongY)
+{
+    // (x, y, width, height) along x; turned, (-y - height, x, height, width).
+    struct R {
+        const char* name;
+        double x, y, w, h;
+    };
+    const R rects[] = {{"clad", 0, -2, 4, 4}, {"in", 0, -0.4, 2, 0.8}, {"upper", 2, 0.1, 2, 0.8}, {"lower", 2, -1.5, 2, 0.4}};
+    QStringList items;
+    for (const R& r : rects) {
+        const double px = alongY ? -r.y - r.h : r.x, py = alongY ? r.x : r.y, w = alongY ? r.h : r.w, h = alongY ? r.w : r.h;
+        items << QStringLiteral(R"({"type": "rectangle", "name": "%1", "position": ["%2", "%3"], "size": ["%4", "%5"]})")
+                     .arg(QLatin1String(r.name))
+                     .arg(px, 0, 'g', 17)
+                     .arg(py, 0, 'g', 17)
+                     .arg(w, 0, 'g', 17)
+                     .arg(h, 0, 'g', 17);
+    }
+    return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "um",
+        "geometry": [%1, {"type": "form union"}],
+        "materials": [{"label": "oxide", "n": "1.444", "selection": {"all": true}},
+                      {"label": "core", "n": "2", "selection": {"only": ["in", "upper", "lower"]}}],
+        "physics": [{"type": "eme", "tag": "eme", "axis": "%2", "modes": 20, "resolution": "30", "features": [
+                      {"type": "port", "name": "1", "end": "start", "modes": "TE0"},
+                      {"type": "port", "name": "2", "end": "end", "window": "box", "across": [%3], "modes": "TE0"},
+                      {"type": "port", "name": "3", "end": "end", "window": "box", "across": [%4], "modes": "TE0"}]}],
+        "mesh": {"size": "coarse"}}],
+      "studies": [{"type": "study", "steps": [{"type": "wavelength", "wavelengths": "1550[nm]"}]}]})json")
+        .arg(items.join(QLatin1String(", ")), alongY ? QStringLiteral("y") : QStringLiteral("x"),
+             alongY ? QStringLiteral(R"("-2", "0")") : QStringLiteral(R"("0", "2")"), alongY ? QStringLiteral(R"("0", "2")") : QStringLiteral(R"("-2", "0")"))
+        .toUtf8();
+}
+
 /// Pearson's r of two series.
 double correlation(const std::vector<double>& a, const std::vector<double>& b)
 {
@@ -620,25 +661,35 @@ private slots:
     void anOpenButtJoint()
     {
         // The same joint, open above and below: the expansion's walls PMLs
-        // (their modes a basis of what radiates), the frequency domain's
-        // PMLs 1.5 µm beyond its window; what radiates gone from both. Hz's
-        // too: with a PML of R 1e-6 its |S21|² came out 6e-3 under the
-        // frequency domain's, its two projections 3 % apart (R 1e-3 now).
+        // (their modes a basis of what radiates) or absorbing layers, 1.5 µm
+        // deep; the frequency domain's PMLs 1.5 µm beyond its window; what
+        // radiates gone from both. |S21|² within 1e-4 (Ez) and 4e-4 (Hz),
+        // |S11|² within 2 %; Rall + Tall what is not radiated, Rall at least
+        // |S11|². (With a PML of R 1e-6 Hz's |S21|² came out 6e-3 under the
+        // frequency domain's, its two projections 3 % apart, |S11|² 30 % over
+        // it in Ez; R 1e-3 now. With no PML at all - its σ0 nought, a metal
+        // wall 1.5 µm further out - Ez's |S21|² is 6.6e-4 off.)
         const QString cores = QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["-2", "-0.2"], "size": ["4.5", "0.4"]},
                      {"type": "rectangle", "name": "b", "position": ["2.5", "-0.5"], "size": ["4.5", "1"]})");
-        for (const char* pol : {"ez", "hz"}) {
-            const bool hz = QByteArray(pol) == "hz";
-            const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2, true, QString::fromLatin1(pol), wholePorts(QStringLiteral("5"), 3.5),
-                                                 QStringLiteral(R"("modes": 60, "resolution": "30", "sides": "pml", "absorberthickness": "1.5")"),
-                                                 emeWholePorts(hz ? QStringLiteral("TM0") : QStringLiteral("TE0")),
-                                                 QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
-            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-            Solution& s = *r.solution;
-            const double fd21 = std::norm(sParameter(s, QStringLiteral("ewfd"), 2, 1)), e21 = std::norm(sParameter(s, QStringLiteral("eme"), 2, 1));
-            qInfo("open, %s: |S21|² %.6f, the frequency domain's %.6f; Rall + Tall %.6f", pol, e21, fd21,
-                  global(s, QStringLiteral("eme.Rall")) + global(s, QStringLiteral("eme.Tall")));
-            QVERIFY(std::abs(e21 - fd21) < 1e-3);
-        }
+        for (const char* sides : {"pml", "absorbing"})
+            for (const char* pol : {"ez", "hz"}) {
+                const bool hz = QByteArray(pol) == "hz";
+                const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2, true, QString::fromLatin1(pol), wholePorts(QStringLiteral("5"), 3.5),
+                                                     QStringLiteral(R"("modes": 60, "resolution": "30", "sides": "%1", "absorberthickness": "1.5")").arg(QLatin1String(sides)),
+                                                     emeWholePorts(hz ? QStringLiteral("TM0") : QStringLiteral("TE0")),
+                                                     QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
+                QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+                Solution& s = *r.solution;
+                const double fd21 = std::norm(sParameter(s, QStringLiteral("ewfd"), 2, 1)), e21 = std::norm(sParameter(s, QStringLiteral("eme"), 2, 1));
+                const double fd11 = std::norm(sParameter(s, QStringLiteral("ewfd"), 1, 1)), e11 = std::norm(sParameter(s, QStringLiteral("eme"), 1, 1));
+                const double rall = global(s, QStringLiteral("eme.Rall")), tall = global(s, QStringLiteral("eme.Tall"));
+                qInfo("open, %s walls, %s: |S21|² %.6f, the frequency domain's %.6f; |S11|² %.4e (%.4e); Rall %.4e, Tall %.6f", sides, pol, e21, fd21, e11,
+                      fd11, rall, tall);
+                QVERIFY(std::abs(e21 - fd21) < (hz ? 4e-4 : 1e-4));
+                QVERIFY(std::abs(e11 - fd11) < 0.02 * fd11);
+                QVERIFY(rall >= e11 - 1e-9);
+                QVERIFY(rall + tall > 0.95 && rall + tall < 1);
+            }
     }
 
     void anMmiOverABand()
@@ -761,7 +812,9 @@ private slots:
     void itsTouchstoneFile()
     {
         // Two wavelengths: a Touchstone file of two ports, a line each, its
-        // header saying how it was solved.
+        // header saying how it was solved; its numbers each snapshot's S
+        // (S11 S21 S12 S22, real and imaginary). Each snapshot's numbers
+        // kept read back: its S, and its power back - Rall - as its globals.
         const Run r = run(modelOf(slabModel(0.4, QStringLiteral("2"), QStringLiteral("1.444"), 2, 5,
                                             emePhysics(QStringLiteral(R"("modes": 10)")).arg(QStringLiteral("TE0")),
                                             atWavelengths(QStringLiteral("1500[nm], 1600[nm]")))));
@@ -774,10 +827,112 @@ private slots:
         QVERIFY2(why.isEmpty(), qPrintable(why));
         QCOMPARE(ports, 2);
         QVERIFY2(text.contains(QLatin1String("eigenmode expansion in 2D (the 2D problem as drawn")), qPrintable(text));
-        int lines = 0;
-        for (const QString& l : text.split(QLatin1Char('\n')))
-            if (!l.isEmpty() && !l.startsWith(QLatin1Char('!')) && !l.startsWith(QLatin1Char('#'))) ++lines;
-        QCOMPARE(lines, 2);
+        std::vector<std::vector<double>> rows;
+        for (const QString& l : text.split(QLatin1Char('\n'))) {
+            if (l.isEmpty() || l.startsWith(QLatin1Char('!')) || l.startsWith(QLatin1Char('#'))) continue;
+            std::vector<double> row;
+            for (const QString& v : l.split(QLatin1Char(' '), Qt::SkipEmptyParts)) row.push_back(v.toDouble());
+            QCOMPARE(int(row.size()), 9);
+            rows.push_back(row);
+        }
+        QCOMPARE(int(rows.size()), 2);
+        Solution& s = *r.solution;
+        int fi = -1;
+        for (int f = 0; f < int(s.fields().size()); ++f)
+            if (s.fields()[std::size_t(f)].tag == QLatin1String("eme")) fi = f;
+        QVERIFY(fi >= 0);
+        for (int k = 0; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            const std::vector<double>* row = nullptr;
+            for (const std::vector<double>& rw : rows)
+                if (std::abs(rw[0] - s.snapshotFrequency(k)) < 1e-6 * rw[0]) row = &rw;
+            QVERIFY(row);
+            const int cells[4][2] = {{1, 1}, {2, 1}, {1, 2}, {2, 2}};
+            for (int c = 0; c < 4; ++c) {
+                const cd v = sParameter(s, QStringLiteral("eme"), cells[c][0], cells[c][1]);
+                QVERIFY(std::abs(cd((*row)[std::size_t(1 + 2 * c)], (*row)[std::size_t(2 + 2 * c)]) - v) < 1e-9 + 1e-6 * std::abs(v));
+            }
+            EmeResult back;
+            QVERIFY(emeResultOfNumbers(s.fields()[std::size_t(fi)].extra, &back));
+            QCOMPARE(int(back.back.size()), 2);
+            QVERIFY(std::abs(back.S(1, 0) - sParameter(s, QStringLiteral("eme"), 2, 1)) < 1e-15);
+            QVERIFY(std::abs(back.back[0] - global(s, QStringLiteral("eme.Rall"))) < 1e-15);
+            QVERIFY(std::abs(back.balance[0] - back.back[0] - global(s, QStringLiteral("eme.Tall"))) < 1e-15);
+        }
+    }
+
+    void alongYAsAlongX()
+    {
+        // A guide into two of different widths, either side of the axis: along
+        // +x and turned a quarter turn, along +y, the same S - its port on
+        // the upper half (u from 0 to 2) taking the wider guide in both, not
+        // the other side's (S21 and S31 apart). Its device's ends the
+        // geometry's along each.
+        Run run1 = run(modelOf(junctionModel(false)));
+        clearEme2DCache();
+        Run run2 = run(modelOf(junctionModel(true)));
+        QVERIFY2(run1.error.isEmpty(), qPrintable(run1.error));
+        QVERIFY2(run2.error.isEmpty(), qPrintable(run2.error));
+        Solution& x = *run1.solution;
+        Solution& y = *run2.solution;
+        const double s21 = std::norm(sParameter(x, QStringLiteral("eme"), 2, 1)), s31 = std::norm(sParameter(x, QStringLiteral("eme"), 3, 1));
+        qInfo("along x: |S21|² %.6f, |S31|² %.6f; along y: %.6f, %.6f", s21, s31, std::norm(sParameter(y, QStringLiteral("eme"), 2, 1)),
+              std::norm(sParameter(y, QStringLiteral("eme"), 3, 1)));
+        QVERIFY(s21 > s31 + 0.1);
+        for (int i = 1; i <= 3; ++i)
+            for (int j = 1; j <= 3; ++j) {
+                const cd a = sParameter(x, QStringLiteral("eme"), i, j), b = sParameter(y, QStringLiteral("eme"), i, j);
+                QVERIFY2(std::abs(a - b) < 1e-6, qPrintable(QStringLiteral("S%1%2").arg(i).arg(j)));
+            }
+    }
+
+    void aGradedGuide()
+    {
+        // A guide 0.8 µm wide whose index grows along it, 1.8 + 0.1 (s/10)²
+        // over 10 µm (oxide about it, metal walls ±2 µm): cut in cells 0.1 µm
+        // long - the material's signature telling them apart -, it passes
+        // all, S21's phase that of ∫ β ds (the slab's TE0 at each s) within
+        // 0.01 rad. As one cell, its middle's index, it would be some 0.3 rad
+        // off (a linear grading's middle all but exact).
+        const QByteArray json = slabModel(0.8, QStringLiteral("1.8 + 0.1*(x/10[um])^2"), QStringLiteral("1.444"), 2, 10,
+                                          emePhysics(QStringLiteral(R"("modes": 10, "resolution": "30", "cell": "0.1")")).arg(QStringLiteral("TE0")));
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        const cd s21 = sParameter(s, QStringLiteral("eme"), 2, 1);
+        const double lambda = 1.55, k0 = 2 * M_PI / lambda;
+        double phase = 0;
+        const int n = 2000;
+        for (int i = 0; i < n; ++i) {
+            const double x = 10.0 * (i + 0.5) / n;
+            phase += k0 * slabMode(1.8 + 0.1 * (x / 10) * (x / 10), 1.444, 0.8, lambda, false) * 10.0 / n;
+        }
+        const double off = std::arg(s21 * std::exp(cd(0, phase)));
+        qInfo("graded: |S21| %.6f, its phase %.4f rad from ∫ β ds (%.4f rad)", std::abs(s21), off, phase);
+        QVERIFY(std::abs(s21) > 0.999);
+        QVERIFY(std::abs(off) < 0.01);
+    }
+
+    void portModesByNumber()
+    {
+        // A straight slab whose ports take its cut's first two modes by number
+        // (1, 2): four port modes, each through into its own, none into the
+        // other; eme.neff_1_TE0 the slab's.
+        const Run r = run(modelOf(slabModel(0.4, QStringLiteral("2"), QStringLiteral("1.444"), 2, 5,
+                                            emePhysics(QStringLiteral(R"("modes": 10, "resolution": "30")"),
+                                                       QStringLiteral(R"({"type": "port", "name": "1", "end": "start", "modes": "1, 2"},
+                  {"type": "port", "name": "2", "end": "end", "modes": "1, 2"})")))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        const double neff = global(s, QStringLiteral("eme.neff_1_TE0"));
+        qInfo("by number: neff_1_TE0 %.9f (the slab's %.9f); |S31| %.6f |S42| %.6f |S41| %.1e |S21| %.1e", neff, slabMode(2, 1.444, 0.4, 1.55, false),
+              std::abs(sParameter(s, QStringLiteral("eme"), 3, 1)), std::abs(sParameter(s, QStringLiteral("eme"), 4, 2)),
+              std::abs(sParameter(s, QStringLiteral("eme"), 4, 1)), std::abs(sParameter(s, QStringLiteral("eme"), 2, 1)));
+        QVERIFY(std::abs(neff - slabMode(2, 1.444, 0.4, 1.55, false)) < 1e-6);
+        QVERIFY(std::abs(std::abs(sParameter(s, QStringLiteral("eme"), 3, 1)) - 1) < 1e-6);
+        QVERIFY(std::abs(std::abs(sParameter(s, QStringLiteral("eme"), 4, 2)) - 1) < 1e-6);
+        QVERIFY(std::abs(sParameter(s, QStringLiteral("eme"), 4, 1)) < 1e-6);
+        QVERIFY(std::abs(sParameter(s, QStringLiteral("eme"), 2, 1)) < 1e-6);
     }
 
     void theFieldInThePlane()
@@ -958,6 +1113,27 @@ private slots:
         QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)"), QStringLiteral(R"({"type": "port", "name": "1", "modes": "TE0"},
                   {"type": "periodic", "label": "grating", "from": "4", "to": "7", "periods": "3"})")),
                         QStringLiteral("grating: its period, 4 to 7, reaches outside the device")));
+        // A whole end's port beside another at that end; more cells than it
+        // takes; a medium whose axes are turned in the plane (Hz's ε).
+        QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)"), QStringLiteral(R"({"type": "port", "name": "1", "end": "start", "modes": "TE0"},
+                  {"type": "port", "name": "2", "end": "end", "modes": "TE0"},
+                  {"type": "port", "name": "3", "end": "end", "window": "box", "across": ["0", "2"], "modes": "TE0"})")),
+                        QStringLiteral("an end of the expansion has a port over its whole window and another")));
+        {
+            const Run many = run(modelOf(slabModel(0.4, QStringLiteral("2 + 0.1*x/5[um]"), QStringLiteral("1.444"), 2, 5,
+                                                   emePhysics(QStringLiteral(R"("modes": 4, "cell": "1e-5")")).arg(QStringLiteral("TE0")))));
+            if (!many.error.contains(QLatin1String("cuts the device into more than 50000 cells"))) qWarning("%s", qPrintable(many.error));
+            QVERIFY(many.error.contains(QLatin1String("cuts the device into more than 50000 cells")));
+        }
+        {
+            QByteArray json = slabModel(0.4, QStringLiteral("2"), QStringLiteral("1.444"), 2, 5,
+                                        emePhysics(QStringLiteral(R"("polarization": "hz", "modes": 4)")).arg(QStringLiteral("TM0")));
+            json.replace("\"label\": \"core\", \"n\": \"2\"",
+                         "\"label\": \"core\", \"n\": \"2; 2.2; 2\", \"orientation\": \"euler\", \"euler_phi\": \"30\", \"euler_theta\": \"0\", \"euler_psi\": \"0\"");
+            const Run turned = run(modelOf(json));
+            if (!turned.error.contains(QLatin1String("its axes turned in the plane"))) qWarning("%s", qPrintable(turned.error));
+            QVERIFY(turned.error.contains(QLatin1String("its axes turned in the plane")));
+        }
         QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)")).arg(QStringLiteral("TM0")), QStringLiteral("its mode TM0 is not one of this physics'")));
         QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)"), QString()), QStringLiteral("has no Optical Port")));
         // A step that is not at a frequency.

@@ -151,8 +151,11 @@ struct EmeResult {
     Eigen::MatrixXcd S;                ///< [out][in], by port mode
     std::vector<EmeCell> cells;
     int sections = 0;                  ///< distinct cuts solved
-    /// Of each fed port mode: the power that leaves by the ports' modes, of 1
-    /// fed (1 - it is lost: radiated, absorbed, into modes no port takes).
+    /// Of each fed port mode, of 1 fed: in 3D (emePortS()) the power that
+    /// leaves by the ports' modes (1 - it is lost: radiated, absorbed, into
+    /// modes no port takes); in a 2D expansion, and a full wave's, the power
+    /// out in every mode through the end cuts, taken by a port or not (back
+    /// below its part by its own port: Rall, the rest Tall).
     std::vector<double> balance;
     /// A full wave's or a 2D expansion's, of each fed port mode: of its
     /// balance (then the power out in every mode), the power back by its own

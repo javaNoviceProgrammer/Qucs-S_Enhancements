@@ -1204,6 +1204,9 @@ std::vector<double> emeResultNumbers(const EmeResult& r)
     for (int i = 0; i < N; ++i)
         for (int j = 0; j < N; ++j) out.insert(out.end(), {r.S(i, j).real(), r.S(i, j).imag()});
     for (int j = 0; j < N; ++j) out.push_back(j < int(r.balance.size()) ? r.balance[std::size_t(j)] : NaN);
+    // (What each puts back by its own port in every mode: Rall, and Tall
+    // from it - read back, they are the globals'.)
+    for (int j = 0; j < N; ++j) out.push_back(j < int(r.back.size()) ? r.back[std::size_t(j)] : NaN);
     return out;
 }
 
@@ -1211,7 +1214,9 @@ bool emeResultOfNumbers(const std::vector<double>& v, EmeResult* r)
 {
     if (v.size() < 2 || !(v[0] >= 0) || v[0] > 1e6) return false;
     const std::size_t N = std::size_t(v[0]);
-    if (v.size() != 2 + 6 * N + 2 * N * N + N) return false;
+    // (Without each one's power back, as first kept: Rall and Tall none.)
+    const std::size_t without = 2 + 6 * N + 2 * N * N + N;
+    if (v.size() != without && v.size() != without + N) return false;
     EmeResult out;
     out.frequency = v[1];
     std::size_t k = 2;
@@ -1228,6 +1233,11 @@ bool emeResultOfNumbers(const std::vector<double>& v, EmeResult* r)
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = 0; j < N; ++j, k += 2) out.S(int(i), int(j)) = cd(v[k], v[k + 1]);
     for (std::size_t j = 0; j < N; ++j) out.balance.push_back(v[k++]);
+    if (v.size() == without + N) {
+        for (std::size_t j = 0; j < N; ++j) out.back.push_back(v[k++]);
+        // (NaN: none kept.)
+        if (std::any_of(out.back.begin(), out.back.end(), [](double x) { return !std::isfinite(x); })) out.back.clear();
+    }
     *r = out;
     return true;
 }
