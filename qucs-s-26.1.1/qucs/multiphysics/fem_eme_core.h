@@ -91,6 +91,37 @@ struct EmePort {
     double impedance = 0;
 };
 
+/// A piece of a path through a 3D model's plan or the plane: straight, from
+/// a point along a direction, or an arc about a centre (its sweep signed:
+/// positive turning left, counter-clockwise). Lengths in the geometry's
+/// unit; an arc's its length at its radius.
+struct EmePiece {
+    bool arc = false;
+    QPointF start, dir;            ///< a straight piece's
+    QPointF center;                ///< an arc's
+    double radius = 0, angle0 = 0, sweep = 0;   ///< its radius, the angle of its start, its sweep (radians)
+    double length = 0;
+};
+
+/// The path through \a points (the geometry's unit), each corner between
+/// them rounded by an arc of \a radius tangent to its two pieces: its
+/// straight pieces and arcs in order, into \a pieces. False and why in
+/// \a why (two points at least, a radius more than nought, each piece
+/// long enough for its bends).
+bool emePath(const std::vector<QPointF>& points, double radius, std::vector<EmePiece>* pieces, QString* why);
+
+/// Where an axis (from \a origin along \a along, \a across a quarter to
+/// its left) or a path - if \a path has pieces, s from 0 at its start - is
+/// at s: its point, its direction, the cut's (a quarter left of it), and on
+/// an arc the bend's radius and its axis's u (+R turning left, -R turning
+/// right), the piece it is on (-1: the axis).
+struct EmeFrame {
+    QPointF point, along, across;
+    double bendRadius = 0, bendCenter = 0;
+    int piece = -1;
+};
+EmeFrame emeFrameAt(const std::vector<EmePiece>& path, QPointF origin, QPointF along, QPointF across, double s);
+
 /// A section of a device repeated: its cells from s0 to s1 along the axis -
 /// one period, as drawn - taken \a periods times in a row in their place, the
 /// period's S-matrix with the junction back to its start raised to that

@@ -27,9 +27,12 @@
 #include <QRegularExpression>
 #include <QtTest>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
-#include <limits>
 #include <complex>
+#include <limits>
+#include <optional>
 
 using namespace qucs_s::fem;
 
@@ -163,7 +166,7 @@ CutRig cutRig(double d, double half)
 }
 EmeMediumAt slabMedium(double d, double core, double clad, bool hz)
 {
-    return [=](int, QPointF at, EmeMedium* out, QString*) {
+    return [=](int, QPointF at, QPointF, EmeMedium* out, QString*) {
         const double n = std::abs(at.y()) < d / 2 ? core : clad;
         const double eps = n * n;
         out->pt = hz ? 1 / eps : 1.0;
@@ -270,6 +273,175 @@ QByteArray mmiModel(const QString& L, bool waves, const QString& step, const QSt
     return guideModel(cores, waves ? length : QStringLiteral("(%1)").arg(length), 3, false, QStringLiteral("ez"), waves ? fdPorts : QString(),
                       QStringLiteral(R"("modes": 40, "resolution": "30")"), emePorts, step, waves ? 0.06 : 1.0, parameters,
                       QStringLiteral(R"({"type": "rectangle", "name": "upper", "position": ["-2", "0"], "size": ["%1 + 4", "3"]})").arg(length));
+}
+
+/// A 90° bend of radius \a R (µm) of a guide \a w wide, of n \a core in
+/// oxide: in along +x at y = 0, the arc about (0, R), out along +y at x = R.
+/// The frequency domain's (with \a waves) in a box from x = -1 and to
+/// y = R + 1, its ports there, PMLs 1.5 µm deep all round it; the expansion
+/// along a path through (-1, 0), (R, 0) and (R, R + 1), its window ±\a half
+/// and PMLs \a layer deep beyond, \a emeProps more of it.
+QByteArray bendModel(double R, double w, const QString& core, double half, double layer, bool waves, const QString& pol, double hmax,
+                     const QString& emeProps, const QString& step)
+{
+    const double x0 = -1, x1 = R + half + 1, y0 = -half - 1, y1 = R + 1, d = 1.5;
+    auto n = [](double v) { return QString::number(v, 'g', 17); };
+    const QString geometry = QStringLiteral(R"({"type": "rectangle", "name": "frame", "position": ["%1", "%2"], "size": ["%3", "%4"]},
+                     {"type": "rectangle", "name": "box", "position": ["%5", "%6"], "size": ["%7", "%8"]},
+                     {"type": "rectangle", "name": "in", "position": ["%1", "%9"], "size": ["%10", "%11"]},
+                     {"type": "circle", "name": "outer", "center": ["0", "%12"], "radius": "%13", "sector": "90", "rotation": "-90"},
+                     {"type": "circle", "name": "inner", "center": ["0", "%12"], "radius": "%14", "sector": "90", "rotation": "-90"},
+                     {"type": "difference", "name": "arc", "input": ["outer"], "tools": ["inner"]},
+                     {"type": "rectangle", "name": "out", "position": ["%15", "%12"], "size": ["%11", "%16"]})")
+                                 .arg(n(x0 - d), n(y0 - d), n(x1 - x0 + 2 * d), n(y1 - y0 + 2 * d), n(x0), n(y0), n(x1 - x0), n(y1 - y0))
+                                 .arg(n(-w / 2), n(-(x0 - d)), n(w), n(R), n(R + w / 2), n(R - w / 2), n(R - w / 2), n(y1 + d - R));
+    const QString fd = QStringLiteral(R"({"type": "waves", "tag": "ewfd", "enabled": %1, "polarization": "%2", "order": "2", "features": [
+                      {"type": "pml", "selection": {"all": true, "except": {"box": [%3, %4, %5, %6]}}},
+                      {"type": "port", "name": "1", "selection": {"box": [%3, %4, %3, %6]}},
+                      {"type": "port", "name": "2", "selection": {"box": [%3, %6, %5, %6]}}]})")
+                           .arg(waves ? QStringLiteral("true") : QStringLiteral("false"), pol, n(x0), n(y0), n(x1), n(y1));
+    const QString eme = QStringLiteral(R"({"type": "eme", "tag": "eme", "polarization": "%1", "axis": "path",
+                      "points": [["%2", "0"], ["%3", "0"], ["%3", "%4"]], "radius": "%3", "window": "box", "across": ["-%5", "%5"],
+                      "sides": "pml", "absorberthickness": "%6", %7,
+                      "features": [{"type": "port", "name": "1", "end": "start", "modes": "%8"},
+                                   {"type": "port", "name": "2", "end": "end", "modes": "%8"}]})")
+                            .arg(pol, n(x0), n(R), n(y1), n(half), n(layer), emeProps,
+                                 pol == QLatin1String("hz") ? QStringLiteral("TM0") : QStringLiteral("TE0"));
+    return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "um",
+        "geometry": [%1, {"type": "form union"}],
+        "materials": [{"label": "oxide", "n": "1.444", "selection": {"all": true}},
+                      {"label": "core", "n": "%2", "selection": {"only": ["in", "arc", "out"]}}],
+        "physics": [%3, %4],
+        "mesh": {"size": "fine", "custom": true, "hmax": "%5"}}],
+      "studies": [{"type": "study", "steps": [%6]}]})json")
+        .arg(geometry, core, fd, eme, n(hmax), step)
+        .toUtf8();
+}
+
+/// A Bragg grating: a guide 0.8 µm wide of n 1.8 in oxide between metal
+/// walls ±2 µm, \a drawn periods of \a period µm drawn in it from x = 1 µm
+/// (n 1.81 their first half, the guide's own the rest), 1 µm of plain guide
+/// after them; the expansion's \a periodic section, with \a periods, over
+/// the first of them (none: 0). With \a waves, the frequency domain's too,
+/// its ports at the ends, PMLs beyond.
+QByteArray gratingModel(int drawn, double period, long long periods, bool waves, const QString& emeProps, const QString& step, double hmax = 0.06)
+{
+    auto n = [](double v) { return QString::number(v, 'g', 17); };
+    const double L = 2 + drawn * period;
+    const QString geometry = QStringLiteral(R"({"type": "rectangle", "name": "frame", "position": ["-2", "-2"], "size": ["%1", "4"]},
+                     {"type": "rectangle", "name": "box", "position": ["0", "-2"], "size": ["%2", "4"]},
+                     {"type": "rectangle", "name": "guide", "position": ["-2", "-0.4"], "size": ["%1", "0.8"]},
+                     {"type": "rectangle", "name": "tooth", "position": ["1", "-0.4"], "size": ["%3", "0.8"]},
+                     {"type": "array", "name": "teeth", "input": ["tooth"], "count": ["%4", "1"], "displacement": ["%5", "0"]})")
+                                 .arg(n(L + 4), n(L), n(period / 2))
+                                 .arg(drawn)
+                                 .arg(n(period));
+    const QString fd = QStringLiteral(R"({"type": "waves", "tag": "ewfd", "enabled": %1, "polarization": "ez", "order": "2", "features": [
+                      {"type": "pml", "selection": {"all": true, "except": {"box": [0, -2, %2, 2]}}},
+                      {"type": "port", "name": "1", "selection": {"box": [0, -2, 0, 2]}},
+                      {"type": "port", "name": "2", "selection": {"box": [%2, -2, %2, 2]}}]})")
+                           .arg(waves ? QStringLiteral("true") : QStringLiteral("false"), n(L));
+    const QString section = periods > 0 ? QStringLiteral(R"(, {"type": "periodic", "label": "grating", "from": "1", "to": "%1", "periods": "%2"})")
+                                              .arg(n(1 + period))
+                                              .arg(periods)
+                                        : QString();
+    const QString eme = QStringLiteral(R"({"type": "eme", "tag": "eme", "polarization": "ez", "from": "0", "to": "%1", "window": "box", "across": ["-2", "2"], %2,
+                      "features": [{"type": "port", "name": "1", "end": "start", "modes": "TE0"},
+                                   {"type": "port", "name": "2", "end": "end", "modes": "TE0"}%3]})")
+                            .arg(n(L), emeProps, section);
+    return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "um",
+        "geometry": [%1, {"type": "form union"}],
+        "materials": [{"label": "oxide", "n": "1.444", "selection": {"all": true}},
+                      {"label": "core", "n": "1.8", "selection": {"only": ["guide"]}},
+                      {"label": "tooth", "n": "1.81", "selection": {"only": ["teeth"]}}],
+        "physics": [%2, %3],
+        "mesh": {"size": "fine", "custom": true, "hmax": "%4"}}],
+      "studies": [{"type": "study", "steps": [%5]}]})json")
+        .arg(geometry, fd, eme, n(hmax), step)
+        .toUtf8();
+}
+
+/// Two fields out of the plane compared at \a points: the expansion's
+/// (eme.<v>) against the frequency domain's (ewfd.<v>) - their correlation
+/// |Σ e w*| / √(Σ|e|² Σ|w|²), the ratio Σ e w* / Σ |w|², and the worst
+/// |e - ratio w| over the largest |w|.
+struct FieldMatch {
+    double correlation = 0, worst = 0;
+    cd ratio;
+    int points = 0;
+};
+FieldMatch compareFields(const Solution& s, const QString& v, const std::vector<QPointF>& points)
+{
+    const Locator locator(s.mesh());
+    auto at = [&](const QString& tag, QPointF p) {
+        const QString name = tag + QLatin1Char('.') + v;
+        const std::optional<double> re = evaluateAt(s, locator, name, p), im = evaluateAt(s, locator, name + QStringLiteral("_im"), p);
+        return re && im ? cd(*re, *im) : cd(NAN, NAN);
+    };
+    std::vector<std::pair<cd, cd>> pairs;
+    cd ew = 0;
+    double ee = 0, ww = 0;
+    for (QPointF p : points) {
+        const cd e = at(QStringLiteral("eme"), p), w = at(QStringLiteral("ewfd"), p);
+        if (!std::isfinite(e.real()) || !std::isfinite(w.real())) continue;
+        pairs.push_back({e, w});
+        ew += e * std::conj(w);
+        ee += std::norm(e);
+        ww += std::norm(w);
+    }
+    FieldMatch m;
+    m.points = int(pairs.size());
+    if (!(ee > 0 && ww > 0)) return m;
+    m.correlation = std::abs(ew) / std::sqrt(ee * ww);
+    m.ratio = ew / ww;
+    double peak = 0;
+    for (const auto& [e, w] : pairs) {
+        m.worst = std::max(m.worst, std::abs(e - m.ratio * w));
+        peak = std::max(peak, std::abs(w));
+    }
+    m.worst /= peak;
+    return m;
+}
+
+/// Of a spectrum \a r at wavelengths \a lambda (ascending), its main lobe:
+/// its peak, and its edges where it falls to half of it (linearly between
+/// samples); false if it does not fall to half both sides.
+bool stopBand(const std::vector<double>& lambda, const std::vector<double>& r, double* peak, double* lo, double* hi)
+{
+    const std::size_t p = std::size_t(std::max_element(r.begin(), r.end()) - r.begin());
+    *peak = r[p];
+    const double half = r[p] / 2;
+    std::size_t i = p, j = p;
+    while (i > 0 && r[i - 1] > half) --i;
+    while (j + 1 < r.size() && r[j + 1] > half) ++j;
+    if (i == 0 || j + 1 == r.size()) return false;
+    *lo = lambda[i - 1] + (half - r[i - 1]) / (r[i] - r[i - 1]) * (lambda[i] - lambda[i - 1]);
+    *hi = lambda[j] + (half - r[j]) / (r[j + 1] - r[j]) * (lambda[j + 1] - lambda[j]);
+    return true;
+}
+
+/// A transfer matrix's reflectance of \a periods periods of \a period, the
+/// first half of each of index \a nb, the rest and the media before and
+/// after of \a na, at \a lambda (in \a period's unit): at normal
+/// incidence, the layers' characteristic matrices multiplied.
+double transferMatrixR(double na, double nb, double period, long long periods, double lambda)
+{
+    using M2 = std::array<cd, 4>;
+    const cd j(0, 1);
+    auto layer = [&](double n, double d) {
+        const double delta = 2 * M_PI / lambda * n * d;
+        return M2{std::cos(delta), j * std::sin(delta) / n, j * n * std::sin(delta), std::cos(delta)};
+    };
+    auto times = [](const M2& a, const M2& b) {
+        return M2{a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3]};
+    };
+    const M2 one = times(layer(nb, period / 2), layer(na, period / 2));
+    M2 m{1, 0, 0, 1};
+    for (long long k = 0; k < periods; ++k) m = times(m, one);
+    const cd num = na * m[0] + na * na * m[1] - m[2] - na * m[3], den = na * m[0] + na * na * m[1] + m[2] + na * m[3];
+    return std::norm(num / den);
 }
 
 /// Pearson's r of two series.
@@ -449,19 +621,24 @@ private slots:
     {
         // The same joint, open above and below: the expansion's walls PMLs
         // (their modes a basis of what radiates), the frequency domain's
-        // PMLs 1.5 µm beyond its window; what radiates gone from both.
+        // PMLs 1.5 µm beyond its window; what radiates gone from both. Hz's
+        // too: with a PML of R 1e-6 its |S21|² came out 6e-3 under the
+        // frequency domain's, its two projections 3 % apart (R 1e-3 now).
         const QString cores = QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["-2", "-0.2"], "size": ["4.5", "0.4"]},
                      {"type": "rectangle", "name": "b", "position": ["2.5", "-0.5"], "size": ["4.5", "1"]})");
-        const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2, true, QStringLiteral("ez"), wholePorts(QStringLiteral("5"), 3.5),
-                                             QStringLiteral(R"("modes": 60, "resolution": "30", "sides": "pml", "absorberthickness": "1.5")"),
-                                             emeWholePorts(QStringLiteral("TE0")),
-                                             QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
-        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-        Solution& s = *r.solution;
-        const double fd21 = std::norm(sParameter(s, QStringLiteral("ewfd"), 2, 1)), e21 = std::norm(sParameter(s, QStringLiteral("eme"), 2, 1));
-        qInfo("open: |S21|² %.6f, the frequency domain's %.6f; Rall + Tall %.6f", e21, fd21,
-              global(s, QStringLiteral("eme.Rall")) + global(s, QStringLiteral("eme.Tall")));
-        QVERIFY(std::abs(e21 - fd21) < 1e-3);
+        for (const char* pol : {"ez", "hz"}) {
+            const bool hz = QByteArray(pol) == "hz";
+            const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2, true, QString::fromLatin1(pol), wholePorts(QStringLiteral("5"), 3.5),
+                                                 QStringLiteral(R"("modes": 60, "resolution": "30", "sides": "pml", "absorberthickness": "1.5")"),
+                                                 emeWholePorts(hz ? QStringLiteral("TM0") : QStringLiteral("TE0")),
+                                                 QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            Solution& s = *r.solution;
+            const double fd21 = std::norm(sParameter(s, QStringLiteral("ewfd"), 2, 1)), e21 = std::norm(sParameter(s, QStringLiteral("eme"), 2, 1));
+            qInfo("open, %s: |S21|² %.6f, the frequency domain's %.6f; Rall + Tall %.6f", pol, e21, fd21,
+                  global(s, QStringLiteral("eme.Rall")) + global(s, QStringLiteral("eme.Tall")));
+            QVERIFY(std::abs(e21 - fd21) < 1e-3);
+        }
     }
 
     void anMmiOverABand()
@@ -603,6 +780,162 @@ private slots:
         QCOMPARE(lines, 2);
     }
 
+    void theFieldInThePlane()
+    {
+        // The closed butt joint's field out of the plane, built from its two
+        // cells' modes, against the frequency domain's at points 0.25 µm
+        // along and 0.1 µm across the device: the same field - the fed
+        // port mode normalized as the frequency domain's port is -, within
+        // 2 % of its peak at every point; none before the device's start.
+        const QString cores = QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["-2", "-0.2"], "size": ["4.5", "0.4"]},
+                     {"type": "rectangle", "name": "b", "position": ["2.5", "-0.5"], "size": ["4.5", "1"]})");
+        std::vector<QPointF> points;
+        for (int i = 1; i < 20; ++i)
+            for (int k = -20; k <= 20; ++k) points.push_back({0.25 * i, 0.1 * k});
+        for (const char* pol : {"ez", "hz"}) {
+            const bool hz = QByteArray(pol) == "hz";
+            const Run r = run(modelOf(guideModel(cores, QStringLiteral("5"), 2.1, false, QString::fromLatin1(pol), wholePorts(QStringLiteral("5"), 2.1),
+                                                 QStringLiteral(R"("modes": 40, "resolution": "30")"), emeWholePorts(hz ? QStringLiteral("TM0") : QStringLiteral("TE0")),
+                                                 QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"))));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const Solution& s = *r.solution;
+            const QString v = hz ? QStringLiteral("Hz") : QStringLiteral("Ez");
+            const FieldMatch m = compareFields(s, v, points);
+            qInfo("%s: the field in the plane at %d points - correlation %.6f, over the frequency domain's %.6f%+.6fi, worst %.2e of its peak", pol, m.points,
+                  m.correlation, m.ratio.real(), m.ratio.imag(), m.worst);
+            QCOMPARE(m.points, int(points.size()));
+            QVERIFY(m.correlation > 0.9999);
+            QVERIFY(std::abs(m.ratio - 1.0) < 1e-3);
+            QVERIFY(m.worst < 0.02);
+            const Locator locator(s.mesh());
+            const std::optional<double> before = evaluateAt(s, locator, QStringLiteral("eme.") + v, {-1, 0});
+            QVERIFY(before && *before == 0);
+            const std::optional<double> norm = evaluateAt(s, locator, hz ? QStringLiteral("eme.normH") : QStringLiteral("eme.normE"), {1, 0});
+            QVERIFY(norm && *norm > 0);
+        }
+    }
+
+    void aBendAgainstTheFrequencyDomain()
+    {
+        // A 90° bend of radius 5 µm, a guide 0.8 µm wide of n 1.8 in oxide:
+        // the expansion along a path - straight, the arc, straight -, its
+        // window ±2 µm and PMLs 1.5 µm deep, its cuts in the arc of the
+        // bend's frame (r/R its pt and q times, pn over); the frequency
+        // domain's in a box, PMLs all round. |S21|² - what the bend
+        // radiates, some 2.5 dB (Ez) and 3.5 dB (Hz) - within 0.05 dB, and
+        // the field within 1 µm of the guide's centre line the same.
+        // (Hz's |S21|² moves with the PMLs' depth - +0.003 dB at 1.5 µm,
+        // -0.04 dB at 2, -0.14 dB at 2.5, Ez's within 0.0005 dB of it.)
+        std::vector<QPointF> points;
+        for (int i = 0; i <= 88; ++i)
+            for (int k = 0; k <= 89; ++k) {
+                const double x = -0.9 + 0.1 * i, y = -2.9 + 0.1 * k;
+                const double d = x < 0 ? std::abs(y) : y > 5 ? std::abs(x - 5) : std::abs(std::hypot(x, y - 5) - 5);
+                if (d <= 1) points.push_back({x, y});
+            }
+        for (const char* pol : {"ez", "hz"}) {
+            const bool hz = QByteArray(pol) == "hz";
+            const Run r = run(modelOf(bendModel(5, 0.8, QStringLiteral("1.8"), 2, 1.5, true, QString::fromLatin1(pol), 0.06,
+                                                QStringLiteral(R"("modes": 60, "resolution": "30", "cell": "0.5")"), atWavelengths(QStringLiteral("1550[nm]")))));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            Solution& s = *r.solution;
+            const double fd = 10 * std::log10(std::norm(sParameter(s, QStringLiteral("ewfd"), 2, 1)));
+            const double e = 10 * std::log10(std::norm(sParameter(s, QStringLiteral("eme"), 2, 1)));
+            const FieldMatch m = compareFields(s, hz ? QStringLiteral("Hz") : QStringLiteral("Ez"), points);
+            qInfo("bend, %s: |S21|² %.4f dB, the frequency domain's %.4f dB; the field at %d points - correlation %.5f, over the frequency domain's %.5f%+.5fi",
+                  pol, e, fd, m.points, m.correlation, m.ratio.real(), m.ratio.imag());
+            QVERIFY(e < -2);
+            QVERIFY(std::abs(e - fd) < 0.05);
+            QCOMPARE(m.points, int(points.size()));
+            QVERIFY(m.correlation > 0.999);
+            QVERIFY(std::abs(m.ratio - 1.0) < 0.01);
+        }
+    }
+
+    void aBraggGrating()
+    {
+        // 200 periods of 0.455 µm, n 1.81 over their first half in a guide
+        // 0.8 µm wide of n 1.8 between metal walls ±2 µm: its stop band
+        // about 1548 nm, some 9 nm wide at half its peak reflectance (0.64).
+        // The expansion's with a Periodic Section over one period drawn,
+        // across 1538 to 1558 nm in steps of 0.1 nm; a transfer matrix of
+        // the two slabs' TE0 indices the same within 0.2 nm (its centre and
+        // its width); all 200 drawn, the expansion's S the same, and the
+        // frequency domain's reflectance at the stop band's edges as the
+        // expansion's within 0.1 nm of its slope (at its peak within 2e-3).
+        const double period = 0.455;
+        const Run scan = run(modelOf(gratingModel(1, period, 200, false, QStringLiteral(R"("modes": 20, "resolution": "30")"),
+                                                  atWavelengths(QStringLiteral("linspace(1538[nm], 1558[nm], 201)")))));
+        QVERIFY2(scan.error.isEmpty(), qPrintable(scan.error));
+        Solution& s = *scan.solution;
+        QCOMPARE(s.snapshotCount(), 201);
+        // (Its field in the plane not built: the geometry shows one period.)
+        QVERIFY(s.log.join(QLatin1Char('\n')).contains(QLatin1String("its field in the plane is not built: a periodic section repeats")));
+        std::vector<double> lambda, R, tmm;
+        for (int k = 0; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            lambda.push_back(C0 / s.snapshotFrequency(k) * 1e9);
+            R.push_back(std::norm(sParameter(s, QStringLiteral("eme"), 1, 1)));
+            QVERIFY(std::abs(R.back() + std::norm(sParameter(s, QStringLiteral("eme"), 2, 1)) - 1) < 1e-3);
+            const double l = lambda.back() / 1000;
+            tmm.push_back(transferMatrixR(slabMode(1.8, 1.444, 0.8, l, false), slabMode(1.81, 1.444, 0.8, l, false), period, 200, l));
+        }
+        if (lambda.front() > lambda.back()) {
+            std::reverse(lambda.begin(), lambda.end());
+            std::reverse(R.begin(), R.end());
+            std::reverse(tmm.begin(), tmm.end());
+        }
+        double peak = 0, lo = 0, hi = 0, tPeak = 0, tLo = 0, tHi = 0;
+        QVERIFY(stopBand(lambda, R, &peak, &lo, &hi));
+        QVERIFY(stopBand(lambda, tmm, &tPeak, &tLo, &tHi));
+        qInfo("stop band: the expansion's %.3f to %.3f nm (centre %.3f, %.3f wide), peak %.5f; the transfer matrix's %.3f to %.3f nm (centre %.3f, "
+              "%.3f wide), peak %.5f",
+              lo, hi, (lo + hi) / 2, hi - lo, peak, tLo, tHi, (tLo + tHi) / 2, tHi - tLo, tPeak);
+        QVERIFY(peak > 0.5 && peak < 0.8);
+        QVERIFY(hi - lo > 5 && hi - lo < 15);
+        QVERIFY(std::abs((lo + hi) / 2 - (tLo + tHi) / 2) < 0.2);
+        QVERIFY(std::abs((hi - lo) - (tHi - tLo)) < 0.2);
+        // At its edges and its peak: the expansion's slope there (per nm).
+        const double centre = lambda[std::size_t(std::max_element(R.begin(), R.end()) - R.begin())];
+        const double at[3] = {lo, centre, hi};
+        auto slopeAt = [&](double l) {
+            const std::size_t i = std::size_t(std::lower_bound(lambda.begin(), lambda.end(), l) - lambda.begin());
+            return (R[i] - R[i - 1]) / (lambda[i] - lambda[i - 1]);
+        };
+        const QString three = QStringLiteral("%1[nm], %2[nm], %3[nm]").arg(at[0], 0, 'f', 4).arg(at[1], 0, 'f', 4).arg(at[2], 0, 'f', 4);
+        const Run section = run(modelOf(gratingModel(1, period, 200, false, QStringLiteral(R"("modes": 20, "resolution": "30")"), atWavelengths(three))));
+        QVERIFY2(section.error.isEmpty(), qPrintable(section.error));
+        // (The frequency domain's: 1.6 million unknowns, 3.4 GB - not under
+        // the sanitizers.)
+        const Run drawn = run(modelOf(gratingModel(200, period, 0, !slowBuild(), QStringLiteral(R"("modes": 20, "resolution": "30")"), atWavelengths(three))));
+        QVERIFY2(drawn.error.isEmpty(), qPrintable(drawn.error));
+        Solution& p = *section.solution;
+        Solution& d = *drawn.solution;
+        QCOMPARE(p.snapshotCount(), 3);
+        QCOMPARE(d.snapshotCount(), 3);
+        for (int k = 0; k < 3; ++k) {
+            p.select(k);
+            d.select(k);
+            const double l = C0 / d.snapshotFrequency(k) * 1e9;
+            const cd p11 = sParameter(p, QStringLiteral("eme"), 1, 1), p21 = sParameter(p, QStringLiteral("eme"), 2, 1);
+            const cd d11 = sParameter(d, QStringLiteral("eme"), 1, 1), d21 = sParameter(d, QStringLiteral("eme"), 2, 1);
+            qInfo("  at %.4f nm: S11 %.6f%+.6fi (all drawn %.6f%+.6fi), S21 %.6f%+.6fi (%.6f%+.6fi)", l, p11.real(), p11.imag(), d11.real(), d11.imag(),
+                  p21.real(), p21.imag(), d21.real(), d21.imag());
+            QVERIFY(std::abs(p11 - d11) < 1e-6);
+            QVERIFY(std::abs(p21 - d21) < 1e-6);
+            if (slowBuild()) continue;
+            const double fd = std::norm(sParameter(d, QStringLiteral("ewfd"), 1, 1)), e = std::norm(d11);
+            if (k == 1) {
+                qInfo("    peak: |S11|² %.5f, the frequency domain's %.5f", e, fd);
+                QVERIFY(std::abs(fd - e) < 2e-3);
+            } else {
+                const double shift = (fd - e) / slopeAt(at[k]);
+                qInfo("    edge: |S11|² %.5f, the frequency domain's %.5f - %.3f nm apart", e, fd, shift);
+                QVERIFY(std::abs(shift) < 0.1);
+            }
+        }
+    }
+
     void whatItRefuses()
     {
         auto refused = [](const QString& physics, const QString& expected) {
@@ -610,11 +943,21 @@ private slots:
             if (!r.error.contains(expected)) qWarning("%s", qPrintable(r.error));
             return r.error.contains(expected);
         };
-        // A path, a Periodic Section, an Hz mode asked of Ez, no port.
-        QVERIFY(refused(emePhysics(QStringLiteral(R"("axis": "path")")).arg(QStringLiteral("TE0")), QStringLiteral("a path is not offered in a 2D model")));
+        // A path's cross-section not a box of it, a bend its cut reaches
+        // the axis of, a Periodic Section's periods not whole and its
+        // period outside the device, an Hz mode asked of Ez, no port.
+        QVERIFY(refused(emePhysics(QStringLiteral(R"("axis": "path", "points": [["0", "0"], ["5", "0"]], "radius": "1")")).arg(QStringLiteral("TE0")),
+                        QStringLiteral("a path's cross-section is a box of it")));
+        QVERIFY(refused(emePhysics(QStringLiteral(R"("axis": "path", "points": [["0", "0"], ["3", "0"], ["3", "3"]], "radius": "1",
+                  "window": "box", "across": ["-2", "2"])"))
+                            .arg(QStringLiteral("TE0")),
+                        QStringLiteral("the cut must stay within the bend's radius")));
         QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)"), QStringLiteral(R"({"type": "port", "name": "1", "modes": "TE0"},
-                  {"type": "periodic", "from": "1", "to": "2"})")),
-                        QStringLiteral("a Periodic Section is not offered in a 2D model yet")));
+                  {"type": "periodic", "label": "grating", "from": "1", "to": "2", "periods": "2.5"})")),
+                        QStringLiteral("grating: its periods a whole number from 1, not 2.5")));
+        QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)"), QStringLiteral(R"({"type": "port", "name": "1", "modes": "TE0"},
+                  {"type": "periodic", "label": "grating", "from": "4", "to": "7", "periods": "3"})")),
+                        QStringLiteral("grating: its period, 4 to 7, reaches outside the device")));
         QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)")).arg(QStringLiteral("TM0")), QStringLiteral("its mode TM0 is not one of this physics'")));
         QVERIFY(refused(emePhysics(QStringLiteral(R"("modes": 4)"), QString()), QStringLiteral("has no Optical Port")));
         // A step that is not at a frequency.

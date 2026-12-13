@@ -776,8 +776,8 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.dim = Dim::voltage();
         for (const Node& c : p.children) f.lasing = f.lasing || (c.enabled && c.type == QLatin1String("semiconductor/laser"));
     } else if (p.type == QLatin1String("waves") || p.type == QLatin1String("eme")) {
-        // E or H out of the plane (an eigenmode expansion's: its S-parameters
-        // alone, the field not solved in the plane).
+        // E or H out of the plane (an eigenmode expansion's built in the
+        // plane from its cells' modes).
         const bool h = p.text(QStringLiteral("polarization")) == QLatin1String("hz");
         f.variable = h ? QStringLiteral("Hz") : QStringLiteral("Ez");
         f.dim = h ? Dim::of(-1, 0, 0, 1) : Dim::of(1, 1, -3, -1);
@@ -1819,6 +1819,18 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             define(p + QStringLiteral("vabs"), velocity, tr("particle velocity's amplitude"), K::Derived, f, [vx, vxi, vy, vyi](PointEvaluator& e) {
                 return std::sqrt(e.value(vx) * e.value(vx) + e.value(vxi) * e.value(vxi) + e.value(vy) * e.value(vy) + e.value(vyi) * e.value(vyi));
             });
+            continue;
+        }
+        if (field.type == QLatin1String("eme")) {
+            // Its field out of the plane, built from its cells' modes: its
+            // real and imaginary parts, its amplitude.
+            const bool h = field.variable == QLatin1String("Hz");
+            const QString what = h ? tr("magnetic field out of the plane") : tr("electric field out of the plane");
+            const int re = component(p + field.variable, field.dim, tr("%1, its real part").arg(what), K::Value, f, 0);
+            const int im = component(p + field.variable + QStringLiteral("_im"), field.dim, tr("%1, its imaginary part").arg(what), K::Value, f, 1);
+            define(p + (h ? QStringLiteral("normH") : QStringLiteral("normE")), field.dim, tr("%1, its amplitude").arg(what), K::Derived, f,
+                   [re, im](PointEvaluator& e) { return std::hypot(e.value(re), e.value(im)); });
+            define(field.variable, field.dim, tr("%1 (%2), its real part").arg(what, field.tag), K::Value, f, {});
             continue;
         }
         if (field.type == QLatin1String("magnetic")) {

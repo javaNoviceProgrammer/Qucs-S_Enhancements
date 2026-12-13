@@ -223,18 +223,6 @@ bool modeOverlapsMany(const std::vector<std::pair<const EmeModes*, const EmeMode
 /// was checked against (test_fem3_eme) - slower, the same to rounding.
 void modeOverlapsByPoint(const EmeModes& a, const EmeModes& b, Eigen::MatrixXcd* ab, Eigen::MatrixXcd* ba);
 
-/// A piece of a path through the plan: straight, from a point along a
-/// direction, or an arc about a centre (its sweep signed: positive turning
-/// left, counter-clockwise). Lengths in the geometry's unit; an arc's its
-/// length at its radius.
-struct EmePiece {
-    bool arc = false;
-    QPointF start, dir;            ///< a straight piece's
-    QPointF center;                ///< an arc's
-    double radius = 0, angle0 = 0, sweep = 0;   ///< its radius, the angle of its start, its sweep (radians)
-    double length = 0;
-};
-
 /// What an eigenmode expansion solves: an axis of the plan (from origin, s
 /// along `along`) - or a path of straight pieces and arcs, s its length -,
 /// its range, the window of its cuts (u across it, to the left), its ports.

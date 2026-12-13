@@ -2336,8 +2336,7 @@ QList<NodeKind> makeKinds()
                         {tr("+x"), tr("+y"), tr("A path: straight pieces, their corners bends")}, QStringLiteral("x"),
                         tr("The device's axis: it is cut across it, each cut's modes carried along it, its ports at its start and end. A "
                            "path - a bend, an S-bend, a ring's arc - its corners rounded by arcs of the bend radius, cut across each arc "
-                           "along its radius, its modes there the bend's (a 3D model's)"));
-        axis.choiceSpaces = {Spaces::All, Spaces::All, Spaces::ThreeD};
+                           "along its radius, its modes there the bend's, in the bend's own frame"));
         // (A plane's walls may be a PML too: its modes kept, a 1D cut's few.)
         P sidesProp = choice(QStringLiteral("sides"), tr("Its sides"), walls + QStringList{QStringLiteral("pml")},
                              wallLabels + QStringList{tr("A PML outside (a 2D model's): what radiates goes out")}, QStringLiteral("pec"),
@@ -2414,7 +2413,10 @@ QList<NodeKind> makeKinds()
                 "too - and each section's modes carried along it as e^-jβs. "
                 "Its Optical Ports' modes give the S-parameters (eme.S21, eme.S21dB, eme.S21_arg), at each wavelength of a "
                 "Wavelength Domain step - the materials' dispersion in it. In a 2D model, the 2D problem as drawn: each cut a line "
-                "across the axis, its modes Ez's (TE) or Hz's (TM) - a slab's, not a 3D guide's; no path, no Periodic Section yet.")});
+                "across the axis, its modes Ez's (TE) or Hz's (TM) - a slab's, not a 3D guide's -, and its field in the plane "
+                "(eme.Ez or eme.Hz, with its _im, and eme.normE or eme.normH) its first fed port mode's, fed as a Wave Equation, Electric's port "
+                "feeds it, built from each cell's modes forward and back - none where a Periodic Section repeats, the geometry "
+                "showing one period.")});
         add({QStringLiteral("eme/port"), tr("Optical Port"), QStringLiteral("eme"), QStringLiteral("terminal"), Level::None,
              {text(QStringLiteral("name"), tr("Port name"), QStringLiteral("1")),
               choice(QStringLiteral("end"), tr("At"), {QStringLiteral("start"), QStringLiteral("end")}, {tr("The start of the axis"), tr("Its end")},
@@ -5338,7 +5340,8 @@ QList<NodeKind> makeKinds()
         else if (threeD.contains(kind.type)) kind.spaces = Spaces::ThreeD;
         // An eigenmode expansion and its wavelengths: a 3D model's and the
         // plane's (not about an axis); its wavelengths one at a time there.
-        if (kind.type == QLatin1String("eme") || kind.type == QLatin1String("eme/port") || kind.type == QLatin1String("wavelength"))
+        if (kind.type == QLatin1String("eme") || kind.type == QLatin1String("eme/port") || kind.type == QLatin1String("eme/periodic")
+            || kind.type == QLatin1String("wavelength"))
             kind.spaces = Spaces::Plane | Spaces::ThreeD;
         if (kind.type == QLatin1String("wavelength"))
             for (P& p : kind.properties)
