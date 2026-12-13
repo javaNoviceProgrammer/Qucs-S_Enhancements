@@ -1079,6 +1079,24 @@ private slots:
         QCOMPARE(one.value("strokes").toArray().size(), 1);
         QCOMPARE(one.value("strokes").toArray().at(0).toObject().value("page").toInt(), 2);
         QVERIFY(json(call("show_docx", {})).contains("drawings"));
+        o = json(call("show_docx", {{"drawings", "clear"}}));
+        QVERIFY(doc->view()->drawing().isEmpty());
+        // Drawn as the mouse draws, by send_input on page 2: under the
+        // loss's line, read as read_drawings reads it.
+        const QRectF loss = wordAt(*doc->document(), 1, QStringLiteral("loss"));
+        QVERIFY(!loss.isEmpty());
+        r = call("send_input", {{"target", "page"}, {"page", 2}, {"click", QJsonArray{loss.left(), loss.bottom() + 1}},
+                                {"drag_to", QJsonArray{loss.right() + 60, loss.bottom() + 1}}});
+        QVERIFY2(!failed(r), qPrintable(QucsControl::textOf(r)));
+        o = json(r);
+        QCOMPARE(o.value("on").toString(), QStringLiteral("page 2 of claude.docx"));
+        const QJsonArray drawnByInput = o.value("drawn").toArray();
+        QCOMPARE(drawnByInput.size(), 1);
+        QCOMPARE(drawnByInput.at(0).toObject().value("page").toInt(), 2);
+        QVERIFY2(QJsonDocument(drawnByInput).toJson().contains("loss"), QJsonDocument(drawnByInput).toJson().constData());
+        QCOMPARE(doc->view()->drawing().count(docx::PageView::partOf(1)), 1);
+        QVERIFY(QucsControl::textOf(r).contains("page 2 from"));
+        QVERIFY(failed(call("send_input", {{"target", "page"}, {"page", 9}, {"click", QJsonArray{10, 10}}})));
         o = json(call("show_docx", {{"pen", false}, {"drawings", "clear"}}));
         QVERIFY(!doc->view()->penActive());
         QVERIFY(doc->view()->drawing().isEmpty());

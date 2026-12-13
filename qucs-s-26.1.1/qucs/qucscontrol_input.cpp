@@ -23,6 +23,8 @@
 #include "rf25doc.h"
 #include "pptx.h"
 #include "pptxdoc.h"
+#include "docx.h"
+#include "docxdoc.h"
 #include "imagedoc.h"
 #include "qucs.h"
 #include "schematic.h"
@@ -225,6 +227,9 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
     QPointer<qucs_s::pptx::SlideView> slideView;
     QPointer<PptxDoc> slides;    // whose they are
     int slide = -1;              // the slide the points are on
+    QPointer<qucs_s::docx::PageView> wordView;
+    QPointer<DocxDoc> words;     // whose its pages are
+    int wordPage = -1;           // the page the points are on
     QPointer<qucs_s::image::ImageView> pictureView;
     QPointer<ImageDoc> pictureDoc;  // whose it is
     QPointer<QWidget> root;      // what the picture shows, what the points are in
@@ -333,6 +338,40 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
         root = slideView->viewport();
         laidOut(root);
         where = tr("slide %1 of %2").arg(slide + 1).arg(titleOf(deck));
+    } else if (target.compare(QLatin1String("page"), Qt::CaseInsensitive) == 0) {
+        // An open Word document's pages: the points from the top left of
+        // 'page' (the one in sight), as its pen's strokes and read_drawings
+        // have them.
+        QString error;
+        DocxDoc* doc = wordFound(args, &error);
+        if (doc == nullptr || doc->document() == nullptr) {
+            done(errorResult(!error.isEmpty() ? error
+                             : doc != nullptr ? (doc->problem().isEmpty() ? tr("%1 shows nothing.").arg(titleOf(doc)) : doc->problem())
+                                              : tr("%1 is not open: show_docx opens it.").arg(args.value(QLatin1String("path")).toString())));
+            return;
+        }
+        const int count = doc->pageCount();
+        if (count == 0) {
+            done(errorResult(tr("%1 has no pages.").arg(titleOf(doc))));
+            return;
+        }
+        wordPage = doc->currentPage();
+        if (args.contains(QLatin1String("page"))) {
+            // (Judged first: toInt hands back its default for 2.5 or "2".)
+            const QJsonValue v = args.value(QLatin1String("page"));
+            const double n = v.toDouble(-1);
+            if (!v.isDouble() || n != std::floor(n) || n < 1 || n > count) {
+                done(errorResult(tr("'page' is a page's number, from 1 to %1.").arg(count)));
+                return;
+            }
+            wordPage = int(n) - 1;
+        }
+        a_app->showDocument(doc);
+        words = doc;
+        wordView = doc->view();
+        root = wordView->viewport();
+        laidOut(root);
+        where = tr("page %1 of %2").arg(wordPage + 1).arg(titleOf(doc));
     } else if (target.compare(QLatin1String("picture"), Qt::CaseInsensitive) == 0) {
         // An open picture: the points its pixels from its top left as in
         // the file, not turned, as its pen's strokes and read_drawings
@@ -352,7 +391,7 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
         laidOut(root);
         where = titleOf(found);
     } else if (target.compare(QLatin1String("tabs"), Qt::CaseInsensitive) == 0) {
-        done(errorResult(tr("send_input reaches a schematic's canvas, a layout's view, a presentation's slides, a picture, a dock or "
+        done(errorResult(tr("send_input reaches a schematic's canvas, a layout's view, a presentation's slides, a Word document's pages, a picture, a dock or "
                             "panel, a toolbar or the status bar: set_ui brings a tab forward, context_menu opens its menu.")));
         return;
     } else {
@@ -379,11 +418,12 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
     // narrower viewport it leaves: a stroke drawn 23 points off its click,
     // on CI's Linux.)
     std::function<QList<QPoint>()> mapped;
-    if (hasClick && !pixels && (sch || layoutView || slideView || pictureView)) {
-        const auto toPixel = [sch, layoutView, slideView, slide, pictureView](QPointF p) {
+    if (hasClick && !pixels && (sch || layoutView || slideView || wordView || pictureView)) {
+        const auto toPixel = [sch, layoutView, slideView, slide, wordView, wordPage, pictureView](QPointF p) {
             if (sch) return sch->modelToViewport(p.toPoint());
             if (layoutView) return layoutView->toPixel(p).toPoint();
             if (pictureView) return pictureView->toViewport(p).toPoint();
+            if (wordView) return wordView->toViewport(wordPage, p).toPoint();
             return slideView ? slideView->toViewport(slide, p).toPoint() : p.toPoint();
         };
         const QRect shown = root->rect().adjusted(4, 4, -4, -4);
@@ -404,6 +444,7 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
             if (sch) sch->centerOn(middle.toPoint());
             else if (layoutView) layoutView->setView(middle, layoutView->scale());
             else if (pictureView) pictureView->centerOn(middle);
+            else if (wordView) wordView->centerOn(wordPage, middle);
             else slideView->centerOn(slide, middle);
             if (!inSight()) {
                 done(errorResult(tr("%1 does not fit in %2 at this zoom: zoom out first (%3).")
@@ -413,6 +454,7 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
                                           sch            ? tr("zoom")
                                           : layoutView   ? tr("show_layout's 'region'")
                                           : pictureView  ? tr("View > View All, its key 0, fits the picture")
+                                          : wordView     ? tr("show_docx's 'zoom'")
                                                          : tr("show_pptx's 'zoom'"))));
                 return;
             }
@@ -537,7 +579,7 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
     if (hasClick) {
         // On the widget under the point (a view's viewport, a button) - a
         // canvas, a layout's view and slides taking their own.
-        if (QWidget* under = sch || layoutView || slideView || pictureView ? nullptr : root->childAt(at)) receiver = under;
+        if (QWidget* under = sch || layoutView || slideView || wordView || pictureView ? nullptr : root->childAt(at)) receiver = under;
     }
     // (The status bar's Claude chip shows and hides the Claude Code panel:
     // the user's, as the panel is.)
@@ -698,8 +740,9 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
     quint64 revisionBefore = 0;
     // (A schematic's or data display's page: its own pen, on its canvas.)
     QPointer<Schematic> page = sch ? sch : QPointer<Schematic>();
-    if (layoutView || slideView || pictureView || page) {
-        const qucs_s::markup::Drawing& drawing = layoutView ? layoutView->drawing() : slideView ? slideView->drawing() : pictureView ? pictureView->drawing() : page->penDrawing();
+    if (layoutView || slideView || wordView || pictureView || page) {
+        const qucs_s::markup::Drawing& drawing = layoutView ? layoutView->drawing() : slideView ? slideView->drawing() : wordView ? wordView->drawing()
+                                                 : pictureView ? pictureView->drawing() : page->penDrawing();
         for (const qucs_s::markup::Stroke& s : drawing.strokes()) drawnBefore[s.on] = std::max(drawnBefore.value(s.on), s.id);   // (the last number each part gave)
         strokesBefore = int(drawing.strokes().size());
         revisionBefore = drawing.revision();
@@ -713,7 +756,7 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
                                                 : drag ? tr(", dragged to %1, %2").arg(dragTo.x()).arg(dragTo.y())
                                                        : QString())
                                      : QString();
-    connect(watch, &QTimer::timeout, this, [this, watch, run, done, root, canvas, layoutView, slideView, slides, slide, pictureView, pictureDoc, page, drawnBefore,
+    connect(watch, &QTimer::timeout, this, [this, watch, run, done, root, canvas, layoutView, slideView, slides, slide, wordView, words, wordPage, pictureView, pictureDoc, page, drawnBefore,
                                             strokesBefore, revisionBefore, where, clicked, sets, typed, intoDialog] {
         if (run->answered) return;
         // (Each key as it went: an action, the field's, the list's.)
@@ -755,12 +798,14 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
         if (list != nullptr) o.insert(QStringLiteral("list"), listRead(list));
         // (On a layout or slides: each stroke the pen drew, read as
         //  read_drawings reads it - what it marks -, or how many went.)
-        if (layoutView || (slideView && slides) || (pictureView && pictureDoc) || page) {
-            const qucs_s::markup::Drawing& drawing = layoutView ? layoutView->drawing() : slideView ? slideView->drawing() : pictureView ? pictureView->drawing() : page->penDrawing();
+        if (layoutView || (slideView && slides) || (wordView && words) || (pictureView && pictureDoc) || page) {
+            const qucs_s::markup::Drawing& drawing = layoutView ? layoutView->drawing() : slideView ? slideView->drawing() : wordView ? wordView->drawing()
+                                                     : pictureView ? pictureView->drawing() : page->penDrawing();
             if (drawing.revision() != revisionBefore) {
                 QJsonArray drawn;
                 const QJsonArray read = layoutView ? layoutView->readDrawing(false)
                                         : slides   ? slides->readDrawing(false)
+                                        : words    ? words->readDrawing(false)
                                         : pictureDoc ? pictureDoc->readDrawing(false)
                                                    : qucs_s::datadisplay::readDrawing(page, false);
                 for (const QJsonValue& v : read) {
@@ -768,6 +813,7 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
                     // (A picture's strokes by frame, when it has several not played; else all on 1.)
                     const QString part = layoutView ? r.value(QLatin1String("cell")).toString()
                                        : slides     ? QString::number(r.value(QLatin1String("slide")).toInt())
+                                       : words      ? QString::number(r.value(QLatin1String("page")).toInt())
                                        : pictureDoc ? QString::number(r.value(QLatin1String("frame")).toInt(1))
                                                     : r.value(QLatin1String("page")).toString();
                     if (r.value(QLatin1String("stroke")).toInt() > drawnBefore.value(part)) drawn.append(r);
@@ -796,6 +842,13 @@ void QucsControl::sendInput(const QJsonObject& args, const Done& done)
                           "with 'pixels', its pixel)")
                            .arg(std::min(a.x(), b.x()), 0, 'f', 1).arg(std::min(a.y(), b.y()), 0, 'f', 1)
                            .arg(std::max(a.x(), b.x()), 0, 'f', 1).arg(std::max(a.y(), b.y()), 0, 'f', 1);
+            } else if (wordView) {
+                const QPointF topLeft = wordView->toPage(wordPage, QPointF(0, 0)),
+                              bottomRight = wordView->toPage(wordPage, QPointF(root->width(), root->height()));
+                how += tr(" - page %1 from %2, %3 to %4, %5 points of it, from its top left (a point there is 'click' as it is; with "
+                          "'pixels', its pixel)")
+                           .arg(wordPage + 1)
+                           .arg(topLeft.x(), 0, 'f', 1).arg(topLeft.y(), 0, 'f', 1).arg(bottomRight.x(), 0, 'f', 1).arg(bottomRight.y(), 0, 'f', 1);
             } else if (slideView) {
                 const QPointF topLeft = slideView->toSlide(slide, QPointF(0, 0)),
                               bottomRight = slideView->toSlide(slide, QPointF(root->width(), root->height()));

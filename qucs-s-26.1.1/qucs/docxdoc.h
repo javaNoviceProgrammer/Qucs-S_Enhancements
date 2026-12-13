@@ -72,6 +72,9 @@ public:
     /// Shows \a region (points of the page) of page \a index as large as
     /// the view takes it, in its middle.
     void showRegion(int index, const QRectF& region);
+    /// Scrolls so that \a point (points of page \a index) is in the
+    /// middle of the view, the zoom as it is; that page the current one.
+    void centerOn(int index, QPointF point);
     /// Where page \a index is in the viewport.
     QRect pageRect(int index) const;
     /// The page at \a pos (viewport), -1 where there is none.

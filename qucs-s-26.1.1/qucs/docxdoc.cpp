@@ -444,6 +444,27 @@ void PageView::goToPage(int index)
     viewport()->update();
 }
 
+void PageView::centerOn(int index, QPointF point)
+{
+    if (pageCount() == 0) return;
+    index = std::clamp(index, 0, pageCount() - 1);
+    // (Fit Page: as large as this page goes.)
+    if (a_fit == Fit::Page && index != a_current) {
+        a_current = index;
+        relayout();
+    }
+    const QSize view = viewport()->size();
+    const QPointF at = contentRect(index).topLeft() + point * a_zoom;
+    horizontalScrollBar()->setValue(held(std::round(at.x() - view.width() / 2.0)));
+    verticalScrollBar()->setValue(held(std::round(at.y() - view.height() / 2.0)));
+    // (The page asked is the current one, wherever the view's middle is.)
+    if (a_current != index) {
+        a_current = index;
+        emit currentPageChanged(index);
+    }
+    viewport()->update();
+}
+
 void PageView::showRegion(int index, const QRectF& region)
 {
     if (pageCount() == 0 || region.isEmpty()) return;
