@@ -223,6 +223,20 @@ struct Extraction {
         /// solve (past the panels' most). Empty where it is no uniform line.
         QString refused;
         /*!
+         * R and L per metre of the signals by the current in the conductors
+         * (currentSolve2D()), at each of \a currentAt (Hz), where a net joins
+         * metals whose conductivities are more than a hundred times apart -
+         * a doped semiconductor's rail on an aluminium electrode: there the
+         * charge sits on both, the current keeps to the better one, and L
+         * as 1/(c^2 C0) and Wheeler's R, both of where the charge sits,
+         * were 2.7 times too little and 3 times too much. Empty elsewhere.
+         */
+        QList<double> currentAt;
+        QList<QList<QList<double>>> currentR, currentL;   ///< [frequency][i][j], Ohm/m and H/m
+        /// R and L at \a frequency (Hz; nought or less: the lowest), from
+        /// the two of \a currentAt about it; false where there are none.
+        bool byCurrent(double frequency, QList<QList<double>>* r, QList<QList<double>>* l) const;
+        /*!
          * A dielectric that conducts (Layer::sigma - a silicon substrate's
          * few S/m), its share of the line's C and G per metre of the
          * frequency: the cross-section solved over a span of real
@@ -526,6 +540,34 @@ struct SignalLines {
     bool ok() const { return problem.isEmpty() && !c.isEmpty(); }
 };
 SignalLines signalsOf(const Extraction& extraction, double length, double frequency = 0);
+
+/// A conductor's cross-section for currentSolve2D(): a rectangle, its
+/// cells across (m), its bottom and top (m), and its metal's conductivity.
+struct CurrentBox2D {
+    int net = 0;
+    QList<double> across;
+    double z0 = 0, z1 = 0;
+    double sigma = 0;   ///< S/m (nought: perfect)
+};
+/// R and L per metre of the signals, each frequency's.
+struct CurrentSolve2D {
+    QList<double> frequencies;
+    QList<QList<QList<double>>> r, l;   ///< Ohm/m and H/m, [frequency][signal][signal]
+    int filaments = 0;
+};
+/*!
+ * R and L per metre of the signals \a signalNets among the conductors
+ * \a boxes - the rest held at nought, their return - by the current in
+ * them: each rectangle in filaments, finest at its faces (half a skin
+ * depth at \a resolvedAt), the partial inductances between them in closed
+ * form, and the current each takes solved for at each frequency. Over a
+ * perfect ground where \a plane, its image below; else the currents are
+ * none in all. Where one net joins metals of conductivities far apart, the
+ * current keeps to the better one - which the charge's L and Wheeler's
+ * rule, of the conductors' shapes alone, cannot tell.
+ */
+CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>& signalNets, bool plane,
+                              const QList<double>& frequencies, double resolvedAt);
 
 /// A line's quasi-TEM parameters, per metre, from the capacitance of a
 /// length of it.

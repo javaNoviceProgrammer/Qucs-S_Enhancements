@@ -540,9 +540,10 @@ private slots:
                 const std::optional<rf::KeptSolution> trlBack = rf::readSolution(dir.filePath(QStringLiteral("trl.solution")), &said);
                 QVERIFY2(trlBack && trlBack->fullWave && trlBack->fullWave->trlCalibrated, qPrintable(said));
             }
-            // (Solutions of formats before 9, written from one of 9 less what
-            //  they did not hold - each the wave's last -: \a from read, the
-            //  TRL flag and, of format 7, each port's alphaWithin taken off.)
+            // (Solutions of formats before 9, written from one of 9 or later
+            //  less what they did not hold - each the wave's last -: \a from
+            //  read, the TRL flag and, of format 7, each port's alphaWithin
+            //  taken off. Format 10 added nothing to a full-wave answer.)
             const auto older = [&](const QString& from, quint32 to, const QString& name) -> std::optional<rf::KeptSolution> {
                 QFile file(dir.filePath(from));
                 if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
@@ -557,7 +558,7 @@ private slots:
                 QDateTime at;
                 quint8 kind = 0;
                 in >> format >> model >> layout >> cells >> by >> at >> kind >> packed;
-                if (in.status() != QDataStream::Ok || format != 9u) return std::nullopt;
+                if (in.status() != QDataStream::Ok || format < 9u) return std::nullopt;
                 QByteArray body = qUncompress(packed);
                 body.chop(1);   // (format 9's TRL flag, a bool)
                 if (to < 8) body.chop(qsizetype(sizeof(double)) * thru.deembedding.size());
