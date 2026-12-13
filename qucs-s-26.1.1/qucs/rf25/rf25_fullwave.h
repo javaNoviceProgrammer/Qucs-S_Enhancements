@@ -584,6 +584,9 @@ struct FullWave {
     /// solved apart from it: what it leaves is theirs and this structure's
     /// own fixtures', not calibration strips' - it has none.
     bool trlCalibrated = false;
+    /// And its error boxes poorly told at some frequency, a warning naming
+    /// where (TrlCalibration::poorlyTold).
+    bool trlPoorlyTold = false;
     /// The differential pairs: each its plus port's index and its minus's.
     QList<QPair<int, int>> pairs;
     /// Each port's returns, where it has more than the ground or a metal

@@ -5000,14 +5000,19 @@ private slots:
                      && !trl.contains(QStringLiteral("strips")),
                  qPrintable(trl));
         // A warning of poor frequencies pointed to where there is one, and
-        // not where there is none.
+        // not where there is none - as the calibration tells it
+        // (FullWave::trlPoorlyTold), not by its warning's words, which a
+        // translation changes.
         QVERIFY2(!trl.contains(QStringLiteral("its warning names as poor")), qPrintable(trl));
         {
             rf::FullWave poor = w;
-            poor.warnings << QStringLiteral("At 20 GHz no line's phase beside the thru's is further than 8 from 0 or 180 degrees: e^-gl "
-                                            "and e^gl hardly differ there and the error boxes are poorly told - add a line of another length.");
+            poor.trlPoorlyTold = true;
             QVERIFY2(RF25Doc::passivityNote(poor).contains(QStringLiteral(": most near a frequency its warning names as poor.")),
                      qPrintable(RF25Doc::passivityNote(poor)));
+            rf::FullWave worded = w;
+            worded.warnings << QStringLiteral("At 20 GHz no line's phase beside the thru's is further than 8 from 0 or 180 degrees: e^-gl "
+                                              "and e^gl hardly differ there and the error boxes are poorly told - add a line of another length.");
+            QVERIFY2(!RF25Doc::passivityNote(worded).contains(QStringLiteral("its warning names as poor")), qPrintable(RF25Doc::passivityNote(worded)));
         }
         QString of;
         QCOMPARE(rf::reciprocalWithin(w, &of), 1e-4);
@@ -5192,6 +5197,9 @@ private slots:
         QVERIFY2(w != nullptr && w->ok(), qPrintable(doc->solveProblem() + (w ? w->problems.join(" | ") : QString())));
         // (TRL's answer, so said: its notes name no calibration strips.)
         QVERIFY(w->trlCalibrated);
+        // (Its error boxes poorly told as its calibration found, a warning
+        //  naming where: the flag the notes go by, carried with the answer.)
+        QCOMPARE(w->trlPoorlyTold, w->warnings.join(' ').contains(QStringLiteral("hardly differ")));
         const QString lines = w->lines.join(QStringLiteral(" | "));
         static const QRegularExpression eps(QStringLiteral("effective permittivity ([0-9.]+) at the top"));
         const QRegularExpressionMatch m = eps.match(lines);

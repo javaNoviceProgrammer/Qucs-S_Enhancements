@@ -743,7 +743,8 @@ double filamentLog(double x, double z, const Filament2D& f, bool image)
 } // namespace
 
 CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>& signalNets, bool plane,
-                              const QList<double>& frequencies, double resolvedAt)
+                              const QList<double>& frequencies, double resolvedAt, int mostFilaments,
+                              const std::function<bool()>& stopped)
 {
     CurrentSolve2D out;
     constexpr double mu0 = 4e-7 * M_PI;
@@ -752,35 +753,53 @@ CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>
     // The filaments: each rectangle's cells across as they are, and up it
     // in layers finest at its faces - a skin depth at \a resolvedAt over
     // two, or a 64th of it, at least -, twice as thick each further in.
-    QList<Filament2D> filaments;
-    for (const CurrentBox2D& b : boxes) {
-        const double t = b.z1 - b.z0;
-        if (!(t > 0) || b.across.size() < 2) continue;
-        // (Its cells across as they are, up to 48: past that its middle ones
-        //  merged in twos, the three at either edge, where the current
-        //  crowds, kept - each box's filaments a dense matrix's rows.)
-        QList<double> across = b.across;
-        for (int pass = 0; pass < 20 && across.size() > 49; ++pass) {
-            QList<double> merged = across.mid(0, 4);
-            for (int i = 5; i < across.size() - 4; i += 2) merged << across.at(i);
-            if (merged.last() != across.at(across.size() - 4)) merged << across.at(across.size() - 4);
-            merged << across.mid(across.size() - 3);
-            across = merged;
+    // (At most \a mostAcross cells across - past that its middle ones
+    //  merged in twos, the three at either edge, where the current crowds,
+    //  kept - and \a mostSteps layers from either face.)
+    const auto filamentsOf = [&](int mostAcross, int mostSteps) {
+        QList<Filament2D> filaments;
+        for (const CurrentBox2D& b : boxes) {
+            const double t = b.z1 - b.z0;
+            if (!(t > 0) || b.across.size() < 2) continue;
+            QList<double> across = b.across;
+            for (int pass = 0; pass < 20 && across.size() > mostAcross + 1; ++pass) {
+                QList<double> merged = across.mid(0, 4);
+                for (int i = 5; i < across.size() - 4; i += 2) merged << across.at(i);
+                if (merged.last() != across.at(across.size() - 4)) merged << across.at(across.size() - 4);
+                merged << across.mid(across.size() - 3);
+                if (merged.size() >= across.size()) break;
+                across = merged;
+            }
+            const double skin = b.sigma > 0 ? std::sqrt(1.0 / (M_PI * resolvedAt * mu0 * b.sigma)) : 0.0;
+            const double first = std::clamp(skin > 0 ? skin / 2 : t / 64, t / 64, t / 2);
+            QList<double> zs{0.0};
+            for (double step = first; zs.last() + step < t / 2 && zs.size() < mostSteps; step *= 2) zs << zs.last() + step;
+            QList<double> up = zs;
+            up << t / 2;
+            for (int i = int(zs.size()) - 1; i >= 0; --i) up << t - zs.at(i);
+            // (A layer of nothing, where the steps met the middle, dropped.)
+            QList<double> levels;
+            for (const double z : std::as_const(up))
+                if (levels.isEmpty() || z - levels.last() > 1e-9 * t) levels << z;
+            for (int i = 0; i + 1 < across.size(); ++i)
+                for (int k = 0; k + 1 < levels.size(); ++k)
+                    filaments << Filament2D{b.net, across.at(i), across.at(i + 1), b.z0 + levels.at(k), b.z0 + levels.at(k + 1), b.sigma};
         }
-        const double skin = b.sigma > 0 ? std::sqrt(1.0 / (M_PI * resolvedAt * mu0 * b.sigma)) : 0.0;
-        const double first = std::clamp(skin > 0 ? skin / 2 : t / 64, t / 64, t / 2);
-        QList<double> zs{0.0};
-        for (double step = first; zs.last() + step < t / 2 && zs.size() < 8; step *= 2) zs << zs.last() + step;
-        QList<double> up = zs;
-        up << t / 2;
-        for (int i = int(zs.size()) - 1; i >= 0; --i) up << t - zs.at(i);
-        // (A layer of nothing, where the steps met the middle, dropped.)
-        QList<double> levels;
-        for (const double z : std::as_const(up))
-            if (levels.isEmpty() || z - levels.last() > 1e-9 * t) levels << z;
-        for (int i = 0; i + 1 < across.size(); ++i)
-            for (int k = 0; k + 1 < levels.size(); ++k)
-                filaments << Filament2D{b.net, across.at(i), across.at(i + 1), b.z0 + levels.at(k), b.z0 + levels.at(k + 1), b.sigma};
+        return filaments;
+    };
+    // (Coarser till they fit: across first, 48 to 6 cells, then up, 8 to 2
+    //  layers from either face.)
+    const int most = mostFilaments > 0 ? mostFilaments : kMostCurrentFilaments;
+    int mostAcross = 48, mostSteps = 8;
+    QList<Filament2D> filaments = filamentsOf(mostAcross, mostSteps);
+    while (filaments.size() > most && (mostAcross > 6 || mostSteps > 2)) {
+        if (mostAcross > 6) mostAcross = std::max(6, mostAcross / 2);
+        else --mostSteps;
+        filaments = filamentsOf(mostAcross, mostSteps);
+    }
+    if (filaments.size() > most) {
+        out.refused = tr("its current solve would take %1 filaments at its coarsest, more than the %2 it may").arg(filaments.size()).arg(most);
+        return out;
     }
     const int n = int(filaments.size());
     if (n == 0) return out;
@@ -794,6 +813,7 @@ CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>
                                  0.4679139345726910, 0.3607615730481386, 0.1713244923791704};
     Eigen::MatrixXd lp(n, n);
     for (int i = 0; i < n; ++i) {
+        if (stopped && stopped()) return out;
         const Filament2D& a = filaments.at(i);
         const double cx = (a.x0 + a.x1) / 2, cz = (a.z0 + a.z1) / 2, size = std::max(a.x1 - a.x0, a.z1 - a.z0);
         for (int j = 0; j < n; ++j) {
@@ -826,7 +846,9 @@ CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>
     QList<int> netRow;   // (a filament's signal's row, or -1: a return's)
     for (const Filament2D& f : std::as_const(filaments)) netRow << int(signalNets.indexOf(f.net));
     const int order = n + ns + (plane ? 0 : 1);
+    out.filaments = n;
     for (const double frequency : frequencies) {
+        if (stopped && stopped()) return out;
         const double omega = 2 * M_PI * frequency;
         Eigen::MatrixXcd a = Eigen::MatrixXcd::Zero(order, order);
         for (int i = 0; i < n; ++i) {
@@ -863,7 +885,6 @@ CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>
         out.r << rr;
         out.l << ll;
     }
-    out.filaments = n;
     return out;
 }
 
@@ -2385,6 +2406,8 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // (In a box, no line is the same along its length as a cross-section
     //  without end: the walls across it are its ends.)
     bool uniform = lineLength > 0 && !nets.isEmpty() && !stackLayers.walls;
+    // (A net of metals far apart whose current solve was refused, and said so.)
+    bool currentRefused = false;
     if (uniform) {
         const auto middleSection = sectionAt(middle);
         for (const double at : {lineFrom + lineLength / 4, lineFrom + 3 * lineLength / 4}) {
@@ -3075,7 +3098,19 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                 // the top.
                 QList<double> at;
                 for (int k = 0; k <= 24; ++k) at << 1e6 * std::pow(10.0, k / 4.0);
-                const CurrentSolve2D solved = currentSolve2D(current, signalNets, plane, at, at.last());
+                const CurrentSolve2D solved =
+                    currentSolve2D(current, signalNets, plane, at, at.last(), control != nullptr ? control->mostCurrentFilaments : 0,
+                                   [control] { return control != nullptr && control->stopped(); });
+                if (!solved.refused.isEmpty()) {
+                    currentRefused = true;
+                    out.warnings << tr("%1 joins metals of %2 to %3 S/m: its charge sits on both and its current runs in the "
+                                       "better, but %4 - a cross-section of many conductors -, so its L and R per metre are of "
+                                       "where the charge sits: L as 1/(c^2 C0) too little, R too much.")
+                                        .arg(mixed.join(QStringLiteral(", ")))
+                                        .arg(lowest, 0, 'g', 3)
+                                        .arg(highest, 0, 'g', 3)
+                                        .arg(solved.refused);
+                }
                 if (solved.frequencies.size() == at.size()) {
                     out.perMetre.currentAt = solved.frequencies;
                     out.perMetre.currentR = solved.r;
@@ -3121,7 +3156,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
     // A net that joins metals more than a hundred times apart in
     // conductivity and was not solved for its current - a metal without
     // its thickness, no return - has L and R of where its charge sits: said.
-    if (uniform && out.perMetre.currentAt.isEmpty())
+    if (uniform && out.perMetre.currentAt.isEmpty() && !currentRefused)
         for (int k = 0; k < nets.size(); ++k) {
             double lo = 0, hi = 0;
             for (const QString& name : nets.at(k).layers) {

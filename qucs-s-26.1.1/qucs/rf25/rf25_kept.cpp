@@ -54,9 +54,11 @@ QString tr(const char* text) { return QCoreApplication::translate("RF25Kept", te
 // quasi-static answer's fit over a layer that conducts, why its line has no
 // values per metre (Extraction::PerMetre::refused) and its R and L by the
 // current where a net mixes metals (currentAt, currentR, currentL); a file
-// of 1 to 9 is read without them.
+// of 1 to 9 is read without them. Format 11 adds, after whether a full-wave
+// answer is TRL's, whether its error boxes were poorly told at some
+// frequency (FullWave::trlPoorlyTold); a file of 1 to 10 is read as not.
 const QByteArray kMagic = QByteArrayLiteral("QRF25SOL");
-constexpr quint32 kFormat = 10;
+constexpr quint32 kFormat = 11;
 // A list longer than this is a damaged file's, not a solve's.
 constexpr qint64 kMostItems = qint64(1) << 28;
 
@@ -502,6 +504,7 @@ bool writeSolution(const QString& path, const KeptSolution& kept, QString* error
             for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.seriesR << d.lineR;
             for (const PortDeembedding& d : kept.fullWave->deembedding) s << d.alphaWithin;
             s << kept.fullWave->trlCalibrated;
+            s << kept.fullWave->trlPoorlyTold;
         } else {
             put(s, *kept.extraction);
             put(s, bool(kept.inductance));
@@ -592,6 +595,10 @@ std::optional<KeptSolution> readSolution(const QString& path, QString* why)
         }
         if (format >= 9) {
             b >> wave->trlCalibrated;
+            if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
+        }
+        if (format >= 11) {
+            b >> wave->trlPoorlyTold;
             if (b.status() != QDataStream::Ok) return none(tr("%1 is damaged.").arg(path));
         }
         kept.fullWave = wave;

@@ -530,20 +530,23 @@ private slots:
             QVERIFY2(back && back->fullWave, qPrintable(said));
             QCOMPARE(back->fullWave->deembedding.value(0).alphaWithin, d.alphaWithin);
             QVERIFY(!back->fullWave->trlCalibrated);
-            // (Whether it is TRL's, kept since format 9: true read back true.)
+            // (Whether it is TRL's, kept since format 9, and its error boxes
+            //  poorly told, since 11: true read back true.)
             {
                 rf::KeptSolution trl = kept;
                 auto calibrated = std::make_shared<rf::FullWave>(thru);
                 calibrated->trlCalibrated = true;
+                calibrated->trlPoorlyTold = true;
                 trl.fullWave = calibrated;
                 QVERIFY2(rf::writeSolution(dir.filePath(QStringLiteral("trl.solution")), trl, &said), qPrintable(said));
                 const std::optional<rf::KeptSolution> trlBack = rf::readSolution(dir.filePath(QStringLiteral("trl.solution")), &said);
-                QVERIFY2(trlBack && trlBack->fullWave && trlBack->fullWave->trlCalibrated, qPrintable(said));
+                QVERIFY2(trlBack && trlBack->fullWave && trlBack->fullWave->trlCalibrated && trlBack->fullWave->trlPoorlyTold, qPrintable(said));
             }
-            // (Solutions of formats before 9, written from one of 9 or later
-            //  less what they did not hold - each the wave's last -: \a from
-            //  read, the TRL flag and, of format 7, each port's alphaWithin
-            //  taken off. Format 10 added nothing to a full-wave answer.)
+            // (Solutions of formats before 11, written from one of 11 or
+            //  later less what they did not hold - each the wave's last -:
+            //  \a from read, the poorly-told flag; before 9 the TRL flag
+            //  too; and, of format 7, each port's alphaWithin taken off.
+            //  Format 10 added nothing to a full-wave answer.)
             const auto older = [&](const QString& from, quint32 to, const QString& name) -> std::optional<rf::KeptSolution> {
                 QFile file(dir.filePath(from));
                 if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
@@ -558,9 +561,9 @@ private slots:
                 QDateTime at;
                 quint8 kind = 0;
                 in >> format >> model >> layout >> cells >> by >> at >> kind >> packed;
-                if (in.status() != QDataStream::Ok || format < 9u) return std::nullopt;
+                if (in.status() != QDataStream::Ok || format < 11u) return std::nullopt;
                 QByteArray body = qUncompress(packed);
-                body.chop(1);   // (format 9's TRL flag, a bool)
+                body.chop(to < 9 ? 2 : 1);   // (format 11's poorly-told flag, and 9's TRL flag, each a bool)
                 if (to < 8) body.chop(qsizetype(sizeof(double)) * thru.deembedding.size());
                 QByteArray bytes;
                 {
@@ -583,6 +586,15 @@ private slots:
                 QCOMPARE(old->fullWave->deembedding.value(0).alpha, d.alpha);
                 QCOMPARE(old->fullWave->deembedding.value(0).lineR, d.lineR);
                 QCOMPARE(old->fullWave->s, thru.s);
+            }
+            // Format 10, before the poorly-told flag: a TRL answer's file of
+            // 11 less it reads as TRL's, not poorly told - not a byte past
+            // its end read for the flag.
+            {
+                const std::optional<rf::KeptSolution> ten = older(QStringLiteral("trl.solution"), 10, QStringLiteral("ten.solution"));
+                QVERIFY2(ten && ten->fullWave, qPrintable(said));
+                QVERIFY(ten->fullWave->trlCalibrated && !ten->fullWave->trlPoorlyTold);
+                QCOMPARE(ten->fullWave->s, thru.s);
             }
             // Format 8, before the TRL flag: a TRL answer's file of 9 less
             // its flag reads as not TRL's, its alphaWithin as written - not a

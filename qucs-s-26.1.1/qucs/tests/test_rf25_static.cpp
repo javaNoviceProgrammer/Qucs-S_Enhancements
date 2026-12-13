@@ -2028,6 +2028,23 @@ private slots:
         for (int k = 0; k < at.size(); ++k)
             QVERIFY2(std::abs(railed.l.at(k).at(0).at(0) / alone.l.at(k).at(0).at(0) - 1) < 1e-3,
                      qPrintable(QStringLiteral("%1 against %2 at %3 Hz").arg(railed.l.at(k).at(0).at(0)).arg(alone.l.at(k).at(0).at(0)).arg(at.at(k))));
+        // Held to its most filaments: the bar cut coarser to come within 30 -
+        // its R at direct current the same, of its area whatever its cut -,
+        // and refused, and why, where even its coarsest is more than 2.
+        QVERIFY(alone.filaments > 30);
+        const rf::CurrentSolve2D coarse = rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last(), 30);
+        QVERIFY2(coarse.refused.isEmpty() && coarse.frequencies.size() == at.size() && coarse.filaments > 0 && coarse.filaments <= 30,
+                 qPrintable(QStringLiteral("%1 filaments; %2").arg(coarse.filaments).arg(coarse.refused)));
+        QVERIFY2(std::abs(coarse.r.at(0).at(0).at(0) / dc - 1) < 1e-3, qPrintable(QString::number(coarse.r.at(0).at(0).at(0))));
+        const rf::CurrentSolve2D refused = rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last(), 2);
+        QVERIFY2(refused.frequencies.isEmpty() && refused.refused.contains(QStringLiteral("more than the 2 it may")), qPrintable(refused.refused));
+        // Stopped: as far as it got, and nothing said - here after its fill
+        // and its first frequency.
+        int asked = 0;
+        const rf::CurrentSolve2D stopped =
+            rf::currentSolve2D({bar(0, 0, 10e-6, sigma)}, {0}, true, at, at.last(), 0, [&] { return ++asked > alone.filaments + 1; });
+        QVERIFY2(stopped.frequencies.size() == 1 && stopped.refused.isEmpty(), qPrintable(QString::number(stopped.frequencies.size())));
+        QCOMPARE(stopped.r.first(), alone.r.first());
     }
 
     // A line whose nets each join an aluminium electrode and a rail of a
@@ -2123,6 +2140,24 @@ private slots:
                                          "better, but its L and R per metre are of where the charge sits"),
                      qPrintable(thin.warnings.join(" | ")));
             QVERIFY2(!says(mixed.warnings, "joins metals of"), qPrintable(mixed.warnings.join(" | ")));
+        }
+        // Its current solve held to fewer filaments than its coarsest: of
+        // where the charge sits, and said why - once, not with the thin
+        // metal's reason too.
+        {
+            rf::MeshSettings how;
+            how.maximum = 20e-6;
+            how.cellsAcross = 4;
+            rf::ExtractControl few;
+            few.mostCurrentFilaments = 4;
+            const rf::Extraction held = rf::extract(rf::meshOf(railed, how, rf::Stack(), 0), railed, stack, 1e-6, marks, &few);
+            QVERIFY2(held.ok() && held.perMetre.currentAt.isEmpty(), qPrintable(held.problems.join(" | ")));
+            QStringList joined;
+            for (const QString& w : held.warnings)
+                if (w.contains(QStringLiteral("joins metals of"))) joined << w;
+            QVERIFY2(joined.size() == 1 && joined.first().contains(QStringLiteral("filaments at its coarsest, more than the 4 it may"))
+                         && joined.first().contains(QStringLiteral("its L and R per metre are of where the charge sits")),
+                     qPrintable(held.warnings.join(" | ")));
         }
         // Kept with the solution, and read back as solved.
         QTemporaryDir dir;

@@ -379,6 +379,10 @@ struct ExtractControl {
     /// The most panels a layer that ends sets up (the Mesh node's Most
     /// panels); 0: dielectricMostPanels().
     int mostPanels = 0;
+    /// Tests: the most filaments a net's 2D current solve takes
+    /// (currentSolve2D(); nought: kMostCurrentFilaments) - set lower, to
+    /// reach the bound.
+    int mostCurrentFilaments = 0;
     std::atomic_int* step = nullptr;   ///< a Step
     std::atomic_int* done = nullptr;
     std::atomic_int* all = nullptr;
@@ -554,7 +558,16 @@ struct CurrentSolve2D {
     QList<double> frequencies;
     QList<QList<QList<double>>> r, l;   ///< Ohm/m and H/m, [frequency][signal][signal]
     int filaments = 0;
+    /// Why it was not solved - its filaments, at their coarsest, more than
+    /// it may take -, or empty. (Stopped, it says nothing: its frequencies
+    /// are fewer than asked.)
+    QString refused;
 };
+/// The most filaments currentSolve2D() takes: a dense complex matrix of
+/// them factorized at each frequency, some 64 MB and a second or two at
+/// this many - at the 768 a rectangle may have, a few rectangles took
+/// minutes. Past it the rectangles are cut coarser, across and then up.
+constexpr int kMostCurrentFilaments = 2000;
 /*!
  * R and L per metre of the signals \a signalNets among the conductors
  * \a boxes - the rest held at nought, their return - by the current in
@@ -564,10 +577,14 @@ struct CurrentSolve2D {
  * perfect ground where \a plane, its image below; else the currents are
  * none in all. Where one net joins metals of conductivities far apart, the
  * current keeps to the better one - which the charge's L and Wheeler's
- * rule, of the conductors' shapes alone, cannot tell.
+ * rule, of the conductors' shapes alone, cannot tell. At most
+ * \a mostFilaments (nought: kMostCurrentFilaments), each rectangle cut
+ * coarser till they fit, else refused; \a stopped, where given, asked
+ * between frequencies and rows - stopped, it returns the frequencies done.
  */
 CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>& signalNets, bool plane,
-                              const QList<double>& frequencies, double resolvedAt);
+                              const QList<double>& frequencies, double resolvedAt, int mostFilaments = 0,
+                              const std::function<bool()>& stopped = {});
 
 /// A line's quasi-TEM parameters, per metre, from the capacitance of a
 /// length of it.

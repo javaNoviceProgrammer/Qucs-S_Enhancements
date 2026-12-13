@@ -927,6 +927,7 @@ std::shared_ptr<FullWave> trlOn(SolveJob& job, const FullWave& wave)
     // (As solved, beside the calibrated: what the currents are of.)
     if (out->zSolved.isEmpty()) out->zSolved = wave.z;
     out->trlCalibrated = true;
+    out->trlPoorlyTold = c.poorlyTold;
     checkReciprocityAndPassivity(*out);
     out->lines << said;
     out->warnings << c.warnings;

@@ -3431,10 +3431,10 @@ QString RF25Doc::passivityNote(const FullWave& w)
         // (TRL has no strips: its standards, solved apart, and this
         //  structure's own fixtures - most apart near the frequencies its
         //  warning names as poor, where it names any: a sweep with none
-        //  was pointed to a warning that was not there.)
-        const bool named = std::any_of(w.warnings.cbegin(), w.warnings.cend(), [](const QString& s) {
-            return s.contains(QLatin1String("the error boxes are poorly told"));
-        });
+        //  was pointed to a warning that was not there. Told by the
+        //  calibration, not found in the warnings' words, which a
+        //  translation changes.)
+        const bool named = w.trlPoorlyTold;
         return tr("Passive as solved; calibrated by TRL, at %3 GHz it gives back %1 % more than it is given - as much as "
                   "a reflection of %2 dB beside a whole transmission gives, and what the calibration's standards, solved "
                   "apart, and this structure's own fixtures differ by%4.")

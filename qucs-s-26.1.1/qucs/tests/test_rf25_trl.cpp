@@ -134,6 +134,7 @@ private slots:
         QVERIFY(std::abs(c.reflect.first() - cd(0.95, -0.15)) < 1e-8);
         QVERIFY2(c.lines.join(' ').contains(QStringLiteral("effective permittivity 6.5")), qPrintable(c.lines.join(" | ")));
         QVERIFY2(c.warnings.join(' ').contains(QStringLiteral("hardly differ")), qPrintable(c.warnings.join(" | ")));
+        QVERIFY(c.poorlyTold);
         // (The lines not taken, corrected, are matched lines.)
         for (const double r : c.residual) QVERIFY(r < 1e-8);
         // A sweep with a point at 0 Hz first: each frequency's gamma all
@@ -187,6 +188,10 @@ private slots:
         // eigenvalues apart, which a solve's noise would not leave - and said.)
         QVERIFY2(alone.phase.at(at) < 1e-6 && c.phase.at(at) > 0.5, qPrintable(QStringLiteral("%1, %2").arg(alone.phase.at(at)).arg(c.phase.at(at))));
         QVERIFY(alone.warnings.join(' ').contains(QStringLiteral("hardly differ")));
+        // (Told as a flag too, for what points to the warning - and not
+        //  where both lines tell every frequency well.)
+        QVERIFY(alone.poorlyTold);
+        QVERIFY2(!c.poorlyTold && !c.warnings.join(' ').contains(QStringLiteral("hardly differ")), qPrintable(c.warnings.join(" | ")));
         // Swept from 1 to 40 GHz, that line alone tells poorly at the bottom,
         // about 20 GHz and about 40 - each said as its own run, the good
         // frequencies between them not said to be poor.

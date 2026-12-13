@@ -2285,12 +2285,15 @@ private slots:
             QCOMPARE(said(higher.warnings), QStringList{w});
         }
         // The layer less dense inside its shapes, air there and 9.8 beyond:
-        // the line reading high and rising too fast.
+        // the line reading high and rising too fast - and no complement
+        // offered, the conductors on the less dense part (drawn as its
+        // complement, the shapes would be the 9.8, beside the strip).
         {
             const rf::FullWave t = solved(grounded(1, 100e-6, 0, 0, 5.8e7), {mesa}, 9.8, {40e9});
             QVERIFY2(t.ok(), qPrintable(why(t)));
             QVERIFY2(said(t.warnings).size() == 1 && said(t.warnings).first().contains(QLatin1String("at some 15 GHz"))
-                         && said(t.warnings).first().contains(QLatin1String("reads its effective permittivity higher, and rising faster")),
+                         && said(t.warnings).first().contains(QLatin1String("reads its effective permittivity higher, and rising faster"))
+                         && !said(t.warnings).first().contains(QLatin1String("Or draw it as its complement")),
                      qPrintable(t.warnings.join(" | ")));
         }
         // The mesa said with its complement as the better way to draw it;
