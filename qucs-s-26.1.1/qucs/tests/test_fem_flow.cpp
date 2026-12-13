@@ -2091,22 +2091,34 @@ void TestFemFlow::porousForchheimerNewton()
 void TestFemFlow::porousPressureInlet()
 {
     // A bed 100 mm long between slip walls fed at 30 Pa from fluid at rest,
-    // the flow's inertia on: p0 = ρ (u/εp)²/2 + µ u L/κ - its pores' speed
-    // u/εp. At εp 1 u 0.1646 m/s; at εp 0.5 0.1 (once the open fluid's
-    // 0.1646 too).
+    // the flow's inertia on: its pores' speed u/εp - Bernoulli's along it,
+    // p + ρ (u/εp)²/2 falling by Darcy's µ u x/κ alone, so p0 = ρ (u/εp_out)²/2
+    // + µ u L/κ. At εp 1 u 0.1646 m/s; at εp 0.5 0.1 (once the open
+    // fluid's 0.1646 too); εp rising 0.5 to 0.9 along it 0.154, falling 0.9
+    // to 0.5 0.1 (once the other way about: the pores' speed changing
+    // along it gave back or cost nothing). (Its pressure curving as
+    // 1/εp², a varying bed's elements 0.5 mm: u to 1.5e-7, p 1.5e-5.)
     const double rho = 1000, mu = 1e-3, kappa = 1e-6, L = 0.1, p0 = 30;
-    for (const double eps : {1.0, 0.5}) {
+    const struct {
+        QString eps;
+        double in, mid, out;
+    } cases[] = {{QStringLiteral("1"), 1, 1, 1},
+                 {QStringLiteral("0.5"), 0.5, 0.5, 0.5},
+                 {QStringLiteral("0.5 + 0.4*x/100[mm]"), 0.5, 0.7, 0.9},
+                 {QStringLiteral("0.9 - 0.4*x/100[mm]"), 0.9, 0.7, 0.5}};
+    for (const auto& c : cases) {
         QByteArray json = channel(QStringLiteral(R"("100", "10")"), QStringLiteral("symmetry"),
-                                  QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"all": true}})x").arg(eps),
-                                  QStringLiteral("2"));
+                                  QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"all": true}})x").arg(c.eps),
+                                  c.in == c.out ? QStringLiteral("2") : QStringLiteral("0.5"));
         json.replace(R"({"type": "inlet", "U0": "1[mm/s]")", R"({"type": "inlet", "kind": "pressure", "p0": "30[Pa]")");
         const Run r = run(modelOf(json));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-        const double a = rho / (2 * eps * eps), b = mu * L / kappa, want = (-b + std::sqrt(b * b + 4 * a * p0)) / (2 * a);
+        const double a = rho / (2 * c.out * c.out), b = mu * L / kappa, want = (-b + std::sqrt(b * b + 4 * a * p0)) / (2 * a);
+        const double pMid = p0 - rho * want * want / (2 * c.mid * c.mid) - mu / kappa * want * L / 2;
         const double u = at(r, QStringLiteral("spf.u"), {50, 5}), p = at(r, QStringLiteral("spf.p"), {50, 5});
-        qInfo("a bed fed at 30 Pa, εp %g: u %.9g m/s (%.9g), p at its middle %.9g Pa (%.9g)", eps, u, want, p, mu / kappa * want * L / 2);
-        QVERIFY2(near(u, want, 1e-6), qPrintable(QStringLiteral("εp %1: ").arg(eps) + says(u, want)));
-        QVERIFY2(near(p, mu / kappa * want * L / 2, 1e-6), qPrintable(QStringLiteral("εp %1: ").arg(eps) + says(p, mu / kappa * want * L / 2)));
+        qInfo("a bed fed at 30 Pa, εp %s: u %.9g m/s (%.9g), p at its middle %.9g Pa (%.9g)", qPrintable(c.eps), u, want, p, pMid);
+        QVERIFY2(near(u, want, 1e-6), qPrintable(QStringLiteral("εp %1: ").arg(c.eps) + says(u, want)));
+        QVERIFY2(near(p, pMid, c.in == c.out ? 1e-6 : 1e-4), qPrintable(QStringLiteral("εp %1: ").arg(c.eps) + says(p, pMid)));
     }
 }
 
