@@ -12,6 +12,8 @@
 #include <QByteArray>
 #include <QString>
 
+class QIODevice;
+
 namespace qucs_s::svg {
 
 /// How many nodes an SVG may draw, once every <use> reference in it is
@@ -38,6 +40,9 @@ bool expandsTooFar(const QByteArray& bytes, qint64* found = nullptr);
 /// of the bytes counted, read the once - of the whole file, past what is
 /// counted too -, empty for a file that cannot be read.
 bool fileExpandsTooFar(const QString& path, qint64* found = nullptr, QByteArray* hash = nullptr);
+/// The same for what \a device, open, has from where it is: its hash
+/// empty if a read of it fails.
+bool deviceExpandsTooFar(QIODevice& device, qint64* found = nullptr, QByteArray* hash = nullptr);
 
 /// The size of the SVG the file \a path holds: an .svgz's inflated - no
 /// further than 64 MB, which one that inflates to more, or not at all, is

@@ -2030,8 +2030,9 @@ bool ImageDoc::read(const QString& path, Picture* into, QString* why)
         into->size = qucs_s::image::svgSize(*svg);
         into->svg = std::move(svg);
         // (Read again by the threads its tiles are drawn on - this file,
-        //  as the guard counted it, and no other.)
-        into->svgFile = path;
+        //  as the guard counted it, and no other. Its bytes not hashed - a
+        //  read that failed -, no threads: its tiles drawn here.)
+        into->svgFile = counted.isEmpty() ? QString() : path;
         into->svgHash = counted;
         return true;
     }
