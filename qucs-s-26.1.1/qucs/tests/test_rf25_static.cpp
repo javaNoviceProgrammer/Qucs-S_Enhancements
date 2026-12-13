@@ -14,6 +14,7 @@
 
 #include "rf25/rf25_dense.h"
 #include "rf25/rf25_kept.h"
+#include "rf25/rf25_layout.h"
 #include "rf25/rf25_sparams.h"
 #include "rf25/rf25_solve.h"
 #include "rf25/rf25_static.h"
@@ -650,6 +651,103 @@ private slots:
         QVERIFY2(std::abs(c11.at(1) / c11.at(0) - 1) < 0.01 && std::abs(c12.at(1) / c12.at(0) - 1) < 0.01,
                  qPrintable(QStringLiteral("C11 %1 and %2, C12 %3 and %4 fF")
                                 .arg(c11.at(0) * 1e15).arg(c11.at(1) * 1e15).arg(c12.at(0) * 1e15).arg(c12.at(1) * 1e15)));
+    }
+
+    // A pair drawn as polygons and solved as the tab solves it: each a
+    // strip, meshed along its centreline in cells of its own frame
+    // (MeshCell::angle). Its walls facing across the gap hold their charge
+    // however the pair is turned - C12 within 1 %: two straight strips 10
+    // µm wide and 2 apart turned 45 degrees against the two along x, and
+    // two mitred bends - along x, at 45 degrees, along y - against the
+    // two turned 22.5 degrees, none of their runs then along an axis. The
+    // walls of a strip's turned cells left out, the straight pair read C12
+    // 13 % low and a spiral's turns as much, its self-resonance 6 % high;
+    // those along an axis left out, the mitred pair along x 11 % low.
+    void aTurnedStripPairsFacingWallsHoldTheirCharge()
+    {
+        const auto shape = [](const QString& tag, const QPolygonF& outline, double degrees) {
+            QTransform turn;
+            turn.rotate(degrees);
+            QStringList points;
+            for (const QPointF& p : turn.map(outline))
+                points << QStringLiteral("[\"%1\", \"%2\"]").arg(p.x(), 0, 'g', 12).arg(p.y(), 0, 'g', 12);
+            return QStringLiteral(R"({"type": "rf_shape", "tag": "%1", "label": "%1", "properties": {"layer": "M2", "shape": "polygon", "points": [%2]}})")
+                .arg(tag, points.join(QStringLiteral(", ")));
+        };
+        // The pair \a a, \a b turned \a degrees: its smaller self C and its
+        // C12; whether any of its cells is turned (a strip's), and any of
+        // those runs along an axis.
+        const auto solve = [&shape](const QPolygonF& a, const QPolygonF& b, double degrees, QList<double>* c11, QList<double>* c12,
+                                    bool* anyTurned, bool* axisTurned) {
+            const QString json = QStringLiteral(R"({"format": "qucs-s rf 2.5d 1", "tree": {"type": "rf_model", "tag": "model", "label": "Model", "children": [
+            {"type": "rf_stack", "tag": "stack", "label": "Stack", "children": [
+                {"type": "rf_ground", "tag": "gnd", "label": "Ground", "properties": {"kind": "perfect"}},
+                {"type": "rf_substrate", "tag": "sub", "label": "Sub", "properties": {"epsr": "4", "sigma": "0", "tand": "0", "thickness": "12[um]"}},
+                {"type": "rf_metal", "tag": "m2", "label": "M2", "properties": {"model": "faces", "sigma": "3e7", "thickness": "3[um]"}},
+                {"type": "rf_cover", "tag": "cov", "label": "Cover", "properties": {"kind": "open"}}]},
+            {"type": "rf_layout", "tag": "lay", "label": "Layout", "properties": {"unit": "1[um]"}, "children": [
+                {"type": "rf_processing", "tag": "proc", "label": "Processing"},
+                {"type": "rf_shapes", "tag": "shapes", "label": "Shapes", "children": [%1, %2]}]},
+            {"type": "rf_ports", "tag": "ports", "label": "Ports"},
+            {"type": "rf_mesh", "tag": "mesh", "label": "Mesh", "properties": {"cells_across": "8"}},
+            {"type": "rf_study", "tag": "study", "label": "Study", "properties": {"kind": "quasi_static", "from": "1[GHz]", "to": "1[GHz]",
+                "points": "1"}}]}})")
+                                     .arg(shape(QStringLiteral("a"), a, degrees), shape(QStringLiteral("b"), b, degrees));
+            QString error;
+            const std::optional<rf::Model> model = rf::Model::fromJson(json.toUtf8(), &error);
+            QVERIFY2(model.has_value(), qPrintable(error));
+            qucs_s::layout::Layout none;
+            qucs_s::layout::Cell top;
+            top.name = QStringLiteral("TOP");
+            none.cells << top;
+            none.topCells << 0;
+            none.byName.insert(top.name, 0);
+            rf::SolveJob job;
+            rf::SolveRequest quasi;
+            quasi.solver = QStringLiteral("quasi_static");
+            const rf::ModelSolution solved = rf::solveModel(job, *model, none, QString(), QDir::tempPath(), quasi);
+            QVERIFY2(solved.extraction != nullptr && solved.extraction->ok(), qPrintable(solved.problem));
+            const rf::Extraction& e = *solved.extraction;
+            QVERIFY2(says(e.lines, "facing across the narrow gaps hold their charge on cells of their own"), qPrintable(e.lines.join(" | ")));
+            QCOMPARE(e.maxwell.size(), 2);
+            *c11 << std::min(e.maxwell.at(0).at(0), e.maxwell.at(1).at(1));   // (the nets in either order)
+            *c12 << e.maxwell.at(0).at(1);
+            QVERIFY(solved.mesh != nullptr);
+            *anyTurned = *axisTurned = false;
+            for (const rf::MeshCell& c : solved.mesh->cells) {
+                if (!c.turned()) continue;
+                *anyTurned = true;
+                if (std::abs(std::sin(2 * c.angle)) < 1e-6) *axisTurned = true;
+            }
+        };
+        const auto within = [](const QList<double>& c11, const QList<double>& c12) {
+            return std::abs(c11.at(1) / c11.at(0) - 1) < 0.01 && std::abs(c12.at(1) / c12.at(0) - 1) < 0.01;
+        };
+        const auto said = [](const QList<double>& c11, const QList<double>& c12) {
+            return QStringLiteral("C11 %1 and %2, C12 %3 and %4 fF").arg(c11.at(0) * 1e15).arg(c11.at(1) * 1e15).arg(c12.at(0) * 1e15).arg(c12.at(1) * 1e15);
+        };
+        bool anyTurned = false, axisTurned = false;
+        // Straight: along x (no strip - a shape of x and y alone), then 45 degrees.
+        QList<double> c11, c12;
+        const QPolygonF a(QRectF(QPointF(-100, -11), QPointF(100, -1))), b(QRectF(QPointF(-100, 1), QPointF(100, 11)));
+        solve(a, b, 0, &c11, &c12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        solve(a, b, 45, &c11, &c12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        QVERIFY2(anyTurned, "the straight pair at 45 degrees: no cell of a strip's frame");
+        QVERIFY2(within(c11, c12), qPrintable(said(c11, c12)));
+        // Mitred: the inner bend and the outer, 12 µm apart, each 10 wide.
+        const double d = 12, t = std::tan(M_PI / 8) * d;
+        const QPolygonF inner = rf::stripOutline(QPolygonF({QPointF(-100, 0), QPointF(0, 0), QPointF(30, 30), QPointF(30, 130)}), 10);
+        const QPolygonF outer = rf::stripOutline(QPolygonF({QPointF(-100, -d), QPointF(t, -d), QPointF(30 + d, 30 - t), QPointF(30 + d, 130)}), 10);
+        QList<double> m11, m12;
+        solve(inner, outer, 0, &m11, &m12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        QVERIFY2(axisTurned, "the mitred pair along x: no cell of a strip's frame along an axis");
+        solve(inner, outer, 22.5, &m11, &m12, &anyTurned, &axisTurned);
+        if (QTest::currentTestFailed()) return;
+        QVERIFY2(!axisTurned, "the mitred pair turned 22.5 degrees: a strip's cell along an axis");
+        QVERIFY2(within(m11, m12), qPrintable(said(m11, m12)));
     }
 
     // A metal's walls facing across a narrow gap take what the solve leaves

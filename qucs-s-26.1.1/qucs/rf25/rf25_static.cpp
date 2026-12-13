@@ -1292,11 +1292,18 @@ ViaWalls facingWalls(const Thickened& thick, double micrometre, const std::funct
             const int m = thick.wallOn.value(w);
             const MeshCell& wall = thick.mesh.cells.at(w);
             const MeshCell& cell = thick.mesh.cells.at(m);
-            if (cell.turned() || wall.outline.size() < 4 || !thick.topOf.contains(m)) continue;
+            // (A strip's cell - turned, MeshCell::angle - is paired here
+            //  whichever way its walls run, along the layout's axes too:
+            //  facingWallSides() pairs none of its walls. Left out, a pair
+            //  of strips 10 µm wide, 3 µm thick and 2 µm apart, turned 45
+            //  degrees, read its C12 13 % under the pair's along x, and a
+            //  spiral's turns as much under each other.)
+            if (wall.outline.size() < 4 || !thick.topOf.contains(m)) continue;
             const QPointF a = wall.outline.at(0), b = wall.outline.at(1), in = wall.outline.at(2) - wall.outline.at(1);
             const QPointF d = b - a;
             const double len = std::hypot(d.x(), d.y()), inward = std::hypot(in.x(), in.y());
-            if (!(len > 0) || !(inward > 0) || std::abs(d.x()) <= 1e-9 * len || std::abs(d.y()) <= 1e-9 * len) continue;
+            if (!(len > 0) || !(inward > 0)) continue;
+            if (!cell.turned() && (std::abs(d.x()) <= 1e-9 * len || std::abs(d.y()) <= 1e-9 * len)) continue;
             const Layer* metal = thick.stack.named(cell.layer);
             if (metal == nullptr || !(metal->thickness > 0)) continue;
             const double t = metal->thickness / micrometre;   // µm
