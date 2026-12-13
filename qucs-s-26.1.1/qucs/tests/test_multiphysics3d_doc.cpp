@@ -902,7 +902,8 @@ private slots:
     // own (with a 2 ms nap), which never let it sleep - on Cocoa 312 ms of
     // the GUI thread's 765 - and on macOS a window opened meanwhile (a Save
     // panel) reaches the screen as the run loop goes to sleep. It ends as
-    // the solve does.
+    // the solve does. Its stage, bar and Cancel in their row while it
+    // solves, the row gone once it is solved.
     void aModelWaitedForLeavesTheGuiThreadIdle()
     {
         Multiphysics3DDoc* doc = open(copyOf(QStringLiteral("chip_heater.qfem3d")));
@@ -924,8 +925,14 @@ private slots:
         //  physics and its phase, not "Solving" alone.)
         QStringList progress;
         QTimer poll;
+        const QWidget* row = doc->findChild<QWidget*>(QStringLiteral("mp3ProgressRow"));
+        QVERIFY(row);
+        bool rowShown = false;
         connect(&poll, &QTimer::timeout, this, [&] {
             if (const QString p = doc->jobProgress(); !p.isEmpty() && !progress.contains(p)) progress << p;
+            if (row->isVisible() && doc->findChild<QWidget*>(QStringLiteral("mp3Progress"))->isVisible()
+                && doc->findChild<QWidget*>(QStringLiteral("mp3Cancel"))->isVisible())
+                rowShown = true;
         });
         poll.start(5);
         const double before = threadCpuMs();
@@ -937,6 +944,8 @@ private slots:
         disconnect(s);
         const bool told = std::any_of(progress.begin(), progress.end(), [](const QString& p) { return p.startsWith(QStringLiteral("Solving: ")) && p.contains(QStringLiteral(": solving")); });
         QVERIFY2(told, qPrintable(progress.join(QLatin1Char('\n'))));
+        QVERIFY(rowShown);
+        QVERIFY(!row->isVisible());
         qInfo("solved in %lld ms, the GUI thread busy %.0f ms of it, asleep %d times", wall, used, slept);
         QVERIFY2(slept >= wall / 100, qPrintable(QStringLiteral("the run loop slept %1 times in %2 ms").arg(slept).arg(wall)));
         QVERIFY2(ended >= 0 && wall - ended < 500, qPrintable(QStringLiteral("solved at %1 ms, the wait back at %2").arg(ended).arg(wall)));
@@ -3824,8 +3833,11 @@ private slots:
     }
 
     /// The toolbar on two rows: what is built, solved and shown above; where
-    /// the view looks from, its cut, what it draws of each part and the work
-    /// going on below - narrow enough for a narrow window.
+    /// the view looks from, its cut and what it draws of each part below -
+    /// narrow enough for a narrow window. The work going on in a third row
+    /// under them, as the 2D tab has it: its stage, cut to the room it has,
+    /// never widening the window; shown once a job has taken a quarter of a
+    /// second, and gone when it ends.
     void theToolbarsTwoRows()
     {
         Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
@@ -3837,11 +3849,17 @@ private slots:
             auto* w = doc->findChild<QWidget*>(QString::fromLatin1(name));
             QVERIFY2(w && first->isAncestorOf(w), name);
         }
-        for (const char* name : {"mp3Top", "mp3Front", "mp3Side", "mp3Iso", "mp3Fit", "mp3Clip", "mp3ClipAt", "mp3Visibility", "mp3Stage",
-                                 "mp3Progress", "mp3Cancel", "mp3Pen"}) {
+        for (const char* name : {"mp3Top", "mp3Front", "mp3Side", "mp3Iso", "mp3Fit", "mp3Clip", "mp3ClipAt", "mp3Visibility", "mp3Pen"}) {
             auto* w = doc->findChild<QWidget*>(QString::fromLatin1(name));
             QVERIFY2(w && second->isAncestorOf(w), name);
         }
+        auto* third = doc->findChild<QWidget*>(QStringLiteral("mp3ProgressRow"));
+        QVERIFY(third);
+        for (const char* name : {"mp3Stage", "mp3Progress", "mp3Cancel"}) {
+            auto* w = doc->findChild<QWidget*>(QString::fromLatin1(name));
+            QVERIFY2(w && third->isAncestorOf(w) && !second->isAncestorOf(w), name);
+        }
+        QVERIFY(third->isHidden());
         // Under the first, over the view.
         QTRY_VERIFY(second->isVisible());
         QVERIFY(second->geometry().top() >= first->geometry().bottom());
@@ -3849,6 +3867,21 @@ private slots:
         // Each row narrower than the one row was, the second narrow.
         QVERIFY2(second->minimumSizeHint().width() < 640, qPrintable(QString::number(second->minimumSizeHint().width())));
         QVERIFY2(first->minimumSizeHint().width() < 900, qPrintable(QString::number(first->minimumSizeHint().width())));
+        // The third, shown with a stage longer than any window: under the
+        // second, over the view, no wider for it; the stage whole in text().
+        auto* stage = doc->findChild<QLabel*>(QStringLiteral("mp3Stage"));
+        const QString longStage = QStringLiteral("Solving: ") + QString(400, QLatin1Char('x'));
+        stage->setText(longStage);
+        const int docWidth = doc->width();
+        third->show();
+        QTRY_VERIFY(third->isVisible());
+        QVERIFY(third->geometry().top() >= second->geometry().bottom());
+        QTRY_VERIFY(doc->view()->mapTo(doc, QPoint(0, 0)).y() >= third->geometry().bottom());
+        QVERIFY2(third->minimumSizeHint().width() < 640, qPrintable(QString::number(third->minimumSizeHint().width())));
+        QCOMPARE(doc->width(), docWidth);
+        QCOMPARE(stage->text(), longStage);
+        third->hide();
+        stage->clear();
         // The Visibility drop-down: Show, Hide, Frame Only, Transparent, Show All.
         QToolButton* vis = doc->visibilityButton();
         QVERIFY(vis && vis->menu());
@@ -4956,13 +4989,6 @@ private slots:
             save(drop, QStringLiteral("%1-visibility-menu").arg(QLatin1String(name)));
             save(doc->findChild<QWidget*>(QStringLiteral("multiphysics3dViewBar")), QStringLiteral("%1-view-bar").arg(QLatin1String(name)));
             drop->close();
-            // A mesh being made: its stage, its bar and Cancel on the second
-            // row.
-            doc->buildMesh();
-            for (int i = 0; i < 50 && !doc->findChild<QProgressBar*>(QStringLiteral("mp3Progress"))->isVisible(); ++i) QTest::qWait(10);
-            save(app, QStringLiteral("%1-meshing").arg(QLatin1String(name)));
-            QVERIFY(doc->waitForIdle());
-            doc->showGeometry();
             // Narrow: the two rows.
             app->resize(900, 700);
             settle();
@@ -4970,6 +4996,24 @@ private slots:
             qInfo("%s: the first row %d wide at least, the second %d; the document %d", name,
                   doc->findChild<QWidget*>(QStringLiteral("multiphysics3dToolbar"))->minimumSizeHint().width(),
                   doc->findChild<QWidget*>(QStringLiteral("multiphysics3dViewBar"))->minimumSizeHint().width(), doc->width());
+        }
+        // A solve: its stage, its bar and Cancel in the third row, shown once
+        // it has taken a quarter of a second - a heater's, cancelled once
+        // pictured (a mesh and the model's own solve take milliseconds: the
+        // row never shown).
+        Multiphysics3DDoc* heater = open(copyOf(QStringLiteral("chip_heater.qfem3d")));
+        QVERIFY(heater && heater->waitForIdle());
+        for (const auto& [theme, name] : {std::pair{int(qucs_s::apptheme::Light), "light"}, std::pair{int(qucs_s::apptheme::Dark), "dark"}}) {
+            qucs_s::apptheme::apply(theme);
+            app->resize(1300, 900);
+            heater->compute();
+            for (int i = 0; i < 300 && heater->isBusy() && !heater->findChild<QProgressBar*>(QStringLiteral("mp3Progress"))->isVisible(); ++i)
+                QTest::qWait(10);
+            settle();
+            save(app, QStringLiteral("%1-solving").arg(QLatin1String(name)));
+            save(heater->findChild<QWidget*>(QStringLiteral("mp3ProgressRow")), QStringLiteral("%1-progress-row").arg(QLatin1String(name)));
+            heater->cancel();
+            QVERIFY(heater->waitForIdle());
         }
         qucs_s::apptheme::apply(before);
         app->resize(1300, 900);

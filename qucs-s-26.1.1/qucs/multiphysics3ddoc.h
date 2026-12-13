@@ -35,6 +35,7 @@ class QFileSystemWatcher;
 class QLabel;
 class QPlainTextEdit;
 class QProgressBar;
+class QPushButton;
 class QSlider;
 class QTableWidget;
 class QThread;
@@ -474,8 +475,9 @@ private:
     QComboBox* a_pointBox = nullptr;
     QComboBox* a_clipBox = nullptr;
     QSlider* a_clipSlider = nullptr;
+    QWidget* a_progressRow = nullptr;   ///< the work going on: its stage, its bar and Cancel
     QProgressBar* a_progress = nullptr;
-    QToolButton* a_cancel = nullptr;
+    QPushButton* a_cancel = nullptr;
     QToolButton* a_visibilityButton = nullptr;
     QToolButton* a_drawButton = nullptr;
     QToolButton* a_exportButton = nullptr;

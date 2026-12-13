@@ -13,6 +13,7 @@
 #include "multiphysics3ddoc.h"
 
 #include "dataimport.h"
+#include "elidedlabel.h"
 #include "fem3_cad.h"
 #include "fem3_export.h"
 #include "fem3_results.h"
@@ -45,6 +46,7 @@
 #include <QPlainTextEdit>
 #include <QPrinter>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QBuffer>
@@ -254,6 +256,10 @@ Multiphysics3DDoc::Multiphysics3DDoc(QucsApp* app, const QString& name) : QFrame
         // (A solve's stage: what it is doing, as last told.)
         if (a_job->solve)
             if (const QString what = a_job->doing(); !what.isEmpty()) a_stage->setText(tr("Solving: %1").arg(what));
+        // (Its row shown once the job has taken a quarter of a second: a
+        // geometry built in a millisecond does not flash it up and away, the
+        // view jumping with it.)
+        if (a_progressRow->isHidden() && a_job->started.elapsed() >= 250) a_progressRow->show();
     });
     // A drawing or a layout the geometry reads, changed: built again.
     a_watcher = new QFileSystemWatcher(this);
@@ -316,8 +322,8 @@ void Multiphysics3DDoc::buildUi()
     auto* bar = new QWidget(this);
     bar->setObjectName(QStringLiteral("multiphysics3dToolbar"));
     // Two rows: what is built, solved and shown; under it where the view
-    // looks from, its cut and what it draws of each part, and the work going
-    // on.
+    // looks from, its cut and what it draws of each part. The work going on
+    // in a third row below them, while there is some.
     QHBoxLayout* row = new QHBoxLayout(bar);
     row->setContentsMargins(6, 3, 6, 1);
     row->setSpacing(4);
@@ -582,19 +588,6 @@ void Multiphysics3DDoc::buildUi()
         showAnimationFrame((a_anim.frame + 1) % a_anim.frames);
     });
     row->addStretch(1);
-    a_stage = new QLabel(viewBar);
-    a_stage->setObjectName(QStringLiteral("mp3Stage"));
-    row->addWidget(a_stage);
-    a_progress = new QProgressBar(viewBar);
-    a_progress->setObjectName(QStringLiteral("mp3Progress"));
-    a_progress->setRange(0, 1000);
-    a_progress->setTextVisible(false);
-    a_progress->setMinimumWidth(60);
-    a_progress->setMaximumWidth(140);
-    a_progress->setMaximumHeight(14);
-    row->addWidget(a_progress);
-    a_cancel = button(tr("Cancel"), tr("Stop the work going on"), "mp3Cancel");
-    connect(a_cancel, &QToolButton::clicked, this, &Multiphysics3DDoc::cancel);
     // At the right: the pen, as the other viewers have it - what the user
     // draws over the model, laid on its faces, Claude reads (its menu: the
     // arrow beside it).
@@ -604,11 +597,37 @@ void Multiphysics3DDoc::buildUi()
     a_penButton->setProperty("layoutTool", true);
     row->addWidget(a_penButton);
     restylePen();
-    a_stage->hide();
-    a_progress->hide();
-    a_cancel->hide();
     all->addWidget(viewBar);
     updateVisibilityButton();
+    // The work going on, in a row of its own below, as the 2D tab has it:
+    // its stage as whole as the window's width allows - cut at its end, whole
+    // in its tool tip -, its bar and Cancel. (Beside the view's buttons a
+    // solve's stage pushed the row and the window wider.) Shown too for a
+    // solution of the model as it was before an edit, its stage alone.
+    a_progressRow = new QWidget(this);
+    a_progressRow->setObjectName(QStringLiteral("mp3ProgressRow"));
+    row = new QHBoxLayout(a_progressRow);
+    row->setContentsMargins(8, 0, 6, 3);
+    row->setSpacing(6);
+    a_stage = new ElidedLabel(a_progressRow);
+    a_stage->setObjectName(QStringLiteral("mp3Stage"));
+    a_stage->setTextFormat(Qt::PlainText);
+    row->addWidget(a_stage, 1);
+    a_progress = new QProgressBar(a_progressRow);
+    a_progress->setObjectName(QStringLiteral("mp3Progress"));
+    a_progress->setRange(0, 1000);
+    a_progress->setFixedWidth(160);
+    a_progress->setTextVisible(true);
+    row->addWidget(a_progress);
+    a_cancel = new QPushButton(tr("Cancel"), a_progressRow);
+    a_cancel->setObjectName(QStringLiteral("mp3Cancel"));
+    a_cancel->setToolTip(tr("Stop the work going on"));
+    connect(a_cancel, &QPushButton::clicked, this, &Multiphysics3DDoc::cancel);
+    row->addWidget(a_cancel);
+    a_progress->hide();
+    a_cancel->hide();
+    a_progressRow->hide();
+    all->addWidget(a_progressRow);
 
     auto* split = new QSplitter(Qt::Vertical, this);
     split->setObjectName(QStringLiteral("mp3Splitter"));
@@ -1049,6 +1068,8 @@ void Multiphysics3DDoc::startJob(bool mesh, bool solve)
     a_stage->show();
     a_progress->show();
     a_cancel->show();
+    // (Its row: at once where a stale solution's note has it shown, else once
+    // the job has taken a quarter of a second.)
     job->thread = QThread::create([job] {
         // (Out of memory in this thread: a failed job, said - uncaught, it
         // aborted Qucs-S, every document with it.)
@@ -1115,7 +1136,7 @@ void Multiphysics3DDoc::jobFinished()
     std::shared_ptr<Job> job = a_job;
     a_job.reset();
     a_progressTimer->stop();
-    a_stage->hide();
+    a_progressRow->hide();
     a_progress->hide();
     a_cancel->hide();
     if (!job) return;
@@ -1233,6 +1254,7 @@ void Multiphysics3DDoc::updateState()
         const bool stale = (a_show == Show::Solution || a_show == Show::Plot) && a_solution && a_solutionStale;
         a_stage->setText(stale ? tr("The solution is of the model before its last change: Compute again") : QString());
         a_stage->setVisible(stale);
+        a_progressRow->setVisible(stale);
     }
     emit stateChanged();
 }
