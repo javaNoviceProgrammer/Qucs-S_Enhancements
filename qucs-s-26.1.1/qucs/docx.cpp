@@ -2353,14 +2353,24 @@ private:
                 }
             }
         // Columns the grid gives no width (or a table with no grid): a cell
-        // of one column's own width (tcW, in twentieths of a point).
+        // of one column's own width (tcW: in twentieths of a point, or in
+        // fiftieths of a percent of the width the table stands in, or
+        // "50%").
         while (grid.size() < columns) grid << 0;
+        const qreal standsIn = a_cellWidth > 0 ? a_cellWidth : textWidth;
         for (const QList<CellSpec>& row : rows)
             for (const CellSpec& c : row) {
                 if (c.span != 1 || c.column >= columns || grid.at(c.column) > 0) continue;
-                if (const Node* tcPr = c.node->child(u"tcPr"))
-                    if (const Node* w = tcPr->child(u"tcW"); w != nullptr && (w->attr(u"type").isEmpty() || w->attr(u"type") == QLatin1String("dxa")))
-                        grid[c.column] = w->num(u"w", 0, 0, 31680) / 20.0;
+                const Node* tcPr = c.node->child(u"tcPr");
+                const Node* w = tcPr != nullptr ? tcPr->child(u"tcW") : nullptr;
+                if (w == nullptr) continue;
+                const QString type = w->attr(u"type"), value = w->attr(u"w");
+                if (type.isEmpty() || type == QLatin1String("dxa")) grid[c.column] = w->num(u"w", 0, 0, 31680) / 20.0;
+                else if (type == QLatin1String("pct")) {
+                    bool ok = false;
+                    const qreal percent = value.endsWith(QLatin1Char('%')) ? value.chopped(1).toDouble(&ok) : value.toDouble(&ok) / 50;
+                    if (ok && percent > 0 && percent <= 100) grid[c.column] = standsIn * percent / 100;
+                }
             }
         // The table's format: its columns' widths, its borders, where it
         // stands.
@@ -2444,13 +2454,15 @@ private:
                 a_prevContextual = false;
                 a_breakPending = false;
                 // Its margins: its own (tcMar), else the table's.
-                qreal left = padLeft, right = padRight;
+                qreal left = padLeft, right = padRight, top = padTop, bottom = padBottom;
                 if (const Node* tcPr = c.node->child(u"tcPr"))
                     if (const Node* m = tcPr->child(u"tcMar"))
                         for (const auto& side : m->kids) {
                             const qreal v = side->num(u"w", 0, 0, 31680) / 20.0;
                             if (side->name == QLatin1String("left") || side->name == QLatin1String("start")) left = v;
                             else if (side->name == QLatin1String("right") || side->name == QLatin1String("end")) right = v;
+                            else if (side->name == QLatin1String("top")) top = v;
+                            else if (side->name == QLatin1String("bottom")) bottom = v;
                         }
                 // Its width: its columns' (one not given: the table's
                 // outside's), less its margins.
@@ -2465,8 +2477,8 @@ private:
                 QTextTableCellFormat cf = cell.format().toTableCellFormat();
                 cf.setLeftPadding(left * a_unit);
                 cf.setRightPadding(right * a_unit);
-                cf.setTopPadding(padTop * a_unit);
-                cf.setBottomPadding(padBottom * a_unit);
+                cf.setTopPadding(top * a_unit);
+                cf.setBottomPadding(bottom * a_unit);
                 // (Collapsed, a table's lines inside are its cells'.)
                 if (borders) {
                     cf.setBorder(0.5 * a_unit);
@@ -2654,9 +2666,13 @@ QStringList equationPieces(const QString& tex)
             const QStringView name = QStringView(tex).mid(i + 1, j - i - 1);
             if (name == u"left" || name == u"begin") ++depth;
             else if (name == u"right" || name == u"end") --depth;
-            // (After \{, as after an opening bracket: a sign, not an
-            // operator. \langle and its kin are written only after \left.)
-            afterOperator = name.isEmpty() && j < tex.size() && tex.at(j) == QLatin1Char('{');
+            // (After \{ or \lvert and its kin, as after an opening
+            // bracket: a sign, not an operator. \| where a term begins
+            // opens, as a bar does.)
+            static const QStringList named{QStringLiteral("lvert"), QStringLiteral("lVert"), QStringLiteral("langle"), QStringLiteral("lfloor"),
+                                           QStringLiteral("lceil"), QStringLiteral("lbrack"), QStringLiteral("llbracket")};
+            if (name.isEmpty()) afterOperator = j < tex.size() && (tex.at(j) == QLatin1Char('{') || (tex.at(j) == QLatin1Char('|') && afterOperator));
+            else afterOperator = named.contains(name);
             i = name.isEmpty() ? i + 1 : j - 1;   // (\{ and kin: the character after)
             continue;
         }
@@ -2667,14 +2683,15 @@ QStringList equationPieces(const QString& tex)
             continue;
         }
         if (c.isSpace()) continue;
-        // After an opening bracket (a run's ⟨, ⌊ and ⌈ too) or a comma, as
-        // TeX reads it: a sign, not an operator, and nowhere to break. (A
-        // bar opens or closes: as written.)
-        static const QString openings = QStringLiteral("([,;\u27E8\u2329\u230A\u2308");
+        // After an opening bracket (a run's ⟨, ⟦, ⌊ and ⌈ too) or a comma,
+        // as TeX reads it: a sign, not an operator, and nowhere to break. A
+        // bar where a term begins opens (|-x|); after a term, it closes.
+        static const QString openings = QStringLiteral("([,;\u27E8\u2329\u27E6\u230A\u2308");
         if (openings.contains(c)) {
             afterOperator = true;
             continue;
         }
+        if (c == QLatin1Char('|') || c == QChar(0x2016)) continue;   // (where it stood: opening or closing)
         const bool op = operators.contains(c);
         if (op && depth == 0 && !afterOperator && i > from) {
             out << tex.mid(from, i - from);
