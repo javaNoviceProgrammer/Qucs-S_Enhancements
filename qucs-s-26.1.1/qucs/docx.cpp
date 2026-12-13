@@ -1216,7 +1216,6 @@ enum EquationProperty {
     kEquationFont,
     kEquationColour,
     kEquationSize,
-    kEquationTop,
     kEquationShown,   // the text it gives: its TeX between dollars (a broken one's pieces after the first, none)
 };
 
@@ -1262,7 +1261,7 @@ public:
         ratio = std::min(ratio, std::sqrt(16e6 / std::max(1.0, size.width() * size.height())));
         const QImage image = equationImage(format, ratio);
         if (image.isNull()) return;
-        const QPointF at = rect.topLeft() + QPointF(0, format.doubleProperty(kEquationTop));
+        const QPointF at = rect.topLeft();
         painter->save();
         // A pixel of it to each of the device's, on whole pixels (as
         // MathObject draws).
@@ -1834,21 +1833,28 @@ private:
                 a_saidWide = true;
                 a_d.notShown << QObject::tr("equations wider than their line, with nowhere to break them (cut at the page's edge)");
             }
-            // Set in its line with AlignMiddle: room above or below puts its
-            // own baseline on the line's (as math::centredOnAxis()).
-            const qreal halfX = QFontMetricsF(font).xHeight() / 2;
-            qreal top = 0, bottom = 0;
-            if (size.ascent >= size.descent + halfX) bottom = size.ascent - size.descent - halfX;
-            else top = size.descent + halfX - size.ascent;
+            // On the line's baseline: AlignBaseline gives an object its
+            // format's font's descent below the baseline (its whole pixels,
+            // as Qt measures it), the rest above. Room below makes up the
+            // equation's own descent to that; a font large enough holds a
+            // deeper one. (AlignMiddle centres an object in its line,
+            // wherever the line's baseline is.)
+            QTextCharFormat place = f;
+            int below = QFontMetrics(place.font()).descent();
+            for (int grow = 0; below < size.descent && grow < 64; ++grow) {
+                place.setFontPointSize(place.fontPointSize() * std::max(1.05, size.descent / std::max(1, below)));
+                below = QFontMetrics(place.font()).descent();
+            }
+            const qreal bottom = std::max(0.0, below - size.descent);
+            f.setFontPointSize(place.fontPointSize());
             f.setObjectType(kEquationObject);
-            f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
+            f.setVerticalAlignment(QTextCharFormat::AlignBaseline);
             f.setProperty(kEquationTex, piece);
             f.setProperty(kEquationShown, i > 0 ? QString() : display ? QStringLiteral("$$") + tex + QStringLiteral("$$") : QLatin1Char('$') + tex + QLatin1Char('$'));
             f.setProperty(kEquationDisplay, display);
             f.setProperty(kEquationFont, font);
             f.setProperty(kEquationColour, r.color.value_or(QColor(0, 0, 0)));
-            f.setProperty(kEquationSize, QSizeF(size.width, top + size.ascent + size.descent + bottom));
-            f.setProperty(kEquationTop, top);
+            f.setProperty(kEquationSize, QSizeF(size.width, size.ascent + size.descent + bottom));
             insert(QString(QChar::ObjectReplacementCharacter), f);
         }
     }
