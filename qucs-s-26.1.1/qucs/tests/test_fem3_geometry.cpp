@@ -282,12 +282,15 @@ private slots:
         QVERIFY2(why.contains(QStringLiteral("3D model's")), qPrintable(why));
         const QStringList kinds2 = childKinds(flat.geometry(), flat.space());
         QVERIFY(kinds2.contains(QStringLiteral("rectangle")) && !kinds2.contains(QStringLiteral("box")) && !kinds2.contains(QStringLiteral("extrude")));
-        // (Every physics but a 3D model's alone: its eigenmode expansion, its
-        // full-wave and 2.5D solves and its RF.)
+        // (Every physics but a 3D model's alone: its full-wave and 2.5D
+        // solves and its RF. The eigenmode expansion the plane's too, not
+        // an axisymmetric model's.)
         QStringList physics2;
         for (const QString& type : physicsTypes())
             if (nodeKind(type)->spaces & Spaces::TwoD) physics2 << type;
-        QCOMPARE(physics2.size(), physicsTypes().size() - 5);
+        QCOMPARE(physics2.size(), physicsTypes().size() - 4);
+        QVERIFY(physics2.contains(QStringLiteral("eme")));
+        QVERIFY((nodeKind(QStringLiteral("eme"))->spaces & Spaces::TwoD) == Spaces::Plane);
         QCOMPARE(childKinds(flat.component(), flat.space()), physics2);
         QCOMPARE(flat.toObject().value(QStringLiteral("format")).toString(), QStringLiteral("qucs-s multiphysics 1"));
         // The space not shown in 3D; an edge a 3D selection's level alone.

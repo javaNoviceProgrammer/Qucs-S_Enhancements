@@ -1434,9 +1434,7 @@ constexpr double C0 = 299792458.0;
 /// A port's name as a global's part: what is not a letter, a digit or _ made _.
 QString globalPart(const QString& name)
 {
-    QString out;
-    for (const QChar c : name) out += c.isLetterOrNumber() || c == QLatin1Char('_') ? c : QLatin1Char('_');
-    return out;
+    return emeGlobalPart(name);
 }
 
 /// An eigenmode expansion's globals at one wavelength: the wavelength, each
@@ -1478,58 +1476,9 @@ EmeDevice deviceOfPorts(const Wave3Settings& st)
 
 void setEmeGlobals(Solution3& s, const QString& tag, const EmeDevice& d, const EmeResult& r)
 {
-    const QString p = tag + QLatin1Char('.');
-    s.setGlobal(p + QStringLiteral("lambda0"), C0 / r.frequency, Dim::length(), tr("free-space wavelength"));
-    s.setGlobal(p + QStringLiteral("freq"), r.frequency, Dim::of(0, 0, -1), tr("frequency"));
-    const int N = int(r.portModes.size());
-    const double k0 = 2 * M_PI * r.frequency / C0;
-    auto portOf = [&](int i) { return r.portModes[std::size_t(i)].port; };
-    for (int i = 0; i < N; ++i) {
-        const EmeResult::PortMode& pm = r.portModes[std::size_t(i)];
-        const QString name = d.ports[std::size_t(pm.port)].name;
-        const QString id = globalPart(name) + QLatin1Char('_') + pm.label;
-        const QString of = tr("port %1's %2 (S-parameter port %3)").arg(name, pm.label).arg(i + 1);
-        s.setGlobal(p + QStringLiteral("neff_") + id, pm.neff.real(), Dim(), tr("%1: its effective index").arg(of));
-        s.setGlobal(p + QStringLiteral("alpha_") + id, -2 * k0 * pm.neff.imag(), Dim::of(-1), tr("%1: its power's loss per metre").arg(of));
-        s.setGlobal(p + QStringLiteral("TEfraction_") + id, pm.te, Dim(), tr("%1: of its transverse |E|², the part across the axis in the plane").arg(of));
-    }
-    int first = -1;
-    for (int j = 0; j < N; ++j) {
-        if (!d.ports[std::size_t(portOf(j))].excite) continue;
-        if (first < 0) first = j;
-        for (int i = 0; i < N; ++i) {
-            const std::complex<double> v = r.S(i, j);
-            const QString base = N <= 9 ? p + QStringLiteral("S%1%2").arg(i + 1).arg(j + 1) : p + QStringLiteral("S_%1_%2").arg(i + 1).arg(j + 1);
-            const QString what = tr("S-parameter %1 %2: into port %3's %4 of port %5's %6")
-                                     .arg(i + 1)
-                                     .arg(j + 1)
-                                     .arg(d.ports[std::size_t(portOf(i))].name, r.portModes[std::size_t(i)].label)
-                                     .arg(d.ports[std::size_t(portOf(j))].name, r.portModes[std::size_t(j)].label);
-            s.setGlobal(base, v.real(), Dim(), what + tr(", its real part"));
-            s.setGlobal(base + QStringLiteral("_im"), v.imag(), Dim(), what + tr(", its imaginary part"));
-            s.setGlobal(base + QStringLiteral("dB"), 20 * std::log10(std::abs(v)), Dim(), what + tr(" in dB (of power, 10 log |S|²)"));
-            s.setGlobal(base + QStringLiteral("_abs"), std::abs(v), Dim(), what + tr(", its magnitude"));
-            s.setGlobal(base + QStringLiteral("_arg"), std::arg(v) * 180 / M_PI, Dim(), what + tr(", its phase in degrees"));
-        }
-    }
-    if (first < 0) return;
-    double R = 0, T = 0;
-    for (int i = 0; i < N; ++i) (portOf(i) == portOf(first) ? R : T) += std::norm(r.S(i, first));
-    const QString fed = tr("of port %1's %2 fed").arg(d.ports[std::size_t(portOf(first))].name, r.portModes[std::size_t(first)].label);
-    s.setGlobal(p + QStringLiteral("R"), R, Dim(), tr("reflectance %1: the power back in its port's modes").arg(fed));
-    s.setGlobal(p + QStringLiteral("T"), T, Dim(), tr("transmittance %1: the power out by the other ports' modes").arg(fed));
-    // (A full wave's: over every mode carrying power at the ports, those
-    // taken as S-parameter ports or not - its ports absorb, or their PMLs
-    // take, them all: a window's own modes too, radiation reaching the
-    // port's plane.)
-    if (int(r.back.size()) == N && int(r.balance.size()) == N) {
-        const double back = r.back[std::size_t(first)];
-        s.setGlobal(p + QStringLiteral("Rall"), back, Dim(),
-                    tr("reflectance %1 in every mode carrying power at its port, taken or not (its window's own, radiation, too)").arg(fed));
-        s.setGlobal(p + QStringLiteral("Tall"), r.balance[std::size_t(first)] - back, Dim(),
-                    tr("transmittance %1 in every mode carrying power at the other ports, taken or not (their windows' own, radiation, too)").arg(fed));
-    }
-    s.setGlobal(p + QStringLiteral("L"), 1 - R - T, Dim(), tr("what is lost %1: radiated, absorbed, or into modes no port takes").arg(fed));
+    emeGlobals(tag, d.ports, r, [&s](const QString& name, double value, const Dim& dim, const QString& description) {
+        s.setGlobal(name, value, dim, description);
+    });
 }
 
 /*!

@@ -147,6 +147,10 @@ struct SolveOptions {
     /// one (harmonic()) solved there, others at rest.
     bool harmonic = false;
     double frequency = 0;
+    /// The highest frequency of its step (Hz; 0: this one): what an
+    /// eigenmode expansion's cuts are meshed for, every frequency of a
+    /// sweep on one mesh.
+    double highestFrequency = 0;
     /// A mode analysis's: by domain, those whose modes are kept - the most
     /// of |E|² there (its share emw.Gamma); empty: the nearest the index.
     std::vector<char> track;

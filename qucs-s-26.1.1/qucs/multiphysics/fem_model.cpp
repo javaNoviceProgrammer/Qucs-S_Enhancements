@@ -2323,20 +2323,36 @@ QList<NodeKind> makeKinds()
             "|Sii|², transmittance and absorptance, ewfd.R, ewfd.T, ewfd.A.")});
     // Light through a 3D model's waveguides: an eigenmode expansion along an
     // axis of its plan (fem3_eme.h) - its cuts' modes by the 2D mode solver,
-    // joined by mode matching -, its ports' modes the S-parameters'.
+    // joined by mode matching -, its ports' modes the S-parameters'. In a 2D
+    // model, the plane's (fem_eme.h): each cut a line, its modes the 1D
+    // solver's, Ez or Hz.
     {
         // (Metal, magnetic or absorbing walls: PMLs' modes, kept as a basis,
         // gave an MMI more power out than in - fem3_eme.h, EmeSettings.)
         const QStringList walls = {QStringLiteral("pec"), QStringLiteral("pmc"), QStringLiteral("absorbing")};
         const QStringList wallLabels = {tr("Perfect electric conductor"), tr("Perfect magnetic conductor"),
                                         tr("Absorbing: a lossy layer outside (what radiates dies out)")};
+        P axis = choice(QStringLiteral("axis"), tr("Light along"), {QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("path")},
+                        {tr("+x"), tr("+y"), tr("A path: straight pieces, their corners bends")}, QStringLiteral("x"),
+                        tr("The device's axis: it is cut across it, each cut's modes carried along it, its ports at its start and end. A "
+                           "path - a bend, an S-bend, a ring's arc - its corners rounded by arcs of the bend radius, cut across each arc "
+                           "along its radius, its modes there the bend's (a 3D model's)"));
+        axis.choiceSpaces = {Spaces::All, Spaces::All, Spaces::ThreeD};
+        // (A plane's walls may be a PML too: its modes kept, a 1D cut's few.)
+        P sidesProp = choice(QStringLiteral("sides"), tr("Its sides"), walls + QStringList{QStringLiteral("pml")},
+                             wallLabels + QStringList{tr("A PML outside (a 2D model's): what radiates goes out")}, QStringLiteral("pec"),
+                             tr("The cross-section's walls across the axis: far enough that the guided modes have died away there; a "
+                                "magnetic wall a plane of symmetry of a TE mode's E. Metal or magnetic walls keep what a junction radiates, "
+                                "which comes back off them (an MMI's light out, a bend's, by a percent or more); absorbing ones let it die out "
+                                "in a layer beyond them; a 2D model's PML, its stretched layer's modes a basis of what radiates"));
+        sidesProp.choiceSpaces = {Spaces::All, Spaces::All, Spaces::All, Spaces::Plane};
         add({QStringLiteral("eme"), tr("Electromagnetic Waves, Eigenmode Expansion"), QStringLiteral("physics"), QStringLiteral("eme"), Level::Domain,
              {selectionProp(),
-              choice(QStringLiteral("axis"), tr("Light along"), {QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("path")},
-                     {tr("+x"), tr("+y"), tr("A path: straight pieces, their corners bends")}, QStringLiteral("x"),
-                     tr("The device's axis: it is cut across it, each cut's modes carried along it, its ports at its start and end. A "
-                        "path - a bend, an S-bend, a ring's arc - its corners rounded by arcs of the bend radius, cut across each arc "
-                        "along its radius, its modes there the bend's")),
+              inSpaces(choice(QStringLiteral("polarization"), tr("Field out of the plane"), {QStringLiteral("ez"), QStringLiteral("hz")},
+                              {tr("Electric (Ez: its modes TE0, TE1...)"), tr("Magnetic (Hz: E in the plane - its modes TM0, TM1...)")},
+                              QStringLiteral("ez")),
+                       Spaces::Plane),
+              axis,
               shownIf(expr(QStringLiteral("from"), tr("Device from"), QStringLiteral("length"), QString(),
                            tr("Where it begins along its axis (x, or y); empty: where the geometry does")),
                       QStringLiteral("axis!=path")),
@@ -2365,17 +2381,14 @@ QList<NodeKind> makeKinds()
                            tr("y from and to for light along x; x for light along y; across a path, from its centre line, positive to its "
                               "left")),
                       QStringLiteral("window=box")),
-              shownIf(pair(QStringLiteral("height"), tr("z, from and to"), QStringLiteral("length"), QStringLiteral("-2"), QStringLiteral("2")),
-                      QStringLiteral("window=box")),
-              choice(QStringLiteral("sides"), tr("Its sides"), walls, wallLabels, QStringLiteral("pec"),
-                     tr("The cross-section's walls across the axis: far enough that the guided modes have died away there; a "
-                        "magnetic wall a plane of symmetry of a TE mode's E. Metal or magnetic walls keep what a junction radiates, "
-                        "which comes back off them (an MMI's light out, a bend's, by a percent or more); absorbing ones let it die out "
-                        "in a layer beyond them")),
-              choice(QStringLiteral("floors"), tr("Its bottom and top"), walls, wallLabels, QStringLiteral("pec")),
+              inSpaces(shownIf(pair(QStringLiteral("height"), tr("z, from and to"), QStringLiteral("length"), QStringLiteral("-2"), QStringLiteral("2")),
+                               QStringLiteral("window=box")),
+                       Spaces::ThreeD),
+              sidesProp,
+              inSpaces(choice(QStringLiteral("floors"), tr("Its bottom and top"), walls, wallLabels, QStringLiteral("pec")), Spaces::ThreeD),
               shownIf(expr(QStringLiteral("absorberthickness"), tr("Absorbing layer's thickness"), QStringLiteral("length"), QStringLiteral("1[um]"),
                            tr("Outside the cross-section, of the material at its edge, metal behind it")),
-                      QStringLiteral("sides=absorbing|floors=absorbing")),
+                      QStringLiteral("sides=absorbing|sides=pml|floors=absorbing")),
               shownIf(expr(QStringLiteral("absorberkappa"), tr("Its extinction κ at the back"), QString(), QStringLiteral("1"),
                            tr("Growing as the square of the depth to this, in its steps: the light that reaches its back and comes "
                               "again some e^-5 of it (1 µm at 1550 nm)")),
@@ -2393,14 +2406,15 @@ QList<NodeKind> makeKinds()
                    tr("A taper or a curve is cut in steps no longer than this, each its middle's cut (a staircase): shorter, nearer "
                       "the smooth device"))},
              {QStringLiteral("eme/port"), QStringLiteral("eme/periodic")}, {}, false, false, QStringLiteral("eme"),
-             tr("Light through a 3D device's waveguides - a straight guide, a taper, an MMI, a directional coupler, a bend, a grating "
+             tr("Light through a device's waveguides - a straight guide, a taper, an MMI, a directional coupler, a bend, a grating "
                 "(its period drawn once in a Periodic Section, or every tooth) - along an "
                 "axis of its plan or a path whose corners are bends, by eigenmode expansion: the device cut across its axis wherever "
                 "its cross-section changes (in steps where it changes all along), each cut's modes found by the full-vector mode "
                 "solver (a bend's in the bend's own frame), the cuts joined by mode matching - forward and backward, so reflections "
                 "too - and each section's modes carried along it as e^-jβs. "
                 "Its Optical Ports' modes give the S-parameters (eme.S21, eme.S21dB, eme.S21_arg), at each wavelength of a "
-                "Wavelength Domain step - the materials' dispersion in it.")});
+                "Wavelength Domain step - the materials' dispersion in it. In a 2D model, the 2D problem as drawn: each cut a line "
+                "across the axis, its modes Ez's (TE) or Hz's (TM) - a slab's, not a 3D guide's; no path, no Periodic Section yet.")});
         add({QStringLiteral("eme/port"), tr("Optical Port"), QStringLiteral("eme"), QStringLiteral("terminal"), Level::None,
              {text(QStringLiteral("name"), tr("Port name"), QStringLiteral("1")),
               choice(QStringLiteral("end"), tr("At"), {QStringLiteral("start"), QStringLiteral("end")}, {tr("The start of the axis"), tr("Its end")},
@@ -2412,8 +2426,9 @@ QList<NodeKind> makeKinds()
                            tr("y from and to for light along x; x for light along y; across a path, from its centre line at that end, "
                               "positive to its left")),
                       QStringLiteral("window=box")),
-              shownIf(pair(QStringLiteral("height"), tr("z, from and to"), QStringLiteral("length"), QStringLiteral("-1"), QStringLiteral("1")),
-                      QStringLiteral("window=box")),
+              inSpaces(shownIf(pair(QStringLiteral("height"), tr("z, from and to"), QStringLiteral("length"), QStringLiteral("-1"), QStringLiteral("1")),
+                               QStringLiteral("window=box")),
+                       Spaces::ThreeD),
               text(QStringLiteral("modes"), tr("Its modes"), QStringLiteral("TE0"),
                    tr("The modes it takes, each an S-parameter's port: by polarization and order (TE0, TM0, TE1 - TE where most of its "
                       "transverse E lies across the axis in the plane), or by index (1, 2), split by commas")),
@@ -4141,8 +4156,9 @@ QList<NodeKind> makeKinds()
               integer(QStringLiteral("parallel"), tr("Wavelengths at once"), 0,
                       tr("Solved side by side, each on threads of its own (0: as the machine's cores allow)"))},
              {}, {}, false, false, QStringLiteral("wl"),
-             tr("A 3D model's eigenmode expansion at each wavelength: its ports' modes and the S-parameters between them, the "
-                "materials' indices at each wavelength (their dispersion); each wavelength a solution, as an output time is.")});
+             tr("An eigenmode expansion at each wavelength: its ports' modes and the S-parameters between them, the "
+                "materials' indices at each wavelength (their dispersion); each wavelength a solution, as an output time is. "
+                "In a 2D model, as a Frequency Domain step is, at c over each wavelength.")});
         add({QStringLiteral("mode"), tr("Mode Analysis"), QStringLiteral("step"), QStringLiteral("mode"), Level::None,
              {physics,
               text(QStringLiteral("frequency"), tr("Frequency or wavelength"), QStringLiteral("1550[nm]"),
@@ -5250,9 +5266,9 @@ QList<NodeKind> makeKinds()
         QStringLiteral("form union"), QStringLiteral("materials"), QStringLiteral("material"), QStringLiteral("mesh"),
         QStringLiteral("mesh/size"), QStringLiteral("results"), QStringLiteral("derived"), QStringLiteral("exports")};
     const QSet<QString> threeD = {QStringLiteral("box"), QStringLiteral("cylinder"), QStringLiteral("extrude"), QStringLiteral("stack"), QStringLiteral("solidimport"),
-                                  QStringLiteral("mesh/zdistribution"), QStringLiteral("eme"), QStringLiteral("eme/port"), QStringLiteral("eme/periodic"),
+                                  QStringLiteral("mesh/zdistribution"), QStringLiteral("eme/periodic"),
                                   QStringLiteral("waves3"), QStringLiteral("waves3/port"), QStringLiteral("waves3/pml"), QStringLiteral("waves3t"),
-                                  QStringLiteral("waves3t/port"), QStringLiteral("waves3t/pml"), QStringLiteral("wavelength"),
+                                  QStringLiteral("waves3t/port"), QStringLiteral("waves3t/pml"),
                                   QStringLiteral("waves25"), QStringLiteral("waves25/port"), QStringLiteral("waves25/pml"),
                                   QStringLiteral("waves25/pec"), QStringLiteral("waves25/pmc"),
                                   QStringLiteral("rf3"), QStringLiteral("rf3/lumpedport"), QStringLiteral("rf3/port"), QStringLiteral("rf3/pec"),
@@ -5320,6 +5336,13 @@ QList<NodeKind> makeKinds()
             }
         }
         else if (threeD.contains(kind.type)) kind.spaces = Spaces::ThreeD;
+        // An eigenmode expansion and its wavelengths: a 3D model's and the
+        // plane's (not about an axis); its wavelengths one at a time there.
+        if (kind.type == QLatin1String("eme") || kind.type == QLatin1String("eme/port") || kind.type == QLatin1String("wavelength"))
+            kind.spaces = Spaces::Plane | Spaces::ThreeD;
+        if (kind.type == QLatin1String("wavelength"))
+            for (P& p : kind.properties)
+                if (p.key == QLatin1String("parallel")) p.spaces = Spaces::ThreeD;
         if (kind.type == QLatin1String("sweep"))
             for (P& p : kind.properties)
                 if (p.key == QLatin1String("parallel")) p.spaces = Spaces::TwoD;

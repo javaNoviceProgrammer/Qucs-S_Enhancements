@@ -19,6 +19,7 @@
 #define QUCS_FEM3_EME_H
 
 #include "fem3_geometry.h"
+#include "fem_eme_core.h"
 #include "fem_model.h"
 
 #include <Eigen/Core>
@@ -222,54 +223,6 @@ bool modeOverlapsMany(const std::vector<std::pair<const EmeModes*, const EmeMode
 /// was checked against (test_fem3_eme) - slower, the same to rounding.
 void modeOverlapsByPoint(const EmeModes& a, const EmeModes& b, Eigen::MatrixXcd* ab, Eigen::MatrixXcd* ba);
 
-/// A scattering matrix between a basis on the left (n1 modes) and one on the
-/// right (n2): s21 what goes right of what comes from the left.
-struct SMatrix {
-    Eigen::MatrixXcd s11, s12, s21, s22;
-    int left() const { return int(s11.rows()); }
-    int right() const { return int(s22.rows()); }
-};
-/// An interface's, of the overlap O(m, n) = ⟨e_m left, h_n right⟩ of two
-/// bases normalized each to ⟨e_m, h_n⟩ = δ_mn: E continuous projected on the
-/// right's h, H on the left's e - R = (I + OOᵀ)⁻¹(I - OOᵀ), T = 2Oᵀ(I + OOᵀ)⁻¹
-/// from the left; symmetric, so reciprocal, whatever the modes kept.
-SMatrix interfaceS(const Eigen::MatrixXcd& overlap);
-/*!
- * An interface's as the expansion takes it: the mean of interfaceS() of
- * \a ab = ⟨e left, h right⟩ and of the other way - E on the left's h, H on the
- * right's e, interfaceS() of \a ba = ⟨e right, h left⟩ turned round. Each
- * converges to the interface's S as the modes kept do, but slowly where a
- * cut has corners (a wire's): of a 0.5 to 1 µm silicon wire's TE0 they
- * gave |T|² 0.912 and 0.892 with 40 modes, 0.906 and 0.895 with 100, 0.900
- * and 0.901 with 200 - their mean 0.902, 0.901, 0.901. Reciprocal, as each
- * is.
- */
-SMatrix junctionS(const Eigen::MatrixXcd& ab, const Eigen::MatrixXcd& ba);
-/// A section's: its modes carried a length \a length (m), e^-jβL.
-SMatrix propagationS(const std::vector<std::complex<double>>& beta, double length);
-/// The two cascaded, \a a then \a b (Redheffer's star product).
-SMatrix cascade(const SMatrix& a, const SMatrix& b);
-/// The identity of \a n modes (no interface).
-SMatrix identityS(int n);
-/// \a s cascaded with itself \a n times (n ≥ 1; its two sides the same
-/// basis), by squaring: log2 n products for a grating's thousand periods.
-SMatrix powerS(const SMatrix& s, long long n);
-
-/// A port of an eigenmode expansion: at the start or the end of its axis,
-/// over its whole window or a box of it, the modes of its cut it takes.
-struct EmePort {
-    QString name;
-    bool atEnd = false;
-    bool whole = true;
-    double u0 = 0, u1 = 0, z0 = 0, z1 = 0;   ///< its box (the geometry's unit; u along the cut)
-    QStringList modes{QStringLiteral("TE0")};
-    bool excite = true;
-    /// An RF solve's: a lumped port, its reference impedance (Ω); else a
-    /// waveguide port, its modes of 1 W.
-    bool lumped = false;
-    double impedance = 0;
-};
-
 /// A piece of a path through the plan: straight, from a point along a
 /// direction, or an arc about a centre (its sweep signed: positive turning
 /// left, counter-clockwise). Lengths in the geometry's unit; an arc's its
@@ -280,15 +233,6 @@ struct EmePiece {
     QPointF center;                ///< an arc's
     double radius = 0, angle0 = 0, sweep = 0;   ///< its radius, the angle of its start, its sweep (radians)
     double length = 0;
-};
-
-/// A section of a device repeated: its cells from s0 to s1 along the axis -
-/// one period, as drawn - taken \a periods times in a row in their place, the
-/// period's S-matrix with the junction back to its start raised to that
-/// power by squaring: a grating or a Bragg mirror of many periods drawn once.
-struct EmePeriodic {
-    double s0 = 0, s1 = 0;   ///< along the axis (the geometry's unit)
-    long long periods = 1;
 };
 
 /// What an eigenmode expansion solves: an axis of the plan (from origin, s
@@ -313,11 +257,6 @@ struct EmeDevice {
     EmeSettings settings;
 };
 
-/// A cell of the expansion: from s0 to s1 along the axis, cut at its middle.
-struct EmeCell {
-    double s0 = 0, s1 = 0;
-    int section = -1;   ///< its cut, among the device's distinct ones
-};
 /// The cells of \a device: a cell from each change of the cut to the next -
 /// a vertex of the plan, or where it meets the axis -, a piece where the cut
 /// changes all along it (a taper, a curve) divided into cells no longer than
@@ -327,51 +266,18 @@ struct EmeCell {
 std::vector<EmeCell> emeCells(const Topology3& topology, const EmeDevice& device, std::vector<CrossSection>* sections, QString* error,
                               const std::vector<int>* materialOf = nullptr);
 
-/// One frequency's expansion: the S-matrix between the ports' modes, each
-/// port mode a column of what it feeds.
-struct EmeResult {
-    double frequency = 0;
-    struct PortMode {
-        int port = -1;
-        QString label;                 ///< "TE0"
-        std::complex<double> neff;     ///< β/k0, Im ≤ 0
-        double te = 0;
-    };
-    std::vector<PortMode> portModes;
-    Eigen::MatrixXcd S;                ///< [out][in], by port mode
-    std::vector<EmeCell> cells;
-    int sections = 0;                  ///< distinct cuts solved
-    /// Of each fed port mode: the power that leaves by the ports' modes, of 1
-    /// fed (1 - it is lost: radiated, absorbed, into modes no port takes).
-    std::vector<double> balance;
-    /// A full wave's, of each fed port mode: of its balance, the power back
-    /// by its own port in every mode carrying power, taken or not (empty: R
-    /// over the modes taken).
-    std::vector<double> back;
-    QStringList log;
-    /// What may make it less than it should be: a cut whose modes kept are
-    /// all propagating (the window's radiation not all carried).
-    QStringList warnings;
-    QString error;
-    bool ok() const { return error.isEmpty(); }
-};
 /// \a device of 3D \a model at \a frequency (Hz).
 EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameters, const Topology3& topology, const EmeDevice& device,
                    double frequency);
 
-/// \a results (an expansion's at each wavelength solved, of \a device) as a
-/// Touchstone 1.1 file (.sNp: # Hz S RI R 50): its port modes the file's
-/// ports, in order, each normalized to its own mode at 1 W - the reference
-/// impedance a placeholder, the same at every port -, the frequencies
-/// rising, comments naming each port. Their count in \a ports; empty and
-/// why in \a error.
-/// \a rf: an RF solve's - its lumped ports' reference impedance the file's
-/// (one for every port: the first's where they differ, said), a waveguide
-/// port's modes of 1 W.
-/// \a method: light's, how it was solved, as its header names it
-/// ("Optical S-parameters by <method>"); an eigenmode expansion when empty.
-QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error,
-                      bool rf = false, const QString& method = QString());
+/// \a results as a Touchstone 1.1 file (emeTouchstone() of fem_eme_core.h)
+/// of \a device's ports: a full-wave solve's (EmeDevice::fullWave) named
+/// alone, an expansion's with the end each is at.
+inline QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports,
+                             QString* error, bool rf = false, const QString& method = QString())
+{
+    return emeTouchstone(device.ports, device.fullWave, results, comments, ports, error, rf, method);
+}
 
 /// The device a physics of type "eme" of 3D \a model asks for, its
 /// expressions read in \a parameters at \a frequency (the cells' longest

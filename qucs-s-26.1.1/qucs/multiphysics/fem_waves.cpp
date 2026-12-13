@@ -19,12 +19,15 @@
  * (at your option) any later version.
  */
 #include "fem_edge.h"
+#include "fem_eme.h"
 #include "fem_materials.h"
 #include "fem_optics.h"
 #include "fem_problem.h"
+#include "fem_results.h"
 
 #include <Eigen/Dense>
 
+#include <QCoreApplication>
 #include <QJsonArray>
 
 #include <algorithm>
@@ -2437,6 +2440,10 @@ void ResonatorProblem::setGlobals()
 
 // ------------------------------------------------------------------ Waves in the plane
 
+/// The plane's P (row by row: xx, xy, yx, yy) of a medium - Ez's
+/// diag(1/µyy, 1/µxx), Hz's from η = ε_t⁻¹ - and q (Ez's εzz, Hz's µzz).
+void planeCoefficientsOf(const Media::At& md, bool hz, cd P[4], cd* q);
+
 class WaveProblem : public Problem
 {
 public:
@@ -3075,12 +3082,17 @@ void WaveProblem::edgePoint(int e, double s, int* t, double* xi, double* eta) co
 
 void WaveProblem::planeCoefficients(const Media::At& md, cd P[4], cd* q) const
 {
+    planeCoefficientsOf(md, a_hz, P, q);
+}
+
+void planeCoefficientsOf(const Media::At& md, bool hz, cd P[4], cd* q)
+{
     // Ez: P = diag(1/µyy, 1/µxx), q = εzz; Hz: P from η = ε_t⁻¹ (the
     // in-plane part's inverse) - [ηyy, -ηyx; -ηxy, ηxx] -, q = µzz.
     P[0] = 1.0 / md.mu[1];
     P[1] = P[2] = 0;
     P[3] = 1.0 / md.mu[0];
-    if (a_hz) {
+    if (hz) {
         const cd det = md.epsT[0][0] * md.epsT[1][1] - md.epsT[0][1] * md.epsT[1][0];
         const cd eta[4] = {md.epsT[1][1] / det, -md.epsT[0][1] / det, -md.epsT[1][0] / det, md.epsT[0][0] / det};
         P[0] = eta[3];
@@ -3088,7 +3100,7 @@ void WaveProblem::planeCoefficients(const Media::At& md, cd P[4], cd* q) const
         P[2] = -eta[1];
         P[3] = eta[0];
     }
-    *q = a_hz ? md.mu[2] : md.epsT[2][2];
+    *q = hz ? md.mu[2] : md.epsT[2][2];
 }
 
 void WaveProblem::scalars(PointEvaluator& ev, int d, double omega, double k0, const double t[2], cd* across, cd* along, cd* mixed, cd* q) const
@@ -4223,6 +4235,161 @@ void WaveProblem::setGlobals()
     a_s.setGlobal(p + QStringLiteral("kF"), std::hypot(a_kF[0], a_kF[1]), Dim::of(-1), tr("the Floquet wave number along the cell"));
 }
 
+
+// ------------------------------------------------------ eigenmode expansion
+
+/*!
+ * An eigenmode expansion of the plane (fem_eme.h): its cuts' media this
+ * physics' own - each material's index or permittivity at the solve's
+ * wavelength, read where each element of a cut is (a material of x or y,
+ * or of another field, at its place) -, its S-parameters the 3D
+ * expansion's globals (eme.S21, eme.S21dB...). The field in the plane is
+ * not solved: plotted, it is said so.
+ */
+class EmeProblem : public Problem
+{
+public:
+    EmeProblem(Solution& solution, int field) : Problem(solution, field) {}
+
+    bool setup(QString* error) override;
+    void initialize() override
+    {
+        Field& f = field();
+        f.values.assign(std::size_t(2 * f.space->size()), 0.0);
+    }
+    bool solve(const SolveOptions& options, QString* error) override;
+    void setGlobals() override;
+    bool harmonic() const override { return true; }
+
+private:
+    Node a_mediaNode;   // the physics, a Wave Equation of its domains first
+    Media a_media;
+    Eme2DDevice a_device;
+    std::unique_ptr<Locator> a_locator;
+    EmeResult a_result;
+};
+
+bool EmeProblem::setup(QString* error)
+{
+    if (!a_node) {
+        *error = tr("there is no physics %1").arg(field().tag);
+        return false;
+    }
+    Field& f = field();
+    const Topology& topo = a_s.topology();
+    QString why;
+    const QVector<int> domains = resolveSelection(topo, a_s.model(), Level::Domain, a_node->selection(), &why);
+    if (!why.isEmpty()) problem(tr("%1: %2").arg(a_node->name(), why));
+    f.domains.assign(topo.domains.size(), 0);
+    for (int d : domains) f.domains[std::size_t(d)] = 1;
+    if (domains.isEmpty()) problem(tr("%1 is on no domain").arg(a_node->name()));
+    if (a_s.axisymmetric()) problem(tr("%1: an eigenmode expansion is of the plane, not about an axis").arg(a_node->name()));
+    // Its media the domains' materials, as a Wave Equation's by default
+    // reads them (its index, or ε and µ, at the solve's wavelength).
+    a_mediaNode = *a_node;
+    Node wave;
+    wave.type = QStringLiteral("waves/wave");
+    wave.isDefault = true;
+    wave.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("all"), true}});
+    a_mediaNode.children.insert(a_mediaNode.children.begin(), wave);
+    a_media.setup(a_s, a_mediaNode, f.domains, materials(), mediaHooks());
+    QString deviceWhy;
+    if (!readEme2DDevice(*a_node, topo, a_s.parameters().scope, &a_device, &deviceWhy)) problem(deviceWhy);
+    if (!a_problems.isEmpty()) {
+        *error = a_problems.join(QLatin1Char('\n'));
+        return false;
+    }
+    a_locator = std::make_unique<Locator>(a_s.mesh());
+    return true;
+}
+
+bool EmeProblem::solve(const SolveOptions& options, QString* error)
+{
+    const double f = options.frequency;
+    if (!(f > 0)) {
+        *error = tr("%1: an eigenmode expansion is solved at a wavelength - a Wavelength Domain or Frequency Domain step").arg(a_node->name());
+        return false;
+    }
+    const double omega = 2 * M_PI * f, k0 = omega / C0;
+    Eme2DDevice device = a_device;
+    device.settings.meshWavelength = options.highestFrequency > 0 ? C0 / options.highestFrequency : 0.0;
+    device.settings.cancelled = [this] { return cancelled(); };
+    const bool hz = device.settings.hz;
+    const Field& fld = field();
+    PointEvaluator ev(a_s);
+    // The medium at a point: the plane's P along the cut (pt) and across it
+    // (pn, along the axis), and q - a medium whose axes are turned between
+    // them refused, as a port's is.
+    const double t[2] = {device.across.x(), device.across.y()}, nrm[2] = {device.along.x(), device.along.y()};
+    EmeMediumAt medium = [&](int d, QPointF at, EmeMedium* out, QString* why) {
+        if (d < 0 || d >= int(fld.domains.size()) || !fld.domains[std::size_t(d)]) {
+            *why = tr("it crosses domain %1 at (%2, %3), which %4 is not on: the physics on every domain its cuts cross")
+                       .arg(d + 1)
+                       .arg(formatNumber(at.x(), 6), formatNumber(at.y(), 6), a_node->name());
+            return false;
+        }
+        int tri = -1;
+        double xi = 0, eta = 0;
+        if (!a_locator->locate(at, &tri, &xi, &eta)) {
+            *why = tr("(%1, %2) is in no element of the mesh").arg(formatNumber(at.x(), 6), formatNumber(at.y(), 6));
+            return false;
+        }
+        ev.moveTo(tri, xi, eta);
+        const Media::At md = a_media.at(ev, d, omega, k0, false);
+        if (!md.ok) {
+            *why = tr("domain %1 has no medium: a material with an index (n) or a permittivity (εr)").arg(d + 1);
+            return false;
+        }
+        cd P[4], q;
+        planeCoefficientsOf(md, hz, P, &q);
+        auto form = [&P](const double a[2], const double b[2]) { return a[0] * (P[0] * b[0] + P[1] * b[1]) + a[1] * (P[2] * b[0] + P[3] * b[1]); };
+        const cd pn = form(nrm, nrm), pt = form(t, t), mixed = form(nrm, t);
+        if (std::abs(mixed) > 1e-9 * std::abs(pn)) {
+            *why = tr("domain %1's medium has its axes turned in the plane, neither along the axis nor across it (its %2xy): its modes "
+                      "would be tilted ones - a medium whose axes lie along and across the axis")
+                       .arg(d + 1)
+                       .arg(hz ? tr("ε") : tr("µ"));
+            return false;
+        }
+        out->pt = pt;
+        out->pn = pn;
+        out->q = q;
+        return true;
+    };
+    // What tells two cuts of the same pieces apart: their media at each
+    // piece's middle and quarters (a material that changes along the axis).
+    EmeCutSignature signature = [&](const EmeCut& cut) {
+        std::vector<cd> sig;
+        for (const EmeCut::Piece& p : cut.pieces)
+            for (double w : {0.25, 0.5, 0.75}) {
+                EmeMedium md;
+                QString why;
+                if (medium(p.domain, cut.at(p.u0 + w * (p.u1 - p.u0)), &md, &why)) sig.insert(sig.end(), {md.pt, md.pn, md.q});
+                else sig.push_back(cd(NaN, NaN));
+            }
+        return sig;
+    };
+    a_result = solveEme2D(a_s.topology(), device, f, medium, signature);
+    for (const QString& w : a_media.outOfRange(omega)) a_s.log << w;
+    if (!a_result.ok()) {
+        *error = a_result.error == QCoreApplication::translate("Eme2D", "cancelled") ? tr("cancelled") : tr("%1: %2").arg(a_node->name(), a_result.error);
+        return false;
+    }
+    a_s.log << a_result.log;
+    for (const QString& w : a_result.warnings) a_s.log << tr("Warning: %1: %2").arg(a_node->name(), w);
+    // (Kept with the snapshot: the Touchstone file's.)
+    field().extra = emeResultNumbers(a_result);
+    return true;
+}
+
+void EmeProblem::setGlobals()
+{
+    if (a_result.portModes.empty()) return;
+    emeGlobals(field().tag, a_device.ports, a_result, [this](const QString& name, double value, const Dim& dim, const QString& description) {
+        a_s.setGlobal(name, value, dim, description);
+    }, tr("1 for an Ez mode (TE: E out of the plane), 0 for an Hz one (TM)"));
+}
+
 } // namespace
 
 WaveFields waveFieldsAt(PointEvaluator& e, int f)
@@ -4269,6 +4436,11 @@ WaveFields waveFieldsAt(PointEvaluator& e, int f)
 std::unique_ptr<Problem> makeWaveProblem(Solution& solution, int field)
 {
     return std::make_unique<WaveProblem>(solution, field);
+}
+
+std::unique_ptr<Problem> makeEmeProblem(Solution& solution, int field)
+{
+    return std::make_unique<EmeProblem>(solution, field);
 }
 
 MediumAt modeMediumAt(PointEvaluator& e, int f)

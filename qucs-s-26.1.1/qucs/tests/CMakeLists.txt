@@ -172,6 +172,7 @@ qucs_add_fem_test(test_fem_physics)
 qucs_add_fem_test(test_fem_flow)
 qucs_add_fem_test(test_fem_magnetics)
 qucs_add_fem_test(test_fem_layout)
+qucs_add_fem_test(test_fem_eme2d)
 qucs_add_fem_test(test_fem_waves)
 # (2056 s on CI's sanitized Debug at 3bf5821, its limit 900 times its scale
 # of 3; an SOI wire's mode choices and a thermo-optic loss since - some 280 s
