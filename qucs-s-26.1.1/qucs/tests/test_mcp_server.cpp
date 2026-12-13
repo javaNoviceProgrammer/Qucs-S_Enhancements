@@ -1045,6 +1045,43 @@ private slots:
         }
     }
 
+    // The note names every list cut, as each was cut - the three halved
+    // in one round each named, not the biggest alone - and no part of one
+    // cut whole: a's k7, gone with the half of a left out, was named too.
+    void theNoteNamesWhatWasCut()
+    {
+        const auto numbers = [](int n, int from) {
+            QJsonArray a;
+            for (int i = 0; i < n; ++i) a.append(from + i);
+            return a;
+        };
+        const auto notes = [](const QJsonObject& o) {
+            const QString text = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+            const QJsonObject result{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}};
+            QStringList said;
+            for (const double share : {0.3, 0.35, 0.4, 0.44, 0.48, 0.49, 0.495}) {
+                const QString cut = qucs_s::mcp::trimmedTo(result, int(text.size() * share)).value("content").toArray().first().toObject().value("text").toString();
+                const QString note = QJsonDocument::fromJson(cut.toUtf8()).object().value("trimmed").toString();
+                said << note.section(QStringLiteral(" as max_chars asks: "), 1).section(QStringLiteral(" cut"), 0, 0);
+            }
+            return said;
+        };
+        QJsonObject three{{"x", numbers(600, 1000)}, {"y", numbers(540, 2000)}, {"z", numbers(480, 3000)}};
+        for (int i = 0; i < 20; ++i) three.insert(QStringLiteral("f%1").arg(i, 2, 10, QLatin1Char('0')), QStringLiteral("ballast %1").arg(i).repeated(4));
+        for (const QString& said : notes(three)) {
+            const QStringList named = said.split(QStringLiteral(", "));
+            QVERIFY2(named.contains("x") && named.contains("y") && named.contains("z"), qPrintable(said));
+        }
+        QJsonObject a{{"k0", QStringLiteral("kept ").repeated(260)}, {"k7", QStringLiteral("gone ").repeated(340)}};
+        for (int k = 1; k < 7; ++k) a.insert(QStringLiteral("k%1").arg(k), QStringLiteral("short %1").arg(k));
+        QJsonObject inside{{"a", a}, {"b", numbers(600, 1000)}};
+        for (int i = 0; i < 30; ++i) inside.insert(QStringLiteral("f%1").arg(i, 2, 10, QLatin1Char('0')), QStringLiteral("ballast %1").arg(i).repeated(4));
+        for (const QString& said : notes(inside)) {
+            const QStringList named = said.split(QStringLiteral(", "));
+            QVERIFY2(named.contains("a") && named.contains("b") && !named.contains("a.k7"), qPrintable(said));
+        }
+    }
+
     void aMapOfListsIsCutAtOnce()
     {
         QJsonObject fields;
@@ -2235,6 +2272,12 @@ private slots:
             pid_t pid = -1;
             int in = -1, out = -1, status = 0;
             QByteArray said;
+            QString errors;   // (its stderr's file)
+            QByteArray told() const
+            {
+                QFile f(errors);
+                return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+            }
             void drain()
             {
                 char buf[65536];
@@ -2253,7 +2296,7 @@ private slots:
                 return false;
             }
         };
-        const auto start = [&](Server& server, const char* seconds, bool nonBlocking = false) {
+        const auto start = [&](Server& server, const char* seconds, bool nonBlocking = false, bool clone = true) {
             QFile::remove(home.filePath("pid"));
             int toServer[2], fromServer[2];
             if (::pipe(toServer) != 0 || ::pipe(fromServer) != 0) return false;
@@ -2264,7 +2307,7 @@ private slots:
             env.insert("QUCS_NO_SHELL_ENV", "1");
             env.insert("QUCS_SETTINGS_DIR", home.filePath("settings"));
             env.insert("HOME", home.path());
-            env.insert("QUCS_GIT", shim);
+            if (clone) env.insert("QUCS_GIT", shim);
             env.insert("SLOW_CLONE", seconds);
             QList<QByteArray> envBytes;
             for (const QString& kv : env.toStringList()) envBytes << kv.toLocal8Bit();
@@ -2279,6 +2322,9 @@ private slots:
             posix_spawn_file_actions_adddup2(&actions, fromServer[1], 1);
             posix_spawn_file_actions_addclose(&actions, toServer[1]);
             posix_spawn_file_actions_addclose(&actions, fromServer[0]);
+            server.errors = home.filePath(QStringLiteral("stderr-%1").arg(seconds));
+            const QByteArray errors = QFile::encodeName(server.errors);
+            posix_spawn_file_actions_addopen(&actions, 2, errors.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
             const int spawned = posix_spawn(&server.pid, exe.constData(), &actions, nullptr, argv, envp.data());
             posix_spawn_file_actions_destroy(&actions);
             ::close(toServer[0]);
@@ -2288,6 +2334,7 @@ private slots:
             ::fcntl(server.out, F_SETFL, O_NONBLOCK);
             if (spawned != 0) return false;
             QByteArray requests;
+            int sent = 0;
             for (const QJsonObject& m : {QJsonObject{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
                                                      {"params", QJsonObject{{"protocolVersion", "2025-06-18"}, {"capabilities", QJsonObject()}}}},
                                          QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}},
@@ -2295,15 +2342,17 @@ private slots:
                                                      {"params", QJsonObject{{"name", "git_clone"},
                                                                             {"arguments", QJsonObject{{"url", home.filePath("src")},
                                                                                                       {"path", home.filePath(QString("dst-") + seconds)}}}}}}})
-                requests += QJsonDocument(m).toJson(QJsonDocument::Compact) + '\n';
+                if (sent++ < 2 || clone) requests += QJsonDocument(m).toJson(QJsonDocument::Compact) + '\n';
             if (::write(server.in, requests.constData(), size_t(requests.size())) != requests.size()) return false;
+            // (Begun: its clone's git running, or without one, initialized.)
+            const auto begun = [&] { return clone ? QFileInfo::exists(home.filePath("pid")) : server.said.contains("\"id\":1,"); };
             QElapsedTimer t;
             t.start();
-            while (!QFileInfo::exists(home.filePath("pid")) && t.elapsed() < 60000) {
+            while (!begun() && t.elapsed() < 60000) {
                 server.drain();
                 QTest::qWait(50);
             }
-            return QFileInfo::exists(home.filePath("pid"));
+            return begun();
         };
         Server gone;
         QVERIFY(start(gone, "300"));
@@ -2324,6 +2373,7 @@ private slots:
         if (alive) ::kill(clone, SIGKILL);
         QVERIFY2(ended, "the server waited for the clone with its client gone");
         QVERIFY2(!alive, "the clone's git outlived the server");
+        QVERIFY2(gone.told().contains("1 git job(s) stopped"), gone.told().right(400).constData());
         // Its answers' end alone closed, its input open: gone at the next
         // answer, the clone stopped, the server ended as it ends - not by
         // SIGPIPE at that write, the clone going on.
@@ -2347,6 +2397,39 @@ private slots:
         QVERIFY2(halfEnded, "the server went on with its client's answers closed");
         QVERIFY2(!WIFSIGNALED(half.status), qPrintable(QStringLiteral("ended by signal %1").arg(WTERMSIG(half.status))));
         QVERIFY2(!halfAlive, "the clone's git outlived the server");
+        QVERIFY2(half.told().contains("1 git job(s) stopped"), half.told().right(400).constData());
+        // Its answers' end alone closed, and nothing more asked while the
+        // clone runs: the clone's own answer finds the client gone - the job
+        // it came from deleted later, from the event loop, not under its own
+        // answer - and the server ends as it ends, the client writing on
+        // (notifications: nothing written back to find it gone before).
+        Server late;
+        QVERIFY(start(late, "2"));
+        ::close(late.out);
+        late.out = -1;
+        ::fcntl(late.in, F_SETFL, O_NONBLOCK);
+        struct sigaction ignore {}, before {};
+        ignore.sa_handler = SIG_IGN;
+        ::sigaction(SIGPIPE, &ignore, &before);   // (the client writing on into a pipe whose server is gone)
+        bool lateEnded = false;
+        t.restart();
+        const QByteArray more = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", QJsonObject{{"requestId", 999}}}})
+                                    .toJson(QJsonDocument::Compact) + '\n';
+        while (!lateEnded && t.elapsed() < 30000) {
+            if (::write(late.in, more.constData(), size_t(more.size())) < 0) QTest::qWait(1);   // (full, or the server gone)
+            lateEnded = ::waitpid(late.pid, &late.status, WNOHANG) == late.pid;
+            if (!lateEnded) QTest::qWait(5);
+        }
+        ::sigaction(SIGPIPE, &before, nullptr);
+        if (!lateEnded) ::kill(late.pid, SIGKILL), ::waitpid(late.pid, nullptr, 0);
+        ::close(late.in);
+        QVERIFY2(lateEnded, "the server went on with its client's answers closed");
+        QVERIFY2(WIFEXITED(late.status) && WEXITSTATUS(late.status) == 0,
+                 qPrintable(WIFSIGNALED(late.status) ? QStringLiteral("ended by signal %1").arg(WTERMSIG(late.status))
+                                                     : QStringLiteral("exit code %1").arg(WEXITSTATUS(late.status))));
+        // (None: the clone's job had ended with its answer. Deleted at
+        // once, under that answer, it was found and told as stopped.)
+        QVERIFY2(late.told().contains("the client is gone (its end of the answers closed); 0 git job(s) stopped"), late.told().right(400).constData());
         // Its input alone ended (the client waits): answered.
         Server waiting;
         QVERIFY(start(waiting, "2"));
@@ -2355,36 +2438,60 @@ private slots:
         waiting.drain();
         ::close(waiting.out);
         QVERIFY2(waiting.said.contains("\"id\":2"), waiting.said.right(400).constData());
-        // Its answers' end not blocking, and the client slow to read an
-        // answer longer than a pipe holds: the answer whole when read, the
-        // server on - a full pipe is not the client gone.
+        // An answer longer than a pipe holds, asked for and read whole -
+        // the server on until its input ends, then ended - with what the
+        // client does meanwhile.
+        const auto listedWhole = [&t](Server& server, int id, const std::function<void()>& meanwhile) -> QString {
+            const QByteArray list = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"method", "tools/list"}}).toJson(QJsonDocument::Compact) + '\n';
+            if (::write(server.in, list.constData(), size_t(list.size())) != list.size()) return QStringLiteral("not asked");
+            meanwhile();
+            t.restart();
+            const QByteArray tag = "\"id\":" + QByteArray::number(id) + ',';
+            QByteArray answer;
+            while (answer.isEmpty() && t.elapsed() < 30000) {
+                server.drain();
+                const QList<QByteArray> lines = server.said.split('\n');
+                for (qsizetype i = 0; i + 1 < lines.size(); ++i)   // (whole lines: the last may be going on)
+                    if (lines.at(i).contains(tag)) answer = lines.at(i);
+                if (answer.isEmpty()) QTest::qWait(50);
+            }
+            const bool on = ::waitpid(server.pid, &server.status, WNOHANG) == 0;
+            ::close(server.in);
+            const bool ended = server.ended(60000);
+            if (!ended) ::kill(server.pid, SIGKILL), ::waitpid(server.pid, nullptr, 0);
+            ::close(server.out);
+            if (answer.isEmpty()) return QStringLiteral("no answer: ") + QString::fromUtf8(server.said.right(400) + '\n' + server.told().right(400));
+            if (answer.size() <= 65536) return QStringLiteral("an answer of %1, not more than the pipe holds").arg(answer.size());
+            QJsonParseError error;
+            const QJsonDocument tools = QJsonDocument::fromJson(answer, &error);
+            if (error.error != QJsonParseError::NoError) return error.errorString() + QStringLiteral(" at %1 of %2").arg(error.offset).arg(answer.size());
+            if (tools.object().value("result").toObject().value("tools").toArray().size() <= 50) return QStringLiteral("no list of the tools");
+            if (!on) return QStringLiteral("the server ended with its answer read: ") + QString::fromUtf8(server.told().right(400));
+            if (!ended) return QStringLiteral("the server went on with its input ended");
+            return {};
+        };
+        // Its answers' end not blocking, and the client slow to read: the
+        // answer whole when read, the server on - a full pipe is not the
+        // client gone.
         Server slow;
         QVERIFY(start(slow, "1", true));
-        const QByteArray list = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/list"}}).toJson(QJsonDocument::Compact) + '\n';
-        QVERIFY(::write(slow.in, list.constData(), size_t(list.size())) == list.size());
-        QTest::qWait(2000);   // (not read meanwhile)
-        t.restart();
-        QByteArray answer;
-        while (answer.isEmpty() && t.elapsed() < 30000) {
-            slow.drain();
-            const QList<QByteArray> lines = slow.said.split('\n');
-            for (qsizetype i = 0; i + 1 < lines.size(); ++i)   // (whole lines: the last may be going on)
-                if (lines.at(i).contains("\"id\":4")) answer = lines.at(i);
-            if (answer.isEmpty()) QTest::qWait(50);
-        }
-        const bool slowOn = ::waitpid(slow.pid, &slow.status, WNOHANG) == 0;
-        ::close(slow.in);
-        const bool slowEnded = slow.ended(60000);
-        if (!slowEnded) ::kill(slow.pid, SIGKILL), ::waitpid(slow.pid, nullptr, 0);
-        ::close(slow.out);
-        QVERIFY2(!answer.isEmpty(), slow.said.right(400).constData());
-        QVERIFY2(answer.size() > 65536, qPrintable(QString::number(answer.size())));   // (more than the pipe holds)
-        QJsonParseError error;
-        const QJsonDocument tools = QJsonDocument::fromJson(answer, &error);
-        QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(error.errorString() + QStringLiteral(" at %1 of %2").arg(error.offset).arg(answer.size())));
-        QVERIFY(tools.object().value("result").toObject().value("tools").toArray().size() > 50);
-        QVERIFY2(slowOn, "the server ended with its answers' pipe full");
-        QVERIFY(slowEnded);
+        QString wrong = listedWhole(slow, 4, [] { QTest::qWait(2000); });   // (not read meanwhile)
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
+        // Its answers' end blocking, the pipe full, and signals meanwhile -
+        // each interrupting the write that waits: the write goes on, not
+        // the client gone. (No clone, nor git of its own named: Qt sets
+        // SIGPIPE aside as it starts a program - a git run at the start
+        // for one named - and the signals would interrupt nothing.)
+        Server busy;
+        QVERIFY(start(busy, "3", false, false));
+        wrong = listedWhole(busy, 5, [&busy] {
+            QTest::qWait(1000);
+            for (int i = 0; i < 20; ++i) {
+                ::kill(busy.pid, SIGPIPE);   // (one the server takes, and goes on)
+                QTest::qWait(50);
+            }
+        });
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
 #endif
     }
 
