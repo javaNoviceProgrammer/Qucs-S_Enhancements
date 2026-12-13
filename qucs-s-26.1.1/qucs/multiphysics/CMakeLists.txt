@@ -37,6 +37,8 @@ set(FEM_SRCS
   fem3_cad.cpp
   fem3_export.cpp
   fem3_estimate.cpp
+  fem_eme_core.cpp
+  fem_eme.cpp
   fem3_eme.cpp
   fem3_var.cpp
   fem3_rays.cpp

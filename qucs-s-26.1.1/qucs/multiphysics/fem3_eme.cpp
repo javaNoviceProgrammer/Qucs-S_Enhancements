@@ -59,61 +59,6 @@ QString number(double v)
 
 // ------------------------------------------------------------------ the cut
 
-/// Where the line O + u A crosses a straight piece from p0 to p1 (N across
-/// the line): its u, into \a out. A piece along the line gives both ends.
-void crossStraight(QPointF p0, QPointF p1, QPointF O, QPointF A, QPointF N, std::vector<double>& out)
-{
-    auto dist = [&](QPointF p) { return (p.x() - O.x()) * N.x() + (p.y() - O.y()) * N.y(); };
-    auto along = [&](QPointF p) { return (p.x() - O.x()) * A.x() + (p.y() - O.y()) * A.y(); };
-    const double d0 = dist(p0), d1 = dist(p1);
-    if (d0 == 0 && d1 == 0) {
-        out.push_back(along(p0));
-        out.push_back(along(p1));
-        return;
-    }
-    if ((d0 < 0 && d1 < 0) || (d0 > 0 && d1 > 0)) return;
-    const double w = d0 / (d0 - d1);
-    out.push_back(along(p0 + (p1 - p0) * w));
-}
-
-/// Where the line crosses plan segment \a seg (on its curve: a line, an arc
-/// of an ellipse, a polyline), its u into \a out.
-void crossSegment(const Topology& plan, const Topology::Segment& seg, QPointF O, QPointF A, QPointF N, std::vector<double>& out)
-{
-    const QPointF p0 = plan.vertices[std::size_t(seg.v0)], p1 = plan.vertices[std::size_t(seg.v1)];
-    if (seg.curve < 0 || seg.curve >= int(plan.curves.size())) return crossStraight(p0, p1, O, A, N, out);
-    const Curve& c = plan.curves[std::size_t(seg.curve)];
-    const double lo = std::min(seg.t0, seg.t1), hi = std::max(seg.t0, seg.t1);
-    switch (c.kind) {
-    case Curve::Line: crossStraight(p0, p1, O, A, N, out); return;
-    case Curve::Polyline:
-        for (int i = int(std::floor(lo)); i < int(std::ceil(hi)); ++i) {
-            const double a = std::max(lo, double(i)), b = std::min(hi, double(i + 1));
-            if (b > a) crossStraight(c.at(a), c.at(b), O, A, N, out);
-        }
-        return;
-    case Curve::Arc: {
-        // (c + a cos t + b sin t - O)·N = k + R cos(t - φ) = 0.
-        const double an = c.a.x() * N.x() + c.a.y() * N.y(), bn = c.b.x() * N.x() + c.b.y() * N.y();
-        const double k = (c.c.x() - O.x()) * N.x() + (c.c.y() - O.y()) * N.y();
-        const double R = std::hypot(an, bn);
-        if (!(R > 0)) return;
-        const double q = -k / R;
-        if (q < -1 - 1e-12 || q > 1 + 1e-12) return;
-        const double phi = std::atan2(bn, an), alpha = std::acos(std::clamp(q, -1.0, 1.0));
-        const double eps = 1e-12 * std::max(1.0, std::abs(hi - lo));
-        for (double t : {phi + alpha, phi - alpha}) {
-            // (Into [lo, hi] by whole turns.)
-            const double tt = t + 2 * M_PI * std::ceil((lo - eps - t) / (2 * M_PI));
-            if (tt > hi + eps) continue;
-            const QPointF p = c.at(tt);
-            out.push_back((p.x() - O.x()) * A.x() + (p.y() - O.y()) * A.y());
-        }
-        return;
-    }
-    }
-}
-
 bool sameRect(const CrossSection::Rect& a, const CrossSection::Rect& b, double tol, const std::vector<int>* classes)
 {
     auto classOf = [&](int d) { return classes && d >= 0 && d < int(classes->size()) ? (*classes)[std::size_t(d)] : d; };
@@ -149,7 +94,7 @@ CrossSection cutAcross(const Topology3& topology, QPointF origin, QPointF across
     const Topology& plan = *topology.plan;
     const QPointF N(across.y(), -across.x());
     std::vector<double> us{u0, u1};
-    for (const Topology::Segment& seg : plan.segments) crossSegment(plan, seg, origin, across, N, us);
+    for (const Topology::Segment& seg : plan.segments) emeLineCrossings(plan, seg, origin, across, N, us);
     const double scale = std::max({1.0, std::abs(u0), std::abs(u1), u1 - u0});
     const double tol = 1e-9 * scale;
     std::sort(us.begin(), us.end());
@@ -1127,47 +1072,21 @@ namespace {
  * first, some 2 GB at most (each cut's coefficients twice: ours and the
  * solution's snapshots).
  */
-struct CachedCut {
-    QByteArray key;
-    EmeModes modes;
-    std::size_t bytes = 0;
-};
-std::mutex cutCacheMutex;
-std::list<CachedCut>& cutCache()
+EmeCutCache<EmeModes>& cutCache()
 {
-    static std::list<CachedCut> cache;
+    static EmeCutCache<EmeModes> cache(std::size_t(2) << 30);
     return cache;
 }
-std::size_t cutCacheBytes = 0;
-constexpr std::size_t CutCacheLimit = std::size_t(2) << 30;
 
 bool cachedCut(const QByteArray& key, EmeModes* out)
 {
-    std::lock_guard<std::mutex> lock(cutCacheMutex);
-    auto& cache = cutCache();
-    for (auto it = cache.begin(); it != cache.end(); ++it)
-        if (it->key == key) {
-            cache.splice(cache.begin(), cache, it);
-            *out = cache.front().modes;
-            return true;
-        }
-    return false;
+    return cutCache().find(key, out);
 }
 
 void keepCut(const QByteArray& key, const EmeModes& modes)
 {
     const std::size_t bytes = std::size_t(2 * 16) * std::size_t(modes.count()) * std::size_t(modes.Et.rows() + modes.Es.rows());
-    if (bytes > CutCacheLimit / 4) return;
-    std::lock_guard<std::mutex> lock(cutCacheMutex);
-    auto& cache = cutCache();
-    for (const CachedCut& c : cache)
-        if (c.key == key) return;
-    cache.push_front({key, modes, bytes});
-    cutCacheBytes += bytes;
-    while (cutCacheBytes > CutCacheLimit && cache.size() > 1) {
-        cutCacheBytes -= cache.back().bytes;
-        cache.pop_back();
-    }
+    cutCache().keep(key, modes, bytes);
 }
 
 /// Each 3D domain's material node, as the model gives it: the last enabled
@@ -1646,89 +1565,7 @@ EmeModes solveSectionModes(const Model& model, std::shared_ptr<ParameterScope> p
 
 void clearEmeCache()
 {
-    std::lock_guard<std::mutex> lock(cutCacheMutex);
     cutCache().clear();
-    cutCacheBytes = 0;
-}
-
-// ----------------------------------------------------------- the S-matrices
-
-SMatrix identityS(int n)
-{
-    SMatrix s;
-    s.s11 = Eigen::MatrixXcd::Zero(n, n);
-    s.s22 = Eigen::MatrixXcd::Zero(n, n);
-    s.s12 = Eigen::MatrixXcd::Identity(n, n);
-    s.s21 = Eigen::MatrixXcd::Identity(n, n);
-    return s;
-}
-
-SMatrix interfaceS(const Eigen::MatrixXcd& O)
-{
-    const int n1 = int(O.rows()), n2 = int(O.cols());
-    const Eigen::MatrixXcd I1 = Eigen::MatrixXcd::Identity(n1, n1), I2 = Eigen::MatrixXcd::Identity(n2, n2);
-    const Eigen::MatrixXcd OOt = O * O.transpose(), OtO = O.transpose() * O;
-    const Eigen::PartialPivLU<Eigen::MatrixXcd> lu1(I1 + OOt), lu2(I2 + OtO);
-    SMatrix s;
-    s.s11 = lu1.solve(I1 - OOt);
-    s.s21 = lu2.solve(2.0 * O.transpose());
-    s.s22 = -lu2.solve(I2 - OtO);
-    s.s12 = lu1.solve(2.0 * O);
-    return s;
-}
-
-SMatrix junctionS(const Eigen::MatrixXcd& ab, const Eigen::MatrixXcd& ba)
-{
-    // E on the right's h and H on the left's e; and the other way - the
-    // interface seen from the right, turned round.
-    SMatrix s = interfaceS(ab);
-    const SMatrix back = interfaceS(ba);
-    s.s11 = 0.5 * (s.s11 + back.s22);
-    s.s22 = 0.5 * (s.s22 + back.s11);
-    s.s12 = 0.5 * (s.s12 + back.s21);
-    s.s21 = 0.5 * (s.s21 + back.s12);
-    return s;
-}
-
-SMatrix propagationS(const std::vector<cd>& beta, double length)
-{
-    const int n = int(beta.size());
-    SMatrix s;
-    s.s11 = Eigen::MatrixXcd::Zero(n, n);
-    s.s22 = Eigen::MatrixXcd::Zero(n, n);
-    Eigen::VectorXcd p(n);
-    for (int i = 0; i < n; ++i) p(i) = std::exp(-J * beta[std::size_t(i)] * length);
-    s.s12 = p.asDiagonal();
-    s.s21 = p.asDiagonal();
-    return s;
-}
-
-SMatrix cascade(const SMatrix& a, const SMatrix& b)
-{
-    // a: left -> middle, b: middle -> right. X = (I - b11 a22)⁻¹, Y = (I - a22 b11)⁻¹.
-    const int m = int(a.s22.rows());
-    const Eigen::MatrixXcd I = Eigen::MatrixXcd::Identity(m, m);
-    const Eigen::PartialPivLU<Eigen::MatrixXcd> X(I - b.s11 * a.s22), Y(I - a.s22 * b.s11);
-    const Eigen::MatrixXcd Xb12 = X.solve(b.s12);
-    SMatrix s;
-    s.s11 = a.s11 + a.s12 * X.solve(b.s11 * a.s21);
-    s.s12 = a.s12 * Xb12;
-    s.s21 = b.s21 * Y.solve(a.s21);
-    s.s22 = b.s22 + b.s21 * (a.s22 * Xb12);
-    return s;
-}
-
-SMatrix powerS(const SMatrix& s, long long n)
-{
-    // (Powers of one S-matrix: the star product is associative and they
-    // commute, so by its binary digits - s, s², s⁴... - those wanted.)
-    SMatrix result = identityS(s.left()), base = s;
-    for (bool first = true; n > 0; n >>= 1) {
-        if (!first) base = cascade(base, base);
-        first = false;
-        if (n & 1) result = cascade(result, base);
-    }
-    return result;
 }
 
 // ---------------------------------------------------------------- the cells
@@ -1822,7 +1659,7 @@ std::vector<EmeCell> emeCells(const Topology3& topology, const EmeDevice& device
             std::vector<double> at;
             // (The window's side is the line through origin + across·side along +s.)
             const QPointF O = origin + across * side;
-            for (const Topology::Segment& seg : plan.segments) crossSegment(plan, seg, O, along, across, at);
+            for (const Topology::Segment& seg : plan.segments) emeLineCrossings(plan, seg, O, along, across, at);
             for (double s : at) keep(s);
         }
         for (const Curve& c : plan.curves) {
@@ -2120,24 +1957,7 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
     // its first) and each boxed port's projection - side by side on the
     // solve's threads, before the cascade: the cascade's own work is small
     // matrices, the overlaps all but all of a solve after its cuts.
-    std::vector<std::pair<int, int>> pairs;
-    {
-        std::map<std::pair<int, int>, int> seen;
-        auto need = [&](int a, int b) {
-            if (a != b && seen.emplace(std::make_pair(a, b), 0).second) pairs.push_back({a, b});
-        };
-        for (std::size_t c = 1; c < r.cells.size(); ++c) need(r.cells[c - 1].section, r.cells[c].section);
-        for (const EmePeriodic& p : device.periodic) {
-            if (p.periods < 2) continue;
-            std::size_t c0 = r.cells.size(), c1 = 0;
-            for (std::size_t c = 0; c < r.cells.size(); ++c)
-                if (r.cells[c].s0 >= p.s0 - stol && r.cells[c].s1 <= p.s1 + stol) {
-                    c0 = std::min(c0, c);
-                    c1 = c;
-                }
-            if (c0 < r.cells.size()) need(r.cells[c1].section, r.cells[c0].section);
-        }
-    }
+    const std::vector<std::pair<int, int>> pairs = emeJunctions(r.cells, device.periodic, stol);
     const EmeModes& first = modes[std::size_t(r.cells.front().section)];
     const EmeModes& last = modes[std::size_t(r.cells.back().section)];
     std::vector<std::pair<const EmeModes*, const EmeModes*>> overlapPairs;
@@ -2164,37 +1984,10 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
         const EmeCell& cell = r.cells[c];
         return propagationS(modes[std::size_t(cell.section)].beta, (cell.s1 - cell.s0) * topology.unitScale);
     };
-    // (The cells from first to last, with the interfaces between them.)
-    auto run = [&](std::size_t first, std::size_t last) {
-        SMatrix s = carried(first);
-        for (std::size_t c = first + 1; c <= last; ++c) s = cascade(cascade(s, junction(r.cells[c - 1].section, r.cells[c].section)), carried(c));
-        return s;
-    };
-    SMatrix total;
-    long long repeated = 0;
-    std::map<std::pair<int, int>, long long> uses;   // each junction's, the periods' with them
-    for (std::size_t c = 0, previous = 0; c < r.cells.size();) {
-        std::size_t last = c;
-        long long periods = 1;
-        for (const EmePeriodic& p : device.periodic)
-            if (std::abs(r.cells[c].s0 - p.s0) <= stol) {
-                while (last + 1 < r.cells.size() && r.cells[last + 1].s1 <= p.s1 + stol) ++last;
-                periods = p.periods;
-                break;
-            }
-        SMatrix block = run(c, last);
-        for (std::size_t k = c + 1; k <= last; ++k) uses[{r.cells[k - 1].section, r.cells[k].section}] += periods;
-        if (periods > 1) {
-            const SMatrix period = cascade(block, junction(r.cells[last].section, r.cells[c].section));
-            block = cascade(powerS(period, periods - 1), block);
-            repeated += periods;
-            uses[{r.cells[last].section, r.cells[c].section}] += periods - 1;
-        }
-        if (c > 0) ++uses[{r.cells[previous].section, r.cells[c].section}];
-        total = c == 0 ? block : cascade(cascade(total, junction(r.cells[previous].section, r.cells[c].section)), block);
-        previous = last;
-        c = last + 1;
-    }
+    const EmeCascade cascaded = emeCascade(r.cells, device.periodic, stol, carried, junction);
+    const SMatrix& total = cascaded.total;
+    const long long repeated = cascaded.repeated;
+    const std::map<std::pair<int, int>, long long>& uses = cascaded.uses;
     // The ports' modes: each a projection of the end cut's modes - what an
     // end cell's outgoing field leaves in it, and what of each end mode it
     // feeds - ½(⟨e_p, h_n⟩ + ⟨e_n, h_p⟩), the same both ways: S stays
@@ -2236,30 +2029,8 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
             (port.atEnd ? projR : projL).push_back(row);
         }
     }
-    // S between the port modes: [left; right] of the cells' S.
-    const int nL = int(projL.size()), nR = int(projR.size()), N = nL + nR;
-    Eigen::MatrixXcd QL = Eigen::MatrixXcd::Zero(nL, first.count()), QR = Eigen::MatrixXcd::Zero(nR, last.count());
-    for (int i = 0; i < nL; ++i) QL.row(i) = projL[std::size_t(i)];
-    for (int i = 0; i < nR; ++i) QR.row(i) = projR[std::size_t(i)];
-    Eigen::MatrixXcd S = Eigen::MatrixXcd::Zero(N, N);
-    if (nL > 0) S.block(0, 0, nL, nL) = QL * total.s11 * QL.transpose();
-    if (nL > 0 && nR > 0) {
-        S.block(0, nL, nL, nR) = QL * total.s12 * QR.transpose();
-        S.block(nL, 0, nR, nL) = QR * total.s21 * QL.transpose();
-    }
-    if (nR > 0) S.block(nL, nL, nR, nR) = QR * total.s22 * QR.transpose();
-    // In the model's order of ports: left ones first came from the loop's
-    // order; put each port mode at its own place.
-    std::vector<int> order;   // S's row of each port mode in r.portModes' order
-    {
-        int li = 0, ri = 0;
-        for (const EmeResult::PortMode& pm : r.portModes) order.push_back(device.ports[std::size_t(pm.port)].atEnd ? nL + ri++ : li++);
-    }
-    r.S = Eigen::MatrixXcd::Zero(N, N);
-    for (int i = 0; i < N; ++i)
-        for (int j = 0; j < N; ++j) r.S(i, j) = S(order[std::size_t(i)], order[std::size_t(j)]);
-    r.balance.assign(std::size_t(N), 0.0);
-    for (int j = 0; j < N; ++j) r.balance[std::size_t(j)] = r.S.col(j).squaredNorm();
+    emePortS(r, device.ports, total, projL, projR, first.count(), last.count());
+    const int N = int(r.portModes.size());
     const int threads = std::max(1, device.settings.threads > 0 ? device.settings.threads : int(std::thread::hardware_concurrency()));
     r.log << tr("Eigenmode expansion at %1: %2 cells, %3 distinct cuts of %4 modes, %5 port modes; %6 s - the cuts %7 s, the overlaps %8 s "
                 "(%9 of them), the cascade %10 s, on %11 threads")
@@ -2306,107 +2077,6 @@ EmeResult solveEme(const Model& model, std::shared_ptr<ParameterScope> parameter
         }
     }
     return r;
-}
-
-// ------------------------------------------------------------- Touchstone
-
-QString emeTouchstone(const EmeDevice& device, const std::vector<EmeResult>& results, const QStringList& comments, int* ports, QString* error,
-                      bool rf, const QString& method)
-{
-    if (results.empty()) {
-        if (error) *error = tr("nothing is solved");
-        return {};
-    }
-    const EmeResult& first = results.front();
-    const int N = int(first.portModes.size());
-    for (const EmeResult& r : results)
-        if (int(r.portModes.size()) != N || r.S.rows() != N) {
-            if (error) *error = tr("the wavelengths' port modes differ in number");
-            return {};
-        }
-    if (N == 0) {
-        if (error) *error = tr("there is no port mode");
-        return {};
-    }
-    if (ports) *ports = N;
-    auto num = [](double v) { return QString::number(v, 'g', 12); };
-    QString out;
-    for (const QString& c : comments)
-        for (const QString& line : c.split(QLatin1Char('\n'))) out += QStringLiteral("! ") + line + QLatin1Char('\n');
-    double reference = 50;
-    if (rf) {
-        // An RF solve's: its lumped ports' reference impedance - the first's.
-        bool firstLumped = true, differ = false, modal = false;
-        for (const EmeResult::PortMode& pm : results.front().portModes) {
-            const EmePort& p = device.ports[std::size_t(pm.port)];
-            if (!p.lumped) {
-                modal = true;
-                continue;
-            }
-            if (firstLumped) reference = p.impedance;
-            else if (std::abs(p.impedance - reference) > 1e-9 * reference) differ = true;
-            firstLumped = false;
-        }
-        out += QStringLiteral("! RF S-parameters by the finite element method in full\n");
-        if (differ)
-            out += QStringLiteral("! The lumped ports' reference impedances differ: each port's S is of its own (below), not of the R this file says\n");
-        if (modal) out += QStringLiteral("! A waveguide port's modes are normalized to 1 W: their S of no impedance, the file's R a placeholder for them\n");
-        for (int i = 0; i < N; ++i) {
-            const EmeResult::PortMode& pm = first.portModes[std::size_t(i)];
-            const EmePort& p = device.ports[std::size_t(pm.port)];
-            if (p.lumped) out += QStringLiteral("! Port %1: lumped port %2, %3 ohms\n").arg(i + 1).arg(p.name, num(p.impedance));
-            else
-                out += QStringLiteral("! Port %1: port %2's mode %3 (neff %4 at %5)\n")
-                           .arg(i + 1)
-                           .arg(p.name, pm.label, formatNumber(pm.neff.real(), 6), formatQuantity(first.frequency, Dim::of(0, 0, -1)));
-        }
-    } else
-        out += QStringLiteral("! Optical S-parameters by %1: each port an optical port's mode, normalized to 1 W - the reference "
-                              "impedance below a placeholder, the same at every port\n")
-                   .arg(method.isEmpty() ? QStringLiteral("eigenmode expansion") : method);
-    for (int i = 0; i < N && !rf; ++i) {
-        const EmeResult::PortMode& pm = first.portModes[std::size_t(i)];
-        if (device.fullWave)
-            out += QStringLiteral("! Port %1: optical port %2's %3 (neff %4 at %5)\n")
-                       .arg(i + 1)
-                       .arg(device.ports[std::size_t(pm.port)].name, pm.label, formatNumber(pm.neff.real(), 6), formatQuantity(C0 / first.frequency, Dim::length()));
-        else
-            out += QStringLiteral("! Port %1: optical port %2's %3, at the %4 of the device (neff %5 at %6)\n")
-                       .arg(i + 1)
-                       .arg(device.ports[std::size_t(pm.port)].name, pm.label, device.ports[std::size_t(pm.port)].atEnd ? QStringLiteral("end") : QStringLiteral("start"),
-                            formatNumber(pm.neff.real(), 6), formatQuantity(C0 / first.frequency, Dim::length()));
-    }
-    out += QStringLiteral("# Hz S RI R %1\n").arg(num(reference));
-    std::vector<int> order(results.size());
-    for (std::size_t k = 0; k < order.size(); ++k) order[k] = int(k);
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return results[std::size_t(a)].frequency < results[std::size_t(b)].frequency; });
-    for (int k : order) {
-        const EmeResult& r = results[std::size_t(k)];
-        // Two ports: S11 S21 S12 S22; else by rows, four to a line.
-        std::vector<std::pair<int, int>> cells;
-        if (N == 2) cells = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
-        else
-            for (int i = 0; i < N; ++i)
-                for (int j = 0; j < N; ++j) cells.push_back({i, j});
-        QString line = num(r.frequency);
-        int onLine = 0;
-        for (const auto& [i, j] : cells) {
-            if (N > 2 && onLine == 4) {
-                out += line + QLatin1Char('\n');
-                line.clear();
-                onLine = 0;
-            }
-            line += QLatin1Char(' ') + num(r.S(i, j).real()) + QLatin1Char(' ') + num(r.S(i, j).imag());
-            ++onLine;
-            if (N > 2 && j == N - 1) {
-                out += line + QLatin1Char('\n');
-                line.clear();
-                onLine = 0;
-            }
-        }
-        if (!line.isEmpty()) out += line + QLatin1Char('\n');
-    }
-    return out;
 }
 
 // ------------------------------------------------------- the physics' node

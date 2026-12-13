@@ -650,6 +650,7 @@ std::unique_ptr<Problem> makeElasticProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeMagneticProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeModeProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeWaveProblem(Solution& solution, int field);
+std::unique_ptr<Problem> makeEmeProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeResonatorProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeSemiconductorProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeRayProblem(Solution& solution, int field);
@@ -671,6 +672,7 @@ std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
     if (type == QLatin1String("magnetic")) return makeMagneticProblem(solution, field);
     if (type == QLatin1String("modes")) return makeModeProblem(solution, field);
     if (type == QLatin1String("waves")) return makeWaveProblem(solution, field);
+    if (type == QLatin1String("eme")) return makeEmeProblem(solution, field);
     if (type == QLatin1String("resonator")) return makeResonatorProblem(solution, field);
     return makeScalarProblem(solution, field);
 }
@@ -773,8 +775,9 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.variable = QStringLiteral("V");
         f.dim = Dim::voltage();
         for (const Node& c : p.children) f.lasing = f.lasing || (c.enabled && c.type == QLatin1String("semiconductor/laser"));
-    } else if (p.type == QLatin1String("waves")) {
-        // E or H out of the plane.
+    } else if (p.type == QLatin1String("waves") || p.type == QLatin1String("eme")) {
+        // E or H out of the plane (an eigenmode expansion's: its S-parameters
+        // alone, the field not solved in the plane).
         const bool h = p.text(QStringLiteral("polarization")) == QLatin1String("hz");
         f.variable = h ? QStringLiteral("Hz") : QStringLiteral("Ez");
         f.dim = h ? Dim::of(-1, 0, 0, 1) : Dim::of(1, 1, -3, -1);
@@ -793,7 +796,7 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
             f.components << QStringLiteral("k") << QStringLiteral("ep") << QStringLiteral("mut");
     }
     // (Its real and imaginary parts: in the frequency domain it is complex.)
-    else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves") || p.type == QLatin1String("acoustics"))
+    else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves") || p.type == QLatin1String("eme") || p.type == QLatin1String("acoustics"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
     // (Solved with a piezoelectric solid in the frequency domain, complex.)
     else if (p.type == QLatin1String("electrostatics")) f.components = QStringList{QStringLiteral("V"), QStringLiteral("V_im")};
@@ -1148,7 +1151,7 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
     bool optical = false;
     for (const FieldInfo& fi : fields)
         optical = optical || fi.type == QLatin1String("rays") || fi.type == QLatin1String("modes") || fi.type == QLatin1String("waves")
-                  || fi.type == QLatin1String("resonator") || fi.type == QLatin1String("quantum");
+                  || fi.type == QLatin1String("eme") || fi.type == QLatin1String("resonator") || fi.type == QLatin1String("quantum");
     if (optical)
         define(QStringLiteral("lambda0"), Dim::length(), tr("free-space wavelength: c0/freq (a ray's, a mode's)"), K::Derived, -1, [](PointEvaluator& e) {
             const double f = e.frequency();
@@ -4037,16 +4040,31 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
     cancelWith(st, tell);
     Dim dim;
     QString why;
-    const std::optional<std::vector<double>> listed = valueList(node.text(QStringLiteral("frequencies")), s.parameters().scope, &dim, &why);
+    // (A Wavelength Domain step's: free-space wavelengths, or frequencies.)
+    const bool byWavelength = node.type == QLatin1String("wavelength");
+    const std::optional<std::vector<double>> listed =
+        valueList(node.text(byWavelength ? QStringLiteral("wavelengths") : QStringLiteral("frequencies")), s.parameters().scope, &dim, &why);
     if (!listed) {
-        *error = tr("%1: the frequencies: %2").arg(node.name(), why);
+        *error = (byWavelength ? tr("%1: the wavelengths: %2") : tr("%1: the frequencies: %2")).arg(node.name(), why);
         return false;
     }
-    if (!dim.isNone() && !(dim == Dim::of(0, 0, -1))) {
+    if (byWavelength && !(dim == Dim::length()) && !(dim == Dim::of(0, 0, -1))) {
+        *error = tr("%1: the wavelengths are in %2: give lengths (1550[nm]), or frequencies in Hz").arg(node.name(), dim.isNone() ? tr("no unit") : dimName(dim));
+        return false;
+    }
+    if (!byWavelength && !dim.isNone() && !(dim == Dim::of(0, 0, -1))) {
         *error = tr("%1: the frequencies are in %2, not in Hz").arg(node.name(), dimName(dim));
         return false;
     }
     std::vector<double> frequencies = *listed;
+    if (byWavelength && dim == Dim::length())
+        for (double& v : frequencies) {
+            if (!(v > 0) || !std::isfinite(v)) {
+                *error = tr("%1: a wavelength of %2: they must be more than 0").arg(node.name(), formatNumber(v));
+                return false;
+            }
+            v = 299792458.0 / v;
+        }
     for (double f : frequencies)
         if (!(f >= 0) || !std::isfinite(f)) {
             *error = tr("%1: a frequency of %2: they must be 0 or more").arg(node.name(), formatNumber(f));
@@ -4101,6 +4119,7 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
             if (st.problems[std::size_t(i)]->harmonic()) {
                 o.harmonic = true;
                 o.frequency = f;
+                o.highestFrequency = *std::max_element(frequencies.begin(), frequencies.end());
                 o.sweep = sweep;
             }
             return o;
@@ -4519,7 +4538,8 @@ StudyResult solveStudy(const Model& model, std::shared_ptr<ParameterScope> param
             steps.push_back(&step);
             // (A mode analysis before a step in time is its light: a
             // photodiode's pulse response. After one, it is a frequency's.)
-            inFrequency = inFrequency || step.type == QLatin1String("frequency") || (step.type == QLatin1String("mode") && inTime)
+            inFrequency = inFrequency || step.type == QLatin1String("frequency") || step.type == QLatin1String("wavelength")
+                          || (step.type == QLatin1String("mode") && inTime)
                           || step.type == QLatin1String("states") || step.type == QLatin1String("spectrum") || step.type == QLatin1String("bands")
                           || step.type == QLatin1String("eigenvalue") || step.type == QLatin1String("eigenfrequency");
             inTime = inTime || step.type == QLatin1String("transient");
@@ -4541,7 +4561,8 @@ StudyResult solveStudy(const Model& model, std::shared_ptr<ParameterScope> param
         bool ok = false;
         if (step.type == QLatin1String("stationary")) ok = stationaryStep(*solution, step, tell, &out.warnings, &why);
         else if (step.type == QLatin1String("transient")) ok = transientStep(*solution, step, tell, &out.warnings, &why);
-        else if (step.type == QLatin1String("frequency")) ok = frequencyStep(*solution, step, tell, &out.warnings, &why);
+        else if (step.type == QLatin1String("frequency") || step.type == QLatin1String("wavelength"))
+            ok = frequencyStep(*solution, step, tell, &out.warnings, &why);
         else if (step.type == QLatin1String("mode")) ok = modeStep(*solution, step, tell, &out.warnings, &why);
         else if (step.type == QLatin1String("states")) ok = statesStep(*solution, step, tell, &out.warnings, &why);
         else if (step.type == QLatin1String("eigenvalue")) ok = eigenvalueStep(*solution, step, tell, &out.warnings, &why);

@@ -11,6 +11,7 @@
  * (at your option) any later version.
  */
 #include "fem_export.h"
+#include "fem_eme.h"
 
 #include "fem_modeprofile.h"
 
@@ -123,8 +124,35 @@ QString touchstonePorts(const SolutionSet& set, const QString& physics, int poin
     const int n = int(set.solutions.size());
     Solution& s = *set.solutions[std::size_t(point <= 0 || point > n ? n - 1 : point - 1)];
     const int fi = s.fieldIndex(physics);
+    if (fi >= 0 && s.fields()[std::size_t(fi)].type == QLatin1String("eme")) {
+        // An eigenmode expansion in the plane: its results kept with each
+        // snapshot (a wavelength), its ports' read from its node.
+        const Node* node = s.model().find(physics);
+        Eme2DDevice device;
+        QString why;
+        if (!node || !readEme2DDevice(*node, s.topology(), s.parameters().scope, &device, &why)) {
+            if (error) *error = why.isEmpty() ? tr("there is no physics %1").arg(physics) : why;
+            return {};
+        }
+        std::vector<EmeResult> results;
+        const int was = s.selected();
+        const int snaps = s.snapshotCount();
+        for (int k = 0; k < snaps; ++k) {
+            s.select(k);
+            EmeResult r;
+            if (emeResultOfNumbers(s.fields()[std::size_t(fi)].extra, &r)) results.push_back(std::move(r));
+        }
+        if (snaps > 0) s.select(was);
+        if (results.empty()) {
+            if (error) *error = tr("%1 has no S-matrix solved: a Wavelength Domain or Frequency Domain step").arg(physics);
+            return {};
+        }
+        return emeTouchstone(device.ports, false, results, comments, ports, error, false,
+                             QStringLiteral("eigenmode expansion in 2D (the 2D problem as drawn: each cut a line, its modes %1's)")
+                                 .arg(device.settings.hz ? QStringLiteral("Hz") : QStringLiteral("Ez")));
+    }
     if (fi < 0 || s.fields()[std::size_t(fi)].type != QLatin1String("waves")) {
-        if (error) *error = tr("there is no electromagnetic waves (frequency domain) %1 solved").arg(physics);
+        if (error) *error = tr("there is no electromagnetic waves (frequency domain or eigenmode expansion) %1 solved").arg(physics);
         return {};
     }
     QStringList names;
