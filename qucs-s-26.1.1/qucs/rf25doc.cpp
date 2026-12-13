@@ -1547,8 +1547,9 @@ void RF25Doc::prepare()
         // and why -, from the event loop: it waited on for ever, its button
         // "Stop".
         // (Still wanted until it has said so, so that what waits for it
-        //  waits for the answer.)
-        if (a_solveWhenPrepared && !a_solveJob)
+        //  waits for the answer. A layout being read is not nothing: the
+        //  read's end makes them again, and the solve is told then.)
+        if (a_solveWhenPrepared && !a_solveJob && !a_job)
             QTimer::singleShot(0, this, [this] {
                 if (!a_solveWhenPrepared || a_solveJob) return;
                 a_solveWhenPrepared = false;
@@ -2519,6 +2520,26 @@ void RF25Doc::solveWith(const SolveRequest& request)
         showProgress();
         emit solvedChanged();
     };
+    // A layout that was not there when it was read, and is now - copied
+    // beside the model after it was opened -: read, and solved when its
+    // shapes and mesh are made. (The tab kept its failed read, "not there",
+    // until it was closed and opened again.) Before an edit waiting to be
+    // made into shapes: its run, of no layout, answered the solve with
+    // "not there" - an edit, the file put back, and Solve. The read's end
+    // makes them of the model as it is now.
+    if (!a_layout && !a_job && a_layoutMissing) {
+        const QString path = layoutFile();
+        if (!path.isEmpty() && QFileInfo::exists(path)) {
+            a_solveWhenPrepared = true;
+            a_prepareSoon->stop();
+            refreshLayout();
+            if (a_solveButton != nullptr) a_solveButton->setText(tr("Stop"));
+            showProblems();
+            showProgress();
+            emit solvedChanged();
+            return;
+        }
+    }
     // An edit not yet made into shapes and cells, or being made: the solve
     // is of what the model says now, so it waits for them and starts when
     // they are done. Started at once, it was thrown away when they were,
@@ -2532,22 +2553,6 @@ void RF25Doc::solveWith(const SolveRequest& request)
         showProgress();
         emit solvedChanged();
         return;
-    }
-    // A layout that was not there when it was read, and is now - copied
-    // beside the model after it was opened -: read, and solved when its
-    // shapes and mesh are made. (The tab kept its failed read, "not there",
-    // until it was closed and opened again.)
-    if (!a_layout && !a_job && a_layoutMissing) {
-        const QString path = layoutFile();
-        if (!path.isEmpty() && QFileInfo::exists(path)) {
-            a_solveWhenPrepared = true;
-            refreshLayout();
-            if (a_solveButton != nullptr) a_solveButton->setText(tr("Stop"));
-            showProblems();
-            showProgress();
-            emit solvedChanged();
-            return;
-        }
     }
     if (!a_mesh || a_mesh->cells.isEmpty()) {
         // What is missing, said: a layout file that is not there (a relative

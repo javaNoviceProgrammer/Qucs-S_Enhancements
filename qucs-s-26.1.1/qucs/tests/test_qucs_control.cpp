@@ -4016,6 +4016,8 @@ private slots:
                 "{\"type\": \"rf_ground\", \"label\": \"g1\"}, {\"type\": \"rf_substrate\", \"label\": \"d1\"},"
                 "{\"type\": \"rf_dielectric\", \"label\": \"ild\", \"properties\": {\"thickness\": \"1[um]\"}},"
                 "{\"type\": \"rf_metal\", \"label\": \"t1\"}]},"
+                "{\"type\": \"rf_layout\", \"children\": [{\"type\": \"rf_shapes\", \"children\": ["
+                "{\"type\": \"rf_shape\", \"label\": \"pad\"}]}]},"
                 "{\"type\": \"rf_ports\", \"children\": ["
                 "{\"type\": \"rf_edge_port\", \"label\": \"p2\", \"properties\": {\"conductor\": \"t1\"}},"
                 "{\"type\": \"rf_edge_port\", \"label\": \"p1\", \"properties\": {\"conductor\": \"t1\"}},"
@@ -4059,6 +4061,12 @@ private slots:
         QVERIFY2(failed(twin) && text(twin).contains(QStringLiteral("is %1's label already").arg(substrateTag)), qPrintable(text(twin)));
         const QJsonObject twinAdded = call("rf25_edit", {{"path", model}, {"action", "add"}, {"type", "rf_terminal"}, {"parent", "ports"}, {"label", "p1"}}, 60000);
         QVERIFY2(failed(twinAdded) && text(twinAdded).contains(QStringLiteral("label already")), qPrintable(text(twinAdded)));
+        // But two shapes alike, or bond wires, may share one: theirs name
+        // nothing ("shape" many times). Not a shape and a port.
+        const QJsonObject pad = call("rf25_edit", {{"path", model}, {"action", "add"}, {"type", "rf_shape"}, {"parent", "rf_shapes"}, {"label", "pad"}}, 60000);
+        QVERIFY2(!failed(pad), qPrintable(text(pad)));
+        const QJsonObject padPort = call("rf25_edit", {{"path", model}, {"action", "add"}, {"type", "rf_terminal"}, {"parent", "ports"}, {"label", "pad"}}, 60000);
+        QVERIFY2(failed(padPort) && text(padPort).contains(QStringLiteral("label already")), qPrintable(text(padPort)));
         const QJsonObject nothing = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", ""}, {"properties", QJsonObject{{"calibrate", true}}}}, 60000);
         QVERIFY2(failed(nothing) && text(nothing).contains(QStringLiteral("There is no node")), qPrintable(text(nothing)));
         const QJsonObject same = call("rf25_edit", {{"path", model}, {"action", "set"}, {"node", "p2"}, {"label", "p2"}}, 60000);

@@ -4524,10 +4524,14 @@ void QucsApp::reloadOneIfChanged(QucsDoc *doc, const QFileInfo &info)
   // A solve, a build or a simulation of it is running: reading the file
   // again now would take the model or the schematic out from under the job,
   // which then finishes against what was written over it.
-  // Left for when the job is over - the timer tries again.
+  // Left for when the job is over - the timer tries again, the file put
+  // back among the changed: documentsChangedOnDisk() takes them all out
+  // as it looks, so the next look found none, and a model written over
+  // while it solved was never read again, whatever the bar said.
   if (auto *control = findChild<QucsControl *>(); control != nullptr && control->busyWithAJob(doc)) {
     statusBar()->showMessage(tr("%1 was changed by another program; it is being computed, so it is loaded again when that ends.")
                                  .arg(name), 8000);
+    a_changedOnDisk.insert(doc->getDocName());
     if (a_changedTimer != nullptr) a_changedTimer->start();
     return;
   }

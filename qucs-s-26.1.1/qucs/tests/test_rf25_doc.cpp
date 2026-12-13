@@ -79,6 +79,7 @@
 #include "rf25/rf25_optimize.h"
 #include "rf25/rf25_dielectric.h"
 #include "rf25/rf25_fullwave.h"
+#include "rf25/rf25_solve.h"
 #include "rf25/rf25_static.h"
 #include "rf25settings.h"
 #include "settings.h"
@@ -729,7 +730,10 @@ private slots:
         QVERIFY2(doc->layout() == nullptr && doc->layoutProblem().contains(QStringLiteral("is not there")), qPrintable(doc->layoutProblem()));
         // Copied there afterwards: a Solve reads it, and solves on it. (The
         // tab kept its read that found nothing, "not there", until it was
-        // closed and opened again.)
+        // closed and opened again.) Its layer 1 sent to M1, coarsely, for
+        // a solve that has shapes to solve on.
+        mapTo(doc, {{QStringLiteral("1"), QStringLiteral("0"), QStringLiteral("M1")}});
+        QVERIFY(doc->editNode(doc->model().mesh().tag, [](rf::Node& n) { coarsely(n, "20[um]"); }, QStringLiteral("largest cell")));
         QVERIFY(QFile::copy(path(QStringLiteral("heater.gds")), path(QStringLiteral("elsewhere/heater.gds"))));
         RF25Doc::SolveRequest q;
         q.solver = QStringLiteral("quasi_static");
@@ -738,6 +742,7 @@ private slots:
         QVERIFY(doc->layoutProblem().isEmpty());
         QVERIFY2(doc->waitForSolved(300000), qPrintable(doc->solveProblem()));
         QVERIFY2(!doc->solveProblem().contains(QStringLiteral("not there")), qPrintable(doc->solveProblem()));
+        QVERIFY2(doc->extraction() != nullptr && doc->extraction()->ok(), qPrintable(doc->solveProblem()));
         // And taken away again: said, and not read in a loop.
         QVERIFY(QFile::remove(path(QStringLiteral("elsewhere/heater.gds"))));
         doc->refreshLayout();
@@ -5206,6 +5211,22 @@ private slots:
         QVERIFY2(m.hasMatch(), qPrintable(lines));
         const double eeff = m.captured(1).toDouble();
         QVERIFY2(eeff > 6.0 && eeff < 7.2, qPrintable(lines));
+        // Calibrated by its first line alone, 500 µm longer than the thru -
+        // some 8 degrees beside it at 5 GHz -: poorly told there, said, and
+        // carried with the answer, which the passivity note goes by.
+        {
+            rf::SolveJob job;
+            rf::SolveJob::Trl t;
+            t.thru = path(QStringLiteral("trl_thru.qrf25"));
+            t.reflect = path(QStringLiteral("trl_open.qrf25"));
+            t.lines << qMakePair(path(QStringLiteral("trl_line1.qrf25")), 500e-6);
+            t.epsGuess = eeff;
+            job.trl = t;
+            const std::shared_ptr<rf::FullWave> one = rf::trlOn(job, *w);
+            QVERIFY2(one && one->problems.isEmpty() && one->trlCalibrated, qPrintable(one ? one->problems.join(" | ") : QString()));
+            QVERIFY2(one->trlPoorlyTold && one->warnings.join(' ').contains(QStringLiteral("At 5 GHz no line's phase")),
+                     qPrintable(one->warnings.join(" | ")));
+        }
         QVERIFY2(w->warnings.join(' ').contains(QStringLiteral("lines' own impedance")), qPrintable(w->warnings.join(" | ")));
         {
             QStringList sheet;
