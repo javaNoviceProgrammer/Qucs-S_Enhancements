@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -1826,22 +1827,47 @@ private:
 
     Ptr text(const QString& raw, Variant v)
     {
-        // Text as written: spaces kept, a few escapes undone.
-        QString t = raw;
-        t.replace(QLatin1String("\\%"), QLatin1String("%"))
-            .replace(QLatin1String("\\&"), QLatin1String("&"))
-            .replace(QLatin1String("\\$"), QLatin1String("$"))
-            .replace(QLatin1String("\\_"), QLatin1String("_"))
-            .replace(QLatin1String("\\#"), QLatin1String("#"))
-            .replace(QLatin1String("\\{"), QLatin1String("{"))
-            .replace(QLatin1String("\\}"), QLatin1String("}"))
-            .replace(QLatin1String("~"), QString(QChar(0x00A0)))
-            .replace(QLatin1String("\\ "), QLatin1String(" "))
-            .replace(QLatin1String("--"), QString(QChar(0x2013)));
-        t.remove(QLatin1Char('{')).remove(QLatin1Char('}'));
-        // $...$ inside text: its TeX, set as math would be would need more;
-        // the dollars go.
-        t.remove(QLatin1Char('$'));
+        // Text as written, in one pass: spaces kept; an escaped character
+        // as itself (\{ \} \$ \% \& \# \_ and a space, \textasciitilde
+        // and its kin); the braces that group taken out; ~ a space that
+        // does not break; -- a dash. (Undone escapes and then every brace
+        // taken out lost the braces written \{ \}.) $...$ inside text:
+        // its TeX, set as math would be would need more; the dollars go.
+        static const std::pair<const char*, char16_t> named[] = {
+            {"textasciitilde", u'~'}, {"textasciicircum", u'^'}, {"textbackslash", u'\\'},
+            {"textbraceleft", u'{'},  {"textbraceright", u'}'},  {"textdollar", u'$'}};
+        QString t;
+        for (qsizetype k = 0; k < raw.size(); ++k) {
+            const QChar c = raw.at(k);
+            if (c == QLatin1Char('\\') && k + 1 < raw.size()) {
+                const QChar next = raw.at(k + 1);
+                if (QStringLiteral("{}$%&#_ ").contains(next)) {
+                    t += next;
+                    ++k;
+                    continue;
+                }
+                qsizetype j = k + 1;
+                while (j < raw.size() && raw.at(j).isLetter()) ++j;
+                const QString name = raw.mid(k + 1, j - k - 1);
+                const auto known = std::find_if(std::begin(named), std::end(named), [&name](const auto& n) { return name == QLatin1String(n.first); });
+                if (known != std::end(named)) {
+                    t += QChar(known->second);
+                    k = j - 1;
+                    if (raw.mid(j, 2) == QLatin1String("{}")) k += 2;   // \textasciitilde{}
+                    continue;
+                }
+                t += c;   // another command: as written
+                continue;
+            }
+            if (c == QLatin1Char('{') || c == QLatin1Char('}') || c == QLatin1Char('$')) continue;
+            if (c == QLatin1Char('~')) t += QChar(0x00A0);
+            else if (c == QLatin1Char('-') && k + 1 < raw.size() && raw.at(k + 1) == QLatin1Char('-')) {
+                t += QChar(0x2013);
+                ++k;
+            } else {
+                t += c;
+            }
+        }
         return std::make_unique<Glyphs>(t, v, Kind::Ord);
     }
 

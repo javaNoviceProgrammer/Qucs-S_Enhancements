@@ -943,6 +943,8 @@ private:
         a_used += 8;
         const QString& name = n->name;
         if (name.endsWith(QLatin1String("Pr"))) return {};   // properties (m:fPr, m:ctrlPr, w:rPr, ...)
+        // Tracked deletions: gone, as outside an equation.
+        if (name == QLatin1String("del") || name == QLatin1String("moveFrom")) return {};
         if (name == QLatin1String("r")) return run(n, align);
         if (name == QLatin1String("t")) return text(n->text, QString(), false, QString(), align);
         if (name == QLatin1String("f")) {
@@ -1147,8 +1149,18 @@ private:
         a_used += t.size();
         if (t.isEmpty() || tooLong()) return {};
         if (normal) {
-            QString plain = t;
-            plain.replace(QLatin1Char('\\'), QString()).replace(QLatin1Char('{'), QLatin1String("\\{")).replace(QLatin1Char('}'), QLatin1String("\\}"));
+            // Each character as itself (\\text undoes these escapes; "-{}-"
+            // two hyphens, not a dash).
+            QString plain;
+            for (qsizetype k = 0; k < t.size(); ++k) {
+                const QChar c = t.at(k);
+                if (QStringLiteral("{}$%&#_").contains(c)) plain += QLatin1Char('\\') + c;
+                else if (c == QLatin1Char('~')) plain += QStringLiteral("\\textasciitilde{}");
+                else if (c == QLatin1Char('^')) plain += QStringLiteral("\\textasciicircum{}");
+                else if (c == QLatin1Char('\\')) plain += QStringLiteral("\\textbackslash{}");
+                else if (c == QLatin1Char('-') && k > 0 && t.at(k - 1) == QLatin1Char('-')) plain += QStringLiteral("{}-");
+                else plain += c;
+            }
             return QStringLiteral("\\text{") + plain + QLatin1Char('}');
         }
         QString out;
@@ -1162,7 +1174,7 @@ private:
             case '$': out += QStringLiteral("\\$"); break;
             case '#': out += align ? QStringLiteral("\\qquad ") : QStringLiteral("\\#"); break;
             case '&': out += align ? QStringLiteral("&") : QStringLiteral("\\&"); break;
-            case '^': out += QStringLiteral("\\wedge "); break;
+            case '^': out += QStringLiteral("\\text{^}"); break;   // a caret, as Word draws it
             case '~': out += QStringLiteral("\\sim "); break;
             case '\\': out += QStringLiteral("\\backslash "); break;
             case 0x2026: out += QStringLiteral("\\dots "); break;
@@ -1205,13 +1217,13 @@ enum EquationProperty {
     kEquationColour,
     kEquationSize,
     kEquationTop,
+    kEquationShown,   // the text it gives: its TeX between dollars (a broken one's pieces after the first, none)
 };
 
 /// An equation as the page's text gives it: its TeX between dollars.
 QString equationText(const QTextFormat& f)
 {
-    const QString tex = f.property(kEquationTex).toString();
-    return f.boolProperty(kEquationDisplay) ? QStringLiteral("$$") + tex + QStringLiteral("$$") : QLatin1Char('$') + tex + QLatin1Char('$');
+    return f.property(kEquationShown).toString();
 }
 
 QImage equationImage(const QTextFormat& f, qreal ratio)
@@ -1785,7 +1797,7 @@ private:
         RunProps r = runProps(style, rPr);
         r.vertAlign.reset();
         OmmlTex omml(display);
-        const QString tex = omml.of(m).trimmed();
+        const QString tex = withoutEndSpaces(omml.of(m));
         if (tex.isEmpty()) return;
         if (omml.tooLong() || a_equations >= kMaxEquations) {
             const QString why = omml.tooLong() ? QObject::tr("equations too long to typeset (shown as their text)")
@@ -1804,26 +1816,98 @@ private:
         font.setBold(false);
         font.setItalic(false);
         font.setPixelSize(std::max(1, qRound(font.pointSizeF() * a_unit)));
-        const qucs_s::math::Typeset size = qucs_s::math::measure(tex, font, display);
-        if (!size.ok && !a_saidMath) {
+        const qucs_s::math::Typeset whole = qucs_s::math::measure(tex, font, display);
+        if (!whole.ok && !a_saidMath) {
             a_saidMath = true;
             a_d.notShown << QObject::tr("equations not read whole (drawn as far as they were)");
         }
-        // Set in its line with AlignMiddle: room above or below puts its
-        // own baseline on the line's (as math::centredOnAxis()).
-        const qreal halfX = QFontMetricsF(font).xHeight() / 2;
-        qreal top = 0, bottom = 0;
-        if (size.ascent >= size.descent + halfX) bottom = size.ascent - size.descent - halfX;
-        else top = size.descent + halfX - size.ascent;
-        f.setObjectType(kEquationObject);
-        f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
-        f.setProperty(kEquationTex, tex);
-        f.setProperty(kEquationDisplay, display);
-        f.setProperty(kEquationFont, font);
-        f.setProperty(kEquationColour, r.color.value_or(QColor(0, 0, 0)));
-        f.setProperty(kEquationSize, QSizeF(size.width, top + size.ascent + size.descent + bottom));
-        f.setProperty(kEquationTop, top);
-        insert(QString(QChar::ObjectReplacementCharacter), f);
+        // Wider than the text: broken before its operators, as Word breaks
+        // it, into pieces (objects side by side: a line breaks between
+        // them). The first piece gives the whole equation's text, the
+        // others none.
+        const qreal room = textWidth * a_unit;
+        const QStringList pieces = whole.width > room ? brokenAtOperators(tex) : QStringList{tex};
+        for (qsizetype i = 0; i < pieces.size(); ++i) {
+            const QString piece = i == 0 ? pieces.at(i) : QStringLiteral("{}") + pieces.at(i);   // (an operator first spaced as within)
+            const qucs_s::math::Typeset size = pieces.size() == 1 ? whole : qucs_s::math::measure(piece, font, display);
+            if (size.width > room && !a_saidWide) {
+                a_saidWide = true;
+                a_d.notShown << QObject::tr("equations wider than their line, with nowhere to break them (cut at the page's edge)");
+            }
+            // Set in its line with AlignMiddle: room above or below puts its
+            // own baseline on the line's (as math::centredOnAxis()).
+            const qreal halfX = QFontMetricsF(font).xHeight() / 2;
+            qreal top = 0, bottom = 0;
+            if (size.ascent >= size.descent + halfX) bottom = size.ascent - size.descent - halfX;
+            else top = size.descent + halfX - size.ascent;
+            f.setObjectType(kEquationObject);
+            f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
+            f.setProperty(kEquationTex, piece);
+            f.setProperty(kEquationShown, i > 0 ? QString() : display ? QStringLiteral("$$") + tex + QStringLiteral("$$") : QLatin1Char('$') + tex + QLatin1Char('$'));
+            f.setProperty(kEquationDisplay, display);
+            f.setProperty(kEquationFont, font);
+            f.setProperty(kEquationColour, r.color.value_or(QColor(0, 0, 0)));
+            f.setProperty(kEquationSize, QSizeF(size.width, top + size.ascent + size.descent + bottom));
+            f.setProperty(kEquationTop, top);
+            insert(QString(QChar::ObjectReplacementCharacter), f);
+        }
+    }
+
+    /// \a tex without the spaces at its ends (a run's, written "\ "):
+    /// trimmed, "x\ " ended in a lone backslash, the dollar after it
+    /// escaped.
+    static QString withoutEndSpaces(QString tex)
+    {
+        for (;;) {
+            if (tex.startsWith(QLatin1String("\\ "))) tex.remove(0, 2);
+            else if (!tex.isEmpty() && tex.front().isSpace()) tex.remove(0, 1);
+            else break;
+        }
+        for (;;) {
+            if (tex.endsWith(QLatin1String("\\ ")) && !tex.endsWith(QLatin1String("\\\\ "))) tex.chop(2);
+            else if (!tex.isEmpty() && tex.back().isSpace() && !tex.endsWith(QLatin1String("\\ "))) tex.chop(1);
+            else break;
+        }
+        return tex;
+    }
+
+    /// \a tex in pieces, each but the first starting with an operator
+    /// (=, +, -, <, ...) outside any group, delimiters or environment.
+    static QStringList brokenAtOperators(const QString& tex)
+    {
+        static const QString operators = QStringLiteral("=+-\u2212<>\u2264\u2265\u2260\u2248\u00B1\u2213\u00D7\u22C5\u2192\u2190\u21D2\u21D4\u2261\u221D");
+        QStringList out;
+        qsizetype from = 0;
+        int depth = 0;
+        bool afterOperator = true;   // (none at the start, none just after one)
+        for (qsizetype i = 0; i < tex.size(); ++i) {
+            const QChar c = tex.at(i);
+            if (c == QLatin1Char('\\')) {
+                qsizetype j = i + 1;
+                while (j < tex.size() && tex.at(j).isLetter()) ++j;
+                const QStringView name = QStringView(tex).mid(i + 1, j - i - 1);
+                if (name == u"left" || name == u"begin") ++depth;
+                else if (name == u"right" || name == u"end") --depth;
+                i = name.isEmpty() ? i + 1 : j - 1;   // (\{ and kin: the character after)
+                afterOperator = false;
+                continue;
+            }
+            if (c == QLatin1Char('{')) ++depth;
+            else if (c == QLatin1Char('}')) --depth;
+            else if (c == QLatin1Char('^') || c == QLatin1Char('_')) {
+                afterOperator = true;   // (a script's sign is the script's)
+                continue;
+            }
+            if (c.isSpace()) continue;
+            const bool op = operators.contains(c);
+            if (op && depth == 0 && !afterOperator && i > from) {
+                out << tex.mid(from, i - from);
+                from = i;
+            }
+            afterOperator = op;
+        }
+        out << tex.mid(from);
+        return out;
     }
 
     /// The runs and what holds them (links, insertions, fields, content
@@ -2476,6 +2560,7 @@ private:
     int a_noteNumber = 0;
     bool a_noteRoman = false;
     int a_equations = 0;
+    bool a_saidWide = false;
     QSet<int> a_seen;   // the lists whose counters are set
     qsizetype a_chars = 0;
     int a_paragraphs = 0;
@@ -2959,16 +3044,17 @@ QList<PagePart> Document::parts(int index) const
                 if (const auto eq = equations.constFind(i); eq != equations.cend()) {
                     const qreal x1 = line.cursorToX(i), x2 = line.cursorToX(i + 1);
                     const QRectF w(origin.x() + std::min(x1, x2), origin.y() + line.y(), std::abs(x2 - x1), line.height());
-                    part.words << std::make_pair(*eq, QPolygonF(toPage(w)));
+                    if (!eq->isEmpty()) part.words << std::make_pair(*eq, QPolygonF(toPage(w)));
                     ++i;
                     continue;
                 }
-                while (i < end && (text.at(i).isSpace() || text.at(i) == QChar::ObjectReplacementCharacter)) {
+                const auto apart = [&text](int at) { return text.at(at).isSpace() || text.at(at) == QChar::ObjectReplacementCharacter; };
+                while (i < end && apart(i)) {
                     ++i;
                     if (equations.contains(i)) break;
                 }
                 int j = i;
-                while (j < end && !text.at(j).isSpace() && text.at(j) != QChar::ObjectReplacementCharacter) ++j;
+                while (j < end && !apart(j)) ++j;
                 if (j > i) {
                     const qreal x1 = line.cursorToX(i), x2 = line.cursorToX(j);
                     const QRectF w(origin.x() + std::min(x1, x2), origin.y() + line.y(), std::abs(x2 - x1), line.height());

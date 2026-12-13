@@ -33,6 +33,7 @@
 #include "docx.h"
 #include "docxdoc.h"
 #include "main.h"
+#include "mathtypeset.h"
 #include "misc.h"
 #include "module.h"
 #include "qucs.h"
@@ -863,6 +864,14 @@ private slots:
             << QByteArray("<m:acc><m:e>" + mr("xy") + "</m:e></m:acc><m:limUpp><m:e>" + mr("=") + "</m:e><m:lim>" + mr("def") + "</m:lim></m:limUpp>"
                           + "<m:phant><m:phantPr><m:show m:val=\"0\"/></m:phantPr><m:e>" + mr("q") + "</m:e></m:phant>")
             << QStringLiteral("\\widehat{xy}\\overset{def}{=}\\phantom{q}");
+        QTest::newRow("spaces at its ends") << QByteArray("<m:r><m:t xml:space=\"preserve\">  x + y </m:t></m:r>") << QStringLiteral("x\\ +\\ y");
+        QTest::newRow("normal text as written")
+            << QByteArray("<m:r><m:rPr><m:nor/></m:rPr><m:t>{a} $5 ~ c--d^\\</m:t></m:r>")
+            << QStringLiteral("\\text{\\{a\\} \\$5 \\textasciitilde{} c-{}-d\\textasciicircum{}\\textbackslash{}}");
+        QTest::newRow("a caret") << QByteArray(mr("a^b")) << QStringLiteral("a\\text{^}b");
+        QTest::newRow("tracked changes")
+            << QByteArray(mr("x") + "<w:del><m:r><m:t>DEL</m:t></m:r></w:del><w:moveFrom><m:r><m:t>MOVED</m:t></m:r></w:moveFrom><w:ins><m:r><m:t>+y</m:t></m:r></w:ins>")
+            << QStringLiteral("x+y");
         QTest::newRow("not known: its text") << QByteArray("<m:unknownThing>" + mr("q") + "</m:unknownThing>") << QStringLiteral("q");
     }
     void equationsAsTex()
@@ -979,6 +988,107 @@ private slots:
         for (int x = head.left(); x <= head.right(); ++x)
             if (inked(page, QRect(x, head.top(), 1, head.height())) > 0) right = x;
         QVERIFY2(right > (72 + 60) * 2, qPrintable(QString::number(right / 2.0)));
+    }
+
+    // Text in an equation drawn as written: braces, a dollar, a tilde and
+    // a caret its own characters, two hyphens not a dash (the typesetter's
+    // \text, the Markdown viewer's too).
+    void equationTextAsWritten()
+    {
+        QFont font(QStringLiteral("Times New Roman"));
+        font.setPixelSize(40);
+        const auto width = [&font](const char* tex) { return qucs_s::math::measure(QString::fromUtf8(tex), font, false).width; };
+        const qreal a = width("\\text{a}"), none = width("\\text{}");
+        QVERIFY2(width("\\text{\\{a\\}}") > a + 10, qPrintable(QStringLiteral("%1 against %2").arg(width("\\text{\\{a\\}}")).arg(a)));
+        // An escaped character and its name: the same character.
+        for (const auto& [escaped, named] : {std::make_pair("\\text{\\{a\\}}", "\\text{\\textbraceleft{}a\\textbraceright{}}"),
+                                             std::make_pair("\\text{\\$}", "\\text{\\textdollar{}}"), std::make_pair("\\text{^}", "\\text{\\textasciicircum{}}")})
+            QVERIFY2(std::abs(width(escaped) - width(named)) < 0.01, qPrintable(QStringLiteral("%1: %2, %3").arg(QLatin1String(named)).arg(width(escaped)).arg(width(named))));
+        for (const char* one : {"\\text{\\$}", "\\text{\\textasciitilde{}}", "\\text{\\textasciicircum{}}", "\\text{\\textbackslash{}}", "\\text{^}"})
+            QVERIFY2(width(one) > none + 5, one);
+        // (A dash, and two hyphens: not as wide.)
+        QVERIFY2(std::abs(width("\\text{a-{}-b}") - width("\\text{a--b}")) > 1, qPrintable(QString::number(width("\\text{a--b}"))));
+        // Grouping braces and a tilde as TeX reads them, as before.
+        QVERIFY2(std::abs(width("\\text{{a}}") - a) < 0.5, qPrintable(QString::number(width("\\text{{a}}"))));
+        QVERIFY2(std::abs(width("\\text{a~b}") - width("\\text{a b}")) < 0.5, qPrintable(QString::number(width("\\text{a~b}"))));
+    }
+
+    // An equation wider than its line broken before its operators, as
+    // Word breaks it: on line after line, none of it past the margin, its
+    // text whole once. One with nowhere to break it: said.
+    void longEquationsBroken()
+    {
+        Docx d;
+        // (Operators in a fraction and in delimiters: not broken there.)
+        const QByteArray frac = "<m:f><m:num>" + mr("a+1") + "</m:num><m:den>" + mr("b") + "</m:den></m:f>";
+        const QByteArray pair = "<m:d><m:e>" + mr("c-d") + "</m:e></m:d>";
+        QByteArray terms;
+        for (int i = 0; i < 300; ++i) terms += (i % 10 == 9 ? pair : frac) + mr("+");
+        d.body = para(run("Sum: ") + "<m:oMath>" + terms + mr("z") + "</m:oMath>") + "<w:p><m:oMathPara><m:oMath>" + mr("y=") + terms + mr("z")
+                 + "</m:oMath></m:oMathPara></w:p>";
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        QVERIFY2(doc->notShown().filter(QStringLiteral("equation")).isEmpty(), qPrintable(doc->notShown().join(QLatin1Char(' '))));
+        QString tex;
+        for (int i = 0; i < 300; ++i) tex += i % 10 == 9 ? QStringLiteral("\\left(c-d\\right)+") : QStringLiteral("\\frac{a+1}{b}+");
+        tex += QLatin1Char('z');
+        QString all;
+        for (int p = 0; p < doc->pageCount(); ++p) all += doc->pageText(p);
+        QVERIFY2(all.count(QLatin1Char('$') + tex + QLatin1Char('$')) == 1 && all.count(QStringLiteral("$$y=") + tex + QStringLiteral("$$")) == 1, qPrintable(all.left(300)));
+        // Its pieces' words: the first alone, none empty.
+        int words = 0;
+        for (const docx::PagePart& part : doc->parts(0))
+            for (const auto& w : part.words) {
+                words += w.first.startsWith(QLatin1Char('$')) ? 1 : 0;
+                QVERIFY2(!w.first.isEmpty(), qPrintable(w.first));
+            }
+        QCOMPARE(words, 2);
+        // On some ten lines and more, each drawn within the margins.
+        const QImage page = doc->render(0, 1.0);
+        QCOMPARE(inked(page, QRect(541, 0, 71, 792)), 0);
+        int lines = 0;
+        bool was = false;
+        for (int y = 72; y < 720; ++y) {
+            const bool any = inked(page, QRect(72, y, 468, 1)) > 0;
+            lines += any && !was ? 1 : 0;
+            was = any;
+        }
+        QVERIFY2(lines > 10, qPrintable(QString::number(lines)));
+
+        // Each piece's operator spaced as within the equation: a gap on
+        // either side of each + (set first, with nothing before it, a
+        // sign: none after it).
+        Docx plus;
+        QByteArray sums;
+        for (int i = 0; i < 200; ++i) sums += mr("a+");
+        plus.body = para("<m:oMath>" + sums + mr("a") + "</m:oMath>");
+        const auto plain = readDocx(plus.build());
+        QVERIFY(plain != nullptr);
+        const QImage first = plain->render(0, 4.0);
+        // (The first line: its first piece's, the equation's word.)
+        QString pluses = QStringLiteral("$");
+        for (int i = 0; i < 200; ++i) pluses += QStringLiteral("a+");
+        const QRectF line = wordAt(*plain, 0, pluses + QStringLiteral("a$"));
+        QVERIFY2(!line.isEmpty(), qPrintable(plain->pageText(0).left(100)));
+        const QRect band(72 * 4, qRound(line.top() * 4) + 1, 468 * 4, qRound(line.height() * 4) - 2);
+        int gaps = 0, narrowest = 9999, blank = 0;
+        bool inkBefore = false;
+        for (int x = band.left(); x <= band.right(); ++x) {
+            const bool any = inked(first, QRect(x, band.top(), 1, band.height())) > 0;
+            if (any && inkBefore && blank > 0) {
+                ++gaps;
+                narrowest = std::min(narrowest, blank);
+            }
+            if (any) inkBefore = true, blank = 0;
+            else ++blank;
+        }
+        QVERIFY2(gaps > 20 && narrowest >= 8, qPrintable(QStringLiteral("%1 gaps, the narrowest %2 pixels").arg(gaps).arg(narrowest)));
+
+        Docx wide;
+        wide.body = para("<m:oMath><m:f><m:num>" + terms + mr("z") + "</m:num><m:den>" + mr("2") + "</m:den></m:f></m:oMath>");
+        const auto unbroken = readDocx(wide.build());
+        QVERIFY(unbroken != nullptr);
+        QVERIFY2(unbroken->notShown().join(QLatin1Char(' ')).contains(QStringLiteral("wider than their line")), qPrintable(unbroken->notShown().join(QLatin1Char(' '))));
     }
 
     // Equations by the thousand read in time; past 5000, and one too long
