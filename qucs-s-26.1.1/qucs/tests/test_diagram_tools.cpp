@@ -722,6 +722,19 @@ private slots:
         };
         QVERIFY(redNear(4.5e-3, 4.5) > 0);   // beyond: red
         QCOMPARE(redNear(3.5e-3, 3.5), 0);   // within: its colour
+        // A limit taken away with no layout since: its violation, kept from
+        // the last layout, names a limit past the list's end - left out of
+        // the answer. (It was read past the end: a crash.)
+        {
+            const QList<lm::Limit> both = d->limits;
+            d->limits.removeLast();
+            QCOMPARE(d->violations().size(), 2);
+            const QJsonObject o = json(call("get_schematic", {})).value("diagrams").toArray().first().toObject();
+            const QJsonArray kept = o.value("verdict").toObject().value("beyond").toArray();
+            QCOMPARE(kept.size(), 1);
+            QCOMPARE(kept.at(0).toObject().value("limit").toInt(), 1);
+            d->limits = both;
+        }
         // Replaced, and cleared.
         r = call("edit_diagram", {{"limits", QJsonArray{QJsonObject{{"upper", 10}}}}});
         QVERIFY(json(r).value("verdict").toObject().value("pass").toBool());
@@ -3262,6 +3275,29 @@ private slots:
         r = call("edit_trace", {{"diagram", diagram}, {"trace", 1}, {"hidden", false}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
         QVERIFY2(d->yAxis.up >= 5, qPrintable(QString::number(d->yAxis.up)));
+    }
+
+    // A trace taken away with no layout since: its violation, kept from the
+    // last layout, names a trace past the list's end - left out of the
+    // answer, as check_schematic leaves it. (It was listed, its variable
+    // empty.)
+    void aGoneTracesViolationIsLeftOut()
+    {
+        const QVector<double> t = range(0, 5e-3, 51);
+        QVERIFY(schematicWith("gonetrace", datasetText("time", t, {{"tran.v(in)", [](double x) { return 100 * x; }},
+                                                                  {"tran.v(out)", [](double x) { return 1000 * x; }}})));
+        const QJsonObject r = call("add_diagram", {{"type", "rect"}, {"x", 100}, {"y", 500}, {"width", 400}, {"height", 300},
+                                                   {"traces", QJsonArray{"tran.v(in)", "tran.v(out)"}},
+                                                   {"limits", QJsonArray{QJsonObject{{"upper", 4}}}}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        Diagram* d = front()->a_DocDiags.front();
+        QCOMPARE(d->violations().size(), 1);
+        QCOMPARE(d->violations().first().graph, 1);   // v(out), the second
+        std::unique_ptr<Graph> gone(d->Graphs.takeLast());
+        const QJsonObject o = json(call("get_schematic", {})).value("diagrams").toArray().first().toObject();
+        QCOMPARE(d->violations().size(), 1);   // (no layout since)
+        QVERIFY2(!o.value("verdict").toObject().contains("beyond"), qPrintable(QJsonDocument(o).toJson()));
+        d->Graphs.append(gone.release());
     }
 
     // A spectrogram's segment far below the sampling took time growing

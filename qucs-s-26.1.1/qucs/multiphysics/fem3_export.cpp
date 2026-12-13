@@ -522,8 +522,10 @@ QString coilTouchstone(const Solution3& s, const Field3& f, const QStringList& c
     return text;
 }
 
-/// An eigenmode expansion's S-matrix at each wavelength of a point of the
-/// sweep (its "point", from 1; 0 the last), a Touchstone file - or a
+/// Light's S-matrix (an eigenmode expansion's, a full-wave or a 2.5D
+/// solve's, its header naming which) or an RF solve's at each wavelength or
+/// frequency of a point of the sweep (its "point", from 1; 0 the last), a
+/// Touchstone file - or a
 /// magnetic field's coils' impedance matrix at each frequency
 /// (coilTouchstone()).
 Export3 touchstone3(const Solutions3& set, const Node& node)
@@ -591,9 +593,24 @@ Export3 touchstone3(const Solutions3& set, const Node& node)
                             .arg(most, 0, 'f', 4);
         }
     }
+    // Light's: how it was solved, its header says (each was said an
+    // eigenmode expansion's).
+    QString method;
+    if (!o->rf) {
+        const Node* physics = s.model().find(o->physics);
+        const QString type = physics ? physics->type : QString();
+        if (type == QLatin1String("waves25"))
+            method = QStringLiteral("the 2.5D variational method (the plan's field, each column reduced by the reference column's slab mode)");
+        else if (type == QLatin1String("waves3"))
+            method = QStringLiteral("the finite element method in full, in the frequency domain");
+        else if (type == QLatin1String("waves3t"))
+            method = QStringLiteral("the finite element method in full, in time (one pulse, each wavelength of its spectrum)");
+        else if (o->device.fullWave)
+            method = QStringLiteral("the finite element method in full");
+    }
     int ports = 0;
     QString why;
-    out.main.text = emeTouchstone(o->device, o->results, comments, &ports, &why, o->rf);
+    out.main.text = emeTouchstone(o->device, o->results, comments, &ports, &why, o->rf, method);
     if (out.main.text.isEmpty()) {
         out.main.error = why;
         return out;

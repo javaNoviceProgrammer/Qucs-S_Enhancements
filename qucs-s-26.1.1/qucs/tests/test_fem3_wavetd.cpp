@@ -475,6 +475,8 @@ private slots:
         const Export3 out = export3(run.solutions, ts, QStringLiteral("guide"));
         QVERIFY2(out.main.error.isEmpty(), qPrintable(out.main.error));
         QCOMPARE(out.main.suffix, QStringLiteral("s2p"));
+        // (Its method named: it was said an eigenmode expansion's.)
+        QVERIFY2(out.main.text.contains(QLatin1String("\n! Optical S-parameters by the finite element method in full, in time (")), qPrintable(out.main.text));
         // A port on the geometry's outside: refused, its PML behind asked for.
         {
             Model outer = m;
