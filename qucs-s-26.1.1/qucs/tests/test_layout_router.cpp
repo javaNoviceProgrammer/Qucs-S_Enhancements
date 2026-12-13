@@ -3130,8 +3130,10 @@ private slots:
         // diagonal through a cell its moves were not tested at (151), and a
         // slot's keep-out kept for a net that failed after, in another's way
         // (90145), and a net near a kept route left as it was, the route's
-        // 45° runs not counted in its bounds (130065).
-        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 151u, 40093u, 90145u, 130065u}) {
+        // 45° runs not counted in its bounds (130065), and the fill squaring
+        // a pad's corner by a 45° run's end found narrower than the width
+        // rule, inside metal wider than it both ways (283).
+        for (const quint32 seed : {15u, 19u, 38u, 39u, 48u, 80u, 87u, 101u, 104u, 134u, 142u, 151u, 283u, 40093u, 90145u, 130065u}) {
             const QString fault = fuzzRound(seed, false, nullptr, nullptr, true);
             QVERIFY2(fault.isEmpty(), qPrintable(QStringLiteral("seed %1 with diagonals: %2").arg(seed).arg(fault)));
         }
