@@ -1918,7 +1918,7 @@ void TestFemFlow::porousSpinUp()
         if (k % 4 == 0) said += QStringLiteral("t %1 ms: %2 (%3); ").arg(t * 1e3).arg(got, 0, 'g', 6).arg(want, 0, 'g', 6);
     }
     qInfo("a porous bed spun up: %s", qPrintable(said));
-    QVERIFY2(s.snapshotCount() == 13 && worst < 5e-3, qPrintable(said));
+    QVERIFY2(s.snapshotCount() == 13 && worst < 1e-4, qPrintable(said + QStringLiteral("worst %1").arg(worst)));
 }
 
 void TestFemFlow::porousWallForce()
@@ -1978,22 +1978,28 @@ void TestFemFlow::aForcePushesFromRest()
 {
     // Water at rest between slip walls, open at both ends (0 Pa), pushed by
     // 100 N/m³ from t 0: its flow uniform, its pressure none - u = F t/ρ;
-    // in a bed (κ 1e-9 m², εp 0.5) (F κ/µ)(1 - exp(-t/τ)), τ = ρκ/(εp µ).
-    // (The pressure, there by rounding alone, once took the time steps'
-    // error with the velocity's: they shrank to nothing at 500 ns.)
+    // in a bed (κ 1e-9 m², εp 0.5) (F κ/µ)(1 - exp(-t/τ)), τ = ρκ/(εp µ);
+    // along y too, its v - each to 1e-4 of its largest. (The pressure,
+    // there by rounding alone, once took the time steps' error with the
+    // velocity's: they shrank to nothing at 500 ns.)
     const double rho = 1000, mu = 1e-3, F = 100, kappa = 1e-9, eps = 0.5, tau = rho * kappa / (eps * mu);
-    for (const bool bed : {false, true}) {
+    for (const int which : {0, 1, 2}) {
+        const bool bed = which == 1, alongY = which == 2;
         const QByteArray json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
-          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "chan", "size": ["10", "2"]}],
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "chan", "size": [%2]}],
             "physics": [{"type": "flow", "tag": "spf", "features": [
               {"type": "fluid", "source": "user", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}},
-              {"type": "symmetry", "selection": {"of": ["chan"], "side": ["top", "bottom"]}},
-              {"type": "outlet", "selection": {"of": ["chan"], "side": ["left", "right"]}},
-              {"type": "force", "Fx": "100[N/m^3]", "selection": {"all": true}}%1]}],
+              {"type": "symmetry", "selection": {"of": ["chan"], "side": [%3]}},
+              {"type": "outlet", "selection": {"of": ["chan"], "side": [%4]}},
+              {"type": "force", "%5": "100[N/m^3]", "selection": {"all": true}}%1]}],
             "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
           "studies": [{"type": "study", "steps": [{"type": "transient", "times": "range(0, 0.5[ms], 6[ms])", "rtol": "1e-6"}]}]})json")
                                     .arg(bed ? QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5", "kappa": "1e-9[m^2]", "selection": {"all": true}})x")
                                              : QString())
+                                    .arg(alongY ? QStringLiteral(R"("2", "10")") : QStringLiteral(R"("10", "2")"),
+                                         alongY ? QStringLiteral(R"("left", "right")") : QStringLiteral(R"("top", "bottom")"),
+                                         alongY ? QStringLiteral(R"("top", "bottom")") : QStringLiteral(R"("left", "right")"),
+                                         alongY ? QStringLiteral("Fy") : QStringLiteral("Fx"))
                                     .toUtf8();
         const Run r = run(modelOf(json));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
@@ -2003,13 +2009,14 @@ void TestFemFlow::aForcePushesFromRest()
         for (int k = 1; k < s.snapshotCount(); ++k) {
             s.select(k);
             const double t = s.snapshotTime(k), want = bed ? F * kappa / mu * (1 - std::exp(-t / tau)) : F * t / rho;
-            const double got = at(r, QStringLiteral("spf.u"), {5, 1});
+            const double got = alongY ? at(r, QStringLiteral("spf.v"), {1, 5}) : at(r, QStringLiteral("spf.u"), {5, 1});
             worst = std::max(worst, std::abs(got - want));
             top = std::max(top, std::abs(want));
             if (k % 4 == 0) said += QStringLiteral("t %1 ms: %2 (%3); ").arg(t * 1e3).arg(got, 0, 'g', 6).arg(want, 0, 'g', 6);
         }
-        qInfo("pushed from rest%s: %s", bed ? " through a bed" : "", qPrintable(said));
-        QVERIFY2(s.snapshotCount() == 13 && worst < 5e-3 * top, qPrintable(said));
+        said += QStringLiteral("worst %1 of its largest").arg(worst / top);
+        qInfo("pushed from rest%s: %s", bed ? " through a bed" : alongY ? " along y" : "", qPrintable(said));
+        QVERIFY2(s.snapshotCount() == 13 && worst < 1e-4 * top, qPrintable(said));
     }
 }
 
@@ -2018,35 +2025,43 @@ void TestFemFlow::porousTurned()
     // A bed 10 mm by 1 mm between slip walls, turned 30° (its walls held
     // by a penalty), water in at 1 mm/s: all of it out of the far end, its
     // pressure falling by µUL/κ, at κ 1e-10 to 1e-14 m² (its walls once let
-    // 18 % of it through at 1e-12, nearly all at 1e-14).
+    // 18 % of it through at 1e-12, nearly all at 1e-14); and at 0.1 m/s
+    // through Forchheimer's βF 1e9 kg/m⁴ too, µU/κ + βF U² (its walls held
+    // against βF U as well: without it 5e-5 of the flow left by them).
     const double degrees = 30, c = std::cos(degrees * M_PI / 180), s = std::sin(degrees * M_PI / 180);
     auto box = [](double x0, double y0, double x1, double y1) {
         return QStringLiteral("[%1, %2, %3, %4]").arg(std::min(x0, x1) - 0.05).arg(std::min(y0, y1) - 0.05).arg(std::max(x0, x1) + 0.05).arg(std::max(y0, y1) + 0.05);
     };
-    for (const double kappa : {1e-10, 1e-12, 1e-14}) {
+    const struct {
+        double kappa, beta, U;
+    } cases[] = {{1e-10, 0, 1e-3}, {1e-12, 0, 1e-3}, {1e-14, 0, 1e-3}, {1e-10, 1e9, 0.1}};
+    for (const auto& k : cases) {
+        const double kappa = k.kappa, U = k.U;
         const QString json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
           "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "bed", "size": ["10", "1"], "rotation": "%1"}],
             "physics": [{"type": "flow", "tag": "spf", "features": [
               {"type": "fluid", "source": "user", "rho": "1000[kg/m^3]", "mu": "1e-3[Pa*s]", "selection": {"all": true}},
-              {"type": "inlet", "kind": "velocity", "u0": "1[mm/s]*%2", "v0": "1[mm/s]*%3", "selection": {"box": %4}},
+              {"type": "inlet", "kind": "velocity", "u0": "%9[m/s]*%2", "v0": "%9[m/s]*%3", "selection": {"box": %4}},
               {"type": "outlet", "selection": {"box": %5}},
               {"type": "symmetry", "selection": {"box": %6}},
               {"type": "symmetry", "selection": {"box": %7}},
-              {"type": "porous", "epsilon": "0.5", "kappa": "%8[m^2]", "selection": {"all": true}}]}],
+              {"type": "porous", "epsilon": "0.5", "kappa": "%8[m^2]", "betaF": "%10[kg/m^4]", "selection": {"all": true}}]}],
             "mesh": {"size": "normal", "custom": true, "hmax": "0.25"}}],
           "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
                                  .arg(degrees)
                                  .arg(c, 0, 'g', 17)
                                  .arg(s, 0, 'g', 17)
                                  .arg(box(0, 0, -s, c), box(10 * c, 10 * s, 10 * c - s, 10 * s + c), box(0, 0, 10 * c, 10 * s), box(-s, c, 10 * c - s, 10 * s + c))
-                                 .arg(kappa);
+                                 .arg(kappa)
+                                 .arg(U)
+                                 .arg(k.beta);
         const Run r = run(modelOf(json.toUtf8()));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-        const double U = 1e-3, h = 1e-3, mu = 1e-3;
+        const double h = 1e-3, mu = 1e-3;
         const double out = global(r, QStringLiteral("spf.Q_out1")), in = U * h;
         auto point = [&](double along, double across) { return QPointF(along * c - across * s, along * s + across * c); };
-        const double drop = at(r, QStringLiteral("spf.p"), point(2, 0.5)) - at(r, QStringLiteral("spf.p"), point(8, 0.5)), want = mu * U * 0.006 / kappa;
-        qInfo("a bed turned 30°, κ %g m²: out/in %.7f, drop %.6g Pa (%.6g)", kappa, out / in, drop, want);
+        const double drop = at(r, QStringLiteral("spf.p"), point(2, 0.5)) - at(r, QStringLiteral("spf.p"), point(8, 0.5)), want = (mu * U / kappa + k.beta * U * U) * 0.006;
+        qInfo("a bed turned 30°, κ %g m², βF %g kg/m⁴, U %g m/s: out/in %.7f, drop %.6g Pa (%.6g)", kappa, k.beta, U, out / in, drop, want);
         QVERIFY2(near(out, in, 1e-5), qPrintable(QStringLiteral("κ %1: ").arg(kappa) + says(out, in)));
         QVERIFY2(near(drop, want, 1e-5), qPrintable(QStringLiteral("κ %1: ").arg(kappa) + says(drop, want)));
     }
@@ -2155,11 +2170,13 @@ void TestFemFlow::porousRefused()
         {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "dp": "0[m]", "selection": {"all": true}})x"), QStringLiteral("its particle diameter must be more than 0")},
         {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "epsilon": "1", "selection": {"all": true}})x"), QStringLiteral("a packed bed's porosity must be under 1")},
         {QStringLiteral(R"x(, {"type": "porous", "betaF": "-1[kg/m^4]", "selection": {"all": true}})x"), QStringLiteral("its Forchheimer coefficient must not be less than 0")},
-        {QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5 + x/10[mm]", "selection": {"all": true}})x"), QStringLiteral("porosity is not in (0, 1]")},
+        {QStringLiteral(R"x(, {"type": "porous", "betaF": "1e9[kg/m^4]*(1 - x/5[mm])", "selection": {"all": true}})x"), QStringLiteral("its Forchheimer coefficient is under 0 somewhere in it")},
+        {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "dp": "1[mm]*(1 - x/5[mm])", "selection": {"all": true}})x"), QStringLiteral("its particle diameter is not more than 0 somewhere in it")},
+        {QStringLiteral(R"x(, {"type": "porous", "epsilon": "0.5 + x/10[mm]", "selection": {"all": true}})x"), QStringLiteral("its porosity is not in (0, 1] somewhere in it")},
         {QStringLiteral(R"x(, {"type": "porous", "kappa": "1e-9[m^2]*(1 - x/5[mm])", "selection": {"all": true}})x"),
-         QStringLiteral("or its permeability or particle diameter not more than 0")},
+         QStringLiteral("its permeability is not more than 0 somewhere in it")},
         {QStringLiteral(R"x(, {"type": "porous", "kind": "ergun", "epsilon": "min(1, 0.5 + x/5[mm])", "selection": {"all": true}})x"),
-         QStringLiteral("(under 1 for a packed bed)")}};
+         QStringLiteral("a packed bed's porosity is not under 1 somewhere in it")}};
     for (const auto& c : cases) {
         const Run r = run(modelOf(channel(QStringLiteral(R"("10", "2")"), QStringLiteral("wall"), c.porous, QStringLiteral("1"))));
         QVERIFY2(r.error.contains(c.says), qPrintable(r.error));
