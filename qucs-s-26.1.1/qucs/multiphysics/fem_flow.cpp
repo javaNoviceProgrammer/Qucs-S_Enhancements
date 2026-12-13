@@ -90,34 +90,40 @@ struct FeatureInfo {
 struct Porous {
     Expression eps, kappa, beta, dp;
     bool ergun = false;
+    QString name;   // its feature's
     bool valid() const { return eps.isValid(); }
+    /// What at() found out of its range (none: 0).
+    enum Out { InRange, Porosity, BedPorosity, Permeability, Diameter, Forchheimer, NotFinite };
     /// Its εp, µ/κ (Darcy's drag's coefficient on u) and βF, at a point
     /// of density \a rho and viscosity \a mu (eps 1, drag 0: none) -
-    /// false where its porosity is not in (0, 1] (under 1 for a packed
-    /// bed), its permeability or particle size not more than 0, or its
-    /// Forchheimer coefficient under 0 (taken as none there).
-    bool at(PointEvaluator& ev, double rho, double mu, double* e, double* drag, double* bf) const
+    /// which of them is out of its range there, if one is: its porosity
+    /// not in (0, 1] (under 1 for a packed bed), its permeability or
+    /// particle size not more than 0, its Forchheimer coefficient under 0
+    /// (taken as none there).
+    Out at(PointEvaluator& ev, double rho, double mu, double* e, double* drag, double* bf) const
     {
         *e = 1;
         *drag = *bf = 0;
-        if (!valid()) return true;
+        if (!valid()) return InRange;
         auto value = [&ev](const Expression& x) { return x.isConstant() ? x.constant() : ev.eval(x); };
         const double ep = value(eps);
-        if (!(ep > 0 && ep <= 1) || (ergun && !(ep < 1))) return false;
+        if (!(ep > 0 && ep <= 1)) return Porosity;
+        if (ergun && !(ep < 1)) return BedPorosity;
         *e = ep;
         if (ergun) {
             const double d = value(dp);
-            if (!(d > 0)) return false;
+            if (!(d > 0)) return Diameter;
             const double kappa = d * d * ep * ep * ep / (150 * (1 - ep) * (1 - ep));
             *drag = mu / kappa;
             *bf = 1.75 * rho * (1 - ep) / (d * ep * ep * ep);
-            return std::isfinite(*drag) && std::isfinite(*bf);
+            return std::isfinite(*drag) && std::isfinite(*bf) ? InRange : NotFinite;
         }
         const double k = value(kappa), b = beta.isValid() ? value(beta) : 0;
-        if (!(k > 0) || !(b >= 0)) return false;
+        if (!(k > 0)) return Permeability;
+        if (!(b >= 0)) return Forchheimer;
         *drag = mu / k;
         *bf = b;
-        return std::isfinite(*drag) && std::isfinite(*bf);
+        return std::isfinite(*drag) && std::isfinite(*bf) ? InRange : NotFinite;
     }
     /// Whether its drag is not linear in u: Forchheimer's (other than a
     /// constant 0), or Ergun's.
@@ -249,7 +255,7 @@ private:
     std::vector<Expression> a_rho, a_mu;    // by domain
     std::vector<std::vector<std::pair<Expression, Expression>>> a_force;   // by domain
     std::vector<Porous> a_porous;           // by domain (invalid: open)
-    mutable std::atomic<bool> a_porousOut{false};   // a porous matrix's value out of its range, met in assembly
+    mutable std::atomic<int> a_porousOut{0};   // the first porous matrix's value out of its range met in assembly: its domain * 8 + Porous::Out
     std::vector<std::array<Expression, 3>> a_init;   // by domain: u0, v0, p0
     double a_size = 1;                      // the flow's extent (m), for its scales
     double a_meanRate = 0;                  // its eddies' rate, max(ε/k, √Cµ S), over the flow
@@ -409,6 +415,7 @@ bool FlowProblem::setup(QString* error)
         }
         if (t == QLatin1String("flow/porous")) {
             Porous pm;
+            pm.name = feature.name();
             pm.eps = compile(feature.text(QStringLiteral("epsilon")), feature, QStringLiteral("epsilon"));
             pm.ergun = feature.text(QStringLiteral("kind")) == QLatin1String("ergun");
             if (pm.ergun) {
@@ -1317,7 +1324,10 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 // A porous matrix's: its capacity ρ/εp, its inertia ρ/εp², its
                 // viscosity µ/εp, its drag (µ/κ + βF |u|) u (Brinkman's).
                 double eps = 1, drag = 0, bf = 0;
-                if (!porous.at(ev, rho, mu, &eps, &drag, &bf)) a_porousOut = true;
+                if (const Porous::Out out = porous.at(ev, rho, mu, &eps, &drag, &bf)) {
+                    int none = 0;
+                    a_porousOut.compare_exchange_strong(none, dom * 8 + int(out));
+                }
                 const double speed = std::hypot(u, v);
                 const double ri = rho * rhoInertia / (eps * eps);
                 const double cx = ri * (u * ux + v * uy) + (drag + bf * speed) * u, cy = ri * (u * vx + v * vy) + (drag + bf * speed) * v;
@@ -1690,12 +1700,17 @@ bool FlowProblem::newton(double mass, const std::vector<double>* history, double
             return false;
         }
         fanFlows();
-        a_porousOut = false;
+        a_porousOut = 0;
         assemble(mass, history, inertia, F, &trip, &B, &C, nullptr);
-        if (a_porousOut) {
-            *error = tr("%1: a porous matrix's porosity is not in (0, 1] (under 1 for a packed bed), or its permeability or particle "
-                        "diameter not more than 0, or its Forchheimer coefficient under 0, somewhere in it")
-                         .arg(a_node->name());
+        if (const int out = a_porousOut) {
+            const QString what[] = {QString(),
+                                    tr("its porosity is not in (0, 1]"),
+                                    tr("a packed bed's porosity is not under 1"),
+                                    tr("its permeability is not more than 0"),
+                                    tr("its particle diameter is not more than 0"),
+                                    tr("its Forchheimer coefficient is under 0"),
+                                    tr("its drag is not finite")};
+            *error = tr("%1: %2: %3 somewhere in it").arg(a_node->name(), a_porous[std::size_t(out / 8)].name, what[out % 8]);
             return false;
         }
         // (Its residual gone to rounding: converged - a flow of none, a duct a
