@@ -1385,15 +1385,17 @@ private slots:
     }
 
     // Random steps - jobs added (beyond the most listed), changed, ended,
-    // stopped from the registry and from their rows, killed, cleared; rows
-    // chosen, the filter changed, the clock's tick, a stop given up - and
-    // after each the window agrees with the registry: the rows in order,
-    // their text, which are hidden, each Stop, the summary, Clear Finished,
-    // Kill, and the details of the job chosen and shown (none when the filter
-    // hides it): its name, status and progress, and its time as its row's.
-    // QUCS_JOBS_SEED and QUCS_JOBS_STEPS run others (32 000 steps of 8 seeds
-    // passed). A seed takes the same steps each run: no patience runs out on
-    // the clock (an hour); a stop is given up by a step of its own.
+    // stopped from the registry and from their rows, killed, cleared (the
+    // chosen one with them, now and then the last shown), some begun
+    // minutes or hours ago; rows chosen and unselected, the filter changed,
+    // the clock's tick, a stop given up - and after each the window agrees
+    // with the registry: the rows in order, their text, which are hidden,
+    // each Stop, the summary, Clear Finished, Kill, and the details of the
+    // job chosen and shown (none when the filter hides it): its name, status
+    // and progress, and its time as its row's. QUCS_JOBS_SEED and
+    // QUCS_JOBS_STEPS run others (32 000 steps of 8 seeds passed). A seed
+    // takes the same steps each run: no patience runs out on the clock (an
+    // hour); a stop is given up by a step of its own.
     void theWindowAgreesWithTheRegistry()
     {
         const quint32 seed = qEnvironmentVariableIsSet("QUCS_JOBS_SEED") ? quint32(qEnvironmentVariableIntValue("QUCS_JOBS_SEED")) : 1;
@@ -1419,6 +1421,8 @@ private slots:
                 job.detail = rng.bounded(2u) ? QStringLiteral("line\r\nline2") : QString();
                 const int st = int(rng.bounded(3u));
                 job.status = st == 0 ? Status::Queued : st == 1 ? Status::Started : Status::Running;
+                // Now and then begun long ago: a time of minutes or hours.
+                if (job.status != Status::Queued && rng.bounded(2u) == 0) job.began = QDateTime::currentDateTime().addSecs(-qint64(60 + rng.bounded(2u * 3600u)));
                 job.percent = rng.bounded(2u) ? int(rng.bounded(101u)) : -1;
                 job.canStop = rng.bounded(4u) != 0;
                 const int mode = int(rng.bounded(3u));
@@ -1458,13 +1462,50 @@ private slots:
                 const int row = int(rng.bounded(quint32(w->table()->rowCount() + 1))) - 1;
                 w->table()->setCurrentCell(row, ClaudeJobsWindow::Name);
                 did = QStringLiteral("choose row %1").arg(row);
-                if (rng.bounded(2u)) {
+                const int then = int(rng.bounded(4u));
+                const auto chosen = row >= 0 && row < jobs.size() ? std::optional<Job>(jobs.at(row)) : std::nullopt;
+                if (then == 2 && chosen && chosen->began.isValid()) {
+                    // Begun long ago, as some are added: its time in minutes
+                    // or hours, which the walk then compares.
+                    const qint64 back = 60 + qint64(rng.bounded(2u * 3600u));
+                    Registry::instance().update(chosen->id, [back](Job& job) { job.began = QDateTime::currentDateTime().addSecs(-back); });
+                    did += " begun long ago";
+                } else if (then == 0) {
                     w->killChosen();
                     did += " kill";
+                } else if (then == 1 && chosen && !w->table()->isRowHidden(row)) {
+                    // Chosen still but no longer selected, as a click with
+                    // Ctrl leaves it. When it has not ended, first every
+                    // other job shown ended and cleared away, and after it
+                    // this one: the last shown goes, and its removal alone
+                    // writes the details. (While another is shown the view
+                    // chooses that one and selects it, which writes them.)
+                    QTableWidget* t = w->table();
+                    const bool last = !isOver(chosen->status);
+                    if (last) {
+                        const auto filter = ClaudeJobsWindow::Filter(w->filter()->currentData().toInt());
+                        for (const Job& job : jobs)
+                            if (job.id != chosen->id && ClaudeJobsWindow::passes(job, filter))
+                                Registry::instance().update(job.id, [](Job& j) { j.status = Status::Finished; });
+                        QTest::mouseClick(w->clearButton(), Qt::LeftButton);
+                    }
+                    QTest::mouseClick(t->viewport(), Qt::LeftButton, Qt::ControlModifier, t->visualItemRect(t->item(w->rowOf(chosen->id), ClaudeJobsWindow::Name)).center());
+                    did += " unselect";
+                    if (last) {
+                        Registry::instance().update(chosen->id, [](Job& j) { j.status = Status::Finished; });
+                        QTest::mouseClick(w->clearButton(), Qt::LeftButton);
+                        did += " the last shown, end, clear";
+                    }
                 }
             } else if (op == 8) {
+                // Now and then the chosen job ended first, so its row goes.
+                const int cur = w->table()->currentRow();
+                if (cur >= 0 && cur < jobs.size() && rng.bounded(2u) == 0) {
+                    Registry::instance().update(jobs.at(cur).id, [](Job& job) { job.status = Status::Finished; });
+                    did = "end chosen, ";
+                }
                 QTest::mouseClick(w->clearButton(), Qt::LeftButton);
-                did = "clear";
+                did += "clear";
             } else if (op == 9) {
                 w->setFilter(ClaudeJobsWindow::Filter(rng.bounded(4u)));
                 did = "filter " + w->filter()->currentText();
