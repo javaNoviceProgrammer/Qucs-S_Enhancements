@@ -95,8 +95,8 @@ constexpr qint64 kMaxCellsInAll = 20'000;
 // tables for each one put in, the square of their count in all. Past it,
 // a table's text is read as paragraphs.
 constexpr int kMaxTables = 3'000;
-// Tab stops one paragraph's or style's properties keep: Word's own most
-// (each one put in takes away any at its place: millions took long).
+// Tab stops one paragraph's or style's properties keep (each one put in
+// takes away any at its place: millions took long).
 constexpr qsizetype kMaxTabStops = 64;
 // Pictures: none decoded of more pixels than this whole, each decoded no
 // larger than this a side, and all of them together in no more than this.
@@ -1424,7 +1424,8 @@ public:
     QList<Note> footnotes, endnotes;
 
     /// The notes put after the body: a short rule, then each note.
-    void notes(const QList<Note>& list)
+    /// (\a asRoman: numbered i, ii, ..., as endnotes' references are.)
+    void notes(const QList<Note>& list, bool asRoman)
     {
         if (list.isEmpty()) return;
         QTextBlockFormat rule;
@@ -1435,6 +1436,7 @@ public:
         insert(QStringLiteral("——————"), grey);
         for (const Note& note : list) {
             a_noteNumber = note.number;
+            a_noteRoman = asRoman;
             blocks(kidsOf(note.node));
         }
         a_noteNumber = 0;
@@ -1752,7 +1754,7 @@ private:
         if (a_noteNumber > 0) {
             RunProps r = markRun;
             r.vertAlign = 1;
-            insert(QString::number(a_noteNumber) + QLatin1Char(' '), charFormat(r));
+            insert((a_noteRoman ? roman(a_noteNumber, false) : QString::number(a_noteNumber)) + QLatin1Char(' '), charFormat(r));
             a_noteNumber = 0;
         }
         a_fields.clear();
@@ -2472,6 +2474,7 @@ private:
     QList<const Node*> a_boxes;
     int a_boxDepth = 0;
     int a_noteNumber = 0;
+    bool a_noteRoman = false;
     int a_equations = 0;
     QSet<int> a_seen;   // the lists whose counters are set
     qsizetype a_chars = 0;
@@ -2682,8 +2685,8 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
         // The notes, after the last section's text.
         if (i == spans.size() - 1) {
             const bool any = !builder.footnotes.isEmpty() || !builder.endnotes.isEmpty();
-            builder.notes(builder.footnotes);
-            builder.notes(builder.endnotes);
+            builder.notes(builder.footnotes, false);
+            builder.notes(builder.endnotes, true);
             if (any) d.notShown << QObject::tr("footnotes and endnotes, shown at the end of the document");
         }
         builder.finish();

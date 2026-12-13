@@ -703,6 +703,33 @@ private slots:
         }
     }
 
+    // Tab stops of each kind, a word tabbed to each: left at one inch from
+    // the margin, centred at three, right at five. A paragraph's 64th stop
+    // kept; a 65th not, the tab past the 64th going on to the next of the
+    // default stops.
+    void tabStopsOfEachKind()
+    {
+        Docx d;
+        const QByteArray tab = "<w:r><w:tab/></w:r>";
+        d.body = para(run("a") + tab + run("Left") + tab + run("Middle") + tab + run("Right"),
+                      "<w:tabs><w:tab w:val=\"left\" w:pos=\"1440\"/><w:tab w:val=\"center\" w:pos=\"4320\"/><w:tab w:val=\"right\" w:pos=\"7200\"/></w:tabs>");
+        // (65 stops 4 points apart: the 64th at 256, the 65th at 260; the
+        // default stops every 36.)
+        QByteArray stops, tabs;
+        for (int t = 1; t <= 65; ++t) stops += "<w:tab w:val=\"left\" w:pos=\"" + QByteArray::number(t * 80) + "\"/>";
+        for (int t = 0; t < 64; ++t) tabs += tab;
+        d.body += para(tabs + run("Sixty"), "<w:tabs>" + stops + "</w:tabs>") + para(tabs + tab + run("Past"), "<w:tabs>" + stops + "</w:tabs>");
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        const QRectF left = wordAt(*doc, 0, QStringLiteral("Left")), middle = wordAt(*doc, 0, QStringLiteral("Middle")), right = wordAt(*doc, 0, QStringLiteral("Right"));
+        QVERIFY2(std::abs(left.left() - 144) < 1.5, qPrintable(QString::number(left.left())));
+        QVERIFY2(std::abs(middle.center().x() - 288) < 1.5, qPrintable(QString::number(middle.center().x())));
+        QVERIFY2(std::abs(right.right() - 432) < 1.5, qPrintable(QString::number(right.right())));
+        const qreal sixty = wordAt(*doc, 0, QStringLiteral("Sixty")).left(), past = wordAt(*doc, 0, QStringLiteral("Past")).left();
+        QVERIFY2(std::abs(sixty - (72 + 256)) < 1, qPrintable(QString::number(sixty)));
+        QVERIFY2(std::abs(past - (72 + 288)) < 1, qPrintable(QString::number(past)));
+    }
+
     // Text read in its order where the reader takes a short way: the
     // elements of an alternative's fallback (or, with none, its choice),
     // a table's rows past its cells' cap after it, a note referred to
@@ -759,6 +786,18 @@ private slots:
         QVERIFY(notes != nullptr);
         const QString said = allText(*notes);
         QVERIFY2(said.contains("A1 B1 C2") && said.count("Note two.") == 1 && inOrder(said, {"1 Note two.", "2 Note three."}), qPrintable(said));
+        // Endnotes so too, numbered i, ii in the text and before each.
+        Docx ended;
+        const QByteArray endTwo = "<w:r><w:endnoteReference w:id=\"2\"/></w:r>";
+        ended.body = para(run("D") + endTwo + run(" E") + endTwo + run(" F") + "<w:r><w:endnoteReference w:id=\"3\"/></w:r>");
+        ended.rels = rel("rIdEn", "endnotes", "endnotes.xml");
+        ended.extra << zip::Entry{QStringLiteral("word/endnotes.xml"),
+                                  "<?xml version=\"1.0\"?><w:endnotes " + QByteArray(kNs) + "><w:endnote w:id=\"2\">" + para(run("End two."))
+                                      + "</w:endnote><w:endnote w:id=\"3\">" + para(run("End three.")) + "</w:endnote></w:endnotes>"};
+        const auto endnotes = readDocx(ended.build());
+        QVERIFY(endnotes != nullptr);
+        const QString atEnd = allText(*endnotes);
+        QVERIFY2(atEnd.contains("Di Ei Fii") && atEnd.count("End two.") == 1 && inOrder(atEnd, {"i End two.", "ii End three."}), qPrintable(atEnd));
     }
 
     // Equations (OMML) written as TeX, structure by structure: the page's
