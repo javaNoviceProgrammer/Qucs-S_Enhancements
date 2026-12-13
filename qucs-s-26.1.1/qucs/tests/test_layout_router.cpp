@@ -1345,6 +1345,44 @@ private slots:
         QCOMPARE(squares, 2);
     }
 
+    void anotherNetKeepsClearOfADiagonalsSquareEnd()
+    {
+        // A diagonal from a pad 1 µm across, its end a square 2 µm across
+        // at (0, 0); a thin net (0.5 µm, no diagonals on a grid of 1) whose
+        // one bend would be at (-3, -2). That bend's corner is 1.9 µm from
+        // the square's corner - under the spacing of 2 - and 2.2 µm from the
+        // octagon pen's chamfer: the square, not the pen alone, must keep it
+        // away (else the two are found too near only once routed, and one is
+        // left unrouted). A wall leaves no other way with one bend.
+        QJsonObject o = diagonalJson({"M1"});
+        QJsonObject m1 = o.value("metals").toArray().at(0).toObject();
+        m1.insert("direction", "any");
+        o.insert("metals", QJsonArray{m1});
+        o.insert("vias", QJsonArray{});
+        QJsonArray cls = o.value("classes").toArray();
+        cls.append(QJsonObject{{"name", "thin"}, {"width", 0.5}});
+        o.insert("classes", cls);
+        Problem p = problemOf(tech(o));
+        pad(p, 0, 0, 0, 1);
+        pad(p, 0, 40, 40, 1);
+        pad(p, 0, -20, -2, 0.5);
+        pad(p, 0, -3, -20, 0.5);
+        KeepOut wall;
+        wall.name = "wall";
+        wall.outline = rect(p, -25, -25, -5.5, -4.5);
+        wall.letThrough = KeepOut::LetThrough::None;
+        p.keepOuts.append(wall);
+        p.nets = {net("d", at(p, 0, 0), at(p, 40, 40)), net("e", at(p, -20, -2), at(p, -3, -20), 2)};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 2);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        QCOMPARE(diagonalRuns(r.nets.at(0)), 1);
+        int capped = 0;
+        for (const Run& run : r.nets.at(0).runs) capped += run.capA + run.capB;
+        QCOMPARE(capped, 2);
+    }
+
     void aBranchOnARunsMiddleIsNoFreeEnd()
     {
         // A net of three pads at 45°: where one run ends on another's middle
