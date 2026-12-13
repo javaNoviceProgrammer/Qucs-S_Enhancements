@@ -521,6 +521,10 @@ double denseBudgetOf(const FullWaveControl* control);
 /// (rf25_dense.h); and a quarter of the machine's memory, 1.5 GB at least.
 int automaticDenseLimit();
 double automaticSweepMemory();
+/// What a frequency's tie of the walls - the vias' and those facing across
+/// a narrow gap - may take, bytes: a 16th of the machine's memory, 512 MB
+/// to 8 GB. A FullWaveControl's mostWallPanels is under it.
+double wallBudget();
 
 /*!
  * A return of a port as solved: of a coplanar port, each conductor beside

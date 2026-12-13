@@ -4872,6 +4872,16 @@ int automaticDenseLimit()
     return kMostUnknowns;
 }
 
+// (512 MB alone, kWallBytes, left a capacitor of 55,680 cells 191 panels
+//  for the walls that face across its gaps, the rest of them spread on
+//  their faces, and its series C 3.8 % under a 3D solve's. The frequencies
+//  side by side are as many as the memory holds with the tie counted:
+//  wallBytes in fullWaveOf().)
+double wallBudget()
+{
+    return std::clamp(physicalMemory() / 16, kWallBytes, 8e9);
+}
+
 double automaticSweepMemory()
 {
     return std::max(kSweepMemory, physicalMemory() / 4);
@@ -6803,10 +6813,11 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
     qsizetype mostPanels = kMostWallCells;
     QString panelsBound = tr("the build's bound on them");
     {
-        const qsizetype fits = qsizetype(kWallBytes / (48.0 * std::max(1, nc)));
+        const double budget = wallBudget();
+        const qsizetype fits = qsizetype(budget / (48.0 * std::max(1, nc)));
         if (fits < mostPanels) {
             mostPanels = fits;
-            panelsBound = tr("what %1 MB a frequency leaves them beside %2 cells").arg(kWallBytes / 1e6, 0, 'g', 3).arg(nc);
+            panelsBound = tr("what %1 MB a frequency leaves them beside %2 cells").arg(budget / 1e6, 0, 'f', 0).arg(nc);
         }
         if (control != nullptr && control->mostWallPanels > 0 && control->mostWallPanels < mostPanels) {
             mostPanels = control->mostWallPanels;

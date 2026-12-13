@@ -6908,6 +6908,19 @@ private slots:
                  qPrintable(none.lines.join(" | ")));
     }
 
+    // The tie's room a frequency grows with the machine's memory: a 16th of
+    // it, 512 MB to 8 GB - where 512 MB alone left the facing walls of a
+    // capacitor of 55,680 cells 191 panels, the rest spread on their faces,
+    // its series C 3.8 % under a 3D solve's.
+    void theWallsTieGrowsWithTheMemory()
+    {
+        const double memory = rf::physicalMemory(), budget = rf::wallBudget();
+        QVERIFY2(budget >= 512e6 && budget <= 8e9, qPrintable(QString::number(budget)));
+        if (memory >= 16 * 512e6 && memory <= 16 * 8e9)
+            QVERIFY2(std::abs(budget - memory / 16) < 1, qPrintable(QStringLiteral("%1 of %2").arg(budget).arg(memory)));
+        if (memory >= 32e9) QVERIFY2(budget >= 2e9, qPrintable(QString::number(budget)));
+    }
+
     // The facing walls are given the room the vias' walls' panels tied
     // leave: a coplanar line's fences of 14 vias to the ground have 224
     // panels, 64 of them on no run of their via and left out, beside two
@@ -8480,7 +8493,14 @@ private slots:
         QVERIFY2(w.ok(), qPrintable(w.problems.join(" | ")));
         const double c1 = combCapacitance(w, 0, 1e9), c100 = combCapacitance(w, 1, 100e9);
         qWarning("two faces: C %.3f fF at 1 GHz, %.3f at 100 GHz, the rise %.4f", c1 * 1e15, c100 * 1e15, c100 / c1);
-        QVERIFY2(std::abs(c1 - 31.8e-15) < 0.01 * 31.8e-15, qPrintable(QString::number(c1 * 1e15)));
+        // (The more room the walls' tie has - wallBudget(), a 16th of the
+        //  memory -, the more of the facing walls' panels it keeps, and the
+        //  nearer its C to the 3D limit, some 32.8 fF - a Multiphysics 3D
+        //  solve refined until it settled, the quasi-static solve's 32.53:
+        //  31.94 in 512 MB, 32.37 in 4 GB.)
+        QVERIFY2(c1 > 0.99 * 31.8e-15 && c1 < 1.01 * 32.8e-15, qPrintable(QString::number(c1 * 1e15)));
+        if (rf::wallBudget() >= 4e9)
+            QVERIFY2(std::abs(c1 / 32.8e-15 - 1) < 0.02, qPrintable(QStringLiteral("%1 fF in %2 GB").arg(c1 * 1e15).arg(rf::wallBudget() / 1e9)));
         QVERIFY2(std::abs(c100 / c1 - 1.135) < 0.01 * 1.135, qPrintable(QString::number(c100 / c1)));
         QVERIFY2(std::any_of(w.lines.begin(), w.lines.end(), [](const QString& l) { return l.contains(QStringLiteral("charge where a wall faces another's across a narrow gap")); }),
                  qPrintable(w.lines.join(" | ")));
