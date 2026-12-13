@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QIODevice>
 #include <QHash>
 #include <QLocale>
 #include <QXmlStreamReader>
@@ -192,13 +193,20 @@ bool fileExpandsTooFar(const QString& path, qint64* found, QByteArray* hash)
         if (found != nullptr) *found = 0;
         return false;
     }
-    const QByteArray bytes = f.read(kMaxInflated);
+    return deviceExpandsTooFar(f, found, hash);
+}
+
+bool deviceExpandsTooFar(QIODevice& device, qint64* found, QByteArray* hash)
+{
+    if (hash != nullptr) hash->clear();
+    const QByteArray bytes = device.read(kMaxInflated);
     if (hash != nullptr) {
         // The bytes counted, not the file read again after: one written
-        // again in between is told apart by what reads it next.
+        // again in between is told apart by what reads it next. A read
+        // that fails leaves none (its reader then trusts no later read).
         QCryptographicHash sha(QCryptographicHash::Sha1);
         sha.addData(bytes);
-        if (sha.addData(&f)) *hash = sha.result();
+        if (sha.addData(&device)) *hash = sha.result();
     }
     return expandsTooFar(bytes, found);
 }

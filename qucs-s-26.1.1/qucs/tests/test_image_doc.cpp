@@ -20,6 +20,7 @@
 #include <QBoxLayout>
 #include <QBuffer>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
@@ -43,6 +44,7 @@
 #include <QThread>
 #include <QToolButton>
 
+#include <cstring>
 #include <functional>
 
 #include "config.h"
@@ -236,6 +238,29 @@ QString describe(const QColor& c)
 {
     return QStringLiteral("%1 (%2, %3, %4, %5)").arg(c.name()).arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
 }
+
+// A file whose first bytes are read and whose rest cannot be.
+class FailingDevice : public QIODevice
+{
+public:
+    explicit FailingDevice(QByteArray head) : a_head(std::move(head)) { open(QIODevice::ReadOnly); }
+    qint64 size() const override { return a_head.size() + 1000; }
+
+protected:
+    qint64 readData(char* data, qint64 most) override
+    {
+        if (a_at >= a_head.size()) return -1;
+        const qint64 n = std::min<qint64>(most, a_head.size() - a_at);
+        std::memcpy(data, a_head.constData() + a_at, size_t(n));
+        a_at += n;
+        return n;
+    }
+    qint64 writeData(const char*, qint64) override { return -1; }
+
+private:
+    QByteArray a_head;
+    qint64 a_at = 0;
+};
 
 // The view as the screen shows it.
 QImage shot(ImageView* view)
@@ -2029,6 +2054,27 @@ private slots:
         QVERIFY(view.svgTilesKept() > 0);
         QCOMPARE(keptOutside(wanted()), 0);
         view.clear();
+    }
+
+    // The SVG guard's hash is of the bytes it counted, the same as the
+    // threads take of the file; a read of it that fails leaves none, and an
+    // SVG with none is given no threads (ImageDoc::read).
+    void theSvgGuardsHashIsOfTheBytesItCounted()
+    {
+        const QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10'/></svg>";
+        const QString file = dir.filePath("ws/hashed.svg");
+        QVERIFY(writeBytes(file, svg));
+        QByteArray hash;
+        QVERIFY(!qucs_s::svg::fileExpandsTooFar(file, nullptr, &hash));
+        QCOMPARE(hash, QCryptographicHash::hash(svg, QCryptographicHash::Sha1));
+        QCOMPARE(hash, ImageView::fileHash(file));
+        FailingDevice failing(svg);
+        hash = "from before";
+        QVERIFY(!qucs_s::svg::deviceExpandsTooFar(failing, nullptr, &hash));
+        QVERIFY2(hash.isEmpty(), qPrintable(QString::fromLatin1(hash.toHex())));
+        hash = "from before";
+        QVERIFY(!qucs_s::svg::fileExpandsTooFar(dir.filePath("ws/none such.svg"), nullptr, &hash));
+        QVERIFY(hash.isEmpty());
     }
 
     // The threads draw from the file as the SVG guard counted it and no
