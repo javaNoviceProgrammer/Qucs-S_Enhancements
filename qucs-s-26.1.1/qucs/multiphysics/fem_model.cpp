@@ -1636,7 +1636,8 @@ QList<NodeKind> makeKinds()
                            QStringLiteral("turbulence=kepsilon")),
                    Spaces::TwoD)},
          {QStringLiteral("flow/fluid"), QStringLiteral("flow/init"), QStringLiteral("flow/wall"), QStringLiteral("flow/inlet"),
-          QStringLiteral("flow/outlet"), QStringLiteral("flow/symmetry"), QStringLiteral("flow/fan"), QStringLiteral("flow/force")},
+          QStringLiteral("flow/outlet"), QStringLiteral("flow/symmetry"), QStringLiteral("flow/fan"), QStringLiteral("flow/force"),
+          QStringLiteral("flow/porous")},
          {QStringLiteral("flow/fluid"), QStringLiteral("flow/wall"), QStringLiteral("flow/init")}, false, false, QStringLiteral("spf"),
          tr("The velocity (u, v) and pressure p of an incompressible Newtonian fluid: ρ(∂u/∂t + (u·∇)u) = -∇p + µ∇²u + F, ∇·u = 0 - "
             "on Taylor-Hood elements (the velocity quadratic, the pressure linear), by Newton's method; in the plane, about an "
@@ -1751,6 +1752,26 @@ QList<NodeKind> makeKinds()
           inSpaces(spatial(QStringLiteral("Fz"), tr("Fz"), QStringLiteral("N/m^3"), QStringLiteral("0[N/m^3]"), tr("A 3D model's weight is along -z")),
                    Spaces::ThreeD)},
          {}, {}, false, false, QStringLiteral("vf"), tr("A force per volume on the fluid: its weight, buoyancy.")});
+    add({QStringLiteral("flow/porous"), tr("Porous Matrix"), QStringLiteral("spf"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(none),
+          spatial(QStringLiteral("epsilon"), tr("Porosity εp"), QString(), QStringLiteral("0.4"),
+                  tr("The share of its volume open to the fluid: more than 0, at most 1")),
+          choice(QStringLiteral("kind"), tr("Drag"), {QStringLiteral("given"), QStringLiteral("ergun")},
+                 {tr("Permeability κ (and Forchheimer's βF)"), tr("A packed bed of particles (Ergun)")}, QStringLiteral("given")),
+          shownIf(spatial(QStringLiteral("kappa"), tr("Permeability κ"), QStringLiteral("m^2"), QStringLiteral("1e-9[m^2]"),
+                          tr("Darcy's: the flow u = -(κ/µ)∇p a pressure gradient drives through it")),
+                  QStringLiteral("kind=given")),
+          shownIf(spatial(QStringLiteral("betaF"), tr("Forchheimer coefficient βF"), QStringLiteral("kg/m^4"), QStringLiteral("0[kg/m^4]"),
+                          tr("Its inertial drag βF|u|u, beyond Darcy's: 0, none")),
+                  QStringLiteral("kind=given")),
+          shownIf(expr(QStringLiteral("dp"), tr("Particle diameter dp"), QStringLiteral("m"), QStringLiteral("1[mm]"),
+                       tr("Ergun's: κ = dp² εp³/(150 (1 - εp)²), βF = 1.75 ρ (1 - εp)/(dp εp³)")),
+                  QStringLiteral("kind=ergun"))},
+         {}, {}, false, false, QStringLiteral("pm"),
+         tr("Its domains a porous matrix the fluid flows through (Brinkman's equations): u the superficial velocity, the flow "
+            "per area of the whole, (ρ/εp)∂u/∂t + (ρ/εp²)(u·∇)u = -∇p + (µ/εp)∇²u - (µ/κ + βF|u|)u + F, its drag Darcy's "
+            "and Forchheimer's - across a deep bed Darcy's law, along its edge a layer √(κ/εp) thick. In the plane and "
+            "about an axis; a laminar flow's.")});
 
     // Magnetic fields.
     add({QStringLiteral("magnetic"), tr("Magnetic Fields"), QStringLiteral("physics"), QStringLiteral("mf"), Level::Domain,
@@ -5291,6 +5312,7 @@ QList<NodeKind> makeKinds()
         {QStringLiteral("semiconductor/impact"), {QStringLiteral("currents"), QStringLiteral("driving"), QStringLiteral("model"), QStringLiteral("an"), QStringLiteral("bn"), QStringLiteral("ap"), QStringLiteral("bp"), QStringLiteral("an2"), QStringLiteral("bn2"), QStringLiteral("ap2"), QStringLiteral("bp2"), QStringLiteral("E0"), QStringLiteral("betan"), QStringLiteral("betap"), QStringLiteral("Eph")}}};
     auto solvedIn3D = [](const QString& type) {
         if (semi3.count(type)) return true;
+        if (type == QLatin1String("flow/porous")) return false;   // (not in 3D's flow)
         for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic", "flow", "acoustics", "rays"})
             if (type == QLatin1String(p) || type.startsWith(QLatin1String(p) + QLatin1Char('/'))) return true;
         return type == QLatin1String("study") || type == QLatin1String("stationary") || type == QLatin1String("transient")

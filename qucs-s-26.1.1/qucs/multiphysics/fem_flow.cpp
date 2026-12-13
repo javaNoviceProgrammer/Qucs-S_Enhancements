@@ -4,9 +4,11 @@
  *                ∇·u = 0, on Taylor-Hood elements (the velocity quadratic,
  *                the pressure linear) by Newton's method - in the plane or
  *                about an axis; walls (moving too), inlets, outlets, slip,
- *                volume forces and fans by their curves; a turbulent flow's
- *                mean by k-ε and wall functions, the mean flow and k-ε
- *                solved in turn by steps of pseudo-time
+ *                volume forces and fans by their curves; a porous
+ *                matrix's (Brinkman's equations: Darcy's and Forchheimer's
+ *                drag, or Ergun's); a turbulent flow's mean by k-ε and
+ *                wall functions, the mean flow and k-ε solved in turn by
+ *                steps of pseudo-time
  *
  * This file is part of Qucs-S.
  *
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <atomic>
 #include <map>
 #include <set>
 #include <mutex>
@@ -81,6 +84,52 @@ struct FeatureInfo {
     int fan = -1;
 };
 
+/// A domain's porous matrix: its porosity, and its permeability and
+/// Forchheimer coefficient as given - or a packed bed's particle diameter
+/// (Ergun's).
+struct Porous {
+    Expression eps, kappa, beta, dp;
+    bool ergun = false;
+    bool valid() const { return eps.isValid(); }
+    /// Its εp, µ/κ (Darcy's drag's coefficient on u) and βF, at a point
+    /// of density \a rho and viscosity \a mu (eps 1, drag 0: none) -
+    /// false where its porosity is not in (0, 1] (under 1 for a packed
+    /// bed), its permeability or particle size not more than 0, or its
+    /// Forchheimer coefficient under 0 (taken as none there).
+    bool at(PointEvaluator& ev, double rho, double mu, double* e, double* drag, double* bf) const
+    {
+        *e = 1;
+        *drag = *bf = 0;
+        if (!valid()) return true;
+        auto value = [&ev](const Expression& x) { return x.isConstant() ? x.constant() : ev.eval(x); };
+        const double ep = value(eps);
+        if (!(ep > 0 && ep <= 1) || (ergun && !(ep < 1))) return false;
+        *e = ep;
+        if (ergun) {
+            const double d = value(dp);
+            if (!(d > 0)) return false;
+            const double kappa = d * d * ep * ep * ep / (150 * (1 - ep) * (1 - ep));
+            *drag = mu / kappa;
+            *bf = 1.75 * rho * (1 - ep) / (d * ep * ep * ep);
+            return std::isfinite(*drag) && std::isfinite(*bf);
+        }
+        const double k = value(kappa), b = beta.isValid() ? value(beta) : 0;
+        if (!(k > 0) || !(b >= 0)) return false;
+        *drag = mu / k;
+        *bf = b;
+        return std::isfinite(*drag) && std::isfinite(*bf);
+    }
+    /// Whether its drag is not linear in u: Forchheimer's (other than a
+    /// constant 0), or Ergun's.
+    bool nonlinear() const { return valid() && (ergun || !(beta.isConstant() && beta.constant() == 0)); }
+    bool constant() const
+    {
+        for (const Expression* x : {&eps, &kappa, &beta, &dp})
+            if (x->isValid() && !x->isConstant()) return false;
+        return true;
+    }
+};
+
 struct Fan {
     int feature = -1;
     QPointF direction{1, 0};
@@ -116,6 +165,10 @@ public:
     bool solve(const SolveOptions& options, QString* error) override;
     void setGlobals() override;
     bool hasMass() const override { return true; }
+    /// Its velocity's (u, v): its pressure algebraic - a flow pushed from
+    /// rest between open ends has none, and its rounding against the
+    /// velocity's change shrank the steps to nothing.
+    std::size_t steppedValues() const override { return 2 * std::size_t(n()); }
     bool converged() const override { return a_converged; }
 
 private:
@@ -195,6 +248,8 @@ private:
     std::vector<FlowEdge> a_edges;
     std::vector<Expression> a_rho, a_mu;    // by domain
     std::vector<std::vector<std::pair<Expression, Expression>>> a_force;   // by domain
+    std::vector<Porous> a_porous;           // by domain (invalid: open)
+    mutable std::atomic<bool> a_porousOut{false};   // a porous matrix's value out of its range, met in assembly
     std::vector<std::array<Expression, 3>> a_init;   // by domain: u0, v0, p0
     double a_size = 1;                      // the flow's extent (m), for its scales
     double a_meanRate = 0;                  // its eddies' rate, max(ε/k, √Cµ S), over the flow
@@ -264,6 +319,7 @@ bool FlowProblem::setup(QString* error)
     a_rho.assign(nd, Expression());
     a_mu.assign(nd, Expression());
     a_force.assign(nd, {});
+    a_porous.assign(nd, {});
     a_init.assign(nd, {});
     a_initTurbulence.assign(nd, {});
     a_conditions.assign(nb, Condition());
@@ -349,6 +405,32 @@ bool FlowProblem::setup(QString* error)
             if (fx.isValid() && fy.isValid())
                 for (int d : picked)
                     if (f.domains[std::size_t(d)]) a_force[std::size_t(d)].emplace_back(fx, fy);
+            continue;
+        }
+        if (t == QLatin1String("flow/porous")) {
+            Porous pm;
+            pm.eps = compile(feature.text(QStringLiteral("epsilon")), feature, QStringLiteral("epsilon"));
+            pm.ergun = feature.text(QStringLiteral("kind")) == QLatin1String("ergun");
+            if (pm.ergun) {
+                pm.dp = compile(feature.text(QStringLiteral("dp")), feature, QStringLiteral("dp"), false);
+                if (pm.dp.isValid() && pm.dp.isConstant() && !(pm.dp.constant() > 0))
+                    problem(tr("%1: its particle diameter must be more than 0").arg(feature.name()));
+            } else {
+                pm.kappa = compile(feature.text(QStringLiteral("kappa")), feature, QStringLiteral("kappa"));
+                pm.beta = compile(feature.text(QStringLiteral("betaF")), feature, QStringLiteral("betaF"));
+                if (pm.kappa.isValid() && pm.kappa.isConstant() && !(pm.kappa.constant() > 0))
+                    problem(tr("%1: its permeability must be more than 0").arg(feature.name()));
+                if (pm.beta.isValid() && pm.beta.isConstant() && !(pm.beta.constant() >= 0))
+                    problem(tr("%1: its Forchheimer coefficient must not be less than 0").arg(feature.name()));
+            }
+            if (pm.eps.isValid() && pm.eps.isConstant() && !(pm.eps.constant() > 0 && pm.eps.constant() <= 1))
+                problem(tr("%1: its porosity must be more than 0 and at most 1").arg(feature.name()));
+            if (pm.ergun && pm.eps.isValid() && pm.eps.isConstant() && pm.eps.constant() >= 1)
+                problem(tr("%1: a packed bed's porosity must be under 1").arg(feature.name()));
+            if (a_turbulent) problem(tr("%1: a porous matrix is a laminar flow's (not k-ε's)").arg(feature.name()));
+            if (!pm.eps.isValid() || (pm.ergun ? !pm.dp.isValid() : !pm.kappa.isValid() || !pm.beta.isValid())) continue;
+            for (int d : picked)
+                if (f.domains[std::size_t(d)]) a_porous[std::size_t(d)] = pm;
             continue;
         }
         if (k->selection != Level::Boundary) continue;
@@ -598,6 +680,9 @@ bool FlowProblem::setup(QString* error)
             if (e->isValid() && a_s.varies(*e)) a_varies = true;
         for (const auto& [fx, fy] : a_force[std::size_t(d)])
             if (a_s.varies(fx) || a_s.varies(fy)) a_varies = true;
+        const Porous& pm = a_porous[std::size_t(d)];
+        for (const Expression* e : {&pm.eps, &pm.kappa, &pm.beta, &pm.dp})
+            if (e->isValid() && a_s.varies(*e)) a_varies = true;
     }
     for (const Fan& fan : a_fans)
         if (fan.p0.isValid() && a_s.varies(fan.p0)) a_varies = true;
@@ -1187,7 +1272,8 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
             const Expression& er = a_rho[std::size_t(dom)];
             const Expression& em = a_mu[std::size_t(dom)];
             const auto& forces = a_force[std::size_t(dom)];
-            const bool constant = er.isConstant() && em.isConstant() && forces.empty();
+            const Porous& porous = a_porous[std::size_t(dom)];
+            const bool constant = er.isConstant() && em.isConstant() && forces.empty() && porous.constant();
             std::fill(R, R + 15, 0.0);
             std::fill(K, K + 225, 0.0);
             Shape s2, s1;
@@ -1217,6 +1303,7 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 if (constant) {
                     rho = er.constant();
                     mu = em.constant();
+                    if (porous.valid()) ev.moveTo(t, q[0], q[1]);
                 } else {
                     ev.moveTo(t, q[0], q[1]);
                     rho = ev.eval(er);
@@ -1227,9 +1314,16 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                         if (std::isfinite(b)) fy += b;
                     }
                 }
-                const double ri = rho * rhoInertia;
-                const double cx = ri * (u * ux + v * uy), cy = ri * (u * vx + v * vy);
-                const double mx = mass > 0 ? rho * (mass * u - hu) : 0.0, my = mass > 0 ? rho * (mass * v - hv) : 0.0;
+                // A porous matrix's: its capacity ρ/εp, its inertia ρ/εp², its
+                // viscosity µ/εp, its drag (µ/κ + βF |u|) u (Brinkman's).
+                double eps = 1, drag = 0, bf = 0;
+                if (!porous.at(ev, rho, mu, &eps, &drag, &bf)) a_porousOut = true;
+                const double speed = std::hypot(u, v);
+                const double ri = rho * rhoInertia / (eps * eps);
+                const double cx = ri * (u * ux + v * uy) + (drag + bf * speed) * u, cy = ri * (u * vx + v * vy) + (drag + bf * speed) * v;
+                const double rm = rho / eps;
+                mu /= eps;
+                const double mx = mass > 0 ? rm * (mass * u - hu) : 0.0, my = mass > 0 ? rm * (mass * v - hv) : 0.0;
                 const double inv = axi && r > 0 ? 1 / r : 0.0;
                 const double div = ux + vy + u * inv;
                 // A turbulent flow's viscous stress (µ + µt)(∇u + ∇uᵀ) - its
@@ -1260,11 +1354,13 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                             K[(6 + i) * 15 + 6 + j] += w * (base + ri * Ni * Nj * vy + me * (gx[i] * gx[j] + 2 * gy[i] * gy[j]));
                             continue;
                         }
-                        const double base = rho * mass * Ni * Nj + mu * (gx[i] * gx[j] + gy[i] * gy[j]) + ri * Ni * (u * gx[j] + v * gy[j]);
-                        K[i * 15 + j] += w * (base + ri * Ni * Nj * ux + mu * Ni * Nj * inv * inv);
-                        K[i * 15 + 6 + j] += w * ri * Ni * Nj * uy;
-                        K[(6 + i) * 15 + j] += w * ri * Ni * Nj * vx;
-                        K[(6 + i) * 15 + 6 + j] += w * (base + ri * Ni * Nj * vy);
+                        // (Forchheimer's βF |u| u: its slope βF (|u| I + u uᵀ/|u|).)
+                        const double nn = Ni * Nj, dd = drag + bf * speed, fu = speed > 0 ? bf / speed : 0.0;
+                        const double base = rm * mass * nn + mu * (gx[i] * gx[j] + gy[i] * gy[j]) + ri * Ni * (u * gx[j] + v * gy[j]) + dd * nn;
+                        K[i * 15 + j] += w * (base + ri * nn * ux + mu * nn * inv * inv + fu * u * u * nn);
+                        K[i * 15 + 6 + j] += w * (ri * nn * uy + fu * u * v * nn);
+                        K[(6 + i) * 15 + j] += w * (ri * nn * vx + fu * u * v * nn);
+                        K[(6 + i) * 15 + 6 + j] += w * (base + ri * nn * vy + fu * v * v * nn);
                     }
                     for (int k = 0; k < 3; ++k) {
                         const double qk = s1.n[k];
@@ -1300,6 +1396,7 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
     if (B) *B = Eigen::MatrixXd::Zero(a_neq, nf);
     if (C) *C = Eigen::MatrixXd::Zero(a_neq, nf);
     PointEvaluator ev(a_s);
+    const double porousSpeed = std::any_of(a_porous.begin(), a_porous.end(), [](const Porous& pm) { return pm.nonlinear(); }) ? speedScale() : 0;
     auto add = [&](std::size_t v, double r) {
         if (full) (*full)[v] += r;
         if (a_eq[v] >= 0) F(a_eq[v]) += r;
@@ -1335,6 +1432,19 @@ void FlowProblem::assemble(double mass, const std::vector<double>* history, doub
                 mu = ev.eval(em);
             }
             penalty = 1e8 * (std::isfinite(mu) ? mu : 1.0) / h;
+            // (A porous matrix's: its drag's too, (µ/κ + βF U) h - its
+            // pressure µUL/κ pushed a bed turned 30° through its slip walls,
+            // 18 % of it at κ 1e-12 m², nearly all at 1e-14.)
+            const Porous& pm = a_porous[std::size_t(mesh.domain[std::size_t(fe.tri)])];
+            if (pm.valid()) {
+                double xi = 0, eta = 0;
+                edgeReference(fe.tri, fe.edge, 0.5, &xi, &eta);
+                ev.moveTo(fe.tri, xi, eta);
+                double eps = 1, drag = 0, bf = 0;
+                const double rho = erho.isConstant() ? erho.constant() : ev.eval(erho);
+                pm.at(ev, rho, std::isfinite(mu) ? mu : 1.0, &eps, &drag, &bf);
+                penalty = std::max(penalty / eps, 1e8 * (drag + bf * porousSpeed) * h);
+            }
         }
         for (const auto& q : lineRule(4)) {
             QPointF x;
@@ -1554,7 +1664,10 @@ bool FlowProblem::newton(double mass, const std::vector<double>* history, double
             unknown[std::size_t(a_eq[v])] = v;
             isPressure[std::size_t(a_eq[v])] = v >= 2 * N;
         }
-    const bool linear = !a_inertia && !a_varies && std::all_of(a_fans.begin(), a_fans.end(), [](const Fan& fan) { return !fan.curve.table; });
+    // (A porous matrix's Forchheimer or Ergun drag, βF |u| u, is not linear:
+    // from rest its one step had none.)
+    const bool linear = !a_inertia && !a_varies && std::all_of(a_fans.begin(), a_fans.end(), [](const Fan& fan) { return !fan.curve.table; })
+                        && std::none_of(a_porous.begin(), a_porous.end(), [](const Porous& pm) { return pm.nonlinear(); });
     const int maxIt = linear ? 1 : std::max(1, maxIterations);
     const double tol = tolerance > 0 ? tolerance : 1e-6;
     std::vector<Eigen::Triplet<double>> trip;
@@ -1567,7 +1680,14 @@ bool FlowProblem::newton(double mass, const std::vector<double>* history, double
             return false;
         }
         fanFlows();
+        a_porousOut = false;
         assemble(mass, history, inertia, F, &trip, &B, &C, nullptr);
+        if (a_porousOut) {
+            *error = tr("%1: a porous matrix's porosity is not in (0, 1] (under 1 for a packed bed), or its permeability or particle "
+                        "diameter not more than 0, or its Forchheimer coefficient under 0, somewhere in it")
+                         .arg(a_node->name());
+            return false;
+        }
         // (Its residual gone to rounding: converged - a flow of none, a duct a
         // wall shuts, has no speed for its steps to be measured against.)
         if (it == 0) first = F.norm();
@@ -2242,7 +2362,13 @@ void FlowProblem::setGlobals()
                     val[2] = 0;
                     for (int k = 0; k < 3; ++k) val[2] += s1.n[k] * f.values[pressureAt(fe.tri, k)];
                 }
-                const double mu = em.isConstant() ? em.constant() : ev.eval(em);
+                double mu = em.isConstant() ? em.constant() : ev.eval(em);
+                {
+                    // (A porous matrix's viscosity µ/εp.)
+                    double eps = 1, drag = 0, bf = 0;
+                    a_porous[std::size_t(mesh.domain[std::size_t(fe.tri)])].at(ev, 0, mu, &eps, &drag, &bf);
+                    mu /= eps;
+                }
                 const double w = q[1] * jac * a_s.weight(x);
                 for (int comp = 0; comp < 2; ++comp) {
                     const double t = mu * (gx[comp] * nrm.x() + gy[comp] * nrm.y()) - val[2] * (comp == 0 ? nrm.x() : nrm.y());

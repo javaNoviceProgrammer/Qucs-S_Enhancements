@@ -4337,7 +4337,8 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
                 }
                 double gap = 0, change = 0, size = 0;
                 const std::vector<double>& first = u0[std::size_t(i)];
-                for (std::size_t k = 0; k < uc.size(); ++k) {
+                const std::size_t measured = std::min(uc.size(), st.problems[std::size_t(i)]->steppedValues());
+                for (std::size_t k = 0; k < measured; ++k) {
                     gap = std::max(gap, std::abs(uc[k] - pred[k]));
                     change = std::max(change, std::abs(uc[k] - first[k]));
                     size = std::max(size, std::abs(uc[k]));
