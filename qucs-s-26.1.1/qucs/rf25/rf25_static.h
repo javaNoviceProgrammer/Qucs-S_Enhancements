@@ -63,6 +63,7 @@
 
 #include <atomic>
 #include <complex>
+#include <functional>
 
 namespace qucs_s::rf25 {
 
@@ -346,7 +347,11 @@ struct ExtractControl {
         /// A layer that conducts: the line's cross-section solved again over
         /// its permittivity, for its C and G of the frequency
         /// (Extraction::PerMetre::conducting): done of all.
-        Conducting
+        Conducting,
+        /// A net that joins metals far apart in conductivity: where its
+        /// current runs across the line's cross-section, for its L and R
+        /// per metre (currentSolve2D()).
+        Current
     };
     const std::atomic_bool* stop = nullptr;
     /// Past this many cells the charge is solved compressed (nought: the
@@ -398,6 +403,9 @@ struct ExtractControl {
     std::atomic_bool* fillStop = nullptr;
     int fillStoppedAt = 0;
     std::atomic_int* filled = nullptr;
+    /// Tests: called as each step begins (at()) - to press the test's own
+    /// stop as one begins.
+    std::function<void(Step)> began;
     /// The stack's layers that end: there only inside their shapes
     /// (rf25_dielectric.h). Not stopping's or counting's, but an input the
     /// solve's callers already hand it through here.
@@ -409,6 +417,7 @@ struct ExtractControl {
         if (step != nullptr) step->store(s);
         if (done != nullptr) done->store(d);
         if (all != nullptr) all->store(a);
+        if (began) began(s);
     }
 };
 

@@ -787,8 +787,9 @@ CurrentSolve2D currentSolve2D(const QList<CurrentBox2D>& boxes, const QList<int>
         }
         return filaments;
     };
-    // (Coarser till they fit: across first, 48 to 6 cells, then up, 8 to 2
-    //  layers from either face.)
+    // (Coarser till they fit: across first, 48 cells asked, then 24, 12
+    //  and 6 - 7 at the fewest, the three at either edge and one between
+    //  them -, then up, 8 to 2 layers from either face.)
     const int most = mostFilaments > 0 ? mostFilaments : kMostCurrentFilaments;
     int mostAcross = 48, mostSteps = 8;
     QList<Filament2D> filaments = filamentsOf(mostAcross, mostSteps);
@@ -1774,6 +1775,8 @@ QString extractStepSaid(int step, int done, int all, int images)
         return tr("solving the line's cross-section again over the permittivity of the layer that conducts, %1 of %2")
             .arg(done + 1)
             .arg(all);
+    case ExtractControl::Current:
+        return tr("solving where the current runs across the line's metals, for its L and R");
     default:
         return tr("starting");
     }
@@ -3096,6 +3099,7 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                     current << CurrentBox2D{boxes.at(b).net, boxes.at(b).across, boxes.at(b).z0, boxes.at(b).z1, boxSigma.at(b)};
                 // Four a decade from 1 MHz to 1 THz, the skin resolved at
                 // the top.
+                if (control != nullptr) control->at(ExtractControl::Current);
                 QList<double> at;
                 for (int k = 0; k <= 24; ++k) at << 1e6 * std::pow(10.0, k / 4.0);
                 const CurrentSolve2D solved =
@@ -3125,6 +3129,9 @@ Extraction extractSheets(const Mesh& mesh, const QList<Conductor>& conductors, c
                                      .arg(solved.filaments)
                                      .arg(at.size());
                 }
+                // (Stopped in it: as each step, said and nothing more done -
+                //  not its L and R said to be of where its charge sits.)
+                if (stopped()) return out;
             }
             QStringList each;
             for (int p = 0; p < ns; ++p)

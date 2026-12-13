@@ -17,6 +17,7 @@
  * (at your option) any later version.
  */
 #include <QtTest>
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1076,6 +1077,42 @@ private slots:
         //  model is not taken out from under it.)
         QTRY_VERIFY_WITH_TIMEOUT(doc->model().toJson().contains("\"air over\""), 30000);
         QVERIFY(!doc->getDocChanged());
+        // Written over again while it solves - the model as it was, its
+        // cells coarser and each of 301 frequencies solved exactly (a
+        // reduced basis was most of the way through 31 in two seconds) -:
+        // left till the solve is over, the watcher's 400 ms some times
+        // over, then read.
+        QString solvable = read(from);
+        for (const auto& [was, is] : {qMakePair(QStringLiteral("\"hmax\": \"0.6\""), QStringLiteral("\"hmax\": \"1.5\"")),
+                                      qMakePair(QStringLiteral("\"hmax\": \"2.5\""), QStringLiteral("\"hmax\": \"5\"")),
+                                      qMakePair(QStringLiteral("linspace(1[GHz], 4[GHz], 31)"), QStringLiteral("linspace(1[GHz], 4[GHz], 301)")),
+                                      qMakePair(QStringLiteral("\"order\": \"1\","), QStringLiteral("\"order\": \"1\", \"sweep\": \"exact\","))}) {
+            QVERIFY2(solvable.count(was) == 1, qPrintable(was));
+            solvable.replace(was, is);
+        }
+        QVERIFY(QFile::remove(path("follows.qfem3d")));
+        QVERIFY(writeFile(path("follows.qfem3d"), solvable));
+        QVERIFY(newerThanAnySave(path("follows.qfem3d")));
+        QTRY_VERIFY_WITH_TIMEOUT(doc->model().toJson().contains("301)") && !doc->model().toJson().contains("\"air over\""), 30000);
+        QVERIFY(doc->waitForIdle(120000));
+        doc->compute();
+        QVERIFY(doc->isBusy());
+        QString again = solvable;
+        again.replace(QStringLiteral("\"label\": \"air\""), QStringLiteral("\"label\": \"air again\""));
+        QVERIFY(QFile::remove(path("follows.qfem3d")));
+        QVERIFY(writeFile(path("follows.qfem3d"), again));
+        QVERIFY(newerThanAnySave(path("follows.qfem3d")));
+        QElapsedTimer held;
+        held.start();
+        while (held.elapsed() < 2000 && doc->isBusy()) {
+            QTest::qWait(50);
+            QVERIFY2(!doc->model().toJson().contains("\"air again\""), "read from under its solve");
+        }
+        QVERIFY2(doc->isBusy(), qPrintable(doc->messages().join(" | ")));
+        doc->cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(doc->model().toJson().contains("\"air again\""), 60000);
+        QVERIFY(!doc->getDocChanged());
+        QVERIFY(doc->waitForIdle(120000));
     }
 
     // A file replaced by one dated no later than it - a backup put back,

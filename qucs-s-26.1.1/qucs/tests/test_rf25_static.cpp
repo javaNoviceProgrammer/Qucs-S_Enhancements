@@ -2021,6 +2021,15 @@ private slots:
         // (At 100 GHz the skin is 0.21 µm of the 2: some times the
         //  resistance at direct current.)
         QVERIFY2(alone.r.last().at(0).at(0) > 3 * dc, qPrintable(QString::number(alone.r.last().at(0).at(0) / dc)));
+        // Its L at 1 kHz over the ground's image: mu0/(2 pi) ln(2h/g), h its
+        // middle's height, 11 µm, and g the bar's own mean distance,
+        // 0.2235 (w + t) - and, in the log, its points' distances from its
+        // image's spread about 2h, (w^2 - t^2)/(12 (2h)^2), 0.0165: 0.4242
+        // µH/m, the double integral's 0.4239. Without the image it is far
+        // from that.
+        const double image = 2e-7 * (std::log(22e-6 / (0.2235 * 12e-6)) + 0.0165);
+        QVERIFY2(std::abs(alone.l.at(0).at(0).at(0) / image - 1) < 0.005,
+                 qPrintable(QStringLiteral("%1 against %2 H/m").arg(alone.l.at(0).at(0).at(0)).arg(image)));
         const rf::CurrentSolve2D railed =
             rf::currentSolve2D({bar(0, 0, 10e-6, sigma), bar(0, 10e-6, 12e-6, 3000)}, {0}, true, at, at.last());
         const double both = 1 / (sigma * 10e-6 * 2e-6 + 3000 * 2e-6 * 2e-6);
@@ -2158,6 +2167,29 @@ private slots:
             QVERIFY2(joined.size() == 1 && joined.first().contains(QStringLiteral("filaments at its coarsest, more than the 4 it may"))
                          && joined.first().contains(QStringLiteral("its L and R per metre are of where the charge sits")),
                      qPrintable(held.warnings.join(" | ")));
+        }
+        // Stopped as its current solve begins: stopped there, and said so,
+        // as at any step - not its L and R said to be of where its charge
+        // sits, nor solved to the end.
+        {
+            rf::MeshSettings how;
+            how.maximum = 20e-6;
+            how.cellsAcross = 4;
+            std::atomic_bool stop{false};
+            QList<rf::ExtractControl::Step> steps;
+            rf::ExtractControl pressed;
+            pressed.stop = &stop;
+            pressed.began = [&](rf::ExtractControl::Step s) {
+                steps << s;
+                if (s == rf::ExtractControl::Current) stop = true;
+            };
+            const rf::Extraction cut = rf::extract(rf::meshOf(railed, how, rf::Stack(), 0), railed, stack, 1e-6, marks, &pressed);
+            QVERIFY2(steps.contains(rf::ExtractControl::Current) && steps.last() == rf::ExtractControl::Current,
+                     qPrintable(QString::number(steps.size())));
+            QVERIFY2(cut.problems.contains(QStringLiteral("Stopped.")) && cut.perMetre.currentAt.isEmpty(),
+                     qPrintable(cut.problems.join(" | ") + QStringLiteral(" / ") + cut.lines.join(" | ")));
+            QVERIFY2(!says(cut.warnings, "joins metals of"), qPrintable(cut.warnings.join(" | ")));
+            QVERIFY(rf::extractStepSaid(rf::ExtractControl::Current, 0, 0, 0).contains(QStringLiteral("where the current runs")));
         }
         // Kept with the solution, and read back as solved.
         QTemporaryDir dir;
