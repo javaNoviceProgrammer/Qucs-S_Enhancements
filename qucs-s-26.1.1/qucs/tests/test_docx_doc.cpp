@@ -269,6 +269,12 @@ std::shared_ptr<docx::Document> readDocx(const QByteArray& bytes, QString* error
     return docx::Document::read(bytes, error);
 }
 
+/// An equation's run (m:r) of \a text.
+QByteArray mr(const char* text)
+{
+    return "<m:r><m:t>" + QByteArray(text) + "</m:t></m:r>";
+}
+
 /// The first word of page \a page whose text is \a text: where it is.
 QRectF wordAt(const docx::Document& d, int page, const QString& text)
 {
@@ -755,6 +761,213 @@ private slots:
         QVERIFY2(said.contains("A1 B1 C2") && said.count("Note two.") == 1 && inOrder(said, {"1 Note two.", "2 Note three."}), qPrintable(said));
     }
 
+    // Equations (OMML) written as TeX, structure by structure: the page's
+    // text gives each between dollars.
+    void equationsAsTex_data()
+    {
+        QTest::addColumn<QByteArray>("omml");   // in an m:oMath
+        QTest::addColumn<QString>("tex");
+        const QByteArray upright = "<m:rPr><m:sty m:val=\"p\"/></m:rPr>";
+        QTest::newRow("fraction, root, subscript")
+            << QByteArray("<m:sSub><m:e>" + mr("f") + "</m:e><m:sub>" + mr("r") + "</m:sub></m:sSub>" + mr("=") + "<m:f><m:num>" + mr("1") + "</m:num><m:den>"
+                          + mr("2π") + "<m:rad><m:radPr><m:degHide m:val=\"1\"/></m:radPr><m:deg>" + mr("9") + "</m:deg><m:e>" + mr("LC") + "</m:e></m:rad></m:den></m:f>")
+            << QStringLiteral("f_r=\\frac{1}{2π\\sqrt{LC}}");
+        QTest::newRow("root of a degree, scripts")
+            << QByteArray("<m:rad><m:deg>" + mr("3") + "</m:deg><m:e><m:sSubSup><m:e>" + mr("x") + "</m:e><m:sub>" + mr("1") + "</m:sub><m:sup>" + mr("2")
+                          + "</m:sup></m:sSubSup>" + mr("+") + "<m:sSup><m:e>" + mr("y") + "</m:e><m:sup>" + mr("3") + "</m:sup></m:sSup></m:e></m:rad>")
+            << QStringLiteral("\\sqrt[{3}]{x_1^2+y^3}");
+        QTest::newRow("sum") << QByteArray("<m:nary><m:naryPr><m:chr m:val=\"∑\"/></m:naryPr><m:sub>" + mr("n=0") + "</m:sub><m:sup>" + mr("N-1")
+                                           + "</m:sup><m:e>" + mr("x") + "</m:e></m:nary>")
+                             << QStringLiteral("\\sum_{n=0}^{N-1}{x}");
+        QTest::newRow("integral, no limit above")
+            << QByteArray("<m:nary><m:naryPr><m:supHide m:val=\"1\"/></m:naryPr><m:sub>" + mr("0") + "</m:sub><m:sup/><m:e>" + mr("f") + "</m:e></m:nary>")
+            << QStringLiteral("\\int_{0}{f}");
+        QTest::newRow("matrix in brackets")
+            << QByteArray("<m:d><m:dPr><m:begChr m:val=\"[\"/><m:endChr m:val=\"]\"/></m:dPr><m:e><m:m><m:mr><m:e>" + mr("1") + "</m:e><m:e>" + mr("0")
+                          + "</m:e></m:mr><m:mr><m:e>" + mr("0") + "</m:e><m:e>" + mr("-1") + "</m:e></m:mr></m:m></m:e></m:d>")
+            << QStringLiteral("\\left[\\begin{matrix}1 & 0 \\\\ 0 & -1\\end{matrix}\\right]");
+        QTest::newRow("cases") << QByteArray("<m:d><m:dPr><m:begChr m:val=\"{\"/><m:endChr m:val=\"\"/></m:dPr><m:e><m:eqArr><m:e>" + mr("1,&amp;t≥0")
+                                             + "</m:e><m:e>" + mr("0,&amp;t&lt;0") + "</m:e></m:eqArr></m:e></m:d>")
+                               << QStringLiteral("\\begin{cases}1,&t≥0 \\\\ 0,&t<0\\end{cases}");
+        QTest::newRow("delimiters of two") << QByteArray("<m:d><m:e>" + mr("a") + "</m:e><m:e>" + mr("b") + "</m:e></m:d>")
+                                           << QStringLiteral("\\left(a \\middle| b\\right)");
+        QTest::newRow("aligned lines") << QByteArray("<m:eqArr><m:e>" + mr("x&amp;=1") + "</m:e><m:e>" + mr("y&amp;=2") + "</m:e></m:eqArr>")
+                                       << QStringLiteral("\\begin{aligned}x&=1 \\\\ y&=2\\end{aligned}");
+        QTest::newRow("accents") << QByteArray("<m:acc><m:e>" + mr("x") + "</m:e></m:acc>" + mr("+") + "<m:acc><m:accPr><m:chr m:val=\"̄\"/></m:accPr><m:e>" + mr("y")
+                                               + "</m:e></m:acc>")
+                                 << QStringLiteral("\\hat{x}+\\bar{y}");
+        QTest::newRow("limit") << QByteArray("<m:func><m:fName><m:limLow><m:e><m:r>" + upright + "<m:t>lim</m:t></m:r></m:e><m:lim>" + mr("n→∞")
+                                             + "</m:lim></m:limLow></m:fName><m:e>" + mr("a") + "</m:e></m:func>")
+                               << QStringLiteral("\\lim\\limits_{n→∞}{a}");
+        QTest::newRow("function") << QByteArray("<m:func><m:fName><m:r>" + upright + "<m:t>sin</m:t></m:r></m:fName><m:e>" + mr("x") + "</m:e></m:func>")
+                                  << QStringLiteral("\\sin {x}");
+        QTest::newRow("brace with its label")
+            << QByteArray("<m:limLow><m:e><m:groupChr><m:e>" + mr("a+…+a") + "</m:e></m:groupChr></m:e><m:lim><m:r><m:rPr><m:nor/></m:rPr><m:t>k times</m:t></m:r></m:lim></m:limLow>")
+            << QStringLiteral("\\underbrace{a+\\dots +a}_{\\text{k times}}");
+        QTest::newRow("scripts before, a box")
+            << QByteArray("<m:sPre><m:sub>" + mr("6") + "</m:sub><m:sup>" + mr("14") + "</m:sup><m:e><m:r>" + upright + "<m:t>C</m:t></m:r></m:e></m:sPre>" + mr(",")
+                          + "<m:borderBox><m:e>" + mr("E=m") + "<m:sSup><m:e>" + mr("c") + "</m:e><m:sup>" + mr("2") + "</m:sup></m:sSup></m:e></m:borderBox>")
+            << QStringLiteral("{}_6^{14}{\\mathrm{C}},\\boxed{E=mc^2}");
+        QTest::newRow("fractions written in a line, bars")
+            << QByteArray("<m:f><m:fPr><m:type m:val=\"lin\"/></m:fPr><m:num>" + mr("L") + "</m:num><m:den>" + mr("C") + "</m:den></m:f>" + "<m:bar><m:e>" + mr("z")
+                          + "</m:e></m:bar><m:bar><m:barPr><m:pos m:val=\"top\"/></m:barPr><m:e>" + mr("w") + "</m:e></m:bar>")
+            << QStringLiteral("L/C\\underline{z}\\overline{w}");
+        QTest::newRow("Greek, alphabets, TeX's own characters")
+            << QByteArray(mr("Φ=Δt") + "<m:r><m:rPr><m:scr m:val=\"double-struck\"/><m:sty m:val=\"p\"/></m:rPr><m:t>R</m:t></m:r>" + mr("a_b {c} 50% &amp; $"))
+            << QStringLiteral("\\Phi =\\Delta t\\mathbb{R}a\\_b\\ \\{c\\}\\ 50\\%\\ \\&\\ \\$");
+        QTest::newRow("braces, fractions skewed and of no bar")
+            << QByteArray("<m:d><m:dPr><m:begChr m:val=\"{\"/><m:endChr m:val=\"}\"/></m:dPr><m:e>" + mr("a") + "</m:e></m:d>"
+                          + "<m:f><m:fPr><m:type m:val=\"skw\"/></m:fPr><m:num>" + mr("1") + "</m:num><m:den>" + mr("2") + "</m:den></m:f>"
+                          + "<m:f><m:fPr><m:type m:val=\"noBar\"/></m:fPr><m:num>" + mr("n") + "</m:num><m:den>" + mr("k") + "</m:den></m:f>")
+            << QStringLiteral("\\left\\{a\\right\\}{}^{1}\\!/\\!{}_{2}{{n} \\atop {k}}");
+        QTest::newRow("wide accent, a limit over, a phantom")
+            << QByteArray("<m:acc><m:e>" + mr("xy") + "</m:e></m:acc><m:limUpp><m:e>" + mr("=") + "</m:e><m:lim>" + mr("def") + "</m:lim></m:limUpp>"
+                          + "<m:phant><m:phantPr><m:show m:val=\"0\"/></m:phantPr><m:e>" + mr("q") + "</m:e></m:phant>")
+            << QStringLiteral("\\widehat{xy}\\overset{def}{=}\\phantom{q}");
+        QTest::newRow("not known: its text") << QByteArray("<m:unknownThing>" + mr("q") + "</m:unknownThing>") << QStringLiteral("q");
+    }
+    void equationsAsTex()
+    {
+        QFETCH(QByteArray, omml);
+        QFETCH(QString, tex);
+        Docx d;
+        d.body = para(run("Where ") + "<m:oMath>" + omml + "</m:oMath>" + run(" holds."));
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        const QString text = doc->pageText(0).trimmed();
+        QCOMPARE(text, QStringLiteral("Where $") + tex + QStringLiteral("$ holds."));
+        QVERIFY2(doc->notShown().filter(QStringLiteral("equation")).isEmpty(), qPrintable(doc->notShown().join(QLatin1Char(' '))));
+        QVERIFY(!doc->find(tex.left(4)).isEmpty());
+    }
+
+    // Equations drawn as TeX draws them: one on a line of its own centred,
+    // in display style (a sum's limits over and under it, a fraction
+    // taller than a line); one in a line of text, between its words;
+    // sharp when the page is drawn large; in a header with fields too.
+    void equationsTypeset()
+    {
+        const QByteArray sum = "<m:nary><m:naryPr><m:chr m:val=\"∑\"/></m:naryPr><m:sub>" + mr("n=0") + "</m:sub><m:sup>" + mr("N") + "</m:sup><m:e>"
+                               + "<m:f><m:num>" + mr("1") + "</m:num><m:den>" + mr("n") + "</m:den></m:f></m:e></m:nary>";
+        const QByteArray inline_ = "<m:sSub><m:e>" + mr("Z") + "</m:e><m:sub>" + mr("0") + "</m:sub></m:sSub>" + mr("=")
+                                   + "<m:rad><m:radPr><m:degHide m:val=\"1\"/></m:radPr><m:deg/><m:e>" + mr("L/C") + "</m:e></m:rad>";
+        Docx d;
+        d.body = para("Before") + "<w:p><m:oMathPara><m:oMath>" + sum + "</m:oMath></m:oMathPara></w:p>" + para(run("where ") + "<m:oMath>" + inline_ + "</m:oMath>" + run(" is"))
+                 + "<w:p><m:oMathPara><m:oMathParaPr><m:jc m:val=\"left\"/></m:oMathParaPr><m:oMath>" + mr("y=1") + "</m:oMath></m:oMathPara></w:p>" + para("After");
+        d.lastSection = sectPr(612, 792, 72, "<w:headerReference w:type=\"default\" r:id=\"rIdH1\"/>");
+        d.rels = rel("rIdH1", "header", "header1.xml");
+        d.extra << zip::Entry{QStringLiteral("word/header1.xml"),
+                              headerPart("hdr", para(run("P") + "<w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple>" + "<m:oMath>" + mr("WWWWWWWW")
+                                                     + "</m:oMath>"))};
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        QVERIFY2(doc->notShown().filter(QStringLiteral("equation")).isEmpty(), qPrintable(doc->notShown().join(QLatin1Char(' '))));
+        const QString display = QStringLiteral("$$\\sum\\limits_{n=0}^{N}{\\frac{1}{n}}$$");
+        const QString text = doc->pageText(0);
+        QVERIFY2(text.contains(QStringLiteral("where $Z_0=\\sqrt{L/C}$ is")) && text.contains(display + QLatin1Char('\n')), qPrintable(text));
+        const QRectF before = wordAt(*doc, 0, QStringLiteral("Before"));
+        const QRectF shown = wordAt(*doc, 0, display);
+        // Centred; its limits over and under, the fraction: far taller
+        // than a line.
+        QVERIFY2(std::abs(shown.center().x() - 306) < 2 && shown.width() > 10, qPrintable(QStringLiteral("%1 %2").arg(shown.center().x()).arg(shown.width())));
+        QVERIFY2(shown.height() > 2.2 * before.height() && shown.top() >= before.bottom() - 0.5,
+                 qPrintable(QStringLiteral("%1 against %2").arg(shown.height()).arg(before.height())));
+        // One its paragraph's equations' properties put on the left.
+        QVERIFY2(std::abs(wordAt(*doc, 0, QStringLiteral("$$y=1$$")).left() - 72) < 2, qPrintable(QString::number(wordAt(*doc, 0, QStringLiteral("$$y=1$$")).left())));
+        const QRectF where = wordAt(*doc, 0, QStringLiteral("where")), is = wordAt(*doc, 0, QStringLiteral("is"));
+        const QRectF z = wordAt(*doc, 0, QStringLiteral("$Z_0=\\sqrt{L/C}$"));
+        QVERIFY2(z.left() >= where.right() && is.left() >= z.right() && z.width() > 30, qPrintable(QStringLiteral("%1 %2 %3").arg(where.right()).arg(z.left()).arg(is.left())));
+        const QImage page = doc->render(0, 2.0);
+        // Drawn as large as it was measured: its ink within its place in
+        // the line (typeset larger, over the lines above and below).
+        int inkTop = 9999, inkBottom = -1;
+        for (int y = qRound(before.bottom() * 2) + 1; y < qRound(where.top() * 2) - 1; ++y)
+            if (inked(page, QRect(qRound(shown.left() * 2), y, qRound(shown.width() * 2), 1)) > 0) {
+                inkTop = std::min(inkTop, y);
+                inkBottom = std::max(inkBottom, y);
+            }
+        QVERIFY2(inkTop >= shown.top() * 2 - 1 && inkBottom <= shown.bottom() * 2 + 1,
+                 qPrintable(QStringLiteral("ink %1 to %2, its place %3 to %4").arg(inkTop / 2.0).arg(inkBottom / 2.0).arg(shown.top()).arg(shown.bottom())));
+        // Drawn: ink where each is, a line of text's worth and more for
+        // the sum.
+        const auto at2 = [](const QRectF& r) { return QRectF(r.topLeft() * 2, r.size() * 2).toAlignedRect(); };
+        QVERIFY2(inked(page, at2(shown)) > 400, qPrintable(QString::number(inked(page, at2(shown)))));
+        QVERIFY2(inked(page, at2(z)) > 150, qPrintable(QString::number(inked(page, at2(z)))));
+        // Drawn 12 times larger: typeset at that size, its edges sharp (an
+        // image drawn larger blurs them: grey all along).
+        const QImage large = doc->render(0, 12.0, QRectF(z.topLeft() * 12, z.size() * 12).toAlignedRect());
+        int ink = 0, grey = 0;
+        for (int y = 0; y < large.height(); ++y)
+            for (int x = 0; x < large.width(); ++x) {
+                const int g = qGray(large.pixel(x, y));
+                ink += g < 128 ? 1 : 0;
+                grey += g >= 40 && g <= 215 ? 1 : 0;
+            }
+        QVERIFY2(ink > 2000 && grey < ink / 2, qPrintable(QStringLiteral("%1 dark, %2 grey").arg(ink).arg(grey)));
+        // Deep in its subscripts, on the line's baseline: its x on the
+        // text's.
+        Docx deep;
+        const QByteArray subs = "<m:sSub><m:e>" + mr("x") + "</m:e><m:sub><m:sSub><m:e>" + mr("i") + "</m:e><m:sub><m:sSub><m:e>" + mr("j") + "</m:e><m:sub><m:sSub><m:e>"
+                                + mr("k") + "</m:e><m:sub>" + mr("l") + "</m:sub></m:sSub></m:sub></m:sSub></m:sub></m:sSub>";
+        deep.body = para(run("x ") + "<m:oMath>" + subs + "</m:oMath>");
+        const auto low = readDocx(deep.build());
+        QVERIFY(low != nullptr);
+        const QRectF tx = wordAt(*low, 0, QStringLiteral("x")), mx = wordAt(*low, 0, QStringLiteral("$x_{i_{j_{k_l}}}$"));
+        QVERIFY(!tx.isEmpty() && !mx.isEmpty());
+        const QImage lowPage = low->render(0, 4.0);
+        const auto lowestInk = [&lowPage](qreal left, qreal right, qreal top, qreal bottom) {
+            for (int y = qRound(bottom * 4); y >= qRound(top * 4); --y)
+                if (inked(lowPage, QRect(qRound(left * 4), y, std::max(1, qRound((right - left) * 4)), 1)) > 0) return y / 4.0;
+            return -1.0;
+        };
+        const qreal textBase = lowestInk(tx.left(), tx.right(), tx.top(), tx.bottom());
+        const qreal mathBase = lowestInk(mx.left(), mx.left() + 3, mx.top(), mx.bottom());
+        QVERIFY2(textBase > 0 && std::abs(textBase - mathBase) < 1.5, qPrintable(QStringLiteral("text %1, equation %2").arg(textBase).arg(mathBase)));
+        // A fraction of fractions on a line of its own larger than in a line
+        // of text, as Word sets them.
+        Docx sizes;
+        const QByteArray half = "<m:f><m:num>" + mr("1") + "</m:num><m:den>" + mr("2") + "</m:den></m:f>";
+        const QByteArray nested = "<m:oMath><m:f><m:num>" + half + "</m:num><m:den>" + half + "</m:den></m:f></m:oMath>";
+        sizes.body = "<w:p><m:oMathPara>" + nested + "</m:oMathPara></w:p>" + para(run("a ") + nested);
+        const auto sized = readDocx(sizes.build());
+        QVERIFY(sized != nullptr);
+        const QString tex = QStringLiteral("\\frac{\\frac{1}{2}}{\\frac{1}{2}}");
+        const QRectF big = wordAt(*sized, 0, QStringLiteral("$$") + tex + QStringLiteral("$$")), small = wordAt(*sized, 0, QLatin1Char('$') + tex + QLatin1Char('$'));
+        QVERIFY2(big.height() > 1.25 * small.height() && big.width() > 1.15 * small.width(),
+                 qPrintable(QStringLiteral("%1 x %2 against %3 x %4").arg(big.width()).arg(big.height()).arg(small.width()).arg(small.height())));
+        // The header's equation after its page's number.
+        const QRect head(72 * 2, 36 * 2, 468 * 2, 30 * 2);
+        int right = 0;
+        for (int x = head.left(); x <= head.right(); ++x)
+            if (inked(page, QRect(x, head.top(), 1, head.height())) > 0) right = x;
+        QVERIFY2(right > (72 + 60) * 2, qPrintable(QString::number(right / 2.0)));
+    }
+
+    // Equations by the thousand read in time; past 5000, and one too long
+    // to typeset, their text - and said.
+    void equationsHeld()
+    {
+        Docx d;
+        const QByteArray frac = "<m:oMath><m:f><m:num>" + mr("a") + "</m:num><m:den>" + mr("b") + "</m:den></m:f></m:oMath>";
+        QByteArray longOne;
+        for (int i = 0; i < 2500; ++i) longOne += mr("x+y+z+");
+        d.body = para("<m:oMath>" + longOne + "</m:oMath>");
+        for (int i = 0; i < 1001; ++i) d.body += para(frac + frac + frac + frac + frac);
+        QElapsedTimer clock;
+        clock.start();
+        const auto doc = readDocx(d.build());
+        QVERIFY(doc != nullptr);
+        QVERIFY2(clock.elapsed() < (sanitized() ? 60000 : 8000), qPrintable(QString::number(clock.elapsed())));
+        const QString said = doc->notShown().join(QLatin1Char(' '));
+        QVERIFY2(said.contains(QStringLiteral("equations past 5000")) && said.contains(QStringLiteral("too long")), qPrintable(said));
+        // The five fractions past 5000 as their text, "ab"; the long one's.
+        int asText = 0;
+        for (const auto& [page, n] : doc->find(QStringLiteral("ab"))) asText += n;
+        QCOMPARE(asText, 5);
+        const QString first = doc->pageText(0);
+        QVERIFY2(first.startsWith(QStringLiteral("x+y+z+x+y")) && !first.left(1000).contains(QLatin1Char('$')), qPrintable(first.left(200)));
+        QVERIFY(!doc->render(doc->pageCount() - 1, 1.0).isNull());
+    }
+
     // Page breaks, sections of their own page size and margins, a page full
     // going on to the next.
     void pagesAndSections()
@@ -893,14 +1106,15 @@ private slots:
     }
 
     // What is not read as Word draws it falls back to its text: text
-    // boxes, equations, content controls, fields' results, footnotes.
+    // boxes, content controls, fields' results, footnotes; an equation, its
+    // TeX.
     void whatIsNotDrawnFallsBackToItsText()
     {
         Docx d;
         d.body = para(run("Before the box.")
                       + "<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing/></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>"
                         "<w:txbxContent>" + para("Text in a box.") + "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>")
-                 + para(run("E = ") + "<m:oMath><m:r><m:t>mc</m:t></m:r><m:sSup><m:e><m:r><m:t>2</m:t></m:r></m:e></m:sSup></m:oMath>")
+                 + para(run("E = ") + "<m:oMath><m:r><m:t>m</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>")
                  + "<w:sdt><w:sdtPr/><w:sdtContent>" + para("Inside a control.") + "</w:sdtContent></w:sdt>"
                  + para(run("Date: ") + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> DATE </w:instrText></w:r>"
                         "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1 May</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>")
@@ -913,11 +1127,11 @@ private slots:
         const auto doc = readDocx(d.build());
         QVERIFY(doc != nullptr);
         const QString text = doc->pageText(0);
-        for (const char* t : {"Text in a box.", "E = mc2", "Inside a control.", "Date: 1 May", "Noted1 here.", "The note's text.", "Odd text.", "Kept added"})
+        for (const char* t : {"Text in a box.", "E = $mc^2$", "Inside a control.", "Date: 1 May", "Noted1 here.", "The note's text.", "Odd text.", "Kept added"})
             QVERIFY2(text.contains(QLatin1String(t)), qPrintable(QLatin1String(t) + QLatin1String(" in ") + text));
         QVERIFY(!text.contains("DATE") && !text.contains("Gone"));
         const QString said = doc->notShown().join(QLatin1Char('\n'));
-        QVERIFY2(said.contains("text boxes") && said.contains("equations") && said.contains("footnotes"), qPrintable(said));
+        QVERIFY2(said.contains("text boxes") && !said.contains("equations") && said.contains("footnotes"), qPrintable(said));
     }
 
     // What a malformed file says - numbers out of all reason, references

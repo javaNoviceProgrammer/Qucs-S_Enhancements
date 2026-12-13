@@ -22,13 +22,16 @@
  */
 
 #include "docx.h"
+#include "mathtypeset.h"
 #include "zipfile.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
+#include <QCache>
 #include <QFileInfo>
 #include <QHash>
 #include <QImageReader>
+#include <QMutex>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QTextBlock>
@@ -102,6 +105,10 @@ constexpr int kMaxPictureSide = 4096;
 constexpr qint64 kPictureBudget = 512ll * 1024 * 1024;
 // A text box in a text box no deeper than this.
 constexpr int kMaxBoxDepth = 4;
+// Equations typeset in one document, and the TeX of one: past them, the
+// equation's text.
+constexpr int kMaxEquations = 5'000;
+constexpr qsizetype kMaxEquationTex = 20'000;
 // What a page drawn in one image may hold, pixels.
 constexpr qint64 kMaxRenderPixels = 120'000'000;
 
@@ -870,6 +877,424 @@ struct Section {
     int firstNumber = 1;   // its first page's number, as shown
 };
 
+// ---------------------------------------------------------------------------
+// Equations: Word's (OMML) written as TeX, typeset as the app's other math.
+
+/// OMML's elements, written as TeX: what each structure is (a fraction, a
+/// root, scripts, a sum's limits, delimiters, a matrix, aligned lines,
+/// accents), the runs' text as it is (letters italic, a run Word sets
+/// upright in \mathrm, normal text in \text). What is not known, its
+/// text, so nothing is lost.
+class OmmlTex
+{
+public:
+    /// \a display: limits over and under a sum, as Word sets them in an
+    /// equation on its own line (beside it, in a line of text).
+    explicit OmmlTex(bool display) : a_display(display) {}
+
+    QString of(const Node* n) { return kids(n, 0, false); }
+    /// It was more than kMaxEquationTex: cut.
+    bool tooLong() const { return a_used > kMaxEquationTex; }
+
+private:
+    bool a_display;
+    qsizetype a_used = 0;
+
+    /// \a tex as one argument: braces where it is more than a character.
+    static QString braced(const QString& tex)
+    {
+        if (tex.size() == 1 && (tex.at(0).isLetterOrNumber())) return tex;
+        return QLatin1Char('{') + tex + QLatin1Char('}');
+    }
+    QString arg(const Node* n, QStringView name, int depth, bool align = false)
+    {
+        const Node* k = n->child(name);
+        return k != nullptr ? kids(k, depth + 1, align) : QString();
+    }
+    /// A property of \a n's \a pr: its m:val, else \a fallback (also where
+    /// the property is there with no value: an empty one, "none").
+    static QString prop(const Node* n, QStringView pr, QStringView name, const QString& fallback)
+    {
+        const Node* p = n->child(pr);
+        const Node* v = p != nullptr ? p->child(name) : nullptr;
+        if (v == nullptr) return fallback;
+        return v->attr(u"val", QString());
+    }
+    static bool flag(const Node* n, QStringView pr, QStringView name)
+    {
+        const Node* p = n->child(pr);
+        const Node* v = p != nullptr ? p->child(name) : nullptr;
+        return v != nullptr && v->on();
+    }
+
+    QString kids(const Node* n, int depth, bool align)
+    {
+        QString out;
+        for (const auto& k : n->kids) {
+            if (tooLong()) break;
+            out += element(k.get(), depth, align);
+        }
+        return out;
+    }
+
+    QString element(const Node* n, int depth, bool align)
+    {
+        if (depth > int(kMaxXmlDepth) || tooLong()) return {};
+        a_used += 8;
+        const QString& name = n->name;
+        if (name.endsWith(QLatin1String("Pr"))) return {};   // properties (m:fPr, m:ctrlPr, w:rPr, ...)
+        if (name == QLatin1String("r")) return run(n, align);
+        if (name == QLatin1String("t")) return text(n->text, QString(), false, QString(), align);
+        if (name == QLatin1String("f")) {
+            const QString type = prop(n, u"fPr", u"type", QStringLiteral("bar"));
+            const QString num = arg(n, u"num", depth), den = arg(n, u"den", depth);
+            if (type == QLatin1String("lin")) return braced(num) + QLatin1Char('/') + braced(den);
+            if (type == QLatin1String("skw")) return QStringLiteral("{}^{") + num + QStringLiteral("}\\!/\\!{}_{") + den + QLatin1Char('}');
+            if (type == QLatin1String("noBar")) return QStringLiteral("{{") + num + QStringLiteral("} \\atop {") + den + QStringLiteral("}}");
+            return QStringLiteral("\\frac{") + num + QStringLiteral("}{") + den + QLatin1Char('}');
+        }
+        if (name == QLatin1String("sSub")) return braced(arg(n, u"e", depth)) + QLatin1Char('_') + braced(arg(n, u"sub", depth));
+        if (name == QLatin1String("sSup")) return braced(arg(n, u"e", depth)) + QLatin1Char('^') + braced(arg(n, u"sup", depth));
+        if (name == QLatin1String("sSubSup"))
+            return braced(arg(n, u"e", depth)) + QLatin1Char('_') + braced(arg(n, u"sub", depth)) + QLatin1Char('^') + braced(arg(n, u"sup", depth));
+        if (name == QLatin1String("sPre"))
+            return QStringLiteral("{}_") + braced(arg(n, u"sub", depth)) + QLatin1Char('^') + braced(arg(n, u"sup", depth)) + braced(arg(n, u"e", depth));
+        if (name == QLatin1String("rad")) {
+            const QString deg = flag(n, u"radPr", u"degHide") ? QString() : arg(n, u"deg", depth);
+            return QStringLiteral("\\sqrt") + (deg.isEmpty() ? QString() : QStringLiteral("[{") + deg + QStringLiteral("}]")) + QLatin1Char('{')
+                   + arg(n, u"e", depth) + QLatin1Char('}');
+        }
+        if (name == QLatin1String("nary")) return nary(n, depth);
+        if (name == QLatin1String("d")) return delimited(n, depth);
+        if (name == QLatin1String("m")) {
+            QStringList rows;
+            for (const Node* mr : n->children(u"mr")) {
+                QStringList cells;
+                for (const Node* e : mr->children(u"e")) cells << kids(e, depth + 1, false);
+                rows << cells.join(QStringLiteral(" & "));
+            }
+            return QStringLiteral("\\begin{matrix}") + rows.join(QStringLiteral(" \\\\ ")) + QStringLiteral("\\end{matrix}");
+        }
+        if (name == QLatin1String("eqArr")) {
+            QStringList rows;
+            bool aligned = false;
+            for (const Node* e : n->children(u"e")) {
+                rows << kids(e, depth + 1, true);
+                aligned = aligned || rows.last().contains(QLatin1Char('&'));
+            }
+            const QString env = aligned ? QStringLiteral("aligned") : QStringLiteral("gathered");
+            return QStringLiteral("\\begin{") + env + QLatin1Char('}') + rows.join(QStringLiteral(" \\\\ ")) + QStringLiteral("\\end{") + env + QLatin1Char('}');
+        }
+        if (name == QLatin1String("func")) {
+            const Node* fName = n->child(u"fName");
+            QString f;
+            const QString plain = fName != nullptr ? fName->allText().trimmed() : QString();
+            static const QStringList known = {"sin",  "cos", "tan", "cot",  "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "coth",
+                                              "log",  "ln",  "lg",  "exp",  "det", "dim", "gcd",    "deg",    "hom",    "ker",  "lim",  "max",  "min",
+                                              "sup",  "inf", "Pr",  "arg"};
+            const bool letters = !plain.isEmpty() && std::all_of(plain.cbegin(), plain.cend(), [](QChar c) { return c.isLetter(); });
+            if (letters && fName->descendant(u"limLow") == nullptr && fName->descendant(u"limUpp") == nullptr)
+                f = known.contains(plain) ? QLatin1Char('\\') + plain + QLatin1Char(' ') : QStringLiteral("\\operatorname{") + plain + QLatin1Char('}');
+            else if (fName != nullptr) f = kids(fName, depth + 1, false);
+            return f + QLatin1Char('{') + arg(n, u"e", depth) + QLatin1Char('}');
+        }
+        if (name == QLatin1String("limLow") || name == QLatin1String("limUpp")) {
+            const bool low = name == QLatin1String("limLow");
+            const Node* e = n->child(u"e");
+            const QString lim = arg(n, u"lim", depth);
+            const QString plain = e != nullptr ? e->allText().trimmed() : QString();
+            static const QStringList limits = {"lim", "max", "min", "sup", "inf", "liminf", "limsup"};
+            if (low && limits.contains(plain) && e->descendant(u"groupChr") == nullptr)
+                return QLatin1Char('\\') + plain + QStringLiteral("\\limits_{") + lim + QLatin1Char('}');
+            // A brace with its label: the label under (over) the brace.
+            if (e != nullptr && e->kids.size() == 1 && e->kids.front()->name == QLatin1String("groupChr")) {
+                const QString group = element(e->kids.front().get(), depth + 1, false);
+                if (group.startsWith(low ? QLatin1String("\\underbrace") : QLatin1String("\\overbrace")))
+                    return group + (low ? QStringLiteral("_{") : QStringLiteral("^{")) + lim + QLatin1Char('}');
+            }
+            return (low ? QStringLiteral("\\underset{") : QStringLiteral("\\overset{")) + lim + QStringLiteral("}{") + (e != nullptr ? kids(e, depth + 1, false) : QString())
+                   + QLatin1Char('}');
+        }
+        if (name == QLatin1String("acc")) {
+            const QString chr = prop(n, u"accPr", u"chr", QString(QChar(0x0302)));
+            const char16_t c = chr.isEmpty() ? char16_t(0x0302) : chr.at(0).unicode();
+            const QString e = arg(n, u"e", depth);
+            const bool wide = e.size() > 1;
+            QString accent;
+            switch (c) {
+            case 0x0303: case 0x02DC: case 0x007E: accent = wide ? QStringLiteral("widetilde") : QStringLiteral("tilde"); break;
+            case 0x0304: case 0x0305: case 0x00AF: accent = wide ? QStringLiteral("overline") : QStringLiteral("bar"); break;
+            case 0x0307: case 0x02D9: accent = QStringLiteral("dot"); break;
+            case 0x0308: case 0x00A8: accent = QStringLiteral("ddot"); break;
+            case 0x20DB: accent = QStringLiteral("dddot"); break;
+            case 0x20D7: case 0x20D1: accent = wide ? QStringLiteral("overrightarrow") : QStringLiteral("vec"); break;
+            case 0x20D6: case 0x20D0: accent = QStringLiteral("overleftarrow"); break;
+            case 0x20E1: accent = QStringLiteral("overleftrightarrow"); break;
+            case 0x030C: case 0x02C7: accent = QStringLiteral("check"); break;
+            case 0x0306: case 0x02D8: accent = QStringLiteral("breve"); break;
+            case 0x0301: case 0x00B4: accent = QStringLiteral("acute"); break;
+            case 0x0300: case 0x0060: accent = QStringLiteral("grave"); break;
+            case 0x030A: case 0x02DA: accent = QStringLiteral("mathring"); break;
+            default: accent = wide ? QStringLiteral("widehat") : QStringLiteral("hat"); break;
+            }
+            return QLatin1Char('\\') + accent + QLatin1Char('{') + e + QLatin1Char('}');
+        }
+        if (name == QLatin1String("bar")) {
+            // (ECMA-376: with no position given, under.)
+            const bool top = prop(n, u"barPr", u"pos", QStringLiteral("bot")) == QLatin1String("top");
+            return (top ? QStringLiteral("\\overline{") : QStringLiteral("\\underline{")) + arg(n, u"e", depth) + QLatin1Char('}');
+        }
+        if (name == QLatin1String("groupChr")) {
+            const QString chr = prop(n, u"groupChrPr", u"chr", QString(QChar(0x23DF)));
+            const bool top = prop(n, u"groupChrPr", u"pos", QStringLiteral("bot")) == QLatin1String("top");
+            const QString e = arg(n, u"e", depth);
+            if (chr == QString(QChar(0x23DF))) return QStringLiteral("\\underbrace{") + e + QLatin1Char('}');
+            if (chr == QString(QChar(0x23DE))) return QStringLiteral("\\overbrace{") + e + QLatin1Char('}');
+            return (top ? QStringLiteral("\\overset{") : QStringLiteral("\\underset{")) + text(chr, QString(), false, QString(), false) + QStringLiteral("}{") + e
+                   + QLatin1Char('}');
+        }
+        if (name == QLatin1String("borderBox")) return QStringLiteral("\\boxed{") + arg(n, u"e", depth) + QLatin1Char('}');
+        if (name == QLatin1String("box")) return QLatin1Char('{') + arg(n, u"e", depth) + QLatin1Char('}');
+        if (name == QLatin1String("phant")) {
+            const Node* pr = n->child(u"phantPr");
+            const Node* show = pr != nullptr ? pr->child(u"show") : nullptr;
+            const QString e = arg(n, u"e", depth);
+            return show == nullptr || show->on() ? e : QStringLiteral("\\phantom{") + e + QLatin1Char('}');
+        }
+        // The arguments (m:e, m:num, ...), m:oMath, and what is not known:
+        // what they hold.
+        return kids(n, depth + 1, align);
+    }
+
+    QString nary(const Node* n, int depth)
+    {
+        const QString chr = prop(n, u"naryPr", u"chr", QString(QChar(0x222B)));
+        static const std::map<char16_t, const char*> ops = {
+            {0x2211, "sum"},    {0x220F, "prod"},   {0x2210, "coprod"},  {0x222B, "int"},       {0x222C, "iint"},      {0x222D, "iiint"},
+            {0x222E, "oint"},   {0x222F, "oiint"},  {0x2230, "oiiint"},  {0x22C3, "bigcup"},    {0x22C2, "bigcap"},    {0x22C1, "bigvee"},
+            {0x22C0, "bigwedge"}, {0x2A01, "bigoplus"}, {0x2A02, "bigotimes"}, {0x2A00, "bigodot"}, {0x2A04, "biguplus"}, {0x2A06, "bigsqcup"}};
+        const char16_t c = chr.isEmpty() ? char16_t(0x222B) : chr.at(0).unicode();
+        const auto op = ops.find(c);
+        QString out = op != ops.end() ? QLatin1Char('\\') + QLatin1String(op->second)
+                                      : QStringLiteral("\\mathop{") + text(chr, QString(), false, QString(), false) + QLatin1Char('}');
+        const bool integral = c >= 0x222B && c <= 0x2233;
+        // Word's own: an integral's limits beside it, a sum's under and over
+        // (in a line of text, beside both).
+        const QString loc = prop(n, u"naryPr", u"limLoc", integral ? QStringLiteral("subSup") : QStringLiteral("undOvr"));
+        if (a_display) out += loc == QLatin1String("undOvr") ? QStringLiteral("\\limits") : QStringLiteral("\\nolimits");
+        if (!flag(n, u"naryPr", u"subHide")) out += QStringLiteral("_{") + arg(n, u"sub", depth) + QLatin1Char('}');
+        if (!flag(n, u"naryPr", u"supHide")) out += QStringLiteral("^{") + arg(n, u"sup", depth) + QLatin1Char('}');
+        return out + QLatin1Char('{') + arg(n, u"e", depth) + QLatin1Char('}');
+    }
+
+    /// A delimiter character as \left and \right take it ("." none).
+    static QString delimiter(const QString& c)
+    {
+        if (c.isEmpty()) return QStringLiteral(".");
+        switch (c.at(0).unicode()) {
+        case '{': return QStringLiteral("\\{");
+        case '}': return QStringLiteral("\\}");
+        case 0x27E8: case 0x2329: return QStringLiteral("\\langle ");
+        case 0x27E9: case 0x232A: return QStringLiteral("\\rangle ");
+        case 0x230A: return QStringLiteral("\\lfloor ");
+        case 0x230B: return QStringLiteral("\\rfloor ");
+        case 0x2308: return QStringLiteral("\\lceil ");
+        case 0x2309: return QStringLiteral("\\rceil ");
+        case 0x2016: return QStringLiteral("\\| ");
+        default: return c.left(1);
+        }
+    }
+
+    QString delimited(const Node* n, int depth)
+    {
+        const QString beg = prop(n, u"dPr", u"begChr", QStringLiteral("("));
+        const QString end = prop(n, u"dPr", u"endChr", QStringLiteral(")"));
+        const QString sep = prop(n, u"dPr", u"sepChr", QStringLiteral("|"));
+        const QList<const Node*> es = n->children(u"e");
+        // Cases: a brace on the left of lines.
+        if (beg == QLatin1String("{") && end.isEmpty() && es.size() == 1 && es.front()->kids.size() == 1
+            && es.front()->kids.front()->name == QLatin1String("eqArr")) {
+            QStringList rows;
+            for (const Node* e : es.front()->kids.front()->children(u"e")) rows << kids(e, depth + 2, true);
+            return QStringLiteral("\\begin{cases}") + rows.join(QStringLiteral(" \\\\ ")) + QStringLiteral("\\end{cases}");
+        }
+        QStringList parts;
+        for (const Node* e : es) parts << kids(e, depth + 1, false);
+        return QStringLiteral("\\left") + delimiter(beg) + parts.join(QStringLiteral(" \\middle") + delimiter(sep) + QLatin1Char(' ')) + QStringLiteral("\\right")
+               + delimiter(end);
+    }
+
+    QString run(const Node* r, bool align)
+    {
+        QString sty, scr;
+        bool normal = false;
+        for (const Node* pr : r->children(u"rPr")) {
+            if (const Node* s = pr->child(u"sty")) sty = s->attr(u"val");
+            if (const Node* s = pr->child(u"scr")) scr = s->attr(u"val");
+            if (const Node* s = pr->child(u"nor")) normal = s->on();
+        }
+        QString t;
+        for (const auto& k : r->kids)
+            if (k->name == QLatin1String("t")) t += k->text;
+        return text(t, sty, normal, scr, align);
+    }
+
+    /// A run's \a t: \a sty "p" upright, "b" bold, "bi" bold italic;
+    /// \a normal as text; \a scr an alphabet ("double-struck", "script",
+    /// "fraktur", ...); \a align in aligned lines, where "&" aligns them.
+    QString text(const QString& t, const QString& sty, bool normal, const QString& scr, bool align)
+    {
+        a_used += t.size();
+        if (t.isEmpty() || tooLong()) return {};
+        if (normal) {
+            QString plain = t;
+            plain.replace(QLatin1Char('\\'), QString()).replace(QLatin1Char('{'), QLatin1String("\\{")).replace(QLatin1Char('}'), QLatin1String("\\}"));
+            return QStringLiteral("\\text{") + plain + QLatin1Char('}');
+        }
+        QString out;
+        for (const QChar c : t) {
+            switch (c.unicode()) {
+            case ' ': out += QStringLiteral("\\ "); break;
+            case '{': out += QStringLiteral("\\{"); break;
+            case '}': out += QStringLiteral("\\}"); break;
+            case '_': out += QStringLiteral("\\_"); break;
+            case '%': out += QStringLiteral("\\%"); break;
+            case '$': out += QStringLiteral("\\$"); break;
+            case '#': out += align ? QStringLiteral("\\qquad ") : QStringLiteral("\\#"); break;
+            case '&': out += align ? QStringLiteral("&") : QStringLiteral("\\&"); break;
+            case '^': out += QStringLiteral("\\wedge "); break;
+            case '~': out += QStringLiteral("\\sim "); break;
+            case '\\': out += QStringLiteral("\\backslash "); break;
+            case 0x2026: out += QStringLiteral("\\dots "); break;
+            case 0x22EF: out += QStringLiteral("\\cdots "); break;
+            default: {
+                // Upper-case Greek upright, as Word sets it.
+                static const std::map<char16_t, const char*> upper = {{0x0393, "Gamma"}, {0x0394, "Delta"}, {0x0398, "Theta"}, {0x039B, "Lambda"},
+                                                                      {0x039E, "Xi"},    {0x03A0, "Pi"},    {0x03A3, "Sigma"}, {0x03A5, "Upsilon"},
+                                                                      {0x03A6, "Phi"},   {0x03A8, "Psi"},   {0x03A9, "Omega"}};
+                const auto g = upper.find(c.unicode());
+                if (g != upper.end()) out += QLatin1Char('\\') + QLatin1String(g->second) + QLatin1Char(' ');
+                else out += c;
+            }
+            }
+        }
+        QString wrap;
+        if (scr == QLatin1String("double-struck")) wrap = QStringLiteral("mathbb");
+        else if (scr == QLatin1String("script")) wrap = QStringLiteral("mathcal");
+        else if (scr == QLatin1String("fraktur")) wrap = QStringLiteral("mathfrak");
+        else if (scr == QLatin1String("sans-serif")) wrap = QStringLiteral("mathsf");
+        else if (scr == QLatin1String("monospace")) wrap = QStringLiteral("mathtt");
+        else if (sty == QLatin1String("p")) wrap = QStringLiteral("mathrm");
+        else if (sty == QLatin1String("b")) wrap = QStringLiteral("mathbf");
+        else if (sty == QLatin1String("bi")) wrap = QStringLiteral("boldsymbol");
+        // (Upright letters only where there are letters to set upright; an
+        // "&" kept outside, where the lines align at it.)
+        const bool anyLetter = std::any_of(t.cbegin(), t.cend(), [](QChar c) { return c.isLetter() && c.unicode() < 0x80; });
+        if (wrap.isEmpty() || !anyLetter || out.contains(QLatin1Char('&'))) return out;
+        return QLatin1Char('\\') + wrap + QLatin1Char('{') + out + QLatin1Char('}');
+    }
+};
+
+/// The equations' objects in a page's documents: typeset again at the
+/// pixels they are drawn at (sharp at any zoom), the images kept a while.
+constexpr int kEquationObject = QTextFormat::UserObject + 78;
+enum EquationProperty {
+    kEquationTex = QTextFormat::UserProperty + 780,
+    kEquationDisplay,
+    kEquationFont,
+    kEquationColour,
+    kEquationSize,
+    kEquationTop,
+};
+
+/// An equation as the page's text gives it: its TeX between dollars.
+QString equationText(const QTextFormat& f)
+{
+    const QString tex = f.property(kEquationTex).toString();
+    return f.boolProperty(kEquationDisplay) ? QStringLiteral("$$") + tex + QStringLiteral("$$") : QLatin1Char('$') + tex + QLatin1Char('$');
+}
+
+QImage equationImage(const QTextFormat& f, qreal ratio)
+{
+    static QMutex lock;
+    static QCache<QString, QImage> kept(128 * 1024);   // KiB
+    const QString tex = f.property(kEquationTex).toString();
+    const bool display = f.boolProperty(kEquationDisplay);
+    const QFont font = qvariant_cast<QFont>(f.property(kEquationFont));
+    const QColor colour = f.colorProperty(kEquationColour);
+    const QString key = tex + QChar(0) + font.toString() + QChar(0) + colour.name(QColor::HexArgb) + QChar(0) + QString::number(ratio, 'g', 12)
+                        + (display ? QLatin1Char('d') : QLatin1Char('t'));
+    {
+        QMutexLocker held(&lock);
+        if (const QImage* image = kept.object(key)) return *image;
+    }
+    const QImage image = qucs_s::math::typeset(tex, font, colour.isValid() ? colour : QColor(Qt::black), display, ratio).image;
+    QMutexLocker held(&lock);
+    kept.insert(key, new QImage(image), std::max<qsizetype>(1, image.sizeInBytes() / 1024));
+    return image;
+}
+
+class EquationHandler final : public qucs_s::math::MathObject
+{
+public:
+    using MathObject::MathObject;
+
+    QSizeF intrinsicSize(QTextDocument*, int, const QTextFormat& format) override { return format.property(kEquationSize).toSizeF(); }
+    void drawObject(QPainter* painter, const QRectF& rect, QTextDocument*, int, const QTextFormat& format) override
+    {
+        const QTransform t = painter->deviceTransform();
+        const QSizeF size = format.property(kEquationSize).toSizeF();
+        // At the device's pixels, no more than 16 million of them.
+        qreal ratio = std::sqrt(std::abs(t.determinant()));
+        if (!(ratio > 0) || !std::isfinite(ratio)) ratio = 1;
+        ratio = std::min(ratio, std::sqrt(16e6 / std::max(1.0, size.width() * size.height())));
+        const QImage image = equationImage(format, ratio);
+        if (image.isNull()) return;
+        const QPointF at = rect.topLeft() + QPointF(0, format.doubleProperty(kEquationTop));
+        painter->save();
+        // A pixel of it to each of the device's, on whole pixels (as
+        // MathObject draws).
+        if (!t.isRotating() && std::abs(t.m11() - ratio) < 1e-9 && std::abs(t.m22() - ratio) < 1e-9) {
+            const QPointF p = t.map(at);
+            painter->drawImage(QPointF((std::round(p.x()) - t.dx()) / t.m11(), (std::round(p.y()) - t.dy()) / t.m22()), image);
+        } else {
+            painter->setRenderHint(QPainter::SmoothPixmapTransform);
+            painter->drawImage(QRectF(at, image.deviceIndependentSize()), image);
+        }
+        painter->restore();
+    }
+};
+
+/// \a doc draws equations.
+void drawsEquations(QTextDocument* doc)
+{
+    QAbstractTextDocumentLayout* layout = doc->documentLayout();
+    if (layout->handlerForObject(kEquationObject) == nullptr) layout->registerHandler(kEquationObject, new EquationHandler(doc));
+}
+
+/// The text of \a length characters of \a b from \a start, its equations
+/// as their TeX.
+QString shownText(const QTextBlock& b, int start, int length)
+{
+    const QString all = b.text();
+    const QString text = all.mid(start, length);
+    if (!text.contains(QChar::ObjectReplacementCharacter)) return text;
+    QString out;
+    for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fr = it.fragment();
+        if (!fr.isValid()) continue;
+        const int from = std::max(start, fr.position() - b.position());
+        const int to = std::min(start + length, fr.position() - b.position() + fr.length());
+        if (to <= from) continue;
+        if (fr.charFormat().objectType() == kEquationObject) {
+            for (int k = from; k < to; ++k) out += equationText(fr.charFormat());
+        } else {
+            out += all.mid(from, to - from);
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -926,6 +1351,7 @@ public:
     {
         auto doc = std::make_shared<QTextDocument>();
         doc->setUndoRedoEnabled(false);
+        drawsEquations(doc.get());
         doc->setUseDesignMetrics(true);
         doc->setDocumentMargin(0);
         QTextOption option = doc->defaultTextOption();
@@ -1342,6 +1768,62 @@ private:
         }
     }
 
+    /// Equation \a m (an m:oMath): typeset as TeX typesets it, \a display
+    /// on a line of its own. Past the equations typeset in a document, or
+    /// too long, its text in italics.
+    void equation(const Node* m, const QString& style, bool display)
+    {
+        // Its size and colour: its first run's (or its controls'), else the
+        // paragraph's.
+        const Node* rPr = nullptr;
+        if (const Node* ctrl = m->descendant(u"ctrlPr")) rPr = ctrl->child(u"rPr");
+        if (rPr == nullptr)
+            if (const Node* r = m->descendant(u"r"))
+                for (const Node* p : r->children(u"rPr")) rPr = p;
+        RunProps r = runProps(style, rPr);
+        r.vertAlign.reset();
+        OmmlTex omml(display);
+        const QString tex = omml.of(m).trimmed();
+        if (tex.isEmpty()) return;
+        if (omml.tooLong() || a_equations >= kMaxEquations) {
+            const QString why = omml.tooLong() ? QObject::tr("equations too long to typeset (shown as their text)")
+                                               : QObject::tr("equations past %1 (shown as their text)").arg(kMaxEquations);
+            if (!a_d.notShown.contains(why)) a_d.notShown << why;
+            r.italic = true;
+            insert(m->allText(), charFormat(r));
+            return;
+        }
+        ++a_equations;
+        QTextCharFormat f = charFormat(r);
+        f.setFontUnderline(false);
+        f.setFontStrikeOut(false);
+        // Typeset in the layout's units: its pixels as the text's.
+        QFont font = fontOf(r);
+        font.setBold(false);
+        font.setItalic(false);
+        font.setPixelSize(std::max(1, qRound(font.pointSizeF() * a_unit)));
+        const qucs_s::math::Typeset size = qucs_s::math::measure(tex, font, display);
+        if (!size.ok && !a_saidMath) {
+            a_saidMath = true;
+            a_d.notShown << QObject::tr("equations not read whole (drawn as far as they were)");
+        }
+        // Set in its line with AlignMiddle: room above or below puts its
+        // own baseline on the line's (as math::centredOnAxis()).
+        const qreal halfX = QFontMetricsF(font).xHeight() / 2;
+        qreal top = 0, bottom = 0;
+        if (size.ascent >= size.descent + halfX) bottom = size.ascent - size.descent - halfX;
+        else top = size.descent + halfX - size.ascent;
+        f.setObjectType(kEquationObject);
+        f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
+        f.setProperty(kEquationTex, tex);
+        f.setProperty(kEquationDisplay, display);
+        f.setProperty(kEquationFont, font);
+        f.setProperty(kEquationColour, r.color.value_or(QColor(0, 0, 0)));
+        f.setProperty(kEquationSize, QSizeF(size.width, top + size.ascent + size.descent + bottom));
+        f.setProperty(kEquationTop, top);
+        insert(QString(QChar::ObjectReplacementCharacter), f);
+    }
+
     /// The runs and what holds them (links, insertions, fields, content
     /// controls) of \a n.
     void inlines(const Node* n, const QString& style, int depth)
@@ -1365,15 +1847,22 @@ private:
                 } else {
                     inlines(k.get(), style, depth + 1);
                 }
-            } else if (name == QLatin1String("oMath") || name == QLatin1String("oMathPara")) {
-                // An equation: its text, in italics.
-                RunProps r = runProps(style, nullptr);
-                r.italic = true;
-                r.font = QStringLiteral("Cambria Math");
-                insert(k->allText(), charFormat(r));
-                if (!a_saidMath) {
-                    a_saidMath = true;
-                    a_d.notShown << QObject::tr("equations (shown as their text)");
+            } else if (name == QLatin1String("oMath")) {
+                equation(k.get(), style, false);
+            } else if (name == QLatin1String("oMathPara")) {
+                // Equations on a line of their own each, centred (or as
+                // the paragraph's equations' properties say).
+                QString jc = QStringLiteral("centerGroup");
+                if (const Node* pr = k->child(u"oMathParaPr"))
+                    if (const Node* j = pr->child(u"jc")) jc = j->attr(u"val", jc);
+                QTextBlockFormat bf = a_cursor.blockFormat();
+                bf.setAlignment(jc == QLatin1String("left") ? Qt::AlignLeft : jc == QLatin1String("right") ? Qt::AlignRight : Qt::AlignHCenter);
+                a_cursor.setBlockFormat(bf);
+                bool first = true;
+                for (const Node* m : k->children(u"oMath")) {
+                    if (!first) insert(QString(QChar::LineSeparator), charFormat(runProps(style, nullptr)));
+                    first = false;
+                    equation(m, style, true);
                 }
             } else if (name == QLatin1String("pPr") || name == QLatin1String("del") || name == QLatin1String("moveFrom")
                        || name == QLatin1String("bookmarkStart") || name == QLatin1String("bookmarkEnd") || name == QLatin1String("proofErr")
@@ -1983,6 +2472,7 @@ private:
     QList<const Node*> a_boxes;
     int a_boxDepth = 0;
     int a_noteNumber = 0;
+    int a_equations = 0;
     QSet<int> a_seen;   // the lists whose counters are set
     qsizetype a_chars = 0;
     int a_paragraphs = 0;
@@ -2247,12 +2737,13 @@ std::shared_ptr<Document> Document::read(const QByteArray& bytes, QString* error
                 const int local = std::clamp(int((origin.y() + line.y()) / pageHeight), 0, s.pages - 1);
                 if (firstPage < 0) firstPage = local;
                 QString& text = d.pageText[s.firstPage + local];
-                text += b.text().mid(line.textStart(), line.textLength()).replace(QChar::LineSeparator, QLatin1Char(' '));
+                text += shownText(b, line.textStart(), line.textLength()).replace(QChar::LineSeparator, QLatin1Char(' '));
                 if (l == tl->lineCount() - 1) text += QLatin1Char('\n');
             }
             const int level = b.blockFormat().headingLevel();
-            if (level > 0 && !b.text().trimmed().isEmpty())
-                d.headings << Heading{level, b.text().trimmed().replace(QChar::LineSeparator, QLatin1Char(' ')), s.firstPage + std::max(0, firstPage)};
+            const QString shown = shownText(b, 0, b.length() - 1).trimmed();
+            if (level > 0 && !shown.isEmpty())
+                d.headings << Heading{level, QString(shown).replace(QChar::LineSeparator, QLatin1Char(' ')), s.firstPage + std::max(0, firstPage)};
         }
     }
     if (d.largest.isEmpty()) d.largest = QSizeF(612, 792);
@@ -2309,6 +2800,7 @@ std::shared_ptr<QTextDocument> withFields(const HeaderFooter& hf, int number, in
 {
     if (!hf.fields) return hf.doc;
     std::shared_ptr<QTextDocument> doc(hf.doc->clone());
+    drawsEquations(doc.get());
     for (const auto& [mark, value] : {std::make_pair(kPageField, number), std::make_pair(kPagesField, count)}) {
         QTextCursor c(doc.get());
         while (true) {
@@ -2443,18 +2935,35 @@ QList<PagePart> Document::parts(int index) const
         part.kind = QTextCursor(b).currentTable() != nullptr ? PagePart::Cell : PagePart::Paragraph;
         QRectF lines;
         const QString text = b.text();
+        // Its equations, by their places in it.
+        QHash<int, QString> equations;
+        if (text.contains(QChar::ObjectReplacementCharacter))
+            for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it)
+                if (it.fragment().isValid() && it.fragment().charFormat().objectType() == kEquationObject)
+                    for (int k = 0; k < it.fragment().length(); ++k) equations.insert(it.fragment().position() - b.position() + k, equationText(it.fragment().charFormat()));
         for (int l = 0; l < tl->lineCount(); ++l) {
             const QTextLine line = tl->lineAt(l);
             const QRectF r = line.naturalTextRect().translated(origin);
             if (r.center().y() < top || r.center().y() >= bottom) continue;
             lines = lines.isNull() ? r : lines.united(r);
             if (!part.text.isEmpty()) part.text += QLatin1Char(' ');
-            part.text += text.mid(line.textStart(), line.textLength()).replace(QChar::LineSeparator, QLatin1Char(' ')).trimmed();
+            part.text += shownText(b, line.textStart(), line.textLength()).replace(QChar::LineSeparator, QLatin1Char(' ')).trimmed();
             // Its words, each where it is drawn.
             const int end = line.textStart() + line.textLength();
             int i = line.textStart();
             while (i < end) {
-                while (i < end && (text.at(i).isSpace() || text.at(i) == QChar::ObjectReplacementCharacter)) ++i;
+                // An equation: a word of its own, its TeX.
+                if (const auto eq = equations.constFind(i); eq != equations.cend()) {
+                    const qreal x1 = line.cursorToX(i), x2 = line.cursorToX(i + 1);
+                    const QRectF w(origin.x() + std::min(x1, x2), origin.y() + line.y(), std::abs(x2 - x1), line.height());
+                    part.words << std::make_pair(*eq, QPolygonF(toPage(w)));
+                    ++i;
+                    continue;
+                }
+                while (i < end && (text.at(i).isSpace() || text.at(i) == QChar::ObjectReplacementCharacter)) {
+                    ++i;
+                    if (equations.contains(i)) break;
+                }
                 int j = i;
                 while (j < end && !text.at(j).isSpace() && text.at(j) != QChar::ObjectReplacementCharacter) ++j;
                 if (j > i) {
