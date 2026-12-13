@@ -10577,6 +10577,17 @@ private slots:
         QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/RF/Miscellaneous/RCL_resonance.sch"), sch));
         QFile::setPermissions(sch, QFile::permissions(sch) | QFileDevice::WriteOwner | QFileDevice::WriteUser);
         QVERIFY(!failed(call("open_document", {{"path", sch}})));
+        // (A failure on the way leaves no run going and no tab open on the
+        //  file written over, for the functions after this one.)
+        const auto tidy = qScopeGuard([this, sch] {
+            if (app->simulationConsole()->isRunning()) {
+                app->simulationConsole()->stopAction()->trigger();
+                QElapsedTimer stopping;
+                stopping.start();
+                while (app->simulationConsole()->isRunning() && stopping.elapsed() < 10000) QTest::qWait(50);
+            }
+            if (app->findDoc(sch) != nullptr) (void)call("close_document", {{"path", sch}, {"unsaved", "discard"}});
+        });
         auto* doc = dynamic_cast<Schematic*>(app->findDoc(sch));
         QVERIFY(doc != nullptr);
         // (Looked up each time: a reload makes the parts anew.)
@@ -10590,6 +10601,13 @@ private slots:
         QVERIFY2(!failed(r) && json(r).toObject().value("running").toBool(), qPrintable(text(r)));
         QTRY_VERIFY(app->simulationConsole()->isRunning());
         QVERIFY(control->busyWithAJob(doc));
+
+        // The looks of the timer the watcher starts, counted from here.
+        auto* looks = app->findChild<QTimer*>(QStringLiteral("changedOnDisk"));
+        QVERIFY(looks != nullptr);
+        int looked = 0;
+        const QMetaObject::Connection counted = connect(looks, &QTimer::timeout, this, [&looked] { ++looked; });
+        const auto uncount = qScopeGuard([counted] { disconnect(counted); });
 
         // Written over in place (the watch kept), R1 47 ohms.
         QByteArray written;
@@ -10609,10 +10627,22 @@ private slots:
         QVERIFY(doc->changedOnDisk(QFileInfo(sch).lastModified()));   // there is a reload to put off
         app->reloadChangedDocumentsNow();
         QVERIFY(app->statusBar()->currentMessage().contains(QStringLiteral("being computed")));
-        // The watcher's own look comes and goes under the run too.
-        QTest::qWait(2500);
+        // The watcher's own look comes and goes under the run too: the
+        // file left unread, and nothing said again over what the bar says
+        // by then.
+        const QString other = QStringLiteral("Another message in the bar");
+        app->statusBar()->showMessage(other);
+        QElapsedTimer held;
+        held.start();
+        while (held.elapsed() < 2500) {
+            QTest::qWait(50);
+            QCOMPARE(r1(), QStringLiteral("30"));
+            QCOMPARE(app->statusBar()->currentMessage(), other);
+        }
         QVERIFY2(app->simulationConsole()->isRunning(), "the run was over before the watcher had looked");
-        QCOMPARE(r1(), QStringLiteral("30"));
+        // (Once, or twice for a change seen in two pieces; not a look every
+        //  400 ms of the run.)
+        QVERIFY2(looked >= 1 && looked <= 2, qPrintable(QStringLiteral("the watcher looked %1 times").arg(looked)));
         QVERIFY(!doc->getDocChanged());
 
         // Its end: the file read then, with no tool call to ask for it.
