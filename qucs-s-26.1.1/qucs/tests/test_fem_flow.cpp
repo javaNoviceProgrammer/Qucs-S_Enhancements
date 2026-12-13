@@ -1640,10 +1640,10 @@ void TestFemFlow::speciesBoundaries()
 void TestFemFlow::speciesRefused()
 {
     // Nothing that sets c: said - c read only by its D or its velocity
-    // too. A reaction of c sets it - k (1 - c): 1 everywhere -, and so
-    // does a flux of c, N0 (1 - c). A reaction in one of two parts: the
-    // other said. A flow's velocity without the flow, a turbulent Schmidt
-    // number not more than 0: said.
+    // too, or by a reaction of its gradient or of T alone. A reaction of c
+    // sets it - k (1 - c): 1 everywhere -, and so does a flux of c, N0 (1 -
+    // c). A reaction in one of two parts: the other said. A flow's velocity
+    // without the flow, a turbulent Schmidt number not more than 0: said.
     auto model = [](const QString& features) {
         return QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
           "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "slab", "size": ["10", "2"]}],
@@ -1665,6 +1665,18 @@ void TestFemFlow::speciesRefused()
         const Run closed = run(modelOf(model(readsC)));
         QVERIFY2(closed.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(closed.error));
     }
+    // A rate of c's gradient alone does not set it, nor one of another
+    // field alone - here a heat transfer's T.
+    const Run gradient = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "1e-6[m/s]*tds.gradcx", "selection": {"all": true}})x"))));
+    QVERIFY2(gradient.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(gradient.error));
+    QByteArray heated = model(transport + QStringLiteral(R"x(, {"type": "reaction", "R": "1e-3[mol/(m^3*s)]*(ht.T/300[K] - 1)", "selection": {"all": true}})x"));
+    heated.replace(R"("physics": [)", R"("materials": [{"label": "m", "k": "1[W/(m*K)]", "selection": {"all": true}}],
+            "physics": [{"type": "heat", "tag": "ht", "features": [
+              {"type": "solid", "selection": {"all": true}},
+              {"type": "temperature", "T0": "300[K] + 10[K]*x/10[mm]", "selection": {"of": ["slab"], "side": ["left", "right"]}}]},
+              )");
+    const Run byT = run(modelOf(heated));
+    QVERIFY2(byT.error.contains(QStringLiteral("no concentration is set and none leaves")), qPrintable(byT.error));
     const Run fed = run(modelOf(model(transport + QStringLiteral(R"x(, {"type": "flux", "N0": "1e-6[mol/(m^2*s)]*(1 - tds.c/1[mol/m^3])", "selection": {"of": ["slab"], "side": "right"}})x"))));
     QVERIFY2(fed.error.isEmpty(), qPrintable(fed.error));
     QVERIFY2(near(at(fed, QStringLiteral("tds.c"), {3, 1}), 1, 1e-6), qPrintable(QString::number(at(fed, QStringLiteral("tds.c"), {3, 1}))));

@@ -1575,13 +1575,16 @@ bool ScalarProblem::buildEquations(QString* error)
     }
     // A species' rate of its own c, in a domain or through a boundary's
     // flux, determines it there as a convective flux does (k (1 - c), say).
-    // Its c read elsewhere - a D(c), a velocity - does not: closed, those
-    // were singular to rounding.
+    // Its c read elsewhere - a D(c), a velocity - does not, nor a rate of
+    // its gradient alone or of other fields: closed, those were singular
+    // to rounding.
     const Solution::Coefficients& coef = a_s.coefficients()[std::size_t(a_fi)];
     auto readsOwn = [this](const Expression& e) {
         if (!a_species || !e.isValid()) return false;
-        for (int slot : e.variables())
-            if (a_s.definitions()[std::size_t(slot)].field == a_fi) return true;
+        for (int slot : e.variables()) {
+            const Solution::VariableDef& d = a_s.definitions()[std::size_t(slot)];
+            if (d.field == a_fi && d.kind == Solution::VariableDef::Value) return true;
+        }
         return false;
     };
     auto leaves = [&readsOwn](const Natural& n) { return n.q.isValid() || readsOwn(n.g); };
