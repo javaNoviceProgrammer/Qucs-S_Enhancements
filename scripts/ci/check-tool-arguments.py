@@ -44,7 +44,11 @@ OTHERS = {("get_netlist", "save_as"), ("get_netlist", "replace"),
           # (and the map and numbering, which only get_netlist shows)
           ("export_netlist", "map"), ("export_netlist", "numbered"),
           # (undo's alone: redo refuses it, as its schema has it not)
-          ("redo", "files")}
+          ("redo", "files"),
+          # (set_subcircuit_parameters' list of those to take away, read by
+          # changeParameters, which make_symbol shares: make_symbol refuses
+          # it, as its schema has it not)
+          ("make_symbol", "remove")}
 # Nested objects: the argument whose items are read by a function, and that
 # function's parameter.
 NESTED = {
@@ -108,10 +112,13 @@ def schemas(text):
 
 
 def functions(text):
-    """Function name -> list of (parameter names, body)."""
+    """Function name -> list of (parameter names, body). Heads and braces are
+    found with the comments and literals blanked (a "{" in a string is none),
+    the bodies taken from the text as it is."""
     out = {}
     head = re.compile(r"^[\w:<>*&, ]*?\b(?:QucsControl::)?(\w+)\(([^;{}]*?)\)\s*(?:const\s*)?(?:->\s*[\w:<>]+\s*)?\{", re.M | re.S)
-    for body_text in text.values():
+    for original in text.values():
+        body_text = blanked(original)
         for m in head.finditer(body_text):
             name = m.group(1)
             if name in ("if", "for", "while", "switch", "catch", "return"):
@@ -146,7 +153,7 @@ def functions(text):
                     if depth == 0:
                         break
                 i += 1
-            out.setdefault(name, []).append((names, body_text[start:i + 1]))
+            out.setdefault(name, []).append((names, original[start:i + 1]))
     return out
 
 
@@ -207,32 +214,147 @@ def keys_in(funcs, body, param, seen):
 
 
 def calls(body):
-    """Each call in \a body: its function's name and its arguments."""
-    for m in re.finditer(r"\b(\w+)\(", body):
+    """Each call in \a body: its function's name and its arguments, read with
+    the body's comments and literals blanked (a "(" or "," in a string is
+    neither a bracket nor a cut)."""
+    flat = blanked(body)
+    for m in re.finditer(r"\b(\w+)\(", flat):
         depth, i = 1, m.end()
-        while i < len(body) and depth:
-            if body[i] in "([{":
+        while i < len(flat) and depth:
+            if flat[i] in "([{":
                 depth += 1
-            elif body[i] in ")]}":
+            elif flat[i] in ")]}":
                 depth -= 1
             i += 1
-        yield m.group(1), [a.strip() for a in split_args(body[m.end():i - 1])]
+        yield m.group(1), [a.strip() for a in split_args(flat[m.end():i - 1])]
+
+
+RAW = re.compile(r'(?:u8|u|U|L)?R"([^()\\\s]{0,16})\(')
+
+
+def blanked(s):
+    """\a s with its comments and the insides of its string and character
+    literals put as spaces, every position kept (and every line break)."""
+    out = list(s)
+    i, n = 0, len(s)
+
+    def blank(a, b):
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        word = i == 0 or not (s[i - 1].isalnum() or s[i - 1] == "_")
+        raw = RAW.match(s, i) if word and s[i] in "uULR" else None
+        if raw:
+            # (from its delimiter and "(" to the last quote's)
+            end = s.find(")" + raw.group(1) + '"', raw.end())
+            end = n if end < 0 else end + len(raw.group(1)) + 1
+            blank(s.index('"', i) + 1, end)
+            i = end + 1
+        elif s.startswith("//", i):
+            end = s.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end)
+            i = end
+        elif s.startswith("/*", i):
+            end = s.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            blank(i, end)
+            i = end
+        elif s[i] == '"' or (s[i] == "'" and not (i and s[i - 1].isdigit())):
+            # (a "'" after a digit: 1'000's, no character)
+            j = i + 1
+            while j < n and s[j] != s[i] and s[j] != "\n":
+                j += 2 if s[j] == "\\" else 1
+            blank(i + 1, j)
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
 
 
 def split_args(s):
-    out, depth, cur = [], 0, ""
-    for ch in s:
-        if ch in "<([{":
-            depth += 1
-        elif ch in ">)]}":
-            depth -= 1
-        if ch == "," and depth == 0:
+    """A call's arguments, cut at its top level's commas. A "<" opens a
+    template's arguments only right after a name (QHash<QString, int>, not
+    a < b, a << b or a <= b), and a ">" closes them only where one is open
+    and it is not a "->". Where that reading goes wrong - a "<" left open
+    (i<n), a bracket closing over one - the commas are taken again with no
+    "<" or ">" a bracket, so that an argument handed on is still found."""
+    out = cut(s, True)
+    return out if out is not None else cut(s, False)
+
+
+def cut(s, templates):
+    out, stack, cur = [], [], ""
+    pairs = {")": "(", "]": "[", "}": "{"}
+    for i, ch in enumerate(s):
+        prev = s[i - 1] if i else ""
+        nxt = s[i + 1] if i + 1 < len(s) else ""
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in pairs:
+            if stack and stack[-1] == pairs[ch]:
+                stack.pop()
+            elif templates:
+                return None
+            elif stack:
+                stack.pop()
+        elif templates and ch == "<" and (prev.isalnum() or prev == "_") and nxt not in "<=":
+            stack.append("<")
+        elif templates and ch == ">" and prev != "-" and stack and stack[-1] == "<":
+            stack.pop()
+        if ch == "," and not stack:
             out.append(cur)
             cur = ""
         else:
             cur += ch
     out.append(cur)
+    if templates and stack:
+        return None
     return out
+
+
+def self_test():
+    """The reading checked on the calls and bodies likeliest to trip it up; a
+    list of failures."""
+    failed = []
+    for given, want in [
+        ("doc->name, args", ["doc->name", "args"]),
+        ("a < b, args", ["a < b", "args"]),
+        ("a < b, c > d, args", ["a < b", "c > d", "args"]),
+        ("a > b, args", ["a > b", "args"]),
+        ("a <= b, a >= b, args", ["a <= b", "a >= b", "args"]),
+        ("a<=b, c>d, args", ["a<=b", "c>d", "args"]),
+        ("x << 2, y >> 2, args", ["x << 2", "y >> 2", "args"]),
+        ("i<n, args", ["i<n", "args"]),
+        ("QHash<QString, int>(), args", ["QHash<QString, int>()", "args"]),
+        ("QVector<QPair<int, int>>{}, args", ["QVector<QPair<int, int>>{}", "args"]),
+        ("[&](const Item* it) { return it->x < 0; }, args", ["[&](const Item* it) { return it->x < 0; }", "args"]),
+        ("g(a < b), args", ["g(a < b)", "args"]),
+        ("f(a > b), QHash<int, int>(), args", ["f(a > b)", "QHash<int, int>()", "args"]),
+        ("QHash<std::function<auto(int) -> int>, int>(), args", ["QHash<std::function<auto(int) -> int>, int>()", "args"]),
+    ]:
+        got = [a.strip() for a in split_args(given)]
+        if got != want:
+            failed.append(f"split_args({given!r}): {got}, not {want}")
+    body = ('f(QStringLiteral("\\"(, "), args); // f(x, y)\n    g(doc->items(), /* (, */ args);\n'
+            '    h(R"x(a, ")b)x", args);\n    k(1\'000, args);\n    m(QChar(\')\'), args);')
+    got = {name: a for name, a in calls(body) if name in ("f", "g", "h", "k", "m")}
+    if any(got.get(name, [None, None])[1:] != ["args"] for name in ("f", "g", "h", "k", "m")):
+        failed.append(f"calls({body!r}): {got}")
+    two = ('void a(const QJsonObject& args)\n{\n    s = QStringLiteral("{");\n}\n\n'
+           'void b(const QJsonObject& args)\n{\n    args.value(QLatin1String("k"));\n}\n')
+    funcs = functions({"two.cpp": two})
+    got = (keys_read(funcs, "a", "args"), keys_read(funcs, "b", "args"))
+    if got != (set(), {"k"}):
+        failed.append(f"functions({two!r}): a reads {sorted(got[0])}, b {sorted(got[1])}, not [] and ['k']")
+    funcs = {"helper": [(["doc", "o"], 'void helper(Doc* doc, const QJsonObject& o) { o.value(QLatin1String("k")); }')]}
+    for body in ("helper(doc->item, args);", "helper(a < b, args);", "helper(i<n, args);"):
+        got = keys_in(funcs, body, "args", set())
+        if got != {"k"}:
+            failed.append(f"keys_in({body!r}): {sorted(got)}, not ['k']")
+    return failed
 
 
 def dispatch(text):
@@ -250,6 +372,11 @@ def dispatch(text):
 
 
 def main():
+    failed = self_test()
+    if failed:
+        for f in failed:
+            print(f"this script's own test: {f}")
+        return 1
     text = source()
     tools = schemas(text)
     funcs = functions(text)
