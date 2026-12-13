@@ -454,6 +454,7 @@ public:
         a_pool.waitForDone();
     }
     int threads() const { return a_pool.maxThreadCount(); }
+    int outstanding() const { return a_outstanding.load(); }
     int kept()
     {
         const QMutexLocker lock(&a_mutex);
@@ -552,6 +553,19 @@ int ImageView::svgTileThreads() const
 int ImageView::svgRenderersKept() const
 {
     return a_drawers != nullptr ? a_drawers->kept() : 0;
+}
+
+int ImageView::svgTilesInFlight() const
+{
+    return a_drawers != nullptr ? a_drawers->outstanding() : 0;
+}
+
+QList<QPoint> ImageView::svgTilesKeptAt() const
+{
+    QList<QPoint> at;
+    at.reserve(a_tiles.size());
+    for (auto it = a_tiles.cbegin(); it != a_tiles.cend(); ++it) at << QPoint(int(it.key() >> 32), int(it.key() & 0xffffffffu));
+    return at;
 }
 
 void ImageView::forgetAsked()
