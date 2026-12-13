@@ -3208,12 +3208,14 @@ private slots:
         QVERIFY(qucs_s::math::typeset("\\sum_{n=0}^{\\infty} x^n \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}", font, Qt::black, true).ok);
         QVERIFY(!qucs_s::math::typeset("\\nosuchcommand x", font, Qt::black, false).ok);   // shown as written
         QVERIFY(!qucs_s::math::typeset("\\frac{a}{", font, Qt::black, false).image.isNull());
-        // Its middle on the axis: an image as tall above as below the
-        // line's middle.
+        // On the baseline: room below the math down to its font's descent,
+        // a larger font for math reaching deeper.
         qreal height = 0.0;
-        const QImage centred = qucs_s::math::centredOnAxis(display, font, &height);
+        QFont place = font;
+        const QImage placed = qucs_s::math::onBaseline(display, &place, &height);
         QVERIFY(height >= display.ascent + display.descent);
-        QVERIFY(!centred.isNull());
+        QVERIFY(!placed.isNull());
+        QVERIFY(QFontMetricsF(place).descent() >= display.descent);
 
         ClaudeCodePanel panel;
         panel.setDefaultDirectory(fresh("mathwork"));
@@ -4051,7 +4053,8 @@ private slots:
             QVERIFY2(!t.image.isNull(), qPrintable(tex));
             QVERIFY2(std::isfinite(t.width) && std::isfinite(t.ascent) && std::isfinite(t.descent), qPrintable(tex));
             qreal height = 0.0;
-            QVERIFY(!qucs_s::math::centredOnAxis(t, font, &height).isNull());
+            QFont place = font;
+            QVERIFY(!qucs_s::math::onBaseline(t, &place, &height).isNull());
         }
         // Deep: nested beyond reason, stopped, not overflowing the stack.
         QVERIFY(!qucs_s::math::typeset(QString("\\not").repeated(5000) + "=", font, Qt::black, false).ok);
