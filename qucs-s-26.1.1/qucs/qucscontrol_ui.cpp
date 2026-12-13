@@ -17,6 +17,7 @@
 #include "qucscontrol_p.h"
 #include "filebrowser.h"
 #include "pptxdoc.h"
+#include "docxdoc.h"
 #include "projectView.h"
 #include "qucs.h"
 #include "rf25doc.h"
@@ -664,6 +665,32 @@ void QucsControl::contextMenu(const QJsonObject& args, const Done& done)
             QApplication::sendEvent(viewport, &event);
             return true;
         };
+    } else if (on.contains(QLatin1String("page"))) {
+        // A Word document's page ('path'; the one in front), right-clicked
+        // in its tab: the menu of the tab's ⋯ too.
+        DocxDoc* word = wordDocument(args, true, &error);
+        if (word == nullptr || word->document() == nullptr) {
+            done(errorResult(word == nullptr ? error : word->problem()));
+            return;
+        }
+        const int n = on.value(QLatin1String("page")).toInt();
+        if (n < 1 || n > word->pageCount()) {
+            done(errorResult(tr("%1 has pages 1 to %2.").arg(titleOf(word)).arg(word->pageCount())));
+            return;
+        }
+        a_app->showDocument(QucsApp::documentWidget(word));
+        word->goToPage(n - 1);
+        what = tr("page %1 of %2").arg(n).arg(titleOf(word));
+        QPointer<DocxDoc> target(word);
+        open = [target, n] {
+            if (!target) return false;
+            QWidget* viewport = target->view()->viewport();
+            const QRect r = target->view()->pageRect(n - 1).intersected(viewport->rect());
+            if (r.isEmpty()) return false;
+            QContextMenuEvent event(QContextMenuEvent::Mouse, r.center(), viewport->mapToGlobal(r.center()));
+            QApplication::sendEvent(viewport, &event);
+            return true;
+        };
     } else if (on.contains(QLatin1String("node"))) {
         // A node of an RF 2.5D model's tree ('path'; the one in front), by
         // its tag or its name: its menu is where a layer, a ground or a
@@ -719,8 +746,8 @@ void QucsControl::contextMenu(const QJsonObject& args, const Done& done)
         open = [target, tag] { return target && target->openNodeMenu(tag); };
     } else {
         done(errorResult(tr("'on' is {\"part\": name}, {\"diagram\": n}, {\"canvas\": [x, y]}, {\"project_item\": file}, "
-                            "{\"project\": name}, {\"tab\": title}, {\"file\": path}, a presentation's {\"slide\": n} or "
-                            "an RF 2.5D model's {\"node\": tag or name}.")));
+                            "{\"project\": name}, {\"tab\": title}, {\"file\": path}, a presentation's {\"slide\": n}, a Word document's "
+                            "{\"page\": n} or an RF 2.5D model's {\"node\": tag or name}.")));
         return;
     }
 

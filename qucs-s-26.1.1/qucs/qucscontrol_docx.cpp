@@ -617,7 +617,7 @@ QJsonObject QucsControl::showDocx(const QJsonObject& args)
     QJsonObject o{{QStringLiteral("file"), QDir::toNativeSeparators(doc->getDocName())}};
     if (!viewDocx(doc, args, &o, &error)) return errorResult(error);
     o.insert(QStringLiteral("note"), tr("read_docx reads the pages' text and headings (and draws them with 'image'); screenshot takes a picture "
-                                        "of the tab, or of a page with 'page'; get_ui and set_ui with area \"document\" use the tab's bar"));
+                                        "of the tab, or of a page with 'page'; get_ui and set_ui with area \"document\" use the tab's bar, context_menu {\"page\": n} its right-click menu"));
     return jsonResult(o);
 }
 

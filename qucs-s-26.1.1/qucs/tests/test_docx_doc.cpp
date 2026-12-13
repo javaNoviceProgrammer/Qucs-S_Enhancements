@@ -1082,6 +1082,20 @@ private slots:
         o = json(call("show_docx", {{"pen", false}, {"drawings", "clear"}}));
         QVERIFY(!doc->view()->penActive());
         QVERIFY(doc->view()->drawing().isEmpty());
+        // The right-click menu on a page: all the ⋯ has; an entry chosen;
+        // the ⋯ through set_ui.
+        o = json(call("context_menu", {{"on", QJsonObject{{"page", 3}}}}));
+        QStringList entries;
+        for (const QJsonValue& v : o.value("menu").toArray()) entries << v.toObject().value("entry").toString();
+        for (const char* e : {"Copy the Page as a Picture", "Copy the Page's Text", "Fit Width", "Fit Page", "Reload", "Show in File Manager", "Copy Path"})
+            QVERIFY2(entries.contains(QString::fromLatin1(e)), qPrintable(entries.join(" | ")));
+        QCOMPARE(doc->currentPage(), 2);
+        QApplication::clipboard()->clear();
+        r = call("context_menu", {{"on", QJsonObject{{"page", 3}}}, {"choose", "Copy the Page's Text"}});
+        QVERIFY2(!failed(r), qPrintable(QucsControl::textOf(r)));
+        QTRY_VERIFY(QApplication::clipboard()->text().contains("Discussion"));
+        QVERIFY(failed(call("context_menu", {{"on", QJsonObject{{"page", 9}}}})));
+        QVERIFY(QucsControl::textOf(call("set_ui", {{"area", "document"}, {"press", "More > Nothing"}})).contains("Reload"));
         // Written by export_image: the page shown as a picture; some pages,
         // numbered; all of them as a PDF, its text kept as text; refused
         // what a Word document has not.
