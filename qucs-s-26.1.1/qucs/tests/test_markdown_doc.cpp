@@ -1255,6 +1255,79 @@ private slots:
 
     // Math is typeset at the screen's pixels and drawn on whole ones, a
     // pixel of it to each (the rendering's was typeset at one to a point,
+    // Math in a line of text on its baseline: an x in it sits as the text's
+    // x does, at sizes in points and in pixels; a matrix of twelve rows on
+    // its middle (the math axis, a little above the baseline). (Set in the
+    // middle of its line, it sat above the text by a seventh of its size.)
+    void mathOnTheBaseline_data()
+    {
+        QTest::addColumn<QFont>("font");
+        QFont small(QStringLiteral("Arial"));
+        small.setPointSizeF(11);
+        QFont large(QStringLiteral("Arial"));
+        large.setPointSizeF(24);
+        QFont pixels(QStringLiteral("Arial"));
+        pixels.setPixelSize(40);
+        QTest::newRow("11 points") << small;
+        QTest::newRow("24 points") << large;
+        QTest::newRow("40 pixels") << pixels;
+    }
+    void mathOnTheBaseline()
+    {
+        QFETCH(QFont, font);
+        constexpr qreal scale = 4;
+        const auto drawn = [&font](const QString& md, QTextDocument& doc) {
+            qucs_s::math::MathObject::install(&doc);
+            doc.setDocumentMargin(0);
+            qucs_s::markdown::render(&doc, md, font, {}, scale);
+            QImage image((doc.size() * scale).toSize() + QSize(8, 8), QImage::Format_ARGB32);
+            image.fill(Qt::white);
+            QPainter p(&image);
+            p.scale(scale, scale);
+            doc.drawContents(&p);
+            return image;
+        };
+        // The lowest inked row between the cursor's places \a from and \a to
+        // of the first line.
+        const auto foot = [](const QImage& image, const QTextDocument& doc, int from, int to) {
+            const QTextBlock b = doc.begin();
+            const QTextLine l = b.layout()->lineAt(0);
+            const QRectF block = doc.documentLayout()->blockBoundingRect(b);
+            const int left = int(std::ceil((block.left() + l.cursorToX(from)) * scale)) + 1, right = int((block.left() + l.cursorToX(to)) * scale) - 1;
+            int lowest = -1;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = left; x <= right; ++x)
+                    if (qGray(image.pixel(x, y)) < 200) lowest = y;
+            return lowest;
+        };
+        QTextDocument line;
+        const QImage xs = drawn(QStringLiteral("x $x$ x"), line);
+        QCOMPARE(line.begin().text().at(2), QChar(QChar::ObjectReplacementCharacter));
+        const int text = foot(xs, line, 4, 5), math = foot(xs, line, 2, 3);
+        // (To half a pixel and 3 % of the size: the math's x reaches a
+        // little below its baseline, as glyphs do. The x a quarter of its
+        // height off, set in the middle of its line.)
+        QVERIFY2(text > 0 && std::abs(math - text) <= (0.5 + 0.03 * QFontInfo(font).pixelSize()) * scale,
+                 qPrintable(QStringLiteral("the math's x at %1, the text's at %2 (%3 a pixel)").arg(math).arg(text).arg(scale)));
+        QTextDocument tall;
+        const QImage matrix = drawn(QStringLiteral("w $\\begin{matrix}") + QStringLiteral("7 \\\\ ").repeated(11) + QStringLiteral("7\\end{matrix}$"), tall);
+        const int w = foot(matrix, tall, 0, 1);
+        // (Its middle: the inked rows' between the cursor's places 2 and 3.)
+        const QTextBlock b = tall.begin();
+        const QTextLine l = b.layout()->lineAt(0);
+        const QRectF block = tall.documentLayout()->blockBoundingRect(b);
+        const QRect columns(QPoint(int(std::ceil((block.left() + l.cursorToX(2)) * scale)) + 1, 0), QPoint(int((block.left() + l.cursorToX(3)) * scale) - 1, matrix.height() - 1));
+        int top = -1, bottom = -1;
+        for (int y = 0; y < matrix.height(); ++y)
+            for (int x = columns.left(); x <= columns.right(); ++x)
+                if (qGray(matrix.pixel(x, y)) < 200) {
+                    if (top < 0) top = y;
+                    bottom = y;
+                }
+        const qreal above = (w - (top + bottom) / 2.0) / scale / QFontInfo(font).pixelSize();   // (in ems)
+        QVERIFY2(top >= 0 && above > 0.1 && above < 0.4, qPrintable(QStringLiteral("its middle %1 em above the text's foot").arg(above)));
+    }
+
     // scaled up on a Retina screen; and drawn at a fraction of a pixel,
     // blended with its neighbours: blurred). GitHub's math blocks and bare
     // equation environments are typeset; \\( written for MathJax too.

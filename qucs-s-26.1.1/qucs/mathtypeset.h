@@ -52,10 +52,11 @@ Typeset typeset(const QString& tex, const QFont& font, const QColor& colour, boo
 /// them), no image drawn.
 Typeset measure(const QString& tex, const QFont& font, bool display);
 
-/// \a math in an image whose middle is on the math axis of text in
-/// \a font: set in a line with QTextCharFormat::AlignMiddle, its baseline
-/// is the line's. \a height is the image's, in logical pixels.
-QImage centredOnAxis(const Typeset& math, const QFont& font, qreal* height);
+/// \a math in an image with room below it: set in a line with
+/// QTextCharFormat::AlignBaseline and \a font (made larger where the math
+/// reaches deeper than its descent), its baseline is the line's. \a height
+/// is the image's, in logical pixels.
+QImage onBaseline(const Typeset& math, QFont* font, qreal* height);
 
 /*!
  * Math as an object in a QTextDocument, drawn at the size it was typeset

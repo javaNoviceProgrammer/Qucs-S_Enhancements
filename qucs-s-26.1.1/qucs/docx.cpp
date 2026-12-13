@@ -937,14 +937,28 @@ private:
         return out;
     }
 
+    /// Whether \a n's own properties' controls (m:fPr/m:ctrlPr and kin)
+    /// are marked deleted or moved away.
+    static bool deletedWhole(const Node* n)
+    {
+        const auto gone = [](const Node* p) { return p != nullptr && (p->child(u"del") != nullptr || p->child(u"moveFrom") != nullptr); };
+        for (const auto& k : n->kids) {
+            if (!k->name.endsWith(QLatin1String("Pr")) || k->name == QLatin1String("rPr")) continue;
+            if (const Node* ctrl = k->child(u"ctrlPr"); ctrl != nullptr && (gone(ctrl) || gone(ctrl->child(u"rPr")))) return true;
+        }
+        return false;
+    }
+
     QString element(const Node* n, int depth, bool align)
     {
         if (depth > int(kMaxXmlDepth) || tooLong()) return {};
         a_used += 8;
         const QString& name = n->name;
         if (name.endsWith(QLatin1String("Pr"))) return {};   // properties (m:fPr, m:ctrlPr, w:rPr, ...)
-        // Tracked deletions: gone, as outside an equation.
-        if (name == QLatin1String("del") || name == QLatin1String("moveFrom")) return {};
+        // Tracked deletions: gone, as outside an equation; a structure
+        // (a fraction, a root, ...) deleted whole by its controls'
+        // properties saying so, as Word shows it.
+        if (name == QLatin1String("del") || name == QLatin1String("moveFrom") || deletedWhole(n)) return {};
         if (name == QLatin1String("r")) return run(n, align);
         if (name == QLatin1String("t")) return text(n->text, QString(), false, QString(), align);
         if (name == QLatin1String("f")) {
@@ -1824,8 +1838,11 @@ private:
         // it, into pieces (objects side by side: a line breaks between
         // them). The first piece gives the whole equation's text, the
         // others none.
-        const qreal room = textWidth * a_unit;
-        const QStringList pieces = whole.width > room ? brokenAtOperators(tex) : QStringList{tex};
+        // (The line's: the page's text or its table cell's, less the
+        // paragraph's indents.)
+        const QTextBlockFormat line = a_cursor.blockFormat();
+        const qreal room = (a_cellWidth > 0 ? a_cellWidth : textWidth) * a_unit - line.leftMargin() - line.rightMargin() - std::max(0.0, line.textIndent());
+        const QStringList pieces = whole.width > room ? equationPieces(tex) : QStringList{tex};
         for (qsizetype i = 0; i < pieces.size(); ++i) {
             const QString piece = i == 0 ? pieces.at(i) : QStringLiteral("{}") + pieces.at(i);   // (an operator first spaced as within)
             const qucs_s::math::Typeset size = pieces.size() == 1 ? whole : qucs_s::math::measure(piece, font, display);
@@ -1834,16 +1851,17 @@ private:
                 a_d.notShown << QObject::tr("equations wider than their line, with nowhere to break them (cut at the page's edge)");
             }
             // On the line's baseline: AlignBaseline gives an object its
-            // format's font's descent below the baseline (its whole pixels,
-            // as Qt measures it), the rest above. Room below makes up the
+            // format's font's descent below the baseline (QFontMetricsF's,
+            // a fraction of a unit as Qt lays it out), the rest above, its
+            // picture drawn from its top. Room below makes up the
             // equation's own descent to that; a font large enough holds a
             // deeper one. (AlignMiddle centres an object in its line,
             // wherever the line's baseline is.)
             QTextCharFormat place = f;
-            int below = QFontMetrics(place.font()).descent();
+            qreal below = QFontMetricsF(place.font()).descent();
             for (int grow = 0; below < size.descent && grow < 64; ++grow) {
-                place.setFontPointSize(place.fontPointSize() * std::max(1.05, size.descent / std::max(1, below)));
-                below = QFontMetrics(place.font()).descent();
+                place.setFontPointSize(place.fontPointSize() * std::max(1.05, size.descent / std::max(0.5, below)));
+                below = QFontMetricsF(place.font()).descent();
             }
             const qreal bottom = std::max(0.0, below - size.descent);
             f.setFontPointSize(place.fontPointSize());
@@ -1875,45 +1893,6 @@ private:
             else break;
         }
         return tex;
-    }
-
-    /// \a tex in pieces, each but the first starting with an operator
-    /// (=, +, -, <, ...) outside any group, delimiters or environment.
-    static QStringList brokenAtOperators(const QString& tex)
-    {
-        static const QString operators = QStringLiteral("=+-\u2212<>\u2264\u2265\u2260\u2248\u00B1\u2213\u00D7\u22C5\u2192\u2190\u21D2\u21D4\u2261\u221D");
-        QStringList out;
-        qsizetype from = 0;
-        int depth = 0;
-        bool afterOperator = true;   // (none at the start, none just after one)
-        for (qsizetype i = 0; i < tex.size(); ++i) {
-            const QChar c = tex.at(i);
-            if (c == QLatin1Char('\\')) {
-                qsizetype j = i + 1;
-                while (j < tex.size() && tex.at(j).isLetter()) ++j;
-                const QStringView name = QStringView(tex).mid(i + 1, j - i - 1);
-                if (name == u"left" || name == u"begin") ++depth;
-                else if (name == u"right" || name == u"end") --depth;
-                i = name.isEmpty() ? i + 1 : j - 1;   // (\{ and kin: the character after)
-                afterOperator = false;
-                continue;
-            }
-            if (c == QLatin1Char('{')) ++depth;
-            else if (c == QLatin1Char('}')) --depth;
-            else if (c == QLatin1Char('^') || c == QLatin1Char('_')) {
-                afterOperator = true;   // (a script's sign is the script's)
-                continue;
-            }
-            if (c.isSpace()) continue;
-            const bool op = operators.contains(c);
-            if (op && depth == 0 && !afterOperator && i > from) {
-                out << tex.mid(from, i - from);
-                from = i;
-            }
-            afterOperator = op;
-        }
-        out << tex.mid(from);
-        return out;
     }
 
     /// The runs and what holds them (links, insertions, fields, content
@@ -2441,6 +2420,7 @@ private:
                     table->mergeCells(r, c.column, std::min(c.rows, int(rows.size()) - r), std::min(c.span, columns - c.column));
         const Saved saved = save();
         const QString outerStyle = a_tableStyle;
+        const qreal outerWidth = a_cellWidth;
         a_tableStyle = styleId;
         for (int r = 0; r < rows.size(); ++r)
             for (const CellSpec& c : rows.at(r)) {
@@ -2453,6 +2433,12 @@ private:
                 a_prevStyle.clear();
                 a_prevContextual = false;
                 a_breakPending = false;
+                // Its width: its columns' (one not given: the table's
+                // outside's), less its padding.
+                qreal across = 0;
+                for (int k = c.column; k < std::min(columns, c.column + c.span) && across >= 0; ++k)
+                    across = k < grid.size() && grid.at(k) > 0 ? across + grid.at(k) * scale : -1;
+                a_cellWidth = across > 0 ? std::max(1.0, across - padLeft - padRight) : outerWidth;
                 blocks(kidsOf(c.node), tableDepth + 1);
                 // Its format after its text: its first paragraph's mark
                 // is where a cell keeps it.
@@ -2480,6 +2466,7 @@ private:
                 cell.setFormat(cf);
             }
         a_tableStyle = outerStyle;
+        a_cellWidth = outerWidth;
         restore(saved);
         // On after the table: the block that follows it.
         a_cursor.setPosition(table->lastPosition());
@@ -2566,6 +2553,7 @@ private:
     int a_noteNumber = 0;
     bool a_noteRoman = false;
     int a_equations = 0;
+    qreal a_cellWidth = -1;   // the table cell's text being read, its width (points; none: the page's)
     bool a_saidWide = false;
     QSet<int> a_seen;   // the lists whose counters are set
     qsizetype a_chars = 0;
@@ -2631,6 +2619,51 @@ int hfIndex(const QString& type)
 } // namespace
 
 // ---------------------------------------------------------------------------
+
+QStringList equationPieces(const QString& tex)
+{
+    static const QString operators = QStringLiteral("=+-\u2212<>\u2264\u2265\u2260\u2248\u00B1\u2213\u00D7\u22C5\u2192\u2190\u21D2\u21D4\u2261\u221D");
+    QStringList out;
+    qsizetype from = 0;
+    int depth = 0;
+    bool afterOperator = true;   // (none at the start, none just after one)
+    for (qsizetype i = 0; i < tex.size(); ++i) {
+        const QChar c = tex.at(i);
+        if (c == QLatin1Char('\\')) {
+            qsizetype j = i + 1;
+            while (j < tex.size() && tex.at(j).isLetter()) ++j;
+            const QStringView name = QStringView(tex).mid(i + 1, j - i - 1);
+            if (name == u"left" || name == u"begin") ++depth;
+            else if (name == u"right" || name == u"end") --depth;
+            // (After \{ or \langle, as after an opening bracket: a
+            // sign, not an operator.)
+            afterOperator = name.isEmpty() ? j < tex.size() && tex.at(j) == QLatin1Char('{') : name == u"langle" || name == u"lfloor" || name == u"lceil";
+            i = name.isEmpty() ? i + 1 : j - 1;   // (\{ and kin: the character after)
+            continue;
+        }
+        if (c == QLatin1Char('{')) ++depth;
+        else if (c == QLatin1Char('}')) --depth;
+        else if (c == QLatin1Char('^') || c == QLatin1Char('_')) {
+            afterOperator = true;   // (a script's sign is the script's)
+            continue;
+        }
+        if (c.isSpace()) continue;
+        // After an opening bracket or a comma, as TeX reads it: a sign,
+        // not an operator, and nowhere to break.
+        if (c == QLatin1Char('(') || c == QLatin1Char('[') || c == QLatin1Char(',') || c == QLatin1Char(';')) {
+            afterOperator = true;
+            continue;
+        }
+        const bool op = operators.contains(c);
+        if (op && depth == 0 && !afterOperator && i > from) {
+            out << tex.mid(from, i - from);
+            from = i;
+        }
+        afterOperator = op;
+    }
+    out << tex.mid(from);
+    return out;
+}
 
 bool isWordFile(const QString& name)
 {

@@ -2334,17 +2334,22 @@ Typeset measure(const QString& tex, const QFont& font, bool display)
     return typesetOrMeasure(tex, font, QColor(0, 0, 0), display, 1.0, false);
 }
 
-QImage centredOnAxis(const Typeset& math, const QFont& font, qreal* height)
+QImage onBaseline(const Typeset& math, QFont* font, qreal* height)
 {
-    // Qt sets an inline object with AlignMiddle at (height + x/2) / 2 above
-    // the baseline, x the x-height of its format's font: space above or
-    // below puts the math's own baseline there.
-    const qreal halfX = QFontMetrics(font).xHeight() / 2.0;
-    const qreal above = math.ascent, below = math.descent;
-    qreal top = 0.0, bottom = 0.0;
-    if (above >= below + halfX) bottom = above - below - halfX;
-    else top = below + halfX - above;
-    const qreal h = top + above + below + bottom;
+    // Qt sets an inline object with AlignBaseline its format's font's
+    // descent (QFontMetricsF's) below the baseline and the rest above, and
+    // draws it from its top: room below makes up the math's own descent to
+    // that, a font large enough holds a deeper one. (AlignMiddle centres
+    // an object in its line, wherever the line's baseline is: the math sat
+    // above the text's baseline, by a seventh of its size.)
+    qreal below = QFontMetricsF(*font).descent();
+    for (int grow = 0; below < math.descent && grow < 64; ++grow) {
+        const qreal k = std::max(1.05, math.descent / std::max(0.5, below));
+        if (font->pixelSize() > 0) font->setPixelSize(std::max(font->pixelSize() + 1, int(std::ceil(font->pixelSize() * k))));
+        else font->setPointSizeF(font->pointSizeF() * k);
+        below = QFontMetricsF(*font).descent();
+    }
+    const qreal h = math.ascent + std::max(below, math.descent);
     if (height != nullptr) *height = h;
     const qreal dpr = math.image.devicePixelRatio();
     QImage image(QSize(math.image.width(), std::max(1, int(std::ceil(h * dpr)))), QImage::Format_ARGB32_Premultiplied);
@@ -2352,7 +2357,7 @@ QImage centredOnAxis(const Typeset& math, const QFont& font, qreal* height)
     image.setDevicePixelRatio(dpr);
     {
         QPainter p(&image);
-        p.drawImage(QPointF(0, top), math.image);
+        p.drawImage(QPointF(0, 0), math.image);
     }
     return image;
 }
@@ -2381,13 +2386,14 @@ void placeDisplay(QTextCursor& at)
 QTextCharFormat MathObject::format(const Typeset& math, const QFont& font, const QString& tex)
 {
     qreal height = 0.0;
-    const QImage image = centredOnAxis(math, font, &height);
+    QFont place = font;
+    const QImage image = onBaseline(math, &place, &height);
     QTextCharFormat f;
     f.setObjectType(Type);
     f.setProperty(ImageProperty, image);
     f.setProperty(SizeProperty, QSizeF(math.width, height));
-    f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
-    f.setFont(font);   // (its x-height places it)
+    f.setVerticalAlignment(QTextCharFormat::AlignBaseline);
+    f.setFont(place);   // (its descent places it)
     // (An environment LaTeX numbers: said that it is not, as on GitHub.)
     static const QRegularExpression numbered(QStringLiteral("^\\s*\\\\begin\\{(equation|align|gather|multline|eqnarray)\\}"));
     f.setToolTip(numbered.match(tex).hasMatch() ? tex + QStringLiteral("\n\n") + tr("Not numbered, as GitHub shows it (LaTeX would number it).")
