@@ -2021,14 +2021,43 @@ private slots:
         // (At 100 GHz the skin is 0.21 µm of the 2: some times the
         //  resistance at direct current.)
         QVERIFY2(alone.r.last().at(0).at(0) > 3 * dc, qPrintable(QString::number(alone.r.last().at(0).at(0) / dc)));
-        // Its L at 1 kHz over the ground's image: mu0/(2 pi) ln(2h/g), h its
-        // middle's height, 11 µm, and g the bar's own mean distance,
-        // 0.2235 (w + t) - and, in the log, its points' distances from its
-        // image's spread about 2h, (w^2 - t^2)/(12 (2h)^2), 0.0165: 0.4242
-        // µH/m, the double integral's 0.4239. Without the image it is far
-        // from that.
-        const double image = 2e-7 * (std::log(22e-6 / (0.2235 * 12e-6)) + 0.0165);
-        QVERIFY2(std::abs(alone.l.at(0).at(0).at(0) / image - 1) < 0.005,
+        // Its L at 1 kHz, its current even, over the ground's image:
+        // mu0/(2 pi) ln(G/g), g the bar's own mean distance - Rosa's
+        // closed form for a rectangle's (in Grover's "Inductance
+        // Calculations") - and G its mean distance from its image, the
+        // mean of ln r over the two rectangles by Gauss's points (in µm):
+        // 0.42391 µH/m, the solve's 0.03 % under. Without the image it is
+        // far from that; with each filament's partial inductances to its
+        // near ones taken as of their middles alone, 0.23 % over.
+        const auto lnSelf = [](double a, double b) {
+            return std::log(std::hypot(a, b)) - a * a / (12 * b * b) * std::log1p(b * b / (a * a))
+                   - b * b / (12 * a * a) * std::log1p(a * a / (b * b)) + 2 * a / (3 * b) * std::atan(b / a)
+                   + 2 * b / (3 * a) * std::atan(a / b) - 25.0 / 12;
+        };
+        const auto lnBetween = [](double x0, double x1, double z0, double z1, double u0, double u1, double v0, double v1) {
+            static const double g6[6] = {-0.9324695142031521, -0.6612093864662645, -0.2386191860831969,
+                                         0.2386191860831969, 0.6612093864662645, 0.9324695142031521};
+            static const double w6[6] = {0.1713244923791704, 0.3607615730481386, 0.4679139345726910,
+                                         0.4679139345726910, 0.3607615730481386, 0.1713244923791704};
+            // (Four panels of six each way.)
+            const auto points = [&](double lo, double hi) {
+                QList<std::pair<double, double>> at;
+                for (int panel = 0; panel < 4; ++panel) {
+                    const double a = lo + (hi - lo) * panel / 4, b = lo + (hi - lo) * (panel + 1) / 4;
+                    for (int i = 0; i < 6; ++i) at.append({(a + b) / 2 + g6[i] * (b - a) / 2, w6[i] / 8});
+                }
+                return at;
+            };
+            const auto xs = points(x0, x1), zs = points(z0, z1), us = points(u0, u1), vs = points(v0, v1);
+            double sum = 0;
+            for (const auto& [x, wx] : xs)
+                for (const auto& [z, wz] : zs)
+                    for (const auto& [u, wu] : us)
+                        for (const auto& [v, wv] : vs) sum += wx * wz * wu * wv * 0.5 * std::log((x - u) * (x - u) + (z - v) * (z - v));
+            return sum;
+        };
+        const double image = 2e-7 * (lnBetween(0, 10, 10, 12, 0, 10, -12, -10) - lnSelf(10, 2));
+        QVERIFY2(std::abs(alone.l.at(0).at(0).at(0) / image - 1) < 0.001,
                  qPrintable(QStringLiteral("%1 against %2 H/m").arg(alone.l.at(0).at(0).at(0)).arg(image)));
         const rf::CurrentSolve2D railed =
             rf::currentSolve2D({bar(0, 0, 10e-6, sigma), bar(0, 10e-6, 12e-6, 3000)}, {0}, true, at, at.last());

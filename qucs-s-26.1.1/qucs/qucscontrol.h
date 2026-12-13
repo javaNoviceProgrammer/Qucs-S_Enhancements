@@ -658,6 +658,11 @@ public:
     /// simulation of it - so that its file must not be read again under it.
     bool busyWithAJob(QucsDoc* doc) const;
 
+signals:
+    /// A simulation followed (simulation_status) has ended: a schematic
+    /// written over while it ran is read now.
+    void simulationEnded();
+
 private:
     void stopSimulation(const QJsonObject& args, const Done& done);
     /// The run going now stopped, as Simulation > Stop Simulation stops it.

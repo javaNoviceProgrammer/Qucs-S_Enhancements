@@ -130,6 +130,7 @@ void QucsControl::endSimRun(int id, const QJsonObject& result)
                              .arg(id).arg(QFileInfo(run->schematic).fileName(), run->simulator,
                                           run->stoppedBy.isEmpty() ? QString() : tr(", stopped by %1").arg(run->stoppedBy)));
     jobSimEnded(id, run->result);
+    emit simulationEnded();
 }
 
 void QucsControl::stopProcess(QObject* process)

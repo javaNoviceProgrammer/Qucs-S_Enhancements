@@ -1130,6 +1130,8 @@ private:
   QHash<QString, std::pair<QDateTime, Reloaded>> a_notReloaded;   // a file's state that was not read, and why
   QTimer *a_changedTimer = nullptr;
   QElapsedTimer a_changedFirst;                 // since the first change it waits for
+  QSet<QString> a_waitingOnJob;                 // changed while a job of theirs runs: looked at when it ends
+  void lookAgainAfterJobs();                    // those whose job is over: among the changed again
   void watchDocuments();                        // the watched files: the open documents
   void tellClaudeNotLoaded(const QString &name); // a file changed on disk, not loaded: Claude told
   /// \a doc read again if its file, \a info, changed since the tab read
