@@ -1436,27 +1436,44 @@ void TestFemFlow::turbulentCouette()
 
 void TestFemFlow::speciesUpwindedAboutTheAxis()
 {
-    // c = (r/1 mm)² carried along the axis and diffusing, its source -D∇²c:
-    // quadratic elements hold it exactly, its upwinding's residual the
-    // divergence's whole - about the axis (1/r)∂(r ∂c/∂r)/∂r, 4 per mm²,
-    // not ∂²c/∂r² alone (it was 0.011 off) -, in the plane ∂²c/∂x², 2.
-    for (const bool axi : {true, false}) {
+    // c carried along the axis and diffusing, its source -D∇²c, held on
+    // three sides: what the elements hold exactly, their upwinding's
+    // residual the divergence's whole. About the axis that is
+    // (1/r)∂(r ∂c/∂r)/∂r - not ∂²c/∂r² alone, nought on a linear element:
+    // c = (r/1 mm)², 4 per mm², was 0.011 off on quadratic elements and
+    // c = r/1 mm, 1/(r·1 mm), 0.014 on linear ones -; in the plane ∂²c/∂x².
+    struct Case {
+        bool axi;
+        bool linear;
+        const char* source;   // -D∇²c, mol/(m³ s)
+        const char* c;        // of its coordinate across, mm
+    };
+    const Case cases[] = {
+        {true, false, "-1e-6[m^2/s]*4e6[1/m^2]*1[mol/m^3]", "(%1/1[mm])^2"},
+        {false, false, "-1e-6[m^2/s]*2e6[1/m^2]*1[mol/m^3]", "(%1/1[mm])^2"},
+        {true, true, "-1e-6[m^2/s]/(r*1[mm])*1[mol/m^3]", "%1/1[mm]"},
+    };
+    for (const Case& k : cases) {
+        const QString across = k.axi ? QStringLiteral("r") : QStringLiteral("x");
         const QString json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
           "components": [{"unit": "mm", %1 "geometry": [{"type": "rectangle", "name": "box", "size": ["10", "20"]}],
-            "physics": [{"type": "species", "tag": "tds", "features": [
+            "physics": [{"type": "species", "tag": "tds", %2 "features": [
               {"type": "transport", "D": "1e-6[m^2/s]", "velocity": "user", "ux": "0[m/s]", "uy": "0.01[m/s]", "selection": {"all": true}},
-              {"type": "reaction", "R": "-1e-6[m^2/s]*%2[1/m^2]*1[mol/m^3]", "selection": {"all": true}},
-              {"type": "concentration", "c0": "(%3/1[mm])^2*1[mol/m^3]", "selection": {"of": ["box"], "side": ["right", "top", "bottom"]}}]}],
+              {"type": "reaction", "R": "%3", "selection": {"all": true}},
+              {"type": "concentration", "c0": "%4*1[mol/m^3]", "selection": {"of": ["box"], "side": ["right", "top", "bottom"]}}]}],
             "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
           "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
-                                 .arg(axi ? QStringLiteral(R"("space": "axisymmetric",)") : QString(), axi ? QStringLiteral("4e6") : QStringLiteral("2e6"),
-                                      axi ? QStringLiteral("r") : QStringLiteral("x"));
+                                 .arg(k.axi ? QStringLiteral(R"("space": "axisymmetric",)") : QString(),
+                                      k.linear ? QStringLiteral(R"("order": "1",)") : QString(), QString::fromLatin1(k.source),
+                                      QString::fromLatin1(k.c).arg(across));
         const Run r = run(modelOf(json.toUtf8()));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
         double worst = 0;
         for (double x : {0.0, 0.3, 1.0, 2.5, 5.0, 8.0})
-            for (double y : {3.0, 10.0, 17.0}) worst = std::max(worst, std::abs(at(r, QStringLiteral("tds.c"), {x, y}) - x * x));
-        QVERIFY2(worst < 1e-9, qPrintable(QStringLiteral("%1: largest error %2").arg(axi ? "about the axis" : "in the plane").arg(worst)));
+            for (double y : {3.0, 10.0, 17.0}) worst = std::max(worst, std::abs(at(r, QStringLiteral("tds.c"), {x, y}) - (k.linear ? x : x * x)));
+        QVERIFY2(worst < 1e-9, qPrintable(QStringLiteral("%1, %2 elements: largest error %3")
+                                              .arg(k.axi ? "about the axis" : "in the plane", k.linear ? "linear" : "quadratic")
+                                              .arg(worst)));
     }
 }
 
