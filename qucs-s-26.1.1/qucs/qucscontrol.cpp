@@ -11882,10 +11882,13 @@ QJsonObject QucsControl::selectionOf(QucsDoc* doc) const
     };
 #ifdef QUCS_HAVE_QTPDF
     if (auto* pdf = dynamic_cast<PdfDoc*>(doc); pdf != nullptr && pdf->view() != nullptr && pdf->view()->hasSelection()) {
+        // Whole points kept as doubles, as JSON has them: rounded to an int,
+        // a page 3e9 points high was past one.
+        const auto whole = [](double v) { return std::isfinite(v) ? std::round(v) : 0.0; };
         QJsonArray boxes;
         for (const QPolygonF& line : pdf->view()->selectionBounds()) {
             const QRectF r = line.boundingRect();
-            boxes.append(QJsonArray{qRound(r.left()), qRound(r.top()), qRound(r.right()), qRound(r.bottom())});
+            boxes.append(QJsonArray{whole(r.left()), whole(r.top()), whole(r.right()), whole(r.bottom())});
         }
         const int page = pdf->view()->selectionPage();
         // (Its lines end CR LF, as the page has them; one line ending is
@@ -11897,7 +11900,7 @@ QJsonObject QucsControl::selectionOf(QucsDoc* doc) const
                       {QStringLiteral("boxes"), boxes}};
         if (pdf->document() != nullptr && page >= 0) {
             const QSizeF size = qucs_s::pdf::pageSize(pdf->document(), page);
-            o.insert(QStringLiteral("page size"), QJsonArray{qRound(size.width()), qRound(size.height())});
+            o.insert(QStringLiteral("page size"), QJsonArray{whole(size.width()), whole(size.height())});
         }
         o.insert(QStringLiteral("note"), tr("The boxes are points from the page's top left, line by line - read_pdf with 'page' and "
                                             "'region' reads the same, and screenshot with them draws it."));
@@ -12095,6 +12098,13 @@ QJsonObject QucsControl::screenshot(const QJsonObject& args)
             if (region.isEmpty())
                 return errorResult(tr("'region' is [x1, y1, x2, y2] of the page: points from its top left (it is %1 x %2), or fractions of it.")
                                        .arg(size.width()).arg(size.height()));
+            // Drawn at 8 a point at most: a side under an eighth of a point
+            // is under a pixel (1e-12 points was drawn as one, "at" 1.2e11
+            // dpi, past an int).
+            if (region.width() < 0.125 || region.height() < 0.125)
+                return errorResult(tr("'region' is %1 x %2 points: under a pixel at the most it is drawn at (8 a point). A side of 0.125 "
+                                      "points or more is drawn.")
+                                       .arg(region.width(), 0, 'g', 3).arg(region.height(), 0, 'g', 3));
         }
         // Sharp enough to read: a part's longer side some 1600 pixels (1 to
         // 8 a point), a whole page's 2000 at most.
@@ -12113,7 +12123,7 @@ QJsonObject QucsControl::screenshot(const QJsonObject& args)
                  QJsonArray{pngContent(sent, asked),
                             QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
                                         {QStringLiteral("text"), tr("%1, %2 - drawn at %3 dpi, sent %4 x %5 pixels; its tab left as it is.")
-                                                                     .arg(titleOf(doc), what).arg(qRound(72.0 * sent.width() / part.width()))
+                                                                     .arg(titleOf(doc), what).arg(72.0 * sent.width() / part.width(), 0, 'f', 0)
                                                                      .arg(sent.width()).arg(sent.height())}}}},
                 {QStringLiteral("isError"), false}};
     }

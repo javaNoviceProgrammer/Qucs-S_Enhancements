@@ -919,6 +919,16 @@ private slots:
     // 1e9 points high took 33 GB, and the program died.
     void aHugePageIsDrawnWithinItsBound()
     {
+        // Its tabs closed however it ends, the probe in front: one left
+        // open failed the tests after it too.
+        const auto closeOurs = qScopeGuard([this] {
+            for (int i = app->DocumentTab->count() - 1; i >= 0; --i)
+                if (QucsApp::isPdfDocument(app->DocumentTab->widget(i))) {
+                    const QString name = QFileInfo(static_cast<PdfDoc*>(app->DocumentTab->widget(i))->getDocName()).fileName();
+                    if (name == "tall.pdf" || name == "thin.pdf" || name == "endless.pdf" || name == "high.pdf") app->slotFileClose(i);
+                }
+            app->gotoPage(file);
+        });
         const auto writePdf = [this](const QString& name, const QByteArray& box, const QByteArray& content, const QByteArray& extra = {}) {
             const QList<QByteArray> objects{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                                             "<< /Type /Page /Parent 2 0 R /MediaBox [" + box + "] /Contents 4 0 R " + extra + ">>",
@@ -1038,6 +1048,21 @@ private slots:
         endlessDoc->setSidebarShown(true);
         endlessDoc->setSidebarShown(false);
         app->slotFileClose(app->DocumentTab->indexOf(endlessDoc));
+        // A page 3e9 points high, its text selected: its size said as it
+        // is, not rounded to an int (past one, under UBSan; INT_MAX here).
+        {
+            const QString high = writePdf("high.pdf", "0 0 10 3000000000", "0 g BT /F1 4 Tf 1 50 Td (Hi) Tj ET",
+                                          "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>");
+            QVERIFY(app->gotoPage(high));
+            PdfDoc* highDoc = pdf();
+            QVERIFY(highDoc != nullptr);
+            app->selectAll->trigger();
+            QVERIFY(highDoc->view()->hasSelection());
+            auto* ctl = app->findChild<QucsControl*>();
+            const QJsonObject state = ctl->callNow(QStringLiteral("get_state"), {});
+            QVERIFY2(QucsControl::textOf(state).contains("\"page size\":[10,3000000000]"), qPrintable(QucsControl::textOf(state).left(2000)));
+            app->slotFileClose(app->DocumentTab->indexOf(highDoc));
+        }
         // In its tab: its preview eight widths high at most; printed, its
         // picture within the bound (at 300 dpi it would be 5.8 billion
         // pixels).
@@ -1079,6 +1104,13 @@ private slots:
         QVERIFY2(m.hasMatch(), qPrintable(text));
         QVERIFY2(m.captured(2).toInt() >= 1500 && m.captured(3).toInt() == m.captured(2).toInt(), qPrintable(text));
         QCOMPARE(m.captured(1).toInt(), qRound(72.0 * m.captured(2).toInt() / 200));
+        // A region under a pixel at 8 a point: refused, not drawn as one
+        // pixel "at" a dpi past an int (1e-12 points: 1.2e11).
+        for (const QJsonArray& tiny : {QJsonArray{0, 0, 1e-12, 1e-12}, QJsonArray{100, 100, 100.000000001, 100.000000001}, QJsonArray{0, 0, 0.1, 200}}) {
+            const QJsonObject r2 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}, {"region", tiny}});
+            QVERIFY2(r2.value("isError").toBool(), qPrintable(QucsControl::textOf(r2)));
+            QVERIFY2(QucsControl::textOf(r2).contains("under a pixel"), qPrintable(QucsControl::textOf(r2)));
+        }
         // (Closed: the probe in front, as the tests after have it.)
         app->slotFileClose(app->DocumentTab->indexOf(doc));
         QVERIFY(app->findDoc(tall) == nullptr);
