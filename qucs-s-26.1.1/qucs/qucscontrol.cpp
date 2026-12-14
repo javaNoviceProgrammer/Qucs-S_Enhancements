@@ -11896,7 +11896,7 @@ QJsonObject QucsControl::selectionOf(QucsDoc* doc) const
                       {QStringLiteral("page"), page + 1},
                       {QStringLiteral("boxes"), boxes}};
         if (pdf->document() != nullptr && page >= 0) {
-            const QSizeF size = pdf->document()->pagePointSize(page);
+            const QSizeF size = qucs_s::pdf::pageSize(pdf->document(), page);
             o.insert(QStringLiteral("page size"), QJsonArray{qRound(size.width()), qRound(size.height())});
         }
         o.insert(QStringLiteral("note"), tr("The boxes are points from the page's top left, line by line - read_pdf with 'page' and "
@@ -11939,7 +11939,7 @@ QString QucsControl::shownInView(QucsDoc* doc) const
                 const QRect where = view->pageRect(page);
                 const QRect part = where.intersected(seen);
                 if (part.isEmpty()) break;
-                const QSizeF size = pdf->document()->pagePointSize(page);
+                const QSizeF size = qucs_s::pdf::pageSize(pdf->document(), page);
                 const QRectF of(QPointF((part.left() - where.left()) / perPoint, (part.top() - where.top()) / perPoint),
                                 QSizeF(part.width() / perPoint, part.height() / perPoint));
                 const QString said = of.contains(QRectF(QPointF(0, 0), size).adjusted(0.5, 0.5, -0.5, -0.5))
@@ -12086,7 +12086,7 @@ QJsonObject QucsControl::screenshot(const QJsonObject& args)
         const int count = pdf->pageCount();
         const int page = args.contains(QLatin1String("page")) ? args.value(QLatin1String("page")).toInt() : pdf->view()->currentPage() + 1;
         if (page < 1 || page > count) return errorResult(tr("%1 has pages 1 to %2.").arg(titleOf(doc)).arg(count));
-        const QSizeF size = pdf->document()->pagePointSize(page - 1);
+        const QSizeF size = qucs_s::pdf::pageSize(pdf->document(), page - 1);
         QRectF region;
         if (args.contains(QLatin1String("region"))) {
             QList<double> c;

@@ -74,6 +74,10 @@ public:
     virtual QImage painted(int page, const QRectF& visible, qreal scale, QPointF* at) = 0;
 };
 
+/// Page \a page's size in points, as \a document gives it - 0 by 0 when it
+/// is no number or past any (a media box past a float's range is read as
+/// infinite). What lays a page out, draws it or rounds its size reads it so.
+QSizeF pageSize(QPdfDocument* document, int page);
 /// Page \a page of \a pdf drawn at \a scale pixels a point on white,
 /// \a region of it alone (points from its top left; empty: all of it) -
 /// at a smaller scale where what is drawn would take more than

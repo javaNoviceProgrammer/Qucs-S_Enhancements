@@ -87,15 +87,6 @@ constexpr int TileSize = 512;   // device pixels
 constexpr int PreviewWidth = 240;
 constexpr int ThumbnailWidth = 104;
 
-// A page's size in points as the layout, the tiles and the pictures take it:
-// none when it is no number or past any (a media box 1e40 high, past a
-// float, was read as infinite; laid out, its zoom became 0 and its height
-// NaN, cast to an int).
-QSizeF pageSize(QPdfDocument* document, int page)
-{
-    const QSizeF s = document->pagePointSize(page);
-    return std::isfinite(s.width()) && std::isfinite(s.height()) && s.width() >= 0 && s.height() >= 0 ? s : QSizeF();
-}
 // A zoom's step: its frames over this, eased out; a gesture's tiles
 // rendered this long after its last event (or at its end).
 constexpr int ZoomStepMs = 150;
@@ -2476,6 +2467,15 @@ QSize qucs_s::pdf::renderedPixels(const QSizeF& size)
     }
     // (Made smaller: its sides rounded down, within the bound still.)
     return QSize(std::max(1, int(w)), std::max(1, int(h)));
+}
+
+QSizeF qucs_s::pdf::pageSize(QPdfDocument* document, int page)
+{
+    // (A media box 1e40 high, past a float, was read as infinite; laid out,
+    // its zoom became 0 and its height NaN, cast to an int. QSizeF() is -1
+    // by -1: laid out so, the next page began above it.)
+    const QSizeF s = document->pagePointSize(page);
+    return std::isfinite(s.width()) && std::isfinite(s.height()) && s.width() >= 0 && s.height() >= 0 ? s : QSizeF(0, 0);
 }
 
 QImage qucs_s::pdf::renderPage(QPdfDocument* a_pdf, int page, const QRectF& region, qreal scale)

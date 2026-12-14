@@ -919,9 +919,9 @@ private slots:
     // 1e9 points high took 33 GB, and the program died.
     void aHugePageIsDrawnWithinItsBound()
     {
-        const auto writePdf = [this](const QString& name, const QByteArray& box, const QByteArray& content) {
+        const auto writePdf = [this](const QString& name, const QByteArray& box, const QByteArray& content, const QByteArray& extra = {}) {
             const QList<QByteArray> objects{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-                                            "<< /Type /Page /Parent 2 0 R /MediaBox [" + box + "] /Contents 4 0 R >>",
+                                            "<< /Type /Page /Parent 2 0 R /MediaBox [" + box + "] /Contents 4 0 R " + extra + ">>",
                                             "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream"};
             QByteArray bytes = "%PDF-1.4\n";
             QList<qsizetype> offsets;
@@ -1005,7 +1005,8 @@ private slots:
         // float): no size at all - not drawn, not laid out at a zoom of 0
         // and a height of NaN cast to an int (under UBSan), its zoom still
         // changed without a division by 0.
-        const QString endless = writePdf("endless.pdf", "0 0 10 1" + QByteArray(40, '0') + ".0", "1 0 0 rg 0 0 10 100 re f");
+        const QString endless = writePdf("endless.pdf", "0 0 10 1" + QByteArray(40, '0') + ".0", "1 0 0 rg 0 0 10 100 re f 0 g BT /F1 4 Tf 1 50 Td (Hi) Tj ET",
+                                         "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>");
         QPdfDocument boundless;
         QCOMPARE(boundless.load(endless), QPdfDocument::Error::None);
         QVERIFY2(!std::isfinite(boundless.pagePointSize(0).height()), qPrintable(QString::number(boundless.pagePointSize(0).height())));
@@ -1018,6 +1019,22 @@ private slots:
         endlessDoc->view()->viewport()->repaint();
         endlessDoc->view()->setZoom(2.0);
         QVERIFY(endlessDoc->view()->zoom() > 0 && std::isfinite(endlessDoc->view()->zoom()));
+        // Laid out as nothing, not as -1 by -1 points (the next page began
+        // above it).
+        QCOMPARE(qucs_s::pdf::pageSize(&boundless, 0), QSizeF(0, 0));
+        QVERIFY2(endlessDoc->view()->pageRect(0).width() >= 0 && endlessDoc->view()->pageRect(0).height() >= 0,
+                 said(endlessDoc->view()->pageRect(0).size()).constData());
+        // Its text selected: the page's size said, rounded, as none (it was
+        // an infinite size rounded to an int).
+        app->selectAll->trigger();
+        {
+            auto* ctl = app->findChild<QucsControl*>();
+            QVERIFY(ctl != nullptr);
+            QVERIFY(endlessDoc->view()->hasSelection());
+            const QJsonObject state = ctl->callNow(QStringLiteral("get_state"), {});
+            QVERIFY2(!state.value("isError").toBool(), qPrintable(QucsControl::textOf(state)));
+            QVERIFY2(QucsControl::textOf(state).contains("\"page size\":[0,0]"), qPrintable(QucsControl::textOf(state).left(2000)));
+        }
         endlessDoc->setSidebarShown(true);
         endlessDoc->setSidebarShown(false);
         app->slotFileClose(app->DocumentTab->indexOf(endlessDoc));
