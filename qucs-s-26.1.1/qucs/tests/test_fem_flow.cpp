@@ -2119,7 +2119,10 @@ void TestFemFlow::porousPressureInlet()
     // Rising as x² too - each varying one in 7 of Newton's steps, its
     // inertia's slope. (Their p at a quarter and three quarters.) A
     // porosity stepping between two domains, 0.5 | 0.9 and 0.9 | 0.5 at
-    // the middle, is not taken (its ∇εp inside the domains alone) - said.
+    // the middle, is not taken (its ∇εp inside the domains alone) - said;
+    // an open domain before a bed too (a step to 1), and 0.5 | 0.503, its
+    // jump ρ/2 |1/εa² - 1/εb²| u² 0.24 Pa, past a hundredth of its range
+    // of 10 Pa (unsquared 0.06 Pa, not).
     const struct {
         QString eps, step;
         double in, out;
@@ -2130,14 +2133,17 @@ void TestFemFlow::porousPressureInlet()
                  {QStringLiteral("0.9 - 0.4*x/100[mm]"), QString(), 0.9, 0.5, [](double x) { return 0.9 - 0.4 * x / 0.1; }},
                  {QStringLiteral("0.5 + 0.4*(x/100[mm])^2"), QString(), 0.5, 0.9, [](double x) { return 0.5 + 0.4 * x * x / 0.01; }},
                  {QStringLiteral("0.5"), QStringLiteral("0.9"), 0.5, 0.9, [](double x) { return x < 0.05 ? 0.5 : 0.9; }},
-                 {QStringLiteral("0.9"), QStringLiteral("0.5"), 0.9, 0.5, [](double x) { return x < 0.05 ? 0.9 : 0.5; }}};
+                 {QStringLiteral("0.9"), QStringLiteral("0.5"), 0.9, 0.5, [](double x) { return x < 0.05 ? 0.9 : 0.5; }},
+                 {QStringLiteral("open"), QStringLiteral("0.5"), 1, 0.5, [](double x) { return x < 0.05 ? 1.0 : 0.5; }},
+                 {QStringLiteral("0.5"), QStringLiteral("0.503"), 0.5, 0.503, [](double x) { return x < 0.05 ? 0.5 : 0.503; }}};
     for (const auto& c : cases) {
         const bool varies = c.in != c.out;
         QByteArray json = channel(varies ? QStringLiteral(R"("100", "2")") : QStringLiteral(R"("100", "10")"), QStringLiteral("symmetry"),
                                   c.step.isEmpty() ? QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"all": true}})x").arg(c.eps)
-                                                   : QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"only": ["chan"]}},
-                                                        {"type": "porous", "epsilon": "%2", "kappa": "1e-6[m^2]", "selection": {"only": ["back"]}})x")
-                                                         .arg(c.eps, c.step),
+                                                   : (c.eps == QLatin1String("open")
+                                                          ? QString()
+                                                          : QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"only": ["chan"]}})x").arg(c.eps)) +
+                                                         QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"only": ["back"]}})x").arg(c.step),
                                   varies ? QStringLiteral("0.5") : QStringLiteral("2"));
         json.replace(R"({"type": "inlet", "U0": "1[mm/s]")", R"({"type": "inlet", "kind": "pressure", "p0": "30[Pa]")");
         if (!c.step.isEmpty())
