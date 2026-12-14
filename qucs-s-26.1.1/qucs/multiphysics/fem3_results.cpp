@@ -18,6 +18,8 @@
 #include <QSet>
 
 #include <algorithm>
+#include <set>
+#include <tuple>
 #include <cmath>
 #include <limits>
 
@@ -127,7 +129,13 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
         return out;
     }
     // Across x or y: each prism's triangle cut by the line, the cut swept
-    // between its heights.
+    // between its heights. (A line along a triangle's edge: the prisms on
+    // both sides of it give the same strip, taken once - from the one past
+    // the line, else the one before it where none is past it, as across z
+    // the layer above.)
+    using EdgeKey = std::tuple<double, double, double, double, int>;
+    std::set<EdgeKey> alongTaken;
+    std::vector<std::pair<EdgeKey, std::array<SliceTriangle, 2>>> alongBefore;
     for (int p = 0; p < int(m.prisms.size()); ++p) {
         const Mesh& plan = m.bands.empty() ? *m.plan : m.planOf(p);
         const std::array<int, 3>& tri = plan.triangles[std::size_t(m.prismTriangle[std::size_t(p)])];
@@ -158,6 +166,18 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
         }
         if (cuts.size() != 2) continue;
         const int j = m.prismLayer[std::size_t(p)];
+        // (Along its edge: two corners on the line.)
+        int off = -1, on = 0;
+        for (int k = 0; k < 3; ++k) {
+            if (c[k] == at) ++on;
+            else off = k;
+        }
+        EdgeKey along;
+        if (on == 2) {
+            QPointF e0 = v[(off + 1) % 3], e1 = v[(off + 2) % 3];
+            if (std::make_pair(e1.x(), e1.y()) < std::make_pair(e0.x(), e0.y())) std::swap(e0, e1);
+            along = {e0.x(), e0.y(), e1.x(), e1.y(), j};
+        }
         const double z0 = h[std::size_t(j)], z1 = h[std::size_t(j) + 1];
         const Cut& A = cuts[0];
         const Cut& B = cuts[1];
@@ -165,9 +185,20 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
         const double va0 = value(p, A.xi, A.eta, 0), vb0 = value(p, B.xi, B.eta, 0), vb1 = value(p, B.xi, B.eta, 1), va1 = value(p, A.xi, A.eta, 1);
         const int d = m.domain[std::size_t(p)];
         const std::array<double, 3> ra0{A.xi, A.eta, 0}, rb0{B.xi, B.eta, 0}, rb1{B.xi, B.eta, 1}, ra1{A.xi, A.eta, 1};
-        out.push_back({{a0, b0, b1}, {va0, vb0, vb1}, d, p, {ra0, rb0, rb1}});
-        out.push_back({{a0, b1, a1}, {va0, vb1, va1}, d, p, {ra0, rb1, ra1}});
+        const SliceTriangle first{{a0, b0, b1}, {va0, vb0, vb1}, d, p, {ra0, rb0, rb1}};
+        const SliceTriangle second{{a0, b1, a1}, {va0, vb1, va1}, d, p, {ra0, rb1, ra1}};
+        if (on == 2) {
+            if (c[off] < at) {
+                alongBefore.push_back({along, {first, second}});
+                continue;
+            }
+            alongTaken.insert(along);
+        }
+        out.push_back(first);
+        out.push_back(second);
     }
+    for (const auto& [along, strip] : alongBefore)
+        if (alongTaken.insert(along).second) out.insert(out.end(), strip.begin(), strip.end());
     return out;
 }
 
@@ -316,7 +347,14 @@ std::vector<SliceTriangle> slicePlane(const Solution3& s, const Expression& e, c
             }
             cut.clear();
             marchTet(x, r, v, cut);
+            // (A plane through the tetrahedron's corners gives triangles of
+            // no area there - on its edges, which would hide the slice's
+            // outline: left out.)
+            double reach = 0;
+            for (int a = 0; a < 4; ++a)
+                for (int b = a + 1; b < 4; ++b) reach = std::max(reach, (x[std::size_t(a)] - x[std::size_t(b)]).norm());
             for (const auto& tri : cut) {
+                if (!((tri[1].x - tri[0].x).cross(tri[2].x - tri[0].x).norm() > 1e-12 * reach * reach)) continue;
                 SliceTriangle st;
                 st.domain = m.domain[std::size_t(p)];
                 st.prism = p;

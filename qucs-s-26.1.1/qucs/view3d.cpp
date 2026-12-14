@@ -1311,8 +1311,16 @@ void View3D::makeRulerLook()
                 const double vp = coordOf(p, axis) - at, vq = coordOf(q, axis) - at;
                 if ((vp < 0) != (vq < 0)) cross[n++] = p + (q - p) * (vp / (vp - vq));
             }
-            if (n == 2) a_look.outline.push_back({cross[0], cross[1]});
+            if (n != 2) continue;
+            a_look.outline.push_back({cross[0], cross[1]});
+            const bool between = t.id >= 0 && std::size_t(t.id) < a_scene.between.size() && a_scene.between[std::size_t(t.id)];
+            if (!between) a_look.sides.push_back({cross[0], cross[1]});
         }
+        for (const std::vector<Vec3>& line : a_snapEdges)
+            for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+                const double vp = coordOf(line[i], axis) - at, vq = coordOf(line[i + 1], axis) - at;
+                if ((vp < 0) != (vq < 0)) a_look.corners.push_back(line[i] + (line[i + 1] - line[i]) * (vp / (vp - vq)));
+            }
     }
     a_look.made = true;
 }
@@ -1389,10 +1397,18 @@ Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers 
     };
     // (Snapped to the Cut's outline.)
     bool onCut = false;
-    // A corner first.
+    // A corner first - the Cut's face's too, over one below it at the same
+    // point of the screen (the nearer the eye).
     for (const Vec3& corner : a_snapCorners) {
         const double d = QLineF(pixelAt(corner), pixel).length();
         if (nearer(d, corner) && snappable(corner)) take(d, corner);
+    }
+    for (const Vec3& corner : a_look.corners) {
+        const double d = QLineF(pixelAt(corner), pixel).length();
+        if (nearer(d, corner)) {
+            take(d, corner);
+            onCut = true;
+        }
     }
     // Else a point of an edge (the part of it the Cut keeps).
     if (!snapped) {
@@ -1424,10 +1440,11 @@ Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers 
         for (const auto& o : a_scene.outlines) segment(o[0], o[1], false);
     }
     // Whether the pointer is on the Cut's face: inside its outline on the
-    // screen (a ray to the right crossing it an odd number of times).
+    // screen (a ray to the right crossing it an odd number of times) - the
+    // model's sides alone, not a border between two of its parts.
     const auto insideCut = [&] {
         bool inside = false;
-        for (const auto& o : a_look.outline) {
+        for (const auto& o : a_look.sides) {
             const QPointF a = pixelAt(o[0]), e = pixelAt(o[1]);
             if ((a.y() > pixel.y()) != (e.y() > pixel.y()) && pixel.x() < a.x() + (e.x() - a.x()) * (pixel.y() - a.y()) / (e.y() - a.y()))
                 inside = !inside;
