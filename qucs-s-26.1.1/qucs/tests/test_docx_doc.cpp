@@ -1345,6 +1345,10 @@ private slots:
         QTest::newRow("after a semicolon, typed brackets") << QStringLiteral("f(a;-b)+\u27E8-c\u27E9+\u230A-d\u230B+\u2308-e\u2309")
                                                            << QStringList{QStringLiteral("f(a;-b)"), QStringLiteral("+\u27E8-c\u27E9"), QStringLiteral("+\u230A-d\u230B"),
                                                                           QStringLiteral("+\u2308-e\u2309")};
+        QTest::newRow("bars, double brackets")
+            << QStringLiteral("|-x|+1-|y|+\u2329-a\u232A+\u27E6-b\u27E7+\\|-c\\|+\\lvert -d\\rvert+\\lVert -e\\rVert")
+            << QStringList{QStringLiteral("|-x|"), QStringLiteral("+1"), QStringLiteral("-|y|"), QStringLiteral("+\u2329-a\u232A"), QStringLiteral("+\u27E6-b\u27E7"),
+                           QStringLiteral("+\\|-c\\|"), QStringLiteral("+\\lvert -d\\rvert"), QStringLiteral("+\\lVert -e\\rVert")};
         QTest::newRow("none") << QStringLiteral("xyz") << QStringList{QStringLiteral("xyz")};
     }
     void equationPieces()
@@ -1428,11 +1432,21 @@ private slots:
             for (int n = 1; n <= 30; ++n)
                 for (int k = 0; k <= 4; ++k)
                     if (const QRectF r = wordAt(*measured, p, texOf(n, k)); !r.isEmpty()) widths.insert({n, k}, r.width());
-        // (One between two widths, with a point to spare each side.)
-        const auto between = [&widths](qreal low, qreal high) {
-            for (auto it = widths.cbegin(); it != widths.cend(); ++it)
-                if (it.value() > low + 1 && it.value() < high - 1) return it.key();
-            return std::make_pair(0, 0);
+        // (One between the line's width and a width read wrong, a point
+        // to spare each side: the nearest the line's, that any width read
+        // wrong the same way finds it so.)
+        const auto between = [&widths](qreal room, qreal wrong) {
+            std::pair<int, int> best(0, 0);
+            qreal off = 1e9;
+            for (auto it = widths.cbegin(); it != widths.cend(); ++it) {
+                const qreal w = it.value();
+                const bool inside = wrong > room ? w > room + 1 && w < wrong - 1 : w < room - 1 && w > wrong + 1;
+                if (inside && (std::abs(w - room) < off || (std::abs(w - room) == off && it.key() < best))) {
+                    off = std::abs(w - room);
+                    best = it.key();
+                }
+            }
+            return best;
         };
         const auto cell = [](const QByteArray& tcPr, const QByteArray& content) { return "<w:tc><w:tcPr>" + tcPr + "</w:tcPr>" + para(content) + "</w:tc>"; };
         const auto grid = [](std::initializer_list<int> twips) {
@@ -1467,7 +1481,7 @@ private slots:
              }},
         };
         for (const Case& c : cases) {
-            const auto [n, k] = between(std::min(c.room, c.wrong), std::max(c.room, c.wrong));
+            const auto [n, k] = between(c.room, c.wrong);
             QVERIFY2(n > 0, c.what);
             const qreal wide = widths.value({n, k});
             Docx d;
@@ -1490,6 +1504,45 @@ private slots:
         const QRectF in = wordAt(*laid, 0, QStringLiteral("IN")), next = wordsAt(*laid, 0, QStringLiteral("NEXT")).value(1);
         QVERIFY2(std::abs(in.left() - 108) < 1, qPrintable(QString::number(in.left())));
         QVERIFY2(std::abs(next.left() - (216 + 5.4)) < 1, qPrintable(QString::number(next.left())));
+
+        // Widths read as Word reads them: a cell's start and end margins
+        // (as left and right); its own right margin; a cell spanning two
+        // columns gives neither its width; the grid's width over a cell's;
+        // a width in fiftieths of a percent, or as "50%", of the width the
+        // table stands in; a cell's own top and bottom margins.
+        const auto table = [&](const QByteArray& gridOrNone, const QList<QByteArray>& rows) {
+            QByteArray t = "<w:tbl>" + gridOrNone;
+            for (const QByteArray& r : rows) t += "<w:tr>" + r + "</w:tr>";
+            return t + "</w:tbl>";
+        };
+        const QByteArray margins = "<w:tcMar><w:start w:w=\"720\" w:type=\"dxa\"/><w:end w:w=\"720\" w:type=\"dxa\"/></w:tcMar>";
+        QByteArray ws;
+        for (int i = 0; i < 60; ++i) ws += run("W ");
+        Docx kinds;
+        kinds.body = table(grid({2880, 2880}), {cell(margins, run("STARTS")) + cell({}, run("NEXT"))})
+                     + table(grid({4320, 4320}), {cell("<w:tcMar><w:right w:w=\"2880\" w:type=\"dxa\"/></w:tcMar>", ws) + cell({}, run("NEXT"))})
+                     + table({}, {cell("<w:gridSpan w:val=\"2\"/><w:tcW w:w=\"5760\" w:type=\"dxa\"/>", run("SPAN")),
+                                  cell("<w:tcW w:w=\"1440\" w:type=\"dxa\"/>", run("FIRST")) + cell("<w:tcW w:w=\"1440\" w:type=\"dxa\"/>", run("SECOND"))})
+                     + table(grid({2880, 2880}), {cell("<w:tcW w:w=\"1440\" w:type=\"dxa\"/>", run("ONE")) + cell("<w:tcW w:w=\"1440\" w:type=\"dxa\"/>", run("GRIDS"))})
+                     + table({}, {cell("<w:tcW w:w=\"2500\" w:type=\"pct\"/>", run("ONE")) + cell("<w:tcW w:w=\"2500\" w:type=\"pct\"/>", run("FIFTIETHS"))})
+                     + table({}, {cell("<w:tcW w:w=\"50%\" w:type=\"pct\"/>", run("ONE")) + cell("<w:tcW w:w=\"50%\" w:type=\"pct\"/>", run("PERCENT"))})
+                     + table(grid({2880, 2880}), {cell("<w:tcMar><w:top w:w=\"1440\" w:type=\"dxa\"/><w:bottom w:w=\"1440\" w:type=\"dxa\"/></w:tcMar>", run("LOW"))
+                                                  + cell({}, run("HIGH"))})
+                     + para(run("AFTER"));
+        const auto read = readDocx(kinds.build());
+        QVERIFY(read != nullptr);
+        const auto left = [&read](const char* word) { return wordAt(*read, 0, QLatin1String(word)).left(); };
+        QVERIFY2(std::abs(left("STARTS") - 108) < 1, qPrintable(QString::number(left("STARTS"))));
+        qreal rightmost = 0;
+        for (const QRectF& w : wordsAt(*read, 0, QStringLiteral("W"))) rightmost = std::max(rightmost, w.right());
+        QVERIFY2(rightmost > 100 && rightmost <= 144 + 0.5, qPrintable(QString::number(rightmost)));
+        QVERIFY2(std::abs(left("SECOND") - (144 + 5.4)) < 1, qPrintable(QString::number(left("SECOND"))));
+        QVERIFY2(std::abs(left("GRIDS") - (216 + 5.4)) < 1, qPrintable(QString::number(left("GRIDS"))));
+        QVERIFY2(std::abs(left("FIFTIETHS") - (72 + 234 + 5.4)) < 1, qPrintable(QString::number(left("FIFTIETHS"))));
+        QVERIFY2(std::abs(left("PERCENT") - (72 + 234 + 5.4)) < 1, qPrintable(QString::number(left("PERCENT"))));
+        const QRectF low = wordAt(*read, 0, QStringLiteral("LOW")), high = wordAt(*read, 0, QStringLiteral("HIGH")), after = wordAt(*read, 0, QStringLiteral("AFTER"));
+        QVERIFY2(std::abs(low.top() - high.top() - 72) < 1, qPrintable(QStringLiteral("%1 below").arg(low.top() - high.top())));
+        QVERIFY2(after.top() - low.bottom() > 72 - 1, qPrintable(QStringLiteral("%1 below").arg(after.top() - low.bottom())));
     }
 
     // Equations by the thousand read in time; past 5000, and one too long
