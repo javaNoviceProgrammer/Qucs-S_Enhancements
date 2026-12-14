@@ -1260,8 +1260,7 @@ private slots:
     void aGainIsSaidInAModeAnalysis()
     {
         // A mode analysis's silicon core of κ -1e-4 - a gain: taken as none,
-        // its mode's index real, and said once (its media's warnings read
-        // before they are first evaluated: the κ marked as it is read).
+        // its mode's index real, and said once.
         const Run r = run(modelOf(slabWindow(QString(), QString(), QStringLiteral(R"(3.476", "kappa": "-1e-4)"))));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
         const QString log = r.solution->log.join(QLatin1Char('\n'));
@@ -1270,6 +1269,33 @@ private slots:
         QVERIFY(im);
         qInfo("neff %.6f, its imaginary part %.1e", *r.solution->global(QStringLiteral("emw.neff")), *im);
         QVERIFY(std::abs(*im) < 1e-12);
+    }
+
+    void aGainIsSaidWithoutModePorts()
+    {
+        // A line current in a box of n 1.5 and its PML, no mode ports, at one
+        // frequency: a κ of -1e-4 - a gain - as a constant and as an
+        // expression of x, taken as none (the power the source gives the
+        // lossless box's) and said once a domain, the box's and the PML's.
+        const QString line = QStringLiteral(R"(, {"type": "linecurrent", "position": ["0.137", "0.071"], "I": "1[A]"})");
+        const QByteArray lossless = sourceBox(QStringLiteral("ez"), 1.5, line, 0.1, 2);
+        QVERIFY(lossless.contains("\"n\": \"1.5\""));
+        const Run none = run(modelOf(lossless));
+        QVERIFY2(none.error.isEmpty(), qPrintable(none.error));
+        const double P0 = global(*none.solution, QStringLiteral("ewfd.Psource"));
+        QVERIFY(!none.solution->log.join(QLatin1Char('\n')).contains(QStringLiteral("below nought")));
+        for (const char* kappa : {"-1e-4", "-1e-4*(1 + 0.001*x/1[um])"}) {
+            QByteArray json = lossless;
+            json.replace("\"n\": \"1.5\"", QByteArray("\"n\": \"1.5\", \"kappa\": \"") + kappa + "\"");
+            const Run r = run(modelOf(json));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const QString log = r.solution->log.join(QLatin1Char('\n'));
+            QVERIFY2(int(log.count(QStringLiteral("below nought"))) == 2, qPrintable(QStringLiteral("κ %1: %2").arg(QLatin1String(kappa), log)));
+            for (int d = 1; d <= 2; ++d) QVERIFY2(log.contains(QStringLiteral("domain %1: its κ is below nought").arg(d)), qPrintable(log));
+            const double P = global(*r.solution, QStringLiteral("ewfd.Psource"));
+            qInfo("κ %s: Psource %.9g W/m, the lossless box's %.9g", kappa, P, P0);
+            QVERIFY(std::abs(P / P0 - 1) < 1e-12);
+        }
     }
 
     void pointSources()
