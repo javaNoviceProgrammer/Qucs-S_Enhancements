@@ -223,7 +223,7 @@ public:
             const QString gainKey = QStringLiteral("gain %1").arg(d);
             if (m.gain && !warned.contains(gainKey)) {
                 warned.insert(gainKey);
-                out << tr("Warning: domain %1%2: its κ is below nought - a gain, which is not modelled: taken as none, the medium lossless")
+                out << tr("Warning: domain %1%2: its κ is below nought - a gain, which is not modelled: taken as none")
                            .arg(d + 1)
                            .arg(m.rangeOf.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(m.rangeOf));
             }

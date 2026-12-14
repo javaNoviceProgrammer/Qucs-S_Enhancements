@@ -1008,19 +1008,63 @@ private slots:
     void tooFewModes()
     {
         // A guide 0.8 µm wide between metal walls ±4 µm, its cut's modes
-        // ten, all propagating (some fifteen do): warned of - lossless or its core lossy (a
-        // material's loss kept in β, the mode still propagating); not with
-        // forty.
-        for (const auto& [modes, kappa] : {std::pair{10, 0.0}, std::pair{10, 1e-8}, std::pair{10, 1e-4}, std::pair{40, 1e-6}}) {
-            QByteArray json = slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), 4, 5,
-                                        emePhysics(QStringLiteral(R"("modes": %1, "resolution": "30")").arg(modes)).arg(QStringLiteral("TE0")));
-            json.replace("\"label\": \"core\", \"n\": \"1.8\"", "\"label\": \"core\", \"n\": \"1.8\", \"kappa\": \"" + QByteArray::number(kappa) + "\"");
+        // ten, all propagating (some fifteen do): warned of - lossless or
+        // its core lossy (a material's loss kept in β, the mode still
+        // propagating); not with forty. Nor with ten in a window ±2 µm
+        // with PMLs 2.5 µm deep beyond: its last modes the layers'
+        // radiation, decaying by 0.06 of β and more - not propagating ones.
+        struct Row {
+            int modes;
+            double kappa;
+            bool pml;
+        };
+        for (const Row& row : {Row{10, 0, false}, Row{10, 1e-8, false}, Row{10, 1e-4, false}, Row{40, 1e-6, false}, Row{10, 0, true}}) {
+            const QString props = row.pml ? QStringLiteral(R"("modes": %1, "resolution": "30", "sides": "pml", "absorberthickness": "2.5")")
+                                          : QStringLiteral(R"("modes": %1, "resolution": "30")");
+            QByteArray json = slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), row.pml ? 2 : 4, 5,
+                                        emePhysics(props.arg(row.modes)).arg(QStringLiteral("TE0")));
+            json.replace("\"label\": \"core\", \"n\": \"1.8\"", "\"label\": \"core\", \"n\": \"1.8\", \"kappa\": \"" + QByteArray::number(row.kappa) + "\"");
             const Run r = run(modelOf(json));
             QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
             const bool warned = r.solution->log.join(QLatin1Char('\n')).contains(QStringLiteral("all of them propagating"));
-            qInfo("%d modes, κ %g: %s", modes, kappa, warned ? "warned" : "not warned");
-            QCOMPARE(warned, modes == 10);
+            qInfo("%d modes, κ %g%s: %s", row.modes, row.kappa, row.pml ? ", PMLs" : "", warned ? "warned" : "not warned");
+            QCOMPARE(warned, row.modes == 10 && !row.pml);
         }
+    }
+
+    void aGainIsSaid()
+    {
+        // κ below nought - a gain - taken as none and said, once a domain
+        // over two wavelengths: the oxide's a constant (its two domains,
+        // either side of the core), the core's an expression of x; the
+        // expansion's |S21|² 1.
+        QByteArray json = slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), 3, 10, emePhysics(QStringLiteral(R"("modes": 10)")).arg(QStringLiteral("TE0")),
+                                    atWavelengths(QStringLiteral("1550[nm], 1560[nm]")));
+        json.replace("\"label\": \"clad\", \"n\": \"1.444\"", "\"label\": \"clad\", \"n\": \"1.444\", \"kappa\": \"-1e-6\"");
+        json.replace("\"label\": \"core\", \"n\": \"1.8\"", "\"label\": \"core\", \"n\": \"1.8\", \"kappa\": \"-1e-6*(1 + 0.001*x/1[um])\"");
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(std::abs(std::norm(sParameter(*r.solution, QStringLiteral("eme"), 2, 1)) - 1) < 1e-9);
+        const QString log = r.solution->log.join(QLatin1Char('\n'));
+        QCOMPARE(int(log.count(QStringLiteral("below nought"))), 3);
+        for (int d = 1; d <= 3; ++d) QVERIFY2(log.contains(QStringLiteral("domain %1: its κ is below nought").arg(d)), qPrintable(log));
+        // The frequency domain's guide, its core's κ -1e-3: what it puts
+        // through the same as a lossless core's.
+        const QString cores = QStringLiteral(R"({"type": "rectangle", "name": "a", "position": ["-2", "-0.2"], "size": ["9", "0.4"]})");
+        std::vector<double> through;
+        for (const char* kappa : {"0", "-1e-3"}) {
+            QByteArray fd = guideModel(cores, QStringLiteral("5"), 2.1, false, QStringLiteral("ez"), wholePorts(QStringLiteral("5"), 2.1),
+                                       QStringLiteral(R"("modes": 10)"), emeWholePorts(QStringLiteral("TE0")),
+                                       QStringLiteral(R"({"type": "frequency", "frequencies": "193.414489032[THz]"})"), 0.1);
+            QVERIFY(fd.contains("\"label\": \"core\", \"n\": \"2\""));
+            fd.replace("\"label\": \"core\", \"n\": \"2\"", QByteArray("\"label\": \"core\", \"n\": \"2\", \"kappa\": \"") + kappa + "\"");
+            const Run w = run(modelOf(fd));
+            QVERIFY2(w.error.isEmpty(), qPrintable(w.error));
+            through.push_back(std::norm(sParameter(*w.solution, QStringLiteral("ewfd"), 2, 1)));
+            QCOMPARE(w.solution->log.join(QLatin1Char('\n')).contains(QStringLiteral("below nought")), QByteArray(kappa) != "0");
+        }
+        qInfo("the frequency domain's |S21|²: %.9f lossless, %.9f with κ -1e-3", through[0], through[1]);
+        QVERIFY(std::abs(through[1] - through[0]) < 1e-12);
     }
 
     void portModesByNumber()
