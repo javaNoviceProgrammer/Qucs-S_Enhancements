@@ -646,6 +646,12 @@ private slots:
         drag(free1, (y1 + y2) / 2 + across(y1, y2, 3));
         one = rulers().last();
         QVERIFY2(offLine(canvasOf(one.x2, one.y2), y1, y2) > 2, qPrintable(said(one)));
+        // Long dashes: a line, snapped to.
+        QVERIFY(!call("edit_trace", {{"path", file}, {"diagram", 1}, {"trace", 1}, {"style", "long_dash"}}).value("isError").toBool());
+        QCOMPARE(int(d->Graphs.at(0)->Style), int(GRAPHSTYLE_LONGDASH));
+        drag(free1, (y1 + y2) / 2 + across(y1, y2, 3));
+        one = rulers().last();
+        QVERIFY2(offLine(canvasOf(one.x2, one.y2), y1, y2) < 0.5, qPrintable(said(one)));
         QVERIFY(!call("edit_trace", {{"path", file}, {"diagram", 1}, {"trace", 1}, {"style", "solid"}}).value("isError").toBool());
 
         // Limits leaving the point at x 5.25 three pixels right of the
@@ -817,6 +823,128 @@ private slots:
         page->setChanged(false);
         call("close_document", {{"path", map}, {"unsaved", "discard"}});
     }
+    /// An undo or a redo makes every diagram anew: each ruler kept on its
+    /// own, moved or not - dropped only with its diagram. A diagram deleted
+    /// takes its rulers alone.
+    void theRulerOutlivesUndo()
+    {
+        const unsigned keep = QucsSettings.maxUndo;
+        QucsSettings.maxUndo = 20;
+        const auto restore = qScopeGuard([keep] { QucsSettings.maxUndo = keep; });
+        write("u.dat", dataset(41, false));
+        const QString file = write("u.dpl", emptyPage("u.dat"));
+        QVERIFY(app->gotoPage(file, false, false));
+        QJsonObject r = call("add_diagram", {{"path", file}, {"traces", QJsonArray{"y"}}, {"x", 50}, {"y", 450}, {"width", 400}, {"height", 300}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        r = call("add_diagram", {{"path", file}, {"traces", QJsonArray{"z"}}, {"x", 550}, {"y", 450}, {"width", 400}, {"height", 300}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        Schematic* page = app->currentSchematic();
+        QVERIFY(page != nullptr && page->isDataDisplayPage() && page->a_DocDiags.size() == 2);
+        const auto first = [&page] { return page->a_DocDiags.front(); };
+        const auto second = [&page] { return page->a_DocDiags.back(); };
+        Schematic::PlotRuler on1, on2;
+        on1.diagram = first()->serial();
+        on1.x1 = 1;
+        on1.y1 = 1;
+        on1.x2 = 3;
+        on1.y2 = 9;
+        on2.diagram = second()->serial();
+        on2.x1 = 2;
+        on2.y1 = -20;
+        on2.x2 = 5;
+        on2.y2 = -50;
+        page->addPlotRuler(on1);
+        page->addPlotRuler(on2);
+        // (Each ruler's diagram, and its values as put.)
+        const auto kept = [&page](int i, Diagram* on, const Schematic::PlotRuler& was) {
+            const Schematic::PlotRuler& one = page->plotRulers().at(i);
+            return page->plotRulerDiagram(one) == on && one.x1 == was.x1 && one.y1 == was.y1 && one.x2 == was.x2 && one.y2 == was.y2;
+        };
+
+        // The second moved, then undone: both kept, each on its own.
+        second()->cx += 40;
+        page->setChanged(true, true);
+        QVERIFY(page->undo());
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(2));
+        QCOMPARE(second()->cx, 550);
+        QCOMPARE(page->plotRulers().size(), 2);
+        QVERIFY(kept(0, first(), on1) && kept(1, second(), on2));
+        // Redone: the second moved again, still measured.
+        QVERIFY(page->redo());
+        QCOMPARE(second()->cx, 590);
+        QCOMPARE(page->plotRulers().size(), 2);
+        QVERIFY(kept(0, first(), on1) && kept(1, second(), on2));
+        // The first moved too: it is found in its place, the second by its
+        // text.
+        first()->cx += 10;
+        page->setChanged(true, true);
+        QVERIFY(page->undo());
+        QCOMPARE(first()->cx, 50);
+        QCOMPARE(page->plotRulers().size(), 2);
+        QVERIFY(kept(0, first(), on1) && kept(1, second(), on2));
+
+        // Undone back past the second's adding: its ruler alone dropped.
+        while (page->a_DocDiags.size() == 2 && page->undo()) {}
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(1));
+        QCOMPARE(page->plotRulers().size(), 1);
+        QVERIFY(kept(0, first(), on1));
+        while (page->a_DocDiags.size() == 1 && page->redo()) {}
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(2));
+        QCOMPARE(page->plotRulers().size(), 1);
+
+        // The first deleted, the second's ruler before its in the list: the
+        // second's kept; undone, found again by its text - second, not in
+        // its place.
+        QVERIFY(page->clearPlotRulers());
+        on1.diagram = first()->serial();
+        on2.diagram = second()->serial();
+        page->addPlotRuler(on2);
+        page->addPlotRuler(on1);
+        r = call("delete", {{"path", file}, {"diagrams", QJsonArray{1}}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(1));
+        QCOMPARE(page->plotRulers().size(), 1);
+        QVERIFY(kept(0, first(), on2));
+        QVERIFY(page->undo());
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(2));
+        QCOMPARE(page->plotRulers().size(), 1);
+        QVERIFY(kept(0, second(), on2));
+
+        // Back to a state with a diagram of another kind in its place (a
+        // histogram, measured too): the ruler dropped, not put on that one
+        // nor left naming none.
+        QVERIFY(page->clearPlotRulers());
+        r = call("delete", {{"path", file}, {"diagrams", QJsonArray{2}}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        r = call("add_diagram", {{"path", file}, {"type", "histogram"}, {"traces", QJsonArray{"y"}}, {"x", 550}, {"y", 450}, {"width", 300}, {"height", 300}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(2));
+        QVERIFY(second()->Name != first()->Name && second()->zoomsByRectangle());   // (one a ruler measures)
+        const QString withHistogram = page->snapshot();
+        r = call("delete", {{"path", file}, {"diagrams", QJsonArray{2}}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        r = call("add_diagram", {{"path", file}, {"traces", QJsonArray{"z"}}, {"x", 550}, {"y", 450}, {"width", 400}, {"height", 300}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        on2.diagram = second()->serial();
+        page->addPlotRuler(on2);
+        page->restore(withHistogram);
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(2));
+        QVERIFY(page->plotRulers().isEmpty());
+
+        // Two diagrams saved alike: each ruler on its own one.
+        r = call("add_diagram", {{"path", file}, {"traces", QJsonArray{"y"}}, {"x", 50}, {"y", 450}, {"width", 400}, {"height", 300}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(page->a_DocDiags.size(), std::size_t(3));
+        QCOMPARE(second()->save(), first()->save());   // (the last, the copy)
+        on1.diagram = second()->serial();
+        page->addPlotRuler(on1);
+        page->restore(page->snapshot());
+        QCOMPARE(page->plotRulers().size(), 1);
+        QVERIFY(kept(0, second(), on1));
+        page->setChanged(false);
+        call("close_document", {{"path", file}, {"unsaved", "discard"}});
+    }
+
 };
 
 QTEST_MAIN(TestDplPage)
