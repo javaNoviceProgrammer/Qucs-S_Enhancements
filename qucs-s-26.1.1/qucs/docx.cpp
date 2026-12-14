@@ -2353,25 +2353,42 @@ private:
                 }
             }
         // Columns the grid gives no width (or a table with no grid): a cell
-        // of one column's own width (tcW: in twentieths of a point, or in
-        // fiftieths of a percent of the width the table stands in, or
-        // "50%").
+        // of one column's own width (tcW: in twentieths of a point, or a
+        // percent of the table's own width, in fiftieths or as "50%"; a
+        // row's percents past 100 in all scaled to 100). The table's width
+        // (tblW: the same kinds, a percent of the width it stands in; with
+        // no type, points, as a cell's), or that width.
         while (grid.size() < columns) grid << 0;
+        const auto percentOf = [](const Node* w) {
+            const QString value = w->attr(u"w").trimmed();
+            bool ok = false;
+            const qreal percent = value.endsWith(QLatin1Char('%')) ? value.chopped(1).trimmed().toDouble(&ok) : value.toDouble(&ok) / 50;
+            return ok && percent > 0 && percent <= 100 ? percent : 0.0;
+        };
         const qreal standsIn = a_cellWidth > 0 ? a_cellWidth : textWidth;
-        for (const QList<CellSpec>& row : rows)
+        qreal tableWidth = standsIn;
+        if (const Node* w = tblPr != nullptr ? tblPr->child(u"tblW") : nullptr) {
+            const QString type = w->attr(u"type");
+            if ((type.isEmpty() || type == QLatin1String("dxa")) && w->num(u"w", 0, 0, 31680) > 0) tableWidth = w->num(u"w", 0, 0, 31680) / 20.0;
+            else if (type == QLatin1String("pct") && percentOf(w) > 0) tableWidth = standsIn * percentOf(w) / 100;
+        }
+        for (const QList<CellSpec>& row : rows) {
+            QList<std::pair<int, qreal>> percents;   // (column, percent)
+            qreal inAll = 0;
             for (const CellSpec& c : row) {
                 if (c.span != 1 || c.column >= columns || grid.at(c.column) > 0) continue;
                 const Node* tcPr = c.node->child(u"tcPr");
                 const Node* w = tcPr != nullptr ? tcPr->child(u"tcW") : nullptr;
                 if (w == nullptr) continue;
-                const QString type = w->attr(u"type"), value = w->attr(u"w");
+                const QString type = w->attr(u"type");
                 if (type.isEmpty() || type == QLatin1String("dxa")) grid[c.column] = w->num(u"w", 0, 0, 31680) / 20.0;
-                else if (type == QLatin1String("pct")) {
-                    bool ok = false;
-                    const qreal percent = value.endsWith(QLatin1Char('%')) ? value.chopped(1).toDouble(&ok) : value.toDouble(&ok) / 50;
-                    if (ok && percent > 0 && percent <= 100) grid[c.column] = standsIn * percent / 100;
+                else if (type == QLatin1String("pct") && percentOf(w) > 0) {
+                    percents << std::make_pair(c.column, percentOf(w));
+                    inAll += percentOf(w);
                 }
             }
+            for (const auto& [column, percent] : percents) grid[column] = tableWidth * percent / std::max(100.0, inAll);
+        }
         // The table's format: its columns' widths, its borders, where it
         // stands.
         QTextTableFormat tf;
@@ -2658,20 +2675,46 @@ QStringList equationPieces(const QString& tex)
     qsizetype from = 0;
     int depth = 0;
     bool afterOperator = true;   // (none at the start, none just after one)
+    // Bars at the top level, single and double, so far: an even count, the
+    // next one opens (|-x|, 2|-x|); an odd one, it closes.
+    int bars[2] = {0, 0};
+    const auto bar = [&](int kind) {
+        if (depth == 0) afterOperator = bars[kind]++ % 2 == 0;
+    };
     for (qsizetype i = 0; i < tex.size(); ++i) {
         const QChar c = tex.at(i);
         if (c == QLatin1Char('\\')) {
             qsizetype j = i + 1;
             while (j < tex.size() && tex.at(j).isLetter()) ++j;
             const QStringView name = QStringView(tex).mid(i + 1, j - i - 1);
-            if (name == u"left" || name == u"begin") ++depth;
-            else if (name == u"right" || name == u"end") --depth;
+            // The delimiter after \left or \right is the group's own (a
+            // bar there neither counted nor read as one): after \left's,
+            // a term begins; after \right's, one has ended.
+            if (name == u"left" || name == u"right") {
+                depth += name == u"left" ? 1 : -1;
+                qsizetype k = j;
+                while (k < tex.size() && tex.at(k).isSpace()) ++k;
+                if (k < tex.size() && tex.at(k) == QLatin1Char('\\')) {
+                    ++k;
+                    if (k < tex.size() && tex.at(k).isLetter())
+                        while (k < tex.size() && tex.at(k).isLetter()) ++k;
+                    else ++k;
+                } else if (k < tex.size()) ++k;
+                afterOperator = name == u"left";
+                i = k - 1;
+                continue;
+            }
+            if (name == u"begin") ++depth;
+            else if (name == u"end") --depth;
             // (After \{ or \lvert and its kin, as after an opening
-            // bracket: a sign, not an operator. \| where a term begins
-            // opens, as a bar does.)
+            // bracket: a sign, not an operator. \| and \Vert are double
+            // bars, \vert a single one.)
             static const QStringList named{QStringLiteral("lvert"), QStringLiteral("lVert"), QStringLiteral("langle"), QStringLiteral("lfloor"),
                                            QStringLiteral("lceil"), QStringLiteral("lbrack"), QStringLiteral("llbracket")};
-            if (name.isEmpty()) afterOperator = j < tex.size() && (tex.at(j) == QLatin1Char('{') || (tex.at(j) == QLatin1Char('|') && afterOperator));
+            if (name.isEmpty() && j < tex.size() && tex.at(j) == QLatin1Char('|')) bar(1);
+            else if (name.isEmpty()) afterOperator = j < tex.size() && tex.at(j) == QLatin1Char('{');
+            else if (name == u"vert") bar(0);
+            else if (name == u"Vert") bar(1);
             else afterOperator = named.contains(name);
             i = name.isEmpty() ? i + 1 : j - 1;   // (\{ and kin: the character after)
             continue;
@@ -2691,7 +2734,10 @@ QStringList equationPieces(const QString& tex)
             afterOperator = true;
             continue;
         }
-        if (c == QLatin1Char('|') || c == QChar(0x2016)) continue;   // (where it stood: opening or closing)
+        if (c == QLatin1Char('|') || c == QChar(0x2016)) {
+            bar(c == QChar(0x2016) ? 1 : 0);
+            continue;
+        }
         const bool op = operators.contains(c);
         if (op && depth == 0 && !afterOperator && i > from) {
             out << tex.mid(from, i - from);
