@@ -30,6 +30,7 @@
 #include "components/vhdlfile.h"
 #include "diagrams/diagram.h"
 #include "diagrams/graph.h"
+#include "diagrams/polezerodiagram.h"
 #include "diagrams/stackeddiagram.h"
 #include "main.h"
 #include "mouseactions.h"
@@ -565,6 +566,7 @@ void Schematic::setChanged(bool c, bool fillStack, char Op)
         emit signalEdited();
     }
     ++a_sceneGeneration;   // a gesture's scene is drawn again
+    dropGoneRulers();
 
     a_showBias = -1; // schematic changed => bias points may be invalid
 
@@ -3515,8 +3517,24 @@ bool Schematic::clearPlotRulers()
     return true;
 }
 
+void Schematic::dropGoneRulers()
+{
+    // (A ruler of a diagram deleted, or no longer one measured: gone with
+    // it - the one being drawn too.)
+    const qsizetype was = a_plotRulers.size();
+    for (qsizetype i = a_plotRulers.size() - 1; i >= 0; --i)
+        if (plotRulerDiagram(a_plotRulers.at(i)) == nullptr) {
+            if (a_measuring && i == a_plotRulers.size() - 1) a_measuring = false;
+            a_plotRulers.removeAt(i);
+        }
+    if (a_plotRulers.size() == was) return;
+    viewport()->update();
+    emit rulersChanged();
+}
+
 bool Schematic::rulerEscape()
 {
+    dropGoneRulers();
     if (a_measuring) {
         a_measuring = false;
         a_plotRulers.removeLast();
@@ -3569,12 +3587,18 @@ void Schematic::rulerEnd(Diagram* d, QPointF contents, PlotRuler& ruler, bool fi
     // of its line (its values as drawn there), else the pointer kept in
     // the plot.
     double best = reach;
+    // (A pole-zero map draws each root at its real and imaginary parts,
+    // whatever its index, and joins none. The other kinds made from an
+    // x-y diagram - a histogram, an eye, a Nichols chart... - draw what
+    // they compute from the data, not its points: measured where let go.)
+    const bool roots = dynamic_cast<const PoleZeroDiagram*>(d) != nullptr;
+    const bool snaps = roots || d->Name == QLatin1String("Rect");
     const Graph* snappedOn = nullptr;
     bool exact = false;
     double sx = 0, sy = 0;
     QPointF snappedAt;
     for (const Graph* g : d->Graphs) {
-        if (g->hidden || g->numAxes() < 1 || g->cPointsY == nullptr) continue;
+        if (!snaps || g->hidden || g->numAxes() < 1 || g->cPointsY == nullptr) continue;
         const DataX* xs = g->axis(0);
         const int n = int(g->count(0));
         if (n < 1 || xs == nullptr || xs->Points == nullptr) continue;
@@ -3594,16 +3618,18 @@ void Schematic::rulerEnd(Diagram* d, QPointF contents, PlotRuler& ruler, bool fi
                 snappedOn = g;
                 exact = true;
                 snappedAt = q;
-                // Its values: x as it is, y as the axis draws it (the
-                // magnitude of a complex one, or on a log axis).
-                sx = x;
-                sy = axis->log || std::fabs(z[1]) > 1e-250 ? std::hypot(z[0], z[1]) : z[0];
+                // Its values where it is drawn: x as it is, y as the axis
+                // draws it (the magnitude of a complex one, or on a log
+                // axis) - a root its real and imaginary parts.
+                sx = roots ? z[0] : x;
+                sy = roots ? z[1] : axis->log || std::fabs(z[1]) > 1e-250 ? std::hypot(z[0], z[1]) : z[0];
             }
         }
     }
-    if (snappedOn == nullptr) {
+    if (snappedOn == nullptr && snaps && !roots) {
+        // (Only a line drawn: stars, circles and arrows join no points.)
         for (const Graph* g : d->Graphs) {
-            if (g->hidden) continue;
+            if (g->hidden || g->Style < GRAPHSTYLE_SOLID || g->Style > GRAPHSTYLE_LONGDASH) continue;
             bool have = false;
             QPointF prev;
             for (auto it = g->begin(); it != g->end(); ++it) {

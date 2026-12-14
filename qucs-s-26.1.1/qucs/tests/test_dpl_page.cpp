@@ -1,6 +1,7 @@
 // A data display's page: its markers through its data read again by the
 // toolbar's button, and what a pen's stroke on its diagrams is read as.
 #include <QtTest>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -535,6 +536,286 @@ private slots:
         QVERIFY(plain != nullptr && !plain->isDataDisplayPage());
         QVERIFY(!plain->pageBar()->rulerButton()->isVisible());
         call("close_document", {{"path", sch}, {"unsaved", "discard"}});
+    }
+
+    // The ruler keeps to what is drawn: a trace up the right axis (the
+    // ruler up it, said so), another axis' point its x exactly; a complex
+    // trace's magnitude; nothing of a hidden trace; no line between points
+    // drawn apart (circles); no point outside the plot; a pole-zero map's
+    // roots at their real and imaginary parts, none joined; nothing on a
+    // stacked diagram. Mid-drag: a second press let go, the ruler put
+    // down, the rulers cleared, a tool picked, the page no longer a data
+    // display, the diagram deleted. A label's unit no SI one: no prefix.
+    void theRulerKeepsToWhatIsDrawn()
+    {
+        QByteArray data = dataset(41, false);   // y = x², z = -10 x
+        data += "<dep c x>\n";   // 3x + j4x: its magnitude 5x
+        for (int k = 0; k < 41; ++k) data += QByteArray::number(3 * k * 0.25) + "+j" + QByteArray::number(4 * k * 0.25) + "\n";
+        data += "</dep>\n";
+        write("k.dat", data);
+        const QString file = write("k.dpl", emptyPage("k.dat"));
+        QVERIFY(app->gotoPage(file, false, false));
+        QVERIFY(!call("add_diagram", {{"path", file}, {"traces", QJsonArray{"y"}}, {"width", 960}, {"height", 720}}).value("isError").toBool());
+        QJsonObject r = call("add_trace", {{"path", file}, {"diagram", 1}, {"variable", "z"}, {"axis", "right"}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QVERIFY(!call("add_trace", {{"path", file}, {"diagram", 1}, {"variable", "c"}}).value("isError").toBool());
+        Schematic* page = app->currentSchematic();
+        QVERIFY(page != nullptr && page->isDataDisplayPage() && page->a_DocDiags.size() == 1);
+        page->pageBar()->fitButton()->click();
+        Diagram* d = page->a_DocDiags.front();
+        QCOMPARE(d->Graphs.size(), 3);
+        QVERIFY(d->Graphs.at(0)->yAxisNo == 0 && d->Graphs.at(1)->yAxisNo != 0 && d->Graphs.at(2)->yAxisNo == 0);
+        QToolButton* ruler = page->pageBar()->rulerButton();
+
+        // (Each reads the page in front: the pole-zero map's is another.)
+        const auto canvasOn = [&page](const Diagram* on, double x, double y, bool right) {
+            Schematic::PlotRuler at;
+            at.diagram = on->serial();
+            at.right = right;
+            at.x1 = at.x2 = x;
+            at.y1 = at.y2 = y;
+            return page->plotRulerOnCanvas(at).p1();
+        };
+        const auto canvasOf = [&canvasOn, d](double x, double y) { return canvasOn(d, x, y, false); };
+        const auto send = [&page](QEvent::Type type, QPointF contents, Qt::MouseButton button, Qt::MouseButtons held) {
+            const QPointF at = contents - QPointF(page->contentsX(), page->contentsY());
+            QMouseEvent e(type, at, page->viewport()->mapToGlobal(at), button, held, Qt::NoModifier);
+            QCoreApplication::sendEvent(page->viewport(), &e);
+        };
+        const auto press = [&send](QPointF a) { send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton); };
+        const auto move = [&send](QPointF a) { send(QEvent::MouseMove, a, Qt::NoButton, Qt::LeftButton); };
+        const auto release = [&send](QPointF a) { send(QEvent::MouseButtonRelease, a, Qt::LeftButton, Qt::NoButton); };
+        const auto drag = [&](QPointF a, QPointF b) {
+            press(a);
+            for (int i = 1; i <= 4; ++i) move(a + (b - a) * i / 4.0);
+            release(b);
+        };
+        const auto said = [](const Schematic::PlotRuler& one) {
+            return QStringLiteral("%1, %2 to %3, %4%5").arg(one.x1).arg(one.y1).arg(one.x2).arg(one.y2).arg(one.right ? " (right)" : "");
+        };
+        const auto rulers = [&page] { return page->plotRulers(); };
+        // (How far \a p is from the line through \a a and \a b; a step
+        // \a px across it.)
+        const auto offLine = [](QPointF p, QPointF a, QPointF b) {
+            const QPointF v = b - a, w = p - a;
+            return std::abs(v.x() * w.y() - v.y() * w.x()) / std::hypot(v.x(), v.y());
+        };
+        const auto across = [](QPointF a, QPointF b, double px) {
+            const QPointF v = b - a;
+            return QPointF(-v.y(), v.x()) / std::hypot(v.x(), v.y()) * px;
+        };
+        // (Where no trace is near: the drags' free ends.)
+        const QPointF free1 = canvasOf(1, 60);
+
+        ruler->click();
+        QVERIFY(page->rulerActive());
+
+        // Begun on the right axis' trace: up that axis, the point's values;
+        // let go on the left one's point: its x exactly, y up the right
+        // axis where it is drawn.
+        drag(canvasOn(d, 3, -30, true) + QPointF(2, -2), canvasOf(7.75, 60.0625) + QPointF(-2, 2));
+        QCOMPARE(rulers().size(), 1);
+        Schematic::PlotRuler one = rulers().at(0);
+        QVERIFY2(one.right && one.x1 == 3 && one.y1 == -30 && one.x2 == 7.75, qPrintable(said(one)));
+        QVERIFY2(QLineF(canvasOn(d, one.x2, one.y2, true), canvasOf(7.75, 60.0625)).length() < 1, qPrintable(said(one)));
+        r = call("show_schematic", {{"path", file}});
+        const QJsonObject shown = QJsonDocument::fromJson(r.value("content").toArray().at(0).toObject().value("text").toString().toUtf8()).object();
+        QCOMPARE(shown.value("rulers").toArray().at(0).toObject().value("y axis").toString(), QStringLiteral("right"));
+
+        // A complex trace: its magnitude, as drawn.
+        drag(canvasOf(8, 40) + QPointF(2, 2), canvasOf(2, 10) + QPointF(-2, -2));
+        QCOMPARE(rulers().size(), 2);
+        one = rulers().at(1);
+        QVERIFY2(!one.right && one.x1 == 8 && std::abs(one.y1 - 40) < 1e-12 && one.x2 == 2 && std::abs(one.y2 - 10) < 1e-12, qPrintable(said(one)));
+
+        // Hidden: neither its points nor its line.
+        d->Graphs[2]->hidden = true;
+        const QPointF c1 = canvasOf(9, 45), c2 = canvasOf(9.25, 46.25);
+        QVERIFY(QLineF((c1 + c2) / 2, c1).length() > 7);
+        drag(canvasOf(8, 40) + QPointF(2, 2), (c1 + c2) / 2 + across(c1, c2, 3));
+        one = rulers().last();
+        QVERIFY2(!(one.x1 == 8 && std::abs(one.y1 - 40) < 1e-9), qPrintable(said(one)));
+        QVERIFY2(offLine(canvasOf(one.x2, one.y2), c1, c2) > 2, qPrintable(said(one)));
+
+        // Circles: no line between them to snap to.
+        r = call("edit_trace", {{"path", file}, {"diagram", 1}, {"trace", 1}, {"style", "circles"}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QCOMPARE(int(d->Graphs.at(0)->Style), int(GRAPHSTYLE_CIRCLE));
+        const QPointF y1 = canvasOf(7, 49), y2 = canvasOf(7.25, 52.5625);
+        QVERIFY(QLineF((y1 + y2) / 2, y1).length() > 6.5);
+        drag(free1, (y1 + y2) / 2 + across(y1, y2, 3));
+        one = rulers().last();
+        QVERIFY2(offLine(canvasOf(one.x2, one.y2), y1, y2) > 2, qPrintable(said(one)));
+        QVERIFY(!call("edit_trace", {{"path", file}, {"diagram", 1}, {"trace", 1}, {"style", "solid"}}).value("isError").toBool());
+
+        // Limits leaving the point at x 5.25 three pixels right of the
+        // plot: not snapped to, within reach as it is.
+        const double perUnit = (canvasOf(d->xAxis.up, 0).x() - canvasOf(d->xAxis.low, 0).x()) / d->x2;
+        const double up = 5.25 * d->x2 / (d->x2 + 3 / perUnit);
+        d->xAxis.autoScale = false;
+        d->xAxis.limit_min = 0;
+        d->xAxis.limit_max = up;
+        d->xAxis.step = 1;
+        d->recalcGraphData();
+        QVERIFY2(std::abs(d->xAxis.up - up) < 1e-9 && d->xAxis.low == 0, qPrintable(QStringLiteral("%1 %2").arg(d->xAxis.low).arg(d->xAxis.up)));
+        const QPointF edge = canvasOf(up, 5.25 * 5.25);
+        QVERIFY(QLineF(edge, canvasOf(5.25, 5.25 * 5.25)).length() < 4.5);
+        drag(free1, edge);
+        one = rulers().last();
+        QVERIFY2(one.x2 != 5.25 && one.x2 <= up + 1e-9, qPrintable(said(one)));
+        d->xAxis.autoScale = true;
+        d->recalcGraphData();
+
+        // A second press while measuring (its release lost): let go; the
+        // next release ends the one ruler there.
+        int before = int(rulers().size());
+        press(free1);
+        move(canvasOf(2, 70));
+        send(QEvent::MouseMove, canvasOf(3, 77), Qt::NoButton, Qt::NoButton);
+        send(QEvent::MouseMove, canvasOf(4, 80), Qt::NoButton, Qt::NoButton);
+        press(canvasOf(4, 80));
+        QVERIFY(page->measuring());
+        QCOMPARE(int(rulers().size()), before + 1);
+        release(canvasOf(4, 80));
+        QVERIFY(!page->measuring());
+        QCOMPARE(int(rulers().size()), before + 1);
+        one = rulers().last();
+        QVERIFY2(QLineF(canvasOf(one.x2, one.y2), canvasOf(4, 80)).length() < 1, qPrintable(said(one)));
+
+        // Put down mid-drag: the one being drawn kept as it is.
+        before = int(rulers().size());
+        press(free1);
+        move(canvasOf(2, 70));
+        ruler->click();
+        QVERIFY(!page->rulerActive() && !page->measuring());
+        QCOMPARE(int(rulers().size()), before + 1);
+        ruler->click();
+        QVERIFY(page->rulerActive());
+        // Cleared mid-drag: none, the drag over.
+        press(free1);
+        move(canvasOf(2, 70));
+        QVERIFY(page->clearPlotRulers());
+        QVERIFY(rulers().isEmpty() && !page->measuring());
+        release(canvasOf(2, 70));
+        QVERIFY(rulers().isEmpty());
+        // A tool picked mid-drag: the ruler put down, the drag over.
+        press(free1);
+        move(canvasOf(2, 70));
+        app->slotSetWire(true);
+        QVERIFY(!page->rulerActive() && !page->measuring() && !ruler->isChecked());
+        QCOMPARE(rulers().size(), 1);
+        app->slotEscape();   // (the rulers)
+        app->slotEscape();   // (the tool)
+        QVERIFY(rulers().isEmpty() && app->select->isChecked());
+        // The page saved as a schematic mid-drag: no ruler there.
+        ruler->click();
+        press(free1);
+        move(canvasOf(2, 70));
+        page->setName(QFileInfo(file).absolutePath() + QStringLiteral("/k.sch"));
+        QVERIFY(!page->rulerActive() && !page->measuring() && !ruler->isVisible());
+        page->setName(file);
+        QVERIFY(page->isDataDisplayPage() && ruler->isVisible());
+        page->clearPlotRulers();
+
+        // A label's unit that is no SI one: said as it is, no prefix.
+        Schematic::PlotRuler given;
+        given.diagram = d->serial();
+        given.x1 = given.x2 = 1;
+        given.y1 = 0;
+        given.y2 = 1900;
+        page->addPlotRuler(given);
+        const QString label = d->yAxis.Label;
+        d->yAxis.Label = QStringLiteral("T (degC)");
+        QVERIFY2(page->plotRulerText(rulers().at(0)).endsWith(QStringLiteral("Δy 1900 degC")), qPrintable(page->plotRulerText(rulers().at(0))));
+        d->yAxis.Label = QStringLiteral("L (m)");
+        rulers();
+        given.y2 = 0.00402;
+        page->clearPlotRulers();
+        page->addPlotRuler(given);
+        QVERIFY2(page->plotRulerText(rulers().at(0)).endsWith(QStringLiteral("Δy 4.02 mm")), qPrintable(page->plotRulerText(rulers().at(0))));
+        d->yAxis.Label = label;
+
+        // Its diagram deleted mid-drag: its rulers gone with it, the drag
+        // over; Escape then puts the ruler down.
+        ruler->click();
+        QVERIFY(page->rulerActive());
+        press(free1);
+        move(canvasOf(2, 70));
+        QCOMPARE(rulers().size(), 2);
+        const QPointF lastAt = canvasOf(3, 77);
+        r = call("delete", {{"path", file}, {"diagrams", QJsonArray{1}}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        QVERIFY(page->a_DocDiags.empty());
+        QVERIFY(rulers().isEmpty() && !page->measuring());
+        move(lastAt);
+        release(lastAt);
+        QVERIFY(rulers().isEmpty() && page->plotRulerLabels().isEmpty());
+        app->slotEscape();
+        QVERIFY(!page->rulerActive());
+        page->setChanged(false);
+        call("close_document", {{"path", file}, {"unsaved", "discard"}});
+
+        // A pole-zero map: each root at its real and imaginary parts, none
+        // joined; a stacked diagram beside it: nothing measured.
+        write("pz.dat", "<Qucs Dataset " PACKAGE_VERSION ">\n<indep pole_number 3>\n1\n2\n3\n</indep>\n"
+                        "<dep pole pole_number>\n-1000+j2000\n-1000-j2000\n500+j0\n</dep>\n"
+                        "<indep zero_number 1>\n1\n</indep>\n<dep zero zero_number>\n-5000\n</dep>\n"
+                        "<indep frequency 3>\n1000\n2000\n3000\n</indep>\n<dep h frequency>\n3+j4\n6+j8\n9+j12\n</dep>\n");
+        const QString map = write("pz.dpl", emptyPage("pz.dat"));
+        QVERIFY(app->gotoPage(map, false, false));
+        r = call("add_diagram", {{"path", map}, {"type", "pole_zero"}, {"traces", QJsonArray{"pole", "zero"}}, {"x", 50}, {"y", 650}, {"width", 600}, {"height", 600}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        r = call("add_diagram", {{"path", map}, {"type", "stacked"}, {"traces", QJsonArray{"pole"}}, {"x", 800}, {"y", 650}, {"width", 400}, {"height", 300}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        r = call("add_diagram", {{"path", map}, {"type", "nichols"}, {"traces", QJsonArray{"h"}}, {"x", 800}, {"y", 1250}, {"width", 400}, {"height", 400}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        page = app->currentSchematic();
+        QVERIFY(page != nullptr && page->a_DocDiags.size() == 3);
+        page->pageBar()->fitButton()->click();
+        Diagram* pz = page->a_DocDiags.front();
+        Diagram* stacked = *std::next(page->a_DocDiags.begin());
+        Diagram* nichols = page->a_DocDiags.back();
+        QVERIFY(nichols->Name == QStringLiteral("Nichols") && nichols->zoomsByRectangle());
+        QVERIFY(pz->Name == QStringLiteral("PoleZero") && pz->zoomsByRectangle());
+        page->pageBar()->rulerButton()->click();
+        QVERIFY(page->rulerActive());
+        const auto onMap = [&canvasOn, pz](double re, double im) { return canvasOn(pz, re, im, false); };
+        drag(onMap(-1000, 2000) + QPointF(2, -2), onMap(500, 0) + QPointF(-2, 2));
+        QCOMPARE(rulers().size(), 1);
+        one = rulers().at(0);
+        QVERIFY2(one.x1 == -1000 && one.y1 == 2000 && one.x2 == 500 && one.y2 == 0, qPrintable(said(one)));
+        // (Where the map draws them.)
+        float px = 0, py = 0;
+        const double root[2] = {-1000, 2000};
+        pz->calcCoordinate(nullptr, root, nullptr, &px, &py, &pz->yAxis);
+        const QPointF origin = onMap(pz->xAxis.low, pz->yAxis.low);
+        const double scale = (onMap(pz->xAxis.up, 0).x() - origin.x()) / pz->x2;
+        QVERIFY(QLineF(page->plotRulerOnCanvas(one).p1(), origin + QPointF(px, -py) * scale).length() < 1);
+        // Beside the line between the conjugate poles (none drawn): where
+        // let go.
+        const QPointF beside = onMap(-1000, 0) + QPointF(3, 0);
+        drag(onMap(-3000, 1000), beside);
+        QCOMPARE(rulers().size(), 2);
+        one = rulers().at(1);
+        QVERIFY2(QLineF(page->plotRulerOnCanvas(one).p2(), beside).length() < 1, qPrintable(said(one)));
+        // The stacked diagram: nothing.
+        const QPointF middle = origin + QPointF(stacked->cx - pz->cx + stacked->x2 / 2.0, stacked->cy - pz->cy - stacked->y2 / 2.0) * scale;
+        drag(middle, middle + QPointF(40, 30));
+        QCOMPARE(rulers().size(), 2);
+        // A Nichols chart draws its points at their phase and gain, not
+        // their frequency and value: measured where let go, its values
+        // there.
+        const double h[2] = {6, 8};
+        nichols->calcCoordinate(nullptr, h, nullptr, &px, &py, &nichols->yAxis);
+        const QPointF atH = canvasOn(nichols, nichols->xAxis.low, nichols->yAxis.low, false) + QPointF(px, -py) * scale;
+        drag(atH + QPointF(2, -2), atH + QPointF(40, 30));
+        QCOMPARE(rulers().size(), 3);
+        one = rulers().at(2);
+        QVERIFY2(QLineF(page->plotRulerOnCanvas(one).p1(), atH + QPointF(2, -2)).length() < 1 && std::abs(one.y1 - 20) < 1, qPrintable(said(one)));
+        page->clearPlotRulers();
+        page->setRulerActive(false);
+        page->setChanged(false);
+        call("close_document", {{"path", map}, {"unsaved", "discard"}});
     }
 };
 

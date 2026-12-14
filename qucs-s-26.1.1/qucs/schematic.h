@@ -673,6 +673,9 @@ private:
   /// first end snapped to (\a start null) - in \a ruler's ends 1 (\a start
   /// null) or 2.
   void rulerEnd(Diagram* d, QPointF contents, PlotRuler& ruler, bool first, Qt::KeyboardModifiers modifiers) const;
+  /// The rulers of diagrams no longer there (or no longer measured) taken
+  /// away.
+  void dropGoneRulers();
   void paintPlotRulers(QPainter* p) const;
   /// Undo is on while there is a stroke to take back, the pen up.
   void updateUndoState();
