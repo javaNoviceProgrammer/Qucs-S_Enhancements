@@ -75,8 +75,20 @@ public:
 };
 
 /// Page \a page of \a pdf drawn at \a scale pixels a point on white,
-/// \a region of it alone (points from its top left; empty: all of it).
+/// \a region of it alone (points from its top left; empty: all of it) -
+/// at a smaller scale where what is drawn would take more than
+/// MostRenderedPixels.
 QImage renderPage(QPdfDocument* pdf, int page, const QRectF& region, qreal scale);
+/// The most pixels a page is drawn in at once (256 MB).
+constexpr double MostRenderedPixels = 64.0 * 1024 * 1024;
+/// The factor that brings \a size (pixels) within MostRenderedPixels: 1 when
+/// it is, 0 when it is no size at all (not a number, nothing).
+double renderedShare(const QSizeF& size);
+/// The pixels a picture of \a size (pixels) is drawn in, MostRenderedPixels
+/// at most: scaled down evenly past them, its sides rounded down; a side
+/// under a pixel made one, the other then held to MostRenderedPixels alone.
+/// Empty when \a size is no size at all.
+QSize renderedPixels(const QSizeF& size);
 /// A region [x1, y1, x2, y2] of page \a pageSize (points): in points from
 /// its top left, or as fractions of it when all four are between 0 and 1.
 QRectF regionOf(const QList<double>& corners, const QSizeF& pageSize);
@@ -173,6 +185,9 @@ public:
     qreal pixelsPerPoint() const;
     /// The tiles drawn since the start (for the tests).
     int tilesRendered() const { return a_tilesRendered; }
+    /// Page \a page drawn small, shown while its tiles are drawn: 240 pixels
+    /// wide, eight widths high at most (for the tests too).
+    QImage preview(int page);
     /// The tiles drawn from another zoom's, scaled, while their own are
     /// not there (for the tests).
     int tilesScaled() const { return a_tilesScaled; }
@@ -278,7 +293,6 @@ private:
     QPoint offset() const;
     QPointF toViewport(int page, QPointF point) const;
     QImage tile(int page, qreal scale, int tx, int ty, bool* cached);
-    QImage preview(int page);
     const QList<Link>& linksOn(int page);
     const Link* linkAt(QPoint pos);
     /// What a page's text gives to find its characters, once a page: its

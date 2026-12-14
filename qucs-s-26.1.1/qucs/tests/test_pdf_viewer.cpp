@@ -911,6 +911,131 @@ private slots:
         view->setZoom(1.0);
     }
 
+    // A page far larger than is drawn at once - 842 by 400,000 points -:
+    // drawn at a smaller scale, MostRenderedPixels at most, its ink there;
+    // a region of it at the scale asked, as it is on the page; its preview
+    // and its print within bounds too; read_pdf's picture of it given. A
+    // thin page held to the bound as well. Drawn as asked, a damaged page
+    // 1e9 points high took 33 GB, and the program died.
+    void aHugePageIsDrawnWithinItsBound()
+    {
+        const auto writePdf = [this](const QString& name, const QByteArray& box, const QByteArray& content) {
+            const QList<QByteArray> objects{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                                            "<< /Type /Page /Parent 2 0 R /MediaBox [" + box + "] /Contents 4 0 R >>",
+                                            "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream"};
+            QByteArray bytes = "%PDF-1.4\n";
+            QList<qsizetype> offsets;
+            for (int i = 0; i < objects.size(); ++i) {
+                offsets << bytes.size();
+                bytes += QByteArray::number(i + 1) + " 0 obj\n" + objects.at(i) + "\nendobj\n";
+            }
+            const qsizetype xref = bytes.size();
+            bytes += "xref\n0 " + QByteArray::number(objects.size() + 1) + "\n0000000000 65535 f \n";
+            for (qsizetype o : offsets) bytes += QByteArray::number(o).rightJustified(10, '0') + " 00000 n \n";
+            bytes += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() ? path : QString();
+        };
+        const auto within = [](const QImage& image) { return double(image.width()) * image.height() <= qucs_s::pdf::MostRenderedPixels; };
+        const auto said = [](const QImage& image) { return qPrintable(QStringLiteral("%1 x %2").arg(image.width()).arg(image.height())); };
+        // Red, a blue square of 100 points at its foot's left.
+        const QString tall = writePdf("tall.pdf", "0 0 842 400000", "1 0 0 rg 0 0 842 400000 re f 0 0 1 rg 0 0 100 100 re f");
+        QVERIFY(!tall.isEmpty());
+        QPdfDocument pages;
+        QCOMPARE(pages.load(tall), QPdfDocument::Error::None);
+        QCOMPARE(pages.pagePointSize(0), QSizeF(842, 400000));
+        for (const qreal scale : {0.5, 2.0}) {
+            const QImage image = qucs_s::pdf::renderPage(&pages, 0, QRectF(), scale);
+            QVERIFY(!image.isNull());
+            QVERIFY2(within(image), said(image));
+            // Its shape the page's.
+            QVERIFY2(image.width() > 10 && std::abs(double(image.height()) / image.width() / (400000.0 / 842) - 1) < 0.01, said(image));
+            QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2), QColor(Qt::red));
+        }
+        // A region of it: drawn alone, at the scale asked (it was cut from
+        // the whole page at the smaller scale), what is there where it is.
+        const QImage part = qucs_s::pdf::renderPage(&pages, 0, QRectF(0, 399800, 200, 200), 8.0);
+        QCOMPARE(part.size(), QSize(1600, 1600));
+        QCOMPARE(part.pixelColor(400, 1200), QColor(Qt::blue));
+        QCOMPARE(part.pixelColor(1200, 400), QColor(Qt::red));
+        QCOMPARE(part.pixelColor(1200, 1200), QColor(Qt::red));
+        QCOMPARE(part.pixelColor(400, 400), QColor(Qt::red));
+        // A region larger than the bound: drawn smaller, within it.
+        const QImage band = qucs_s::pdf::renderPage(&pages, 0, QRectF(0, 0, 842, 100000), 2.0);
+        QVERIFY(!band.isNull());
+        QVERIFY2(within(band), said(band));
+        // A thin page, 1 by 200 million points: a side floored at a pixel,
+        // the other held to the bound alone (it kept its share, 1.7 times
+        // the bound).
+        const QString thin = writePdf("thin.pdf", "0 0 1 200000000", "1 0 0 rg 0 0 1 200000000 re f");
+        QPdfDocument narrow;
+        QCOMPARE(narrow.load(thin), QPdfDocument::Error::None);
+        const QImage line = qucs_s::pdf::renderPage(&narrow, 0, QRectF(), 2.0);
+        QVERIFY(!line.isNull());
+        QVERIFY2(within(line), said(line));
+        QCOMPARE(qucs_s::pdf::renderedPixels(QSizeF(2, 4e8)), QSize(1, int(qucs_s::pdf::MostRenderedPixels)));
+        QCOMPARE(qucs_s::pdf::renderedPixels(QSizeF(4e8, 0.5)), QSize(int(qucs_s::pdf::MostRenderedPixels), 1));
+        QCOMPARE(qucs_s::pdf::renderedPixels(QSizeF(842, 1190)), QSize(842, 1190));
+        QVERIFY(qucs_s::pdf::renderedPixels(QSizeF(std::nan(""), 10)).isEmpty());
+        // Opened in a tab: its thumbnail's height, and the pages' layout
+        // fitted to the width (4.3e9 pixels high), kept within bounds before
+        // they became ints (past any int, under UBSan).
+        QVERIFY(app->gotoPage(thin));
+        PdfDoc* thinDoc = pdf();
+        QVERIFY(thinDoc != nullptr && thinDoc->pageCount() == 1);
+        thinDoc->view()->viewport()->repaint();
+        thinDoc->setSidebarShown(true);
+        QCOMPARE(thinDoc->thumbnails()->count(), 1);
+        thinDoc->setSidebarShown(false);
+        app->slotFileClose(app->DocumentTab->indexOf(thinDoc));
+        // In its tab: its preview eight widths high at most; printed, its
+        // picture within the bound (at 300 dpi it would be 5.8 billion
+        // pixels).
+        QVERIFY(app->gotoPage(tall));
+        PdfDoc* doc = pdf();
+        QVERIFY(doc != nullptr);
+        QCOMPARE(doc->view()->preview(0).size(), QSize(240, 8 * 240));
+        {
+            const QString out = dir.filePath("tall_printed.pdf");
+            QElapsedTimer clock;
+            clock.start();
+            {
+                QPrinter printer(QPrinter::HighResolution);
+                printer.setOutputFormat(QPrinter::PdfFormat);
+                printer.setOutputFileName(out);
+                QPainter painter(&printer);
+                doc->print(&printer, &painter, true, true);
+            }
+            QVERIFY2(clock.elapsed() < 60000, qPrintable(QString::number(clock.elapsed())));
+            QPdfDocument printed;
+            QCOMPARE(printed.load(out), QPdfDocument::Error::None);
+            QCOMPARE(printed.pageCount(), 1);
+            QVERIFY2(QFileInfo(out).size() < 64 * 1024 * 1024, qPrintable(QString::number(QFileInfo(out).size())));
+        }
+        auto* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        const QJsonObject r = control->callNow(QStringLiteral("read_pdf"), {{"path", tall}, {"image", true}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QucsControl::textOf(r)));
+        bool picture = false;
+        for (const QJsonValue& c : r.value("content").toArray()) picture = picture || c.toObject().value("type").toString() == "image";
+        QVERIFY(picture);
+        // The screenshot tool's region of it: drawn at 8 a point (1600
+        // pixels), sent as large as it sends, the dpi said that of the
+        // pixels sent (it said 576 of a region drawn at 2.9 a point).
+        const QJsonObject shot = control->callNow(QStringLiteral("screenshot"), {{"page", 1}, {"region", QJsonArray{0, 0, 200, 200}}});
+        const QString text = QucsControl::textOf(shot);
+        QVERIFY2(!shot.value("isError").toBool(), qPrintable(text));
+        const QRegularExpressionMatch m = QRegularExpression(QStringLiteral("drawn at (\\d+) dpi, sent (\\d+) x (\\d+) pixels")).match(text);
+        QVERIFY2(m.hasMatch(), qPrintable(text));
+        QVERIFY2(m.captured(2).toInt() >= 1500 && m.captured(3).toInt() == m.captured(2).toInt(), qPrintable(text));
+        QCOMPARE(m.captured(1).toInt(), qRound(72.0 * m.captured(2).toInt() / 200));
+        // (Closed: the probe in front, as the tests after have it.)
+        app->slotFileClose(app->DocumentTab->indexOf(doc));
+        QVERIFY(app->findDoc(tall) == nullptr);
+        QVERIFY(app->gotoPage(file));
+    }
+
     // The foot of each page cut off in the tab.
     // Not seen again; kept so: pages whose ink runs to the bottom edge - a
     // letter page, slides, a media box below nought, a crop box inside its

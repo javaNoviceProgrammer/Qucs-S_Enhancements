@@ -16,6 +16,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
@@ -24,6 +26,79 @@
 namespace qucs_s::touchstone {
 
 namespace {
+
+// Calls \a f with each word of \a line - split at white space by hand -
+// until it returns false. A QRegularExpression made for each line took most
+// of a file's reading: a 24 MB file read at 2.4 MB/s.
+template <typename F>
+void forEachWord(QStringView line, F&& f)
+{
+    // The blanks a regular expression's \s and sscanf take, ASCII alone: a
+    // no-break space between two numbers joins them, as the module reads
+    // them, into one that is no number.
+    const auto blank = [](QChar c) { return c == u' ' || (c >= u'\t' && c <= u'\r'); };
+    const qsizetype n = line.size();
+    qsizetype i = 0;
+    while (i < n) {
+        while (i < n && blank(line.at(i))) ++i;
+        qsizetype j = i;
+        while (j < n && !blank(line.at(j))) ++j;
+        if (j > i && !f(line.sliced(i, j - i))) return;
+        i = j;
+    }
+}
+
+// What a reading of a file found, kept by the file - its path, size, last
+// change and the hash of its ends - and by what was asked. The schematic's
+// check runs 400 ms after each edit and read the whole file again each time:
+// a 24 MB file under a transfer function froze the window 10 s an edit.
+struct Remembered {
+    QMutex mutex;
+    QHash<QString, QPair<qint64, qint64>> values;
+};
+
+Remembered& remembered()
+{
+    static Remembered r;
+    return r;
+}
+
+QString fileKey(const QString& file, const char* what, qint64 arg)
+{
+    const QFileInfo info(file);
+    QFile f(file);
+    if (!info.isFile() || !f.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    constexpr qint64 kEnds = 65536;
+    hash.addData(f.read(kEnds));
+    if (f.size() > 2 * kEnds && f.seek(f.size() - kEnds)) hash.addData(f.read(kEnds));
+    return QStringLiteral("%1|%2|%3|%4|%5|%6")
+        .arg(info.absoluteFilePath())
+        .arg(info.size())
+        .arg(info.lastModified().toMSecsSinceEpoch())
+        .arg(QString::fromLatin1(hash.result().toHex()), QLatin1String(what))
+        .arg(arg);
+}
+
+// \a read's two numbers for \a file and \a what was asked, read once while
+// the file stays as it is.
+template <typename F>
+QPair<qint64, qint64> once(const QString& file, const char* what, qint64 arg, F&& read)
+{
+    const QString key = fileKey(file, what, arg);
+    Remembered& r = remembered();
+    if (!key.isEmpty()) {
+        QMutexLocker lock(&r.mutex);
+        if (const auto it = r.values.constFind(key); it != r.values.cend()) return *it;
+    }
+    const QPair<qint64, qint64> v = read();
+    if (!key.isEmpty()) {
+        QMutexLocker lock(&r.mutex);
+        if (r.values.size() >= 256) r.values.clear();
+        r.values.insert(key, v);
+    }
+    return v;
+}
 
 const QString kMarker = QStringLiteral("* qucs-s touchstone: ");
 const QString kRefusal = QStringLiteral("* qucs-s refused: ");
@@ -265,13 +340,14 @@ DataNumbers dataNumbers(const QString& file)
         ++number;
         const QString t = text.section(QLatin1Char('!'), 0, 0).trimmed();
         if (t.isEmpty() || t.startsWith(QLatin1Char('#')) || t.startsWith(QLatin1Char('['))) continue;
-        for (const QString& word : t.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+        forEachWord(t, [&](QStringView word) {
             bool ok = false;
             const double v = word.toDouble(&ok);
-            if (!ok) break;
+            if (!ok) return false;
             data.numbers << v;
             data.line << number;
-        }
+            return true;
+        });
     }
     return data;
 }
@@ -318,7 +394,7 @@ int risingFrames(const QList<double>& numbers, int ports, qsizetype* used)
 
 } // namespace
 
-bool hasNoiseData(const QString& file, int ports)
+static bool hasNoiseDataRead(const QString& file, int ports)
 {
     const Header h = readHeader(file);
     if (!h.readable) return false;
@@ -343,7 +419,7 @@ bool hasNoiseData(const QString& file, int ports)
     return used > 0 && used < numbers.size();
 }
 
-bool readsAsPorts(const QString& file, int ports)
+static bool readsAsPortsRead(const QString& file, int ports)
 {
     if (ports < 1 || ports > MaxPorts) return false;
     const DataNumbers data = dataNumbers(file);
@@ -392,7 +468,7 @@ QString controlLines(const QString& netlist, QStringList* errors)
     return out;
 }
 
-int widestDataLine(const QString& file, int* line)
+static int widestDataLineRead(const QString& file, int* line)
 {
     if (line != nullptr) *line = 0;
     QFile f(file);
@@ -411,12 +487,12 @@ int widestDataLine(const QString& file, int* line)
             continue;
         }
         int count = 0;
-        for (const QString& word : t.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+        forEachWord(t, [&count](QStringView word) {
             bool ok = false;
             word.toDouble(&ok);
-            if (!ok) break;
-            ++count;
-        }
+            if (ok) ++count;
+            return ok;
+        });
         if (count > widest) {
             widest = count;
             if (line != nullptr) *line = number;
@@ -425,7 +501,7 @@ int widestDataLine(const QString& file, int* line)
     return widest;
 }
 
-int blankLineInsideFrame(const QString& file, int span)
+static int blankLineInsideFrameRead(const QString& file, int span)
 {
     QFile f(file);
     if (span < 1 || !f.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
@@ -447,23 +523,29 @@ int blankLineInsideFrame(const QString& file, int span)
         }
         const qsizetype bang = text.indexOf(QLatin1Char('!'));
         if (bang >= 0) text.truncate(bang);
-        for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+        bool rose = false;   // (a frequency at the last or below: the noise rows)
+        forEachWord(text, [&](QStringView word) {
             bool ok = false;
             const double v = word.toDouble(&ok);
-            if (!ok) break;
+            if (!ok) return false;
             // A frame's frequency at the last one or below: the noise rows,
             // which xfer does not read - nothing after them counts.
             if (count % span == 0) {
-                if (count > 0 && v <= frequency) return 0;
+                if (count > 0 && v <= frequency) {
+                    rose = true;
+                    return false;
+                }
                 frequency = v;
             }
             ++count;
-        }
+            return true;
+        });
+        if (rose) return 0;
     }
     return 0;
 }
 
-int fiveNumberLine(const QString& file)
+static int fiveNumberLineRead(const QString& file)
 {
     QFile f(file);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
@@ -486,20 +568,26 @@ int fiveNumberLine(const QString& file)
         const qint64 before = count;
         int onLine = 0;
         double first = 0;
-        for (const QString& word : text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+        bool rose = false;   // (a frequency at the last or below: the noise rows)
+        forEachWord(text, [&](QStringView word) {
             bool ok = false;
             const double v = word.toDouble(&ok);
-            if (!ok) break;
+            if (!ok) return false;
             if (onLine == 0) first = v;
             // A frame's frequency at the last one or below: the noise rows,
             // where xfer is right to stop.
             if (five == 0 && count % 9 == 0) {
-                if (count > 0 && v <= frequency) return 0;
+                if (count > 0 && v <= frequency) {
+                    rose = true;
+                    return false;
+                }
                 frequency = v;
             }
             ++count;
             ++onLine;
-        }
+            return true;
+        });
+        if (rose) return 0;
         if (onLine == 0) continue;
         if (five > 0) {
             // After a five-number line at a frame's start: rows of five whose
@@ -557,6 +645,38 @@ QString spiceinitLines(const QString& netlist, const QString& ngspice)
     if (!netlist.contains(codeModelMarker())) return QString();
     const QString line = codeModelLine(ngspice);
     return line.isEmpty() ? QString() : line + QLatin1Char('\n');
+}
+
+// Each read once while its file stays as it is (once()).
+bool hasNoiseData(const QString& file, int ports)
+{
+    return once(file, "noise", ports, [&] { return qMakePair(qint64(hasNoiseDataRead(file, ports)), qint64(0)); }).first != 0;
+}
+
+bool readsAsPorts(const QString& file, int ports)
+{
+    return once(file, "ports", ports, [&] { return qMakePair(qint64(readsAsPortsRead(file, ports)), qint64(0)); }).first != 0;
+}
+
+int widestDataLine(const QString& file, int* line)
+{
+    const QPair<qint64, qint64> v = once(file, "widest", 0, [&] {
+        int at = 0;
+        const int widest = widestDataLineRead(file, &at);
+        return qMakePair(qint64(widest), qint64(at));
+    });
+    if (line != nullptr) *line = int(v.second);
+    return int(v.first);
+}
+
+int blankLineInsideFrame(const QString& file, int span)
+{
+    return int(once(file, "blank", span, [&] { return qMakePair(qint64(blankLineInsideFrameRead(file, span)), qint64(0)); }).first);
+}
+
+int fiveNumberLine(const QString& file)
+{
+    return int(once(file, "five", 0, [&] { return qMakePair(qint64(fiveNumberLineRead(file)), qint64(0)); }).first);
 }
 
 } // namespace qucs_s::touchstone

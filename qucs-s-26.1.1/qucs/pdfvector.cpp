@@ -28,11 +28,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 
 namespace qucs_s::pdf::vec {
 
 namespace {
+
+// A number of the file as a whole number: \a otherwise where it is none
+// that fits - not a number, infinite, or past 2^53. Cast as it was, an
+// object's offset of 1e20 or a reference of 2e12 was undefined (UBSan).
+qint64 wholeOf(double v, qint64 otherwise)
+{
+    return std::isfinite(v) && std::abs(v) < 9007199254740992.0 ? qint64(v) : otherwise;
+}
+
+// The same for an int.
+int intOf(double v, int otherwise)
+{
+    return v >= -2147483648.0 && v <= 2147483647.0 ? int(v) : otherwise;
+}
 
 constexpr int MostNesting = 64;       // arrays and dictionaries within each other
 constexpr int MostPagesWalked = 200000;
@@ -549,7 +564,7 @@ struct Reader::Impl {
         Lexer lex(base + from + at + 9, base + size);
         Obj number;
         if (!lex.next(&number, false) || !number.isNumber()) return false;
-        qsizetype offset = qsizetype(number.number);
+        qsizetype offset = qsizetype(wholeOf(number.number, -1));
         QSet<qsizetype> seen;
         bool any = false;
         while (offset >= 0 && offset < size && !seen.contains(offset) && seen.size() < 4096) {
@@ -561,7 +576,7 @@ struct Reader::Impl {
                 if (!trailer.contains(i.key())) trailer.insert(i.key(), i.value());
             // A hybrid file's stream first.
             if (const auto stm = part.constFind("XRefStm"); stm != part.cend() && stm->isNumber()) {
-                const qsizetype at2 = qsizetype(stm->number);
+                const qsizetype at2 = qsizetype(wholeOf(stm->number, -1));
                 if (at2 > 0 && at2 < size && !seen.contains(at2)) {
                     seen.insert(at2);
                     Dict ignored;
@@ -570,7 +585,7 @@ struct Reader::Impl {
             }
             const auto prev = part.constFind("Prev");
             if (prev == part.cend() || !prev->isNumber()) break;
-            offset = qsizetype(prev->number);
+            offset = qsizetype(wholeOf(prev->number, -1));
         }
         return any;
     }
@@ -590,8 +605,8 @@ struct Reader::Impl {
                 }
                 Obj count;
                 if (!first.isNumber() || !lex.next(&count, false) || !count.isNumber()) return false;
-                const qint64 n = qint64(count.number), start = qint64(first.number);
-                if (n < 0 || n > 20000000 || start < 0 || start > (qint64(1) << 31)) return false;
+                const qint64 n = wholeOf(count.number, -1), start = wholeOf(first.number, -1);
+                if (n < 0 || n > 20000000 || start < 0 || start > std::numeric_limits<int>::max() - n) return false;
                 for (qint64 k = 0; k < n; ++k) {
                     Obj off, gen, kind;
                     if (!lex.next(&off, false) || !lex.next(&gen, false) || !lex.next(&kind, false)) return false;
@@ -599,7 +614,7 @@ struct Reader::Impl {
                     const int num = int(start + k);
                     if (kind.text == "n" && !xref.contains(num)) {
                         Entry e;
-                        e.offset = qsizetype(off.number);
+                        e.offset = qsizetype(wholeOf(off.number, -1));
                         xref.insert(num, e);
                     } else if (kind.text == "f" && !xref.contains(num)) {
                         xref.insert(num, Entry{-2, -1, -1});   // free
@@ -622,13 +637,13 @@ struct Reader::Impl {
         const QByteArray data = decoded(stream);
         const Obj widths = resolve(get(*stream.dict, "W"));
         if (widths.type != Obj::Array || widths.array->size() < 3) return false;
-        const int w0 = int(widths.array->at(0).number), w1 = int(widths.array->at(1).number), w2 = int(widths.array->at(2).number);
+        const int w0 = intOf(widths.array->at(0).number, -1), w1 = intOf(widths.array->at(1).number, -1), w2 = intOf(widths.array->at(2).number, -1);
         if (w0 < 0 || w1 < 0 || w2 < 0 || w0 > 8 || w1 > 8 || w2 > 8 || w0 + w1 + w2 <= 0) return false;
         QList<qint64> index;
         const Obj idx = resolve(get(*stream.dict, "Index"));
         if (idx.type == Obj::Array)
-            for (const Obj& v : *idx.array) index << qint64(v.number);
-        else index << 0 << qint64(resolve(get(*stream.dict, "Size")).number);
+            for (const Obj& v : *idx.array) index << wholeOf(v.number, -1);
+        else index << 0 << wholeOf(resolve(get(*stream.dict, "Size")).number, -1);
         const uchar* p = reinterpret_cast<const uchar*>(data.constData());
         const qsizetype width = w0 + w1 + w2;
         qsizetype at = 0;
@@ -640,7 +655,7 @@ struct Reader::Impl {
         for (qsizetype pair = 0; pair + 1 < index.size(); pair += 2) {
             const qint64 start = index.at(pair), n = index.at(pair + 1);
             if (start < 0 || n < 0 || start > (qint64(1) << 31)) return false;
-            for (qint64 k = 0; k < n && at + width <= data.size(); ++k) {
+            for (qint64 k = 0; k < n && at + width <= data.size() && start + k <= std::numeric_limits<int>::max(); ++k) {
                 const qint64 type2 = w0 == 0 ? 1 : field(w0);
                 const qint64 f1 = field(w1), f2 = field(w2);
                 const int number = int(start + k);
@@ -650,7 +665,7 @@ struct Reader::Impl {
                     e.offset = qsizetype(f1);
                     xref.insert(number, e);
                 } else if (type2 == 2) {
-                    xref.insert(number, Entry{-1, int(f1), int(f2)});
+                    if (f1 <= std::numeric_limits<int>::max() && f2 <= std::numeric_limits<int>::max()) xref.insert(number, Entry{-1, int(f1), int(f2)});
                 } else if (type2 == 0) {
                     xref.insert(number, Entry{-2, -1, -1});
                 }
@@ -821,7 +836,7 @@ struct Reader::Impl {
             if (e->offset < size) {
                 Lexer lex(base + e->offset, base + size);
                 Obj n, g, word;
-                if (lex.next(&n, false) && lex.next(&g, false) && lex.next(&word, false) && n.isNumber() && int(n.number) == number &&
+                if (lex.next(&n, false) && lex.next(&g, false) && lex.next(&word, false) && n.isNumber() && intOf(n.number, -1) == number &&
                     word.type == Obj::Keyword && word.text == "obj")
                     fine = parseBody(lex, &out);
             }
@@ -850,7 +865,7 @@ struct Reader::Impl {
     Obj resolve(const Obj& o)
     {
         Obj v = o;
-        for (int k = 0; k < 32 && v.type == Obj::Ref; ++k) v = object(int(v.number));
+        for (int k = 0; k < 32 && v.type == Obj::Ref; ++k) v = object(intOf(v.number, -1));
         return v.type == Obj::Ref ? Obj{} : v;
     }
 
@@ -858,13 +873,13 @@ struct Reader::Impl {
     {
         QList<int> out;
         const QByteArray data = decoded(stream);
-        const int n = int(resolve(get(*stream.dict, "N")).number);
+        const int n = intOf(resolve(get(*stream.dict, "N")).number, -1);
         if (n <= 0 || n > 10000000) return out;
         Lexer lex(data.constData(), data.constData() + data.size());
         for (int i = 0; i < n; ++i) {
             Obj a, b;
             if (!lex.next(&a, false) || !lex.next(&b, false) || !a.isNumber() || !b.isNumber()) break;
-            out << int(a.number);
+            out << intOf(a.number, -1);
         }
         return out;
     }
@@ -880,19 +895,19 @@ struct Reader::Impl {
         const Obj stream = object(streamNumber);
         if (stream.type != Obj::Stream) return none;
         const QByteArray data = decoded(stream);
-        const int n = int(resolve(get(*stream.dict, "N")).number);
-        const qint64 first = qint64(resolve(get(*stream.dict, "First")).number);
+        const int n = intOf(resolve(get(*stream.dict, "N")).number, -1);
+        const qint64 first = wholeOf(resolve(get(*stream.dict, "First")).number, -1);
         if (n <= 0 || n > 10000000 || first < 0 || first > data.size()) return none;
         Lexer head(data.constData(), data.constData() + first);
         const char* const end = data.constData() + data.size();
         for (int i = 0; i < n; ++i) {
             Obj a, b;
             if (!head.next(&a, false) || !head.next(&b, false) || !a.isNumber() || !b.isNumber()) break;
-            const qint64 at = first + qint64(b.number);
+            const qint64 at = first + wholeOf(b.number, -1 - first);   // (no offset: before first, passed over)
             if (at < first || at >= data.size()) continue;
             Lexer lex(data.constData() + at, end);
             Obj value;
-            if (lex.next(&value, true) && value.type != Obj::Keyword) filled.insert(int(a.number), value);
+            if (lex.next(&value, true) && value.type != Obj::Keyword) filled.insert(intOf(a.number, -1), value);
         }
         compressed[streamNumber] = filled;
         return compressed[streamNumber];
@@ -941,7 +956,7 @@ struct Reader::Impl {
                 int early = 1;
                 if (p.isDict()) {
                     const Obj ec = resolve(get(*p.dict, "EarlyChange"));
-                    if (ec.isNumber()) early = int(ec.number);
+                    if (ec.isNumber()) early = intOf(ec.number, early);
                 }
                 data = lzwDecode(data, early, &ok);
                 if (!ok) return {};
@@ -970,7 +985,7 @@ struct Reader::Impl {
         if (!parms.isDict()) return true;
         const auto num = [&](const char* key, int otherwise) {
             const Obj v = resolve(get(*parms.dict, key));
-            return v.isNumber() ? int(v.number) : otherwise;
+            return v.isNumber() ? intOf(v.number, otherwise) : otherwise;
         };
         return unpredict(data, num("Predictor", 1), num("Colors", 1), num("BitsPerComponent", 8), num("Columns", 1));
     }
@@ -993,7 +1008,7 @@ struct Reader::Impl {
     {
         if (depth > 256 || pageList.size() >= MostPagesWalked) return;
         if (nodeRef.type == Obj::Ref) {
-            const int n = int(nodeRef.number);
+            const int n = intOf(nodeRef.number, -1);
             if (visited->contains(n)) return;
             visited->insert(n);
         }
@@ -1009,7 +1024,7 @@ struct Reader::Impl {
             return;
         }
         if (nodeRef.type != Obj::Ref) return;
-        pageList << int(nodeRef.number);
+        pageList << intOf(nodeRef.number, -1);
         pageInherited << inherited;
     }
 
@@ -1062,7 +1077,7 @@ struct Reader::Impl {
         if (kind.isName("ICCBased") && cs.array->size() > 1) {
             const Obj icc = resolve(cs.array->at(1));
             if (icc.isDict()) {
-                const int n = int(resolve(get(*icc.dict, "N")).number);
+                const int n = intOf(resolve(get(*icc.dict, "N")).number, 3);
                 return n == 1 ? Gray : (n == 4 ? Cmyk : Rgb);
             }
         }
@@ -1231,7 +1246,10 @@ struct Reader::Impl {
                     // by a tenth of a point (the page's own scale).
                     const QPointF a = gs.ctm.map(last), b = gs.ctm.map(c1), c = gs.ctm.map(c2), d = gs.ctm.map(e);
                     const double reach = QLineF(a, b).length() + QLineF(b, c).length() + QLineF(c, d).length();
-                    const int steps = std::clamp(int(reach / 1.5) + 2, 2, 48);
+                    // (Counted as a double: a curve of 2e12 points was cast to
+                    // an int past its range - UBSan.)
+                    const double want = reach / 1.5 + 2;
+                    const int steps = want >= 2 && want <= 48 ? int(want) : want > 48 ? 48 : 2;
                     for (int k = 1; k <= steps; ++k) {
                         const double t = double(k) / steps, u = 1 - t;
                         current.points.append(a * (u * u * u) + b * (3 * u * u * t) + c * (3 * u * t * t) + d * (t * t * t));
@@ -1415,7 +1433,7 @@ struct Reader::Impl {
             return;
         }
         if (!subtype.isName("Form")) return;
-        const int number = ref.type == Obj::Ref ? int(ref.number) : -1;
+        const int number = ref.type == Obj::Ref ? intOf(ref.number, -1) : -1;
         if (number >= 0 && run.inForm.contains(number)) return;
         if (number >= 0) run.inForm.insert(number);
         const QByteArray data = decoded(x);
@@ -1481,7 +1499,7 @@ struct Reader::Impl {
             const QRectF both = crop.intersected(box);
             if (!both.isEmpty()) box = both;
         }
-        int rotate = int(resolve(get(inherited, "Rotate")).number);
+        int rotate = intOf(resolve(get(inherited, "Rotate")).number, 0);
         rotate = ((rotate % 360) + 360) % 360;
         QTransform toPage;
         switch (rotate) {
