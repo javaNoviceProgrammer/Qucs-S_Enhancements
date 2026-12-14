@@ -925,7 +925,8 @@ private slots:
             for (int i = app->DocumentTab->count() - 1; i >= 0; --i)
                 if (QucsApp::isPdfDocument(app->DocumentTab->widget(i))) {
                     const QString name = QFileInfo(static_cast<PdfDoc*>(app->DocumentTab->widget(i))->getDocName()).fileName();
-                    if (name == "tall.pdf" || name == "thin.pdf" || name == "endless.pdf" || name == "high.pdf") app->slotFileClose(i);
+                    if (name == "tall.pdf" || name == "thin.pdf" || name == "endless.pdf" || name == "high.pdf" || name == "speck.pdf")
+                        app->slotFileClose(i);
                 }
             app->gotoPage(file);
         });
@@ -1110,6 +1111,27 @@ private slots:
             const QJsonObject r2 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}, {"region", tiny}});
             QVERIFY2(r2.value("isError").toBool(), qPrintable(QucsControl::textOf(r2)));
             QVERIFY2(QucsControl::textOf(r2).contains("under a pixel"), qPrintable(QucsControl::textOf(r2)));
+        }
+        // read_pdf's picture and digitize_plot refuse it alike (they drew a
+        // pixel of it).
+        {
+            const QJsonArray tiny{100, 100, 100.000000001, 100.000000001};
+            const QJsonObject read = control->callNow(QStringLiteral("read_pdf"), {{"path", tall}, {"image", true}, {"region", tiny}});
+            QVERIFY2(read.value("isError").toBool() && QucsControl::textOf(read).contains("under a pixel"), qPrintable(QucsControl::textOf(read)));
+            const QJsonObject plot = control->callNow(QStringLiteral("digitize_plot"), {{"path", tall}, {"page", 1}, {"region", tiny}});
+            QVERIFY2(plot.value("isError").toBool() && QucsControl::textOf(plot).contains("under a pixel"), qPrintable(QucsControl::textOf(plot)));
+        }
+        // A whole page under a pixel, 0.01 points square: the screenshot
+        // refuses it (drawn as a pixel "at" 7200 dpi; 1e-30 points across, a
+        // dpi of 32 digits), and read_pdf draws none of it.
+        {
+            const QString speck = writePdf("speck.pdf", "0 0 0.01 0.01", "1 0 0 rg 0 0 0.01 0.01 re f");
+            QVERIFY(app->gotoPage(speck));
+            const QJsonObject s1 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}});
+            QVERIFY2(s1.value("isError").toBool() && QucsControl::textOf(s1).contains("under a pixel"), qPrintable(QucsControl::textOf(s1)));
+            const QJsonObject read = control->callNow(QStringLiteral("read_pdf"), {{"path", speck}, {"image", true}});
+            QVERIFY2(QucsControl::textOf(read).contains("No page could be drawn"), qPrintable(QucsControl::textOf(read)));
+            app->slotFileClose(app->DocumentTab->indexOf(pdf()));
         }
         // (Closed: the probe in front, as the tests after have it.)
         app->slotFileClose(app->DocumentTab->indexOf(doc));

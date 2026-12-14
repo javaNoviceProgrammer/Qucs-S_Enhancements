@@ -1604,9 +1604,16 @@ QJsonObject QucsControl::readPdf(const QJsonObject& args)
             const QSizeF size = pdf.pagePointSize(page - 1);
             const QRectF region = corners.isEmpty() ? QRectF() : qucs_s::pdf::regionOf(corners, size).intersected(QRectF(QPointF(0, 0), size));
             if (!corners.isEmpty() && region.isEmpty()) return errorResult(tr("'region' is [x1, y1, x2, y2] of a page: points from its top left, or fractions of it."));
+            // A region under a pixel refused, as the screenshot refuses it; a
+            // page under one not drawn.
+            if (!corners.isEmpty() && qucs_s::pdf::underAPixel(region.size(), qucs_s::pdf::MostRegionScale))
+                return errorResult(tr("'region' is %1 x %2 points: under a pixel at the most it is drawn at (8 a point). A side of 0.125 "
+                                      "points or more is drawn.")
+                                       .arg(region.width(), 0, 'g', 3).arg(region.height(), 0, 'g', 3));
+            if (corners.isEmpty() && qucs_s::pdf::underAPixel(size, qucs_s::pdf::MostPageScale)) continue;
             const QSizeF part = region.isEmpty() ? size : region.size();
-            const qreal scale = region.isEmpty() ? std::clamp(1600.0 / std::max(part.width(), part.height()), 0.5, 2.0)
-                                                 : std::clamp(1600.0 / std::max(part.width(), part.height()), 1.0, 8.0);
+            const qreal scale = region.isEmpty() ? std::clamp(1600.0 / std::max(part.width(), part.height()), 0.5, qucs_s::pdf::MostPageScale)
+                                                 : std::clamp(1600.0 / std::max(part.width(), part.height()), 1.0, qucs_s::pdf::MostRegionScale);
             const QImage image = qucs_s::pdf::renderPage(&pdf, page - 1, region, scale);
             if (image.isNull()) continue;
             content.append(pngContent(fitted(image)));
