@@ -882,18 +882,23 @@ private slots:
     }
 
     // A terminal's Ctrl+C (SIGINT), its hangup, a SIGTERM: Qucs-S ends of it
-    // as before, and the groups it started go with it.
+    // as before, and the groups it started go with it. A signal it was
+    // started with ignored - nohup's SIGHUP - stays ignored: it and its
+    // groups keep running, and a SIGTERM still ends them all.
     void aSignalKillsTheGroups_data()
     {
         QTest::addColumn<int>("sig");
-        QTest::newRow("SIGINT") << int(SIGINT);
-        QTest::newRow("SIGTERM") << int(SIGTERM);
-        QTest::newRow("SIGHUP") << int(SIGHUP);
+        QTest::addColumn<bool>("ignored");
+        QTest::newRow("SIGINT") << int(SIGINT) << false;
+        QTest::newRow("SIGTERM") << int(SIGTERM) << false;
+        QTest::newRow("SIGHUP") << int(SIGHUP) << false;
+        QTest::newRow("SIGHUP ignored") << int(SIGHUP) << true;
     }
     void aSignalKillsTheGroups()
     {
         QFETCH(int, sig);
-        const QString childPid = path(QStringLiteral("signal-child-%1.pid").arg(sig));
+        QFETCH(bool, ignored);
+        const QString childPid = path(QStringLiteral("signal-child-%1%2.pid").arg(sig).arg(ignored ? QStringLiteral("-ignored") : QString()));
         QFile::remove(childPid);
         QFile::remove(childPid + ".ready");
         QProcess self;
@@ -910,7 +915,11 @@ private slots:
         // background, or by nohup, this program may have SIGINT or SIGHUP
         // ignored, which the helper would keep through exec - and Qucs-S
         // leaves an ignored signal ignored, so it would never end of it.
-        self.setChildProcessModifier([sig] { ::signal(sig, SIG_DFL); });
+        // (Or ignored, as by nohup, and SIGTERM at its default to end it.)
+        self.setChildProcessModifier([sig, ignored] {
+            ::signal(sig, ignored ? SIG_IGN : SIG_DFL);
+            ::signal(SIGTERM, SIG_DFL);
+        });
         self.start(QCoreApplication::applicationFilePath(), {QStringLiteral("-nocrashhandler"), QStringLiteral("aGroupForTheSignal")});
         QVERIFY(self.waitForStarted(10000));
         const auto end = qScopeGuard([&self] {
@@ -931,6 +940,13 @@ private slots:
         });
         QCOMPARE(::kill(child, 0), 0);
         QCOMPARE(::kill(pid_t(self.processId()), sig), 0);
+        if (ignored) {
+            // Nothing done: still running, and its group's child too.
+            QVERIFY(!self.waitForFinished(3000));
+            QCOMPARE(::kill(child, 0), 0);
+            sig = SIGTERM;
+            QCOMPARE(::kill(pid_t(self.processId()), sig), 0);
+        }
         QVERIFY(self.waitForFinished(20000));
         // Ended by the signal, as it would have been.
         QCOMPARE(self.exitStatus(), QProcess::CrashExit);
