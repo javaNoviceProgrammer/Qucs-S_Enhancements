@@ -20,6 +20,7 @@
 #include <QString>
 
 #include <complex>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -126,6 +127,10 @@ int acceleratedAnalysesMade();
 /// Accelerate's LU numeric factorizations made so far: one each
 /// factorization, none refactorized (for the tests).
 int acceleratedLuFactorizationsMade();
+/// For the tests: the seconds each of Accelerate's LU factorizations is
+/// taken to have taken, in place of its own (empty: its own) - the limits
+/// of SparseLu::setEigenWhenSlow() met without waiting for them.
+void setAcceleratedLuSecondsForTests(std::function<double()> seconds);
 /// COLAMD's orderings made so far for Eigen's LU - not those kept for a
 /// matrix of the same pattern and given again (for the tests).
 int colamdOrderingsMade();
@@ -136,7 +141,7 @@ int colamdOrderingsMade();
  * values factorized as often as they change (factorize: the same pattern),
  * solved; info() and lastErrorMessage() after each. Accelerate's LU (with
  * threshold partial pivoting) where acceleratedLu(), its symbolic stage
- * kept and its numeric one done again (SparseRefactor); MUMPS's (threshold
+ * kept and its numeric one made afresh at each factorization; MUMPS's (threshold
  * pivoting, METIS's ordering) or STRUMPACK's (METIS's ordering, a
  * matching, pivoting within its fronts) where luBackend() says, analysed
  * at its first factorization (with its values) and again at a pattern
@@ -169,8 +174,7 @@ public:
     using DenseMatrix = Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic>;
     DenseMatrix solveMany(const DenseMatrix& b) const;
     /// Accelerate's (else another's), as analysed last - Eigen's once
-    /// Accelerate's factorizations of it grew slow (ten times its quickest
-    /// and over 30 s: a k-epsilon flow's).
+    /// Accelerate's factorizations of it grew slow, where setEigenWhenSlow().
     bool accelerated() const;
     /// Which, as analysed last (Eigen's, as accelerated() says).
     Backend backend() const;
@@ -190,6 +194,14 @@ public:
     /// unknowns its LU 1.7 times quicker in four fifths of the memory. Before
     /// analyzePattern(); Eigen's takes its own (COLAMD).
     void setMetisOrdering(bool on);
+    /// Accelerate's fresh factorizations of a pattern grown slow - one past
+    /// ten times its quickest and 30 s -, Eigen's LU from the next on, till
+    /// another pattern is analysed. A 2D k-epsilon flow's later Newton
+    /// Jacobians (297 071 unknowns: 0.1 s at first, then 13-37 s), where
+    /// Eigen's took 2.3 s. Off by default: Eigen's LU of a 3D model's took
+    /// 19 to 90 times Accelerate's quickest, more the larger it was (64 000
+    /// unknowns: 14 s and 3.5 GB against 0.16 s).
+    void setEigenWhenSlow(bool on);
     /// Its patterns analysed so far (a pattern within the one analysed is
     /// not analysed again; for the tests).
     int analyses() const;
