@@ -971,7 +971,55 @@ private slots:
                 const double loss = -std::log(std::norm(sParameter(s, QStringLiteral("eme"), 2, 1))), expected = 2 * k0 * kappa * dn * L;
                 qInfo("%s, κ %.0e: it loses %.4e of the power, the slab's first order %.4e", pol, kappa, loss, expected);
                 QVERIFY(std::abs(loss / expected - 1) < 0.01);
+                QVERIFY(!s.log.join(QLatin1Char('\n')).contains(QStringLiteral("below nought")));
             }
+        }
+        // A κ below nought - a gain - taken as none, and said.
+        QByteArray json = slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), 3, 10, emePhysics(QStringLiteral(R"("modes": 10)")).arg(QStringLiteral("TE0")));
+        json.replace("\"label\": \"core\", \"n\": \"1.8\"", "\"label\": \"core\", \"n\": \"1.8\", \"kappa\": \"-1e-6\"");
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(std::abs(std::norm(sParameter(*r.solution, QStringLiteral("eme"), 2, 1)) - 1) < 1e-9);
+        const QString log = r.solution->log.join(QLatin1Char('\n'));
+        QVERIFY2(log.contains(QStringLiteral("domain 2: its κ is below nought - a gain, which is not modelled")), qPrintable(log));
+    }
+
+    void aModeNearItsCutOffInAPml()
+    {
+        // A slab 0.8 µm wide of n 1.8 in oxide, PMLs beyond its window ±2
+        // µm, 100 µm long, fed in its TM1 (n 1.449, near its cut-off): its
+        // tail in the PMLs gives β a growth of 5e-4 of it (1.5e-4 with them
+        // 2.5 µm deep), the layers' and not the guide's - taken for none,
+        // |S21|² 1. (Kept, it grew 90 % and 20 %.)
+        for (const char* T : {"1", "2.5"}) {
+            const Run r = run(modelOf(slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), 2, 100,
+                                                emePhysics(QStringLiteral(R"("polarization": "hz", "modes": 20, "resolution": "30", "sides": "pml", )"
+                                                                          R"("absorberthickness": "%1")")
+                                                               .arg(QLatin1String(T)))
+                                                    .arg(QStringLiteral("TM1")))));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            Solution& s = *r.solution;
+            const double s21 = std::norm(sParameter(s, QStringLiteral("eme"), 2, 1));
+            qInfo("PMLs %s µm deep: TM1 at %.6f, |S21|² - 1 %.1e", T, global(s, QStringLiteral("eme.neff_1_TM1")), s21 - 1);
+            QVERIFY(std::abs(s21 - 1) < 1e-9);
+        }
+    }
+
+    void tooFewModes()
+    {
+        // A guide 0.8 µm wide between metal walls ±4 µm, its cut's modes
+        // ten, all propagating (some fifteen do): warned of - lossless or its core lossy (a
+        // material's loss kept in β, the mode still propagating); not with
+        // forty.
+        for (const auto& [modes, kappa] : {std::pair{10, 0.0}, std::pair{10, 1e-8}, std::pair{10, 1e-4}, std::pair{40, 1e-6}}) {
+            QByteArray json = slabModel(0.8, QStringLiteral("1.8"), QStringLiteral("1.444"), 4, 5,
+                                        emePhysics(QStringLiteral(R"("modes": %1, "resolution": "30")").arg(modes)).arg(QStringLiteral("TE0")));
+            json.replace("\"label\": \"core\", \"n\": \"1.8\"", "\"label\": \"core\", \"n\": \"1.8\", \"kappa\": \"" + QByteArray::number(kappa) + "\"");
+            const Run r = run(modelOf(json));
+            QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+            const bool warned = r.solution->log.join(QLatin1Char('\n')).contains(QStringLiteral("all of them propagating"));
+            qInfo("%d modes, κ %g: %s", modes, kappa, warned ? "warned" : "not warned");
+            QCOMPARE(warned, modes == 10);
         }
     }
 

@@ -1044,10 +1044,12 @@ EmeResult solveEme2D(const Topology& topology, const Eme2DDevice& device, double
     const qint64 cutsMs = stage.restart();
     // A cut whose modes kept all propagate: what a junction scatters into the
     // window's other propagating modes has nowhere to go but back into these.
+    // (Propagating: decaying by under 1e-2 of β, as the forward rule takes
+    // it - a material's loss, however small, kept in β.)
     for (std::size_t i = 0; i < cuts.size(); ++i) {
         const EmeCutModes& m = modes[i];
         const cd last = m.beta.back();
-        if (!(std::abs(last.imag()) <= 1e-9 * std::abs(last) && last.real() > 0)) continue;
+        if (!(std::abs(last.imag()) <= 1e-2 * std::abs(last) && last.real() > 0)) continue;
         double s = NaN;
         for (const EmeCell& c : r.cells)
             if (c.section == int(i)) {

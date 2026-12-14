@@ -178,6 +178,7 @@ public:
         bool pml = false;
         double pmlLog = 13.8155;   // -ln of its outside's reflection (1e-6)
         mutable bool overBleached = false;   // band filling bleached more than it absorbs (its Δα held)
+        mutable bool gain = false;           // its κ as given below nought somewhere (taken as none)
         // Where its material's index holds (its nrange; none: anywhere), and
         // whose.
         double from = 0, to = std::numeric_limits<double>::infinity();
@@ -219,6 +220,13 @@ public:
         // its Δn the whole edge's, as the edge's own absorption it computes.)
         for (std::size_t d = 0; d < domains.size(); ++d) {
             const Domain& m = domains[d];
+            const QString gainKey = QStringLiteral("gain %1").arg(d);
+            if (m.gain && !warned.contains(gainKey)) {
+                warned.insert(gainKey);
+                out << tr("Warning: domain %1%2: its κ is below nought - a gain, which is not modelled: taken as none, the medium lossless")
+                           .arg(d + 1)
+                           .arg(m.rangeOf.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(m.rangeOf));
+            }
             const QString key = QStringLiteral("bleached %1").arg(d);
             if (!m.overBleached || warned.contains(key)) continue;
             warned.insert(key);
@@ -385,7 +393,13 @@ public:
             // (κ warmed too, never below nought: an absorber's edge moves
             // with its gap - the thermo-optic mode's loss held at 300 K's
             // while its index followed T, the update check of 8bd5709.)
-            auto kappaOf = [&](int k) { return std::max(0.0, value(m.kappa[k].isValid() ? m.kappa[k] : m.kappa[0], 0.0) + warmKappa); };
+            // (A κ given below nought - a gain - taken as none too, and
+            // said: a warmed one's fall below nought is its edge's.)
+            auto kappaOf = [&](int k) {
+                const double given = value(m.kappa[k].isValid() ? m.kappa[k] : m.kappa[0], 0.0);
+                if (given < 0) m.gain = true;
+                return std::max(0.0, given + warmKappa);
+            };
             out.kappaGap = kappaOf(0) + out.kappaEA + wellsKappa[0];
             for (int k = 0; k < 3; ++k) {
                 const cd n(value(m.n[k].isValid() ? m.n[k] : m.n[0], 1.0) + warm[k] + plasma + kerr[k] + wellsN[k],
@@ -623,6 +637,8 @@ public:
                     if (!axes(QStringLiteral("n"), m.n)) continue;
                 }
                 if (!axes(QStringLiteral("kappa"), m.kappa)) continue;
+                for (const Expression& k : m.kappa)
+                    if (k.isValid() && k.isConstant() && k.constant() < 0) m.gain = true;
                 // (Its wavelengths: "from to", lengths - none where the
                 // material gives its own index, not its library entry's: the
                 // VCSEL laser example's wells, n 3.60 at 980 nm, were said to
