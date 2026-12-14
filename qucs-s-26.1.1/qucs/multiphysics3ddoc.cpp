@@ -596,6 +596,16 @@ void Multiphysics3DDoc::buildUi()
     a_penButton->setAutoRaise(true);
     a_penButton->setProperty("layoutTool", true);
     row->addWidget(a_penButton);
+    // Right of it the ruler, as the 2D tab has it.
+    a_rulerButton = new QToolButton(viewBar);
+    a_rulerButton->setIcon(LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Ruler));
+    a_rulerButton->setToolTip(tr("Ruler: drag to measure - from the top, the front or the side in the screen's plane, turned between points "
+                                 "of the model -, snapped to corners and edges (Shift: along x, y or z; Escape clears)"));
+    a_rulerButton->setAccessibleName(tr("Ruler"));
+    a_rulerButton->setObjectName(QStringLiteral("mp3Ruler"));
+    LayoutDoc::makeToolButton(a_rulerButton);
+    a_rulerButton->setCheckable(true);
+    row->addWidget(a_rulerButton);
     restylePen();
     all->addWidget(viewBar);
     updateVisibilityButton();
@@ -650,6 +660,13 @@ void Multiphysics3DDoc::buildUi()
     connect(a_penButton, &qucs_s::markup::PenButton::clearAllRequested, a_view, [this] { a_view->clearDrawing(); });
     connect(a_view, &View3D::drawingChanged, this, &Multiphysics3DDoc::updatePen);
     updatePen();
+    // The ruler taken up and put down (the pen put down with it, and it
+    // with the pen).
+    connect(a_rulerButton, &QToolButton::toggled, a_view, &View3D::setRulerActive);
+    connect(a_view, &View3D::rulerActiveChanged, this, [this](bool on) {
+        const QSignalBlocker block(a_rulerButton);
+        a_rulerButton->setChecked(on);
+    });
     // Below it the messages, and the derived values' table beside them once
     // one is evaluated.
     auto* below = new QSplitter(Qt::Horizontal, split);
@@ -685,12 +702,13 @@ void Multiphysics3DDoc::changeEvent(QEvent* event)
 
 void Multiphysics3DDoc::restylePen()
 {
-    // The 2D tab's pen as it is drawn, padded evenly and room kept for its
-    // arrow: without a sheet of its own the platform's style laid it out,
-    // its icon off the middle (and Qt's macOS style drew it unlike every
-    // other viewer's pen).
+    // The 2D tab's pen (and the ruler beside it) as it is drawn, padded
+    // evenly and room kept for its arrow: without a sheet of its own the
+    // platform's style laid it out, its icon off the middle (and Qt's macOS
+    // style drew it unlike every other viewer's pen).
     const QString sheet = LayoutDoc::toolButtonRules(palette());
-    if (a_penButton != nullptr && a_penButton->styleSheet() != sheet) a_penButton->setStyleSheet(sheet);
+    for (QToolButton* b : {static_cast<QToolButton*>(a_penButton), a_rulerButton})
+        if (b != nullptr && b->styleSheet() != sheet) b->setStyleSheet(sheet);
 }
 
 // ------------------------------------------------------------------ QucsDoc
@@ -3484,6 +3502,20 @@ void Multiphysics3DDoc::updateScene(bool fit)
                          : a_geometryStale && a_job ? tr("Building the geometry…")
                                                     : tr("No solids yet: add a Box, a Cylinder, an Extrude of a sketch or a Layer Stack to "
                                                          "the Geometry (the Multiphysics 3D panel's tree)."));
+    // What the ruler's ends snap to: the geometry's corners and edges, a
+    // hidden part's left out; the unit it says.
+    {
+        std::vector<Vec3> corners;
+        std::vector<std::vector<Vec3>> edges;
+        if (t) {
+            for (int p = 0; p < int(t->points.size()); ++p)
+                if (!d.any || (p < int(d.point.size()) && d.point[std::size_t(p)])) corners.push_back(t->points[std::size_t(p)].position);
+            for (int e = 0; e < int(t->edges.size()); ++e)
+                if (!d.any || (e < int(d.edge.size()) && d.edge[std::size_t(e)])) edges.push_back(t->edgePolyline(e));
+        }
+        a_view->setSnaps(std::move(corners), std::move(edges));
+        a_view->setUnitName(geometryUnit());
+    }
     a_view->setLegend(std::move(legend));
     a_view->setScene(std::move(scene), fit);
 }

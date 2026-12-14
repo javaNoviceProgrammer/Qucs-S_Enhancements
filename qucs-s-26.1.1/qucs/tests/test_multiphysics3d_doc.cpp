@@ -205,6 +205,30 @@ QJsonObject heatedBlock()
     return QJsonDocument::fromJson(m.toJson()).object();
 }
 
+/// A block (2 x 1 x 0.5 mm, a corner at the origin) and a post beside it (a
+/// cylinder of radius 0.5 mm about 4, 0.5, as tall): the geometry alone,
+/// for the ruler.
+QJsonObject blockAndPost()
+{
+    Model m = Model::blank3d();
+    m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
+    FNode box = m.make(QStringLiteral("box"));
+    box.label = QStringLiteral("blk");
+    box.props.insert(QStringLiteral("position"), QJsonArray{QStringLiteral("0"), QStringLiteral("0")});
+    box.props.insert(QStringLiteral("size"), QJsonArray{QStringLiteral("2"), QStringLiteral("1")});
+    box.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+    box.props.insert(QStringLiteral("height"), QStringLiteral("0.5"));
+    m.add(m.geometry().tag, box);
+    FNode post = m.make(QStringLiteral("cylinder"));
+    post.label = QStringLiteral("post");
+    post.props.insert(QStringLiteral("center"), QJsonArray{QStringLiteral("4"), QStringLiteral("0.5")});
+    post.props.insert(QStringLiteral("radius"), QStringLiteral("0.5"));
+    post.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+    post.props.insert(QStringLiteral("height"), QStringLiteral("0.5"));
+    m.add(m.geometry().tag, post);
+    return QJsonDocument::fromJson(m.toJson()).object();
+}
+
 /// A straight silicon wire (0.5 x 0.22 µm, 6 µm long) in oxide, in µm: an
 /// eigenmode expansion along x, its ports' TE0 at both ends, a Wavelength
 /// Domain step of three wavelengths, a Touchstone export of its S-matrix.
@@ -5229,8 +5253,9 @@ private slots:
                                                    {QStringLiteral("pen"), false}}));
         QVERIFY(view->drawing().isEmpty() && !view->penActive() && !pen->isChecked());
         QCOMPARE(o.value(QStringLiteral("drawings")).toString(), QStringLiteral("nothing is drawn on the model"));
-        // (Its rulers stay a 2D model's.)
-        QVERIFY(failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("rulers"), QStringLiteral("clear")}})));
+        // (Its rulers, none drawn: nothing to take away.)
+        o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("rulers"), QStringLiteral("clear")}}));
+        QVERIFY2(o.value(QStringLiteral("done")).toString().contains(QStringLiteral("there were no rulers to take away")), qPrintable(QJsonDocument(o).toJson()));
     }
 
     /// The pen's readings on a solved block (300 K below, a flux in at its
@@ -5375,6 +5400,315 @@ private slots:
         block->showGeometry();
         r = block->readDrawing(false).at(0).toObject();
         QVERIFY2(r.contains(QStringLiteral("on")) && !r.contains(QStringLiteral("value at")), qPrintable(text(r)));
+    }
+
+    /// The ruler, right of the pen, as the 2D tab's: from the top, the
+    /// front or the side in the screen's plane - on the Cut's face where it
+    /// shows, snapped to its outline -; turned, between points of the model
+    /// that show, in perspective too; Shift along an axis; Escape in turn;
+    /// the pen and it one at a time; fem_plot's rulers.
+    void theRulerMeasures()
+    {
+        Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
+        const std::optional<Model> model = Model::fromJson(QJsonDocument(blockAndPost()).toJson());
+        QVERIFY(model);
+        doc->setModel(*model, QStringLiteral("block and post"));
+        QVERIFY(doc->waitForIdle());
+        QVERIFY2(doc->geometry().ok(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        doc->showGeometry();
+        View3D* view = doc->view();
+        if (qEnvironmentVariable("QT_SCALE_FACTOR") == QLatin1String("2")) QCOMPARE(view->devicePixelRatioF(), 2.0);
+        QToolButton* ruler = doc->rulerButton();
+        QVERIFY(ruler != nullptr && ruler->isVisible() && ruler->isCheckable() && !ruler->isChecked());
+        QCOMPARE(ruler->objectName(), QStringLiteral("mp3Ruler"));
+        QVERIFY(ruler->toolTip().startsWith(QStringLiteral("Ruler: drag to measure")));
+        // Right of the pen in the view bar, drawn as it is.
+        QCOMPARE(ruler->parentWidget(), doc->penButton()->parentWidget());
+        QCOMPARE(ruler->parentWidget()->objectName(), QStringLiteral("multiphysics3dViewBar"));
+        QVERIFY(ruler->geometry().left() >= doc->penButton()->geometry().right());
+        QCOMPARE(ruler->styleSheet(), LayoutDoc::toolButtonRules(doc->palette()));
+        QVERIFY(view->rulers().isEmpty());
+
+        const auto send = [view](QEvent::Type type, QPointF pixel, Qt::MouseButton button, Qt::MouseButtons held,
+                                 Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            QMouseEvent e(type, pixel, view->mapToGlobal(pixel), button, held, keys);
+            QCoreApplication::sendEvent(view, &e);
+        };
+        const auto drag = [&send](QPointF a, QPointF b, Qt::MouseButton button = Qt::LeftButton, Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            send(QEvent::MouseButtonPress, a, button, button, keys);
+            for (int i = 1; i <= 4; ++i) send(QEvent::MouseMove, a + (b - a) * i / 4.0, Qt::NoButton, button, keys);
+            send(QEvent::MouseButtonRelease, b, button, Qt::NoButton, keys);
+        };
+        // The point of the model \a x, \a y, \a z where it shows, \a dx, \a dy
+        // pixels on.
+        const auto near = [view](double x, double y, double z, double dx = 0, double dy = 0) {
+            return view->pixelOf(Vec3{x, y, z}) + QPointF(dx, dy);
+        };
+        const auto said = [](const Vec3& q) { return QStringLiteral("%1, %2, %3").arg(q.x).arg(q.y).arg(q.z); };
+        const auto exactly = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        const auto close = [](const Vec3& a, const Vec3& b, double within) { return (a - b).norm() <= within; };
+
+        // Put down, a drag turns the model and measures nothing. (Turned
+        // about z alone, it still looks straight down z.)
+        view->viewFrom(View3D::Preset::Top);
+        QCOMPARE(view->planeAxis(), 2);
+        drag(near(1, 0.5, 0.5), near(1, 0.5, 0.5, 40, 0));
+        QVERIFY(view->azimuth() != -90 && view->elevation() == 90);
+        QCOMPARE(view->planeAxis(), 2);
+        drag(near(1, 0.5, 0.5), near(1, 0.5, 0.5, 0, -30));
+        QVERIFY(view->elevation() < 90);
+        QVERIFY(view->rulers().isEmpty());
+        QCOMPARE(view->planeAxis(), -1);
+
+        // Taken up, from the top: a drag from near a corner of the block to
+        // near the next measures between them in the plane of the face its
+        // start is on, the view not turned.
+        view->viewFrom(View3D::Preset::Top);
+        ruler->click();
+        QVERIFY(view->rulerActive());
+        QCOMPARE(view->cursor().shape(), Qt::CrossCursor);
+        drag(near(0, 0, 0.5, 3, -2), near(2, 0, 0.5, -2, 3));
+        QCOMPARE(view->azimuth(), -90.0);
+        QCOMPARE(view->elevation(), 90.0);
+        QCOMPARE(view->rulers().size(), 1);
+        View3D::Ruler r = view->rulers().last();
+        QVERIFY2(exactly(r.from, Vec3{0, 0, 0.5}) && exactly(r.to, Vec3{2, 0, 0.5}), qPrintable(said(r.from) + " to " + said(r.to)));
+        QCOMPARE(view->rulerText(r), QStringLiteral("2 mm"));
+        QCOMPARE(view->rulerSaid(), QStringLiteral("Ruler: 2 mm (dx 2, dy 0, dz 0) from 0, 0, 0.5 to 2, 0, 0.5"));
+        // From near the block's far edge (no corner near), with Shift: the
+        // start on the edge, the end straight up the screen from it.
+        drag(near(1, 1, 0.5, 0, 3), near(1.2, 1.8, 0.5), Qt::LeftButton, Qt::ShiftModifier);
+        QCOMPARE(view->rulers().size(), 2);
+        r = view->rulers().last();
+        QVERIFY2(r.from.y == 1 && r.from.z == 0.5 && std::abs(r.from.x - 1) < 0.05, qPrintable(said(r.from)));
+        QVERIFY2(r.to.x == r.from.x && r.to.z == 0.5 && r.to.y > 1.6, qPrintable(said(r.to)));
+        // Without Shift, the end where it is let go (nothing near).
+        drag(near(1, 1, 0.5, 0, 3), near(1.2, 1.8, 0.5));
+        r = view->rulers().last();
+        QVERIFY2(std::abs(r.to.x - 1.2) < 0.02 && std::abs(r.to.y - 1.8) < 0.02 && r.to.z == 0.5, qPrintable(said(r.to)));
+        // The post's rim, from just outside it.
+        drag(near(4 + 0.5 * M_SQRT1_2, 0.5 + 0.5 * M_SQRT1_2, 0.5, 3, -3), near(4, 0.5, 0.5));
+        r = view->rulers().last();
+        QVERIFY2(std::abs(std::hypot(r.from.x - 4, r.from.y - 0.5) - 0.5) < 0.005 && r.from.z == 0.5, qPrintable(said(r.from)));
+        QCOMPARE(view->rulers().size(), 4);
+        // A click alone measures nothing; nothing is picked.
+        QSignalSpy clicked(view, &View3D::clicked);
+        drag(near(1, 0.5, 0.5), near(1, 0.5, 0.5));
+        QCOMPARE(view->rulers().size(), 4);
+        QCOMPARE(clicked.count(), 0);
+        // The right button still pans.
+        const QPointF before = near(0, 0, 0);
+        drag(near(1, 0.5, 0.5), near(1, 0.5, 0.5, 30, 0), Qt::RightButton);
+        QVERIFY(QLineF(near(0, 0, 0), before).length() > 20);
+        QCOMPARE(view->rulers().size(), 4);
+        view->viewFrom(View3D::Preset::Top);
+        // The labels over none before them; the first beside its middle.
+        const QList<QRectF> labels = view->rulerLabels();
+        QCOMPARE(labels.size(), 4);
+        for (int i = 0; i < labels.size(); ++i)
+            for (int j = 0; j < i; ++j) QVERIFY2(!labels.at(i).intersects(labels.at(j)), qPrintable(QStringLiteral("label %1 over %2").arg(i).arg(j)));
+        const View3D::Ruler& first = view->rulers().first();
+        QCOMPARE(labels.at(0).topLeft(), (view->pixelOf(first.from) + view->pixelOf(first.to)) / 2 + QPointF(6, -6));
+        // Drawn, and the last said at the top left.
+        {
+            const QList<View3D::Ruler> kept = view->rulers();
+            const QImage with = view->picture();
+            view->clearRulers();
+            const QImage without = view->picture();
+            for (const View3D::Ruler& k : kept) view->addRuler(k);
+            const auto changed = [&](const QRectF& in) {
+                int n = 0;
+                const qreal dpr = with.devicePixelRatio();
+                const QRect px = QRectF(in.topLeft() * dpr, in.size() * dpr).toAlignedRect() & with.rect();
+                for (int y = px.top(); y <= px.bottom(); ++y)
+                    for (int x = px.left(); x <= px.right(); ++x) n += with.pixel(x, y) != without.pixel(x, y);
+                return n;
+            };
+            QVERIFY2(changed(labels.at(0)) > 30, qPrintable(QString::number(changed(labels.at(0)))));
+            QVERIFY2(changed(QRectF(8, 6, 200, 14)) > 100, qPrintable(QString::number(changed(QRectF(8, 6, 200, 14)))));
+            QVERIFY(view->rulerSaid().startsWith(QStringLiteral("Ruler: 0.5 mm")));
+        }
+        // (Pictures of it, where a folder is named for them.)
+        const QString pictures = qEnvironmentVariable("QUCS_MP3_PICTURES");
+        if (!pictures.isEmpty()) {
+            QDir().mkpath(pictures);
+            view->picture().save(pictures + QStringLiteral("/ruler-top.png"));
+        }
+        // Kept as the scene is made again; turned with the model.
+        doc->setDrawn(false, true, false);
+        doc->setDrawn(true, true, false);
+        QCOMPARE(view->rulers().size(), 4);
+        view->viewFrom(View3D::Preset::Iso);
+        QVERIFY(QLineF(view->rulerLabels().at(0).topLeft(), labels.at(0).topLeft()).length() > 5);
+        if (!pictures.isEmpty()) view->picture().save(pictures + QStringLiteral("/ruler-top-turned.png"));
+        view->clearRulers();
+
+        // From the front, from the block's face with nothing near to snap to:
+        // in that face's plane, its depth.
+        view->viewFrom(View3D::Preset::Front);
+        QCOMPARE(view->planeAxis(), 1);
+        drag(near(0.8, 0, 0.25), near(1.3, 0, 0.35));
+        r = view->rulers().last();
+        QVERIFY2(std::abs(r.from.y) < 1e-6 && r.to.y == r.from.y, qPrintable(said(r.from) + " to " + said(r.to)));
+        QVERIFY2(close(r.from, Vec3{0.8, 0, 0.25}, 0.02) && close(r.to, Vec3{1.3, 0, 0.35}, 0.02), qPrintable(said(r.from) + " to " + said(r.to)));
+        view->clearRulers();
+
+        // From the side with the Cut across x through the post: on the Cut's
+        // face, its outline snapped to - across the post where it is cut.
+        view->viewFrom(View3D::Preset::Side);
+        QCOMPARE(view->planeAxis(), 0);
+        const double halfWidth = std::sqrt(0.25 - 0.25 * 0.25);
+        view->setClip(0, 4.25 / 4.5);
+        const double cut = view->clipValue();
+        QVERIFY(std::abs(cut - 4.25) < 1e-12);
+        drag(near(cut, 0.5 + halfWidth, 0.25, -5, 0), near(cut, 0.5 - halfWidth, 0.25, 5, 2), Qt::LeftButton, Qt::ShiftModifier);
+        QCOMPARE(view->rulers().size(), 1);
+        r = view->rulers().last();
+        QVERIFY2(r.from.x == cut && r.to.x == cut && r.to.z == r.from.z, qPrintable(said(r.from) + " to " + said(r.to)));
+        QVERIFY2(std::abs(r.from.y - (0.5 + halfWidth)) < 0.003 && std::abs(r.to.y - (0.5 - halfWidth)) < 0.003,
+                 qPrintable(said(r.from) + " to " + said(r.to)));
+        QVERIFY2(std::abs(r.length() - 2 * halfWidth) < 0.006, qPrintable(QString::number(r.length())));
+        if (!pictures.isEmpty()) view->picture().save(pictures + QStringLiteral("/ruler-side-cut.png"));
+        // (On the outline, not where the pointer was: from 2 pixels nearer,
+        // the same point.)
+        drag(near(cut, 0.5 + halfWidth, 0.25, -2, 0), near(cut, 0.5 - halfWidth, 0.25, 2, 2), Qt::LeftButton, Qt::ShiftModifier);
+        QCOMPARE(view->rulers().size(), 2);
+        QVERIFY2(std::abs(view->rulers().last().from.y - r.from.y) < 1e-9 && std::abs(view->rulers().last().to.y - r.to.y) < 1e-9,
+                 qPrintable(said(view->rulers().last().from) + " to " + said(view->rulers().last().to)));
+        view->setClip(-1, 0.5);
+        view->clearRulers();
+        // (From the front, the Cut across x through the block: the corner it
+        // cuts away is not snapped to.)
+        view->viewFrom(View3D::Preset::Front);
+        view->setClip(0, 1 / 4.5);
+        drag(near(0, 0, 0.5, 3, -2), near(2, 0, 0.5, 3, -2));
+        r = view->rulers().last();
+        QVERIFY2(exactly(r.from, Vec3{0, 0, 0.5}) && r.to.x != 2 && std::abs(r.to.x - 2) < 0.05, qPrintable(said(r.from) + " to " + said(r.to)));
+        view->setClip(-1, 0.5);
+        view->clearRulers();
+
+        // Turned: between points of the model that show - a corner, the
+        // face under the pointer, never a corner behind it.
+        view->viewFrom(View3D::Preset::Iso);
+        QCOMPARE(view->planeAxis(), -1);
+        drag(near(2, 0, 0.5, 3, 2), near(0, 0, 0.5, -2, -3));
+        r = view->rulers().last();
+        QVERIFY2(exactly(r.from, Vec3{2, 0, 0.5}) && exactly(r.to, Vec3{0, 0, 0.5}), qPrintable(said(r.from) + " to " + said(r.to)));
+        drag(near(2, 0, 0.5, 2, -2), near(2, 0, 0, -3, 1));
+        r = view->rulers().last();
+        QVERIFY2(exactly(r.from, Vec3{2, 0, 0.5}) && exactly(r.to, Vec3{2, 0, 0}), qPrintable(said(r.from) + " to " + said(r.to)));
+        QCOMPARE(view->rulerSaid(), QStringLiteral("Ruler: 0.5 mm (dx 0, dy 0, dz -0.5) from 2, 0, 0.5 to 2, 0, 0"));
+        const double size = doc->geometry().topology->bounds.diagonal();
+        drag(near(1, 0.5, 0.5), near(1, 0, 0.25));
+        r = view->rulers().last();
+        QVERIFY2(std::abs(r.from.z - 0.5) < 1e-4 * size && std::abs(r.to.y) < 1e-4 * size, qPrintable(said(r.from) + " to " + said(r.to)));
+        QVERIFY2(close(r.from, Vec3{1, 0.5, 0.5}, 0.03) && close(r.to, Vec3{1, 0, 0.25}, 0.03), qPrintable(said(r.from) + " to " + said(r.to)));
+        // (The block's back bottom corner is behind it: not snapped to.)
+        drag(near(2, 0, 0.5, 2, -2), near(0, 1, 0, 1, 1));
+        r = view->rulers().last();
+        QVERIFY2(!close(r.to, Vec3{0, 1, 0}, 0.05) && (std::abs(r.to.z - 0.5) < 1e-4 * size || std::abs(r.to.y) < 1e-4 * size), qPrintable(said(r.to)));
+        // With Shift, straight down z from the corner: to the edge near the
+        // pointer, then off the model up.
+        drag(near(2, 0, 0.5, 2, -2), near(2, 0, 0.2, 4, 0), Qt::LeftButton, Qt::ShiftModifier);
+        r = view->rulers().last();
+        QVERIFY2(r.to.x == 2 && r.to.y == 0 && std::abs(r.to.z - 0.2) < 0.03, qPrintable(said(r.to)));
+        drag(near(2, 0, 0.5, 2, -2), near(2, 0, 0.9, 3, 0), Qt::LeftButton, Qt::ShiftModifier);
+        r = view->rulers().last();
+        QVERIFY2(r.to.x == 2 && r.to.y == 0 && std::abs(r.to.z - 0.9) < 0.03, qPrintable(said(r.to)));
+        // (To a corner: its run along z exactly, wherever the pointer was.)
+        drag(near(2, 0, 0.5, 2, -2), near(2, 0, 0, 4, 2), Qt::LeftButton, Qt::ShiftModifier);
+        r = view->rulers().last();
+        QVERIFY2(exactly(r.to, Vec3{2, 0, 0}), qPrintable(said(r.to)));
+        QCOMPARE(view->rulers().size(), 7);
+        if (!pictures.isEmpty()) view->picture().save(pictures + QStringLiteral("/ruler-iso.png"));
+        // In perspective too.
+        view->setPerspective(true);
+        view->viewFrom(View3D::Preset::Iso);
+        drag(near(2, 0, 0.5, 3, 2), near(0, 0, 0.5, -2, -3));
+        r = view->rulers().last();
+        QVERIFY2(exactly(r.from, Vec3{2, 0, 0.5}) && exactly(r.to, Vec3{0, 0, 0.5}), qPrintable(said(r.from) + " to " + said(r.to)));
+        drag(near(1, 0.5, 0.5), near(1, 0, 0.25));
+        r = view->rulers().last();
+        QVERIFY2(close(r.from, Vec3{1, 0.5, 0.5}, 0.03) && close(r.to, Vec3{1, 0, 0.25}, 0.03), qPrintable(said(r.from) + " to " + said(r.to)));
+        // (From the top in perspective it measures in space.)
+        view->viewFrom(View3D::Preset::Top);
+        QCOMPARE(view->planeAxis(), -1);
+        view->setPerspective(false);
+        view->clearRulers();
+
+        // A hidden part's corners are not snapped to.
+        QString block;
+        for (const FNode& g : doc->model().geometry().children)
+            if (g.label == QLatin1String("blk")) block = g.tag;
+        QVERIFY(doc->setVisibility(block, Multiphysics3DDoc::Visibility::Hidden));
+        view->viewFrom(View3D::Preset::Top);
+        drag(near(0, 0, 0.5, 3, -2), near(2, 0, 0.5, -2, 3));
+        r = view->rulers().last();
+        QVERIFY2(!exactly(r.from, Vec3{0, 0, r.from.z}) && !exactly(r.to, Vec3{2, 0, r.to.z}), qPrintable(said(r.from) + " to " + said(r.to)));
+        QVERIFY(doc->setVisibility(block, Multiphysics3DDoc::Visibility::Shown));
+        view->clearRulers();
+
+        // The pen and the ruler one at a time.
+        doc->penButton()->click();
+        QVERIFY(view->penActive() && !view->rulerActive() && !ruler->isChecked());
+        ruler->click();
+        QVERIFY(view->rulerActive() && !view->penActive() && !doc->penButton()->isChecked());
+
+        // Escape: the ruler being drawn, then the rulers, then the ruler -
+        // each claimed ahead of the window's shortcuts.
+        const auto claimsEscape = [view] {
+            QKeyEvent over(QEvent::ShortcutOverride, Qt::Key_Escape, Qt::NoModifier);
+            over.ignore();
+            QCoreApplication::sendEvent(view, &over);
+            return over.isAccepted();
+        };
+        view->setFocus();
+        drag(near(0, 0, 0.5, 3, -2), near(2, 0, 0.5, -2, 3));
+        send(QEvent::MouseButtonPress, near(0, 1, 0.5, 3, 3), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, near(1, 1, 0.5), Qt::NoButton, Qt::LeftButton);
+        QVERIFY(view->measuring());
+        QCOMPARE(view->rulers().size(), 2);
+        QVERIFY(claimsEscape());
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!view->measuring());
+        QCOMPARE(view->rulers().size(), 1);
+        send(QEvent::MouseButtonRelease, near(1, 1, 0.5), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(view->rulers().size(), 1);
+        QVERIFY(claimsEscape());
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(view->rulers().isEmpty() && view->rulerActive());
+        QVERIFY(view->rulerSaid().isEmpty());
+        QVERIFY(claimsEscape());
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!view->rulerActive() && !ruler->isChecked());
+        QCOMPARE(view->cursor().shape(), Qt::ArrowCursor);
+        QVERIFY(!claimsEscape());
+
+        // Claude: fem_plot's rulers in x y z, as given; refused before
+        // anything is done where they are not six numbers; cleared.
+        const QString file = doc->getDocName();
+        // (Lists of lists appended: a braced copy of one is the one, to GCC.)
+        QJsonArray four, six;
+        four.append(QJsonArray{0, 0, 2, 1});
+        six.append(QJsonArray{0, 0, 0, 2, 1, 0.5});
+        QVERIFY(failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), four}})));
+        QVERIFY(view->rulers().isEmpty());
+        QJsonObject o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), six}}));
+        QCOMPARE(view->rulers().size(), 1);
+        QJsonArray rulers = o.value(QStringLiteral("rulers")).toArray();
+        QVERIFY2(rulers.size() == 1 && o.value(QStringLiteral("rulers measure")).toString() == QStringLiteral("the geometry's unit (mm), x y z"),
+                 qPrintable(QJsonDocument(o).toJson()));
+        const QJsonObject one = rulers.at(0).toObject();
+        QCOMPARE(one.value(QStringLiteral("to")).toArray(), (QJsonArray{2, 1, 0.5}));
+        QCOMPARE(one.value(QStringLiteral("length")).toDouble(), QString::number(std::sqrt(5.25), 'g', 9).toDouble());
+        QCOMPARE(one.value(QStringLiteral("dz")).toDouble(), 0.5);
+        // (Shown again with something else, the rulers there said.)
+        o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("camera"), QStringLiteral("front")}}));
+        QCOMPARE(o.value(QStringLiteral("rulers")).toArray().size(), 1);
+        o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), QStringLiteral("clear")}}));
+        QVERIFY(view->rulers().isEmpty() && !o.contains(QStringLiteral("rulers")));
+        QVERIFY2(o.value(QStringLiteral("done")).toString().contains(QStringLiteral("the rulers taken away")), qPrintable(QJsonDocument(o).toJson()));
+        doc->setDocChanged(false);
     }
 
     void theView()
