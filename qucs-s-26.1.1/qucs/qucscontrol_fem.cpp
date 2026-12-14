@@ -3327,6 +3327,20 @@ QJsonObject modelRulerJson(const QLineF& r)
             {QStringLiteral("angle"), std::round(angle * 1000) / 1000}};
 }
 
+// A 3D model's ruler: its ends, its length and its run along x, y and z -
+// the geometry's unit, nine figures.
+QJsonObject model3RulerJson(const View3D::Ruler& r)
+{
+    const auto figures = [](double v) { return QString::number(v, 'g', 9).toDouble(); };
+    const qucs_s::fem::Vec3 d = r.to - r.from;
+    return {{QStringLiteral("from"), QJsonArray{figures(r.from.x), figures(r.from.y), figures(r.from.z)}},
+            {QStringLiteral("to"), QJsonArray{figures(r.to.x), figures(r.to.y), figures(r.to.z)}},
+            {QStringLiteral("length"), figures(r.length())},
+            {QStringLiteral("dx"), figures(d.x)},
+            {QStringLiteral("dy"), figures(d.y)},
+            {QStringLiteral("dz"), figures(d.z)}};
+}
+
 } // namespace
 
 QJsonObject QucsControl::femPlot(const QJsonObject& args)
@@ -3336,8 +3350,8 @@ QJsonObject QucsControl::femPlot(const QJsonObject& args)
     const bool rulersAsked = args.contains(QLatin1String("rulers"));
     // (A 3D model's: Multiphysics 3D's - its pen below, as a 2D model's.)
     Multiphysics3DDoc* three = fem3DocumentFor(args, &error);
-    if (three && rulersAsked) return errorResult(tr("'rulers' are a 2D model's: a 3D model's view has no ruler."));
-    if (three && !penAsked && three->view()->drawing().isEmpty() && !three->view()->penActive()) return fem3Plot(three, args);
+    if (three && !penAsked && !rulersAsked && three->view()->drawing().isEmpty() && !three->view()->penActive() && three->view()->rulers().isEmpty())
+        return fem3Plot(three, args);
     if (!three && !error.isEmpty()) return errorResult(error);
     // The pen's arguments checked before anything is done, as show_picture
     // checks them.
@@ -3451,6 +3465,28 @@ QJsonObject QucsControl::femPlot(const QJsonObject& args)
 QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& args, bool penAsked, const QList<int>& addressedIds, bool addressedNone)
 {
     View3D* view = doc->view();
+    // Rulers added - from each first point to its second, in the geometry's
+    // unit, as given - or taken away.
+    const bool rulersAsked = args.contains(QLatin1String("rulers"));
+    const QJsonValue rulers = args.value(QLatin1String("rulers"));
+    const bool clearRulers = rulers.isString() && rulers.toString().trimmed().compare(QLatin1String("clear"), Qt::CaseInsensitive) == 0;
+    QList<View3D::Ruler> newRulers;
+    if (rulersAsked && !clearRulers) {
+        bool good = rulers.isArray() && !rulers.toArray().isEmpty();
+        for (const QJsonValue& r : rulers.toArray()) {
+            const QJsonArray a = r.toArray();
+            good = good && a.size() == 6;
+            for (int i = 0; good && i < 6; ++i) good = a.at(i).isDouble() && std::isfinite(a.at(i).toDouble());
+            if (good)
+                newRulers << View3D::Ruler{qucs_s::fem::Vec3{a.at(0).toDouble(), a.at(1).toDouble(), a.at(2).toDouble()},
+                                           qucs_s::fem::Vec3{a.at(3).toDouble(), a.at(4).toDouble(), a.at(5).toDouble()}};
+        }
+        if (!good)
+            return errorResult(tr("'rulers' is, for a 3D model, a list of [x1, y1, z1, x2, y2, z2] in the geometry's unit - a ruler from each "
+                                  "first point to its second - or clear."));
+    }
+    if (!newRulers.isEmpty() && !doc->geometry().topology)
+        return errorResult(tr("Nothing is built to measure: build the geometry first (fem_solve, or the panel's Build All)."));
     if (!addressedIds.isEmpty()) {
         QStringList missing, there;
         for (const int id : addressedIds)
@@ -3465,9 +3501,11 @@ QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& 
     // strokes are read against what the view shows once the call is done.
     bool showAsked = false;
     for (auto it = args.begin(); it != args.end() && !showAsked; ++it)
-        showAsked = !QStringList{QStringLiteral("path"), QStringLiteral("pen"), QStringLiteral("drawings"), QStringLiteral("addressed")}.contains(it.key());
+        showAsked = !QStringList{QStringLiteral("path"), QStringLiteral("pen"), QStringLiteral("drawings"), QStringLiteral("addressed"),
+                                 QStringLiteral("rulers")}
+                         .contains(it.key());
     QJsonObject o;
-    if (showAsked || !penAsked) {
+    if (showAsked || !(penAsked || rulersAsked)) {
         const QJsonObject shown = fem3Plot(doc, args);
         if (shown.value(QLatin1String("isError")).toBool()) return shown;
         o = QJsonDocument::fromJson(shown.value(QLatin1String("content")).toArray().at(0).toObject().value(QLatin1String("text")).toString().toUtf8()).object();
@@ -3489,6 +3527,11 @@ QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& 
         doc->penButton()->setChecked(pen.toBool());
         done << (pen.toBool() ? tr("the pen taken up") : tr("the pen put down"));
     }
+    if (clearRulers) done << (view->clearRulers() ? tr("the rulers taken away") : tr("there were no rulers to take away"));
+    if (!newRulers.isEmpty()) {
+        for (const View3D::Ruler& r : std::as_const(newRulers)) view->addRuler(r);
+        done << tr("%n ruler(s) drawn, from each first point to its second as given", "", int(newRulers.size()));
+    }
     if (!done.isEmpty()) o.insert(QStringLiteral("done"), done.join(QStringLiteral("; ")));
     o.insert(QStringLiteral("pen"), view->penActive() ? tr("taken up: a drag on the 3D view draws on the model, laid on its faces (Escape puts it down)")
                                                       : tr("put down: the view bar's pen takes it up"));
@@ -3500,6 +3543,14 @@ QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& 
                                                  .arg(doc->geometryUnit().isEmpty() ? tr("none built") : doc->geometryUnit()));
     } else {
         o.insert(QStringLiteral("drawings"), tr("nothing is drawn on the model"));
+    }
+    // The rulers there, the user's or Claude's.
+    QJsonArray measured;
+    for (const View3D::Ruler& r : view->rulers())
+        if (r.length() > 0) measured.append(model3RulerJson(r));
+    if (!measured.isEmpty()) {
+        o.insert(QStringLiteral("rulers"), measured);
+        o.insert(QStringLiteral("rulers measure"), tr("the geometry's unit (%1), x y z").arg(doc->geometryUnit().isEmpty() ? tr("none built") : doc->geometryUnit()));
     }
     return jsonResult(o);
 }

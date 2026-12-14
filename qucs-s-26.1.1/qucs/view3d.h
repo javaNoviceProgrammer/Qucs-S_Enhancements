@@ -8,7 +8,8 @@
  *            the front, the side or a corner; a half-space clipped away. Drawn
  *            by the CPU (a depth buffer of our own) or, chosen, by the GPU
  *            (view3dgpu.h: Qt's RHI). Drawn on with the pen, its strokes
- *            laid on the model's faces, turning with it
+ *            laid on the model's faces, turning with it; measured with the
+ *            ruler, in the screen's plane or between points of the model
  *
  * This file is part of Qucs-S.
  *
@@ -181,6 +182,57 @@ public:
     /// \a q of the geometry where the widget shows it, pixels.
     QPointF pixelOf(const qucs_s::fem::Vec3& q) const;
 
+    /// The ruler, as the 2D tab's: taken up, a left drag measures (the
+    /// right and middle buttons still pan, the wheel zooms, a click alone
+    /// leaves nothing). Looking straight along x, y or z without
+    /// perspective (Top, Front, Side: planeAxis()) it measures in the
+    /// screen's plane as the 2D tab's does - each end snapped to a corner
+    /// within a few pixels, else to an edge, whatever is in front of it -,
+    /// on the Cut's face where the Cut is across that axis and its face
+    /// shows (its outline an edge too), else at the depth of the face its
+    /// start is on, else of the corner or edge it is snapped to. Turned, it
+    /// measures in space between points of the model that show: a corner
+    /// within a few pixels, else an edge, else the face under the pointer
+    /// (off the model, its start's depth). With Shift its end is straight
+    /// along x, y or z from its start: in the screen's plane the one of
+    /// its two it runs more along; turned, the one the drag runs most along
+    /// on the screen - to a corner or an edge snapped to, else as far as
+    /// the drag goes along it. Each ruler is drawn over the model with a
+    /// tick across each end and its length, turning with it, the last said
+    /// at the view's top left (rulerSaid()). Escape takes back the one
+    /// being drawn, then clears them, then puts the ruler down. It and the
+    /// pen are one at a time.
+    bool rulerActive() const { return a_ruler; }
+    void setRulerActive(bool active);
+    struct Ruler {
+        qucs_s::fem::Vec3 from, to;
+        double length() const { return (to - from).norm(); }
+    };
+    /// The rulers, the geometry's unit; the last one is being drawn while
+    /// measuring().
+    const QList<Ruler>& rulers() const { return a_rulers; }
+    bool measuring() const { return a_measuring; }
+    void addRuler(const Ruler& ruler);
+    /// Every ruler taken away; whether there were any.
+    bool clearRulers();
+    /// What the ruler's ends snap to: the geometry's corners, and its
+    /// edges as polylines.
+    void setSnaps(std::vector<qucs_s::fem::Vec3> corners, std::vector<std::vector<qucs_s::fem::Vec3>> edges);
+    /// The geometry's unit as the rulers say it ("µm").
+    void setUnitName(const QString& unit);
+    /// A ruler's length as its label says it ("2.5 µm").
+    QString rulerText(const Ruler& ruler) const;
+    /// The last ruler as the view's top left says it - its length, its run
+    /// along x, y and z, its ends -, or nothing.
+    QString rulerSaid() const;
+    /// Where each ruler's label is drawn, in pixels, in the rulers' order:
+    /// beside its middle, moved down past the labels before it it would
+    /// cover. (One whose end is behind the eye: an empty rectangle.)
+    QList<QRectF> rulerLabels() const;
+    /// The axis (0 x, 1 y, 2 z) the view looks straight along without
+    /// perspective - the ruler measures in the screen's plane -, else -1.
+    int planeAxis() const;
+
     QSize sizeHint() const override { return QSize(640, 480); }
     QSize minimumSizeHint() const override { return QSize(120, 90); }
 
@@ -193,6 +245,9 @@ signals:
     void penActiveChanged(bool active);
     /// A stroke drawn, erased, undone, cleared or marked.
     void drawingChanged();
+    void rulerActiveChanged(bool active);
+    /// A ruler drawn, drawn on, or taken away.
+    void rulersChanged();
 
 protected:
     bool event(QEvent* event) override;
@@ -258,6 +313,25 @@ private:
     void eraseAt(QPointF pixel);
     /// The strokes over the overlay: each ink's points where they show now.
     void paintStrokes(QPainter& p) const;
+    /// The rulers over the overlay, and the last one said at the top left.
+    void paintRulers(QPainter& p) const;
+    /// Where a ruler's end is for the pointer at \a pixel: its start where
+    /// \a start is null, else its end from \a start - snapped as
+    /// rulerActive() says, with \a modifiers' Shift along an axis.
+    qucs_s::fem::Vec3 rulerPoint(QPointF pixel, const qucs_s::fem::Vec3* start, Qt::KeyboardModifiers modifiers);
+    /// A ruler's drag ended: a ruler of no length taken away.
+    void endMeasuring();
+    /// What a ruler's drag reads, made once for the view as it is drawn:
+    /// the faces' depth (as render() gives it) and, the Cut across the axis
+    /// looked along, its outline.
+    struct RulerLook {
+        bool made = false;
+        int w = 0, h = 0;
+        double dpr = 1;
+        std::vector<float> depth;
+        std::vector<std::array<qucs_s::fem::Vec3, 2>> outline;
+    };
+    void makeRulerLook();
     /// What is drawn over it: a word where it is empty, the axes, the cut,
     /// the legend.
     void paintOverlay(QPainter& p, const QSizeF& size) const;
@@ -296,6 +370,14 @@ private:
     qucs_s::markup::Stroke a_stroke;
     QPolygonF a_live;
     QList<qucs_s::markup::Stroke> a_beforeErase;
+    // The ruler: its rulers, the geometry's corners and edges its ends snap
+    // to, and what a drag reads (made again once the view changes).
+    bool a_ruler = false, a_measuring = false;
+    QList<Ruler> a_rulers;
+    std::vector<qucs_s::fem::Vec3> a_snapCorners;
+    std::vector<std::vector<qucs_s::fem::Vec3>> a_snapEdges;
+    QString a_unitName;
+    RulerLook a_look;
     QPoint a_press, a_last;
     Qt::MouseButton a_button = Qt::NoButton;
     bool a_dragged = false;

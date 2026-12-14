@@ -310,6 +310,9 @@ public:
     /// The view bar's pen, as the other viewers have it: taken up, a drag
     /// draws on the model, each stroke laid on its faces.
     qucs_s::markup::PenButton* penButton() const { return a_penButton; }
+    /// The ruler, right of the pen, as the 2D tab has it (View3D's ruler:
+    /// View3D::setRulerActive()). It and the pen are one at a time.
+    QToolButton* rulerButton() const { return a_rulerButton; }
     /// What the pen drew, for Claude: each stroke as markup::readingOf()
     /// begins it, its box in the geometry's unit (x, y, z), and by its
     /// gesture what it marks - the boundaries (by the numbers the model's
@@ -431,6 +434,7 @@ private:
     QTimer* a_animTimer = nullptr;
     QToolButton* a_playButton = nullptr;
     qucs_s::markup::PenButton* a_penButton = nullptr;
+    QToolButton* a_rulerButton = nullptr;
     /// The pen's menu as the drawing is.
     void updatePen();
     /// The solution an animation is of: the plot group's point's, or the tab's.

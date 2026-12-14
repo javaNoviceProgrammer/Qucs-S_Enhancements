@@ -12,6 +12,7 @@
  */
 #include "view3d.h"
 
+#include "fem_expr.h"
 #include "gpurendering.h"
 #include "popupmenu.h"
 #include "settings.h"
@@ -21,6 +22,7 @@
 
 #include <QContextMenuEvent>
 #include <QEvent>
+#include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -159,6 +161,11 @@ void View3D::contextMenuEvent(QContextMenuEvent* event)
     perspectiveAction->setCheckable(true);
     perspectiveAction->setChecked(a_perspective);
     connect(perspectiveAction, &QAction::toggled, this, [this](bool on) { setPerspective(on); });
+    QAction* rulerAction = menu->addAction(tr("Ruler"));
+    rulerAction->setCheckable(true);
+    rulerAction->setChecked(a_ruler);
+    connect(rulerAction, &QAction::toggled, this, &View3D::setRulerActive);
+    if (!a_rulers.isEmpty()) menu->addAction(tr("Clear the Rulers"), this, [this] { clearRulers(); });
     QAction* gpuAction = menu->addAction(tr("Draw with the GPU"));
     gpuAction->setCheckable(true);
     gpuAction->setChecked(gpu());
@@ -421,6 +428,7 @@ void View3D::setClip(int axis, double at)
 void View3D::invalidate()
 {
     a_dirty = true;
+    a_look.made = false;
     redraw();
 }
 
@@ -671,7 +679,8 @@ void View3D::paintOverlay(QPainter& p, const QSizeF& size) const
             p.drawText(QRectF(8, at - 22, size.width() - 16, 16), Qt::AlignRight | Qt::AlignVCenter, l.title);
         }
     }
-    // What the pen drew, over all of it.
+    // The rulers, then what the pen drew, over all of it.
+    paintRulers(p);
     paintStrokes(p);
 }
 
@@ -729,6 +738,7 @@ void View3D::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
     a_dirty = true;
+    a_look.made = false;
 #ifdef QUCS_GPU_VIEW
     if (a_canvas) a_canvas->setGeometry(rect());
 #endif
@@ -762,6 +772,22 @@ void View3D::mousePressEvent(QMouseEvent* event)
         }
         return;
     }
+    // With the ruler up, the left button measures from where it is
+    // pressed, snapped (another button pressed meanwhile changes nothing).
+    if (a_measuring) {
+        event->accept();
+        return;
+    }
+    if (a_ruler && event->button() == Qt::LeftButton && !a_scene.bounds.isEmpty()) {
+        event->accept();
+        setFocus(Qt::MouseFocusReason);
+        const Vec3 start = rulerPoint(event->position(), nullptr, event->modifiers());
+        a_rulers.append(Ruler{start, start});
+        a_measuring = true;
+        redraw();
+        emit rulersChanged();
+        return;
+    }
     a_press = a_last = event->position().toPoint();
     a_button = event->button();
     a_dragged = false;
@@ -780,6 +806,13 @@ void View3D::mouseMoveEvent(QMouseEvent* event)
     }
     if (a_erasing) {
         eraseAt(event->position());
+        return;
+    }
+    if (a_measuring && !a_rulers.isEmpty()) {
+        const Vec3 from = a_rulers.last().from;
+        a_rulers.last().to = rulerPoint(event->position(), &from, event->modifiers());
+        redraw();
+        emit rulersChanged();
         return;
     }
     if (a_button == Qt::NoButton) return;
@@ -805,6 +838,10 @@ void View3D::mouseReleaseEvent(QMouseEvent* event)
     if ((a_inking || a_erasing) && event->button() == Qt::LeftButton) {
         if (a_inking) endStroke();
         else endInking();
+        return;
+    }
+    if (a_measuring) {
+        if (event->button() == Qt::LeftButton) endMeasuring();
         return;
     }
     const bool click = !a_dragged && event->button() == a_button && a_button == Qt::LeftButton;
@@ -842,18 +879,29 @@ bool View3D::event(QEvent* event)
             return true;
         }
     }
+    // The ruler's Escape too: the one being drawn, the rulers, the ruler.
+    if (event->type() == QEvent::ShortcutOverride && (a_ruler || a_measuring || !a_rulers.isEmpty())) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier) {
+            event->accept();
+            return true;
+        }
+    }
     return QWidget::event(event);
 }
 
 void View3D::keyPressEvent(QKeyEvent* event)
 {
     // With the pen up, Ctrl+Z is its own; Escape lets go of the stroke
-    // being drawn, then puts the pen down - one thing at a time.
+    // being drawn, then puts the pen down - one thing at a time. The
+    // ruler's, as the 2D tab's: the ruler being drawn, the rulers, then the
+    // ruler put down.
     if (a_pen && event->matches(QKeySequence::Undo)) {
         if (!a_inking && !a_erasing) undoDrawing();
         return;
     }
-    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && (a_inking || a_erasing || a_pen)) {
+    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier
+        && (a_inking || a_erasing || a_pen || a_ruler || a_measuring || !a_rulers.isEmpty())) {
         if (a_inking) {
             a_inking = false;
             a_live.clear();
@@ -861,8 +909,17 @@ void View3D::keyPressEvent(QKeyEvent* event)
             redraw();
         } else if (a_erasing) {
             endInking();
-        } else {
+        } else if (a_measuring) {
+            a_measuring = false;
+            if (!a_rulers.isEmpty()) a_rulers.removeLast();
+            redraw();
+            emit rulersChanged();
+        } else if (!a_rulers.isEmpty()) {
+            clearRulers();
+        } else if (a_pen) {
             setPenActive(false);
+        } else {
+            setRulerActive(false);
         }
         return;
     }
@@ -872,12 +929,14 @@ void View3D::keyPressEvent(QKeyEvent* event)
 void View3D::setPenActive(bool active)
 {
     if (active == a_pen) return;
+    // (One at a time: the ruler put down.)
+    if (active) setRulerActive(false);
     a_pen = active;
     // Put down mid-stroke: the stroke let go, what an eraser took kept.
     if (!active) endInking();
     // (A turn the left button began goes on no further.)
     if (active) a_button = Qt::NoButton;
-    setCursor(active ? Qt::CrossCursor : Qt::ArrowCursor);
+    setCursor(active || a_ruler ? Qt::CrossCursor : Qt::ArrowCursor);
     emit penActiveChanged(active);
 }
 
@@ -1119,4 +1178,370 @@ void View3D::paintStrokes(QPainter& p) const
     }
     if (shown.isEmpty()) return;
     qucs_s::markup::paint(p, shown, [](QPointF q) { return q; }, a_scale);
+}
+
+// ----------------------------------------------------------------------
+// The ruler
+
+namespace {
+
+double coordOf(const Vec3& q, int axis)
+{
+    return axis == 0 ? q.x : axis == 1 ? q.y : q.z;
+}
+
+void setCoord(Vec3& q, int axis, double v)
+{
+    (axis == 0 ? q.x : axis == 1 ? q.y : q.z) = v;
+}
+
+QFont rulerFont(QFont font)
+{
+    font.setPixelSize(11);
+    return font;
+}
+
+} // namespace
+
+int View3D::planeAxis() const
+{
+    if (a_perspective) return -1;
+    const Vec3 t = camera().toward;
+    for (int k = 0; k < 3; ++k)
+        if (std::abs(coordOf(t, k)) >= 1 - 1e-9) return k;
+    return -1;
+}
+
+void View3D::setRulerActive(bool active)
+{
+    if (active == a_ruler) return;
+    // (One at a time: the pen put down.)
+    if (active) setPenActive(false);
+    a_ruler = active;
+    // Put down mid-drag: the ruler kept as far as it was drawn.
+    if (!active) endMeasuring();
+    // (A turn the left button began goes on no further.)
+    if (active) a_button = Qt::NoButton;
+    setCursor(active || a_pen ? Qt::CrossCursor : Qt::ArrowCursor);
+    emit rulerActiveChanged(active);
+}
+
+void View3D::endMeasuring()
+{
+    if (!a_measuring) return;
+    a_measuring = false;
+    if (!a_rulers.isEmpty() && !(a_rulers.last().length() > 0)) a_rulers.removeLast();
+    redraw();
+    emit rulersChanged();
+}
+
+void View3D::addRuler(const Ruler& ruler)
+{
+    // (While one is drawn, before it: the drag's is the last.)
+    if (a_measuring && !a_rulers.isEmpty()) a_rulers.insert(a_rulers.size() - 1, ruler);
+    else a_rulers.append(ruler);
+    redraw();
+    emit rulersChanged();
+}
+
+bool View3D::clearRulers()
+{
+    a_measuring = false;
+    if (a_rulers.isEmpty()) return false;
+    a_rulers.clear();
+    redraw();
+    emit rulersChanged();
+    return true;
+}
+
+void View3D::setSnaps(std::vector<Vec3> corners, std::vector<std::vector<Vec3>> edges)
+{
+    a_snapCorners = std::move(corners);
+    a_snapEdges = std::move(edges);
+}
+
+void View3D::setUnitName(const QString& unit)
+{
+    if (unit == a_unitName) return;
+    a_unitName = unit;
+    redraw();
+}
+
+QString View3D::rulerText(const Ruler& ruler) const
+{
+    const QString length = qucs_s::fem::formatNumber(ruler.length(), 6);
+    return a_unitName.isEmpty() ? length : tr("%1 %2").arg(length, a_unitName);
+}
+
+QString View3D::rulerSaid() const
+{
+    if (a_rulers.isEmpty()) return QString();
+    const Ruler& r = a_rulers.last();
+    const auto n = [](double v) { return qucs_s::fem::formatNumber(v, 6); };
+    const auto point = [&n](const Vec3& q) { return QStringLiteral("%1, %2, %3").arg(n(q.x), n(q.y), n(q.z)); };
+    const Vec3 d = r.to - r.from;
+    return tr("Ruler: %1 (dx %2, dy %3, dz %4)").arg(rulerText(r), n(d.x), n(d.y), n(d.z))
+           + tr(" from %1 to %2").arg(point(r.from), point(r.to));
+}
+
+void View3D::makeRulerLook()
+{
+    if (a_look.made) return;
+    a_look = RulerLook();
+    // The faces' depth, as the view shows them now (the CPU's, either way).
+    const qreal dpr = devicePixelRatioF();
+    QImage image((QSizeF(size()) * dpr).toSize(), QImage::Format_RGB32);
+    image.setDevicePixelRatio(dpr);
+    std::vector<int> ids;
+    render(image, &ids, &a_look.depth);
+    a_look.w = image.width();
+    a_look.h = image.height();
+    a_look.dpr = dpr;
+    // Looking along the Cut's axis from the side it cuts away, its face
+    // shows: its outline, where the faces cross it.
+    const int axis = planeAxis();
+    if (axis >= 0 && axis == a_clipAxis && !a_scene.bounds.isEmpty() && coordOf(camera().toward, axis) > 0) {
+        const double at = clipValue();
+        for (const Triangle& t : a_scene.triangles) {
+            Vec3 cross[3];
+            int n = 0;
+            for (int k = 0; k < 3; ++k) {
+                const Vec3& p = t.p[std::size_t(k)];
+                const Vec3& q = t.p[std::size_t((k + 1) % 3)];
+                const double vp = coordOf(p, axis) - at, vq = coordOf(q, axis) - at;
+                if ((vp < 0) != (vq < 0)) cross[n++] = p + (q - p) * (vp / (vp - vq));
+            }
+            if (n == 2) a_look.outline.push_back({cross[0], cross[1]});
+        }
+    }
+    a_look.made = true;
+}
+
+Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers modifiers)
+{
+    makeRulerLook();
+    const Camera c = camera();
+    const double w = width(), h = height(), k = a_scale;
+    const int axis = planeAxis();
+    const Box3& b = a_scene.bounds;
+    const double size = b.isEmpty() ? 1.0 : std::max(b.diagonal(), 1e-300);
+    // (Within this many pixels a corner or an edge is snapped to.)
+    constexpr double reach = 6;
+    const bool clipping = a_clipAxis >= 0 && !b.isEmpty();
+    const double cut = clipping ? cutValue() : 0;
+    const auto kept = [&](const Vec3& q) { return !clipping || coordOf(q, a_clipAxis) <= cut; };
+    // Along the view: toward the eye from the centre, orthographic; the
+    // distance from the eye, in perspective (as the pen's points are).
+    const auto alongOf = [&](const Vec3& q) {
+        const double t = (q - a_center).dot(c.toward);
+        return c.eye > 0 ? c.eye - t : t;
+    };
+    const auto onModel = [&](QPointF at, double a) {
+        const double f = c.eye > 0 ? c.eye / a : 1;
+        const double x = (at.x() - w / 2) / (k * f), y = (h / 2 - at.y()) / (k * f), t = c.eye > 0 ? c.eye - a : a;
+        return a_center + c.right * x + c.up * y + c.toward * t;
+    };
+    const auto pixelAt = [&](const Vec3& q) {
+        const Projected s = project(q, c, w, h, 1);
+        return QPointF(s.x, s.y);
+    };
+    // The faces' depth (along the view) at a point of the widget: NaN where
+    // none is.
+    const auto depthAt = [&](QPointF at) {
+        const double fx = std::floor(at.x() * a_look.dpr), fy = std::floor(at.y() * a_look.dpr);
+        if (!(fx >= 0 && fy >= 0 && fx < a_look.w && fy < a_look.h) || a_look.depth.empty()) return std::numeric_limits<double>::quiet_NaN();
+        const float z = a_look.depth[std::size_t(fy) * std::size_t(a_look.w) + std::size_t(fx)];
+        if (!std::isfinite(z)) return std::numeric_limits<double>::quiet_NaN();
+        return c.eye > 0 ? 1.0 / double(z) : double(z);
+    };
+    // Whether \a q shows: a face drawn within two pixels of it is at its
+    // depth (nothing in front of it, and something there).
+    const auto shows = [&](const Vec3& q) {
+        if (!kept(q)) return false;
+        const QPointF at = pixelAt(q);
+        const double a = alongOf(q);
+        const double tol = 3 / k * (c.eye > 0 ? a / c.eye : 1.0) + 1e-9 * size;
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                if (std::abs(depthAt(at + QPointF(dx, dy)) - a) <= tol) return true;
+        return false;
+    };
+    // In the screen's plane whatever is in front of it is snapped to;
+    // turned, only what shows.
+    const auto snappable = [&](const Vec3& q) { return axis >= 0 ? kept(q) : shows(q); };
+
+    Vec3 q;
+    // (Snapped to a corner or an edge.)
+    bool snapped = false;
+    // The nearest within reach - of two as near (a corner over another, in
+    // the screen's plane), the one nearer the eye.
+    double best = reach, bestAlong = -std::numeric_limits<double>::infinity();
+    const auto nearer = [&](double d, const Vec3& p) {
+        if (d > reach) return false;
+        const double a = alongOf(p);
+        return !snapped || d < best - 1e-6 || (d <= best + 1e-6 && a > bestAlong);
+    };
+    const auto take = [&](double d, const Vec3& p) {
+        best = d;
+        bestAlong = alongOf(p);
+        q = p;
+        snapped = true;
+    };
+    // A corner first.
+    for (const Vec3& corner : a_snapCorners) {
+        const double d = QLineF(pixelAt(corner), pixel).length();
+        if (nearer(d, corner) && snappable(corner)) take(d, corner);
+    }
+    // Else a point of an edge (the part of it the Cut keeps).
+    if (!snapped) {
+        const auto segment = [&](Vec3 a, Vec3 e) {
+            if (clipping) {
+                const double ca = coordOf(a, a_clipAxis), ce = coordOf(e, a_clipAxis);
+                if (ca > cut && ce > cut) return;
+                if (ca > cut) a = e + (a - e) * ((cut - ce) / (ca - ce));
+                else if (ce > cut) e = a + (e - a) * ((cut - ca) / (ce - ca));
+            }
+            const Projected pa = project(a, c, w, h, 1), pe = project(e, c, w, h, 1);
+            if (c.eye > 0 && (pa.e < nearest(c) || pe.e < nearest(c))) return;
+            const QPointF A(pa.x, pa.y), AE = QPointF(pe.x, pe.y) - A;
+            const double l2 = QPointF::dotProduct(AE, AE);
+            const double u = l2 > 0 ? std::clamp(QPointF::dotProduct(pixel - A, AE) / l2, 0.0, 1.0) : 0.0;
+            const double d = QLineF(A + AE * u, pixel).length();
+            if (!(d <= reach)) return;
+            // (Its point there: in perspective, as the screen weighs it.)
+            const double s = c.eye > 0 ? u * pe.w / ((1 - u) * pa.w + u * pe.w) : u;
+            const Vec3 p = a + (e - a) * s;
+            if (nearer(d, p) && (axis >= 0 || shows(p))) take(d, p);
+        };
+        for (const std::vector<Vec3>& line : a_snapEdges)
+            for (std::size_t i = 0; i + 1 < line.size(); ++i) segment(line[i], line[i + 1]);
+        for (const auto& o : a_look.outline) segment(o[0], o[1]);
+    }
+    if (axis >= 0) {
+        // In the screen's plane: its start's - the Cut's face where it
+        // shows, else the face under it, else the corner or edge it is
+        // snapped to, else the centre's.
+        double plane = 0;
+        const double d = depthAt(pixel);
+        if (start) plane = coordOf(*start, axis);
+        else if (!a_look.outline.empty()) plane = clipValue();
+        else if (!std::isnan(d)) plane = coordOf(onModel(pixel, d), axis);
+        else if (snapped) plane = coordOf(q, axis);
+        else plane = coordOf(a_center, axis);
+        if (!snapped) q = onModel(pixel, 0);
+        setCoord(q, axis, plane);
+    } else if (!snapped) {
+        // Turned: the face under the pointer (at the middle of the pixel its
+        // depth is of), else off the model at its start's depth.
+        const double d = depthAt(pixel);
+        if (!std::isnan(d)) {
+            const QPointF middle = (QPointF(std::floor(pixel.x() * a_look.dpr), std::floor(pixel.y() * a_look.dpr)) + QPointF(0.5, 0.5)) / a_look.dpr;
+            q = onModel(middle, d);
+        } else {
+            q = onModel(pixel, start ? alongOf(*start) : (c.eye > 0 ? c.eye : 0.0));
+        }
+    }
+    // With Shift: straight along x, y or z from its start.
+    if (start && (modifiers & Qt::ShiftModifier)) {
+        const Vec3 d = q - *start;
+        if (axis >= 0) {
+            // (Across or up only: the plane's axis it runs more along.)
+            const int a0 = (axis + 1) % 3, a1 = (axis + 2) % 3;
+            const int along = std::abs(coordOf(d, a0)) >= std::abs(coordOf(d, a1)) ? a0 : a1;
+            const double run = coordOf(d, along);
+            q = *start;
+            setCoord(q, along, coordOf(*start, along) + run);
+        } else {
+            // The axis the drag runs most along on the screen: its run to the
+            // corner or edge snapped to, else as far as the drag goes along
+            // it (over a face too: a face's point is no farther along it).
+            const QPointF from = pixelAt(*start), drag = pixel - from;
+            const double step = 1e-3 * size;
+            int along = -1;
+            double most = -1, run = 0;
+            for (int a = 0; a < 3; ++a) {
+                Vec3 unit{};
+                setCoord(unit, a, 1);
+                const QPointF v = (pixelAt(*start + unit * step) - from) / step;
+                const double length = std::hypot(v.x(), v.y());
+                if (!(length > 1e-9)) continue;
+                const double by = std::abs(QPointF::dotProduct(drag, v)) / length;
+                if (by > most) {
+                    most = by;
+                    along = a;
+                    run = snapped ? coordOf(d, a) : QPointF::dotProduct(drag, v) / (length * length);
+                }
+            }
+            if (along >= 0) {
+                q = *start;
+                setCoord(q, along, coordOf(*start, along) + run);
+            }
+        }
+    }
+    return q;
+}
+
+QList<QRectF> View3D::rulerLabels() const
+{
+    const QFontMetricsF fm(rulerFont(font()));
+    const Camera c = camera();
+    QList<QRectF> labels;
+    for (const Ruler& r : std::as_const(a_rulers)) {
+        const Projected a = project(r.from, c, width(), height(), 1), b = project(r.to, c, width(), height(), 1);
+        // (An end behind the eye: not drawn.)
+        if (c.eye > 0 && (a.e < nearest(c) || b.e < nearest(c))) {
+            labels << QRectF();
+            continue;
+        }
+        const QRectF box = fm.boundingRect(rulerText(r)).adjusted(-3, -1, 3, 1);
+        QRectF at((QPointF(a.x, a.y) + QPointF(b.x, b.y)) / 2 + QPointF(6, -6), box.size());
+        // Down past any label before it that it would cover.
+        for (int moved = 0; moved < 50; ++moved) {
+            const auto over = std::find_if(labels.cbegin(), labels.cend(), [&](const QRectF& l) { return !l.isNull() && l.intersects(at); });
+            if (over == labels.cend()) break;
+            at.moveTop(over->bottom() + 1);
+        }
+        labels << at;
+    }
+    return labels;
+}
+
+void View3D::paintRulers(QPainter& p) const
+{
+    if (a_rulers.isEmpty()) return;
+    p.save();
+    p.setFont(rulerFont(font()));
+    const QColor ink = palette().color(QPalette::Text);
+    QColor paper = palette().color(QPalette::Base);
+    paper.setAlpha(220);
+    const Camera c = camera();
+    const QList<QRectF> labels = rulerLabels();
+    for (qsizetype i = 0; i < a_rulers.size(); ++i) {
+        if (labels.at(i).isNull()) continue;
+        const Ruler& r = a_rulers.at(i);
+        const Projected pa = project(r.from, c, width(), height(), 1), pb = project(r.to, c, width(), height(), 1);
+        const QPointF a(pa.x, pa.y), b(pb.x, pb.y);
+        p.setPen(QPen(ink, 1.2));
+        p.drawLine(a, b);
+        // A tick across each end.
+        const QLineF line(a, b);
+        const QPointF normal = line.length() > 0 ? QPointF(-(b.y() - a.y()), b.x() - a.x()) / line.length() * 5 : QPointF(0, 5);
+        p.drawLine(a - normal, a + normal);
+        p.drawLine(b - normal, b + normal);
+        p.fillRect(labels.at(i), paper);
+        p.drawText(labels.at(i), Qt::AlignCenter, rulerText(r));
+    }
+    // The last one said at the top left, cut at its end where the view is
+    // narrower.
+    const QString said = rulerSaid();
+    if (!said.isEmpty()) {
+        const QFontMetricsF fm(p.font());
+        const double room = std::max(0.0, width() - 16.0);
+        const QString shown = fm.elidedText(said, Qt::ElideRight, std::max(0.0, room - 8));
+        const QRectF box(8, 6, std::min(room, fm.horizontalAdvance(shown) + 8), fm.height() + 4);
+        p.fillRect(box, paper);
+        p.setPen(ink);
+        p.drawText(box.adjusted(4, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, shown);
+    }
+    p.restore();
 }
