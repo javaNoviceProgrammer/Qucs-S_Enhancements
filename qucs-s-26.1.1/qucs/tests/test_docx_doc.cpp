@@ -893,6 +893,10 @@ private slots:
                           + "<m:f><m:fPr><m:type m:val=\"skw\"/></m:fPr><m:num>" + mr("1") + "</m:num><m:den>" + mr("2") + "</m:den></m:f>"
                           + "<m:f><m:fPr><m:type m:val=\"noBar\"/></m:fPr><m:num>" + mr("n") + "</m:num><m:den>" + mr("k") + "</m:den></m:f>")
             << QStringLiteral("\\left\\{a\\right\\}{}^{1}\\!/\\!{}_{2}{{n} \\atop {k}}");
+        QTest::newRow("brackets of a space, a letter, a backslash")
+            << QByteArray("<m:d><m:dPr><m:begChr m:val=\" \"/><m:endChr m:val=\"\u00a0\"/></m:dPr><m:e>" + mr("x+y") + "</m:e></m:d>" + mr("+2")
+                          + "<m:d><m:dPr><m:begChr m:val=\"a\"/><m:endChr m:val=\"\\\"/></m:dPr><m:e>" + mr("z") + "</m:e></m:d>")
+            << QStringLiteral("\\left.x+y\\right.+2\\left az\\right\\backslash");   // (its last space, the text's end, trimmed)
         QTest::newRow("wide accent, a limit over, a phantom")
             << QByteArray("<m:acc><m:e>" + mr("xy") + "</m:e></m:acc><m:limUpp><m:e>" + mr("=") + "</m:e><m:lim>" + mr("def") + "</m:lim></m:limUpp>"
                           + "<m:phant><m:phantPr><m:show m:val=\"0\"/></m:phantPr><m:e>" + mr("q") + "</m:e></m:phant>")
@@ -1355,6 +1359,7 @@ private slots:
             << QStringList{QStringLiteral("|\u2016-v\u2016|"), QStringLiteral("+2|-x|"), QStringLiteral("+\u2016-y\u2016"), QStringLiteral("+\\vert -z\\vert"), QStringLiteral("+\\Vert -w\\Vert"),
                            QStringLiteral("+\\lfloor -a\\rfloor"), QStringLiteral("+\\langle -b\\rangle"), QStringLiteral("+\\lceil -c\\rceil"),
                            QStringLiteral("+\\lbrack -d\\rbrack"), QStringLiteral("+\\llbracket -e\\rrbracket")};
+        QTest::newRow("brackets of none") << QStringLiteral("\\left.x+y\\right.+2") << QStringList{QStringLiteral("\\left.x+y\\right."), QStringLiteral("+2")};
         QTest::newRow("Word's absolute value") << QStringLiteral("\\left| x \\right| + 2") << QStringList{QStringLiteral("\\left| x \\right| "), QStringLiteral("+ 2")};
         QTest::newRow("Word's norm") << QStringLiteral("\\left\\| x \\right\\| + 2") << QStringList{QStringLiteral("\\left\\| x \\right\\| "), QStringLiteral("+ 2")};
         QTest::newRow("Word's absolute value, then bars")
