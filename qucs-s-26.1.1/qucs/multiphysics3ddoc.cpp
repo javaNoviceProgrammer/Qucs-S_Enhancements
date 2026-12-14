@@ -2747,6 +2747,8 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             }
         } else if (type == QLatin1String("slice")) {
             std::vector<SliceTriangle> cut;
+            // (Where each plane's triangles begin: each has its own outline.)
+            std::vector<std::size_t> planes{0};
             const QString plane = p.text(QStringLiteral("plane"));
             if (plane == QLatin1String("normal")) {
                 auto triple = [&sol](const QString& text, Vec3 fallback) {
@@ -2773,9 +2775,15 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                     const int n = std::clamp(p.integer(QStringLiteral("count")), 1, 100);
                     for (int i = 0; i < n; ++i) at.push_back(a0 + (i + 0.5) * (a1 - a0) / n);
                 }
+                // (A place given twice is one slice: drawn once, its outline
+                // its own - two alike would hide each other's edges.)
+                std::vector<double> done;
                 for (double c : at) {
+                    if (std::find(done.begin(), done.end(), c) != done.end()) continue;
+                    done.push_back(c);
                     const std::vector<SliceTriangle> one = slice(*sol, e, axis, c);
                     cut.insert(cut.end(), one.begin(), one.end());
+                    planes.push_back(cut.size());
                 }
             }
             std::vector<double> on;
@@ -2791,9 +2799,14 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
                 domains.push_back(st.domain);
                 scene.triangles.push_back(c);
             }
-            // (Its outline and its domains' borders, for the ruler.)
-            const std::vector<std::array<Vec3, 2>> outline = sliceOutline(drawn, domains, box.diagonal());
-            scene.outlines.insert(scene.outlines.end(), outline.begin(), outline.end());
+            // (Each plane's outline and its domains' borders, for the ruler.)
+            if (planes.back() != cut.size()) planes.push_back(cut.size());
+            for (std::size_t i = 0; i + 1 < planes.size(); ++i) {
+                const auto from = std::ptrdiff_t(planes[i]), to = std::ptrdiff_t(planes[i + 1]);
+                const std::vector<std::array<Vec3, 2>> outline =
+                    sliceOutline({drawn.begin() + from, drawn.begin() + to}, {domains.begin() + from, domains.begin() + to}, box.diagonal());
+                scene.outlines.insert(scene.outlines.end(), outline.begin(), outline.end());
+            }
         } else {
             const std::vector<double> nodal = nodalValues(*sol, e);
             std::tie(lo, hi) = rangeOf(p, unit, nodal);
