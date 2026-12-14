@@ -1701,6 +1701,25 @@ QString Schematic::createSymbolUndoString(char Op)
 // Used for "undo" function.
 bool Schematic::rebuild(QString *s)
 {
+  // The rulers' diagrams as they are (each made anew below, with a serial
+  // of its own): each found again after - the one saved alike, else the
+  // one in its place of the same kind. (A ruler measures values: kept on
+  // its diagram moved or resized.)
+  struct RulersOn {
+    quint64 serial;
+    std::size_t index;
+    QString name, text;
+  };
+  std::vector<RulersOn> rulersOn;
+  if (!a_plotRulers.isEmpty()) {
+    std::size_t index = 0;
+    for (Diagram* d : a_DocDiags) {
+      if (std::any_of(a_plotRulers.cbegin(), a_plotRulers.cend(), [d](const PlotRuler& r) { return r.diagram == d->serial(); }))
+        rulersOn.push_back({d->serial(), index, d->Name, d->save()});
+      ++index;
+    }
+  }
+
   deleteAllElements();	// delete whole document
 
   QString Line;
@@ -1713,6 +1732,37 @@ bool Schematic::rebuild(QString *s)
                && loadWires(&stream)
                && loadDiagrams(&stream, &a_DocDiags)
                && loadPaintings(&stream, &a_DocPaints);
+
+  if (!rulersOn.empty()) {
+    const std::vector<Diagram*> now(a_DocDiags.begin(), a_DocDiags.end());
+    std::vector<QString> texts(now.size());
+    for (std::size_t k = 0; k < now.size(); ++k) texts[k] = now[k]->save();
+    std::vector<bool> taken(now.size(), false);
+    std::vector<quint64> to(rulersOn.size(), 0);   // (0: no diagram's)
+    const auto take = [&](std::size_t w, std::size_t k) {
+      taken[k] = true;
+      to[w] = now[k]->serial();
+    };
+    for (std::size_t w = 0; w < rulersOn.size(); ++w) {
+      const RulersOn& was = rulersOn[w];
+      if (was.index < now.size() && !taken[was.index] && texts[was.index] == was.text) take(w, was.index);
+      for (std::size_t k = 0; k < now.size() && to[w] == 0; ++k)
+        if (!taken[k] && texts[k] == was.text) take(w, k);
+    }
+    for (std::size_t w = 0; w < rulersOn.size(); ++w) {
+      const RulersOn& was = rulersOn[w];
+      if (to[w] == 0 && was.index < now.size() && !taken[was.index] && now[was.index]->Name == was.name) take(w, was.index);
+    }
+    for (PlotRuler& r : a_plotRulers) {
+      quint64 serial = 0;
+      for (std::size_t w = 0; w < rulersOn.size(); ++w)
+        if (rulersOn[w].serial == r.diagram) serial = to[w];
+      r.diagram = serial;
+    }
+  }
+  // (Those found on none gone - now, not at the next change: restore()
+  // makes none.)
+  dropGoneRulers();
 
   // Whoever cached pointers into the old document must let go of them now.
   ++a_sceneGeneration;
