@@ -136,6 +136,7 @@ private slots:
     void turbulentChannelSlowAndTilted();
     void turbulentCouette();
     void speciesPlugFlowReaction();
+    void speciesUpwindedAboutTheAxis();
     void speciesFromTheWalls();
     void speciesTaylorAris();
     void speciesTurbulentAsHeat();
@@ -1431,6 +1432,32 @@ void TestFemFlow::turbulentCouette()
     QVERIFY2(worst < 0.2, qPrintable(said));
     QVERIFY2(std::abs(dp) < 5, qPrintable(said));
     QVERIFY2(still > 0 && lid < 0 && std::abs(still + lid) < 0.15 * still, qPrintable(said));
+}
+
+void TestFemFlow::speciesUpwindedAboutTheAxis()
+{
+    // c = (r/1 mm)² carried along the axis and diffusing, its source -D∇²c:
+    // quadratic elements hold it exactly, its upwinding's residual the
+    // divergence's whole - about the axis (1/r)∂(r ∂c/∂r)/∂r, 4 per mm²,
+    // not ∂²c/∂r² alone (it was 0.011 off) -, in the plane ∂²c/∂x², 2.
+    for (const bool axi : {true, false}) {
+        const QString json = QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", %1 "geometry": [{"type": "rectangle", "name": "box", "size": ["10", "20"]}],
+            "physics": [{"type": "species", "tag": "tds", "features": [
+              {"type": "transport", "D": "1e-6[m^2/s]", "velocity": "user", "ux": "0[m/s]", "uy": "0.01[m/s]", "selection": {"all": true}},
+              {"type": "reaction", "R": "-1e-6[m^2/s]*%2[1/m^2]*1[mol/m^3]", "selection": {"all": true}},
+              {"type": "concentration", "c0": "(%3/1[mm])^2*1[mol/m^3]", "selection": {"of": ["box"], "side": ["right", "top", "bottom"]}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json")
+                                 .arg(axi ? QStringLiteral(R"("space": "axisymmetric",)") : QString(), axi ? QStringLiteral("4e6") : QStringLiteral("2e6"),
+                                      axi ? QStringLiteral("r") : QStringLiteral("x"));
+        const Run r = run(modelOf(json.toUtf8()));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        double worst = 0;
+        for (double x : {0.0, 0.3, 1.0, 2.5, 5.0, 8.0})
+            for (double y : {3.0, 10.0, 17.0}) worst = std::max(worst, std::abs(at(r, QStringLiteral("tds.c"), {x, y}) - x * x));
+        QVERIFY2(worst < 1e-9, qPrintable(QStringLiteral("%1: largest error %2").arg(axi ? "about the axis" : "in the plane").arg(worst)));
+    }
 }
 
 void TestFemFlow::speciesPlugFlowReaction()
