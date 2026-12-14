@@ -12113,7 +12113,7 @@ QJsonObject QucsControl::screenshot(const QJsonObject& args)
                  QJsonArray{pngContent(sent, asked),
                             QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
                                         {QStringLiteral("text"), tr("%1, %2 - drawn at %3 dpi, sent %4 x %5 pixels; its tab left as it is.")
-                                                                     .arg(titleOf(doc), what).arg(qRound(scale * 72 * sent.width() / std::max(1, image.width())))
+                                                                     .arg(titleOf(doc), what).arg(qRound(72.0 * sent.width() / part.width()))
                                                                      .arg(sent.width()).arg(sent.height())}}}},
                 {QStringLiteral("isError"), false}};
     }

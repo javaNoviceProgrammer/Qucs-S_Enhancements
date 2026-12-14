@@ -754,6 +754,7 @@ private slots:
         // QtSvg, its namespaces not processed, read on).
         const QByteArray damagedXlink = QByteArray(bomb).replace("http://www.w3.org/1999/xlink", "http://www.w3.org/1999/xlinx");
         QVERIFY(damagedXlink != bomb);
+        const QByteArray withA = QByteArray(bomb).replace("<svg xmlns=", "<svg xmlns:a='urn:decoy' xmlns=");
         for (const QByteArray& variant : {damagedXlink, QByteArray(bomb).replace("xlink:href", "href"),
                                           QByteArray(bomb).replace("href='#", "href=' #"),
                                           QByteArray(bomb).replace("<use ", "<svg:use ").replace("<svg xmlns=", "<svg xmlns:svg='http://www.w3.org/2000/svg' xmlns="),
@@ -766,9 +767,34 @@ private slots:
                                           QByteArray(bomb).replace("<g id='r8'>", "<g id='r8'><g>"),
                                           // An id defined twice, its first near empty: QtSvg took
                                           // the full one.
-                                          QByteArray(bomb).replace("<g id='r8'>", "<g id='r8'/><g id='r8'>")}) {
+                                          QByteArray(bomb).replace("<g id='r8'>", "<g id='r8'/><g id='r8'>"),
+                                          // Its groups named by xml:id alone, which QtSvg takes
+                                          // when there is no id.
+                                          QByteArray(bomb).replace("<g id=", "<g xml:id="),
+                                          // A decoy before the attribute QtSvg follows or takes:
+                                          // the guard followed the first it met. QtSvg follows
+                                          // xlink:href, else href, and takes id, else xml:id.
+                                          QByteArray(withA).replace("<use xlink:href", "<use a:href='#none' xlink:href"),
+                                          QByteArray(bomb).replace("<use xlink:href", "<use href='#none' xlink:href"),
+                                          QByteArray(bomb).replace("<use xlink:href", "<use b:href='#none' xlink:href"),
+                                          QByteArray(withA).replace("<g id=", "<g a:id='z' id="),
+                                          QByteArray(bomb).replace("<g id=", "<g xml:id='z' id=")}) {
             qint64 found = 0;
             QVERIFY2(qucs_s::svg::expandsTooFar(variant, &found), qPrintable(QString::fromLatin1(variant.left(160)) + " " + QString::number(found)));
+        }
+        // A deep file naming each reference both ways, href and xlink:href,
+        // and each group by id and xml:id, as SVG 2 writers give them:
+        // counted once each, not refused (twice, 2^15 times as many).
+        {
+            QByteArray two = "<rect id='q0' width='1' height='1'/>";
+            for (int i = 1; i <= 15; ++i)
+                two += "<g id='q" + QByteArray::number(i) + "' xml:id='q" + QByteArray::number(i) + "'><use href='#q" + QByteArray::number(i - 1) + "' xlink:href='#q" +
+                       QByteArray::number(i - 1) + "'/></g>";
+            qint64 found = 0;
+            QVERIFY(!qucs_s::svg::expandsTooFar("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='10' height='10'><defs>" + two +
+                                                    "</defs><use href='#q15' xlink:href='#q15'/></svg>",
+                                                &found));
+            QVERIFY2(found < 100, qPrintable(QString::number(found)));
         }
         // One that refers to itself alone, a broken file: read, not refused.
         QVERIFY(!qucs_s::svg::expandsTooFar("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='10' height='10'>"

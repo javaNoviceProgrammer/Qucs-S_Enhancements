@@ -2689,15 +2689,23 @@ private slots:
             {"0 0 m 1000000000000 1000000000000 2000000000000 0 3000000000000 0 c S", {}, "trailer <</Root 1 0 R>>\n", false},
             {plain, "/Resources 100000000000000000000 0 R", "trailer <</Root 1 0 R>>\n", true},
             {plain, "/Resources <</XObject <</X 2000000000000 0 R>>>>", "trailer <</Root 1 0 R>>\n", true},
-            {plain, {}, "xref\n0 3\n0000000000 65535 f \n99999999999999999999 00000 n \n1e20 00000 n \ntrailer <</Root 1 0 R /Size 3>>\nstartxref\n0\n%%EOF\n", true},
-            {plain, {}, "xref\n100000000000000000000 2\n0000000009 00000 n \n0000000058 00000 n \ntrailer <</Root 1 0 R>>\n", true},
+            // Cross-reference tables where startxref says they are ("@", the
+            // table's offset): offsets, a first object, /Prev and /XRefStm
+            // past any integer, and objects numbered on past the last int.
+            {plain, {}, "xref\n0 3\n0000000000 65535 f \n99999999999999999999 00000 n \n1e20 00000 n \ntrailer <</Root 1 0 R /Size 3>>\nstartxref\n@\n%%EOF\n", true},
+            {plain, {}, "xref\n100000000000000000000 2\n0000000009 00000 n \n0000000058 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n@\n%%EOF\n", true},
+            {plain, {}, "xref\n2147483647 2\n0000000009 00000 n \n0000000058 00000 n \ntrailer <</Root 1 0 R>>\nstartxref\n@\n%%EOF\n", true},
+            {plain, {}, "xref\n0 1\n0000000000 65535 f \ntrailer <</Root 1 0 R /Prev 100000000000000000000>>\nstartxref\n@\n%%EOF\n", true},
+            {plain, {}, "xref\n0 1\n0000000000 65535 f \ntrailer <</Root 1 0 R /XRefStm 100000000000000000000>>\nstartxref\n@\n%%EOF\n", true},
+            {plain, {}, "trailer <</Root 1 0 R>>\nstartxref\n100000000000000000000\n%%EOF\n", true},
             {plain, "/Rotate 4294967296", "trailer <</Root 1 0 R>>\n", true},
             {"/C cs 0.5 0.5 0.5 sc /C CS 0.5 0.5 0.5 SC 0 0 m 100 50 l S", "/Resources <</ColorSpace <</C [/ICCBased 6 0 R]>>>>",
              "6 0 obj <</N 4294967296 /Length 0>> stream\n\nendstream endobj\ntrailer <</Root 1 0 R>>\n", true},
         };
         for (const Case& c : cases) {
             QString why;
-            auto reader = vec::Reader::open(pdfOf(c.content, c.pageDict, c.tail), &why);
+            const QByteArray head = pdfOf(c.content, c.pageDict, {});
+            auto reader = vec::Reader::open(head + QByteArray(c.tail).replace("@", QByteArray::number(head.size())), &why);
             QVERIFY2(reader != nullptr, qPrintable(why));
             vec::Graphics g;
             reader->page(0, &g, &why);

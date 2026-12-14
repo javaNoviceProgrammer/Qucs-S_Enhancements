@@ -33,12 +33,16 @@ namespace {
 template <typename F>
 void forEachWord(QStringView line, F&& f)
 {
+    // The blanks a regular expression's \s and sscanf take, ASCII alone: a
+    // no-break space between two numbers joins them, as the module reads
+    // them, into one that is no number.
+    const auto blank = [](QChar c) { return c == u' ' || (c >= u'\t' && c <= u'\r'); };
     const qsizetype n = line.size();
     qsizetype i = 0;
     while (i < n) {
-        while (i < n && line.at(i).isSpace()) ++i;
+        while (i < n && blank(line.at(i))) ++i;
         qsizetype j = i;
-        while (j < n && !line.at(j).isSpace()) ++j;
+        while (j < n && !blank(line.at(j))) ++j;
         if (j > i && !f(line.sliced(i, j - i))) return;
         i = j;
     }

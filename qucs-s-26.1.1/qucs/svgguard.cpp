@@ -110,16 +110,21 @@ qint64 nodes(const QByteArray& raw)
         if (!xml.isStartElement()) continue;
         const QStringView name = local(xml.qualifiedName());
         const QXmlStreamAttributes attrs = xml.attributes();
-        QString id;
+        // Every attribute named id, whatever its prefix, names the element:
+        // QtSvg takes id, else xml:id, and a decoy a:id='z' written before
+        // the real one was all the guard saw. More names than QtSvg reads
+        // cost only a hostile file its refusal.
+        QStringList ids;
         for (const QXmlStreamAttribute& a : attrs)
-            if (id.isEmpty() && local(a.qualifiedName()) == u"id") id = a.value().toString();
+            if (local(a.qualifiedName()) == u"id" && !a.value().isEmpty()) ids << a.value().toString();
+        ids.removeDuplicates();   // (id and xml:id alike: one definition)
         const bool apart = referredOnly(name);
         int scope = enclosing.back();
-        if (!id.isEmpty() || apart) {
+        if (!ids.isEmpty() || apart) {
             scopes.push_back({});
             const int made = int(scopes.size()) - 1;
             if (!apart) scopes[scope].inside.push_back(made);
-            if (!id.isEmpty()) byId[id].push_back(made);
+            for (const QString& id : ids) byId[id].push_back(made);
             scope = made;
             enclosing.push_back(made);
             began.push_back(1);
@@ -129,23 +134,27 @@ qint64 nodes(const QByteArray& raw)
         scopes[scope].own += 1;
         if (name == u"use") {
             ++uses;
-            // Its href whatever its prefix's URI, as QtSvg takes it:
-            // xlink:href bound to another URI than xlink's (a byte of it
-            // damaged) was read as no reference, and its file of 30 nested
-            // <use> expanded by QtSvg past a billion elements.
-            QString href;
-            for (const QXmlStreamAttribute& a : attrs)
-                if (href.isEmpty() && local(a.qualifiedName()) == u"href") href = a.value().toString();
-            href = href.trimmed();
-            if (href.startsWith(QLatin1Char('#'))) scopes[scope].refers << href.mid(1);
+            // Every href whatever its prefix's URI is a reference: xlink:href
+            // bound to another URI than xlink's (a byte of it damaged) was
+            // read as none, and its file of 30 nested <use> expanded by QtSvg
+            // past a billion elements; and a decoy href='#none' written before
+            // the one QtSvg follows was all the guard followed.
+            // (One name in both href and xlink:href, as SVG 2 writers give
+            // it for older readers, is one reference.)
+            QStringList named;
+            for (const QXmlStreamAttribute& a : attrs) {
+                if (local(a.qualifiedName()) != u"href") continue;
+                const QStringView href = a.value().trimmed();
+                if (href.startsWith(QLatin1Char('#'))) named << href.mid(1).toString();
+            }
+            named.removeDuplicates();
+            scopes[scope].refers << named;
         }
         // A file that holds this many elements itself draws no faster than
         // one that asks for them through its references.
         if (++elements >= kMaxNodes) return kMaxNodes;
     }
 
-    // What each scope draws: its own elements, the scopes drawn in it, and
-    // what its references name.
     // What each scope draws: the scopes in it, and every definition each of
     // its references may mean. An id defined twice - a stretch of the file
     // repeated, its first copy of "b16" near empty - was taken at its first

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 
 namespace qucs_s::pdf::vec {
@@ -575,7 +576,7 @@ struct Reader::Impl {
                 if (!trailer.contains(i.key())) trailer.insert(i.key(), i.value());
             // A hybrid file's stream first.
             if (const auto stm = part.constFind("XRefStm"); stm != part.cend() && stm->isNumber()) {
-                const qsizetype at2 = qsizetype(stm->number);
+                const qsizetype at2 = qsizetype(wholeOf(stm->number, -1));
                 if (at2 > 0 && at2 < size && !seen.contains(at2)) {
                     seen.insert(at2);
                     Dict ignored;
@@ -584,7 +585,7 @@ struct Reader::Impl {
             }
             const auto prev = part.constFind("Prev");
             if (prev == part.cend() || !prev->isNumber()) break;
-            offset = qsizetype(prev->number);
+            offset = qsizetype(wholeOf(prev->number, -1));
         }
         return any;
     }
@@ -605,7 +606,7 @@ struct Reader::Impl {
                 Obj count;
                 if (!first.isNumber() || !lex.next(&count, false) || !count.isNumber()) return false;
                 const qint64 n = wholeOf(count.number, -1), start = wholeOf(first.number, -1);
-                if (n < 0 || n > 20000000 || start < 0 || start > (qint64(1) << 31)) return false;
+                if (n < 0 || n > 20000000 || start < 0 || start > std::numeric_limits<int>::max() - n) return false;
                 for (qint64 k = 0; k < n; ++k) {
                     Obj off, gen, kind;
                     if (!lex.next(&off, false) || !lex.next(&gen, false) || !lex.next(&kind, false)) return false;
@@ -654,7 +655,7 @@ struct Reader::Impl {
         for (qsizetype pair = 0; pair + 1 < index.size(); pair += 2) {
             const qint64 start = index.at(pair), n = index.at(pair + 1);
             if (start < 0 || n < 0 || start > (qint64(1) << 31)) return false;
-            for (qint64 k = 0; k < n && at + width <= data.size(); ++k) {
+            for (qint64 k = 0; k < n && at + width <= data.size() && start + k <= std::numeric_limits<int>::max(); ++k) {
                 const qint64 type2 = w0 == 0 ? 1 : field(w0);
                 const qint64 f1 = field(w1), f2 = field(w2);
                 const int number = int(start + k);
@@ -664,7 +665,7 @@ struct Reader::Impl {
                     e.offset = qsizetype(f1);
                     xref.insert(number, e);
                 } else if (type2 == 2) {
-                    xref.insert(number, Entry{-1, int(f1), int(f2)});
+                    if (f1 <= std::numeric_limits<int>::max() && f2 <= std::numeric_limits<int>::max()) xref.insert(number, Entry{-1, int(f1), int(f2)});
                 } else if (type2 == 0) {
                     xref.insert(number, Entry{-2, -1, -1});
                 }

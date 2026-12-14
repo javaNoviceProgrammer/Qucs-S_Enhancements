@@ -931,16 +931,22 @@ private slots:
     // at 2.4 MB/s, three times for a transfer function: 10 s an edit.
     void aLargeFileIsReadQuicklyAndOnce()
     {
-        // (Read in 0.7 s here, 2.7 s sanitized; each reading's lines split by a
-        // QRegularExpression, 3.5 s a reading.)
-#if defined(__has_feature)
+        // (Read in 0.7 s here; each reading's lines split by a
+        // QRegularExpression, 3.5 s a reading.) The first reading's time is
+        // judged in Release alone: sanitized at -O0, as CI's Linux job builds,
+        // it took 8.4 s. GCC before 14 has no __has_feature, so
+        // __SANITIZE_ADDRESS__ is asked first. Read again, it is judged
+        // everywhere.
+#if defined(__SANITIZE_ADDRESS__)
+        constexpr bool judged = false;
+#elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
-        constexpr qint64 most = 12000;   // (a sanitized build's)
+        constexpr bool judged = false;
 #else
-        constexpr qint64 most = 3000;
+        constexpr bool judged = true;
 #endif
 #else
-        constexpr qint64 most = 3000;
+        constexpr bool judged = true;
 #endif
         QString text = QStringLiteral("! large\n# Hz S RI R 50\n");
         text.reserve(25000000);
@@ -970,12 +976,49 @@ private slots:
         for (int k = 0; k < 20; ++k) readAll(&widest, &blank, &five, &noise, &reads);
         const qint64 again = t.elapsed();
         qInfo("24 MB read in %lld ms; 20 times again in %lld ms", first, again);
-        QVERIFY2(first < most, qPrintable(QString::number(first)));
+        if (judged) QVERIFY2(first < 3000, qPrintable(QString::number(first)));
         QVERIFY2(again < std::max<qint64>(first / 4, 200), qPrintable(QString::number(again)));
         // Changed - a blank line inside its first frequency's rows -: read
         // again, the line found.
         QVERIFY(write(file, text.replace(QStringLiteral(" 0.3325 -0.0156 0.3325"), QStringLiteral(" 0.3325\n\n-0.0156 0.3325"))));
         QCOMPARE(ts::blankLineInsideFrame(file, 9), 4);
+    }
+
+    // A no-break or thin space between two numbers joins them into a word
+    // that is no number, as a regular expression's \s split them and xfer
+    // stops scanning there: one number on the line, not nine, and the file
+    // no two-port.
+    void aNoBreakSpaceJoinsTwoNumbers()
+    {
+        for (const QChar space : {QChar(0x00A0), QChar(0x2009)}) {
+            const QString file = path(QStringLiteral("joined_%1.s2p").arg(int(space.unicode())));
+            QVERIFY(write(file, QStringLiteral("# Hz S RI R 50\n1e9 0.5") + space + QStringLiteral("0.1 0.2 0.3 0.4 0.5 0.6 0.7\n")));
+            QCOMPARE(ts::widestDataLine(file), 1);
+            QVERIFY(!ts::readsAsPorts(file, 2));
+        }
+        // The same with a plain space: nine numbers, a two-port.
+        QVERIFY(write(path("plain.s2p"), "# Hz S RI R 50\n1e9 0.5 0.1 0.2 0.3 0.4 0.5 0.6 0.7\n"));
+        QCOMPARE(ts::widestDataLine(path("plain.s2p")), 9);
+        QVERIFY(ts::readsAsPorts(path("plain.s2p"), 2));
+    }
+
+    // Past the network data's last frequency, a frequency at it or below
+    // begins the noise rows, which xfer does not read: nothing after them
+    // counts - not a row of five above the last frequency, nor a blank line
+    // or a row of nine after it.
+    void nothingAfterTheNoiseRowsCounts()
+    {
+        const QString file = path("noise_then.s2p");
+        QVERIFY(write(file, "# Hz S RI R 50\n"
+                            "1e9 0.9 0 0.1 0 0.1 0 0.9 0\n"
+                            "2e9 0.8 0 0.2 0 0.2 0 0.8 0\n"
+                            "1e9 1.5 0.5 0 50\n"
+                            "3e9 1.2 0.4 0 50\n"
+                            "\n"
+                            "5e9 0.7 0 0.3 0 0.3 0 0.7 0\n"));
+        QVERIFY(ts::hasNoiseData(file, 2));
+        QCOMPARE(ts::blankLineInsideFrame(file, 9), 0);
+        QCOMPARE(ts::fiveNumberLine(file), 0);
     }
 
     // The widest data line (what xfer reads of a line), and where
