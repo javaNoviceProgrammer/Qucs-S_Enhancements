@@ -3585,6 +3585,14 @@ void Multiphysics3DDoc::updateScene(bool fit)
         }
         a_view->setSnaps(std::move(corners), std::move(edges));
         a_view->setUnitName(geometryUnit());
+        // (A face between two parts drawn: no side of the Cut's face.)
+        if (t) {
+            scene.between.assign(t->faces.size(), 0);
+            for (std::size_t f = 0; f < t->faces.size(); ++f) {
+                const Topology3::Face& face = t->faces[f];
+                scene.between[f] = face.back >= 0 && face.front >= 0 && domainAs(face.back) != Visibility::Hidden && domainAs(face.front) != Visibility::Hidden;
+            }
+        }
     }
     a_view->setLegend(std::move(legend));
     a_view->setScene(std::move(scene), fit);

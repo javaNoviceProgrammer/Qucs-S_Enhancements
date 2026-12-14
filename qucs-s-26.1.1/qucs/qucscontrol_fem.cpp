@@ -3484,13 +3484,18 @@ QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& 
         if (!good)
             return errorResult(tr("'rulers' is, for a 3D model, a list of [x1, y1, z1, x2, y2, z2] in the geometry's unit - a ruler from each "
                                   "first point to its second - or clear."));
-        // (A ruler of no length measures nothing: a drag of none is let go.)
-        for (const View3D::Ruler& r : std::as_const(newRulers))
-            if (!(r.length() > 0))
+        // (A ruler of no length measures nothing: a drag of none is let go;
+        // one longer than a number holds says nothing.)
+        for (const View3D::Ruler& r : std::as_const(newRulers)) {
+            const double length = r.length();
+            if (r.from.x == r.to.x && r.from.y == r.to.y && r.from.z == r.to.z)
                 return errorResult(tr("'rulers': a ruler's two ends are the same point (%1, %2, %3) - it would measure nothing.")
                                        .arg(r.from.x)
                                        .arg(r.from.y)
                                        .arg(r.from.z));
+            if (!(length > 0)) return errorResult(tr("'rulers': a ruler's two ends are too close to measure."));
+            if (!std::isfinite(length)) return errorResult(tr("'rulers': a ruler's two ends are too far apart to measure."));
+        }
     }
     if (!newRulers.isEmpty() && !doc->geometry().topology)
         return errorResult(tr("Nothing is built to measure: build the geometry first (fem_solve, or the panel's Build All)."));

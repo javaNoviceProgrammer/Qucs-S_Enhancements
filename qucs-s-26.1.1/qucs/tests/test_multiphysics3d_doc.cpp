@@ -229,6 +229,26 @@ QJsonObject blockAndPost(const QString& postHeight = QStringLiteral("0.5"))
     return QJsonDocument::fromJson(m.toJson()).object();
 }
 
+/// A block (2 x 1, 0.5 mm high) with a box beside it, touching (2 to 3
+/// by 0 to 1, 1 mm high): a step.
+QJsonObject blockAndStep()
+{
+    Model m = Model::blank3d();
+    m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
+    auto box = [&m](const QString& label, double x, double w, double height) {
+        FNode b = m.make(QStringLiteral("box"));
+        b.label = label;
+        b.props.insert(QStringLiteral("position"), QJsonArray{QString::number(x), QStringLiteral("0")});
+        b.props.insert(QStringLiteral("size"), QJsonArray{QString::number(w), QStringLiteral("1")});
+        b.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+        b.props.insert(QStringLiteral("height"), QString::number(height));
+        m.add(m.geometry().tag, b);
+    };
+    box(QStringLiteral("blk"), 0, 2, 0.5);
+    box(QStringLiteral("step"), 2, 1, 1);
+    return QJsonDocument::fromJson(m.toJson()).object();
+}
+
 /// A straight silicon wire (0.5 x 0.22 µm, 6 µm long) in oxide, in µm: an
 /// eigenmode expansion along x, its ports' TE0 at both ends, a Wavelength
 /// Domain step of three wavelengths, a Touchstone export of its S-matrix.
@@ -5897,6 +5917,17 @@ private slots:
         QVERIFY2(!view->rulerSaid().contains(QStringLiteral("inf")), qPrintable(view->rulerSaid()));
         // (Ends a hair apart: a length above zero, kept and said.)
         QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.length()), 1e-300);
+        // Ends a subnormal apart, and farther apart than a number holds:
+        // refused, said why.
+        const int kept = int(view->rulers().size());
+        QJsonArray tinyOne, hugeOne;
+        tinyOne.append(QJsonArray{0, 0, 0, 5e-324, 0, 0});
+        hugeOne.append(QJsonArray{-1e308, 0, 0, 1e308, 0, 0});
+        const QJsonObject tiny = call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), tinyOne}});
+        QVERIFY2(failed(tiny) && text(tiny).contains(QStringLiteral("too close to measure")), qPrintable(text(tiny)));
+        const QJsonObject huge = call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), hugeOne}});
+        QVERIFY2(failed(huge) && text(huge).contains(QStringLiteral("too far apart to measure")), qPrintable(text(huge)));
+        QCOMPARE(int(view->rulers().size()), kept);
         view->clearRulers();
         doc->setDocChanged(false);
 
@@ -5906,6 +5937,100 @@ private slots:
         QVERIFY2(failed(unbuilt) && text(unbuilt).startsWith(QStringLiteral("Nothing is built to measure")), qPrintable(text(unbuilt)));
         QVERIFY(blank->view()->rulers().isEmpty());
         blank->setDocChanged(false);
+    }
+
+    /// From the top with the Cut across z, a ruler starts on the Cut's face
+    /// only where it is: inside the model's cut sides (a core inside a
+    /// block, cut through both, on it), at its outline beside a lower face
+    /// (a step's), at its corner over another below; a geometry edge below
+    /// the Cut, at that edge.
+    void theRulerStartsOnTheCutsFace()
+    {
+        Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
+        std::optional<Model> model = Model::fromJson(QJsonDocument(blockAndStep()).toJson());
+        QVERIFY(model);
+        doc->setModel(*model, QStringLiteral("a step"));
+        QVERIFY(doc->waitForIdle());
+        QVERIFY2(doc->geometry().ok(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        doc->showGeometry();
+        View3D* view = doc->view();
+        const auto send = [view](QEvent::Type type, QPointF pixel, Qt::MouseButton button, Qt::MouseButtons held) {
+            QMouseEvent e(type, pixel, view->mapToGlobal(pixel), button, held, Qt::NoModifier);
+            QCoreApplication::sendEvent(view, &e);
+        };
+        const auto drag = [&send](QPointF a, QPointF b) {
+            send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+            for (int i = 1; i <= 4; ++i) send(QEvent::MouseMove, a + (b - a) * i / 4.0, Qt::NoButton, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+        };
+        const auto near = [view](double x, double y, double z, double dx = 0, double dy = 0) {
+            return view->pixelOf(Vec3{x, y, z}) + QPointF(dx, dy);
+        };
+        const auto said = [](const View3D::Ruler& r) {
+            return QStringLiteral("%1, %2, %3 to %4, %5, %6").arg(r.from.x).arg(r.from.y).arg(r.from.z).arg(r.to.x).arg(r.to.y).arg(r.to.z);
+        };
+        doc->rulerButton()->click();
+        QVERIFY(view->rulerActive());
+        view->viewFrom(View3D::Preset::Top);
+        view->setClip(2, 0.75);
+        double cut = view->clipValue();
+        QVERIFY(std::abs(cut - 0.75) < 1e-12);
+        // (The step's face at x = 2 seen edge-on: a pixel left of it, the
+        // block's top below.)
+        const double px = near(3, 0.5, cut).x() - near(2, 0.5, cut).x();
+        QVERIFY2(px > 20, qPrintable(QString::number(px)));
+        // Beside the step's cut face, three pixels onto the block's top: at
+        // its outline, on the Cut.
+        drag(near(2, 0.5, cut, -3, 0), near(2.6, 0.5, cut));
+        View3D::Ruler r = view->rulers().last();
+        QVERIFY2(r.from.z == cut && std::abs(r.from.x - 2) < 1e-9, qPrintable(said(r)));
+        // Three pixels off its far corner (nothing under the pointer, the
+        // step's bottom corner there too): the Cut's corner.
+        drag(near(3, 0, cut, 2, 2), near(2.6, 0.5, cut));
+        r = view->rulers().last();
+        QVERIFY2(r.from.z == cut && std::abs(r.from.x - 3) < 1e-9 && std::abs(r.from.y) < 1e-9, qPrintable(said(r)));
+        // Off its corner by the block (the block's top under the pointer):
+        // the Cut's corner, on the Cut.
+        drag(near(2, 0, cut, -2, -2), near(2.6, 0.5, cut));
+        r = view->rulers().last();
+        QVERIFY2(r.from.z == cut && std::abs(r.from.x - 2) < 1e-9 && std::abs(r.from.y) < 1e-9 && r.to.z == cut, qPrintable(said(r)));
+        // A start at the block's top edge (the Cut above the block): at the
+        // edge.
+        drag(near(1, 0, 0.5, 0, 3), near(1.5, 0.5, 0.5));
+        r = view->rulers().last();
+        QVERIFY2(std::abs(r.from.z - 0.5) < 1e-9 && std::abs(r.from.y) < 1e-9, qPrintable(said(r)));
+        view->clearRulers();
+        view->setClip(-1, 0.5);
+        doc->setDocChanged(false);
+
+        // A core in the heated block, the Cut through both at 0.25: on the
+        // core's cut face and the block's, at the Cut.
+        model = Model::fromJson(QJsonDocument(heatedBlock()).toJson());
+        QVERIFY(model);
+        FNode core = model->make(QStringLiteral("cylinder"));
+        core.label = QStringLiteral("core");
+        core.props.insert(QStringLiteral("center"), QJsonArray{QStringLiteral("1"), QStringLiteral("0.5")});
+        core.props.insert(QStringLiteral("radius"), QStringLiteral("0.3"));
+        core.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+        core.props.insert(QStringLiteral("height"), QStringLiteral("0.5"));
+        model->add(model->geometry().tag, core);
+        doc->setModel(*model, QStringLiteral("a core"));
+        QVERIFY(doc->waitForIdle());
+        QVERIFY2(doc->geometry().ok(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        QCOMPARE(int(doc->geometry().topology->domains.size()), 2);
+        doc->showGeometry();
+        view->viewFrom(View3D::Preset::Top);
+        view->setClip(2, 0.5);
+        cut = view->clipValue();
+        QVERIFY(std::abs(cut - 0.25) < 1e-12);
+        for (const QPointF& at : {QPointF(1, 0.5), QPointF(1.2, 0.5), QPointF(0.3, 0.5), QPointF(1.7, 0.2)}) {
+            drag(near(at.x(), at.y(), cut), near(at.x() + 0.1, at.y() + 0.05, cut));
+            r = view->rulers().last();
+            QVERIFY2(r.from.z == cut && r.to.z == cut, qPrintable(said(r)));
+        }
+        view->clearRulers();
+        view->setClip(-1, 0.5);
+        doc->setDocChanged(false);
     }
 
     /// The ruler on a 3D plot group's slice: face-on, on its plane, snapped
@@ -6034,6 +6159,93 @@ private slots:
         QVERIFY(slicedAt(QJsonArray{at, at + 1e-12}));
         QCOMPARE(view->scene().triangles.size(), 2 * oneSlice);
         QCOMPARE(view->scene().outlines.size(), 2 * oneOutline);
+        // A place across the block alone (0.3), after a repeat and between
+        // two alike: each place once, each its own outline - 0.3's the
+        // block's sides alone, no border of the core's.
+        QVERIFY(slicedAt(QJsonArray{0.3}));
+        const std::size_t blockSlice = view->scene().triangles.size(), blockOutline = view->scene().outlines.size();
+        QVERIFY(blockSlice > 0 && blockOutline > 0);
+        const auto sidesAlone = [view, &bounds](double x) {
+            for (const auto& o : view->scene().outlines)
+                for (const Vec3& q : o) {
+                    if (std::abs(q.x - x) > 1e-9) continue;
+                    if (std::abs(q.y - bounds.y0) > 1e-9 && std::abs(q.y - bounds.y1) > 1e-9 && std::abs(q.z - bounds.z0) > 1e-9 && std::abs(q.z - bounds.z1) > 1e-9)
+                        return false;
+                }
+            return true;
+        };
+        QVERIFY(sidesAlone(0.3));
+        for (const QJsonArray& places : {QJsonArray{at, at, 0.3}, QJsonArray{at, 0.3, at}, QJsonArray{0.3, at, 0.3, at}}) {
+            QVERIFY(slicedAt(places));
+            QCOMPARE(view->scene().triangles.size(), oneSlice + blockSlice);
+            QCOMPARE(view->scene().outlines.size(), oneOutline + blockOutline);
+            QVERIFY(sidesAlone(0.3));
+        }
+        doc->setDocChanged(false);
+    }
+
+    /// A slice along an edge of the mesh's plan (the prisms on both sides
+    /// of it): drawn once, its outline whole - as long as a hair beside it;
+    /// a plane through the prisms' faces (a normal along x) too.
+    void aSliceAlongTheMeshHasItsOutline()
+    {
+        std::optional<Model> m = Model::fromJson(QJsonDocument(heatedBlock()).toJson());
+        QVERIFY(m);
+        Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
+        doc->setModel(*m, QStringLiteral("heated block"));
+        doc->compute();
+        QVERIFY(doc->waitForIdle(300000));
+        QVERIFY2(doc->solution() && !doc->solutionStale(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        View3D* view = doc->view();
+        // (The outline's length, and whether any triangle is drawn twice.)
+        const auto length = [view] {
+            double l = 0;
+            for (const auto& o : view->scene().outlines) l += (o[1] - o[0]).norm();
+            return l;
+        };
+        const auto twice = [view] {
+            const auto& t = view->scene().triangles;
+            for (std::size_t i = 0; i < t.size(); ++i)
+                for (std::size_t j = i + 1; j < t.size(); ++j) {
+                    const Vec3 a = (t[i].p[0] + t[i].p[1] + t[i].p[2]) / 3.0, b = (t[j].p[0] + t[j].p[1] + t[j].p[2]) / 3.0;
+                    if ((a - b).norm() < 1e-9) return true;
+                }
+            return false;
+        };
+        const auto sliced = [&](const QString& axis, double at) {
+            QJsonArray slices;
+            slices.append(QJsonObject{{axis, at}});
+            return !failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("expression"), QStringLiteral("ht.T")},
+                                                             {QStringLiteral("slices"), slices}, {QStringLiteral("surface"), false}}));
+        };
+        // Across x (the block 1 wide, 0.5 high: 3 round) and y (2 long: 5).
+        for (const auto& [axis, at, around] : {std::tuple{QStringLiteral("x"), 0.5, 3.0}, std::tuple{QStringLiteral("y"), 0.5, 5.0}}) {
+            QVERIFY(sliced(axis, at + 1e-7));
+            QVERIFY2(std::abs(length() - around) < 1e-5, qPrintable(QStringLiteral("%1 %2: %3").arg(axis).arg(at + 1e-7).arg(length())));
+            QVERIFY(sliced(axis, at));
+            QVERIFY2(std::abs(length() - around) < 1e-9 && !twice(), qPrintable(QStringLiteral("%1 %2: %3").arg(axis).arg(at).arg(length())));
+        }
+        // On the model's sides (x 0 and 2: a prism on one side alone, past
+        // the line and before it): its face whole.
+        for (double at : {0.0, 2.0}) {
+            QVERIFY(sliced(QStringLiteral("x"), at));
+            QVERIFY2(std::abs(length() - 3) < 1e-9 && !twice(), qPrintable(QStringLiteral("x %1: %2").arg(at).arg(length())));
+        }
+        // A plane through x = 0.5, by its normal.
+        Model plane = doc->model();
+        bool changed = false;
+        for (FNode& g : plane.results().children)
+            for (FNode& p : g.children)
+                if (p.type == QLatin1String("slice")) {
+                    p.props.insert(QStringLiteral("plane"), QStringLiteral("normal"));
+                    p.props.insert(QStringLiteral("origin"), QStringLiteral("0.5, 0, 0"));
+                    p.props.insert(QStringLiteral("normal"), QStringLiteral("1, 0, 0"));
+                    changed = true;
+                }
+        QVERIFY(changed);
+        QVERIFY(doc->setModel(plane, QStringLiteral("a plane")));
+        QTRY_VERIFY(!view->scene().outlines.empty());
+        QVERIFY2(std::abs(length() - 3) < 1e-9 && !twice(), qPrintable(QString::number(length())));
         doc->setDocChanged(false);
     }
 

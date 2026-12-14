@@ -73,6 +73,10 @@ public:
         /// Edges the ruler snaps to besides the geometry's (setSnaps()): a
         /// slice's outline and the borders of its domains.
         std::vector<std::array<qucs_s::fem::Vec3, 2>> outlines;
+        /// Where a face (by its id) lies between two of the model's parts,
+        /// not on its outside, 1: the Cut crossing it is no side of the
+        /// Cut's face (a domain inside another one, cut through both).
+        std::vector<char> between;
     };
     /// A colour bar at the right: its table from \a low (the bottom) to \a
     /// high, said as given, under its title.
@@ -212,8 +216,8 @@ public:
     void setRulerActive(bool active);
     struct Ruler {
         qucs_s::fem::Vec3 from, to;
-        /// (Taken without squaring: finite for ends of any finite
-        /// coordinates, above zero for ends any distance apart.)
+        /// (Taken without squaring: finite while the ends' runs are, zero
+        /// only for ends the same or a few subnormals apart.)
         double length() const { return std::hypot(to.x - from.x, to.y - from.y, to.z - from.z); }
     };
     /// The rulers, the geometry's unit; the last one is being drawn while
@@ -338,6 +342,11 @@ private:
         double dpr = 1;
         std::vector<float> depth;
         std::vector<std::array<qucs_s::fem::Vec3, 2>> outline;
+        /// The outline's part on the model's outside (its faces not
+        /// Scene::between): what bounds the Cut's face.
+        std::vector<std::array<qucs_s::fem::Vec3, 2>> sides;
+        /// Where the geometry's edges cross the Cut: its face's corners.
+        std::vector<qucs_s::fem::Vec3> corners;
     };
     void makeRulerLook();
     /// What is drawn over it: a word where it is empty, the axes, the cut,
