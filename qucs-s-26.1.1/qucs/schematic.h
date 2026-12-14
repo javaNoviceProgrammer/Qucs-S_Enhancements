@@ -40,6 +40,8 @@
 #include <QVector>
 #include <QImage>
 #include <QTransform>
+#include <QLineF>
+#include <QRectF>
 #include <algorithm>
 #include <optional>
 #include <unordered_map>
@@ -481,6 +483,47 @@ public:
   /// The stroke being drawn, the pen held down (for the tests).
   bool inking() const { return a_inking; }
 
+  // ---- The ruler (a data display's) ----
+  /// A ruler on a Cartesian diagram: from (x1, y1) to (x2, y2) of its axes'
+  /// values, y up its right axis when \a right - kept in its values, so it
+  /// moves with the diagram's limits and size.
+  struct PlotRuler {
+      quint64 diagram = 0;   ///< the diagram's Diagram::serial()
+      bool right = false;
+      double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+  };
+  /// The ruler taken up: a left drag in a Cartesian diagram's plot (not a
+  /// stacked one's) measures between two points of its axes - each end
+  /// snapped to a trace's point within a few pixels, else to its line,
+  /// else where it is, in the plot; Shift keeps it across or up -, its
+  /// differences said beside it (status::rulerReadout()). Like the pen it
+  /// takes the left button from the editing mode, and the two are up one
+  /// at a time. Escape takes away the one being drawn, then the rulers,
+  /// then puts it down.
+  bool rulerActive() const { return a_ruler; }
+  void setRulerActive(bool active);
+  /// The rulers drawn, the one being drawn last while measuring().
+  const QList<PlotRuler>& plotRulers() const { return a_plotRulers; }
+  bool measuring() const { return a_measuring; }
+  /// A ruler added as though it was drawn (Claude's tools, the tests).
+  void addPlotRuler(const PlotRuler& ruler);
+  /// Every ruler taken away; whether there were any.
+  bool clearPlotRulers();
+  /// The diagram \a ruler is on; null when it is gone.
+  Diagram* plotRulerDiagram(const PlotRuler& ruler) const;
+  /// What \a ruler says ("Δx … · Δy …"); empty when its diagram is gone.
+  QString plotRulerText(const PlotRuler& ruler) const;
+  /// Where \a ruler's ends are on the canvas (contents coordinates); a
+  /// null line when its diagram is gone or a value is off a log axis.
+  QLineF plotRulerOnCanvas(const PlotRuler& ruler) const;
+  /// Where each ruler's label is on the canvas, as painted: moved down past
+  /// those before it that it would cover (an empty one for a ruler not
+  /// drawn).
+  QList<QRectF> plotRulerLabels() const;
+  /// Escape with rulers: the one being drawn taken away, else the rulers,
+  /// else the ruler put down; whether it did one.
+  bool rulerEscape();
+
   /** Whether \a e is part of what is on screen now - the components,
       wires, nodes, diagrams (with their graphs and markers), paintings
       and labels of the schematic, or of the symbol in symbol mode. For
@@ -584,6 +627,10 @@ signals:
   void penActiveChanged(bool active);
   /// A stroke drawn, erased, undone, cleared or marked addressed.
   void drawingChanged();
+  /// The ruler taken up or put down (setRulerActive()).
+  void rulerActiveChanged(bool active);
+  /// A ruler drawn or the rulers taken away.
+  void rulersChanged();
 
 protected:
   // overloaded function to get actions of user
@@ -618,6 +665,15 @@ private:
   void penMove(QMouseEvent* event);
   void penRelease();
   void eraseAt(QPointF page);
+  void rulerPress(QMouseEvent* event);
+  void rulerMove(QMouseEvent* event);
+  void rulerRelease();
+  /// The end of a ruler on \a d at \a contents: snapped, kept in the plot,
+  /// across or up from \a start with Shift; its axis chosen by what the
+  /// first end snapped to (\a start null) - in \a ruler's ends 1 (\a start
+  /// null) or 2.
+  void rulerEnd(Diagram* d, QPointF contents, PlotRuler& ruler, bool first, Qt::KeyboardModifiers modifiers) const;
+  void paintPlotRulers(QPainter* p) const;
   /// Undo is on while there is a stroke to take back, the pen up.
   void updateUndoState();
 
@@ -626,6 +682,8 @@ private:
   qucs_s::markup::Drawing a_penDrawing;
   qucs_s::markup::Stroke a_stroke;                 // the one being drawn
   bool a_inking = false, a_erasing = false, a_erased = false;
+  bool a_ruler = false, a_measuring = false;
+  QList<PlotRuler> a_plotRulers;
   QList<qucs_s::markup::Stroke> a_beforeErase;    // the strokes as an eraser's drag found them
 
   // Describes the area occupied by all elements of schematic, i.e. it is

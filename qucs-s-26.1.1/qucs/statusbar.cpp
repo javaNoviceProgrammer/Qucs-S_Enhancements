@@ -99,6 +99,37 @@ QString minus(QString s)
     return s.replace(QLatin1Char('-'), QChar(0x2212));
 }
 
+/// A value as \a diagram writes its numbers - with an SI prefix and the
+/// unit where it writes them automatically or with prefixes.
+QString numberOn(const Diagram* diagram, double value, const QString& unit)
+{
+    using qucs_s::numberformat::Notation;
+    const bool prefixed = diagram->notation == Notation::Automatic || diagram->notation == Notation::Engineering;
+    if (prefixed && !unit.isEmpty()) return withUnit(value, unit, diagram->notationDecimals);
+    if (diagram->notation == Notation::Automatic && diagram->notationDecimals < 0)
+        return minus(QString::number(value, 'g', 4)) + (unit.isEmpty() ? QString() : QStringLiteral(" ") + unit);
+    return minus(diagram->numberText(value)) + (unit.isEmpty() ? QString() : QStringLiteral(" ") + unit);
+}
+
+/// The unit an axis shows: its dB scale, else the one its \a graphs share.
+QString axisUnitOf(const Axis& axis, const QList<const Graph*>& graphs)
+{
+    switch (axis.Units) {
+    case Axis::dbUnits: return QStringLiteral("dB");
+    case Axis::dBuVUnits: return QStringLiteral("dBµV");
+    case Axis::dBmUnits: return QStringLiteral("dBm");
+    default: break;
+    }
+    QString unit;
+    for (int i = 0; i < graphs.size(); ++i) {
+        const QString var = graphs.at(i)->Var;
+        const QString u = unitOf(var.mid(var.lastIndexOf(QLatin1Char('/')) + 1));
+        if (i == 0) unit = u;
+        else if (u != unit) return QString();
+    }
+    return unit;
+}
+
 bool noPrefix(const QString& unit)
 {
     return unit.startsWith(QLatin1String("dB")) || unit == QString(QChar(0x00B0));
@@ -310,31 +341,8 @@ QString readout(const Diagram* diagram, const MappedPoint& p)
 
     // A value as the diagram writes its numbers - with an SI prefix and
     // the unit where it writes them automatically or with prefixes.
-    const auto number = [&](double value, const QString& unit) {
-        using qucs_s::numberformat::Notation;
-        const bool prefixed = diagram->notation == Notation::Automatic || diagram->notation == Notation::Engineering;
-        if (prefixed && !unit.isEmpty()) return withUnit(value, unit, diagram->notationDecimals);
-        if (diagram->notation == Notation::Automatic && diagram->notationDecimals < 0)
-            return minus(QString::number(value, 'g', 4)) + (unit.isEmpty() ? QString() : QStringLiteral(" ") + unit);
-        return minus(diagram->numberText(value)) + (unit.isEmpty() ? QString() : QStringLiteral(" ") + unit);
-    };
-    // The unit an axis shows: its dB scale, else the one its graphs share.
-    const auto axisUnit = [](const Axis& axis, const QList<const Graph*>& graphs) {
-        switch (axis.Units) {
-        case Axis::dbUnits: return QStringLiteral("dB");
-        case Axis::dBuVUnits: return QStringLiteral("dBµV");
-        case Axis::dBmUnits: return QStringLiteral("dBm");
-        default: break;
-        }
-        QString unit;
-        for (int i = 0; i < graphs.size(); ++i) {
-            const QString var = graphs.at(i)->Var;
-            const QString u = unitOf(var.mid(var.lastIndexOf(QLatin1Char('/')) + 1));
-            if (i == 0) unit = u;
-            else if (u != unit) return QString();
-        }
-        return unit;
-    };
+    const auto number = [diagram](double value, const QString& unit) { return numberOn(diagram, value, unit); };
+    const auto axisUnit = axisUnitOf;
     // A variable without its dataset ("ngspice/ac.v(out)": ac.v(out)).
     const auto bare = [](const QString& var) { return var.mid(var.lastIndexOf(QLatin1Char('/')) + 1); };
     const auto axisName = [&](const QList<const Graph*>& graphs, const QString& several) {
@@ -480,6 +488,39 @@ QString readout(const Diagram* diagram, const MappedPoint& p)
         parts << axisName(right, QStringLiteral("y2")) + QStringLiteral(" ")
                      + number(p.y2, axisUnit(rightAxis, right));
     return parts.join(QStringLiteral("  ·  "));
+}
+
+QString rulerReadout(const Diagram* diagram, double x1, double y1, double x2, double y2, bool right)
+{
+    if (diagram == nullptr) return {};
+    QList<const Graph*> on;   // the traces up the ruler's axis
+    for (const Graph* g : diagram->Graphs)
+        if ((g->yAxisNo != 0) == right) on.append(g);
+    const Axis& yAxis = right ? diagram->zAxis : diagram->yAxis;
+    // (What an axis's label ends with in parentheses: "ht.T (K)".)
+    const auto labelUnit = [](const QString& label) {
+        static const QRegularExpression last(QStringLiteral("\\(([^()]+)\\)\\s*$"));
+        const QRegularExpressionMatch m = last.match(label);
+        return m.hasMatch() ? m.captured(1).trimmed() : QString();
+    };
+    const Graph* any = !on.isEmpty() ? on.constFirst() : diagram->Graphs.isEmpty() ? nullptr : diagram->Graphs.constFirst();
+    const QString xUnit = any ? unitOf(any->axisName(0).mid(any->axisName(0).lastIndexOf(QLatin1Char('/')) + 1)) : QString();
+    const QString yUnit = axisUnitOf(yAxis, on);
+    // (A label's SI unit takes a prefix as a variable's does, "4.02 mm";
+    // another is said as it is, "mm" or "degC", none put before it.)
+    static const QStringList si{QStringLiteral("m"), QStringLiteral("s"), QStringLiteral("K"), QStringLiteral("V"), QStringLiteral("A"),
+                                QStringLiteral("Hz"), QStringLiteral("W"), QStringLiteral("J"), QStringLiteral("N"), QStringLiteral("Pa"),
+                                QStringLiteral("C"), QStringLiteral("F"), QStringLiteral("H"), QStringLiteral("\u03A9"), QStringLiteral("S")};
+    const auto delta = [&](const QString& name, double a, double b, const Axis& axis, const QString& unit) {
+        const QString fromLabel = unit.isEmpty() ? labelUnit(axis.Label) : QString();
+        const QString number = !fromLabel.isEmpty() && !si.contains(fromLabel) ? minus(QString::number(b - a, 'g', 4)) + QStringLiteral(" ") + fromLabel
+                                                                               : numberOn(diagram, b - a, fromLabel.isEmpty() ? unit : fromLabel);
+        QString s = QStringLiteral("\u0394") + name + QStringLiteral(" ") + number;
+        if (axis.log && a > 0 && b > 0) s += QStringLiteral(" (\u00D7") + QString::number(b / a, 'g', 4) + QLatin1Char(')');
+        return s;
+    };
+    return delta(QStringLiteral("x"), x1, x2, diagram->xAxis, xUnit) + QStringLiteral("  \u00B7  ")
+           + delta(QStringLiteral("y"), y1, y2, yAxis, yUnit);
 }
 
 QString age(const QDateTime& then, const QDateTime& now)

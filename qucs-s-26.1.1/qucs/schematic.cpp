@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <limits>
+#include <QFontMetricsF>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QString>
@@ -27,6 +29,8 @@
 #include "components/verilogfile.h"
 #include "components/vhdlfile.h"
 #include "diagrams/diagram.h"
+#include "diagrams/graph.h"
+#include "diagrams/stackeddiagram.h"
 #include "main.h"
 #include "mouseactions.h"
 #include "node.h"
@@ -778,6 +782,12 @@ void Schematic::drawContents(QPainter *p, int clipx, int clipy, int clipw, int c
 
     drawPostPaintEvents(p);
 
+    // The rulers, under what the pen drew.
+    if (!a_plotRulers.isEmpty()) {
+        p->setTransform(base);
+        paintPlotRulers(p);
+    }
+
     // What the pen drew on the page (or the symbol), over all of it, and the
     // stroke being drawn: in the canvas's pixels, as broad as the pen was
     // at the zoom it was drawn at.
@@ -1410,6 +1420,10 @@ void Schematic::contentsMouseMoveEvent(QMouseEvent *Event)
         penMove(Event);
         return;
     }
+    if (a_measuring) {
+        rulerMove(Event);
+        return;
+    }
     a_App->view->dropStaleElements(this);
     const QPoint modelPos = contentsToModel(Event->pos());
     auto xpos = modelPos.x();
@@ -1431,8 +1445,9 @@ void Schematic::contentsMouseMoveEvent(QMouseEvent *Event)
     }
 
     emit signalCursorPosChanged(xpos, ypos, text);
-    // (The pen up: the readout follows the cursor, nothing else does.)
-    if (a_pen && !(Event->buttons() & Qt::MiddleButton)) return;
+    // (The pen or the ruler up: the readout follows the cursor, nothing
+    // else does.)
+    if ((a_pen || a_ruler) && !(Event->buttons() & Qt::MiddleButton)) return;
 
     // Perform "pan with mouse"
     if (Event->buttons() & Qt::MiddleButton) {
@@ -1482,6 +1497,13 @@ void Schematic::contentsMousePressEvent(QMouseEvent *Event)
     // window is in.
     if (a_pen && Event->button() == Qt::LeftButton) {
         if (!a_inking && !a_erasing) penPress(Event);
+        return;
+    }
+    // The ruler up: the left button measures in a diagram (and does nothing
+    // else off one); another press while measuring is let go.
+    if (a_measuring) return;
+    if (a_ruler && Event->button() == Qt::LeftButton) {
+        rulerPress(Event);
         return;
     }
     a_gesture = Gesture::None;   // what it does is painted as a whole
@@ -1536,6 +1558,11 @@ void Schematic::contentsMouseReleaseEvent(QMouseEvent *Event)
         return;
     }
     if (a_pen && Event->button() == Qt::LeftButton) return;
+    if (a_measuring && Event->button() == Qt::LeftButton) {
+        rulerRelease();
+        return;
+    }
+    if (a_ruler && Event->button() == Qt::LeftButton) return;
     a_gesture = Gesture::None;   // what it does is painted as a whole
     a_App->view->dropStaleElements(this);
     // End "pan with mouse" action.
@@ -1556,6 +1583,9 @@ void Schematic::contentsMouseDoubleClickEvent(QMouseEvent *Event)
         if (Event->button() == Qt::LeftButton && !a_inking && !a_erasing) penPress(Event);
         return;
     }
+    // (The ruler up: a double click is a press and a release that measure
+    // nothing.)
+    if (a_ruler) return;
     a_gesture = Gesture::None;   // what it does is painted as a whole
     a_App->view->dropStaleElements(this);
     if (a_App->MouseDoubleClickAction)
@@ -3289,6 +3319,8 @@ void Schematic::setPenActive(bool active)
 {
     if (active == a_pen) return;
     a_pen = active;
+    // (One at a time: the ruler put down.)
+    if (active) setRulerActive(false);
     // Put down mid-stroke: the stroke let go, what an eraser took kept.
     if (!active && (a_inking || a_erasing)) {
         if (a_erasing && a_erased) a_penDrawing.changed(a_beforeErase);
@@ -3297,7 +3329,7 @@ void Schematic::setPenActive(bool active)
         a_beforeErase.clear();
         emit drawingChanged();
     }
-    viewport()->setCursor(active ? Qt::CrossCursor : Qt::ArrowCursor);
+    viewport()->setCursor(active || a_ruler ? Qt::CrossCursor : Qt::ArrowCursor);
     viewport()->update();
     updateUndoState();
     emit penActiveChanged(active);
@@ -3401,4 +3433,345 @@ void Schematic::penRelease()
     viewport()->update();
     updateUndoState();
     emit drawingChanged();
+}
+
+// ----------------------------------------------------------------------
+// The ruler (a data display's)
+
+namespace {
+
+/// Within this many pixels an end goes to a trace's point, else its line.
+constexpr double RulerReach = 6.0;
+
+/// A diagram the ruler measures on: a Cartesian one, not a stacked one's
+/// panes.
+bool measurable(const Diagram* d)
+{
+    return d != nullptr && d->zoomsByRectangle() && dynamic_cast<const StackedDiagram*>(d) == nullptr;
+}
+
+/// Where \a v is along \a axis drawn \a size long (a diagram's own
+/// coordinates); NaN off a log axis.
+double alongAxis(const Axis& axis, double v, double size)
+{
+    if (axis.log) {
+        if (!(v > 0) || !(axis.low > 0) || !(axis.up > 0)) return std::numeric_limits<double>::quiet_NaN();
+        return std::log10(v / axis.low) / std::log10(axis.up / axis.low) * size;
+    }
+    return (v - axis.low) / (axis.up - axis.low) * size;
+}
+
+/// The point of diagram \a d's own coordinates (from its origin, y up) at
+/// values \a x, \a y (up its right axis when \a right).
+QPointF localAt(const Diagram* d, double x, double y, bool right)
+{
+    return QPointF(alongAxis(d->xAxis, x, d->x2), alongAxis(right ? d->zAxis : d->yAxis, y, d->y2));
+}
+
+/// The values at \a local: x, and y up the left or right axis.
+std::pair<double, double> valuesAt(Diagram* d, QPointF local, bool right)
+{
+    const MappedPoint m = d->pointToValue(local);
+    return {m.x, right ? m.y2 : m.y1};
+}
+
+QFont rulerFont(const QWidget* w)
+{
+    QFont f = w->font();
+    f.setPixelSize(11);
+    return f;
+}
+
+} // namespace
+
+void Schematic::setRulerActive(bool active)
+{
+    if (active == a_ruler) return;
+    a_ruler = active;
+    if (active) setPenActive(false);
+    // Put down mid-drag: the one being drawn kept as it is.
+    if (!active && a_measuring) rulerRelease();
+    viewport()->setCursor(active || a_pen ? Qt::CrossCursor : Qt::ArrowCursor);
+    viewport()->update();
+    emit rulerActiveChanged(active);
+}
+
+void Schematic::addPlotRuler(const PlotRuler& ruler)
+{
+    // (Before the one being drawn: that stays last.)
+    if (a_measuring) a_plotRulers.insert(a_plotRulers.size() - 1, ruler);
+    else a_plotRulers.append(ruler);
+    viewport()->update();
+    emit rulersChanged();
+}
+
+bool Schematic::clearPlotRulers()
+{
+    if (a_plotRulers.isEmpty()) return false;
+    a_plotRulers.clear();
+    a_measuring = false;
+    viewport()->update();
+    emit rulersChanged();
+    return true;
+}
+
+bool Schematic::rulerEscape()
+{
+    if (a_measuring) {
+        a_measuring = false;
+        a_plotRulers.removeLast();
+        viewport()->update();
+        emit rulersChanged();
+        return true;
+    }
+    if (clearPlotRulers()) return true;
+    if (a_ruler) {
+        setRulerActive(false);
+        return true;
+    }
+    return false;
+}
+
+Diagram* Schematic::plotRulerDiagram(const PlotRuler& ruler) const
+{
+    if (a_Diagrams == nullptr) return nullptr;
+    for (Diagram* d : *a_Diagrams)
+        if (d->serial() == ruler.diagram) return measurable(d) ? d : nullptr;
+    return nullptr;
+}
+
+QString Schematic::plotRulerText(const PlotRuler& ruler) const
+{
+    const Diagram* d = plotRulerDiagram(ruler);
+    return d ? qucs_s::status::rulerReadout(d, ruler.x1, ruler.y1, ruler.x2, ruler.y2, ruler.right) : QString();
+}
+
+QLineF Schematic::plotRulerOnCanvas(const PlotRuler& ruler) const
+{
+    const Diagram* d = plotRulerDiagram(ruler);
+    if (d == nullptr) return QLineF();
+    const QPointF a = localAt(d, ruler.x1, ruler.y1, ruler.right), b = localAt(d, ruler.x2, ruler.y2, ruler.right);
+    if (!std::isfinite(a.x()) || !std::isfinite(a.y()) || !std::isfinite(b.x()) || !std::isfinite(b.y())) return QLineF();
+    const auto canvas = [this, d](QPointF local) {
+        return QPointF((d->cx + local.x() - a_ViewX1) * a_Scale, (d->cy - local.y() - a_ViewY1) * a_Scale);
+    };
+    return QLineF(canvas(a), canvas(b));
+}
+
+void Schematic::rulerEnd(Diagram* d, QPointF contents, PlotRuler& ruler, bool first, Qt::KeyboardModifiers modifiers) const
+{
+    // The pointer in the diagram's own coordinates (page units, y up).
+    const QPointF page = contentsToPage(contents);
+    const QPointF at(page.x() - d->cx, d->cy - page.y());
+    const double reach = RulerReach / a_Scale;
+
+    // A trace's point within reach (its values as they are), else a point
+    // of its line (its values as drawn there), else the pointer kept in
+    // the plot.
+    double best = reach;
+    const Graph* snappedOn = nullptr;
+    bool exact = false;
+    double sx = 0, sy = 0;
+    QPointF snappedAt;
+    for (const Graph* g : d->Graphs) {
+        if (g->hidden || g->numAxes() < 1 || g->cPointsY == nullptr) continue;
+        const DataX* xs = g->axis(0);
+        const int n = int(g->count(0));
+        if (n < 1 || xs == nullptr || xs->Points == nullptr) continue;
+        const Axis* axis = d->graphAxis(g);
+        double unused = 0;
+        for (int k = 0; k < n * g->countY; ++k) {
+            const double x = xs->Points[k % n];
+            const double* z = g->cPointsY + 2 * k;
+            if (!std::isfinite(x) || !std::isfinite(z[0]) || !std::isfinite(z[1])) continue;
+            float fx = 0, fy = 0;
+            d->calcCoordinate(&x, z, &unused, &fx, &fy, axis);
+            const QPointF q(fx, fy);
+            if (q.x() < -0.5 || q.x() > d->x2 + 0.5 || q.y() < -0.5 || q.y() > d->y2 + 0.5) continue;
+            const double dist = QLineF(q, at).length();
+            if (dist < best) {
+                best = dist;
+                snappedOn = g;
+                exact = true;
+                snappedAt = q;
+                // Its values: x as it is, y as the axis draws it (the
+                // magnitude of a complex one, or on a log axis).
+                sx = x;
+                sy = axis->log || std::fabs(z[1]) > 1e-250 ? std::hypot(z[0], z[1]) : z[0];
+            }
+        }
+    }
+    if (snappedOn == nullptr) {
+        for (const Graph* g : d->Graphs) {
+            if (g->hidden) continue;
+            bool have = false;
+            QPointF prev;
+            for (auto it = g->begin(); it != g->end(); ++it) {
+                if (it->isGraphEnd()) break;
+                if (!it->isPt()) {
+                    have = false;
+                    continue;
+                }
+                const QPointF q(it->getScrX(), it->getScrY());
+                if (have) {
+                    const QPointF v = q - prev;
+                    const double len2 = QPointF::dotProduct(v, v);
+                    const double t = len2 > 0 ? std::clamp(QPointF::dotProduct(at - prev, v) / len2, 0.0, 1.0) : 0.0;
+                    const QPointF c = prev + t * v;
+                    const double dist = QLineF(c, at).length();
+                    if (dist < best && c.x() >= -0.5 && c.x() <= d->x2 + 0.5 && c.y() >= -0.5 && c.y() <= d->y2 + 0.5) {
+                        best = dist;
+                        snappedOn = g;
+                        snappedAt = c;
+                    }
+                }
+                prev = q;
+                have = true;
+            }
+        }
+    }
+    // The ruler's axis: the one the first end's trace is on, else the
+    // left one if a trace is on it.
+    if (first) {
+        bool anyLeft = false, anyRight = false;
+        for (const Graph* g : d->Graphs)
+            if (!g->hidden) (g->yAxisNo != 0 ? anyRight : anyLeft) = true;
+        ruler.right = snappedOn != nullptr ? snappedOn->yAxisNo != 0 : (!anyLeft && anyRight);
+    }
+    QPointF local;
+    double x = 0, y = 0;
+    if (snappedOn != nullptr) {
+        local = snappedAt;
+        if (exact && (snappedOn->yAxisNo != 0) == ruler.right) {
+            x = sx;
+            y = sy;
+        } else {
+            std::tie(x, y) = valuesAt(d, local, ruler.right);
+            if (exact) x = sx;
+        }
+    } else {
+        local = QPointF(std::clamp(at.x(), 0.0, double(d->x2)), std::clamp(at.y(), 0.0, double(d->y2)));
+        std::tie(x, y) = valuesAt(d, local, ruler.right);
+    }
+    // Shift: across or up from the first end - the way it went further on
+    // the screen.
+    if (!first && (modifiers & Qt::ShiftModifier)) {
+        const QPointF from = localAt(d, ruler.x1, ruler.y1, ruler.right);
+        if (std::isfinite(from.x()) && std::isfinite(from.y())) {
+            if (std::fabs(local.x() - from.x()) >= std::fabs(local.y() - from.y())) y = ruler.y1;
+            else x = ruler.x1;
+        }
+    }
+    if (first) {
+        ruler.x1 = ruler.x2 = x;
+        ruler.y1 = ruler.y2 = y;
+    } else {
+        ruler.x2 = x;
+        ruler.y2 = y;
+    }
+}
+
+void Schematic::rulerPress(QMouseEvent* event)
+{
+    setFocus();
+    if (a_Diagrams == nullptr) return;
+    const QPointF page = contentsToPage(event->position());
+    // The diagram whose plot is under the pointer (the last drawn, on top).
+    Diagram* on = nullptr;
+    const double slack = 1.0 / a_Scale;
+    for (Diagram* d : *a_Diagrams) {
+        if (!measurable(d)) continue;
+        const double lx = page.x() - d->cx, ly = d->cy - page.y();
+        if (lx >= -slack && lx <= d->x2 + slack && ly >= -slack && ly <= d->y2 + slack) on = d;
+    }
+    if (on == nullptr) return;
+    PlotRuler ruler;
+    ruler.diagram = on->serial();
+    rulerEnd(on, event->position(), ruler, true, event->modifiers());
+    a_plotRulers.append(ruler);
+    a_measuring = true;
+    viewport()->update();
+}
+
+void Schematic::rulerMove(QMouseEvent* event)
+{
+    Diagram* d = a_plotRulers.isEmpty() ? nullptr : plotRulerDiagram(a_plotRulers.last());
+    if (d == nullptr) {
+        // (Its diagram gone under it.)
+        a_measuring = false;
+        if (!a_plotRulers.isEmpty()) a_plotRulers.removeLast();
+        viewport()->update();
+        return;
+    }
+    rulerEnd(d, event->position(), a_plotRulers.last(), false, event->modifiers());
+    viewport()->update();
+}
+
+void Schematic::rulerRelease()
+{
+    a_measuring = false;
+    // A click alone measures nothing.
+    if (!a_plotRulers.isEmpty()) {
+        const PlotRuler& r = a_plotRulers.last();
+        if (r.x1 == r.x2 && r.y1 == r.y2) a_plotRulers.removeLast();
+    }
+    viewport()->update();
+    emit rulersChanged();
+}
+
+QList<QRectF> Schematic::plotRulerLabels() const
+{
+    QList<QRectF> labels;
+    const QFontMetricsF fm(rulerFont(viewport()));
+    for (const PlotRuler& r : a_plotRulers) {
+        const QLineF line = plotRulerOnCanvas(r);
+        if (plotRulerDiagram(r) == nullptr || line == QLineF()) {
+            labels << QRectF();
+            continue;
+        }
+        const QString text = plotRulerText(r);
+        const QPointF mid = (line.p1() + line.p2()) / 2 + QPointF(6, -6);
+        QRectF box(mid.x(), mid.y() - fm.height() - 2, fm.horizontalAdvance(text) + 8, fm.height() + 2);
+        // Moved down past the labels before it that it would cover.
+        for (int guard = 0; guard < labels.size() + 1; ++guard) {
+            const auto over = std::find_if(labels.cbegin(), labels.cend(), [&box](const QRectF& l) { return !l.isEmpty() && l.intersects(box); });
+            if (over == labels.cend()) break;
+            box.moveTop(over->bottom() + 1);
+        }
+        labels << box;
+    }
+    return labels;
+}
+
+void Schematic::paintPlotRulers(QPainter* p) const
+{
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing);
+    const QColor paper = viewport()->palette().color(viewport()->backgroundRole());
+    const QColor ink = qucs_s::ink::isDark(paper) ? QColor(235, 238, 242) : QColor(20, 22, 26);
+    const QList<QRectF> labels = plotRulerLabels();
+    p->setFont(rulerFont(viewport()));
+    for (int i = 0; i < a_plotRulers.size(); ++i) {
+        const QLineF line = plotRulerOnCanvas(a_plotRulers.at(i));
+        if (labels.at(i).isEmpty()) continue;
+        p->setPen(QPen(ink, 1.2));
+        p->drawLine(line);
+        // Ticks across each end.
+        if (line.length() > 0) {
+            const QPointF across = QPointF(-line.dy(), line.dx()) / line.length() * 5.0;
+            p->drawLine(line.p1() - across, line.p1() + across);
+            p->drawLine(line.p2() - across, line.p2() + across);
+        }
+        QColor back = paper;
+        back.setAlpha(220);
+        QColor edge = ink;
+        edge.setAlpha(110);
+        p->setPen(QPen(edge, 1));
+        p->setBrush(back);
+        p->drawRect(labels.at(i));
+        p->setPen(ink);
+        p->drawText(labels.at(i), Qt::AlignCenter, plotRulerText(a_plotRulers.at(i)));
+        p->setBrush(Qt::NoBrush);
+    }
+    p->restore();
 }

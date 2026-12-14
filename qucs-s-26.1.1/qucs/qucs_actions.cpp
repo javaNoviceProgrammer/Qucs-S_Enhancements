@@ -134,6 +134,7 @@ bool QucsApp::performToggleAction(bool on, QAction *Action,
   // A tool picked to edit with (a wire, a part, a painting...) puts the
   // page's pen down: its drags are the tool's again.
   if (Action != select && Doc->penActive()) Doc->setPenActive(false);
+  if (Action != select && Doc->rulerActive()) Doc->setRulerActive(false);
 
   do {
     if (Function)
@@ -520,6 +521,9 @@ void QucsApp::slotEscape() {
     doc->setPenActive(false);
     return;
   }
+  // The ruler: the one being drawn taken away, else the rulers, else the
+  // ruler put down.
+  if (Schematic *doc = currentSchematic(); doc != nullptr && doc->rulerEscape()) return;
   // A move made with the cursor keys is taken back (#1525).
   if (Schematic *doc = currentSchematic()) {
     if (doc->cancelKeyboardMove()) {

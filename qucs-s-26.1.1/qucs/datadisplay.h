@@ -31,7 +31,7 @@ namespace qucs_s::datadisplay {
  * The toolbar over a schematic's or data display's page, in the room the
  * page leaves above its canvas (Schematic::setMargins()): zoom out, zoom
  * in, all of it in sight, a data display's datasets read again; and on the
- * right, the pen - pressed,
+ * right, a data display's ruler (Schematic::setRulerActive()) and the pen - pressed,
  * a drag on the page draws on it with the pen in hand (its menu: the pen,
  * the highlighter, the eraser, colours, how broad, undo, clear), as in a
  * layout's and a presentation's tab.
@@ -47,6 +47,7 @@ public:
     QToolButton* zoomInButton() const { return a_zoomIn; }
     QToolButton* fitButton() const { return a_fit; }
     QToolButton* reloadButton() const { return a_reload; }
+    QToolButton* rulerButton() const { return a_ruler; }
     /// The pen's menu as the page's drawing is.
     void updatePen();
     /// The buttons as the page is: a data display's, or a schematic's.
@@ -65,6 +66,7 @@ private:
     QToolButton* a_fit = nullptr;
     QToolButton* a_reload = nullptr;
     QWidget* a_reloadGap = nullptr;
+    QToolButton* a_ruler = nullptr;
 };
 
 /// What the pen drew on \a page - its strokes on the page, then on its

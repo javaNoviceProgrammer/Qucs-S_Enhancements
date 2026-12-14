@@ -21,6 +21,9 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+
+#include <algorithm>
+#include <iterator>
 #include <cmath>
 
 using namespace qucs_s::control;
@@ -107,6 +110,27 @@ QJsonObject QucsControl::showSchematic(const QJsonObject& args)
     if (data || !diagrams.isEmpty()) o.insert(QStringLiteral("diagrams"), diagrams);
     o.insert(QStringLiteral("pen"), page->penActive() ? tr("taken up: a drag on the page draws on it (Escape puts it down)")
                                                       : tr("put down: its toolbar's pen takes it up"));
+    // A data display's rulers: each one's diagram, its ends in the axes'
+    // values, and what it says.
+    if (data) {
+        o.insert(QStringLiteral("ruler"), page->rulerActive() ? tr("taken up: a drag in a diagram measures (Escape clears, then puts it down)")
+                                                              : tr("put down: its toolbar's ruler takes it up"));
+        QJsonArray rulers;
+        for (const Schematic::PlotRuler& r : page->plotRulers()) {
+            const Diagram* on = page->plotRulerDiagram(r);
+            if (on == nullptr) continue;
+            const int number = int(std::distance(page->a_DocDiags.cbegin(), std::find(page->a_DocDiags.cbegin(), page->a_DocDiags.cend(), on))) + 1;
+            QJsonObject one{{QStringLiteral("diagram"), number},
+                            {QStringLiteral("from"), QJsonArray{r.x1, r.y1}},
+                            {QStringLiteral("to"), QJsonArray{r.x2, r.y2}},
+                            {QStringLiteral("dx"), r.x2 - r.x1},
+                            {QStringLiteral("dy"), r.y2 - r.y1},
+                            {QStringLiteral("says"), page->plotRulerText(r)}};
+            if (r.right) one.insert(QStringLiteral("y axis"), tr("right"));
+            rulers.append(one);
+        }
+        if (!rulers.isEmpty()) o.insert(QStringLiteral("rulers"), rulers);
+    }
     // What the user drew, read stroke by stroke - what each is, what it
     // marks, its box in the page's coordinates - the latest 40.
     if (!page->penDrawing().isEmpty()) insertDrawings(o, qucs_s::datadisplay::readDrawing(page, false));

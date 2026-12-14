@@ -71,6 +71,7 @@
 #include "qucs.h"
 #include "qucscontrol.h"
 #include "schematic.h"
+#include "datadisplay.h"
 
 using namespace qucs_s::fem;
 
@@ -2093,6 +2094,49 @@ private slots:
         QVERIFY(t != nullptr);
         QCOMPARE(t->dependencies, (QStringList{QStringLiteral("x"), QStringLiteral("time")}));
         QCOMPARE(t->size(), 200 * 31);
+        // Its display: the ruler measures along the cut line, from a
+        // trace's point to another's (their values exactly), said in the
+        // axes' units (mm, degC).
+        app->gotoPage(doc->getDocName());
+        QVERIFY2(!doc->showGraphs(tagOf(doc->model(), "plotgroup1d", "Along the Board"), &why).isEmpty(), qPrintable(why));
+        auto* line = qobject_cast<Schematic*>(app->DocumentTab->currentWidget());
+        QVERIFY(line != nullptr && line->a_DocDiags.size() == 1);
+        QVERIFY(line->pageBar()->rulerButton()->isVisible());
+        line->pageBar()->rulerButton()->click();
+        QVERIFY(line->rulerActive());
+        const Diagram* cut = line->a_DocDiags.front();
+        const Graph* g = cut->Graphs.front();
+        const int n = int(g->count(0));
+        QCOMPARE(n, 200);
+        const auto valueAt = [g, n](int k, int curve) { return std::pair{g->axis(0)->Points[k], g->cPointsY[2 * (curve * n + k)]}; };
+        const auto canvasOf = [line, cut](std::pair<double, double> v) {
+            Schematic::PlotRuler at;
+            at.diagram = cut->serial();
+            at.x1 = at.x2 = v.first;
+            at.y1 = at.y2 = v.second;
+            return line->plotRulerOnCanvas(at).p1();
+        };
+        const auto send = [line](QEvent::Type type, QPointF contents, Qt::MouseButton button, Qt::MouseButtons held) {
+            const QPointF at = contents - QPointF(line->contentsX(), line->contentsY());
+            QMouseEvent e(type, at, line->viewport()->mapToGlobal(at), button, held, Qt::NoModifier);
+            QCoreApplication::sendEvent(line->viewport(), &e);
+        };
+        // (On the last time's curve, the hottest, away from the board's
+        // ends: there every time's is at 20 degC, a hair apart.)
+        const std::pair<double, double> a = valueAt(90, 30), b = valueAt(110, 30);
+        send(QEvent::MouseButtonPress, canvasOf(a), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, (canvasOf(a) + canvasOf(b)) / 2, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseMove, canvasOf(b), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, canvasOf(b), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(line->plotRulers().size(), 1);
+        const Schematic::PlotRuler measured = line->plotRulers().front();
+        QVERIFY2(measured.x1 == a.first && measured.y1 == a.second && measured.x2 == b.first && measured.y2 == b.second,
+                 qPrintable(QStringLiteral("%1, %2 to %3, %4").arg(measured.x1).arg(measured.y1).arg(measured.x2).arg(measured.y2)));
+        const QString says = line->plotRulerText(measured);
+        QVERIFY2(QRegularExpression(QStringLiteral("^Δx [0-9.]+ mm  ·  Δy −?[0-9.]+ degC$")).match(says).hasMatch(), qPrintable(says));
+        line->clearPlotRulers();
+        line->pageBar()->rulerButton()->click();
+        QVERIFY(!line->rulerActive());
     }
 
     // A sweep: each width solved (meshed again), shown one at a time, its
