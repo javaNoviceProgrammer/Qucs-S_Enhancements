@@ -59,6 +59,14 @@ QString withUnit(double value, const QString& unit, int decimals = -1);
 /// "time 1.235 ms · out.Vt 3.012 V".
 QString readout(const Diagram* diagram, const MappedPoint& p);
 
+/// What a ruler on a rectangular diagram says, from (\a x1, \a y1) to
+/// (\a x2, \a y2) of its axes (\a right: y up its right axis): each
+/// difference in the diagram's notation, with the unit its variable tells,
+/// else the one its axis's label ends with in parentheses ("T (K)"; an SI
+/// one prefixed, "4.02 mm", another as it is, "degC"); a
+/// logarithmic axis's ratio too: "Δx 1.235 ms  ·  Δy 20 dB", "Δy 9 V (×10)".
+QString rulerReadout(const Diagram* diagram, double x1, double y1, double x2, double y2, bool right);
+
 /// How long before \a now \a then was: "just now", "5 min ago", "at
 /// 14:05", "on 3 Sep".
 QString age(const QDateTime& then, const QDateTime& now);

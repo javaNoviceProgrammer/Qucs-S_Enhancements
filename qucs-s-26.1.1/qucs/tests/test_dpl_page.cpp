@@ -347,6 +347,195 @@ private slots:
         s->setChanged(false);
         call("close_document", {{"path", file}, {"unsaved", "discard"}});
     }
+
+    // The ruler, right of the pen on a data display's toolbar: a drag in a
+    // diagram measures between two points of its axes, each end on a
+    // trace's point (its values exactly) or line within a few pixels, else
+    // where it is in the plot; Shift across or up; kept in the axes'
+    // values through a zoom; Escape takes it apart; the pen and it one at
+    // a time; show_schematic says the rulers.
+    void theRulerMeasuresInADiagram()
+    {
+        write("r.dat", dataset(41, false));   // y = x², z = -10 x, x 0 to 10
+        const QString file = write("r.dpl", emptyPage("r.dat"));
+        QVERIFY(app->gotoPage(file, false, false));
+        QVERIFY(!call("add_diagram", {{"path", file}, {"traces", QJsonArray{"y"}}, {"width", 960}, {"height", 720}}).value("isError").toBool());
+        Schematic* page = app->currentSchematic();
+        QVERIFY(page != nullptr && page->isDataDisplayPage() && page->a_DocDiags.size() == 1);
+        page->pageBar()->fitButton()->click();
+        Diagram* d = page->a_DocDiags.front();
+        auto* bar = page->pageBar();
+        QToolButton* ruler = bar->rulerButton();
+        QVERIFY(ruler != nullptr && ruler->isVisible() && ruler->isCheckable());
+        QCOMPARE(ruler->objectName(), QStringLiteral("dplRuler"));
+        QVERIFY(ruler->toolTip().startsWith(QStringLiteral("Ruler: drag in a diagram")));
+        // Right of nothing but the pen: just before it.
+        QVERIFY(ruler->geometry().right() < bar->penButton()->geometry().left());
+        QVERIFY(bar->penButton()->geometry().left() - ruler->geometry().right() < 8);
+
+        // Where values are on the canvas, and events at contents points.
+        const auto canvasOf = [page, d](double x, double y) {
+            Schematic::PlotRuler at;
+            at.diagram = d->serial();
+            at.x1 = at.x2 = x;
+            at.y1 = at.y2 = y;
+            return page->plotRulerOnCanvas(at).p1();
+        };
+        const auto send = [page](QEvent::Type type, QPointF contents, Qt::MouseButton button, Qt::MouseButtons held, Qt::KeyboardModifiers keys) {
+            const QPointF at = contents - QPointF(page->contentsX(), page->contentsY());
+            QMouseEvent e(type, at, page->viewport()->mapToGlobal(at), button, held, keys);
+            QCoreApplication::sendEvent(page->viewport(), &e);
+        };
+        const auto drag = [&send](QPointF a, QPointF b, Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton, keys);
+            for (int i = 1; i <= 4; ++i) send(QEvent::MouseMove, a + (b - a) * i / 4.0, Qt::NoButton, Qt::LeftButton, keys);
+            send(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton, keys);
+        };
+        const auto said = [](const Schematic::PlotRuler& r) {
+            return QStringLiteral("%1, %2 to %3, %4").arg(r.x1).arg(r.y1).arg(r.x2).arg(r.y2);
+        };
+        const auto rulers = [page] { return page->plotRulers(); };
+
+        ruler->click();
+        QVERIFY(page->rulerActive());
+        QCOMPARE(page->viewport()->cursor().shape(), Qt::CrossCursor);
+        // (A pixel of x and of y here: the points are well apart.)
+        const QPointF perX = canvasOf(1, 0) - canvasOf(0, 0), perY = canvasOf(0, 1) - canvasOf(0, 0);
+        QVERIFY2(perX.x() > 30 && -perY.y() > 2, qPrintable(QStringLiteral("%1 %2").arg(perX.x()).arg(perY.y())));
+
+        // Point to point, each end a few pixels off: the data's values.
+        drag(canvasOf(2, 4) + QPointF(3, -2), canvasOf(6, 36) + QPointF(-2, 3));
+        QCOMPARE(rulers().size(), 1);
+        QVERIFY2(rulers().at(0).x1 == 2 && rulers().at(0).y1 == 4 && rulers().at(0).x2 == 6 && rulers().at(0).y2 == 36, qPrintable(said(rulers().at(0))));
+        QVERIFY(!rulers().at(0).right);
+        QCOMPARE(page->plotRulerText(rulers().at(0)), QStringLiteral("Δx 4  ·  Δy 32"));
+
+        // Shift: across from the first end (it went further across), its x
+        // the point's.
+        drag(canvasOf(2, 4) + QPointF(1, 1), canvasOf(8, 64) + QPointF(2, -1), Qt::ShiftModifier);
+        QCOMPARE(rulers().size(), 2);
+        QVERIFY2(rulers().at(1).x1 == 2 && rulers().at(1).y1 == 4 && rulers().at(1).x2 == 8 && rulers().at(1).y2 == 4, qPrintable(said(rulers().at(1))));
+        // ... and up, to where it was let go (off the trace).
+        drag(canvasOf(5, 25) + QPointF(-1, 1), canvasOf(5.1, 60), Qt::ShiftModifier);
+        QCOMPARE(rulers().size(), 3);
+        QVERIFY2(rulers().at(2).x1 == 5 && rulers().at(2).x2 == 5 && std::abs(rulers().at(2).y2 - 60) < 1.0 / -perY.y(), qPrintable(said(rulers().at(2))));
+
+        // Between two points of the trace, off them both: on its line.
+        const QPointF between = (canvasOf(7, 49) + canvasOf(7.25, 52.5625)) / 2;
+        QVERIFY(QLineF(between, canvasOf(7, 49)).length() > 6.5 && QLineF(between, canvasOf(7.25, 52.5625)).length() > 6.5);
+        const QPointF across = QPointF(-(canvasOf(7.25, 52.5625) - canvasOf(7, 49)).y(), (canvasOf(7.25, 52.5625) - canvasOf(7, 49)).x());
+        const QPointF off = across / QLineF(QPointF(), across).length() * 3.0;
+        drag(canvasOf(9, 10), between + off);
+        QCOMPARE(rulers().size(), 4);
+        QVERIFY2(std::abs(rulers().at(3).x2 - 7.125) < 0.02 && std::abs(rulers().at(3).y2 - 50.78) < 0.2, qPrintable(said(rulers().at(3))));
+        // (Its first end off the trace: where it was, in the plot.)
+        QVERIFY2(std::abs(rulers().at(3).x1 - 9) < 1.0 / perX.x() && std::abs(rulers().at(3).y1 - 10) < 1.0 / -perY.y(), qPrintable(said(rulers().at(3))));
+
+        // Off the plot, below it: nothing measured, nothing selected.
+        drag(canvasOf(5, d->yAxis.low) + QPointF(0, 40), canvasOf(6, d->yAxis.low) + QPointF(0, 40));
+        QCOMPARE(rulers().size(), 4);
+        QVERIFY(!d->isSelected);
+        // A click alone: nothing.
+        drag(canvasOf(3, 60), canvasOf(3, 60));
+        QCOMPARE(rulers().size(), 4);
+        // The labels apart.
+        QList<QRectF> labels = page->plotRulerLabels();
+        QCOMPARE(labels.size(), 4);
+        for (int i = 0; i < labels.size(); ++i)
+            for (int j = 0; j < i; ++j) QVERIFY2(!labels.at(i).intersects(labels.at(j)), qPrintable(QStringLiteral("%1 over %2").arg(i).arg(j)));
+
+        // Drawn: the first ruler's label where nothing else is.
+        page->viewport()->repaint();
+        QImage with = page->viewport()->grab().toImage();
+        const QString pictures = qEnvironmentVariable("QUCS_DPL_PICTURES");
+        if (!pictures.isEmpty()) {
+            QDir().mkpath(pictures);
+            with.save(pictures + QStringLiteral("/dpl-ruler.png"));
+        }
+
+        // Kept in the axes' values: a zoom moves them with the diagram.
+        const QList<Schematic::PlotRuler> before = rulers();
+        const QLineF first = page->plotRulerOnCanvas(before.at(0));
+        bar->zoomInButton()->click();
+        QCOMPARE(rulers().size(), before.size());
+        QVERIFY2(rulers().at(0).x1 == 2 && rulers().at(0).y2 == 36, qPrintable(said(rulers().at(0))));
+        QVERIFY(QLineF(page->plotRulerOnCanvas(rulers().at(0)).p1(), first.p1()).length() > 10);
+        bar->fitButton()->click();
+
+        // show_schematic says them.
+        QJsonObject r = call("show_schematic", {{"path", file}});
+        const QJsonObject shown = QJsonDocument::fromJson(r.value("content").toArray().at(0).toObject().value("text").toString().toUtf8()).object();
+        QVERIFY2(shown.value("ruler").toString().startsWith(QStringLiteral("taken up")), qPrintable(QJsonDocument(shown).toJson()));
+        const QJsonArray told = shown.value("rulers").toArray();
+        QCOMPARE(told.size(), 4);
+        QCOMPARE(told.at(0).toObject().value("diagram").toInt(), 1);
+        QCOMPARE(told.at(0).toObject().value("dx").toDouble(), 4.0);
+        QCOMPARE(told.at(0).toObject().value("dy").toDouble(), 32.0);
+        QCOMPARE(told.at(0).toObject().value("says").toString(), page->plotRulerText(rulers().at(0)));
+
+        // Escape: the one being drawn taken away...
+        send(QEvent::MouseButtonPress, canvasOf(1, 1), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        send(QEvent::MouseMove, canvasOf(4, 16), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QVERIFY(page->measuring());
+        QCOMPARE(rulers().size(), 5);
+        app->slotEscape();
+        QVERIFY(!page->measuring());
+        QCOMPARE(rulers().size(), 4);
+        send(QEvent::MouseButtonRelease, canvasOf(4, 16), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCOMPARE(rulers().size(), 4);
+        // ... then the rulers, drawn no more ...
+        app->slotEscape();
+        QVERIFY(rulers().isEmpty() && page->rulerActive());
+        page->viewport()->repaint();
+        const QImage without = page->viewport()->grab().toImage();
+        int changed = 0;
+        const QRect label = labels.at(0).toAlignedRect().intersected(without.rect());
+        for (int y = label.top(); y <= label.bottom(); ++y)
+            for (int x = label.left(); x <= label.right(); ++x) changed += with.pixel(x, y) != without.pixel(x, y);
+        QVERIFY2(changed > 30, qPrintable(QString::number(changed)));
+        // ... then the ruler put down.
+        app->slotEscape();
+        QVERIFY(!page->rulerActive() && !ruler->isChecked());
+        QCOMPARE(page->viewport()->cursor().shape(), Qt::ArrowCursor);
+
+        // The pen and the ruler one at a time.
+        ruler->click();
+        bar->penButton()->click();
+        QVERIFY(page->penActive() && !page->rulerActive() && !ruler->isChecked());
+        ruler->click();
+        QVERIFY(page->rulerActive() && !page->penActive() && !bar->penButton()->isChecked());
+
+        // A log axis: its ratio said too; a ruler added kept as given.
+        Schematic::PlotRuler given;
+        given.diagram = d->serial();
+        given.x1 = 1;
+        given.y1 = 1;
+        given.x2 = 3;
+        given.y2 = 9;
+        page->addPlotRuler(given);
+        d->yAxis.log = true;
+        QCOMPARE(page->plotRulerText(rulers().at(0)), QStringLiteral("Δx 2  ·  Δy 8 (×9)"));
+        d->yAxis.log = false;
+        // The same one again: its label moved down past the first's.
+        page->addPlotRuler(given);
+        labels = page->plotRulerLabels();
+        QCOMPARE(labels.size(), 2);
+        QVERIFY(!labels.at(0).isEmpty() && !labels.at(0).intersects(labels.at(1)) && labels.at(1).top() >= labels.at(0).bottom());
+        page->clearPlotRulers();
+        ruler->click();
+        QVERIFY(!page->rulerActive());
+        page->setChanged(false);
+        call("close_document", {{"path", file}, {"unsaved", "discard"}});
+
+        // A schematic's page: no ruler.
+        const QString sch = write("plain.sch", "<Qucs Schematic " PACKAGE_VERSION ">\n<Properties>\n</Properties>\n<Symbol>\n</Symbol>\n"
+                                               "<Components>\n</Components>\n<Wires>\n</Wires>\n<Diagrams>\n</Diagrams>\n<Paintings>\n</Paintings>\n");
+        QVERIFY(app->gotoPage(sch, false, false));
+        Schematic* plain = app->currentSchematic();
+        QVERIFY(plain != nullptr && !plain->isDataDisplayPage());
+        QVERIFY(!plain->pageBar()->rulerButton()->isVisible());
+        call("close_document", {{"path", sch}, {"unsaved", "discard"}});
+    }
 };
 
 QTEST_MAIN(TestDplPage)

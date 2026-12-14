@@ -50,7 +50,7 @@ namespace {
 class Glyph : public QIconEngine
 {
 public:
-    enum Kind { Minus, Plus, Fit, Reload };
+    enum Kind { Minus, Plus, Fit, Reload, Ruler };
     explicit Glyph(Kind kind) : a_kind(kind) {}
     QIconEngine* clone() const override { return new Glyph(a_kind); }
     void paint(QPainter* p, const QRect& rect, QIcon::Mode mode, QIcon::State) override
@@ -92,6 +92,16 @@ public:
             p->drawPolygon(QPolygonF{QPointF(11, 3.5), QPointF(7.4, 0.8), QPointF(7.4, 6.2)});
             break;
         }
+        case Ruler:
+            // A slanted rule with end stops and three ticks, as a layout's.
+            p->drawLine(QPointF(2, 12), QPointF(12, 2));
+            p->drawLine(QPointF(2, 12), QPointF(4, 14));
+            p->drawLine(QPointF(12, 2), QPointF(14, 4));
+            for (qreal t : {0.3, 0.5, 0.7}) {
+                const QPointF at(2 + 10 * t, 12 - 10 * t);
+                p->drawLine(at, at + QPointF(1.5, 1.5));
+            }
+            break;
         }
         p->restore();
     }
@@ -138,6 +148,11 @@ Bar::Bar(Schematic* page) : QWidget(page), a_page(page)
     a_reload = toolButton(this, Glyph::Reload, tr("Read the page's simulation data again (its datasets changed on disk)"), "dplReload");
     a_reloadGap = new QWidget(this);
     a_reloadGap->setFixedWidth(12);
+    a_ruler = toolButton(this, Glyph::Ruler,
+                         tr("Ruler: drag in a diagram to measure between two points of its axes, snapped to a trace's points and lines "
+                            "(Shift: across or up only; Escape clears)"),
+                         "dplRuler");
+    a_ruler->setCheckable(true);
     a_pen = new markup::PenButton(tr("Page"), this);
     a_pen->setObjectName(QStringLiteral("dplPen"));
     a_pen->setProperty("dplTool", true);
@@ -147,6 +162,7 @@ Bar::Bar(Schematic* page) : QWidget(page), a_page(page)
     bar->addWidget(a_reloadGap);
     bar->addWidget(a_reload);
     bar->addStretch(1);
+    bar->addWidget(a_ruler);
     bar->addWidget(a_pen);
 
     connect(a_zoomOut, &QToolButton::clicked, this, [this] {
@@ -175,6 +191,15 @@ Bar::Bar(Schematic* page) : QWidget(page), a_page(page)
         const QSignalBlocker block(a_pen);
         a_pen->setChecked(on);
     });
+    // The ruler taken up and put down (a data display's), the pen with it.
+    connect(a_ruler, &QToolButton::toggled, this, [this](bool on) {
+        a_page->setRulerActive(on);
+        a_page->setFocus();
+    });
+    connect(a_page, &Schematic::rulerActiveChanged, this, [this](bool on) {
+        const QSignalBlocker block(a_ruler);
+        a_ruler->setChecked(on);
+    });
     a_pen->setColorChooser([this](const QColor& now) {
         const QucsDoc::InADialog inADialog(a_page);   // (not freed under its own dialog)
         return QColorDialog::getColor(now, this, tr("The Pen's Colour"));
@@ -201,6 +226,8 @@ void Bar::updateKind()
     const bool data = a_page->isDataDisplayPage();
     a_reload->setVisible(data);
     a_reloadGap->setVisible(data);
+    a_ruler->setVisible(data);
+    if (!data) a_page->setRulerActive(false);
 }
 
 void Bar::restyle()
