@@ -1387,6 +1387,8 @@ Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers 
         q = p;
         snapped = true;
     };
+    // (Snapped to the Cut's outline.)
+    bool onCut = false;
     // A corner first.
     for (const Vec3& corner : a_snapCorners) {
         const double d = QLineF(pixelAt(corner), pixel).length();
@@ -1394,7 +1396,7 @@ Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers 
     }
     // Else a point of an edge (the part of it the Cut keeps).
     if (!snapped) {
-        const auto segment = [&](Vec3 a, Vec3 e) {
+        const auto segment = [&](Vec3 a, Vec3 e, bool ofCut) {
             if (clipping) {
                 const double ca = coordOf(a, a_clipAxis), ce = coordOf(e, a_clipAxis);
                 if (ca > cut && ce > cut) return;
@@ -1411,21 +1413,37 @@ Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers 
             // (Its point there: in perspective, as the screen weighs it.)
             const double s = c.eye > 0 ? u * pe.w / ((1 - u) * pa.w + u * pe.w) : u;
             const Vec3 p = a + (e - a) * s;
-            if (nearer(d, p) && (axis >= 0 || shows(p))) take(d, p);
+            if (nearer(d, p) && (axis >= 0 || shows(p))) {
+                take(d, p);
+                onCut = ofCut;
+            }
         };
         for (const std::vector<Vec3>& line : a_snapEdges)
-            for (std::size_t i = 0; i + 1 < line.size(); ++i) segment(line[i], line[i + 1]);
-        for (const auto& o : a_look.outline) segment(o[0], o[1]);
-        for (const auto& o : a_scene.outlines) segment(o[0], o[1]);
+            for (std::size_t i = 0; i + 1 < line.size(); ++i) segment(line[i], line[i + 1], false);
+        for (const auto& o : a_look.outline) segment(o[0], o[1], true);
+        for (const auto& o : a_scene.outlines) segment(o[0], o[1], false);
     }
+    // Whether the pointer is on the Cut's face: inside its outline on the
+    // screen (a ray to the right crossing it an odd number of times).
+    const auto insideCut = [&] {
+        bool inside = false;
+        for (const auto& o : a_look.outline) {
+            const QPointF a = pixelAt(o[0]), e = pixelAt(o[1]);
+            if ((a.y() > pixel.y()) != (e.y() > pixel.y()) && pixel.x() < a.x() + (e.x() - a.x()) * (pixel.y() - a.y()) / (e.y() - a.y()))
+                inside = !inside;
+        }
+        return inside;
+    };
     if (axis >= 0) {
         // In the screen's plane: its start's - the Cut's face where it
-        // shows, else the face under it, else the corner or edge it is
-        // snapped to, else the centre's.
+        // starts on it (snapped to its outline, or inside it), else the
+        // face under it, else the corner or edge it is snapped to, else the
+        // centre's. (Beside the Cut's face, a face below it is its own
+        // depth, as without the Cut.)
         double plane = 0;
         const double d = depthAt(pixel);
         if (start) plane = coordOf(*start, axis);
-        else if (!a_look.outline.empty()) plane = clipValue();
+        else if (!a_look.outline.empty() && (onCut || insideCut())) plane = clipValue();
         else if (!std::isnan(d)) plane = coordOf(onModel(pixel, d), axis);
         else if (snapped) plane = coordOf(q, axis);
         else plane = coordOf(a_center, axis);
