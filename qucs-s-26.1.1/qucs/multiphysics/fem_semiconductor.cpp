@@ -5188,6 +5188,8 @@ bool SemiconductorProblem::newton(Eigen::VectorXd& x, double mass, const std::ve
     Eigen::VectorXd F;
     std::vector<Eigen::Triplet<double>> trip;
     SparseLu<double> lu;
+    // (Its Jacobians, of one pattern, factorized at each Newton step.)
+    lu.setFactorizedOften(true);
     bool analyzed = false;
     int crawling = 0;   // steps in a row damped to less than 2 %
     int fading = 0;     // steps in a row the photons cut to a twentieth above threshold
@@ -5498,6 +5500,7 @@ bool SemiconductorProblem::equilibriumPoisson(Eigen::VectorXd& x, double fermi, 
             x(a_iV[std::size_t(i)]) = a_bcV[std::size_t(i)];
         }
     SparseLu<double> lu;
+    lu.setFactorizedOften(true);
     bool analyzed = false;
     for (int it = 0; it < 200; ++it) {
         if (cancelled()) {
@@ -5603,6 +5606,8 @@ void SemiconductorProblem::quasiStatic(const Eigen::VectorXd& x, double fermi, c
     equilibriumSystem(x, fermi, local, vIndex, fixed, false, Fv, J);
     equilibriumSystem(x, fermi, local, vIndex, fixed, true, Fv, full);
     SparseLu<double> lu;
+    // (Of one pattern at each point of a sweep: its analysis kept.)
+    lu.setFactorizedOften(true);
     lu.compute(J);
     if (lu.info() != Eigen::Success) return;
     // Each gate at 1 V more, the other contacts held: each gate's charge.
@@ -7197,6 +7202,9 @@ bool SemiconductorProblem::smallSignalSlice(const Eigen::VectorXd& x, double fre
         for (Eigen::SparseMatrix<cd>::InnerIterator itr(A, k); itr; ++itr) itr.valueRef() /= rowMax(itr.row());
     A.makeCompressed();
     SparseLu<cd> lu;
+    // (Of one pattern at each frequency and bias of a sweep: its analysis
+    // kept - a C-V sweep's 51 LUs 2.3 s, Eigen's.)
+    lu.setFactorizedOften(true);
     lu.analyzePattern(A);
     lu.factorize(A);
     if (lu.info() != Eigen::Success) {
@@ -7410,6 +7418,7 @@ bool SemiconductorProblem::smallSignalSlice(const Eigen::VectorXd& x, double fre
     Eigen::SparseMatrix<cd> At = A.transpose();
     At.makeCompressed();
     SparseLu<cd> lut;
+    lut.setFactorizedOften(true);
     lut.analyzePattern(At);
     lut.factorize(At);
     if (lut.info() != Eigen::Success) {

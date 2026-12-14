@@ -218,6 +218,21 @@ private slots:
             lu.compute(grid<double>(40));
             QVERIFY(!lu.accelerated());
         }
+        // One factorized many times with its pattern (a Newton's): from
+        // 1000 unknowns - not one of many at once, Eigen's side by side.
+        QCOMPARE(acceleratedFromOften(), 1000);
+        for (const int m : {20, 30})   // (800 and 1800 unknowns)
+            for (const bool atOnce : {false, true}) {
+                SparseLu<double> lu;
+                lu.setFactorizedOften(true);
+                lu.setManyAtOnce(atOnce);
+                const auto a = grid<double>(m);
+                lu.compute(a);
+                QCOMPARE(lu.info(), Eigen::Success);
+                QCOMPARE(lu.accelerated(), acceleratedLu() && a.rows() >= 1000 && !atOnce);
+                const Eigen::VectorXd b = Eigen::VectorXd::Random(a.rows());
+                QVERIFY(residual(a, lu.solve(b), b) < 1e-12);
+            }
         for (const char* from : {"0", "100000", "eigen"}) {
             init();
             if (QByteArray(from) == "eigen") {
