@@ -268,7 +268,9 @@ private:
     /// as a force on the edge alone Newton's method ran away.) A ramp
     /// across a layer is taken; a flow along the step loses nothing - said
     /// where what is not taken, ρ/2 |1/εa² - 1/εb²| (u·n)², passes a
-    /// thousandth of the flow's range of pressures.
+    /// hundredth of the flow's range of pressures (at a thousandth a step
+    /// of 0.5 to 0.5005 was said, its result 0.4 % off - within a mesh's
+    /// own error). An open domain is a step to 1.
     void stepsCrossed() const;
     mutable std::atomic<int> a_porousOut{0};   // the first porous matrix's value out of its range met in assembly: its domain * 8 + Porous::Out
     std::vector<std::array<Expression, 3>> a_init;   // by domain: u0, v0, p0
@@ -1899,7 +1901,7 @@ void FlowProblem::stepsCrossed() const
             worst = &st;
         }
     }
-    if (!worst || !(most > 1e-3 * (pmax - pmin))) return;
+    if (!worst || !(most > 1e-2 * (pmax - pmin))) return;
     const QString said = tr("Warning: %1: its porosity steps from %2 to %3 between two domains and the flow crosses it - its pores' speed "
                             "jumps there, and its inertia across the step (ρ (u/εp)²/2) is not taken: make it a ramp across a layer "
                             "to take it, or turn the flow's inertia off")
