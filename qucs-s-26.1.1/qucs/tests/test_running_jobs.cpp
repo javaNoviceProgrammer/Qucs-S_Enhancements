@@ -1162,7 +1162,7 @@ private slots:
         app->showDocument(closedDoc);
         auto* timer = new QTimer(this);
         timer->setInterval(50);
-        connect(timer, &QTimer::timeout, this, [this, timer, folder] {
+        connect(timer, &QTimer::timeout, this, [timer, folder] {
             auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
             if (box == nullptr || !box->isVisible()) return;
             timer->stop();
