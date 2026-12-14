@@ -25,6 +25,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -153,6 +154,9 @@ private slots:
         QucsSettings.font = QApplication::font();
         QucsSettings.appFont = QApplication::font();
         QucsSettings.textFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        // And main()'s large font size: left at 0, each simulation box drawn
+        // asked QFont for a pixel size of 0, with a warning each time.
+        QucsSettings.largeFontSize = 16.0;
         Module::registerModules();
         app = new QucsApp(false);
         QucsMain = app;
@@ -180,6 +184,8 @@ private slots:
 
     void init()
     {
+        // No QFont warning in any function.
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^QFont::")));
         registry().reset();
         answered.clear();
         asked.clear();

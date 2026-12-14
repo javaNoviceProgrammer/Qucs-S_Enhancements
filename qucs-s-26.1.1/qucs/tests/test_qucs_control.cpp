@@ -359,8 +359,8 @@ private slots:
         // - fonts made before the application, with no family and no size,
         // and a size of 0 - the first save of the settings stored them, and
         // every simulation box drawn after it read them back with two
-        // warnings: some 2000 in a whole run, past QtTest's cap, after which
-        // no later function's messages were shown.
+        // warnings: some 18,000 in a whole run, far past QtTest's cap of
+        // 2000 messages, after which no later function's were shown.
         QucsSettings.font = QApplication::font();
         QucsSettings.appFont = QApplication::font();
         QucsSettings.textFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
