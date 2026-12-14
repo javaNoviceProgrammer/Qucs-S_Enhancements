@@ -945,6 +945,85 @@ private slots:
         call("close_document", {{"path", file}, {"unsaved", "discard"}});
     }
 
+    /// Two ruled diagrams saved alike: an undo keeps each ruler on its own
+    /// - one's search anywhere takes not the other's in its place.
+    void theRulersOnDiagramsSavedAlike()
+    {
+        const unsigned keep = QucsSettings.maxUndo;
+        QucsSettings.maxUndo = 20;
+        const auto restore = qScopeGuard([keep] { QucsSettings.maxUndo = keep; });
+        write("a.dat", dataset(41, false));
+        const QString file = write("a.dpl", emptyPage("a.dat"));
+        QVERIFY(app->gotoPage(file, false, false));
+        for (int x : {50, 550}) {
+            const QJsonObject r = call("add_diagram", {{"path", file}, {"traces", QJsonArray{"y"}}, {"x", x}, {"y", 450}, {"width", 400}, {"height", 300}});
+            QVERIFY2(!r.value("isError").toBool(), qPrintable(QJsonDocument(r).toJson()));
+        }
+        Schematic* page = app->currentSchematic();
+        QVERIFY(page != nullptr && page->a_DocDiags.size() == 2);
+        const auto first = [&page] { return page->a_DocDiags.front(); };
+        const auto second = [&page] { return page->a_DocDiags.back(); };
+        Schematic::PlotRuler on1, on2;
+        on1.x1 = 1;
+        on1.y1 = 1;
+        on1.x2 = 2;
+        on1.y2 = 4;
+        on2.x1 = 3;
+        on2.y1 = 5;
+        on2.x2 = 4;
+        on2.y2 = 7;
+        const auto put = [&] {
+            page->clearPlotRulers();
+            on1.diagram = first()->serial();
+            on2.diagram = second()->serial();
+            page->addPlotRuler(on1);
+            page->addPlotRuler(on2);
+        };
+        // (Ruler \a i on \a on, with its values as put.)
+        const auto on = [&page](int i, Diagram* d, const Schematic::PlotRuler& was) {
+            const Schematic::PlotRuler& one = page->plotRulers().at(i);
+            return page->plotRulerDiagram(one) == d && one.x1 == was.x1 && one.y2 == was.y2;
+        };
+        const auto said = [&page] {
+            QStringList out;
+            for (const Schematic::PlotRuler& r : page->plotRulers()) {
+                const Diagram* d = page->plotRulerDiagram(r);
+                out << QStringLiteral("%1,%2 on %3").arg(r.x1).arg(r.y1).arg(d ? QString::number(d->cx) : QStringLiteral("none"));
+            }
+            return out.join(QStringLiteral("; "));
+        };
+
+        // The first moved onto the second (saved alike), undone, redone:
+        // each ruler on its own.
+        put();
+        first()->cx = second()->cx;
+        page->setChanged(true, true);
+        QCOMPARE(first()->save(), second()->save());
+        put();
+        QVERIFY(page->undo());
+        QCOMPARE(first()->cx, 50);
+        QVERIFY2(page->plotRulers().size() == 2 && on(0, first(), on1) && on(1, second(), on2), qPrintable(said()));
+        QVERIFY(page->redo());
+        QCOMPARE(first()->cx, 550);
+        QVERIFY2(page->plotRulers().size() == 2 && on(0, first(), on1) && on(1, second(), on2), qPrintable(said()));
+        QVERIFY(page->undo());
+
+        // Back to where the first is saved as the second was, the second
+        // elsewhere: the second's ruler on the first (its text), the first's
+        // place taken - its ruler dropped, not put there too.
+        first()->cx = 550;
+        second()->cx = 900;
+        const QString shifted = page->snapshot();
+        first()->cx = 50;
+        second()->cx = 550;
+        page->restore(page->snapshot());
+        put();
+        page->restore(shifted);
+        QVERIFY2(page->plotRulers().size() == 1 && on(0, first(), on2), qPrintable(said()));
+        page->setChanged(false);
+        call("close_document", {{"path", file}, {"unsaved", "discard"}});
+    }
+
 };
 
 QTEST_MAIN(TestDplPage)

@@ -1743,9 +1743,14 @@ bool Schematic::rebuild(QString *s)
       taken[k] = true;
       to[w] = now[k]->serial();
     };
+    // (Each pass for every ruler before the next: one's search anywhere
+    // takes no diagram another finds in its own place - two saved alike.)
     for (std::size_t w = 0; w < rulersOn.size(); ++w) {
       const RulersOn& was = rulersOn[w];
       if (was.index < now.size() && !taken[was.index] && texts[was.index] == was.text) take(w, was.index);
+    }
+    for (std::size_t w = 0; w < rulersOn.size(); ++w) {
+      const RulersOn& was = rulersOn[w];
       for (std::size_t k = 0; k < now.size() && to[w] == 0; ++k)
         if (!taken[k] && texts[k] == was.text) take(w, k);
     }

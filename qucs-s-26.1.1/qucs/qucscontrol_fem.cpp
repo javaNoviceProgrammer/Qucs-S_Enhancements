@@ -42,6 +42,7 @@
 #include <QRegularExpression>
 #include <QUndoStack>
 #include <cmath>
+#include <limits>
 #include <map>
 
 using namespace qucs_s::control;
@@ -3493,8 +3494,8 @@ QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& 
                                        .arg(r.from.x)
                                        .arg(r.from.y)
                                        .arg(r.from.z));
-            if (!(length > 0)) return errorResult(tr("'rulers': a ruler's two ends are too close to measure."));
             if (!std::isfinite(length)) return errorResult(tr("'rulers': a ruler's two ends are too far apart to measure."));
+            if (!(length >= std::numeric_limits<double>::min())) return errorResult(tr("'rulers': a ruler's two ends are too close to measure."));
         }
     }
     if (!newRulers.isEmpty() && !doc->geometry().topology)
