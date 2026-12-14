@@ -5711,6 +5711,103 @@ private slots:
         doc->setDocChanged(false);
     }
 
+    /// The ruler on a 3D plot group's slice: face-on, on its plane, snapped
+    /// to its domains' borders - a core's width across it -; turned, to
+    /// them where they show.
+    void theRulerMeasuresOnASlice()
+    {
+        // The heated block with a core in it (a cylinder of radius 0.3 mm
+        // about 1, 0.5, as tall): a domain of its own.
+        std::optional<Model> m = Model::fromJson(QJsonDocument(heatedBlock()).toJson());
+        QVERIFY(m);
+        FNode core = m->make(QStringLiteral("cylinder"));
+        core.label = QStringLiteral("core");
+        core.props.insert(QStringLiteral("center"), QJsonArray{QStringLiteral("1"), QStringLiteral("0.5")});
+        core.props.insert(QStringLiteral("radius"), QStringLiteral("0.3"));
+        core.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+        core.props.insert(QStringLiteral("height"), QStringLiteral("0.5"));
+        m->add(m->geometry().tag, core);
+        Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
+        doc->setModel(*m, QStringLiteral("a core"));
+        doc->compute();
+        QVERIFY(doc->waitForIdle(300000));
+        QVERIFY2(doc->solution() && !doc->solutionStale(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        QCOMPARE(int(doc->geometry().topology->domains.size()), 2);
+        // A slice across x at 1.15, alone: the core's border on it at
+        // y = 0.5 ± 0.26.
+        QJsonArray slices;
+        slices.append(QJsonObject{{QStringLiteral("x"), 1.15}});
+        const QJsonObject r = call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("expression"), QStringLiteral("ht.T")},
+                                                                {QStringLiteral("slices"), slices}, {QStringLiteral("surface"), false}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(doc->show(), Multiphysics3DDoc::Show::Plot);
+        View3D* view = doc->view();
+        if (qEnvironmentVariable("QT_SCALE_FACTOR") == QLatin1String("2")) QCOMPARE(view->devicePixelRatioF(), 2.0);
+        QVERIFY(!view->scene().outlines.empty());
+        const double at = 1.15, half = std::sqrt(0.09 - 0.15 * 0.15);
+        // (Its borders drawn while the ruler is up: a line on the slice's
+        // plane through the core, none before.)
+        const auto bordersDrawn = [view, at] {
+            int n = 0;
+            for (const View3D::Line& l : view->scene().lines)
+                n += l.id < 0 && std::abs(l.a.x - at) < 1e-9 && std::abs(l.b.x - at) < 1e-9 && std::abs(l.a.y - 0.5) < 0.29 && std::abs(l.b.y - 0.5) < 0.29;
+            return n;
+        };
+        QCOMPARE(bordersDrawn(), 0);
+        const auto send = [view](QEvent::Type type, QPointF pixel, Qt::MouseButton button, Qt::MouseButtons held, Qt::KeyboardModifiers keys) {
+            QMouseEvent e(type, pixel, view->mapToGlobal(pixel), button, held, keys);
+            QCoreApplication::sendEvent(view, &e);
+        };
+        const auto drag = [&send](QPointF a, QPointF b, Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton, keys);
+            for (int i = 1; i <= 4; ++i) send(QEvent::MouseMove, a + (b - a) * i / 4.0, Qt::NoButton, Qt::LeftButton, keys);
+            send(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton, keys);
+        };
+        const auto near = [view](double x, double y, double z, double dx = 0, double dy = 0) {
+            return view->pixelOf(Vec3{x, y, z}) + QPointF(dx, dy);
+        };
+        const auto said = [](const View3D::Ruler& r) {
+            return QStringLiteral("%1, %2, %3 to %4, %5, %6").arg(r.from.x).arg(r.from.y).arg(r.from.z).arg(r.to.x).arg(r.to.y).arg(r.to.z);
+        };
+        doc->rulerButton()->click();
+        QVERIFY(view->rulerActive());
+        QVERIFY(bordersDrawn() > 0);
+
+        // Face-on, from the side: on the slice's plane, across the core from
+        // border to border - and from two pixels nearer, the same points.
+        view->viewFrom(View3D::Preset::Side);
+        QCOMPARE(view->planeAxis(), 0);
+        drag(near(at, 0.5 + half, 0.25, -4, 0), near(at, 0.5 - half, 0.25, 4, 1), Qt::ShiftModifier);
+        QCOMPARE(view->rulers().size(), 1);
+        const View3D::Ruler across = view->rulers().last();
+        QVERIFY2(std::abs(across.from.x - at) < 1e-5 && across.to.x == across.from.x && across.to.z == across.from.z, qPrintable(said(across)));
+        QVERIFY2(std::abs(across.from.y - (0.5 + half)) < 0.03 && std::abs(across.to.y - (0.5 - half)) < 0.03, qPrintable(said(across)));
+        drag(near(at, 0.5 + half, 0.25, -2, 0), near(at, 0.5 - half, 0.25, 2, 1), Qt::ShiftModifier);
+        const View3D::Ruler again = view->rulers().last();
+        QVERIFY2(std::abs(again.from.y - across.from.y) < 1e-9 && std::abs(again.to.y - across.to.y) < 1e-9, qPrintable(said(again) + " / " + said(across)));
+        const QString pictures = qEnvironmentVariable("QUCS_MP3_PICTURES");
+        if (!pictures.isEmpty()) {
+            QDir().mkpath(pictures);
+            view->picture().save(pictures + QStringLiteral("/ruler-slice-side.png"));
+        }
+        view->clearRulers();
+
+        // Turned: a border where it shows, on the slice's plane exactly.
+        view->viewFrom(View3D::Preset::Iso);
+        drag(near(at, 0, 0.25, 0, 0), near(at, 0.5 - half, 0.25, 4, 0));
+        View3D::Ruler r1 = view->rulers().last();
+        drag(near(at, 0, 0.25, 0, 0), near(at, 0.5 - half, 0.25, 2, -1));
+        View3D::Ruler r2 = view->rulers().last();
+        QVERIFY2(std::abs(r1.to.x - at) < 1e-9 && std::abs(r2.to.x - at) < 1e-9 && std::abs(r1.to.y - r2.to.y) < 1e-9, qPrintable(said(r1) + " / " + said(r2)));
+        QVERIFY2(std::abs(std::hypot(r1.to.x - 1, r1.to.y - 0.5) - 0.3) < 0.03, qPrintable(said(r1)));
+        if (!pictures.isEmpty()) view->picture().save(pictures + QStringLiteral("/ruler-slice-iso.png"));
+        // Put down, its borders no longer drawn.
+        doc->rulerButton()->click();
+        QVERIFY(!view->rulerActive());
+        QCOMPARE(bordersDrawn(), 0);
+        doc->setDocChanged(false);
+    }
+
     void theView()
     {
         {

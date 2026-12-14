@@ -600,7 +600,7 @@ void Multiphysics3DDoc::buildUi()
     a_rulerButton = new QToolButton(viewBar);
     a_rulerButton->setIcon(LayoutDoc::toolIcon(LayoutDoc::ToolIcon::Ruler));
     a_rulerButton->setToolTip(tr("Ruler: drag to measure - from the top, the front or the side in the screen's plane, turned between points "
-                                 "of the model -, snapped to corners and edges (Shift: along x, y or z; Escape clears)"));
+                                 "of the model -, snapped to corners and edges and to a slice's borders (Shift: along x, y or z; Escape clears)"));
     a_rulerButton->setAccessibleName(tr("Ruler"));
     a_rulerButton->setObjectName(QStringLiteral("mp3Ruler"));
     LayoutDoc::makeToolButton(a_rulerButton);
@@ -666,6 +666,8 @@ void Multiphysics3DDoc::buildUi()
     connect(a_view, &View3D::rulerActiveChanged, this, [this](bool on) {
         const QSignalBlocker block(a_rulerButton);
         a_rulerButton->setChecked(on);
+        // (A plot group's slices: their borders drawn while it is up.)
+        if (a_show == Show::Plot) updateScene();
     });
     // Below it the messages, and the derived values' table beside them once
     // one is evaluated.
@@ -2312,6 +2314,48 @@ double faceQuality(const Mesh3& m, const Mesh3::Face& f)
     return sum > 0 ? 4 * std::sqrt(3.0) * area / sum : 0;
 }
 
+/// A slice's outline, as drawn (\a corners, each triangle's, \a domains its
+/// domain): the edges of its triangles no other has, and those between
+/// two of different domains - its domains' borders. (Corners matched to a
+/// billionth of \a size: a prism's cut and its neighbour's meet there.)
+std::vector<std::array<Vec3, 2>> sliceOutline(const std::vector<std::array<Vec3, 3>>& corners, const std::vector<int>& domains, double size)
+{
+    const double grain = 1e-9 * std::max(size, 1e-300);
+    struct Key {
+        long long a[6];
+        bool operator<(const Key& o) const { return std::lexicographical_compare(a, a + 6, o.a, o.a + 6); }
+    };
+    const auto keyOf = [grain](const Vec3& p, const Vec3& q) {
+        long long u[3] = {std::llround(p.x / grain), std::llround(p.y / grain), std::llround(p.z / grain)};
+        long long v[3] = {std::llround(q.x / grain), std::llround(q.y / grain), std::llround(q.z / grain)};
+        if (std::lexicographical_compare(v, v + 3, u, u + 3)) std::swap(u, v);
+        return Key{{u[0], u[1], u[2], v[0], v[1], v[2]}};
+    };
+    struct Seen {
+        std::array<Vec3, 2> edge;
+        int domain = -1, count = 0;
+        bool border = false;
+    };
+    std::map<Key, Seen> edges;
+    for (std::size_t i = 0; i < corners.size(); ++i)
+        for (int k = 0; k < 3; ++k) {
+            const Vec3& p = corners[i][std::size_t(k)];
+            const Vec3& q = corners[i][std::size_t((k + 1) % 3)];
+            Seen& e = edges[keyOf(p, q)];
+            if (e.count == 0) {
+                e.edge = {p, q};
+                e.domain = domains[i];
+            } else if (e.domain != domains[i]) {
+                e.border = true;
+            }
+            ++e.count;
+        }
+    std::vector<std::array<Vec3, 2>> out;
+    for (const auto& [key, e] : edges)
+        if (e.count == 1 || e.border) out.push_back(e.edge);
+    return out;
+}
+
 } // namespace
 
 void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3D::Scene& scene, View3D::Legend& legend, int* clipAxis,
@@ -2737,12 +2781,19 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
             std::vector<double> on;
             for (const SliceTriangle& st : cut) on.insert(on.end(), st.value.begin(), st.value.end());
             std::tie(lo, hi) = rangeOf(p, unit, on);
+            std::vector<std::array<Vec3, 3>> drawn;
+            std::vector<int> domains;
             for (const SliceTriangle& st : cut) {
                 View3D::Triangle c{movedTriangle(st), QColor(), -1};
                 c.shaded = true;
                 c.colors = {colourIn(table, lo, hi, st.value[0]), colourIn(table, lo, hi, st.value[1]), colourIn(table, lo, hi, st.value[2])};
+                drawn.push_back(c.p);
+                domains.push_back(st.domain);
                 scene.triangles.push_back(c);
             }
+            // (Its outline and its domains' borders, for the ruler.)
+            const std::vector<std::array<Vec3, 2>> outline = sliceOutline(drawn, domains, box.diagonal());
+            scene.outlines.insert(scene.outlines.end(), outline.begin(), outline.end());
         } else {
             const std::vector<double> nodal = nodalValues(*sol, e);
             std::tie(lo, hi) = rangeOf(p, unit, nodal);
@@ -2809,6 +2860,12 @@ void Multiphysics3DDoc::plotGroupScene(const Node& g, Solution3& solution, View3
         for (int e = 0; e < int(t->edges.size()); ++e) {
             const std::vector<Vec3> line = t->edgePolyline(e);
             for (std::size_t i = 0; i + 1 < line.size(); ++i) scene.lines.push_back({line[i], line[i + 1], edge, 1, e});
+        }
+        // With the ruler up, the slices' outlines and their domains' borders
+        // drawn too: what its ends snap to, seen.
+        if (a_view->rulerActive()) {
+            const QColor border = dark ? QColor(220, 225, 232) : QColor(40, 44, 52);
+            for (const auto& o : scene.outlines) scene.lines.push_back({o[0], o[1], border, 1, -1});
         }
         scene.bounds = t->bounds;
         if (def)

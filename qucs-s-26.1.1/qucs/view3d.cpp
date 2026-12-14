@@ -1416,6 +1416,7 @@ Vec3 View3D::rulerPoint(QPointF pixel, const Vec3* start, Qt::KeyboardModifiers 
         for (const std::vector<Vec3>& line : a_snapEdges)
             for (std::size_t i = 0; i + 1 < line.size(); ++i) segment(line[i], line[i + 1]);
         for (const auto& o : a_look.outline) segment(o[0], o[1]);
+        for (const auto& o : a_scene.outlines) segment(o[0], o[1]);
     }
     if (axis >= 0) {
         // In the screen's plane: its start's - the Cut's face where it
