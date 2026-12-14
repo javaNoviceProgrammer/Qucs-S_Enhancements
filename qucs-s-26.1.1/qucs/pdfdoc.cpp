@@ -86,6 +86,16 @@ constexpr int Spacing = 12;     // between them
 constexpr int TileSize = 512;   // device pixels
 constexpr int PreviewWidth = 240;
 constexpr int ThumbnailWidth = 104;
+
+// A page's size in points as the layout, the tiles and the pictures take it:
+// none when it is no number or past any (a media box 1e40 high, past a
+// float, was read as infinite; laid out, its zoom became 0 and its height
+// NaN, cast to an int).
+QSizeF pageSize(QPdfDocument* document, int page)
+{
+    const QSizeF s = document->pagePointSize(page);
+    return std::isfinite(s.width()) && std::isfinite(s.height()) && s.width() >= 0 && s.height() >= 0 ? s : QSizeF();
+}
 // A zoom's step: its frames over this, eased out; a gesture's tiles
 // rendered this long after its last event (or at its end).
 constexpr int ZoomStepMs = 150;
@@ -557,9 +567,9 @@ void PageView::relayout()
     const qreal dpi = logicalDpiX() / 72.0;
     // The zoom a fit asks for, from the page in sight (the widest for the width).
     if (a_fit != Fit::None) {
-        const QSizeF current = a_document->pagePointSize(std::clamp(a_currentPage, 0, n - 1));
+        const QSizeF current = pageSize(a_document, std::clamp(a_currentPage, 0, n - 1));
         qreal widest = 0;
-        for (int i = 0; i < n; ++i) widest = std::max(widest, a_document->pagePointSize(i).width());
+        for (int i = 0; i < n; ++i) widest = std::max(widest, pageSize(a_document, i).width());
         const qreal w = viewport()->width() - 2 * Margin;
         const qreal h = viewport()->height() - 2 * Margin;
         qreal z = widest > 0 ? w / (widest * dpi) : 1;
@@ -574,7 +584,7 @@ void PageView::relayout()
         constexpr qreal most = 536870912.0;
         qreal tall = 0, wide = 0;
         for (int i = 0; i < n; ++i) {
-            const QSizeF p = a_document->pagePointSize(i);
+            const QSizeF p = pageSize(a_document, i);
             tall += p.height();
             wide = std::max(wide, p.width());
         }
@@ -585,7 +595,7 @@ void PageView::relayout()
     qreal widest = 0;
     QList<QSizeF> sizes;
     for (int i = 0; i < n; ++i) {
-        const QSizeF s = a_document->pagePointSize(i) * ppp;
+        const QSizeF s = pageSize(a_document, i) * ppp;
         sizes << s;
         widest = std::max(widest, s.width());
     }
@@ -1012,7 +1022,7 @@ QImage PageView::preview(int page)
 {
     auto it = a_previews.find(page);
     if (it != a_previews.end()) return *it;
-    const QSizeF points = a_document->pagePointSize(page);
+    const QSizeF points = pageSize(a_document, page);
     if (!(points.width() > 0) || !(points.height() > 0)) return QImage();
     // (Eight widths high at most: a page 1e9 points high asked for a preview
     // 290 million pixels high, of the 64 kept.)
@@ -1027,7 +1037,7 @@ QImage PageView::preview(int page)
 
 QImage PageView::tile(int page, qreal scale, int tx, int ty, bool* cached)
 {
-    const QSizeF points = a_document->pagePointSize(page);
+    const QSizeF points = pageSize(a_document, page);
     const QSize full(std::max(1, int(std::lround(points.width() * scale))), std::max(1, int(std::lround(points.height() * scale))));
     const QRect rect = QRect(tx * TileSize, ty * TileSize, TileSize, TileSize).intersected(QRect(QPoint(0, 0), full));
     const QString key = tileKey(page, scale, tx, ty);
@@ -2051,7 +2061,7 @@ QJsonArray PdfDoc::readDrawing(bool points) const
         // across the page: a line whole), a line of words a target.
         QRectF reach;
         for (const qucs_s::markup::Stroke& st : strokes) reach = reach.isNull() ? st.bounds() : reach.united(st.bounds());
-        const QSizeF page = a_pdf->pagePointSize(n - 1);
+        const QSizeF page = qucs_s::pdf::pageSize(a_pdf, n - 1);
         const QList<qucs_s::digitizer::Token> words = source.tokens(n - 1, QRectF(0, reach.top() - 40, page.width(), reach.height() + 80));
         QList<qucs_s::markup::Target> targets;
         for (const qucs_s::digitizer::Phrase& line : qucs_s::digitizer::phrasesOf(words)) {
@@ -2280,7 +2290,7 @@ void PdfDoc::fillThumbnails()
     a_thumbnails->clear();
     a_thumbsDone = 0;
     for (int i = 0; i < n; ++i) {
-        const QSizeF s = a_pdf->pagePointSize(i);
+        const QSizeF s = qucs_s::pdf::pageSize(a_pdf, i);
         // (Kept within bounds as a double before the cast: a page 1 point by
         // 1e9 was a height past any int.)
         const double tall = s.width() > 0 ? ThumbnailWidth * s.height() / s.width() : ThumbnailWidth * 1.42;
@@ -2458,7 +2468,12 @@ QSize qucs_s::pdf::renderedPixels(const QSizeF& size)
         h = 1;
         w = std::min(w, MostRenderedPixels);
     }
-    if (share >= 1 && w * h <= MostRenderedPixels) return QSize(std::max(1, int(std::lround(w))), std::max(1, int(std::lround(h))));
+    if (share >= 1 && w * h <= MostRenderedPixels) {
+        // Rounded to the nearest, unless that passes the bound (1.5 by
+        // 44,739,242.67 made 2 by 44,739,243, a third past it).
+        const QSize nearest(std::max(1, int(std::lround(w))), std::max(1, int(std::lround(h))));
+        if (double(nearest.width()) * nearest.height() <= MostRenderedPixels) return nearest;
+    }
     // (Made smaller: its sides rounded down, within the bound still.)
     return QSize(std::max(1, int(w)), std::max(1, int(h)));
 }
@@ -2466,7 +2481,7 @@ QSize qucs_s::pdf::renderedPixels(const QSizeF& size)
 QImage qucs_s::pdf::renderPage(QPdfDocument* a_pdf, int page, const QRectF& region, qreal scale)
 {
     if (a_pdf == nullptr || page < 0 || page >= a_pdf->pageCount() || !(scale > 0) || !std::isfinite(scale)) return {};
-    const QSizeF points = a_pdf->pagePointSize(page);
+    const QSizeF points = pageSize(a_pdf, page);
     if (!(points.width() > 0) || !(points.height() > 0)) return {};
     const QRectF whole(QPointF(0, 0), points);
     const QRectF want = region.isEmpty() ? whole : region.intersected(whole);
@@ -2641,7 +2656,7 @@ void PdfDoc::print(QPrinter* printer, QPainter* painter, bool printAll, bool)
     for (int page = from; page <= to; ++page) {
         if (page > from && !printer->newPage()) return;
         const QRect area = painter->viewport();
-        const QSizeF points = a_pdf->pagePointSize(page);
+        const QSizeF points = qucs_s::pdf::pageSize(a_pdf, page);
         if (points.isEmpty() || area.isEmpty()) continue;
         const qreal scale = std::min(area.width() / points.width(), area.height() / points.height());
         const QSizeF target = points * scale;

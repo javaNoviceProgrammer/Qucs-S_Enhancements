@@ -938,7 +938,7 @@ private slots:
             return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() ? path : QString();
         };
         const auto within = [](const QImage& image) { return double(image.width()) * image.height() <= qucs_s::pdf::MostRenderedPixels; };
-        const auto said = [](const QImage& image) { return qPrintable(QStringLiteral("%1 x %2").arg(image.width()).arg(image.height())); };
+        const auto said = [](QSize size) { return QStringLiteral("%1 x %2").arg(size.width()).arg(size.height()).toLatin1(); };
         // Red, a blue square of 100 points at its foot's left.
         const QString tall = writePdf("tall.pdf", "0 0 842 400000", "1 0 0 rg 0 0 842 400000 re f 0 0 1 rg 0 0 100 100 re f");
         QVERIFY(!tall.isEmpty());
@@ -948,9 +948,9 @@ private slots:
         for (const qreal scale : {0.5, 2.0}) {
             const QImage image = qucs_s::pdf::renderPage(&pages, 0, QRectF(), scale);
             QVERIFY(!image.isNull());
-            QVERIFY2(within(image), said(image));
+            QVERIFY2(within(image), said(image.size()).constData());
             // Its shape the page's.
-            QVERIFY2(image.width() > 10 && std::abs(double(image.height()) / image.width() / (400000.0 / 842) - 1) < 0.01, said(image));
+            QVERIFY2(image.width() > 10 && std::abs(double(image.height()) / image.width() / (400000.0 / 842) - 1) < 0.01, said(image.size()).constData());
             QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2), QColor(Qt::red));
         }
         // A region of it: drawn alone, at the scale asked (it was cut from
@@ -964,7 +964,7 @@ private slots:
         // A region larger than the bound: drawn smaller, within it.
         const QImage band = qucs_s::pdf::renderPage(&pages, 0, QRectF(0, 0, 842, 100000), 2.0);
         QVERIFY(!band.isNull());
-        QVERIFY2(within(band), said(band));
+        QVERIFY2(within(band), said(band.size()).constData());
         // A thin page, 1 by 200 million points: a side floored at a pixel,
         // the other held to the bound alone (it kept its share, 1.7 times
         // the bound).
@@ -973,11 +973,23 @@ private slots:
         QCOMPARE(narrow.load(thin), QPdfDocument::Error::None);
         const QImage line = qucs_s::pdf::renderPage(&narrow, 0, QRectF(), 2.0);
         QVERIFY(!line.isNull());
-        QVERIFY2(within(line), said(line));
+        QVERIFY2(within(line), said(line.size()).constData());
         QCOMPARE(qucs_s::pdf::renderedPixels(QSizeF(2, 4e8)), QSize(1, int(qucs_s::pdf::MostRenderedPixels)));
         QCOMPARE(qucs_s::pdf::renderedPixels(QSizeF(4e8, 0.5)), QSize(int(qucs_s::pdf::MostRenderedPixels), 1));
         QCOMPARE(qucs_s::pdf::renderedPixels(QSizeF(842, 1190)), QSize(842, 1190));
         QVERIFY(qucs_s::pdf::renderedPixels(QSizeF(std::nan(""), 10)).isEmpty());
+        // Just within the bound, rounded to the nearest: not past it (2 by
+        // 44,739,243 was a third past).
+        for (const QSizeF near : {QSizeF(1.5, 44739242.67), QSizeF(2.5, 26843545.6)}) {
+            const QSize got = qucs_s::pdf::renderedPixels(near);
+            QVERIFY2(double(got.width()) * got.height() <= qucs_s::pdf::MostRenderedPixels, said(got).constData());
+        }
+        // A region of it at 16 a point: the page it is cut from 3.2e9 pixels
+        // high, past an int - held to 2^24 pixels, the region drawn smaller.
+        const QImage cut = qucs_s::pdf::renderPage(&narrow, 0, QRectF(0, 1e8, 1, 100), 16.0);
+        QVERIFY(!cut.isNull());
+        QVERIFY2(cut.height() <= 1600 && cut.width() >= 1, said(cut.size()).constData());
+        QCOMPARE(cut.pixelColor(0, cut.height() / 2), QColor(Qt::red));
         // Opened in a tab: its thumbnail's height, and the pages' layout
         // fitted to the width (4.3e9 pixels high), kept within bounds before
         // they became ints (past any int, under UBSan).
@@ -989,6 +1001,26 @@ private slots:
         QCOMPARE(thinDoc->thumbnails()->count(), 1);
         thinDoc->setSidebarShown(false);
         app->slotFileClose(app->DocumentTab->indexOf(thinDoc));
+        // A page QtPdf reads as infinite (a media box 1e40 high, past a
+        // float): no size at all - not drawn, not laid out at a zoom of 0
+        // and a height of NaN cast to an int (under UBSan), its zoom still
+        // changed without a division by 0.
+        const QString endless = writePdf("endless.pdf", "0 0 10 1" + QByteArray(40, '0') + ".0", "1 0 0 rg 0 0 10 100 re f");
+        QPdfDocument boundless;
+        QCOMPARE(boundless.load(endless), QPdfDocument::Error::None);
+        QVERIFY2(!std::isfinite(boundless.pagePointSize(0).height()), qPrintable(QString::number(boundless.pagePointSize(0).height())));
+        QVERIFY(qucs_s::pdf::renderPage(&boundless, 0, QRectF(), 1.0).isNull());
+        QVERIFY(qucs_s::pdf::renderPage(&boundless, 0, QRectF(0, 0, 10, 10), 1.0).isNull());
+        QVERIFY(app->gotoPage(endless));
+        PdfDoc* endlessDoc = pdf();
+        QVERIFY(endlessDoc != nullptr);
+        QVERIFY(endlessDoc->view()->zoom() > 0 && std::isfinite(endlessDoc->view()->zoom()));
+        endlessDoc->view()->viewport()->repaint();
+        endlessDoc->view()->setZoom(2.0);
+        QVERIFY(endlessDoc->view()->zoom() > 0 && std::isfinite(endlessDoc->view()->zoom()));
+        endlessDoc->setSidebarShown(true);
+        endlessDoc->setSidebarShown(false);
+        app->slotFileClose(app->DocumentTab->indexOf(endlessDoc));
         // In its tab: its preview eight widths high at most; printed, its
         // picture within the bound (at 300 dpi it would be 5.8 billion
         // pixels).
