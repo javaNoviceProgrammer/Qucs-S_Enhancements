@@ -1264,6 +1264,19 @@ private slots:
         const auto beside = qucs_s::math::typeset(QStringLiteral("\\left(x\\right)"), font, QColor(Qt::black), false);   // (as wide: delimiters of no stretched shape are)
         QVERIFY(whole.ok && beside.ok);
         QVERIFY2(std::abs(whole.width - beside.width) < 1, qPrintable(QStringLiteral("%1 against %2").arg(whole.width).arg(beside.width)));
+
+        // Each its own: bold A and bold B draw differently as delimiters,
+        // as they do as letters. (A width can't tell them apart: one the
+        // typesetter doesn't know is reckoned, not measured. The first
+        // half of each, the same for both, drew them alike.)
+        const auto letterA = qucs_s::math::typeset(a, font, QColor(Qt::black), false);
+        const auto letterB = qucs_s::math::typeset(b, font, QColor(Qt::black), false);
+        QVERIFY(letterA.ok && letterB.ok);
+        if (letterA.image == letterB.image) QSKIP("no font draws bold A and bold B apart");
+        const auto delimitedA = qucs_s::math::typeset(QStringLiteral("\\left") + a + QStringLiteral("x\\right."), font, QColor(Qt::black), false);
+        const auto delimitedB = qucs_s::math::typeset(QStringLiteral("\\left") + b + QStringLiteral("x\\right."), font, QColor(Qt::black), false);
+        QVERIFY(delimitedA.ok && delimitedB.ok);
+        QVERIFY(delimitedA.image != delimitedB.image);
     }
 
     // Math in a line of text on its baseline: an x in it sits as the text's

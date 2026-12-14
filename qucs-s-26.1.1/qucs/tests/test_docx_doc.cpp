@@ -1375,6 +1375,11 @@ private slots:
             << QStringLiteral("\\left\\{a|b\\right\\}+|c|-1+|\\|-d\\||+|\\Vert -e\\Vert|")
             << QStringList{QStringLiteral("\\left\\{a|b\\right\\}"), QStringLiteral("+|c|"), QStringLiteral("-1"), QStringLiteral("+|\\|-d\\||"),
                            QStringLiteral("+|\\Vert -e\\Vert|")};
+        // (A delimiter past U+FFFF is taken whole: half of one left a
+        // character, a term, before the sign.)
+        QTest::newRow("an unmatched \\right, then \\left of a bracket past U+FFFF")
+            << QStringLiteral("\\right)\\left") + QString::fromUcs4(U"\U0001D400") + QStringLiteral("-x")
+            << QStringList{QStringLiteral("\\right)\\left") + QString::fromUcs4(U"\U0001D400") + QStringLiteral("-x")};
         QTest::newRow("none") << QStringLiteral("xyz") << QStringList{QStringLiteral("xyz")};
     }
     void equationPieces()
