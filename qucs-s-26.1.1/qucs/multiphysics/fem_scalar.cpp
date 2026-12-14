@@ -1260,6 +1260,12 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                                 lap[j] = -(cv[0] * H[0][0] + cv[1] * H[0][1] + cv[2] * H[1][0] + cv[3] * H[1][1]);
                             }
                         }
+                        // About the axis the divergence has -(k∇N_j)_r / r
+                        // too, a linear element's as well: without it a c of
+                        // r² carried along the axis was 0.011 off, quadratic
+                        // elements that hold it exactly in the plane.
+                        if (a_s.axisymmetric() && m.x.x() > 0)
+                            for (int j = 0; j < per; ++j) lap[j] -= (cv[0] * gx[j] + cv[1] * gy[j]) / m.x.x();
                         // (The upwinding along ρCp u, the advection's own: along u
                         // alone it was ρCp times too weak - air's a thousandth of
                         // what it should be, water's none, a heat transfer's answer
