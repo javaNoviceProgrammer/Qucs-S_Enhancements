@@ -2122,11 +2122,15 @@ void TestFemFlow::porousPressureInlet()
     // the middle, is not taken (its ∇εp inside the domains alone) - said;
     // an open domain before a bed too (a step to 1), and 0.5 | 0.503, its
     // jump ρ/2 |1/εa² - 1/εb²| u² 0.24 Pa, past a hundredth of its range
-    // of 10 Pa (unsquared 0.06 Pa, not).
+    // of 10 Pa (unsquared 0.06 Pa, not) - and with its outlet at 1000 Pa,
+    // its range pmax - pmin (not pmax's 10.3 Pa); 0.5 | 0.5005, its jump
+    // 0.04 Pa, not said (at a thousandth of the range, 0.01 Pa, it was).
     const struct {
         QString eps, step;
         double in, out;
         std::function<double(double)> at;
+        bool said = true;   // (a step: said)
+        double base = 0;    // its outlet's pressure (Pa), the inlet's 30 Pa above it
     } cases[] = {{QStringLiteral("1"), QString(), 1, 1, [](double) { return 1.0; }},
                  {QStringLiteral("0.5"), QString(), 0.5, 0.5, [](double) { return 0.5; }},
                  {QStringLiteral("0.5 + 0.4*x/100[mm]"), QString(), 0.5, 0.9, [](double x) { return 0.5 + 0.4 * x / 0.1; }},
@@ -2135,7 +2139,9 @@ void TestFemFlow::porousPressureInlet()
                  {QStringLiteral("0.5"), QStringLiteral("0.9"), 0.5, 0.9, [](double x) { return x < 0.05 ? 0.5 : 0.9; }},
                  {QStringLiteral("0.9"), QStringLiteral("0.5"), 0.9, 0.5, [](double x) { return x < 0.05 ? 0.9 : 0.5; }},
                  {QStringLiteral("open"), QStringLiteral("0.5"), 1, 0.5, [](double x) { return x < 0.05 ? 1.0 : 0.5; }},
-                 {QStringLiteral("0.5"), QStringLiteral("0.503"), 0.5, 0.503, [](double x) { return x < 0.05 ? 0.5 : 0.503; }}};
+                 {QStringLiteral("0.5"), QStringLiteral("0.503"), 0.5, 0.503, [](double x) { return x < 0.05 ? 0.5 : 0.503; }},
+                 {QStringLiteral("0.5"), QStringLiteral("0.5005"), 0.5, 0.5005, [](double x) { return x < 0.05 ? 0.5 : 0.5005; }, false},
+                 {QStringLiteral("0.5"), QStringLiteral("0.503"), 0.5, 0.503, [](double x) { return x < 0.05 ? 0.5 : 0.503; }, true, 1000}};
     for (const auto& c : cases) {
         const bool varies = c.in != c.out;
         QByteArray json = channel(varies ? QStringLiteral(R"("100", "2")") : QStringLiteral(R"("100", "10")"), QStringLiteral("symmetry"),
@@ -2145,7 +2151,8 @@ void TestFemFlow::porousPressureInlet()
                                                           : QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"only": ["chan"]}})x").arg(c.eps)) +
                                                          QStringLiteral(R"x(, {"type": "porous", "epsilon": "%1", "kappa": "1e-6[m^2]", "selection": {"only": ["back"]}})x").arg(c.step),
                                   varies ? QStringLiteral("0.5") : QStringLiteral("2"));
-        json.replace(R"({"type": "inlet", "U0": "1[mm/s]")", R"({"type": "inlet", "kind": "pressure", "p0": "30[Pa]")");
+        json.replace(R"({"type": "inlet", "U0": "1[mm/s]")", QStringLiteral(R"({"type": "inlet", "kind": "pressure", "p0": "%1[Pa]")").arg(30 + c.base).toUtf8());
+        if (c.base != 0) json.replace(R"({"type": "outlet", )", QStringLiteral(R"({"type": "outlet", "p0": "%1[Pa]", )").arg(c.base).toUtf8());
         if (!c.step.isEmpty())
             json.replace(R"("name": "chan", "size": ["100", "2"]})",
                          R"("name": "chan", "size": ["50", "2"]}, {"type": "rectangle", "name": "back", "position": ["50", "0"], "size": ["50", "2"]})");
@@ -2158,7 +2165,8 @@ void TestFemFlow::porousPressureInlet()
         const bool warned = said.contains(QStringLiteral("its porosity steps from %1 to %2 between two domains and the flow crosses it")
                                               .arg(std::min(c.in, c.out))
                                               .arg(std::max(c.in, c.out)));
-        QVERIFY2(warned == !c.step.isEmpty(), qPrintable(c.eps + QLatin1String(": ") + said));
+        QVERIFY2(warned == (!c.step.isEmpty() && c.said),
+                 qPrintable(QStringLiteral("%1 | %2, outlet %3 Pa: ").arg(c.eps, c.step).arg(c.base) + said));
         if (!c.step.isEmpty()) continue;
         const QString name = c.step.isEmpty() ? c.eps : c.eps + QLatin1String(" | ") + c.step;
         const double a = rho / (2 * c.out * c.out), b = mu * L / kappa, want = (-b + std::sqrt(b * b + 4 * a * p0)) / (2 * a);
