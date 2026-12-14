@@ -605,7 +605,16 @@ void PdeProblem::assemble(double mass, const std::vector<double>* history, Eigen
                     }
         }
     }
-    auto contribute = [&](PointEvaluator& ev, const Point& pt, Eigen::VectorXd& Fl, std::vector<Eigen::Triplet<double>>& Jl,
+    // Each equation's flux and source at a point, and nudged: kept by the
+    // caller (one a thread), not made at each point.
+    struct Scratch {
+        std::vector<double> gx, gy, src, gx2, gy2, src2;
+        explicit Scratch(int n)
+            : gx(std::size_t(n)), gy(std::size_t(n)), src(std::size_t(n)), gx2(std::size_t(n)), gy2(std::size_t(n)), src2(std::size_t(n))
+        {
+        }
+    };
+    auto contribute = [&](PointEvaluator& ev, const Point& pt, Scratch& scratch, Eigen::VectorXd& Fl, std::vector<Eigen::Triplet<double>>& Jl,
                           std::vector<Eigen::Triplet<double>>& Ml) {
         const Equations& q = a_eqs[std::size_t(pt.d)];
         const QPointF dir = a_line ? (a_lineMesh.E - a_lineMesh.S) / a_lineMesh.L : QPointF(1, 0);
@@ -618,7 +627,7 @@ void PdeProblem::assemble(double mass, const std::vector<double>* history, Eigen
                 src[std::size_t(k)] = ev.eval(q.f[std::size_t(k)]);
             }
         };
-        std::vector<double> gx(static_cast<std::size_t>(a_vars)), gy(static_cast<std::size_t>(a_vars)), src(static_cast<std::size_t>(a_vars));
+        std::vector<double>&gx = scratch.gx, &gy = scratch.gy, &src = scratch.src;
         values(gx, gy, src);
         // The variables and rates here, and the time terms.
         auto valueAt = [&](int c) {
@@ -686,7 +695,7 @@ void PdeProblem::assemble(double mass, const std::vector<double>* history, Eigen
         if (!jac) return;
         // The Jacobian of Γ and F: each component's value and derivatives
         // nudged in turn.
-        std::vector<double> gx2(static_cast<std::size_t>(a_vars)), gy2(static_cast<std::size_t>(a_vars)), src2(static_cast<std::size_t>(a_vars));
+        std::vector<double>&gx2 = scratch.gx2, &gy2 = scratch.gy2, &src2 = scratch.src2;
         for (int c = 0; c < a_system; ++c)
             for (int wch = 0; wch < which; ++wch) {
                 double base = 0;
@@ -734,6 +743,7 @@ void PdeProblem::assemble(double mass, const std::vector<double>* history, Eigen
     };
     if (a_line) {
         PointEvaluator ev(a_s);
+        Scratch scratch(a_vars);
         std::vector<Eigen::Triplet<double>> Jl, Ml;
         const auto& rule = lineRule(4);
         for (int e = 0; e < a_lineMesh.elements(); ++e) {
@@ -757,16 +767,22 @@ void PdeProblem::assemble(double mass, const std::vector<double>* history, Eigen
                 const DofPlace& pl = a_linePoints[std::size_t(4 * e) + qi];
                 if (pl.t < 0) continue;
                 ev.moveTo(pl.t, pl.xi, pl.eta);
-                contribute(ev, pt, F, Jl, Ml);
+                contribute(ev, pt, scratch, F, Jl, Ml);
             }
         }
         if (jac) jac->insert(jac->end(), Jl.begin(), Jl.end());
         if (massMatrix) massMatrix->insert(massMatrix->end(), Ml.begin(), Ml.end());
     } else {
         const TriangleRule& rule = triangleRule(sp.order() == 1 ? 3 : 5);
-        parallelFor(sp.elements(), [&](int begin, int end) {
+        // (Each thread's residual summed once it is done, not each of its
+        // parts': a part's whole vector made and added under the lock was a
+        // tenth of a large transient's assembly.)
+        std::vector<Eigen::VectorXd> perThread(std::size_t(parallelThreads(sp.elements())));
+        parallelForThreads(sp.elements(), [&](int thread, int begin, int end) {
             PointEvaluator ev(a_s);
-            Eigen::VectorXd Fl = Eigen::VectorXd::Zero(a_neq);
+            Scratch scratch(a_vars);
+            Eigen::VectorXd& Fl = perThread[std::size_t(thread)];
+            if (Fl.size() != a_neq) Fl = Eigen::VectorXd::Zero(a_neq);
             std::vector<Eigen::Triplet<double>> Jl, Ml, Je;
             // An element's entries summed before they are kept: a few
             // rows and columns (its components at its nodes), each entry
@@ -816,15 +832,16 @@ void PdeProblem::assemble(double mass, const std::vector<double>* history, Eigen
                         Space::gradient(m, sh.dxi[i], sh.deta[i], pt.dx[i], pt.dy[i]);
                     }
                     ev.moveTo(t, qp[0], qp[1]);
-                    contribute(ev, pt, Fl, jac ? Je : Jl, Ml);
+                    contribute(ev, pt, scratch, Fl, jac ? Je : Jl, Ml);
                 }
                 if (jac) keep();
             }
             std::lock_guard<std::mutex> lock(merge);
-            F += Fl;
             if (jac) jac->insert(jac->end(), Jl.begin(), Jl.end());
             if (massMatrix) massMatrix->insert(massMatrix->end(), Ml.begin(), Ml.end());
         });
+        for (const Eigen::VectorXd& Fl : perThread)
+            if (Fl.size() == a_neq) F += Fl;
     }
     // Flux conditions: ∫ (g - q u) φ on their boundaries (a line's: at its nodes there).
     PointEvaluator ev(a_s);

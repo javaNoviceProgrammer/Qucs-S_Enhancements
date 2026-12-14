@@ -45,11 +45,17 @@ QString tr(const char* text)
     return QCoreApplication::translate("qucs_s::fem::Solver", text);
 }
 
-void parallelFor(int n, const std::function<void(int, int)>& work)
+int parallelThreads(int n)
 {
     const int threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 16);
-    if (n < 2000 || threads == 1) {
-        work(0, n);
+    return n < 2000 ? 1 : threads;
+}
+
+void parallelForThreads(int n, const std::function<void(int, int, int)>& work)
+{
+    const int threads = parallelThreads(n);
+    if (threads == 1) {
+        work(0, 0, n);
         return;
     }
     // (Four chunks a thread, taken as each is done: elements of one region
@@ -57,12 +63,17 @@ void parallelFor(int n, const std::function<void(int, int)>& work)
     // waiting for the one whose chunk they all fell in.)
     const int chunks = 4 * threads, chunk = (n + chunks - 1) / chunks;
     std::atomic<int> next{0};
-    auto run = [&next, &work, chunk, n] {
-        for (int k = next++; k * chunk < n; k = next++) work(k * chunk, std::min(n, (k + 1) * chunk));
-    };
     Threads pool;
-    for (int k = 0; k < threads; ++k) pool.start(run);
+    for (int t = 0; t < threads; ++t)
+        pool.start([&next, &work, chunk, n, t] {
+            for (int k = next++; k * chunk < n; k = next++) work(t, k * chunk, std::min(n, (k + 1) * chunk));
+        });
     pool.join();
+}
+
+void parallelFor(int n, const std::function<void(int, int)>& work)
+{
+    parallelForThreads(n, [&work](int, int begin, int end) { work(begin, end); });
 }
 
 void Threads::start(std::function<void()> work)
