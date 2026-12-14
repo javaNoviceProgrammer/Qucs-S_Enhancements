@@ -168,9 +168,11 @@ public:
     /// them together: the factors read once).
     using DenseMatrix = Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic>;
     DenseMatrix solveMany(const DenseMatrix& b) const;
-    /// Accelerate's (else another's), as analysed last.
+    /// Accelerate's (else another's), as analysed last - Eigen's once
+    /// Accelerate's factorizations of it grew slow (ten times its quickest
+    /// and over 30 s: a k-epsilon flow's).
     bool accelerated() const;
-    /// Which, as analysed last.
+    /// Which, as analysed last (Eigen's, as accelerated() says).
     Backend backend() const;
     /// "Accelerate's LU", "MUMPS's LU", "STRUMPACK's LU" or "Eigen's LU".
     QString name() const;
@@ -191,6 +193,10 @@ public:
     /// Its patterns analysed so far (a pattern within the one analysed is
     /// not analysed again; for the tests).
     int analyses() const;
+    /// The workspace Accelerate's solve asks of its factorization in
+    /// bytes, for one right-hand side (0: none, or not Accelerate's; for
+    /// the tests - values that pivot more ask for more).
+    long solveWorkspace() const;
 
 private:
     struct Impl;

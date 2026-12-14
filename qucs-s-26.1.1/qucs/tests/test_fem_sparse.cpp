@@ -252,6 +252,103 @@ private slots:
         }
     }
 
+    // One pattern, its values dominant on the diagonal and then weak there
+    // (0.05 against the -1.3 beside it, under the pivot tolerance of a
+    // tenth), as a k-epsilon flow's later Newton Jacobians are: each
+    // factorized afresh, the weak values' solve asking for a workspace of
+    // their own. Accelerate's SparseRefactor keeps the storage of the one
+    // before, delayed pivots' with it, and a solve after values that
+    // needed more of it stopped the program (SIGSEGV).
+    void valuesThatPivotMoreAreFactorizedAfresh()
+    {
+        setDirectSolver(DirectSolver::Accelerate);
+        const struct Reset {
+            ~Reset() { setDirectSolver(DirectSolver::Automatic); }
+        } reset;
+        qputenv("QUCS_FEM_ACCELERATE_FROM", "0");
+        const auto strong = grid<double>(40), weak = grid<double>(40, -4.15);
+        SparseLu<double> lu;
+        lu.analyzePattern(strong);
+        if (!lu.accelerated()) QSKIP("Accelerate's LU is not in this build or on this macOS");
+        const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(strong.rows(), -1, 2);
+        const int before = acceleratedLuFactorizationsMade();
+        int made = 0;
+        long workspace[2] = {0, 0};
+        for (const auto* m : {&strong, &weak, &strong, &weak, &weak}) {
+            lu.factorize(*m);
+            ++made;
+            QCOMPARE(lu.info(), Eigen::Success);
+            QVERIFY(lu.accelerated());
+            const double r = residual(*m, Eigen::VectorXd(lu.solve(rhs)), rhs);
+            // (The weak values' residual some 1.5e-8: factorize's own check
+            // is 1e-6.)
+            QVERIFY2(r < 1e-6, qPrintable(QString::number(r)));
+            QCOMPARE(acceleratedLuFactorizationsMade() - before, made);
+            // (Each its own values' workspace, the weak values' the larger;
+            // refactorized, the one before's.)
+            long& kept = workspace[m == &weak ? 1 : 0];
+            if (kept == 0) kept = lu.solveWorkspace();
+            QCOMPARE(lu.solveWorkspace(), kept);
+        }
+        QVERIFY2(workspace[1] > workspace[0], qPrintable(QStringLiteral("%1 against %2").arg(workspace[1]).arg(workspace[0])));
+        QCOMPARE(lu.analyses(), 1);
+    }
+
+    // Accelerate's factorizations of a pattern grown slow - over ten times
+    // its quickest and 30 s (a k-epsilon flow's later Jacobians: 0.03 s at
+    // first, then minutes each) - Eigen's LU factorizes it from the next
+    // on, solved as well. Here any after the first is slow
+    // (QUCS_FEM_ACCELERATE_SLOW "0,0"); by default none of these.
+    void slowFactorizationsTurnToEigen()
+    {
+        setDirectSolver(DirectSolver::Accelerate);
+        const struct Reset {
+            ~Reset()
+            {
+                setDirectSolver(DirectSolver::Automatic);
+                qunsetenv("QUCS_FEM_ACCELERATE_SLOW");
+            }
+        } reset;
+        qputenv("QUCS_FEM_ACCELERATE_FROM", "0");
+        const auto strong = grid<double>(40), weak = grid<double>(40, -4.15);
+        const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(strong.rows(), -1, 2);
+        for (const char* slow : {"", "0,0", "0,nan", "1"}) {
+            qputenv("QUCS_FEM_ACCELERATE_SLOW", slow);
+            const bool turns = QByteArray(slow) == "0,0";
+            SparseLu<double> lu;
+            lu.analyzePattern(strong);
+            if (!lu.accelerated()) QSKIP("Accelerate's LU is not in this build or on this macOS");
+            const SolverUse before = solverUse();
+            int i = 0;
+            for (const auto* m : {&strong, &weak, &strong, &weak}) {
+                lu.factorize(*m);
+                QCOMPARE(lu.info(), Eigen::Success);
+                // (Slow from the second; Eigen's from the third.)
+                const bool eigen = turns && i >= 2;
+                QVERIFY2(lu.accelerated() == !eigen, qPrintable(QStringLiteral("\"%1\", factorization %2").arg(QLatin1String(slow)).arg(i)));
+                QCOMPARE(lu.backend(), eigen ? Backend::Eigen : Backend::Accelerate);
+                const double r = residual(*m, Eigen::VectorXd(lu.solve(rhs)), rhs);
+                QVERIFY2(r < 1e-6, qPrintable(QString::number(r)));
+                ++i;
+            }
+            const SolverUse after = solverUse();
+            QCOMPARE(after.accelerateLu - before.accelerateLu, (long long)(turns ? 2 : 4));
+            QCOMPARE(after.eigenLu - before.eigenLu, (long long)(turns ? 2 : 0));
+            // (Its pattern analysed again for Eigen's.)
+            QCOMPARE(lu.analyses(), turns ? 2 : 1);
+            // Analysed again, its quickest and its slowness forgotten:
+            // Accelerate's again, and slow only from its own second.
+            for (int again = 0; again < 2; ++again) {
+                lu.analyzePattern(strong);
+                for (const auto* m : {&strong, &weak}) {
+                    lu.factorize(*m);
+                    QCOMPARE(lu.info(), Eigen::Success);
+                    QVERIFY2(lu.accelerated(), qPrintable(QStringLiteral("\"%1\", analysed again").arg(QLatin1String(slow))));
+                }
+            }
+        }
+    }
+
     // Factorized again with another pattern - an entry more, then fewer
     // (a Newton's Jacobian whose entries come and go): solved as each is,
     // on each backend. Accelerate's refactorization wants the pattern
@@ -260,38 +357,6 @@ private slots:
     // again. (Given another, Eigen's wrote past its arrays - a heap
     // overflow under CI's sanitizers, a SIGSEGV on macOS 15: the backend
     // where Accelerate's LU is not, never run on a Mac where it is.)
-    void valuesThatPivotMoreAreFactorizedAfresh()
-    {
-        setDirectSolver(DirectSolver::Accelerate);
-        const struct Reset {
-            ~Reset() { setDirectSolver(DirectSolver::Automatic); }
-        } reset;
-        qputenv("QUCS_FEM_ACCELERATE_FROM", "0");
-        // One pattern, its values dominant on the diagonal and then weak
-        // there (0.05 against the -1.3 beside it, under the pivot tolerance
-        // of a tenth), as a k-epsilon flow's later Newton Jacobians are. Each factorized
-        // afresh: Accelerate's SparseRefactor keeps the storage of the one
-        // before, delayed pivots' with it, and a solve after values that
-        // needed more of it stopped the program (SIGSEGV).
-        const auto strong = grid<double>(40), weak = grid<double>(40, -4.15);
-        SparseLu<double> lu;
-        lu.analyzePattern(strong);
-        if (!lu.accelerated()) QSKIP("Accelerate's LU is not in this build or on this macOS");
-        const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(strong.rows(), -1, 2);
-        const int before = acceleratedLuFactorizationsMade();
-        int made = 0;
-        for (const auto* m : {&strong, &weak, &strong, &weak, &weak}) {
-            lu.factorize(*m);
-            ++made;
-            QCOMPARE(lu.info(), Eigen::Success);
-            const double r = residual(*m, Eigen::VectorXd(lu.solve(rhs)), rhs);
-            // (The weak values' residual some 1.5e-8: factorize's own check
-            // is 1e-6.)
-            QVERIFY2(r < 1e-6, qPrintable(QString::number(r)));
-            QCOMPARE(acceleratedLuFactorizationsMade() - before, made);
-        }
-        QCOMPARE(lu.analyses(), 1);
-    }
     void aPatternThatChanges_data()
     {
         QTest::addColumn<int>("backend");

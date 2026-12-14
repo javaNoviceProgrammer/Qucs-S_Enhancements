@@ -925,15 +925,20 @@ private slots:
             for (int i = app->DocumentTab->count() - 1; i >= 0; --i)
                 if (QucsApp::isPdfDocument(app->DocumentTab->widget(i))) {
                     const QString name = QFileInfo(static_cast<PdfDoc*>(app->DocumentTab->widget(i))->getDocName()).fileName();
-                    if (name == "tall.pdf" || name == "thin.pdf" || name == "endless.pdf" || name == "high.pdf" || name == "speck.pdf")
+                    if (name == "tall.pdf" || name == "thin.pdf" || name == "endless.pdf" || name == "high.pdf" || name == "speck.pdf"
+                        || name == "small.pdf" || name == "flat.pdf" || name == "point.pdf")
                         app->slotFileClose(i);
                 }
             app->gotoPage(file);
         });
-        const auto writePdf = [this](const QString& name, const QByteArray& box, const QByteArray& content, const QByteArray& extra = {}) {
-            const QList<QByteArray> objects{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-                                            "<< /Type /Page /Parent 2 0 R /MediaBox [" + box + "] /Contents 4 0 R " + extra + ">>",
-                                            "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream"};
+        // A page for each box, each drawn by the same content.
+        const auto writePages = [this](const QString& name, const QList<QByteArray>& boxes, const QByteArray& content, const QByteArray& extra = {}) {
+            QByteArray kids;
+            for (qsizetype i = 0; i < boxes.size(); ++i) kids += QByteArray::number(i + 4) + " 0 R ";
+            QList<QByteArray> objects{"<< /Type /Catalog /Pages 2 0 R >>",
+                                      "<< /Type /Pages /Kids [" + kids + "] /Count " + QByteArray::number(boxes.size()) + " >>",
+                                      "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream"};
+            for (const QByteArray& box : boxes) objects << "<< /Type /Page /Parent 2 0 R /MediaBox [" + box + "] /Contents 3 0 R " + extra + ">>";
             QByteArray bytes = "%PDF-1.4\n";
             QList<qsizetype> offsets;
             for (int i = 0; i < objects.size(); ++i) {
@@ -947,6 +952,9 @@ private slots:
             const QString path = dir.filePath(name);
             QFile f(path);
             return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() ? path : QString();
+        };
+        const auto writePdf = [&writePages](const QString& name, const QByteArray& box, const QByteArray& content, const QByteArray& extra = {}) {
+            return writePages(name, {box}, content, extra);
         };
         const auto within = [](const QImage& image) { return double(image.width()) * image.height() <= qucs_s::pdf::MostRenderedPixels; };
         const auto said = [](QSize size) { return QStringLiteral("%1 x %2").arg(size.width()).arg(size.height()).toLatin1(); };
@@ -1107,15 +1115,15 @@ private slots:
         QCOMPARE(m.captured(1).toInt(), qRound(72.0 * m.captured(2).toInt() / 200));
         // A region under a pixel at 8 a point: refused, not drawn as one
         // pixel "at" a dpi past an int (1e-12 points: 1.2e11).
-        for (const QJsonArray& tiny : {QJsonArray{0, 0, 1e-12, 1e-12}, QJsonArray{100, 100, 100.000000001, 100.000000001}, QJsonArray{0, 0, 0.1, 200}}) {
+        for (const QJsonArray& tiny : {QJsonArray{0, 0, 1e-12, 1e-12}, QJsonArray{100, 100, 100.000000001, 100.000000001}, QJsonArray{0, 0, 0.1, 200},
+                                       QJsonArray{0, 0, 200, 1e-9}}) {
             const QJsonObject r2 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}, {"region", tiny}});
             QVERIFY2(r2.value("isError").toBool(), qPrintable(QucsControl::textOf(r2)));
             QVERIFY2(QucsControl::textOf(r2).contains("under a pixel"), qPrintable(QucsControl::textOf(r2)));
         }
         // read_pdf's picture and digitize_plot refuse it alike (they drew a
-        // pixel of it).
-        {
-            const QJsonArray tiny{100, 100, 100.000000001, 100.000000001};
+        // pixel of it), thin one way or the other.
+        for (const QJsonArray& tiny : {QJsonArray{100, 100, 100.000000001, 100.000000001}, QJsonArray{0, 0, 1e-9, 200}, QJsonArray{0, 0, 200, 1e-9}}) {
             const QJsonObject read = control->callNow(QStringLiteral("read_pdf"), {{"path", tall}, {"image", true}, {"region", tiny}});
             QVERIFY2(read.value("isError").toBool() && QucsControl::textOf(read).contains("under a pixel"), qPrintable(QucsControl::textOf(read)));
             const QJsonObject plot = control->callNow(QStringLiteral("digitize_plot"), {{"path", tall}, {"page", 1}, {"region", tiny}});
@@ -1130,8 +1138,38 @@ private slots:
             const QJsonObject s1 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}});
             QVERIFY2(s1.value("isError").toBool() && QucsControl::textOf(s1).contains("under a pixel"), qPrintable(QucsControl::textOf(s1)));
             const QJsonObject read = control->callNow(QStringLiteral("read_pdf"), {{"path", speck}, {"image", true}});
-            QVERIFY2(QucsControl::textOf(read).contains("No page could be drawn"), qPrintable(QucsControl::textOf(read)));
+            QVERIFY2(QucsControl::textOf(read).contains("No page could be drawn; pages 1 not: under a pixel"), qPrintable(QucsControl::textOf(read)));
             app->slotFileClose(app->DocumentTab->indexOf(pdf()));
+        }
+        // A page is drawn at 2 a point at most: one a point square as 2
+        // pixels square (144 dpi); one under half a point either way, under
+        // a pixel, refused.
+        {
+            const QString point = writePdf("point.pdf", "0 0 1 1", "1 0 0 rg 0 0 1 1 re f");
+            QVERIFY(app->gotoPage(point));
+            const QJsonObject shot = control->callNow(QStringLiteral("screenshot"), {{"page", 1}});
+            QVERIFY2(!shot.value("isError").toBool() && QucsControl::textOf(shot).contains("drawn at 144 dpi, sent 2 x 2 pixels"), qPrintable(QucsControl::textOf(shot)));
+            app->slotFileClose(app->DocumentTab->indexOf(pdf()));
+            for (const auto& [name, box] : {std::pair{"small.pdf", "0 0 0.3 0.3"}, std::pair{"flat.pdf", "0 0 200 0.3"}}) {
+                const QString small = writePdf(QString::fromLatin1(name), box, "1 0 0 rg 0 0 200 200 re f");
+                QVERIFY(app->gotoPage(small));
+                const QJsonObject s2 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}});
+                QVERIFY2(s2.value("isError").toBool() && QucsControl::textOf(s2).contains("under a pixel"), qPrintable(QucsControl::textOf(s2)));
+                app->slotFileClose(app->DocumentTab->indexOf(pdf()));
+            }
+        }
+        // read_pdf's pictures name each page not drawn: one under a pixel,
+        // and those past the four it draws.
+        {
+            const QString mixed = writePages("mixed.pdf", {"0 0 100 100", "0 0 0.01 0.01", "0 0 100 100"}, "1 0 0 rg 0 0 100 100 re f");
+            const QJsonObject r1 = control->callNow(QStringLiteral("read_pdf"), {{"path", mixed}, {"image", true}});
+            QCOMPARE(QucsControl::textOf(r1).section(QLatin1Char('\n'), -1),
+                     QStringLiteral("Pages 1, 3 drawn; pages 2 not: under a pixel at the most a page is drawn at (2 a point)."));
+            const QString six = writePages("six.pdf", QList<QByteArray>(6, "0 0 100 100"), "1 0 0 rg 0 0 100 100 re f");
+            const QJsonObject r2 = control->callNow(QStringLiteral("read_pdf"), {{"path", six}, {"pages", "1-6"}, {"image", true}});
+            QCOMPARE(QucsControl::textOf(r2).section(QLatin1Char('\n'), -1), QStringLiteral("Pages 1, 2, 3, 4 drawn; four are drawn at most: ask for the others."));
+            const QJsonObject r3 = control->callNow(QStringLiteral("read_pdf"), {{"path", six}, {"pages", "2-3"}, {"image", true}});
+            QCOMPARE(QucsControl::textOf(r3).section(QLatin1Char('\n'), -1), QStringLiteral("Pages 2, 3 drawn."));
         }
         // (Closed: the probe in front, as the tests after have it.)
         app->slotFileClose(app->DocumentTab->indexOf(doc));
