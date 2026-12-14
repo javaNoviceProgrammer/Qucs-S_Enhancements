@@ -4670,6 +4670,61 @@ int QuantumProblem::solveSpectrum(const SpectrumOptions& o, QString* error)
             for (int j = 1; j < n; ++j) sweep.push_back(sorted[k - 1] + gap * j / n);
         }
     }
+    // Each transition's cells, of its in-plane energies above its edge: where
+    // they are (cut to the window), and what of the sum over them does not
+    // depend on the photon's energy - the occupations, the Sommerfeld factor,
+    // the fade (a wire's 1/√ε) -, made once, not at each energy. (Made at
+    // each, they were half of a VCSEL's L-I sweep.)
+    struct Cells {
+        bool made = false;
+        std::vector<double> a, b, occ, emi, f;   // f: the fade's; occ (emi) times the rest
+        double occTop = 0, emiTop = 0;
+    };
+    std::vector<Cells> cellsMade(transitions.size()), wireCellsMade(transitions.size());
+    auto cellsOf = [&](const Transition& t, double reachT, int cellsT) -> const Cells& {
+        Cells& cs = cellsMade[std::size_t(&t - transitions.data())];
+        if (cs.made) return cs;
+        cs.made = true;
+        for (int k = 0; k < cellsT; ++k) {
+            double a = reachT * k / cellsT, b = reachT * (k + 1) / cellsT, part = 1;
+            // (The window's: its energies t.E + ε within it.)
+            if (window) {
+                double ea = t.E + a, eb = t.E + b;
+                if (!clip(ea, eb, &part)) continue;
+                a = ea - t.E;
+                b = eb - t.E;
+            }
+            const double f = fadeAt(t.E + (a + b) / 2);
+            if (f == 0) continue;
+            cs.a.push_back(a);
+            cs.b.push_back(b);
+            cs.f.push_back(f);
+            cs.occ.push_back(occupation(t, (a + b) / 2) * sommerfeld(t, (a + b) / 2));
+            cs.emi.push_back(emission(t, (a + b) / 2));
+        }
+        cs.occTop = occupation(t, reachT) * sommerfeld(t, reachT);
+        cs.emiTop = emission(t, reachT);
+        return cs;
+    };
+    auto wireCellsOf = [&](const Transition& t) -> const Cells& {
+        Cells& cs = wireCellsMade[std::size_t(&t - transitions.data())];
+        if (cs.made) return cs;
+        cs.made = true;
+        // In u = √ε: each cell's mean of ε^(-1/2) is 2/(u_k + u_k+1).
+        const double utop = std::sqrt(top);
+        for (int k = 0; k < cells; ++k) {
+            const double u0 = utop * k / cells, u1 = utop * (k + 1) / cells;
+            double ea = t.E + u0 * u0, eb = t.E + u1 * u1, part = 1;
+            if (window && !clip(ea, eb, &part)) continue;
+            cs.a.push_back(ea - t.E);
+            cs.b.push_back(eb - t.E);
+            cs.occ.push_back(occupation(t, (u0 * u0 + u1 * u1) / 2) * 2 / (u0 + u1));
+            cs.emi.push_back(emission(t, (u0 * u0 + u1 * u1) / 2) * 2 / (u0 + u1));
+        }
+        cs.occTop = occupation(t, top) / utop;
+        cs.emiTop = emission(t, top) / utop;
+        return cs;
+    };
     const std::size_t asked = o.energies.size();
     // (The lines wider with the photon's energy: from the lowest edge - Miller's n = 2 and 3 wider than n = 1.)
     double lowestEdge = Inf();
@@ -4779,26 +4834,23 @@ int QuantumProblem::solveSpectrum(const SpectrumOptions& o, QString* error)
                 const int cellsT = fading ? int(std::clamp(std::ceil(reachT / step), 50.0, 40000.0)) : cells;
                 if (gamma > 0 && !a_spec.carriers && !enhanced && !fading && !window) sum = cdf(delta);   // (a step's, broadened: exact)
                 else if (gamma > 0) {
-                    for (int k = 0; k < cellsT; ++k) {
-                        double a = reachT * k / cellsT, b = reachT * (k + 1) / cellsT, part = 1;
-                        // (The window's: its energies t.E + ε within it.)
-                        if (window) {
-                            double ea = t.E + a, eb = t.E + b;
-                            if (!clip(ea, eb, &part)) continue;
-                            a = ea - t.E;
-                            b = eb - t.E;
-                        }
-                        const double l = line(a, b, delta), f = fadeAt(t.E + (a + b) / 2);
-                        if (f == 0) continue;
-                        sum += occupation(t, (a + b) / 2) * sommerfeld(t, (a + b) / 2) * l * f;
-                        sumSp += emission(t, (a + b) / 2) * l * f;
+                    const Cells& cs = cellsOf(t, reachT, cellsT);
+                    // (A cell's lower edge its last's upper: its cdf once.)
+                    double lastB = NaN, cdfB = 0;
+                    for (std::size_t k = 0; k < cs.a.size(); ++k) {
+                        const double ca = cs.a[k] == lastB ? cdfB : cdf(cs.a[k] - delta);
+                        lastB = cs.b[k];
+                        cdfB = cdf(lastB - delta);
+                        const double l = cdfB - ca, f = cs.f[k];
+                        sum += cs.occ[k] * l * f;
+                        sumSp += cs.emi[k] * l * f;
                     }
                     const double f = fadeAt(t.E + reachT);
                     // (Past the cells: to the window's top where it is one.)
                     const double beyond = window ? (t.E + reachT < windowHi ? line(std::max(reachT, windowLo - t.E), windowHi - t.E, delta) : 0.0)
                                                  : 1 - cdf(reachT - delta);
-                    sum += occupation(t, reachT) * sommerfeld(t, reachT) * beyond * f;
-                    sumSp += emission(t, reachT) * beyond * f;
+                    sum += cs.occTop * beyond * f;
+                    sumSp += cs.emiTop * beyond * f;
                 } else if (delta >= 0) {
                     sum = occupation(t, delta) * fadeAt(E);
                     sumSp = emission(t, delta) * fadeAt(E);
@@ -4811,20 +4863,21 @@ int QuantumProblem::solveSpectrum(const SpectrumOptions& o, QString* error)
                 // continuum's S(0) mr/(2πħ²) a pair).
                 if (enhanced && (!window || inWindow(t.E - t.Eb))) dos += 2 * t.F0 * pdf(delta + t.Eb);
             } else {
-                // In u = √ε: each cell's mean of ε^(-1/2) is 2/(u_k + u_k+1).
-                const double utop = std::sqrt(top);
+                // (In u = √ε: wireCellsOf()'s.)
                 double sum = 0, sumSp = 0;
-                for (int k = 0; k < cells; ++k) {
-                    const double u0 = utop * k / cells, u1 = utop * (k + 1) / cells;
-                    double ea = t.E + u0 * u0, eb = t.E + u1 * u1, part = 1;
-                    if (window && !clip(ea, eb, &part)) continue;
-                    const double l = line(ea - t.E, eb - t.E, delta);
-                    sum += occupation(t, (u0 * u0 + u1 * u1) / 2) * 2 / (u0 + u1) * l;
-                    sumSp += emission(t, (u0 * u0 + u1 * u1) / 2) * 2 / (u0 + u1) * l;
+                const Cells& cs = wireCellsOf(t);
+                double lastB = NaN, cdfB = 0;
+                for (std::size_t k = 0; k < cs.a.size(); ++k) {
+                    const double ca = cs.a[k] == lastB ? cdfB : cdf(cs.a[k] - delta);
+                    lastB = cs.b[k];
+                    cdfB = cdf(lastB - delta);
+                    const double l = cdfB - ca;
+                    sum += cs.occ[k] * l;
+                    sumSp += cs.emi[k] * l;
                 }
                 const double beyond = window ? (t.E + top < windowHi ? line(std::max(top, windowLo - t.E), windowHi - t.E, delta) : 0.0) : 1 - cdf(top - delta);
-                sum += occupation(t, top) / utop * beyond;
-                sumSp += emission(t, top) / utop * beyond;
+                sum += cs.occTop * beyond;
+                sumSp += cs.emiTop * beyond;
                 dos = std::sqrt(2 * t.mr) / (M_PI * Hbar) * sum;
                 dosSp = std::sqrt(2 * t.mr) / (M_PI * Hbar) * sumSp;
             }
@@ -5002,11 +5055,24 @@ int QuantumProblem::solveSpectrum(const SpectrumOptions& o, QString* error)
     if (a_spec.carriers) {
         a_spec.gspTE = spTE;
         a_spec.gspTM = spTM;
-        double total = 0;
         for (std::size_t k = 0; k < a_spec.E.size(); ++k) {
             const double E = a_spec.E[k], n = a_spec.nr;
             a_spec.rsp.push_back(n * n * E * E / (M_PI * M_PI * Hbar * Hbar * Hbar * C0 * C0) * (2 * spTE[k] + spTM[k]) / 3);
-            if (k > 0) total += 0.5 * (a_spec.rsp[k] + a_spec.rsp[k - 1]) * std::abs(E - a_spec.E[k - 1]);
+        }
+        // (Over the energies in their order: as listed when they rise or fall
+        // - a range's, a wavelengths' -, else sorted. In the order listed, a
+        // range with one energy more after it - a laser's photon - counted
+        // the stretch back to it again, and a stretch of the range not.)
+        std::vector<std::size_t> order(a_spec.E.size());
+        for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+        const bool rising = std::is_sorted(a_spec.E.begin(), a_spec.E.end());
+        const bool falling = std::is_sorted(a_spec.E.rbegin(), a_spec.E.rend());
+        if (!rising && !falling)
+            std::stable_sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) { return a_spec.E[a] < a_spec.E[b]; });
+        double total = 0;
+        for (std::size_t i = 1; i < order.size(); ++i) {
+            const std::size_t k = order[i], j = order[i - 1];
+            total += 0.5 * (a_spec.rsp[k] + a_spec.rsp[j]) * std::abs(a_spec.E[k] - a_spec.E[j]);
         }
         a_spec.Rsp = total;
     }

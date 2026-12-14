@@ -1463,6 +1463,16 @@ private slots:
                   *valence ? "k·p" : "parabolic", worst, most * 1e-6 * Q, global(s, QStringLiteral("qw.Rsp")) * 1e-6);
             QVERIFY2(worst < 1e-6, qPrintable(QString::number(worst)));
             QVERIFY(most > 0);
+            // Its sum over the energies the same however they are listed:
+            // the upper half first, then the lower (once the lower's stretch
+            // back counted and the halves' gap not: 2.1 times as much).
+            if (*valence) continue;
+            const Run split = run(modelOf(lighter(box(
+                QStringLiteral("20"), QStringLiteral("10"), QString(), QStringLiteral("0[eV]"),
+                QString::fromUtf8(R"x({"type": "spectrum", "energies": "linspace(1.70[eV], 1.78[eV], 9), linspace(1.62[eV], 1.69[eV], 8)", "states": 3, "linewidth": "0[eV]", "density": "3e18[1/cm^3]"})x")))));
+            QVERIFY2(split.error.isEmpty(), qPrintable(split.error));
+            const double whole = global(s, QStringLiteral("qw.Rsp")), parts = global(*split.solution, QStringLiteral("qw.Rsp"));
+            QVERIFY2(std::abs(parts / whole - 1) < 1e-9, qPrintable(QStringLiteral("%1 against %2").arg(parts).arg(whole)));
         }
     }
 
@@ -2474,7 +2484,9 @@ private slots:
                   e1, e2, left, right, te / 100, first, timer.elapsed());
             QVERIFY(e2 - e1 > 0.005 && e2 - e1 < 0.05);
             QVERIFY(left * right < 0);
-            QVERIFY(te > 0);
+            // (Its absorption some 6000 per cm: the 1D density's 1/√ε over
+            // its cells left out, 6 per cm.)
+            QVERIFY2(te > 1e5, qPrintable(QString::number(te)));
         }
     }
 
