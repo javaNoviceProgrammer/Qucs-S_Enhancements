@@ -2219,6 +2219,37 @@ private slots:
                 if (v.x > 3.9) tipTop = std::max(tipTop, v.z);
         QVERIFY2(tipTop < 0.7, qPrintable(QString::number(tipTop)));
         QVERIFY(doc->view()->scene().bounds.z0 <= lowest() + 1e-12);
+        // A slice of the deformed beam: its outline (the ruler's) where its
+        // triangles are drawn, moved with them.
+        {
+            const Model before = doc->model();
+            Model sliced = before;
+            for (FNode& c : sliced.results().children)
+                if (c.name() == QStringLiteral("Displacement (%1)").arg(sm)) {
+                    FNode cut = sliced.make(QStringLiteral("slice"));
+                    cut.props.insert(QStringLiteral("expression"), sm + QStringLiteral(".disp"));
+                    cut.props.insert(QStringLiteral("plane"), QStringLiteral("x"));
+                    cut.props.insert(QStringLiteral("entry"), QStringLiteral("values"));
+                    cut.props.insert(QStringLiteral("at"), QStringLiteral("3.5"));
+                    c.children.push_back(cut);
+                }
+            QVERIFY(doc->setModel(sliced, QStringLiteral("a slice")));
+            QTRY_VERIFY(!doc->view()->scene().outlines.empty());
+            const View3D::Scene& scene = doc->view()->scene();
+            for (const auto& o : scene.outlines)
+                for (const Vec3& q : o) {
+                    bool drawn = false;
+                    for (const View3D::Triangle& t : scene.triangles)
+                        for (const Vec3& v : t.p) drawn = drawn || (v - q).norm() < 1e-9;
+                    QVERIFY2(drawn, qPrintable(QStringLiteral("%1, %2, %3").arg(q.x).arg(q.y).arg(q.z)));
+                }
+            // (Moved: the tip's slice well below where it was.)
+            double top = -1e300;
+            for (const auto& o : scene.outlines) top = std::max({top, o[0].z, o[1].z});
+            QVERIFY2(top < 0.95, qPrintable(QString::number(top)));
+            QVERIFY(doc->setModel(before, QStringLiteral("no slice")));
+            QTRY_VERIFY(doc->view()->scene().outlines.empty());
+        }
         // A manual scale of 0: at rest. A second Deformation (the model adds
         // one a group; a file edited by hand may hold two): the first left
         // out, said.
@@ -5911,6 +5942,17 @@ private slots:
         if (qEnvironmentVariable("QT_SCALE_FACTOR") == QLatin1String("2")) QCOMPARE(view->devicePixelRatioF(), 2.0);
         QVERIFY(!view->scene().outlines.empty());
         const double at = 1.15, half = std::sqrt(0.09 - 0.15 * 0.15);
+        // (Its outline the block's sides and the core's border alone: no
+        // edge inside a domain.)
+        const Box3 bounds = view->scene().bounds;
+        for (const auto& o : view->scene().outlines)
+            for (const Vec3& q : o) {
+                const bool side = std::abs(q.y - bounds.y0) < 1e-9 || std::abs(q.y - bounds.y1) < 1e-9 || std::abs(q.z - bounds.z0) < 1e-9
+                                  || std::abs(q.z - bounds.z1) < 1e-9;
+                QVERIFY2(std::abs(q.x - at) < 1e-9 && (side || std::abs(std::abs(q.y - 0.5) - half) < 0.02),
+                         qPrintable(QStringLiteral("%1, %2, %3").arg(q.x).arg(q.y).arg(q.z)));
+            }
+        const std::size_t oneOutline = view->scene().outlines.size(), oneSlice = view->scene().triangles.size();
         // (Its borders drawn while the ruler is up: a line on the slice's
         // plane through the core, none before.)
         const auto bordersDrawn = [view, at] {
@@ -5971,6 +6013,27 @@ private slots:
         doc->rulerButton()->click();
         QVERIFY(!view->rulerActive());
         QCOMPARE(bordersDrawn(), 0);
+
+        // The same place twice: one slice, its outline as before; two a
+        // hair apart: two, each with its own.
+        const auto slicedAt = [&](const QJsonArray& places) {
+            QJsonArray both;
+            both.append(QJsonObject{{QStringLiteral("x"), places}});
+            const QJsonObject done = call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), doc->getDocName()}, {QStringLiteral("expression"), QStringLiteral("ht.T")},
+                                                                       {QStringLiteral("slices"), both}, {QStringLiteral("surface"), false}});
+            return !failed(done);
+        };
+        QVERIFY(slicedAt(QJsonArray{at, at}));
+        QCOMPARE(view->scene().triangles.size(), oneSlice);
+        QCOMPARE(view->scene().outlines.size(), oneOutline);
+        QVERIFY(slicedAt(QJsonArray{at, at + 1e-6}));
+        QCOMPARE(view->scene().triangles.size(), 2 * oneSlice);
+        QCOMPARE(view->scene().outlines.size(), 2 * oneOutline);
+        // (Closer than corners are matched, yet two places: each its own
+        // outline still - taken together, each edge would have a twin.)
+        QVERIFY(slicedAt(QJsonArray{at, at + 1e-12}));
+        QCOMPARE(view->scene().triangles.size(), 2 * oneSlice);
+        QCOMPARE(view->scene().outlines.size(), 2 * oneOutline);
         doc->setDocChanged(false);
     }
 
