@@ -185,6 +185,26 @@ double pivotTolerance()
     return tolerance;
 }
 
+/// The seconds past which a fresh factorization (Accelerate's LU) is
+/// slow, its analysis's quickest having taken \a quickest: its values
+/// pivot far more than the quickest's did. Ten times the quickest and at
+/// least 30 s; QUCS_FEM_ACCELERATE_SLOW "ratio,seconds" others (for the
+/// tests: "0,0", any after the first).
+double slowerThan(double quickest)
+{
+    double ratio = 10, seconds = 30;
+    const QList<QByteArray> asked = qgetenv("QUCS_FEM_ACCELERATE_SLOW").split(',');
+    if (asked.size() == 2) {
+        bool rOk = false, sOk = false;
+        const double r = asked[0].toDouble(&rOk), t = asked[1].toDouble(&sOk);
+        if (rOk && sOk && r >= 0 && t >= 0) {
+            ratio = r;
+            seconds = t;
+        }
+    }
+    return std::max(ratio * quickest, seconds);
+}
+
 std::string statusText(SparseStatus_t s)
 {
     switch (s) {
@@ -754,6 +774,10 @@ struct SparseLu<Scalar>::Impl {
 #if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
     using T = AccelerateTypes<Scalar>;
     bool analysed = false, factored = false;
+    // Its analysis's quickest factorization (s; negative: none yet), and
+    // whether one since took slowerThan() it: Eigen's LU from the next.
+    double quickest = -1;
+    bool slow = false;
     SparseOpaqueSymbolicFactorization symbolic{};
     typename T::Factorization numeric{};
     SparseMatrixStructure structure() const
@@ -852,6 +876,8 @@ template <typename Scalar> void SparseLu<Scalar>::analyzePattern(const Matrix& g
         d.starts.assign(std::size_t(d.n) + 1, 0);
         d.rows.clear();
         d.unite(given);
+        d.quickest = -1;
+        d.slow = false;
         d.analyse();
         return;
     }
@@ -918,6 +944,17 @@ template <typename Scalar> void SparseLu<Scalar>::factorize(const Matrix& given)
         return;
     }
 #if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
+    if (d.accelerate && d.slow) {
+        // Its factorizations grown slow: Eigen's from here on, its pattern
+        // analysed again. (A k-epsilon channel's later Newton Jacobians, of
+        // 297 071 unknowns: 0.1 s at first, then 13-37 s - minutes each
+        // in other runs -, where Eigen's take 2.3 s. So the channel solved
+        // in 340 s, where Eigen's LU alone took 540 s.)
+        d.release();
+        d.accelerate = false;
+        d.slow = false;
+        d.analyseEigen(given, false);
+    }
     if (d.accelerate) {
         if (__builtin_available(macOS 15.5, *)) {
             if (d.n == 0 && given.rows() == 0) {
@@ -954,9 +991,15 @@ template <typename Scalar> void SparseLu<Scalar>::factorize(const Matrix& given)
                 SparseCleanup(d.numeric);
                 d.factored = false;
             }
+            const auto began = std::chrono::steady_clock::now();
             d.numeric = SparseFactor(d.symbolic, m, o);
+            const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
             d.factored = true;
             ++luFactorizationsMade;
+            if (d.numeric.status == SparseStatusOK) {
+                if (d.quickest >= 0 && took > slowerThan(d.quickest)) d.slow = true;
+                d.quickest = d.quickest >= 0 ? std::min(d.quickest, took) : took;
+            }
             const Check check = d.numeric.status == SparseStatusOK ? checkSolve(
                                                                          given,
                                                                          [&d](const Vector& b) {
@@ -1046,6 +1089,15 @@ template <typename Scalar> QString SparseLu<Scalar>::name() const
 template <typename Scalar> int SparseLu<Scalar>::analyses() const
 {
     return a_impl->analyses;
+}
+
+template <typename Scalar> long SparseLu<Scalar>::solveWorkspace() const
+{
+#if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
+    const Impl& d = *a_impl;
+    if (d.accelerate && d.factored) return long(d.numeric.solveWorkspaceRequiredStatic + d.numeric.solveWorkspaceRequiredPerRHS);
+#endif
+    return 0;
 }
 
 template <typename Scalar> typename SparseLu<Scalar>::Vector SparseLu<Scalar>::solve(const Vector& b) const

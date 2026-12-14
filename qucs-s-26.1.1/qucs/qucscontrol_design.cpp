@@ -1598,9 +1598,13 @@ QJsonObject QucsControl::readPdf(const QJsonObject& args)
     if (args.value(QLatin1String("image")).toBool()) {
         QJsonArray content{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
                                        {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact))}}};
-        QStringList drawn;
+        QStringList drawn, tiny, failed;
+        bool capped = false;
         for (int page : std::as_const(pages)) {
-            if (drawn.size() >= 4) break;
+            if (drawn.size() >= 4) {
+                capped = true;
+                break;
+            }
             const QSizeF size = pdf.pagePointSize(page - 1);
             const QRectF region = corners.isEmpty() ? QRectF() : qucs_s::pdf::regionOf(corners, size).intersected(QRectF(QPointF(0, 0), size));
             if (!corners.isEmpty() && region.isEmpty()) return errorResult(tr("'region' is [x1, y1, x2, y2] of a page: points from its top left, or fractions of it."));
@@ -1610,19 +1614,30 @@ QJsonObject QucsControl::readPdf(const QJsonObject& args)
                 return errorResult(tr("'region' is %1 x %2 points: under a pixel at the most it is drawn at (8 a point). A side of 0.125 "
                                       "points or more is drawn.")
                                        .arg(region.width(), 0, 'g', 3).arg(region.height(), 0, 'g', 3));
-            if (corners.isEmpty() && qucs_s::pdf::underAPixel(size, qucs_s::pdf::MostPageScale)) continue;
+            if (corners.isEmpty() && qucs_s::pdf::underAPixel(size, qucs_s::pdf::MostPageScale)) {
+                tiny << QString::number(page);
+                continue;
+            }
             const QSizeF part = region.isEmpty() ? size : region.size();
             const qreal scale = region.isEmpty() ? std::clamp(1600.0 / std::max(part.width(), part.height()), 0.5, qucs_s::pdf::MostPageScale)
                                                  : std::clamp(1600.0 / std::max(part.width(), part.height()), 1.0, qucs_s::pdf::MostRegionScale);
             const QImage image = qucs_s::pdf::renderPage(&pdf, page - 1, region, scale);
-            if (image.isNull()) continue;
+            if (image.isNull()) {
+                failed << QString::number(page);
+                continue;
+            }
             content.append(pngContent(fitted(image)));
             drawn << QString::number(page);
         }
-        content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
-                                   {QStringLiteral("text"), drawn.isEmpty() ? tr("No page could be drawn.")
-                                                                            : tr("Pages %1 drawn%2.").arg(drawn.join(QStringLiteral(", ")),
-                                                                                                         pages.size() > drawn.size() ? tr(" (four at most: ask for the others)") : QString())}});
+        // Each page not drawn named, and why.
+        QStringList notes;
+        if (!tiny.isEmpty())
+            notes << tr("pages %1 not: under a pixel at the most a page is drawn at (2 a point)").arg(tiny.join(QStringLiteral(", ")));
+        if (!failed.isEmpty()) notes << tr("pages %1 could not be drawn").arg(failed.join(QStringLiteral(", ")));
+        if (capped) notes << tr("four are drawn at most: ask for the others");
+        QString said = drawn.isEmpty() ? tr("No page could be drawn") : tr("Pages %1 drawn").arg(drawn.join(QStringLiteral(", ")));
+        for (const QString& note : std::as_const(notes)) said += QStringLiteral("; ") + note;
+        content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), said + QLatin1Char('.')}});
         return {{QStringLiteral("content"), content}, {QStringLiteral("isError"), false}};
     }
     return jsonResult(result);
