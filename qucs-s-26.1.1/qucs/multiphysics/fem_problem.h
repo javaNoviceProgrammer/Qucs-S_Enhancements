@@ -43,6 +43,12 @@ inline const double NaN = std::numeric_limits<double>::quiet_NaN();
 
 /// Runs \a work(begin, end) on parts of [0, n) in threads.
 void parallelFor(int n, const std::function<void(int, int)>& work);
+/// The threads parallelFor() and parallelForThreads() take for \a n items.
+int parallelThreads(int n);
+/// As parallelFor(), with the index of the thread that runs each part
+/// (below parallelThreads(n)): what a thread sums kept once a thread, not
+/// once a part.
+void parallelForThreads(int n, const std::function<void(int thread, int begin, int end)>& work);
 
 /// Threads of 8 MB stacks, a main thread's - std::thread's are the
 /// system's, 512 kB on macOS, and a solve on one parses and compiles its
