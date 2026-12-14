@@ -1103,10 +1103,12 @@ private:
         return out + QLatin1Char('{') + arg(n, u"e", depth) + QLatin1Char('}');
     }
 
-    /// A delimiter character as \left and \right take it ("." none).
+    /// A delimiter character as \left and \right take it ("." none: a
+    /// space too, which they would read past, taking what follows; a
+    /// letter apart from them, not run into their names).
     static QString delimiter(const QString& c)
     {
-        if (c.isEmpty()) return QStringLiteral(".");
+        if (c.isEmpty() || c.at(0).isSpace()) return QStringLiteral(".");
         switch (c.at(0).unicode()) {
         case '{': return QStringLiteral("\\{");
         case '}': return QStringLiteral("\\}");
@@ -1117,7 +1119,8 @@ private:
         case 0x2308: return QStringLiteral("\\lceil ");
         case 0x2309: return QStringLiteral("\\rceil ");
         case 0x2016: return QStringLiteral("\\| ");
-        default: return c.left(1);
+        case '\\': return QStringLiteral("\\backslash ");
+        default: return c.at(0).isLetter() ? QLatin1Char(' ') + c.left(1) : c.left(1);
         }
     }
 
