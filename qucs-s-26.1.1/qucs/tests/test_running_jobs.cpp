@@ -906,6 +906,11 @@ private slots:
         self.setProcessEnvironment(env);
         self.setStandardInputFile(QProcess::nullDevice());
         self.setStandardOutputFile(QProcess::nullDevice());
+        // The signal at its default, as from a terminal. Started in the
+        // background, or by nohup, this program may have SIGINT or SIGHUP
+        // ignored, which the helper would keep through exec - and Qucs-S
+        // leaves an ignored signal ignored, so it would never end of it.
+        self.setChildProcessModifier([sig] { ::signal(sig, SIG_DFL); });
         self.start(QCoreApplication::applicationFilePath(), {QStringLiteral("-nocrashhandler"), QStringLiteral("aGroupForTheSignal")});
         QVERIFY(self.waitForStarted(10000));
         const auto end = qScopeGuard([&self] {
