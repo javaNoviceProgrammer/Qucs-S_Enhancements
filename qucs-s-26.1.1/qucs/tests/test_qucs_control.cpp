@@ -21,6 +21,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QFontDatabase>
+#include <QRegularExpression>
 #include <QFileDialog>
 #include <QScopeGuard>
 #include <QVBoxLayout>
@@ -353,6 +355,16 @@ private slots:
         QucsSettings.qucsWorkspaceDir.setPath(dir.filePath("workspace"));
         QucsSettings.QucsWorkDir.setPath(dir.filePath("workspace"));
         QucsVersion = VersionTriplet(PACKAGE_VERSION);
+        // The fonts and the large font size main() gives. Left as they were
+        // - fonts made before the application, with no family and no size,
+        // and a size of 0 - the first save of the settings stored them, and
+        // every simulation box drawn after it read them back with two
+        // warnings: some 2000 in a whole run, past QtTest's cap, after which
+        // no later function's messages were shown.
+        QucsSettings.font = QApplication::font();
+        QucsSettings.appFont = QApplication::font();
+        QucsSettings.textFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        QucsSettings.largeFontSize = 16.0;
         Module::registerModules();
         app = new QucsApp(false);
         QucsMain = app;
@@ -361,6 +373,9 @@ private slots:
         control = app->findChild<QucsControl*>();
         QVERIFY(control != nullptr);
     }
+
+    // (And none comes back, in any function.)
+    void init() { QTest::failOnWarning(QRegularExpression(QStringLiteral("^QFont::"))); }
 
     void cleanupTestCase()
     {

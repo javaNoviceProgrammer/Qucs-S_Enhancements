@@ -5345,8 +5345,10 @@ void QucsApp::slotSimulate(QWidget *w)
   // is destroyed !
   connect(sim, SIGNAL(SimulationEnded(int, SimMessage*)), this,
     SLOT(slotAfterSimulation(int, SimMessage*)));
-  connect(sim, SIGNAL(displayDataPage(QString&, QString&)),
-    this, SLOT(slotChangePage(QString&, QString&)));
+  // ("Goto display page". The connect by name asked for a slot taking
+  // QString& - the slot takes const QString& -, so it was never made, and
+  // the button only closed the window.)
+  connect(sim, &SimMessage::displayDataPage, this, &QucsApp::slotChangePage);
 
   if (TuningMode == true) {
       connect(sim, SIGNAL(progressBarChanged(int)), tunerDia, SLOT(slotUpdateProgressBar(int)));

@@ -50,7 +50,7 @@ public:
 
 signals:
   void SimulationEnded(int, SimMessage*);
-  void displayDataPage(QString&, QString&);
+  void displayDataPage(const QString&, const QString&);
   void progressBarChanged(int);
 
 public slots:

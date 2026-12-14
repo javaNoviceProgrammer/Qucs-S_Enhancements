@@ -15,12 +15,14 @@
 #include <QtTest>
 #include <QAction>
 #include <QComboBox>
+#include <QDialog>
 #include <QFontDatabase>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -649,6 +651,55 @@ private slots:
         // (Its window, the Qucsator's own, closed.)
         for (QDialog* d : app->findChildren<QDialog*>())
             if (d->inherits("SimMessage")) d->close();
+    }
+
+    // Qucsator's window, its run over: "Goto display page" goes to the
+    // schematic's data display. The connect by name asked for a slot
+    // taking QString& - slotChangePage takes const QString& -, so it was
+    // never made, and the button only closed the window.
+    void qucsatorsGotoDisplayPageGoesThere()
+    {
+        const int simulatorWas = QucsSettings.DefaultSimulator;
+        const QString qucsatorWas = QucsSettings.Qucsator;
+        const auto back = qScopeGuard([this, simulatorWas, qucsatorWas] {
+            QucsSettings.DefaultSimulator = simulatorWas;
+            QucsSettings.Qucsator = qucsatorWas;
+            for (QDialog* d : app->findChildren<QDialog*>())
+                if (d->inherits("SimMessage")) d->close();
+        });
+        const QString quick = write("quick-qucsator.sh", "#!/bin/sh\nexit 0\n");
+        QFile::setPermissions(quick, QFile::permissions(quick) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QucsSettings.DefaultSimulator = spicecompat::simQucsator;
+        QucsSettings.Qucsator = quick;
+        const QString file = path("bridge.sch");
+        QFile::remove(file);
+        QFile::remove(path("bridge.dpl"));
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/qucsator/General Electronics/bridge.sch"), file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QVERIFY(app->gotoPage(file));
+        QVERIFY(app->currentSchematic() != nullptr);
+        app->slotSimulate();
+        // Its window, the run over (the button is enabled then).
+        QPointer<QDialog> window;
+        QPushButton* go = nullptr;
+        const auto over = [&] {
+            for (QDialog* d : app->findChildren<QDialog*>()) {
+                if (!d->inherits("SimMessage") || !d->isVisible()) continue;
+                for (QPushButton* b : d->findChildren<QPushButton*>())
+                    if (b->text() == QLatin1String("Goto display page") && b->isEnabled()) {
+                        window = d;
+                        go = b;
+                        return true;
+                    }
+            }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(over(), 20000);
+        // (Its schematic says not to open the display at the run's end.)
+        QCOMPARE(QFileInfo(app->getDoc()->getDocName()).fileName(), QStringLiteral("bridge.sch"));
+        QTest::mouseClick(go, Qt::LeftButton);
+        QTRY_VERIFY(window.isNull() || !window->isVisible());
+        QCOMPARE(QFileInfo(app->getDoc()->getDocName()).fileName(), QStringLiteral("bridge.dpl"));
     }
 
     // Kill, in the window, ends a simulation outright: the simulator and what
