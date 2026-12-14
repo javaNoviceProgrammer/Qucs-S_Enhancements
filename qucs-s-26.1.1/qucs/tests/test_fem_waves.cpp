@@ -1257,6 +1257,21 @@ private slots:
             .toUtf8();
     }
 
+    void aGainIsSaidInAModeAnalysis()
+    {
+        // A mode analysis's silicon core of κ -1e-4 - a gain: taken as none,
+        // its mode's index real, and said once (its media's warnings read
+        // before they are first evaluated: the κ marked as it is read).
+        const Run r = run(modelOf(slabWindow(QString(), QString(), QStringLiteral(R"(3.476", "kappa": "-1e-4)"))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const QString log = r.solution->log.join(QLatin1Char('\n'));
+        QCOMPARE(int(log.count(QStringLiteral("its κ is below nought - a gain"))), 1);
+        const std::optional<double> im = r.solution->global(QStringLiteral("emw.neff_im"));
+        QVERIFY(im);
+        qInfo("neff %.6f, its imaginary part %.1e", *r.solution->global(QStringLiteral("emw.neff")), *im);
+        QVERIFY(std::abs(*im) < 1e-12);
+    }
+
     void pointSources()
     {
         // In 2D a source's power is the same in every homogeneous medium: a
