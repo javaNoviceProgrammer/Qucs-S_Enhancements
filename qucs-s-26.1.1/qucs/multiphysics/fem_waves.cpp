@@ -3829,6 +3829,9 @@ bool WaveProblem::solve(const SolveOptions& o, QString* error)
     // Periodic ports: their media; kF - the fed one's plane wave's along the
     // cell, else a condition's given one (an array scan's, each in turn).
     if (!periodicMedia(omega, k0, error)) return false;
+    // (What its media found as they were assembled - a κ below nought given
+    // as an expression, read only there -, said once.)
+    for (const QString& w : a_media.outOfRange(omega)) a_s.log << w;
     a_kF[0] = a_kF[1] = 0;
     double kIn = 0, kt0 = 0;
     if (a_pfed >= 0) {
