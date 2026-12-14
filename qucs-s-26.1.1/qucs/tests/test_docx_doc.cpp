@@ -1355,6 +1355,17 @@ private slots:
             << QStringList{QStringLiteral("|\u2016-v\u2016|"), QStringLiteral("+2|-x|"), QStringLiteral("+\u2016-y\u2016"), QStringLiteral("+\\vert -z\\vert"), QStringLiteral("+\\Vert -w\\Vert"),
                            QStringLiteral("+\\lfloor -a\\rfloor"), QStringLiteral("+\\langle -b\\rangle"), QStringLiteral("+\\lceil -c\\rceil"),
                            QStringLiteral("+\\lbrack -d\\rbrack"), QStringLiteral("+\\llbracket -e\\rrbracket")};
+        QTest::newRow("Word's absolute value") << QStringLiteral("\\left| x \\right| + 2") << QStringList{QStringLiteral("\\left| x \\right| "), QStringLiteral("+ 2")};
+        QTest::newRow("Word's norm") << QStringLiteral("\\left\\| x \\right\\| + 2") << QStringList{QStringLiteral("\\left\\| x \\right\\| "), QStringLiteral("+ 2")};
+        QTest::newRow("Word's absolute value, then bars")
+            << QStringLiteral("\\left|a\\right|+|b|-1") << QStringList{QStringLiteral("\\left|a\\right|"), QStringLiteral("+|b|"), QStringLiteral("-1")};
+        QTest::newRow("bars after Word's absolute value")
+            << QStringLiteral("a+\\left|x\\right|-|y|+1")
+            << QStringList{QStringLiteral("a"), QStringLiteral("+\\left|x\\right|"), QStringLiteral("-|y|"), QStringLiteral("+1")};
+        QTest::newRow("a bar in braces, bars nested")
+            << QStringLiteral("\\left\\{a|b\\right\\}+|c|-1+|\\|-d\\||+|\\Vert -e\\Vert|")
+            << QStringList{QStringLiteral("\\left\\{a|b\\right\\}"), QStringLiteral("+|c|"), QStringLiteral("-1"), QStringLiteral("+|\\|-d\\||"),
+                           QStringLiteral("+|\\Vert -e\\Vert|")};
         QTest::newRow("none") << QStringLiteral("xyz") << QStringList{QStringLiteral("xyz")};
     }
     void equationPieces()
@@ -1558,7 +1569,8 @@ private slots:
 
         // A percent of the table's own width (tblW, in points or itself a
         // percent), of the cell a table stands in; over 100 not read; a
-        // row's past 100 in all scaled to 100; spaces around it read past.
+        // row's past 100 in all scaled to 100, one under it not; spaces
+        // around it read past; a table's width with no type in points.
         const auto halves = [&](const QByteArray& value, const char* word) {
             return cell("<w:tcW w:w=\"" + value + "\" w:type=\"pct\"/>", run("ONE")) + cell("<w:tcW w:w=\"" + value + "\" w:type=\"pct\"/>", run(word));
         };
@@ -1569,7 +1581,11 @@ private slots:
                         + "<w:tbl>" + grid({5760}) + "<w:tr><w:tc><w:tcPr/>" + table({}, {halves("2500", "NEST")}) + para(run("OUTER")) + "</w:tc></w:tr></w:tbl>"
                         + table({}, {halves("6000", "OVER")})
                         + table({}, {halves("50.5%", "SCALED")})
-                        + table({}, {halves(" 50 % ", "SPACED")});
+                        + table({}, {halves(" 50 % ", "SPACED")})
+                        + sized("<w:tblW w:w=\"4320\"/>", halves("2500", "UNTYPED"))
+                        + table({}, {halves("1250", "QUARTER")})
+                        + "<w:tbl>" + grid({5760}) + "<w:tr><w:tc><w:tcPr/>" + sized("<w:tblW w:w=\"2500\" w:type=\"pct\"/>", halves("2500", "INNER"))
+                        + para(run("OUTER")) + "</w:tc></w:tr></w:tbl>";
         const auto shares = readDocx(percents.build());
         QVERIFY(shares != nullptr);
         const auto at = [&shares](const char* word) { return wordAt(*shares, 0, QLatin1String(word)).left(); };
@@ -1579,6 +1595,9 @@ private slots:
         QVERIFY2(at("OVER") > 72 && at("OVER") < 200, qPrintable(QString::number(at("OVER"))));
         QVERIFY2(std::abs(at("SCALED") - (72 + 234 + 5.4)) < 1, qPrintable(QString::number(at("SCALED"))));
         QVERIFY2(std::abs(at("SPACED") - (72 + 234 + 5.4)) < 1, qPrintable(QString::number(at("SPACED"))));
+        QVERIFY2(std::abs(at("UNTYPED") - (72 + 108 + 5.4)) < 1, qPrintable(QString::number(at("UNTYPED"))));
+        QVERIFY2(std::abs(at("QUARTER") - (72 + 117 + 5.4)) < 1, qPrintable(QString::number(at("QUARTER"))));
+        QVERIFY2(std::abs(at("INNER") - (72 + 5.4 + (288 - 10.8) / 4 + 5.4)) < 1, qPrintable(QString::number(at("INNER"))));
     }
 
     // Equations by the thousand read in time; past 5000, and one too long

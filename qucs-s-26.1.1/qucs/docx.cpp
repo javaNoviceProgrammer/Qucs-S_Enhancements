@@ -2356,8 +2356,8 @@ private:
         // of one column's own width (tcW: in twentieths of a point, or a
         // percent of the table's own width, in fiftieths or as "50%"; a
         // row's percents past 100 in all scaled to 100). The table's width
-        // (tblW: the same kinds, a percent of the width it stands in), or
-        // that width.
+        // (tblW: the same kinds, a percent of the width it stands in; with
+        // no type, points, as a cell's), or that width.
         while (grid.size() < columns) grid << 0;
         const auto percentOf = [](const Node* w) {
             const QString value = w->attr(u"w").trimmed();
@@ -2369,7 +2369,7 @@ private:
         qreal tableWidth = standsIn;
         if (const Node* w = tblPr != nullptr ? tblPr->child(u"tblW") : nullptr) {
             const QString type = w->attr(u"type");
-            if (type == QLatin1String("dxa") && w->num(u"w", 0, 0, 31680) > 0) tableWidth = w->num(u"w", 0, 0, 31680) / 20.0;
+            if ((type.isEmpty() || type == QLatin1String("dxa")) && w->num(u"w", 0, 0, 31680) > 0) tableWidth = w->num(u"w", 0, 0, 31680) / 20.0;
             else if (type == QLatin1String("pct") && percentOf(w) > 0) tableWidth = standsIn * percentOf(w) / 100;
         }
         for (const QList<CellSpec>& row : rows) {
@@ -2687,8 +2687,25 @@ QStringList equationPieces(const QString& tex)
             qsizetype j = i + 1;
             while (j < tex.size() && tex.at(j).isLetter()) ++j;
             const QStringView name = QStringView(tex).mid(i + 1, j - i - 1);
-            if (name == u"left" || name == u"begin") ++depth;
-            else if (name == u"right" || name == u"end") --depth;
+            // The delimiter after \left or \right is the group's own (a
+            // bar there neither counted nor read as one): after \left's,
+            // a term begins; after \right's, one has ended.
+            if (name == u"left" || name == u"right") {
+                depth += name == u"left" ? 1 : -1;
+                qsizetype k = j;
+                while (k < tex.size() && tex.at(k).isSpace()) ++k;
+                if (k < tex.size() && tex.at(k) == QLatin1Char('\\')) {
+                    ++k;
+                    if (k < tex.size() && tex.at(k).isLetter())
+                        while (k < tex.size() && tex.at(k).isLetter()) ++k;
+                    else ++k;
+                } else if (k < tex.size()) ++k;
+                afterOperator = name == u"left";
+                i = k - 1;
+                continue;
+            }
+            if (name == u"begin") ++depth;
+            else if (name == u"end") --depth;
             // (After \{ or \lvert and its kin, as after an opening
             // bracket: a sign, not an operator. \| and \Vert are double
             // bars, \vert a single one.)
