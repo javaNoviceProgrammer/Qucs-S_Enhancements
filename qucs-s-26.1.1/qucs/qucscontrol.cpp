@@ -12101,16 +12101,22 @@ QJsonObject QucsControl::screenshot(const QJsonObject& args)
             // Drawn at 8 a point at most: a side under an eighth of a point
             // is under a pixel (1e-12 points was drawn as one, "at" 1.2e11
             // dpi, past an int).
-            if (region.width() < 0.125 || region.height() < 0.125)
+            if (qucs_s::pdf::underAPixel(region.size(), qucs_s::pdf::MostRegionScale))
                 return errorResult(tr("'region' is %1 x %2 points: under a pixel at the most it is drawn at (8 a point). A side of 0.125 "
                                       "points or more is drawn.")
                                        .arg(region.width(), 0, 'g', 3).arg(region.height(), 0, 'g', 3));
+        } else if (qucs_s::pdf::underAPixel(size, qucs_s::pdf::MostPageScale)) {
+            // (A page 1e-30 points across was drawn as a pixel "at" a dpi of
+            // 32 digits.)
+            return errorResult(tr("Page %1 is %2 x %3 points: under a pixel at the most a page is drawn at (2 a point).")
+                                   .arg(page).arg(size.width(), 0, 'g', 3).arg(size.height(), 0, 'g', 3));
         }
         // Sharp enough to read: a part's longer side some 1600 pixels (1 to
         // 8 a point), a whole page's 2000 at most.
         const QSizeF part = region.isEmpty() ? size : region.size();
         const qreal longest = std::max(part.width(), part.height());
-        const qreal scale = region.isEmpty() ? std::clamp(2000.0 / longest, 0.5, 2.0) : std::clamp(1600.0 / longest, 1.0, 8.0);
+        const qreal scale = region.isEmpty() ? std::clamp(2000.0 / longest, 0.5, qucs_s::pdf::MostPageScale)
+                                             : std::clamp(1600.0 / longest, 1.0, qucs_s::pdf::MostRegionScale);
         image = pdf->render(page - 1, region, scale);
         if (image.isNull()) return errorResult(tr("Page %1 of %2 could not be drawn.").arg(page).arg(titleOf(doc)));
         const QString what = region.isEmpty() ? tr("page %1 of %2").arg(page).arg(count)

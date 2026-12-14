@@ -212,7 +212,7 @@ struct Analysed {
     SparseOpaqueSymbolicFactorization symbolic{};
 };
 std::mutex analysesLock;
-std::atomic<int> analysesMade{0};
+std::atomic<int> analysesMade{0}, luFactorizationsMade{0};
 // One analysis at a time: Accelerate's symbolic LU on several threads at once
 // stopped the program (a sweep's points solved at once, each analysing the
 // same pattern: a SIGSEGV in libSparse). The others then find it kept.
@@ -567,6 +567,15 @@ int acceleratedAnalysesMade()
 {
 #if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
     return analysesMade;
+#else
+    return 0;
+#endif
+}
+
+int acceleratedLuFactorizationsMade()
+{
+#if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
+    return luFactorizationsMade;
 #else
     return 0;
 #endif
@@ -934,12 +943,20 @@ template <typename Scalar> void SparseLu<Scalar>::factorize(const Matrix& given)
             o.pivotTolerance = pivotTolerance();
             accelerateError.clear();
             ++usedAccelerateLu;
+            // Factorized afresh each time, never refactorized: SparseRefactor
+            // reuses the storage of the factorization before, its delayed
+            // pivots' with it, and values that need more of it than that one
+            // had (a k-epsilon flow's later Newton Jacobians) stopped the
+            // program in Accelerate's solve or in the refactorization itself
+            // (SIGSEGV, in Release). Afresh took no longer there: some 1 s a
+            // factorization of 61 269 unknowns either way.
             if (d.factored) {
-                SparseRefactor(m, &d.numeric, o);
-            } else {
-                d.numeric = SparseFactor(d.symbolic, m, o);
-                d.factored = true;
+                SparseCleanup(d.numeric);
+                d.factored = false;
             }
+            d.numeric = SparseFactor(d.symbolic, m, o);
+            d.factored = true;
+            ++luFactorizationsMade;
             const Check check = d.numeric.status == SparseStatusOK ? checkSolve(
                                                                          given,
                                                                          [&d](const Vector& b) {

@@ -123,6 +123,9 @@ QString solverUseText(const SolverUse& before, const SolverUse& after);
 /// Accelerate's LU analyses made so far - not those its cache gave again
 /// (for the tests).
 int acceleratedAnalysesMade();
+/// Accelerate's LU numeric factorizations made so far: one each
+/// factorization, none refactorized (for the tests).
+int acceleratedLuFactorizationsMade();
 /// COLAMD's orderings made so far for Eigen's LU - not those kept for a
 /// matrix of the same pattern and given again (for the tests).
 int colamdOrderingsMade();

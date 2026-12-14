@@ -78,6 +78,17 @@ public:
 /// is no number or past any (a media box past a float's range is read as
 /// infinite). What lays a page out, draws it or rounds its size reads it so.
 QSizeF pageSize(QPdfDocument* document, int page);
+/// Whether \a part (points), drawn at \a most pixels a point at most, has a
+/// side under a pixel - drawn so it is one pixel, of nothing. The tools
+/// that draw a page or a region of it refuse it alike.
+inline bool underAPixel(const QSizeF& part, qreal most)
+{
+    return !(part.width() * most >= 1) || !(part.height() * most >= 1);
+}
+/// The most pixels a point a region of a page is drawn at by the tools, and
+/// a whole page.
+constexpr qreal MostRegionScale = 8.0;
+constexpr qreal MostPageScale = 2.0;
 /// Page \a page of \a pdf drawn at \a scale pixels a point on white,
 /// \a region of it alone (points from its top left; empty: all of it) -
 /// at a smaller scale where what is drawn would take more than

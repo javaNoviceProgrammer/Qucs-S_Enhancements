@@ -448,6 +448,12 @@ QJsonObject QucsControl::digitizePlot(const QJsonObject& args)
         const QSizeF paper = pdf.pagePointSize(page - 1);
         region = qucs_s::pdf::regionOf(corners, paper).intersected(QRectF(QPointF(0, 0), paper));
         if (region.isEmpty()) return errorResult(tr("'region' is [x1, y1, x2, y2] of a page: points from its top left (page %1 is %2 x %3), or fractions of it.").arg(page).arg(paper.width()).arg(paper.height()));
+        // (Under a pixel, as the screenshot and read_pdf refuse it: no plot
+        // is in it.)
+        if (qucs_s::pdf::underAPixel(region.size(), qucs_s::pdf::MostRegionScale))
+            return errorResult(tr("'region' is %1 x %2 points: under a pixel at the most it is drawn at (8 a point). A side of 0.125 "
+                                  "points or more is drawn.")
+                                   .arg(region.width(), 0, 'g', 3).arg(region.height(), 0, 'g', 3));
     }
     dg::Plot plot;
     if (!region.isNull()) {
