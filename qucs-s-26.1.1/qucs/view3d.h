@@ -69,6 +69,9 @@ public:
         std::vector<Line> lines;
         std::vector<Dot> dots;
         qucs_s::fem::Box3 bounds;   ///< what Fit frames (empty: the triangles')
+        /// Edges the ruler snaps to besides the geometry's (setSnaps()): a
+        /// slice's outline and the borders of its domains.
+        std::vector<std::array<qucs_s::fem::Vec3, 2>> outlines;
     };
     /// A colour bar at the right: its table from \a low (the bottom) to \a
     /// high, said as given, under its title.
@@ -187,8 +190,9 @@ public:
     /// leaves nothing). Looking straight along x, y or z without
     /// perspective (Top, Front, Side: planeAxis()) it measures in the
     /// screen's plane as the 2D tab's does - each end snapped to a corner
-    /// within a few pixels, else to an edge, whatever is in front of it -,
-    /// on the Cut's face where the Cut is across that axis and its face
+    /// within a few pixels, else to an edge, whatever is in front of it (a
+    /// plot's slices' outlines and domain borders, Scene::outlines, edges
+    /// too) -, on the Cut's face where the Cut is across that axis and its face
     /// shows (its outline an edge too), else at the depth of the face its
     /// start is on, else of the corner or edge it is snapped to. Turned, it
     /// measures in space between points of the model that show: a corner
