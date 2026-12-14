@@ -206,9 +206,9 @@ QJsonObject heatedBlock()
 }
 
 /// A block (2 x 1 x 0.5 mm, a corner at the origin) and a post beside it (a
-/// cylinder of radius 0.5 mm about 4, 0.5, as tall): the geometry alone,
-/// for the ruler.
-QJsonObject blockAndPost()
+/// cylinder of radius 0.5 mm about 4, 0.5, \a postHeight tall): the
+/// geometry alone, for the ruler.
+QJsonObject blockAndPost(const QString& postHeight = QStringLiteral("0.5"))
 {
     Model m = Model::blank3d();
     m.component().props.insert(QStringLiteral("unit"), QStringLiteral("mm"));
@@ -224,7 +224,7 @@ QJsonObject blockAndPost()
     post.props.insert(QStringLiteral("center"), QJsonArray{QStringLiteral("4"), QStringLiteral("0.5")});
     post.props.insert(QStringLiteral("radius"), QStringLiteral("0.5"));
     post.props.insert(QStringLiteral("z"), QStringLiteral("0"));
-    post.props.insert(QStringLiteral("height"), QStringLiteral("0.5"));
+    post.props.insert(QStringLiteral("height"), postHeight);
     m.add(m.geometry().tag, post);
     return QJsonDocument::fromJson(m.toJson()).object();
 }
@@ -5709,6 +5709,172 @@ private slots:
         QVERIFY(view->rulers().isEmpty() && !o.contains(QStringLiteral("rulers")));
         QVERIFY2(o.value(QStringLiteral("done")).toString().contains(QStringLiteral("the rulers taken away")), qPrintable(QJsonDocument(o).toJson()));
         doc->setDocChanged(false);
+    }
+
+    /// The ruler at its edges: from the top with the Cut across z above a
+    /// face, a ruler on that face at its own depth and one on the Cut's
+    /// face at the Cut's; a drag leaving the view; fem_plot adding and
+    /// clearing mid-drag; a resize between drags; another button's release
+    /// mid-drag; rulers fem_plot refuses (seven numbers, no length, nothing
+    /// built) and one far longer than the model (its length finite).
+    void theRulerEdgeCases()
+    {
+        Multiphysics3DDoc* doc = app->newMultiphysics3DModel();
+        const std::optional<Model> model = Model::fromJson(QJsonDocument(blockAndPost(QStringLiteral("1"))).toJson());
+        QVERIFY(model);
+        doc->setModel(*model, QStringLiteral("block and tall post"));
+        QVERIFY(doc->waitForIdle());
+        QVERIFY2(doc->geometry().ok(), qPrintable(doc->messages().join(QStringLiteral("\n"))));
+        doc->showGeometry();
+        View3D* view = doc->view();
+        const QString file = doc->getDocName();
+        const auto send = [view](QEvent::Type type, QPointF pixel, Qt::MouseButton button, Qt::MouseButtons held,
+                                 Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            QMouseEvent e(type, pixel, view->mapToGlobal(pixel), button, held, keys);
+            QCoreApplication::sendEvent(view, &e);
+        };
+        const auto drag = [&send](QPointF a, QPointF b) {
+            send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+            for (int i = 1; i <= 4; ++i) send(QEvent::MouseMove, a + (b - a) * i / 4.0, Qt::NoButton, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+        };
+        const auto near = [view](double x, double y, double z, double dx = 0, double dy = 0) {
+            return view->pixelOf(Vec3{x, y, z}) + QPointF(dx, dy);
+        };
+        const auto said = [](const View3D::Ruler& r) {
+            return QStringLiteral("%1, %2, %3 to %4, %5, %6").arg(r.from.x).arg(r.from.y).arg(r.from.z).arg(r.to.x).arg(r.to.y).arg(r.to.z);
+        };
+        const auto exactly = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        const auto finite = [](const View3D::Ruler& r) {
+            return std::isfinite(r.from.x) && std::isfinite(r.from.y) && std::isfinite(r.from.z) && std::isfinite(r.to.x) && std::isfinite(r.to.y)
+                   && std::isfinite(r.to.z) && std::isfinite(r.length());
+        };
+        doc->rulerButton()->click();
+        QVERIFY(view->rulerActive());
+
+        // From the top, the Cut across z at 0.75 - through the post, above
+        // the block: a ruler on the block's top at its depth, 0.5, not the
+        // Cut's; one inside the post's cut at the Cut's; one from its
+        // outline at the Cut's too.
+        view->viewFrom(View3D::Preset::Top);
+        view->setClip(2, 0.75);
+        const double cut = view->clipValue();
+        QVERIFY(std::abs(cut - 0.75) < 1e-12);
+        drag(near(0.5, 0.3, 0.5), near(1.5, 0.7, 0.5));
+        View3D::Ruler r = view->rulers().last();
+        QVERIFY2(std::abs(r.from.z - 0.5) < 1e-4 && r.to.z == r.from.z, qPrintable(said(r)));
+        drag(near(3.9, 0.5, cut), near(4.2, 0.4, cut));
+        r = view->rulers().last();
+        QVERIFY2(r.from.z == cut && r.to.z == cut, qPrintable(said(r)));
+        drag(near(4.5, 0.5, cut, 3, 0), near(4.1, 0.5, cut));
+        r = view->rulers().last();
+        QVERIFY2(r.from.z == cut && std::abs(r.from.x - 4.5) < 0.01, qPrintable(said(r)));
+        // (Turned, the block's ruler lies on its face: where it shows.)
+        view->viewFrom(View3D::Preset::Iso);
+        QVERIFY2(std::abs(view->rulers().at(0).from.z - 0.5) < 1e-4, qPrintable(said(view->rulers().at(0))));
+        view->setClip(-1, 0.5);
+        view->clearRulers();
+
+        // A drag leaving the view, far: its end finite, the view not read
+        // past its edges.
+        send(QEvent::MouseButtonPress, near(0, 0, 0.5), Qt::LeftButton, Qt::LeftButton);
+        for (const QPointF out : {QPointF(-15, -15), QPointF(view->width() + 40, view->height() + 40), QPointF(-1e6, 1e6), QPointF(1e9, -1e9)})
+            send(QEvent::MouseMove, out, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, QPointF(-1e6, -1e6), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(view->rulers().size(), 1);
+        QVERIFY2(finite(view->rulers().last()), qPrintable(said(view->rulers().last())));
+        QVERIFY(exactly(view->rulers().last().from, Vec3{0, 0, 0.5}));
+        view->clearRulers();
+
+        // fem_plot mid-drag: a ruler added goes before the one being drawn,
+        // which goes on; "clear" takes both away and ends the drag.
+        QJsonArray six;
+        six.append(QJsonArray{0, 0, 0, 2, 1, 0.5});
+        send(QEvent::MouseButtonPress, near(0, 0, 0.5), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, near(1, 0, 0.5), Qt::NoButton, Qt::LeftButton);
+        QVERIFY(view->measuring());
+        QVERIFY(!failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), six}})));
+        QCOMPARE(view->rulers().size(), 2);
+        QVERIFY(view->measuring());
+        QVERIFY(exactly(view->rulers().at(0).to, Vec3{2, 1, 0.5}) && exactly(view->rulers().at(1).from, Vec3{0, 0, 0.5}));
+        send(QEvent::MouseMove, near(2, 0, 0.5), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, near(2, 0, 0.5), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(view->rulers().size(), 2);
+        QVERIFY2(exactly(view->rulers().at(1).to, Vec3{2, 0, 0.5}), qPrintable(said(view->rulers().at(1))));
+        send(QEvent::MouseButtonPress, near(0, 0, 0.5), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, near(1, 0, 0.5), Qt::NoButton, Qt::LeftButton);
+        QVERIFY(!failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), QStringLiteral("clear")}})));
+        QVERIFY(view->rulers().isEmpty() && !view->measuring());
+        send(QEvent::MouseMove, near(2, 0, 0.5), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, near(2, 0, 0.5), Qt::LeftButton, Qt::NoButton);
+        QVERIFY(view->rulers().isEmpty());
+
+        // Another button let go mid-drag: the drag goes on, the left one's
+        // release ends it.
+        send(QEvent::MouseButtonPress, near(0, 0, 0.5), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, near(1, 0, 0.5), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, near(1, 0, 0.5), Qt::RightButton, Qt::LeftButton);
+        QVERIFY(view->measuring());
+        send(QEvent::MouseMove, near(2, 0, 0.5), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, near(2, 0, 0.5), Qt::LeftButton, Qt::NoButton);
+        QVERIFY(!view->measuring());
+        QVERIFY2(exactly(view->rulers().last().to, Vec3{2, 0, 0.5}), qPrintable(said(view->rulers().last())));
+        view->clearRulers();
+
+        // Resized between drags: turned, corners that show still snapped
+        // to (the faces' depth read again at the new size).
+        const QSize was = view->size();
+        drag(near(0, 0, 0.5, 2, -2), near(2, 0, 0.5, -2, 2));
+        QVERIFY(exactly(view->rulers().last().to, Vec3{2, 0, 0.5}));
+        view->resize(was.width() - 90, was.height() - 50);
+        QCOMPARE(view->size(), QSize(was.width() - 90, was.height() - 50));
+        drag(near(0, 0, 0.5, 2, -2), near(2, 0, 0.5, -2, 2));
+        QVERIFY2(exactly(view->rulers().last().from, Vec3{0, 0, 0.5}) && exactly(view->rulers().last().to, Vec3{2, 0, 0.5}),
+                 qPrintable(said(view->rulers().last())));
+        view->resize(was);
+        view->clearRulers();
+
+        // In perspective, a point of an edge snapped to is where the screen
+        // shows it, not as far along the edge as along its picture.
+        view->setPerspective(true);
+        const QPointF a = view->pixelOf(Vec3{0, 0, 0.5}), b = view->pixelOf(Vec3{2, 0, 0.5});
+        const QPointF middle = (a + b) / 2, across = QPointF(-(b - a).y(), (b - a).x()) / QLineF(a, b).length() * 2.0;
+        drag(near(0, 0, 0.5, 2, -2), middle + across);
+        r = view->rulers().last();
+        const double off = QLineF(view->pixelOf(r.to), middle).length();
+        QVERIFY2(std::abs(r.to.y) < 1e-9 && std::abs(r.to.z - 0.5) < 1e-9 && off < 0.25,
+                 qPrintable(said(r) + QStringLiteral(" (%1 px from the picture's middle; the edge's middle %2 px)")
+                                          .arg(off)
+                                          .arg(QLineF(view->pixelOf(Vec3{1, 0, 0.5}), middle).length())));
+        view->setPerspective(false);
+        view->clearRulers();
+
+        // fem_plot refuses seven numbers and a ruler of no length, adding
+        // nothing; one far longer than the model has its length, finite.
+        QJsonArray seven, none, far;
+        seven.append(QJsonArray{0, 0, 0, 2, 1, 0.5, 1});
+        none.append(QJsonArray{1, 1, 0.5, 1, 1, 0.5});
+        far.append(QJsonArray{0, 0, 0, 1e200, 0, 0});
+        QVERIFY(failed(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), seven}})));
+        const QJsonObject nothing = call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), none}});
+        QVERIFY2(failed(nothing) && text(nothing).contains(QStringLiteral("the same point")), qPrintable(text(nothing)));
+        QVERIFY(view->rulers().isEmpty());
+        const QJsonObject o = json(call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), file}, {QStringLiteral("rulers"), far}}));
+        QCOMPARE(view->rulers().size(), 1);
+        QCOMPARE(view->rulers().last().length(), 1e200);
+        QCOMPARE(o.value(QStringLiteral("rulers")).toArray().at(0).toObject().value(QStringLiteral("length")).toDouble(), 1e200);
+        QVERIFY2(!view->rulerSaid().contains(QStringLiteral("inf")), qPrintable(view->rulerSaid()));
+        // (Ends a hair apart: a length above zero, kept and said.)
+        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.length()), 1e-300);
+        view->clearRulers();
+        doc->setDocChanged(false);
+
+        // A model with nothing built refuses rulers.
+        Multiphysics3DDoc* blank = app->newMultiphysics3DModel();
+        const QJsonObject unbuilt = call(QStringLiteral("fem_plot"), {{QStringLiteral("path"), blank->getDocName()}, {QStringLiteral("rulers"), six}});
+        QVERIFY2(failed(unbuilt) && text(unbuilt).startsWith(QStringLiteral("Nothing is built to measure")), qPrintable(text(unbuilt)));
+        QVERIFY(blank->view()->rulers().isEmpty());
+        blank->setDocChanged(false);
     }
 
     /// The ruler on a 3D plot group's slice: face-on, on its plane, snapped

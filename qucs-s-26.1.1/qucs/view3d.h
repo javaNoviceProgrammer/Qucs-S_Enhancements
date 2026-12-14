@@ -33,6 +33,7 @@ class QPainter;
 class View3DCanvas;
 
 #include <array>
+#include <cmath>
 #include <vector>
 
 class View3D : public QWidget
@@ -192,8 +193,9 @@ public:
     /// screen's plane as the 2D tab's does - each end snapped to a corner
     /// within a few pixels, else to an edge, whatever is in front of it (a
     /// plot's slices' outlines and domain borders, Scene::outlines, edges
-    /// too) -, on the Cut's face where the Cut is across that axis and its face
-    /// shows (its outline an edge too), else at the depth of the face its
+    /// too) -, on the Cut's face where the Cut is across that axis, its face
+    /// shows and the ruler starts on it (its outline an edge too), else at
+    /// the depth of the face its
     /// start is on, else of the corner or edge it is snapped to. Turned, it
     /// measures in space between points of the model that show: a corner
     /// within a few pixels, else an edge, else the face under the pointer
@@ -210,7 +212,9 @@ public:
     void setRulerActive(bool active);
     struct Ruler {
         qucs_s::fem::Vec3 from, to;
-        double length() const { return (to - from).norm(); }
+        /// (Taken without squaring: finite for ends of any finite
+        /// coordinates, above zero for ends any distance apart.)
+        double length() const { return std::hypot(to.x - from.x, to.y - from.y, to.z - from.z); }
     };
     /// The rulers, the geometry's unit; the last one is being drawn while
     /// measuring().
