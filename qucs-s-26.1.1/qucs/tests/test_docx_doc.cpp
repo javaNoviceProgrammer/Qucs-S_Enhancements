@@ -897,6 +897,10 @@ private slots:
             << QByteArray("<m:d><m:dPr><m:begChr m:val=\" \"/><m:endChr m:val=\"\u00a0\"/></m:dPr><m:e>" + mr("x+y") + "</m:e></m:d>" + mr("+2")
                           + "<m:d><m:dPr><m:begChr m:val=\"a\"/><m:endChr m:val=\"\\\"/></m:dPr><m:e>" + mr("z") + "</m:e></m:d>")
             << QStringLiteral("\\left.x+y\\right.+2\\left az\\right\\backslash");   // (its last space, the text's end, trimmed)
+        QTest::newRow("a backslash bracket before a letter, one past U+FFFF")
+            << QByteArray("<m:d><m:dPr><m:begChr m:val=\"\\\"/><m:endChr m:val=\"\\\"/></m:dPr><m:e>" + mr("x") + "</m:e></m:d>" + mr("y")
+                          + "<m:d><m:dPr><m:begChr m:val=\"\U0001D400\"/><m:endChr m:val=\"\U0001D401\"/></m:dPr><m:e>" + mr("z") + "</m:e></m:d>" + mr("w"))
+            << QStringLiteral("\\left\\backslash x\\right\\backslash y\\left \U0001D400z\\right \U0001D401w");
         QTest::newRow("wide accent, a limit over, a phantom")
             << QByteArray("<m:acc><m:e>" + mr("xy") + "</m:e></m:acc><m:limUpp><m:e>" + mr("=") + "</m:e><m:lim>" + mr("def") + "</m:lim></m:limUpp>"
                           + "<m:phant><m:phantPr><m:show m:val=\"0\"/></m:phantPr><m:e>" + mr("q") + "</m:e></m:phant>")

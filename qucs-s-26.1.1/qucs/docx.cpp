@@ -1120,7 +1120,11 @@ private:
         case 0x2309: return QStringLiteral("\\rceil ");
         case 0x2016: return QStringLiteral("\\| ");
         case '\\': return QStringLiteral("\\backslash ");
-        default: return c.at(0).isLetter() ? QLatin1Char(' ') + c.left(1) : c.left(1);
+        default: {
+            // (One character: a pair of surrogates past U+FFFF whole.)
+            const QString one = c.left(c.at(0).isHighSurrogate() && c.size() > 1 && c.at(1).isLowSurrogate() ? 2 : 1);
+            return QChar::isLetter(one.toUcs4().value(0)) ? QLatin1Char(' ') + one : one;
+        }
         }
     }
 
@@ -2702,7 +2706,9 @@ QStringList equationPieces(const QString& tex)
                     if (k < tex.size() && tex.at(k).isLetter())
                         while (k < tex.size() && tex.at(k).isLetter()) ++k;
                     else ++k;
-                } else if (k < tex.size()) ++k;
+                } else if (k < tex.size()) {
+                    k += tex.at(k).isHighSurrogate() && k + 1 < tex.size() && tex.at(k + 1).isLowSurrogate() ? 2 : 1;
+                }
                 afterOperator = name == u"left";
                 i = k - 1;
                 continue;

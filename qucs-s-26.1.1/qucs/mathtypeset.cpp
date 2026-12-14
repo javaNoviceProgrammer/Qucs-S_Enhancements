@@ -1739,6 +1739,7 @@ private:
             return {};
         }
         const QChar c = s.at(i++);
+        if (c.isHighSurrogate() && i < s.size() && s.at(i).isLowSurrogate()) return QString(c) + s.at(i++);   // (past U+FFFF: whole)
         if (c == QLatin1Char('<')) return QString(QChar(0x27E8));
         if (c == QLatin1Char('>')) return QString(QChar(0x27E9));
         return QString(c);

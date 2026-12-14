@@ -1253,6 +1253,19 @@ private slots:
         QVERIFY2(darkest < 100, qPrintable(QString::number(darkest)));
     }
 
+    // A delimiter past U+FFFF (a pair of surrogates) taken whole: as wide
+    // as a parenthesis, not its first half alone and the second after it.
+    void mathDelimitersPastBmp()
+    {
+        QFont font(QStringLiteral("Arial"));
+        font.setPixelSize(40);
+        const QString a = QString::fromUcs4(U"\U0001D400"), b = QString::fromUcs4(U"\U0001D401");
+        const auto whole = qucs_s::math::typeset(QStringLiteral("\\left") + a + QStringLiteral("x\\right") + b, font, QColor(Qt::black), false);
+        const auto beside = qucs_s::math::typeset(QStringLiteral("\\left(x\\right)"), font, QColor(Qt::black), false);   // (as wide: delimiters of no stretched shape are)
+        QVERIFY(whole.ok && beside.ok);
+        QVERIFY2(std::abs(whole.width - beside.width) < 1, qPrintable(QStringLiteral("%1 against %2").arg(whole.width).arg(beside.width)));
+    }
+
     // Math in a line of text on its baseline: an x in it sits as the text's
     // x does, at sizes in points and in pixels; a matrix of twelve rows on
     // its middle (the math axis, a little above the baseline). (Set in the
