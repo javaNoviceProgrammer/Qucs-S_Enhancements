@@ -912,6 +912,54 @@ private slots:
     }
 
     // The foot of each page cut off in the tab.
+    // A page far larger than is drawn at once - 842 by 400,000 points -:
+    // drawn at a smaller scale, MostRenderedPixels at most, its ink there;
+    // read_pdf's picture of it given. Drawn as asked, a damaged page 1e9
+    // points high took 33 GB, and the program died.
+    void aHugePageIsDrawnWithinItsBound()
+    {
+        const QByteArray content = "1 0 0 rg 0 0 842 400000 re f";
+        const QList<QByteArray> objects{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                                        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 400000] /Contents 4 0 R >>",
+                                        "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "\nendstream"};
+        QByteArray bytes = "%PDF-1.4\n";
+        QList<qsizetype> offsets;
+        for (int i = 0; i < objects.size(); ++i) {
+            offsets << bytes.size();
+            bytes += QByteArray::number(i + 1) + " 0 obj\n" + objects.at(i) + "\nendobj\n";
+        }
+        const qsizetype xref = bytes.size();
+        bytes += "xref\n0 " + QByteArray::number(objects.size() + 1) + "\n0000000000 65535 f \n";
+        for (qsizetype o : offsets) bytes += QByteArray::number(o).rightJustified(10, '0') + " 00000 n \n";
+        bytes += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+        const QString tall = dir.filePath("tall.pdf");
+        {
+            QFile f(tall);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size());
+        }
+        QPdfDocument pdf;
+        QCOMPARE(pdf.load(tall), QPdfDocument::Error::None);
+        QCOMPARE(pdf.pagePointSize(0), QSizeF(842, 400000));
+        for (const qreal scale : {0.5, 2.0}) {
+            const QImage image = qucs_s::pdf::renderPage(&pdf, 0, QRectF(), scale);
+            QVERIFY(!image.isNull());
+            QVERIFY2(double(image.width()) * image.height() <= qucs_s::pdf::MostRenderedPixels,
+                     qPrintable(QStringLiteral("%1 x %2").arg(image.width()).arg(image.height())));
+            QVERIFY(image.width() > 10 && image.height() > 1000 * image.width() / 842 * 400 / 1000);
+            QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2), QColor(Qt::red));
+        }
+        // A region of it: at the same smaller scale, its part.
+        const QImage part = qucs_s::pdf::renderPage(&pdf, 0, QRectF(0, 0, 842, 100), 2.0);
+        QVERIFY(!part.isNull() && part.width() < 2 * 842);
+        auto* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        const QJsonObject r = control->callNow(QStringLiteral("read_pdf"), {{"path", tall}, {"image", true}});
+        QVERIFY2(!r.value("isError").toBool(), qPrintable(QucsControl::textOf(r)));
+        bool picture = false;
+        for (const QJsonValue& c : r.value("content").toArray()) picture = picture || c.toObject().value("type").toString() == "image";
+        QVERIFY(picture);
+    }
+
     // Not seen again; kept so: pages whose ink runs to the bottom edge - a
     // letter page, slides, a media box below nought, a crop box inside its
     // media box - show their last 24 points whole.

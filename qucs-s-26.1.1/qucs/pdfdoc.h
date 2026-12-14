@@ -75,8 +75,14 @@ public:
 };
 
 /// Page \a page of \a pdf drawn at \a scale pixels a point on white,
-/// \a region of it alone (points from its top left; empty: all of it).
+/// \a region of it alone (points from its top left; empty: all of it) -
+/// at a smaller scale where the page would take more than MostRenderedPixels.
 QImage renderPage(QPdfDocument* pdf, int page, const QRectF& region, qreal scale);
+/// The most pixels a page is drawn in at once (256 MB).
+constexpr double MostRenderedPixels = 64.0 * 1024 * 1024;
+/// The factor that brings \a size (pixels) within MostRenderedPixels: 1 when
+/// it is, 0 when it is no size at all (not a number, nothing).
+double renderedShare(const QSizeF& size);
 /// A region [x1, y1, x2, y2] of page \a pageSize (points): in points from
 /// its top left, or as fractions of it when all four are between 0 and 1.
 QRectF regionOf(const QList<double>& corners, const QSizeF& pageSize);

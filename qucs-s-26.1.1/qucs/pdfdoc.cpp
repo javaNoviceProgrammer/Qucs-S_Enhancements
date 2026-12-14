@@ -998,8 +998,10 @@ QImage PageView::preview(int page)
     auto it = a_previews.find(page);
     if (it != a_previews.end()) return *it;
     const QSizeF points = a_document->pagePointSize(page);
-    if (points.width() <= 0) return QImage();
-    const QSize size(PreviewWidth, std::max(1, int(PreviewWidth * points.height() / points.width())));
+    if (!(points.width() > 0) || !(points.height() > 0)) return QImage();
+    // (Eight widths high at most: a page 1e9 points high asked for a preview
+    // 290 million pixels high, of the 64 kept.)
+    const QSize size(PreviewWidth, int(std::clamp(PreviewWidth * points.height() / points.width(), 1.0, 8.0 * PreviewWidth)));
     QPdfDocumentRenderOptions options;
     options.setRenderFlags(QPdfDocumentRenderOptions::RenderFlag::Annotations);
     QImage image = a_document->render(page, size, options);
@@ -2417,13 +2419,27 @@ QImage PdfDoc::render(int page, const QRectF& region, qreal scale) const
     return qucs_s::pdf::renderPage(a_pdf, page, region, scale);
 }
 
+double qucs_s::pdf::renderedShare(const QSizeF& size)
+{
+    const double pixels = size.width() * size.height();
+    if (!(pixels > 0) || !std::isfinite(pixels)) return 0;
+    return pixels <= MostRenderedPixels ? 1.0 : std::sqrt(MostRenderedPixels / pixels);
+}
+
 QImage qucs_s::pdf::renderPage(QPdfDocument* a_pdf, int page, const QRectF& region, qreal scale)
 {
     if (a_pdf == nullptr || page < 0 || page >= a_pdf->pageCount() || !(scale > 0)) return {};
+    // (Within MostRenderedPixels: a damaged page 1e9 points high was drawn
+    // whole, and filling its picture took 33 GB before the program died.)
+    const double share = renderedShare(a_pdf->pagePointSize(page) * scale);
+    if (!(share > 0)) return {};
+    scale *= share;
     const QSizeF size = a_pdf->pagePointSize(page) * scale;
     QPdfDocumentRenderOptions options;
     options.setRenderFlags(QPdfDocumentRenderOptions::RenderFlag::Annotations);
-    QImage image = a_pdf->render(page, size.toSize(), options);
+    // (Made smaller: its sides rounded down, within the bound still.)
+    const QSize pixels = share < 1 ? QSize(std::max(1, int(size.width())), std::max(1, int(size.height()))) : size.toSize();
+    QImage image = a_pdf->render(page, pixels, options);
     if (image.isNull()) return image;
     // On white: a page leaves what it does not paint transparent.
     QImage paper(image.size(), QImage::Format_RGB32);
@@ -2563,7 +2579,11 @@ void PdfDoc::print(QPrinter* printer, QPainter* painter, bool printAll, bool)
         const qreal scale = std::min(area.width() / points.width(), area.height() / points.height());
         const QSizeF target = points * scale;
         const qreal dpi = std::min<qreal>(300, printer->resolution());
-        const QSize size = (points * dpi / 72.0).toSize();
+        // (Within MostRenderedPixels, as renderPage's.)
+        const double share = qucs_s::pdf::renderedShare(points * dpi / 72.0);
+        if (!(share > 0)) continue;
+        const QSizeF want = points * dpi / 72.0 * share;
+        const QSize size = share < 1 ? QSize(std::max(1, int(want.width())), std::max(1, int(want.height()))) : want.toSize();
         QPdfDocumentRenderOptions options;
         options.setRenderFlags(QPdfDocumentRenderOptions::RenderFlag::Annotations);
         const QImage image = a_pdf->render(page, size, options);

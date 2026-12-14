@@ -83,12 +83,21 @@ qint64 nodes(const QByteArray& raw)
     if (bytes.isEmpty() || (!bytes.contains("<use") && !bytes.contains(":use"))) return 0;
 
     std::vector<Scope> scopes(1);
-    QHash<QString, int> byId;
+    QHash<QString, std::vector<int>> byId;   // (each definition of an id: a file may hold several)
     std::vector<int> enclosing{0};
     std::vector<char> began;   // whether that open element began a scope
-    qint64 elements = 0;
+    qint64 elements = 0, uses = 0;
+    // Read as QtSvg reads it, its namespaces not processed: processed, a
+    // prefix nothing declares (a damaged attribute's name) ended the reading
+    // here - 15 levels of 30 counted - where QtSvg read on and expanded the
+    // rest. A name's prefix is dropped (<svg:use>, xlink:href, whatever
+    // their URIs).
     QXmlStreamReader xml(bytes);
-    xml.setNamespaceProcessing(true);
+    xml.setNamespaceProcessing(false);
+    const auto local = [](QStringView qualified) {
+        const qsizetype colon = qualified.lastIndexOf(QLatin1Char(':'));
+        return colon < 0 ? qualified : qualified.sliced(colon + 1);
+    };
     while (!xml.atEnd()) {
         xml.readNext();
         if (xml.isEndElement()) {
@@ -99,16 +108,18 @@ qint64 nodes(const QByteArray& raw)
             continue;
         }
         if (!xml.isStartElement()) continue;
-        const QStringView name = xml.name();
+        const QStringView name = local(xml.qualifiedName());
         const QXmlStreamAttributes attrs = xml.attributes();
-        const QString id = attrs.value(QLatin1String("id")).toString();
+        QString id;
+        for (const QXmlStreamAttribute& a : attrs)
+            if (id.isEmpty() && local(a.qualifiedName()) == u"id") id = a.value().toString();
         const bool apart = referredOnly(name);
         int scope = enclosing.back();
         if (!id.isEmpty() || apart) {
             scopes.push_back({});
             const int made = int(scopes.size()) - 1;
             if (!apart) scopes[scope].inside.push_back(made);
-            if (!id.isEmpty() && !byId.contains(id)) byId.insert(id, made);
+            if (!id.isEmpty()) byId[id].push_back(made);
             scope = made;
             enclosing.push_back(made);
             began.push_back(1);
@@ -117,8 +128,15 @@ qint64 nodes(const QByteArray& raw)
         }
         scopes[scope].own += 1;
         if (name == u"use") {
-            QString href = attrs.value(QLatin1String("http://www.w3.org/1999/xlink"), QLatin1String("href")).toString();
-            if (href.isEmpty()) href = attrs.value(QLatin1String("href")).toString();
+            ++uses;
+            // Its href whatever its prefix's URI, as QtSvg takes it:
+            // xlink:href bound to another URI than xlink's (a byte of it
+            // damaged) was read as no reference, and its file of 30 nested
+            // <use> expanded by QtSvg past a billion elements.
+            QString href;
+            for (const QXmlStreamAttribute& a : attrs)
+                if (href.isEmpty() && local(a.qualifiedName()) == u"href") href = a.value().toString();
+            href = href.trimmed();
             if (href.startsWith(QLatin1Char('#'))) scopes[scope].refers << href.mid(1);
         }
         // A file that holds this many elements itself draws no faster than
@@ -128,26 +146,31 @@ qint64 nodes(const QByteArray& raw)
 
     // What each scope draws: its own elements, the scopes drawn in it, and
     // what its references name.
-    const auto childOf = [&scopes, &byId](int s, std::size_t k) {
-        const Scope& sc = scopes[std::size_t(s)];
-        if (k < sc.inside.size()) return sc.inside[k];
-        const auto it = byId.constFind(sc.refers.at(qsizetype(k - sc.inside.size())));
-        return it == byId.constEnd() ? -1 : *it;
-    };
+    // What each scope draws: the scopes in it, and every definition each of
+    // its references may mean. An id defined twice - a stretch of the file
+    // repeated, its first copy of "b16" near empty - was taken at its first
+    // alone, counted a few, where QtSvg took a full one and did not finish.
+    std::vector<std::vector<int>> kids(scopes.size());
+    for (std::size_t s = 0; s < scopes.size(); ++s) {
+        kids[s] = scopes[s].inside;
+        for (const QString& ref : scopes[s].refers)
+            if (const auto it = byId.constFind(ref); it != byId.constEnd()) kids[s].insert(kids[s].end(), it->begin(), it->end());
+    }
+    const auto childOf = [&kids](int s, std::size_t k) { return kids[std::size_t(s)][k]; };
     struct Frame {
         int scope;
         qint64 sum;
         std::size_t next;
     };
     std::vector<qint64> cost(scopes.size(), 0);
+    bool cyclic = false;   // a reference back into what is being counted
     std::vector<char> state(scopes.size(), 0);   // 0 untouched, 1 under way, 2 counted
     const auto countFrom = [&](int root) {
         std::vector<Frame> stack{{root, scopes[std::size_t(root)].own, 0}};
         state[std::size_t(root)] = 1;
         while (!stack.empty()) {
             Frame& f = stack.back();
-            const Scope& sc = scopes[std::size_t(f.scope)];
-            if (f.sum >= kMaxNodes || f.next >= sc.inside.size() + std::size_t(sc.refers.size())) {
+            if (f.sum >= kMaxNodes || f.next >= kids[std::size_t(f.scope)].size()) {
                 const qint64 value = f.sum;
                 cost[std::size_t(f.scope)] = value;
                 state[std::size_t(f.scope)] = 2;
@@ -162,7 +185,10 @@ qint64 nodes(const QByteArray& raw)
                 f.sum = plus(f.sum, cost[std::size_t(kid)]);
                 continue;
             }
-            if (state[std::size_t(kid)] == 1) continue;                 // round to itself
+            if (state[std::size_t(kid)] == 1) {                         // round to itself
+                cyclic = true;
+                continue;
+            }
             state[std::size_t(kid)] = 1;
             stack.push_back({kid, scopes[std::size_t(kid)].own, 0});
         }
@@ -175,6 +201,13 @@ qint64 nodes(const QByteArray& raw)
     // The most any of them asks for.
     for (int s = 1; s < int(scopes.size()) && answer < kMaxNodes; ++s)
         if (state[std::size_t(s)] == 0 && !scopes[std::size_t(s)].refers.isEmpty()) answer = std::max(answer, countFrom(s));
+    // References that come round to what refers to them, and many of them:
+    // what is counted past such a reference is counted short, and QtSvg
+    // walks it at length. A group's start tag doubled, unclosed, put the
+    // 17 levels after it inside it, each referring back to it: counted a
+    // few thousand, QtSvg did not finish. (One that refers to itself alone,
+    // or a few, is read: a broken file, drawn as QtSvg draws it.)
+    if (cyclic && uses >= 16) return kMaxNodes;
     return answer;
 }
 

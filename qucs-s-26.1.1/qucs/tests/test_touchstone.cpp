@@ -924,6 +924,60 @@ private slots:
         QVERIFY(!QFile::exists(copyDir + "/rctwoport.nport"));
     }
 
+    // A two-port of 200,000 frequencies (24 MB): its readings - what the
+    // schematic's check asks of a transfer function's and a data block's
+    // file - quick, and made once while the file stays as it is; changed,
+    // read again. The check runs 400 ms after each edit, and read the file
+    // at 2.4 MB/s, three times for a transfer function: 10 s an edit.
+    void aLargeFileIsReadQuicklyAndOnce()
+    {
+        // (Read in 0.7 s here, 2.7 s sanitized; each reading's lines split by a
+        // QRegularExpression, 3.5 s a reading.)
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+        constexpr qint64 most = 12000;   // (a sanitized build's)
+#else
+        constexpr qint64 most = 3000;
+#endif
+#else
+        constexpr qint64 most = 3000;
+#endif
+        QString text = QStringLiteral("! large\n# Hz S RI R 50\n");
+        text.reserve(25000000);
+        for (int i = 0; i < 200000; ++i)
+            text += QStringLiteral("%1 0.6659 -0.0156 0.3325 -0.0156 0.3325 -0.0156 0.6659 -0.0156\n").arg(1e5 + 1e3 * i, 0, 'e', 9);
+        const QString file = path("large.s2p");
+        QVERIFY(write(file, text));
+        const auto readAll = [&file](int* widest, int* blank, int* five, bool* noise, bool* reads) {
+            int line = 0;
+            *widest = ts::widestDataLine(file, &line);
+            *blank = ts::blankLineInsideFrame(file, 9);
+            *five = ts::fiveNumberLine(file);
+            *noise = ts::hasNoiseData(file, 2);
+            *reads = ts::readsAsPorts(file, 2);
+        };
+        int widest = 0, blank = -1, five = -1;
+        bool noise = true, reads = false;
+        QElapsedTimer t;
+        t.start();
+        readAll(&widest, &blank, &five, &noise, &reads);
+        const qint64 first = t.elapsed();
+        QCOMPARE(widest, 9);
+        QCOMPARE(blank, 0);
+        QCOMPARE(five, 0);
+        QVERIFY(!noise && reads);
+        t.restart();
+        for (int k = 0; k < 20; ++k) readAll(&widest, &blank, &five, &noise, &reads);
+        const qint64 again = t.elapsed();
+        qInfo("24 MB read in %lld ms; 20 times again in %lld ms", first, again);
+        QVERIFY2(first < most, qPrintable(QString::number(first)));
+        QVERIFY2(again < std::max<qint64>(first / 4, 200), qPrintable(QString::number(again)));
+        // Changed - a blank line inside its first frequency's rows -: read
+        // again, the line found.
+        QVERIFY(write(file, text.replace(QStringLiteral(" 0.3325 -0.0156 0.3325"), QStringLiteral(" 0.3325\n\n-0.0156 0.3325"))));
+        QCOMPARE(ts::blankLineInsideFrame(file, 9), 4);
+    }
+
     // The widest data line (what xfer reads of a line), and where
     // analog.cm is for an ngspice: in $SPICE_LIB_DIR, beside the
     // executable, in ../lib/ngspice; the .spiceinit line for it.
