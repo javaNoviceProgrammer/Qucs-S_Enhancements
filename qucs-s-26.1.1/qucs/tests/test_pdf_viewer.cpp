@@ -1138,7 +1138,7 @@ private slots:
             const QJsonObject s1 = control->callNow(QStringLiteral("screenshot"), {{"page", 1}});
             QVERIFY2(s1.value("isError").toBool() && QucsControl::textOf(s1).contains("under a pixel"), qPrintable(QucsControl::textOf(s1)));
             const QJsonObject read = control->callNow(QStringLiteral("read_pdf"), {{"path", speck}, {"image", true}});
-            QVERIFY2(QucsControl::textOf(read).contains("No page could be drawn; pages 1 not: under a pixel"), qPrintable(QucsControl::textOf(read)));
+            QVERIFY2(QucsControl::textOf(read).contains("No page could be drawn; page 1 not: under a pixel"), qPrintable(QucsControl::textOf(read)));
             app->slotFileClose(app->DocumentTab->indexOf(pdf()));
         }
         // A page is drawn at 2 a point at most: one a point square as 2
@@ -1159,12 +1159,18 @@ private slots:
             }
         }
         // read_pdf's pictures name each page not drawn: one under a pixel,
-        // and those past the four it draws.
+        // one that could not be drawn (QtPdf reads it as infinite), and those
+        // past the four it draws.
         {
             const QString mixed = writePages("mixed.pdf", {"0 0 100 100", "0 0 0.01 0.01", "0 0 100 100"}, "1 0 0 rg 0 0 100 100 re f");
             const QJsonObject r1 = control->callNow(QStringLiteral("read_pdf"), {{"path", mixed}, {"image", true}});
             QCOMPARE(QucsControl::textOf(r1).section(QLatin1Char('\n'), -1),
-                     QStringLiteral("Pages 1, 3 drawn; pages 2 not: under a pixel at the most a page is drawn at (2 a point)."));
+                     QStringLiteral("Pages 1, 3 drawn; page 2 not: under a pixel at the most a page is drawn at (2 a point)."));
+            const QString odd = writePages("odd.pdf", {"0 0 100 100", "0 0 10 1" + QByteArray(40, '0') + ".0", "0 0 0.01 0.01", "0 0 0.3 0.3"},
+                                           "1 0 0 rg 0 0 100 100 re f");
+            const QJsonObject r0 = control->callNow(QStringLiteral("read_pdf"), {{"path", odd}, {"pages", "1-4"}, {"image", true}});
+            QCOMPARE(QucsControl::textOf(r0).section(QLatin1Char('\n'), -1),
+                     QStringLiteral("Page 1 drawn; pages 3, 4 not: under a pixel at the most a page is drawn at (2 a point); page 2 could not be drawn."));
             const QString six = writePages("six.pdf", QList<QByteArray>(6, "0 0 100 100"), "1 0 0 rg 0 0 100 100 re f");
             const QJsonObject r2 = control->callNow(QStringLiteral("read_pdf"), {{"path", six}, {"pages", "1-6"}, {"image", true}});
             QCOMPARE(QucsControl::textOf(r2).section(QLatin1Char('\n'), -1), QStringLiteral("Pages 1, 2, 3, 4 drawn; four are drawn at most: ask for the others."));

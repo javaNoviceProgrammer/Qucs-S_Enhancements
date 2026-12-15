@@ -23,6 +23,7 @@
  * (at your option) any later version.
  */
 #include "fem_results.h"
+#include "fem_sparse.h"
 
 #include <QtTest>
 
@@ -135,6 +136,7 @@ private slots:
     void turbulentWallHeldOverASolid();
     void turbulentChannelSlowAndTilted();
     void turbulentCouette();
+    void aSlowLuTurnsToEigen();
     void speciesPlugFlowReaction();
     void speciesUpwindedAboutTheAxis();
     void speciesFromTheWalls();
@@ -1457,6 +1459,52 @@ void TestFemFlow::speciesUpwindedAboutTheAxis()
         for (double x : {0.0, 0.3, 1.0, 2.5, 5.0, 8.0})
             for (double y : {3.0, 10.0, 17.0}) worst = std::max(worst, std::abs(at(r, QStringLiteral("tds.c"), {x, y}) - x * x));
         QVERIFY2(worst < 1e-9, qPrintable(QStringLiteral("%1: largest error %2").arg(axi ? "about the axis" : "in the plane").arg(worst)));
+    }
+}
+
+void TestFemFlow::aSlowLuTurnsToEigen()
+{
+    // A flow's Jacobians whose fresh factorizations by Accelerate grow slow
+    // (a k-epsilon flow's later ones: minutes each) are factorized by
+    // Eigen's LU from the next on - here any after a pattern's first
+    // (QUCS_FEM_ACCELERATE_SLOW "0,0") -, the flow solved the same.
+    setDirectSolver(DirectSolver::Accelerate);
+    const QByteArray from = qgetenv("QUCS_FEM_ACCELERATE_FROM");
+    const struct Reset {
+        QByteArray from;
+        ~Reset()
+        {
+            setDirectSolver(DirectSolver::Automatic);
+            qunsetenv("QUCS_FEM_ACCELERATE_SLOW");
+            if (from.isNull())
+                qunsetenv("QUCS_FEM_ACCELERATE_FROM");
+            else
+                qputenv("QUCS_FEM_ACCELERATE_FROM", from);
+        }
+    } reset{from};
+    qputenv("QUCS_FEM_ACCELERATE_FROM", "0");
+    if (!acceleratedLu()) QSKIP("Accelerate's LU is not in this build or on this macOS");
+    const Model model = modelOf(turbulentDuct(false, 100, QStringLiteral("5")));
+    const SolverUse first = solverUse();
+    const Run usual = run(model);
+    const SolverUse before = solverUse();
+    QVERIFY2(usual.error.isEmpty(), qPrintable(usual.error));
+    QVERIFY_SETTLED(usual);
+    // (Accelerate's alone by default.)
+    QCOMPARE(before.eigenLu - first.eigenLu, 0LL);
+    QVERIFY(before.accelerateLu - first.accelerateLu > 2);
+    qputenv("QUCS_FEM_ACCELERATE_SLOW", "0,0");
+    const Run turned = run(model);
+    const SolverUse after = solverUse();
+    QVERIFY2(turned.error.isEmpty(), qPrintable(turned.error));
+    QVERIFY_SETTLED(turned);
+    const QString said = QStringLiteral("%1 of Accelerate's LUs, %2 of Eigen's").arg(after.accelerateLu - before.accelerateLu).arg(after.eigenLu - before.eigenLu);
+    QVERIFY2(after.eigenLu > before.eigenLu, qPrintable(said));
+    qInfo("a slow LU's flow: %s", qPrintable(said));
+    for (const QString& field : {QStringLiteral("spf.u"), QStringLiteral("spf.k"), QStringLiteral("spf.p")}) {
+        const double a = at(usual, field, {80, 5}), b = at(turned, field, {80, 5});
+        QVERIFY2(std::abs(a - b) <= 1e-6 * std::max(std::abs(a), 1e-3),
+                 qPrintable(QStringLiteral("%1 %2 against %3; %4").arg(field).arg(b, 0, 'g', 12).arg(a, 0, 'g', 12).arg(said)));
     }
 }
 

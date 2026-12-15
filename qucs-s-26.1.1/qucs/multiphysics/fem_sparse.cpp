@@ -188,8 +188,8 @@ double pivotTolerance()
 /// The seconds past which a fresh factorization (Accelerate's LU) is
 /// slow, its analysis's quickest having taken \a quickest: its values
 /// pivot far more than the quickest's did. Ten times the quickest and at
-/// least 30 s; QUCS_FEM_ACCELERATE_SLOW "ratio,seconds" others (for the
-/// tests: "0,0", any after the first).
+/// least 30 s; QUCS_FEM_ACCELERATE_SLOW "ratio,seconds" others ("0,0": any
+/// after the first).
 double slowerThan(double quickest)
 {
     double ratio = 10, seconds = 30;
@@ -233,6 +233,8 @@ struct Analysed {
 };
 std::mutex analysesLock;
 std::atomic<int> analysesMade{0}, luFactorizationsMade{0};
+// setAcceleratedLuSecondsForTests()'s.
+std::function<double()> luSecondsForTests;
 // One analysis at a time: Accelerate's symbolic LU on several threads at once
 // stopped the program (a sweep's points solved at once, each analysing the
 // same pattern: a SIGSEGV in libSparse). The others then find it kept.
@@ -600,6 +602,15 @@ int acceleratedAnalysesMade()
 #endif
 }
 
+void setAcceleratedLuSecondsForTests(std::function<double()> seconds)
+{
+#if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
+    luSecondsForTests = std::move(seconds);
+#else
+    Q_UNUSED(seconds)
+#endif
+}
+
 int acceleratedLuFactorizationsMade()
 {
 #if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
@@ -673,6 +684,7 @@ struct SparseLu<Scalar>::Impl {
     bool manyAtOnce = false;   // setManyAtOnce()
     bool often = false;        // setFactorizedOften()
     bool metis = false;        // setMetisOrdering()
+    bool eigenWhenSlow = false; // setEigenWhenSlow()
     int analyses = 0;
     Eigen::ComputationInfo info = Eigen::InvalidInput;
     std::string error;
@@ -954,7 +966,7 @@ template <typename Scalar> void SparseLu<Scalar>::factorize(const Matrix& given)
         return;
     }
 #if defined(QUCS_ACCELERATE) && defined(QUCS_ACCELERATE_LU)
-    if (d.accelerate && d.slow) {
+    if (d.accelerate && d.slow && d.eigenWhenSlow) {
         // Its factorizations grown slow: Eigen's from here on, its pattern
         // analysed again. (A k-epsilon channel's later Newton Jacobians, of
         // 297 071 unknowns: 0.1 s at first, then 13-37 s - minutes each
@@ -1003,7 +1015,8 @@ template <typename Scalar> void SparseLu<Scalar>::factorize(const Matrix& given)
             }
             const auto began = std::chrono::steady_clock::now();
             d.numeric = SparseFactor(d.symbolic, m, o);
-            const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+            const double took = luSecondsForTests ? luSecondsForTests()
+                                                  : std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
             d.factored = true;
             ++luFactorizationsMade;
             if (d.numeric.status == SparseStatusOK) {
@@ -1059,6 +1072,11 @@ template <typename Scalar> void SparseLu<Scalar>::factorize(const Matrix& given)
 template <typename Scalar> void SparseLu<Scalar>::setMetisOrdering(bool on)
 {
     a_impl->metis = on;
+}
+
+template <typename Scalar> void SparseLu<Scalar>::setEigenWhenSlow(bool on)
+{
+    a_impl->eigenWhenSlow = on;
 }
 
 template <typename Scalar> void SparseLu<Scalar>::setManyAtOnce(bool on)

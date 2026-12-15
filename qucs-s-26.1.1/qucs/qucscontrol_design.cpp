@@ -1630,12 +1630,19 @@ QJsonObject QucsControl::readPdf(const QJsonObject& args)
             drawn << QString::number(page);
         }
         // Each page not drawn named, and why.
+        const auto named = [](const QStringList& these) {
+            return (these.size() == 1 ? tr("page %1") : tr("pages %1")).arg(these.join(QStringLiteral(", ")));
+        };
         QStringList notes;
         if (!tiny.isEmpty())
-            notes << tr("pages %1 not: under a pixel at the most a page is drawn at (2 a point)").arg(tiny.join(QStringLiteral(", ")));
-        if (!failed.isEmpty()) notes << tr("pages %1 could not be drawn").arg(failed.join(QStringLiteral(", ")));
+            notes << tr("%1 not: under a pixel at the most a page is drawn at (%2 a point)").arg(named(tiny)).arg(qucs_s::pdf::MostPageScale);
+        if (!failed.isEmpty()) notes << tr("%1 could not be drawn").arg(named(failed));
         if (capped) notes << tr("four are drawn at most: ask for the others");
-        QString said = drawn.isEmpty() ? tr("No page could be drawn") : tr("Pages %1 drawn").arg(drawn.join(QStringLiteral(", ")));
+        QString said = tr("No page could be drawn");
+        if (!drawn.isEmpty()) {
+            said = tr("%1 drawn").arg(named(drawn));
+            said[0] = said[0].toUpper();
+        }
         for (const QString& note : std::as_const(notes)) said += QStringLiteral("; ") + note;
         content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), said + QLatin1Char('.')}});
         return {{QStringLiteral("content"), content}, {QStringLiteral("isError"), false}};

@@ -312,10 +312,26 @@ private slots:
     // Accelerate's factorizations of a pattern grown slow - over ten times
     // its quickest and 30 s (a k-epsilon flow's later Jacobians: 0.03 s at
     // first, then minutes each) - Eigen's LU factorizes it from the next
-    // on, solved as well. Here any after the first is slow
-    // (QUCS_FEM_ACCELERATE_SLOW "0,0"); by default none of these.
+    // on, solved as well, where it is asked for (setEigenWhenSlow(): a 2D
+    // flow's; a 3D model's Eigen LU is far slower). Here any after the
+    // first is slow (QUCS_FEM_ACCELERATE_SLOW "0,0"); by default none of
+    // these.
+    void slowFactorizationsTurnToEigen_data()
+    {
+        QTest::addColumn<QByteArray>("slow");
+        QTest::addColumn<bool>("asked");
+        QTest::addColumn<bool>("turns");
+        QTest::newRow("by default") << QByteArray() << true << false;
+        QTest::newRow("any after the first") << QByteArray("0,0") << true << true;
+        QTest::newRow("not asked for") << QByteArray("0,0") << false << false;
+        QTest::newRow("NaN: the default") << QByteArray("0,nan") << true << false;
+        QTest::newRow("no seconds: the default") << QByteArray("1") << true << false;
+    }
     void slowFactorizationsTurnToEigen()
     {
+        QFETCH(QByteArray, slow);
+        QFETCH(bool, asked);
+        QFETCH(bool, turns);
         setDirectSolver(DirectSolver::Accelerate);
         const struct Reset {
             ~Reset()
@@ -327,10 +343,11 @@ private slots:
         qputenv("QUCS_FEM_ACCELERATE_FROM", "0");
         const auto strong = grid<double>(40), weak = grid<double>(40, -4.15);
         const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(strong.rows(), -1, 2);
-        for (const char* slow : {"", "0,0", "0,nan", "1"}) {
+        {
             qputenv("QUCS_FEM_ACCELERATE_SLOW", slow);
-            const bool turns = QByteArray(slow) == "0,0";
             SparseLu<double> lu;
+            // (Off unless asked for.)
+            if (asked) lu.setEigenWhenSlow(true);
             lu.analyzePattern(strong);
             if (!lu.accelerated()) QSKIP("Accelerate's LU is not in this build or on this macOS");
             const SolverUse before = solverUse();
@@ -340,7 +357,7 @@ private slots:
                 QCOMPARE(lu.info(), Eigen::Success);
                 // (Slow from the second; Eigen's from the third.)
                 const bool eigen = turns && i >= 2;
-                QVERIFY2(lu.accelerated() == !eigen, qPrintable(QStringLiteral("\"%1\", factorization %2").arg(QLatin1String(slow)).arg(i)));
+                QVERIFY2(lu.accelerated() == !eigen, qPrintable(QStringLiteral("factorization %1").arg(i)));
                 QCOMPARE(lu.backend(), eigen ? Backend::Eigen : Backend::Accelerate);
                 const double r = residual(*m, Eigen::VectorXd(lu.solve(rhs)), rhs);
                 QVERIFY2(r < 1e-6, qPrintable(QString::number(r)));
@@ -358,9 +375,55 @@ private slots:
                 for (const auto* m : {&strong, &weak}) {
                     lu.factorize(*m);
                     QCOMPARE(lu.info(), Eigen::Success);
-                    QVERIFY2(lu.accelerated(), qPrintable(QStringLiteral("\"%1\", analysed again").arg(QLatin1String(slow))));
+                    QVERIFY2(lu.accelerated(), "analysed again");
                 }
             }
+        }
+    }
+
+    // The limits themselves, each factorization's seconds the test's: slow
+    // past ten times the quickest so far - not the latest - and past 30 s
+    // whatever the quickest.
+    void theSlowLimits_data()
+    {
+        QTest::addColumn<QList<double>>("seconds");
+        QTest::addColumn<int>("slowAt");   // -1: none
+        QTest::newRow("under 30 s") << QList<double>{1, 29, 29} << -1;
+        QTest::newRow("past 30 s") << QList<double>{1, 31} << 1;
+        QTest::newRow("under ten times") << QList<double>{10, 99, 99} << -1;
+        QTest::newRow("past ten times") << QList<double>{10, 101} << 1;
+        QTest::newRow("the quickest, not the latest") << QList<double>{4, 3.5, 5, 39} << 3;
+        QTest::newRow("the quickest, not the first") << QList<double>{4, 3.5, 39} << 2;
+    }
+    void theSlowLimits()
+    {
+        QFETCH(QList<double>, seconds);
+        QFETCH(int, slowAt);
+        setDirectSolver(DirectSolver::Accelerate);
+        int at = 0;
+        setAcceleratedLuSecondsForTests([&] { return at < seconds.size() ? seconds[at] : 0.0; });
+        const struct Reset {
+            ~Reset()
+            {
+                setDirectSolver(DirectSolver::Automatic);
+                setAcceleratedLuSecondsForTests({});
+            }
+        } reset;
+        qunsetenv("QUCS_FEM_ACCELERATE_SLOW");
+        qputenv("QUCS_FEM_ACCELERATE_FROM", "0");
+        const auto a = grid<double>(20);
+        SparseLu<double> lu;
+        lu.setEigenWhenSlow(true);
+        lu.analyzePattern(a);
+        if (!lu.accelerated()) QSKIP("Accelerate's LU is not in this build or on this macOS");
+        const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(a.rows(), -1, 2);
+        for (at = 0; at <= seconds.size(); ++at) {
+            lu.factorize(a);
+            QCOMPARE(lu.info(), Eigen::Success);
+            // (Eigen's from the one after the slow one.)
+            const bool eigen = slowAt >= 0 && at > slowAt;
+            QVERIFY2(lu.accelerated() == !eigen, qPrintable(QStringLiteral("factorization %1").arg(at)));
+            QVERIFY(residual(a, Eigen::VectorXd(lu.solve(rhs)), rhs) < 1e-10);
         }
     }
 

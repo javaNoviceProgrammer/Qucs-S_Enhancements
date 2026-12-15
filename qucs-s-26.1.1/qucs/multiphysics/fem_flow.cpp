@@ -1722,6 +1722,9 @@ bool FlowProblem::factor(const Eigen::SparseMatrix<double>& J, QString* error)
     if (!same) {
         a_lu = std::make_unique<SparseLu<double>>();
         a_lu->setSingularChecked(true);
+        // (A k-epsilon flow's later Jacobians: Accelerate's fresh
+        // factorizations of them grew to minutes, Eigen's took seconds.)
+        a_lu->setEigenWhenSlow(true);
         a_lu->analyzePattern(J);
         a_outer.assign(J.outerIndexPtr(), J.outerIndexPtr() + n + 1);
         a_inner.assign(J.innerIndexPtr(), J.innerIndexPtr() + J.nonZeros());
