@@ -1567,6 +1567,71 @@ private slots:
         }
     }
 
+    // Cuts asked at a wall's place as one reads it, the wall a rounding off
+    // it - a block from -2.3 by 4.1 ends at 1.7999999999999998, one from
+    // 0.1 by 0.2 at 0.30000000000000004 -: the wall drawn whole, once, on
+    // either side of the number, by slice() and by a normal either way; a
+    // slanted plane through two of its edges too. Past the rounding, none.
+    void aCutAtAWallToRounding()
+    {
+        Model m = model3d(1);
+        addBox(m, QStringLiteral("block"), -2.3, 0.1, 0.1, 4.1, 0.2, 0.2);
+        const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
+        addFeature(m, ht, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"),
+                   QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*(x + 2*y + 3*z)")}});
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Mesh3& mesh = sv.s().mesh();
+        const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
+        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        for (const Vec3& x : mesh.nodes) {
+            lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+            hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+        }
+        // (The wall a rounding inside 1.8, or this tests nothing.)
+        QVERIFY2(hi.x < 1.8 && 1.8 - hi.x < 1e-15, qPrintable(QString::number(hi.x, 'g', 17)));
+        const auto said = [](const std::vector<SliceTriangle>& cut, double area) {
+            double sum = 0, worst = 0;
+            for (std::size_t i = 0; i < cut.size(); ++i) {
+                const SliceTriangle& t = cut[i];
+                sum += (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).norm() / 2;
+                for (std::size_t j = 0; j < i; ++j)
+                    if (((cut[j].p[0] + cut[j].p[1] + cut[j].p[2]) - (t.p[0] + t.p[1] + t.p[2])).norm() < 1e-9) return QStringLiteral("a triangle twice");
+                for (int k = 0; k < 3; ++k) {
+                    const Vec3& p = t.p[std::size_t(k)];
+                    worst = std::max(worst, std::abs(t.value[std::size_t(k)] - (300 + 10 * (p.x + 2 * p.y + 3 * p.z))));
+                }
+            }
+            if (std::abs(sum - area) > 1e-9) return QStringLiteral("area %1, not %2").arg(sum, 0, 'g', 12).arg(area);
+            return worst > 1e-6 ? QStringLiteral("a value %1 K off").arg(worst) : QString();
+        };
+        const double ends[3][2] = {{lo.x, hi.x}, {lo.y, hi.y}, {lo.z, hi.z}}, areas[3] = {0.04, 0.82, 0.82};
+        for (int axis = 0; axis < 3; ++axis)
+            for (int end = 0; end < 2; ++end)
+                for (double off : {0.0, 5e-16, -5e-16, 1e-9, -1e-9}) {
+                    const double at = ends[axis][end] + off;
+                    // (Past the rounding and outside the block: nothing.)
+                    const double area = std::abs(off) > 1e-12 && (off > 0) == (end == 1) ? 0 : areas[axis];
+                    const QString what = QStringLiteral("axis %1 at %2: ").arg(axis).arg(at, 0, 'g', 17);
+                    QString why;
+                    QVERIFY2((why = said(slice(sv.s(), T, axis, at), area)).isEmpty(), qPrintable(what + why));
+                    for (double way : {1.0, -1.0}) {
+                        const Vec3 origin{axis == 0 ? at : 0, axis == 1 ? at : 0, axis == 2 ? at : 0};
+                        const Vec3 normal{axis == 0 ? way : 0, axis == 1 ? way : 0, axis == 2 ? way : 0};
+                        QVERIFY2((why = said(slicePlane(sv.s(), T, origin, normal), area)).isEmpty(),
+                                 qPrintable(what + QStringLiteral("normal %1: ").arg(way) + why));
+                    }
+                }
+        // As typed.
+        QString why;
+        QVERIFY2((why = said(slice(sv.s(), T, 0, 1.8), 0.04)).isEmpty(), qPrintable(QStringLiteral("x 1.8: ") + why));
+        QVERIFY2((why = said(slicePlane(sv.s(), T, Vec3{1.8, 0, 0}, Vec3{1, 0, 0}), 0.04)).isEmpty(), qPrintable(QStringLiteral("normal +x at 1.8: ") + why));
+        // Through two opposite edges along x: 4.1 by the diagonal.
+        for (double way : {1.0, -1.0})
+            QVERIFY2((why = said(slicePlane(sv.s(), T, Vec3{0, 0.3, 0.3}, Vec3{0, way, -way}), 4.1 * 0.2 * std::sqrt(2.0))).isEmpty(),
+                     qPrintable(QStringLiteral("slanted: ") + why));
+    }
+
     // Plots drawn deformed: a displacement linear in x, y and z, read at the
     // nodes, moves each node by itself times the scale (in the geometry's
     // unit), and a slice's, an isosurface's and an arrow's points - inside

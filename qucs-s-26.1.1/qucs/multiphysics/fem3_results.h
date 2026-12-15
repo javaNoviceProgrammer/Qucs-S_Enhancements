@@ -42,7 +42,9 @@ struct SliceTriangle {
 };
 /// The prisms cut by the plane \a axis (0 x, 1 y, 2 z) = \a at (the
 /// geometry's unit): each cut - a triangle across z, a quadrilateral as two
-/// across x or y - with \a e at its corners, read in its prism.
+/// across x or y - with \a e at its corners, read in its prism. (A node
+/// 1e-12 of the mesh's largest coordinate from a cut or nearer is on it,
+/// here and by slicePlane().)
 std::vector<SliceTriangle> slice(const Solution3& solution, const Expression& e, int axis, double at);
 
 /// The model cut by the plane through \a origin of normal \a normal (the

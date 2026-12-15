@@ -41,6 +41,16 @@ int ownVariable(const Solution3& s, const Expression& e, int* part)
     return e.text().trimmed() == d.info.name ? d.field : -1;
 }
 
+/// How near a cut a node counts as on it: 1e-12 of the mesh's largest
+/// coordinate. (A wall at -2.3 + 4.1 is at 1.7999999999999998: a cut asked
+/// at 1.8 is that wall's, not one just past it.)
+double onCutWithin(const Mesh3& m)
+{
+    double largest = 0;
+    for (const Vec3& x : m.nodes) largest = std::max({largest, std::abs(x.x), std::abs(x.y), std::abs(x.z)});
+    return 1e-12 * largest;
+}
+
 /// Triangles in a plane, found by place: whether a point lies on one of
 /// them (on an edge counts), through a grid over their bounds.
 class TriangleCover {
@@ -160,7 +170,12 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
         return ev.eval(e);
     };
     const std::vector<double>& h = m.heights;
+    const double near = onCutWithin(m);
     if (axis == 2) {
+        // (At a height, where it is one's to rounding.)
+        const auto next = std::lower_bound(h.begin(), h.end(), at);
+        if (next != h.end() && *next - at <= near) at = *next;
+        else if (next != h.begin() && at - *(next - 1) <= near) at = *(next - 1);
         // The layer the plane is in (on a height: the one above it, or the
         // top one's; where the one above has no prism, the one below's top -
         // a part on part of another).
@@ -222,6 +237,7 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
         for (int k = 0; k < 3; ++k) {
             v[k] = plan.nodes[std::size_t(tri[std::size_t(k)])];
             c[k] = axis == 0 ? v[k].x() : v[k].y();
+            if (std::abs(c[k] - at) <= near) c[k] = at;
         }
         if (at < std::min({c[0], c[1], c[2]}) || at > std::max({c[0], c[1], c[2]})) continue;
         // Where the line crosses its edges: their points, by reference
@@ -401,10 +417,12 @@ std::vector<SliceTriangle> slicePlane(const Solution3& s, const Expression& e, c
     const double len = std::sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
     if (!e.isValid() || !(len > 0)) return out;
     const Vec3 n{normal.x / len, normal.y / len, normal.z / len};
+    const double near = onCutWithin(m);
     std::vector<double> distance(m.nodes.size());
     for (std::size_t i = 0; i < m.nodes.size(); ++i) {
         const Vec3& x = m.nodes[i];
         distance[i] = (x.x - origin.x) * n.x + (x.y - origin.y) * n.y + (x.z - origin.z) * n.z;
+        if (std::abs(distance[i]) <= near) distance[i] = 0;
     }
     PointEvaluator3 ev(s);
     std::vector<std::array<Crossing, 3>> cut;
