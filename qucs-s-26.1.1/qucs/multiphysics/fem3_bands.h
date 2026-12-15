@@ -50,6 +50,11 @@ public:
     /// The triangle holding \a p (within a tolerance of its size), or -1;
     /// its barycentric (ξ, η) in \a xi, \a eta.
     int locate(QPointF p, double* xi, double* eta) const;
+    /// Of the triangles \a among holds, the one nearest \a p, no farther off
+    /// than half its longest side, or -1: for a point on an arc, outside
+    /// every straight triangle by its bulge. (ξ, η) as locate()'s, past the
+    /// triangle's sides.
+    int nearest(QPointF p, const std::vector<char>& among, double* xi, double* eta) const;
 
 private:
     std::vector<Corners> a_corners;
@@ -84,7 +89,8 @@ struct Constraints3 {
 /// band's too (a node the two share is one): its vertices' values the
 /// coarser trace's there; order 2, its edges' middles from the trace's mean
 /// along the edge, (6m - a - b)/4 on a straight one (the value at a curved
-/// one's middle).
+/// one's middle). A point on an arc at the model's own outline, outside
+/// the other band's straight triangles, reads its nearest one, curved.
 Constraints3 nodalConstraints(const Space3& space);
 /// The same for a field whose flux crosses the interfaces (a potential, a
 /// temperature): nodalConstraints()' rows changed so that each coarse
@@ -95,7 +101,8 @@ Constraints3 nodalConstraints(const Space3& space);
 /// hold stays exact. A domain's rim (a wall on it may be held) and the nodes
 /// of both bands stay interpolated, their shares given to the vertices
 /// inside nearest them - none, the domain one element across: interpolated
-/// alone. A side curved at order 2 is taken straight (some 1e-4 beside it).
+/// alone. A side curved at order 2 is taken straight (a thousandth of the
+/// field beside it, or so).
 /// The gradients no longer commute with edgeConstraints(): for that,
 /// nodalConstraints().
 Constraints3 fluxConstraints(const Space3& space);
@@ -109,6 +116,10 @@ Constraints3 edgeConstraints(const EdgeSpace3& space);
 /// Whether no master of \a c is constrained (chained constraints are not
 /// taken); why not in \a why.
 bool constraintsUnchained(const Constraints3& c, int n, QString* why);
+/// Whether each of a nodal space's constrained values is wholly made of its
+/// masters': its weights add up to 1 - else part of it is held at zero, and
+/// the solution wrong by as much without a word; where not in \a why.
+bool constraintsWhole(const Constraints3& c, const Space3& space, QString* why);
 /// u = C v for \a n degrees of freedom: C (n by the unconstrained), each
 /// one's reduced number in \a reduced (-1: constrained). A master
 /// constrained: an empty matrix, and why (constraintsUnchained()).
