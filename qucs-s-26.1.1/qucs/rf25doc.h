@@ -259,6 +259,9 @@ public:
     /// full-wave one at its next frequency.
     void stopSolving();
     bool isSolving() const { return a_solveJob != nullptr || a_solveWhenPrepared; }
+    /// How many solves stopSolving() has stopped: whether one that is over
+    /// was stopped or ended. (Not one begun again at an edit.)
+    quint64 stops() const { return a_stops; }
     /// What a solve under way is at, in words, and the count its bar shows:
     /// \a done of \a of (nought of nought: it cannot be counted now).
     QString solveCount(int* done, int* of) const;
@@ -303,7 +306,19 @@ public:
     /// sweep's points solved of how many, an optimization's thousandths of
     /// its search - and that in words. Empty where none runs.
     QString analysisRunning(int* done = nullptr, int* of = nullptr, QString* said = nullptr) const;
+    /// Whether the analysis running is an Optimization (else a sweep).
+    bool optimizing() const;
     void stopAnalysis();
+    /// How many analyses this tab has begun: whether the one running is still
+    /// the one seen before.
+    int analysesBegun() const { return a_analysesBegun; }
+    /// How the last analysis ended: one that could not be run, or solved
+    /// nothing, failed; one stopped kept what it had.
+    struct AnalysisEnd {
+        bool stopped = false, failed = false;
+        QString said;   ///< as the status line said it
+    };
+    AnalysisEnd analysisEnd() const { return a_analysisEnd; }
     /// Waits for the analysis running; whether it ended.
     bool waitForAnalysis(int ms = 600000);
     /// What the Parametric Sweep \a tag (empty: the first) found, as its
@@ -751,6 +766,8 @@ private:
     using SolveJob = qucs_s::rf25::SolveJob;   ///< (rf25_solve.h)
     struct AnalysisRun;
     std::shared_ptr<AnalysisRun> a_analysis;
+    AnalysisEnd a_analysisEnd;
+    int a_analysesBegun = 0;
     qucs_s::rf25::SweepPage* a_sweepPage = nullptr;
     qucs_s::fem::OptimizationPage* a_optimizationPage = nullptr;
     void analysisDone();
@@ -899,6 +916,7 @@ private:
     /// solvesAtWork(): each solve's thread holds it and counts itself out.
     std::shared_ptr<std::atomic_int> a_solvesAtWork = std::make_shared<std::atomic_int>(0);
     int a_solvesBegun = 0;
+    quint64 a_stops = 0;
     bool a_showProcessed = true;
     /// Whether the view's styles leave the conductors' layers out, the
     /// processed shapes drawn in their place: stylesFor() and

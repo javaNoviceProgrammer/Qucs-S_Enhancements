@@ -23,6 +23,8 @@ namespace jobs = qucs_s::claude::jobs;
 
 namespace {
 
+int g_activities = 0;   // begun and not ended
+
 #ifdef __APPLE__
 void* beginActivity()
 {
@@ -30,6 +32,7 @@ void* beginActivity()
         // (The Mac still sleeps by itself where its settings say so.)
         id token = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                                                                   reason:@"A simulation or a solve is running"];
+        ++g_activities;
         return [token retain];
     }
 }
@@ -40,6 +43,7 @@ void endActivity(void* activity)
         id token = static_cast<id>(activity);
         [[NSProcessInfo processInfo] endActivity:token];
         [token release];
+        --g_activities;
     }
 }
 #else
@@ -71,6 +75,11 @@ FullSpeed::FullSpeed(QObject* parent) : QObject(parent)
 FullSpeed::~FullSpeed()
 {
     if (a_activity != nullptr) endActivity(a_activity);
+}
+
+int FullSpeed::activities()
+{
+    return g_activities;
 }
 
 void FullSpeed::follow(const QString& id)

@@ -129,6 +129,52 @@ class TestRunningJobs : public QObject
             if (pane->indexOf(w) >= 0) return pane->indexOf(w);
         return -1;
     }
+    // An RF 2.5D model, solved quasi-statically in a moment, with a
+    // Parametric Sweep "widths" of \a values of its strip's width (or, none
+    // given, 100 with as many of its length) and an Optimization "50 Ohm" that does
+    // not end by itself soon; open, its shapes and mesh made.
+    RF25Doc* openAnalysed(const QString& name, const QString& values = {}, const QString& quantity = QStringLiteral("Z0"))
+    {
+        QFile example(QStringLiteral(QUCS_EXAMPLES_DIR "/rf25/microstrip_width_optimization.qrf25"));
+        if (!example.open(QIODevice::ReadOnly)) return nullptr;
+        std::optional<qucs_s::rf25::Model> m = qucs_s::rf25::Model::fromJson(example.readAll());
+        if (!m) return nullptr;
+        qucs_s::rf25::Node sweep = m->make(QStringLiteral("rf_sweep"));
+        sweep.label = QStringLiteral("widths");
+        sweep.props.insert(QStringLiteral("parameters"),
+                           values.isEmpty() ? QJsonArray() << QJsonArray{"w", "60[um]", "140[um]", "100", "lin", ""}
+                                                           << QJsonArray{"L", "900[um]", "1100[um]", "100", "lin", ""}
+                                            : QJsonArray() << QJsonArray{"w", "", "", "", "", values});
+        sweep.props.insert(QStringLiteral("quantities"), QJsonArray() << QJsonArray{quantity});
+        if (m->add(m->root.child(QStringLiteral("rf_analyses"))->tag, sweep) == nullptr) return nullptr;
+        for (qucs_s::rf25::Node& n : m->root.child(QStringLiteral("rf_analyses"))->children)
+            if (n.type == QLatin1String("rf_optimization")) {
+                n.props.insert(QStringLiteral("method"), QStringLiteral("de"));
+                n.props.insert(QStringLiteral("maxiter"), 500);
+                n.props.insert(QStringLiteral("population"), 400);
+                n.props.insert(QStringLiteral("tol"), QStringLiteral("1e-30"));
+            }
+        if (!app->gotoPage(write(name, m->toJson()))) return nullptr;
+        auto* doc = qobject_cast<RF25Doc*>(app->DocumentTab->currentWidget());
+        return doc != nullptr && doc->waitForLayout(120000) && doc->waitForPrepared(120000) ? doc : nullptr;
+    }
+    QString tagOf(const RF25Doc* doc, const QString& type) const
+    {
+        for (const qucs_s::rf25::Node& n : doc->model().root.child(QStringLiteral("rf_analyses"))->children)
+            if (n.type == type) return n.tag;
+        return {};
+    }
+    int going() const
+    {
+        int n = 0;
+        for (const Job& job : registry().jobs()) n += isOver(job.status) ? 0 : 1;
+        return n;
+    }
+    bool atFullSpeed() const { return runs()->fullSpeed()->wanted(); }
+    static QJsonObject answerOf(const QJsonObject& result)
+    {
+        return QJsonDocument::fromJson(result.value("content").toArray().first().toObject().value("text").toString().toUtf8()).object();
+    }
     void closeTabOf(QWidget* w)
     {
         app->showDocument(w);
@@ -203,6 +249,10 @@ private slots:
             runs()->stop(doc);
             if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) model->waitForJob(60000);
             if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc)) model3->waitForIdle(60000);
+            if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
+                rf->holdSolves(false);
+                rf->waitForAnalysis(60000);
+            }
             if (auto* sch = dynamic_cast<Schematic*>(doc)) sch->setChanged(false);
             doc->setDocChanged(false);
         }
@@ -260,7 +310,12 @@ private slots:
         const bool mac = false;
 #endif
         // (macOS's activity as the runs want it.)
-        const auto is = [speed, mac](bool wanted) { return speed->wanted() == wanted && speed->held() == (mac && wanted); };
+        // (And none begun beside it, or left going on as it ended: macOS would
+        //  not slow Qucs-S again until it quit.)
+        const auto is = [speed, mac](bool wanted) {
+            return speed->wanted() == wanted && speed->held() == (mac && wanted)
+                   && qucs_s::runs::FullSpeed::activities() == (mac && wanted ? 1 : 0);
+        };
         const auto made = [](const QString& source, Status status) {
             Job job;
             job.source = source;
@@ -301,6 +356,7 @@ private slots:
             const qucs_s::runs::FullSpeed later;
             QVERIFY(later.wanted());
             QCOMPARE(later.held(), mac);
+            QCOMPARE(qucs_s::runs::FullSpeed::activities(), mac ? 2 : 0);
         }
         QVERIFY(is(true));
         registry().reset();
@@ -634,6 +690,337 @@ private slots:
             // (Stopped, or finished first: what happened is what is said.)
             QVERIFY(registry().job(again->id)->status == Status::Stopped || registry().job(again->id)->status == Status::Finished);
         }
+    }
+
+    // An RF 2.5D model's Parametric Sweep and its Optimization are runs as a
+    // solve is: listed with how far they are, at full speed, asked about as
+    // the tab closes, going on without it, stopped from the window - and said
+    // to be stopped. (Neither was a run before: nothing was listed or asked,
+    // and the tab closed over it ended it.)
+    void anRf25AnalysisIsARun_data()
+    {
+        QTest::addColumn<QString>("type");
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("sweep") << QStringLiteral("rf_sweep") << QStringLiteral("sweep");
+        QTest::newRow("optimization") << QStringLiteral("rf_optimization") << QStringLiteral("optimization");
+    }
+    void anRf25AnalysisIsARun()
+    {
+        QFETCH(QString, type);
+        QFETCH(QString, kind);
+        RF25Doc* doc = openAnalysed("analysed.qrf25");
+        QVERIFY(doc != nullptr);
+        const QString file = doc->getDocName();
+        QVERIFY(!runs()->isBusy(doc) && !atFullSpeed());
+        QString why;
+        QVERIFY2(doc->runAnalysis(tagOf(doc, type), &why), qPrintable(why));
+        QTRY_VERIFY_WITH_TIMEOUT(userJobOf(file).has_value(), 10000);
+        const QString id = userJobOf(file)->id;
+        QCOMPARE(userJobOf(file)->kind, kind);
+        QVERIFY(ClaudeJobsWindow::passes(*userJobOf(file), ClaudeJobsWindow::Simulations));
+        QVERIFY(atFullSpeed());
+        QVERIFY(runs()->isBusy(doc));
+        QCOMPARE(runs()->runningNow().size(), 1);   // (what quitting asks about)
+        QTRY_VERIFY_WITH_TIMEOUT(registry().job(id)->said.contains(QStringLiteral("solve")), 60000);
+
+        answerWith("keepRunning");
+        QPointer<RF25Doc> kept(doc);
+        closeTabOf(doc);
+        QCOMPARE(answered, QStringLiteral("keepRunning "));
+        QVERIFY(kept && runs()->isParked(doc) && doc->isAnalysing());
+        runs()->pollNow();
+        QVERIFY(!isOver(registry().job(id)->status) && atFullSpeed());
+        QVERIFY(app->reopenClosedTab(0));
+        QCOMPARE(app->DocumentTab->currentWidget(), static_cast<QWidget*>(doc));
+
+        QVERIFY(registry().stop(id));
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(registry().job(id)->status), 60000);
+        QVERIFY2(registry().job(id)->status == Status::Stopped, qPrintable(registry().job(id)->outcome));
+        QVERIFY(!registry().job(id)->outcome.isEmpty());
+        QVERIFY(!doc->isAnalysing() && !atFullSpeed());
+        QCOMPARE(registry().count(), 1);
+
+        // Stopped by the tab's own Stop: the same.
+        QVERIFY2(doc->runAnalysis(tagOf(doc, type), &why), qPrintable(why));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 1, 10000);
+        auto* stop = doc->findChild<QToolButton*>(QStringLiteral("rfProgressStop"));
+        QVERIFY(stop != nullptr);
+        stop->click();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+        QCOMPARE(registry().count(), 2);
+        for (const Job& job : registry().jobs()) QCOMPARE(int(job.status), int(Status::Stopped));
+    }
+
+    // A sweep that comes to its end is finished, its model never solved by
+    // itself; one that reads what is not there has failed, and says why.
+    void anRf25SweepEndsAsItsResultSays()
+    {
+        RF25Doc* doc = openAnalysed("ends.qrf25", QStringLiteral("60[um], 100[um]"));
+        QVERIFY(doc != nullptr);
+        QVERIFY(doc->extraction() == nullptr && doc->fullWave() == nullptr);
+        QVERIFY(doc->runAnalysis(tagOf(doc, QStringLiteral("rf_sweep"))));
+        runs()->pollNow();
+        QVERIFY(doc->waitForAnalysis(600000));
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1 && going() == 0, 10000);
+        const Job done = registry().jobs().first();
+        QVERIFY2(done.status == Status::Finished, qPrintable(done.outcome));
+        QCOMPARE(done.percent, 100);
+        QVERIFY2(done.outcome.contains(QStringLiteral("2 of 2")), qPrintable(done.outcome));
+
+        registry().reset();
+        RF25Doc* bad = openAnalysed("bad.qrf25", QStringLiteral("60[um], 100[um]"), QStringLiteral("nothing_here"));
+        QVERIFY(bad != nullptr);
+        QVERIFY(bad->runAnalysis(tagOf(bad, QStringLiteral("rf_sweep"))));
+        runs()->pollNow();
+        QVERIFY(bad->waitForAnalysis(600000));
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1 && going() == 0, 10000);
+        const Job failed = registry().jobs().first();
+        QVERIFY2(failed.status == Status::Failed, qPrintable(failed.outcome));
+        QVERIFY2(failed.outcome.contains(QStringLiteral("nothing_here")), qPrintable(failed.outcome));
+
+        // Run by Claude's tool: that tool's job says the same. Its result
+        // read again is no run, and no job.
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        for (RF25Doc* asked : {doc, bad}) {
+            registry().reset();
+            std::optional<QJsonObject> answer;
+            const auto done = [&answer](const QJsonObject& r) { answer = r; };
+            control->callToolFor(7, "rf25_sweep", {{"path", asked->getDocName()}}, done);
+            QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 600000);
+            runs()->pollNow();
+            QCOMPARE(registry().count(), 1);
+            QCOMPARE(int(registry().jobs().first().status), int(asked == bad ? Status::Failed : Status::Finished));
+            answer.reset();
+            control->callToolFor(7, "rf25_sweep", {{"path", asked->getDocName()}, {"action", "result"}}, done);
+            QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+            QCOMPARE(registry().count(), 1);
+        }
+    }
+
+    // A solve stopped by the tab's own buttons - Solve, pressed again, and
+    // the bar's Stop - was stopped: it was listed as failed, "It ended
+    // without a result."
+    void anRf25SolveStoppedInItsTabWasStopped()
+    {
+        RF25Doc* doc = openAnalysed("stopped.qrf25");
+        QVERIFY(doc != nullptr);
+        doc->holdSolves(true);
+        for (const char* name : {"rfSolve", "rfProgressStop"}) {
+            registry().reset();
+            doc->solve();
+            QVERIFY(doc->isSolving());
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 1, 10000);
+            auto* button = doc->findChild<QToolButton*>(QLatin1String(name));
+            QVERIFY(button != nullptr);
+            button->click();
+            QVERIFY(!doc->isSolving());
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+            const Job job = registry().jobs().first();
+            QVERIFY2(job.status == Status::Stopped, qPrintable(QLatin1String(name) + QStringLiteral(": ") + job.outcome));
+        }
+
+        // rf25_solve's, its call answered before it ended: the same. And one
+        // let go on after those is finished, for the user and for Claude.
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        for (const bool stopped : {true, false}) {
+            registry().reset();
+            doc->holdSolves(true);
+            std::optional<QJsonObject> answer;
+            control->callToolFor(7, "rf25_solve", {{"path", doc->getDocName()}, {"timeout", 1}}, [&answer](const QJsonObject& r) { answer = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+            QVERIFY(doc->isSolving());
+            QCOMPARE(registry().count(), 1);
+            QCOMPARE(going(), 1);
+            if (stopped) doc->findChild<QToolButton*>(QStringLiteral("rfSolve"))->click();
+            doc->holdSolves(false);
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+            QCOMPARE(int(registry().jobs().first().status), int(stopped ? Status::Stopped : Status::Finished));
+        }
+        registry().reset();
+        doc->solve();
+        runs()->pollNow();
+        QVERIFY(doc->waitForSolved(600000));
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1 && going() == 0, 10000);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Finished));
+    }
+
+    // The model solved beside its sweep: two runs, the one listed as the
+    // other ends, each with its own Stop and its own end.
+    void anRf25SolveBesideASweep()
+    {
+        RF25Doc* doc = openAnalysed("beside.qrf25");
+        QVERIFY(doc != nullptr);
+        doc->holdSolves(true);
+        doc->solve();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 1, 10000);
+        const QString solve = registry().jobs().first().id;
+        QCOMPARE(registry().job(solve)->kind, QStringLiteral("solve"));
+        QVERIFY(doc->runAnalysis(tagOf(doc, QStringLiteral("rf_sweep"))));
+        runs()->pollNow();
+        QVERIFY(!isOver(registry().job(solve)->status));
+        QVERIFY(registry().stop(solve));
+        QVERIFY(!doc->isSolving() && doc->isAnalysing());
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 2 && going() == 1, 10000);
+        QCOMPARE(int(registry().job(solve)->status), int(Status::Stopped));
+        const auto sweep = userJobOf(doc->getDocName());
+        QVERIFY(sweep.has_value() && sweep->id != solve);
+        QCOMPARE(sweep->kind, QStringLiteral("sweep"));
+        QVERIFY(atFullSpeed());
+        // (The sweep not stopped with it: more of its points than were under
+        //  way are solved after.)
+        int before = 0;
+        doc->analysisRunning(&before);
+        const auto solved = [doc] {
+            int done = 0;
+            doc->analysisRunning(&done);
+            return done;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(solved() > before + 20, 60000);
+        // Stop and Close, or a stop of the document: both.
+        doc->solve();
+        QVERIFY(doc->isSolving());
+        QVERIFY(runs()->stop(doc));
+        QVERIFY(!doc->isSolving());
+        doc->holdSolves(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!doc->isAnalysing() && going() == 0, 60000);
+        QCOMPARE(int(registry().job(sweep->id)->status), int(Status::Stopped));
+        QVERIFY(!atFullSpeed());
+    }
+
+    // A sweep run again the moment it ends, before its end was seen: another
+    // run, the first one's end its own.
+    void anRf25SweepRunAgainAtOnce()
+    {
+        RF25Doc* doc = openAnalysed("again.qrf25");
+        QVERIFY(doc != nullptr);
+        const QString tag = tagOf(doc, QStringLiteral("rf_sweep"));
+        QVERIFY(doc->runAnalysis(tag));
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1, 10000);
+        const QString first = registry().jobs().first().id;
+        bool again = false;
+        const auto rerun = connect(doc, &RF25Doc::analysedChanged, this, [&] {
+            if (!again && !doc->isAnalysing()) again = doc->runAnalysis(tag);
+        });
+        doc->stopAnalysis();
+        QTRY_VERIFY_WITH_TIMEOUT(again, 60000);
+        disconnect(rerun);
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 2, 10000);
+        QCOMPARE(int(registry().job(first)->status), int(Status::Stopped));
+        QCOMPARE(going(), 1);
+        QVERIFY(atFullSpeed());
+    }
+
+    // rf25_sweep and rf25_optimize past their timeout: the call has answered,
+    // the run goes on as the same one job - at full speed, with its Stop -,
+    // and a second call that waits more adds none. (The job was said to be
+    // finished as the call answered, its points a part of them solved.)
+    void claudesRf25AnalysisIsOneJob_data() { anRf25AnalysisIsARun_data(); }
+    void claudesRf25AnalysisIsOneJob()
+    {
+        QFETCH(QString, type);
+        QFETCH(QString, kind);
+        const QString tool = kind == QLatin1String("sweep") ? QStringLiteral("rf25_sweep") : QStringLiteral("rf25_optimize");
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        RF25Doc* doc = openAnalysed("asked.qrf25");
+        QVERIFY(doc != nullptr);
+        const QString file = doc->getDocName();
+        std::optional<QJsonObject> answer;
+        const auto done = [&answer](const QJsonObject& r) { answer = r; };
+        control->callToolFor(7, tool, {{"path", file}, {"timeout", 1}}, done);
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        QVERIFY2(answerOf(*answer).value("running").toBool(), qPrintable(QJsonDocument(*answer).toJson()));
+        runs()->pollNow();
+        QCOMPARE(registry().count(), 1);
+        const QString id = registry().jobs().first().id;
+        QCOMPARE(registry().job(id)->kind, kind);
+        QCOMPARE(registry().job(id)->source, QStringLiteral("qucs-s"));
+        QVERIFY(!isOver(registry().job(id)->status) && doc->isAnalysing() && atFullSpeed());
+
+        // Asked again, to wait more; longer than a call is listed for at all.
+        answer.reset();
+        control->callToolFor(7, tool, {{"path", file}, {"timeout", 3}}, done);
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        QVERIFY(answerOf(*answer).value("running").toBool());
+        QCOMPARE(registry().count(), 1);
+        QVERIFY(!isOver(registry().job(id)->status) && atFullSpeed());
+
+        // Stopped from the window.
+        QTRY_VERIFY_WITH_TIMEOUT(registry().job(id)->canStop, 10000);
+        QVERIFY(registry().stop(id));
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(registry().job(id)->status), 60000);
+        QVERIFY2(registry().job(id)->status == Status::Stopped, qPrintable(registry().job(id)->outcome));
+        QVERIFY(!doc->isAnalysing() && !atFullSpeed());
+
+        // Gone on past its call again, and stopped by its tab's Stop.
+        registry().reset();
+        answer.reset();
+        control->callToolFor(7, tool, {{"path", file}, {"timeout", 1}}, done);
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        QVERIFY(doc->isAnalysing());
+        QCOMPARE(going(), 1);
+        doc->findChild<QToolButton*>(QStringLiteral("rfProgressStop"))->click();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Stopped));
+
+        // And while its call waits: stopped the same, its call answered.
+        registry().reset();
+        answer.reset();
+        bool asked = false;
+        QTimer asks;
+        asks.setInterval(50);
+        connect(&asks, &QTimer::timeout, this, [&] {
+            if (asked || registry().count() == 0 || !registry().jobs().first().canStop || !doc->isAnalysing()) return;
+            asked = registry().stop(registry().jobs().first().id);
+        });
+        asks.start();
+        control->callToolFor(7, tool, {{"path", file}, {"timeout", 120}}, done);
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 130000);
+        QVERIFY(asked);
+        QVERIFY(answerOf(*answer).value("stopped").toBool());
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Stopped));
+    }
+
+    // A batch whose sweep goes on past what it waited: the batch is over, and
+    // the run is a job of its own - Claude's, at full speed, stopped there.
+    // (Asked by a conversation of the panel's, 7, and by a client of the
+    // server's that is none, 0.)
+    void aRunOutlivesClaudesBatch_data()
+    {
+        QTest::addColumn<quint64>("caller");
+        QTest::newRow("a conversation") << quint64(7);
+        QTest::newRow("another client") << quint64(0);
+    }
+    void aRunOutlivesClaudesBatch()
+    {
+        QFETCH(quint64, caller);
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        RF25Doc* doc = openAnalysed("batched.qrf25");
+        QVERIFY(doc != nullptr);
+        std::optional<QJsonObject> answer;
+        control->callToolFor(caller, "batch",
+                             {{"calls", QJsonArray{QJsonObject{{"tool", "rf25_sweep"},
+                                                               {"arguments", QJsonObject{{"path", doc->getDocName()}, {"timeout", 2}}}}}}},
+                             [&answer](const QJsonObject& r) { answer = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        QVERIFY2(doc->isAnalysing(), qPrintable(QJsonDocument(*answer).toJson()));
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 2 && going() == 1, 10000);
+        QVERIFY(atFullSpeed());
+        QString run;
+        for (const Job& job : registry().jobs()) {
+            QCOMPARE(startedBy(job), QStringLiteral("claude"));
+            if (!isOver(job.status)) run = job.id;
+        }
+        QCOMPARE(registry().job(run)->kind, QStringLiteral("sweep"));
+        QVERIFY(registry().stop(run));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+        QCOMPARE(int(registry().job(run)->status), int(Status::Stopped));
+        QVERIFY(!atFullSpeed());
     }
 
 #ifndef Q_OS_WIN

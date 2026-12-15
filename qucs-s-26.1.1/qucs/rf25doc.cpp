@@ -2637,6 +2637,7 @@ QList<int> RF25Doc::convergenceLevels() const
 
 void RF25Doc::stopSolving()
 {
+    if (isSolving()) ++a_stops;
     letSolveGo();
     showProgress();
 }
@@ -3032,6 +3033,7 @@ bool RF25Doc::runAnalysis(const QString& tag, QString* why)
     run->plan = *plan;
     run->control.of = int(plan->points().size());
     a_analysis = run;
+    ++a_analysesBegun;
     a_sweepPage->beginRun(run->name);
     a_sweepPage->show();
     QThread* thread = QThread::create([run] {
@@ -3070,6 +3072,7 @@ bool RF25Doc::runOptimizationNode(const Node& node, QString* why)
     run->search = *plan;
     run->control.of = 1000;
     a_analysis = run;
+    ++a_analysesBegun;
     a_sweepPage->hide();
     a_optimizationPage->beginRun(run->name);
     a_optimizationPage->show();
@@ -3142,6 +3145,11 @@ QString RF25Doc::analysisRunning(int* done, int* of, QString* said) const
     return a_analysis->tag;
 }
 
+bool RF25Doc::optimizing() const
+{
+    return a_analysis && a_analysis->optimization;
+}
+
 void RF25Doc::stopAnalysis()
 {
     if (a_analysis) a_analysis->control.requestStop();
@@ -3166,13 +3174,22 @@ void RF25Doc::analysisDone()
         emit signalFileChanged(true);
         emit modelChanged();
     }
-    if (run->optimization)
-        a_status->setText(run->found.error.isEmpty() ? tr("%1: %2").arg(run->name, run->found.summary) : tr("%1: %2").arg(run->name, run->found.error));
-    else
-        a_status->setText(run->result.error.isEmpty()
-                              ? tr("%1: %2 of %3 point(s) solved%4.").arg(run->name).arg(run->result.solved).arg(run->result.points.size())
-                                    .arg(run->result.stopped ? tr(", stopped") : QString())
-                              : tr("%1: %2").arg(run->name, run->result.error));
+    AnalysisEnd end;
+    if (run->optimization) {
+        const fem::OptimizationResult& r = run->found;
+        end.stopped = r.status == qucs_s::optimization::statusWord(qucs_s::optimization::SearchStatus::Interrupted);
+        end.failed = !r.error.isEmpty() || r.status == qucs_s::optimization::statusWord(qucs_s::optimization::SearchStatus::NoSolve);
+        end.said = r.error.isEmpty() ? tr("%1: %2").arg(run->name, r.summary) : tr("%1: %2").arg(run->name, r.error);
+    } else {
+        const SweepResult& r = run->result;
+        end.stopped = r.stopped;
+        end.failed = !r.error.isEmpty() || (!r.stopped && r.solved == 0);
+        end.said = r.error.isEmpty() ? tr("%1: %2 of %3 point(s) solved%4.").arg(run->name).arg(r.solved).arg(r.points.size())
+                                           .arg(r.stopped ? tr(", stopped") : QString())
+                                     : tr("%1: %2").arg(run->name, r.error);
+    }
+    a_analysisEnd = end;
+    a_status->setText(end.said);
     showAnalysis(run->tag);
     showProgress();
     emit analysedChanged();

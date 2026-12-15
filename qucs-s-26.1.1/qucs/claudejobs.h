@@ -53,7 +53,7 @@ Status statusOfKey(const QString& key);
 struct Job {
     QString id;           ///< "job-12": the same as long as it is listed
     QString source;       ///< "claude-code" (the program's task), "qucs-s" (a tool of ours), or "user" (a run the user started)
-    QString kind;         ///< command, agent, workflow, monitor, task; simulation, solve, build, tune, script, batch, tool
+    QString kind;         ///< command, agent, workflow, monitor, task; simulation, solve, sweep, optimization, convergence, mesh, build, tune, script, batch, tool
     QString name;         ///< what it is, in one line
     QString detail;       ///< more of it: the whole command, a prompt, a tool's arguments
     Status status = Status::Started;

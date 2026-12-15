@@ -42,7 +42,7 @@ class FullSpeed;
 struct Activity {
     bool busy = false;      ///< closing it now would lose work
     bool listed = false;    ///< a run to list as it begins (a solve, a sweep); else listed once it has taken a while
-    QString kind;           ///< as a job's kind: simulation, solve, optimization, convergence, mesh, build
+    QString kind;           ///< as a job's kind: simulation, solve, sweep, optimization, convergence, mesh, build
     QString what;           ///< in words, for the job's name: "study std1", "ngspice"
     int percent = -1;       ///< 0 to 100 as its own bar shows it; -1: it says none
     QString said;           ///< what it says of how it goes
@@ -162,6 +162,8 @@ private:
         QString job;                   // the listed job; empty: not yet
         bool claudes = false;          // a job of Claude's tool: it ends that job
         quint64 caller = 0;            // a call of Claude's under way on it as it began
+        bool byClaude = false;         // begun by a call of Claude's that is over: its own job now
+        int analysis = 0;              // an RF 2.5D model's sweep or optimization, by RF25Doc::analysesBegun(); 0: not one
         quint64 stopsBefore = 0;       // a model's stops as it began
         QElapsedTimer age;
         Activity last;
@@ -178,12 +180,14 @@ private:
     void list(Run& run);
     void end(QObject* document, int status, const QString& outcome, int percent = -1);
     void endModelRun(Run& run, QucsDoc* doc);
+    void outliveItsCall(Run& run);
     void follow(QObject* document);
     void rememberJob(const Run& run);
     void trimParked();
     void pollSoon();
     QString titleOf(QObject* document) const;
-    bool stopRun(QObject* document);
+    /// \a itsJob: the listed run alone, where the document runs two things.
+    bool stopRun(QObject* document, bool itsJob = false);
 
     QucsApp* a_app;
     QWidget* a_holder = nullptr;     // the parent of those held: hidden
