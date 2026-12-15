@@ -249,8 +249,16 @@ bool ScalarProblem3::setup(QString* error)
     // (A mesh by band: its interfaces' finer side's values the coarser's,
     // their flux balanced - fem3_bands.h.)
     a_constraints = mesh.byBand() && f.space ? fluxConstraints(*f.space) : Constraints3();
-    if (!a_constraints.empty() && !(constraintsUnchained(a_constraints, f.space->size(), error) && constraintsWhole(a_constraints, *f.space, error)))
-        return false;
+    if (!a_constraints.empty()) {
+        if (!constraintsUnchained(a_constraints, f.space->size(), error)) return false;
+        if (!constraintsWhole(a_constraints, *f.space, error)) {
+            // (The place said one the interpolated rows are not whole at,
+            // where they are not: keeping the integrals spreads a lost
+            // weight to the values about it.)
+            constraintsWhole(nodalConstraints(*f.space), *f.space, error);
+            return false;
+        }
+    }
     a_scale = a_es ? Eps0 : 1.0;
     const std::size_t D = topo.domains.size(), F = topo.faces.size();
     QString why;
