@@ -2,7 +2,8 @@
  * fem3_bands.h - a 3D mesh by band of layers: its interfaces joined - each
  *                interface's finer band's degrees of freedom there fixed as
  *                the canonical (moment) interpolation of the coarser band's
- *                trace, for nodal and edge fields alike
+ *                trace, for nodal and edge fields alike; for a field whose
+ *                flux crosses them, its integrals kept too
  *
  * This file is part of Qucs-S.
  *
@@ -85,6 +86,19 @@ struct Constraints3 {
 /// along the edge, (6m - a - b)/4 on a straight one (the value at a curved
 /// one's middle).
 Constraints3 nodalConstraints(const Space3& space);
+/// The same for a field whose flux crosses the interfaces (a potential, a
+/// temperature): nodalConstraints()' rows changed so that each coarse
+/// function's integral over each domain there is its fine one's - order 2,
+/// against x and y too. A uniform flux across is then balanced; by
+/// interpolation alone it is not, and the field beside the interface came
+/// out wrong by up to its own size, however fine the mesh. What both bands
+/// hold stays exact. A domain's rim (a wall on it may be held) and the nodes
+/// of both bands stay interpolated, their shares given to the vertices
+/// inside nearest them - none, the domain one element across: interpolated
+/// alone. A side curved at order 2 is taken straight (some 1e-4 beside it).
+/// The gradients no longer commute with edgeConstraints(): for that,
+/// nodalConstraints().
+Constraints3 fluxConstraints(const Space3& space);
 /// An edge space's constraints at its mesh's interfaces (E across z at the
 /// interface's level): the finer band's from the canonical moments of the
 /// coarser band's tangential trace - along each edge (against 1, and order
