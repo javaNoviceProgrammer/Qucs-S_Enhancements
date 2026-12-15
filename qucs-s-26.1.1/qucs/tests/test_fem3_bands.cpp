@@ -15,6 +15,7 @@
  * (at your option) any later version.
  */
 #include "fem3_bands.h"
+#include "fem3_results.h"
 #include "fem3_solver.h"
 #include "fem_edge.h"
 
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <map>
 #include <random>
+#include <set>
 
 using namespace qucs_s::fem;
 
@@ -467,6 +469,61 @@ private slots:
                 const double v = ev.eval(V);
                 QVERIFY2(std::abs(v - (p.x * 1e3 + 5) / 10) < 1e-9, qPrintable(QStringLiteral("order %1: V %2 at x %3 mm").arg(order).arg(v).arg(p.x * 1e3)));
             }
+        }
+    }
+
+    /// A plane through an interface's nodes, by +z and by -z: the box's
+    /// cross-section once (100 mm², no triangle twice), from the band on
+    /// the normal's side alone - the two bands' plans differ, so their
+    /// faces in the plane share few nodes. A slice() there: the band above.
+    void slicesThroughTheInterfaces()
+    {
+        Model m = blocksModel(true);
+        const QString es = addPhysics(m, QStringLiteral("electrostatics"), 1, QStringLiteral("electrostatics/charge"), QStringLiteral("epsilonr"),
+                                      QStringLiteral("1"));
+        addFeature(m, es, QStringLiteral("electrostatics/ground"), ofSide(QStringLiteral("air"), QStringLiteral("left")));
+        addFeature(m, es, QStringLiteral("electrostatics/potential"), ofSide(QStringLiteral("air"), QStringLiteral("right")));
+        const Solved3 sv = solveModel(m);
+        QVERIFY2(sv.r.error.isEmpty(), qPrintable(sv.r.error));
+        QVERIFY(sv.mesh && sv.mesh->byBand());
+        const Mesh3& mesh = *sv.mesh;
+        const Solution3& s = *sv.r.solution;
+        const Expression V = Expression::compile(QStringLiteral("es.V"), s.pointScope());
+        const std::vector<Side> interfaces = sides(mesh);
+        QVERIFY(!interfaces.empty());
+        for (const Side& side : interfaces) {
+            const int h = side.height;
+            // (The plane through the interface's nodes exactly: the bottom
+            // corners' height of a prism of the layer above.)
+            double z = std::nan("");
+            for (std::size_t p = 0; p < mesh.prisms.size(); ++p)
+                if (mesh.prismLayer[p] == h) {
+                    z = mesh.nodes[std::size_t(mesh.prisms[p][0])].z;
+                    break;
+                }
+            QVERIFY(std::isfinite(z));
+            for (std::size_t p = 0; p < mesh.prisms.size(); ++p)
+                if (mesh.prismLayer[p] == h || mesh.prismLayer[p] == h - 1)
+                    for (int k = 0; k < 3; ++k) QCOMPARE(mesh.nodes[std::size_t(mesh.prisms[p][std::size_t(mesh.prismLayer[p] == h ? k : k + 3)])].z, z);
+            const auto check = [&](const std::vector<SliceTriangle>& tris, int layer, const QString& what) {
+                double area = 0;
+                std::set<std::array<long long, 2>> centres;
+                for (const SliceTriangle& t : tris) {
+                    QVERIFY2(mesh.prismLayer[std::size_t(t.prism)] == layer,
+                             qPrintable(QStringLiteral("%1 at z %2 mm: a triangle from layer %3, not %4").arg(what).arg(z).arg(mesh.prismLayer[std::size_t(t.prism)]).arg(layer)));
+                    for (const Vec3& c : t.p) QCOMPARE(c.z, z);
+                    area += (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).norm() / 2;   // (the mesh in mm)
+                    const Vec3 c = (t.p[0] + t.p[1] + t.p[2]) / 3.0;
+                    QVERIFY2(centres.insert({std::llround(c.x * 1e6), std::llround(c.y * 1e6)}).second,
+                             qPrintable(QStringLiteral("%1 at z %2 mm: a triangle twice").arg(what).arg(z)));
+                }
+                QVERIFY2(std::abs(area - 100) < 1e-6,
+                         qPrintable(QStringLiteral("%1 at z %2 mm: area %3 mm², not 100").arg(what).arg(z).arg(area, 0, 'g', 12)));
+            };
+            check(slicePlane(s, V, Vec3{0, 0, z}, Vec3{0, 0, 1}), h, QStringLiteral("slicePlane by +z"));
+            check(slicePlane(s, V, Vec3{0, 0, z}, Vec3{0, 0, -1}), h - 1, QStringLiteral("slicePlane by -z"));
+            check(slice(s, V, 2, z), h, QStringLiteral("slice()"));
+            if (QTest::currentTestFailed()) return;
         }
     }
 

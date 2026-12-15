@@ -1230,7 +1230,7 @@ void View3D::endMeasuring()
 {
     if (!a_measuring) return;
     a_measuring = false;
-    if (!a_rulers.isEmpty() && !(a_rulers.last().length() > 0)) a_rulers.removeLast();
+    if (!a_rulers.isEmpty() && !a_rulers.last().measurable()) a_rulers.removeLast();
     redraw();
     emit rulersChanged();
 }
