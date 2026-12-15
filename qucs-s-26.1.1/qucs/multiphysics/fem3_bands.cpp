@@ -543,41 +543,282 @@ Constraints3 edgeConstraints(const EdgeSpace3& space)
     return finish(rows);
 }
 
-Constraints3 nodalConstraints(const Space3& space)
+namespace {
+
+/// The interpolated rows of one interface (nodalConstraints()).
+std::map<int, Combination> interpolatedRows(const Space3& space, const Interface& f, const NodeSide& fine, const NodeSide& coarse)
 {
     const Mesh3& m = space.mesh();
     std::map<int, Combination> rows;
-    if (!m.byBand()) return {};
-    for (const Interface& f : interfacesOf(m)) {
-        const NodeSide fine(space, f.fine, f.height), coarse(space, f.coarse, f.height);
-        const std::unordered_set<int> shared = usedBeside(space, f.coarse, f.height);
-        const Space& plan = space.plan(f.fine);
-        for (int t : trianglesIn(m, f.fine, layerBeside(m, f.fine, f.height))) {
-            const int* d2 = plan.dofs(t);
-            const int corners = 3, per = space.order() == 2 ? 6 : 3;
-            for (int a = 0; a < per; ++a) {
-                const int dof = space.dofAt(f.fine, d2[a], fine.level);
-                if (dof < 0 || rows.count(dof) || shared.count(dof)) continue;
-                const QPointF p = plan.point(d2[a]);
-                if (a < corners) {
-                    rows[dof] = traceAt(coarse, p);
-                    continue;
+    const std::unordered_set<int> shared = usedBeside(space, f.coarse, f.height);
+    const Space& plan = space.plan(f.fine);
+    for (int t : trianglesIn(m, f.fine, layerBeside(m, f.fine, f.height))) {
+        const int* d2 = plan.dofs(t);
+        const int corners = 3, per = space.order() == 2 ? 6 : 3;
+        for (int a = 0; a < per; ++a) {
+            const int dof = space.dofAt(f.fine, d2[a], fine.level);
+            if (dof < 0 || rows.count(dof) || shared.count(dof)) continue;
+            const QPointF p = plan.point(d2[a]);
+            if (a < corners) {
+                rows[dof] = traceAt(coarse, p);
+                continue;
+            }
+            // An edge's middle: from the trace's mean along it (a
+            // straight edge's), its value there on a curved one.
+            const QPointF pa = plan.point(d2[a - 3]), pb = plan.point(d2[(a - 3 + 1) % 3]);
+            const QPointF mid = (pa + pb) * 0.5;
+            if (std::hypot(p.x() - mid.x(), p.y() - mid.y()) > 1e-9 * std::hypot(pb.x() - pa.x(), pb.y() - pa.y())) {
+                rows[dof] = traceAt(coarse, p);
+                continue;
+            }
+            Combination row;
+            addTo(row, traceMean(coarse, pa, pb), 6.0 / 4);
+            addTo(row, traceAt(coarse, pa), -1.0 / 4);
+            addTo(row, traceAt(coarse, pb), -1.0 / 4);
+            rows[dof] = row;
+        }
+    }
+    return rows;
+}
+
+/// A region of an interface's finer side: its triangles joined through
+/// their edges, of one domain.
+struct Region {
+    std::vector<int> triangles;
+    int domain = -1;
+};
+
+/// The finer side's regions beside the interface.
+std::vector<Region> regionsOf(const Mesh3& m, const Mesh& plan, int band, int layer)
+{
+    std::map<int, int> domainOf;   // by plan triangle
+    for (std::size_t e = 0; e < m.prisms.size(); ++e)
+        if (m.prismBand[e] == band && m.prismLayer[e] == layer) domainOf[m.prismTriangle[e]] = m.domain[e];
+    std::map<std::pair<int, int>, std::vector<int>> beside;
+    const auto edge = [&plan](int t, int k) {
+        const std::array<int, 3>& v = plan.triangles[std::size_t(t)];
+        return std::minmax(v[std::size_t(k)], v[std::size_t((k + 1) % 3)]);
+    };
+    for (const auto& [t, d] : domainOf)
+        for (int k = 0; k < 3; ++k) beside[edge(t, k)].push_back(t);
+    std::vector<Region> out;
+    std::set<int> taken;
+    for (const auto& [first, domain] : domainOf) {
+        if (!taken.insert(first).second) continue;
+        Region r;
+        r.domain = domain;
+        r.triangles.push_back(first);
+        for (std::size_t i = 0; i < r.triangles.size(); ++i)
+            for (int k = 0; k < 3; ++k)
+                for (int o : beside[edge(r.triangles[i], k)])
+                    if (domainOf[o] == domain && taken.insert(o).second) r.triangles.push_back(o);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+/// The weights that give a held vertex's share at \a p to the free ones
+/// \a at (points and measures): their sum 1, and with \a linear their
+/// centre \a p too; empty where they cannot, or only by large ones.
+std::vector<double> sharesOf(QPointF p, const std::vector<std::pair<QPointF, double>>& at, bool linear)
+{
+    const int n = int(at.size()), c = linear ? 3 : 1;
+    if (n < c) return {};
+    double size = 0;
+    for (const auto& [x, w] : at) size = std::max(size, std::hypot(x.x() - p.x(), x.y() - p.y()));
+    Eigen::MatrixXd A(c, n);
+    Eigen::VectorXd W(n), r = Eigen::VectorXd::Zero(c);
+    r(0) = 1;
+    for (int i = 0; i < n; ++i) {
+        const auto& [x, w] = at[std::size_t(i)];
+        A(0, i) = 1;
+        if (linear) {
+            A(1, i) = (x.x() - p.x()) / size;
+            A(2, i) = (x.y() - p.y()) / size;
+        }
+        W(i) = w;
+    }
+    const Eigen::MatrixXd AW = A * W.asDiagonal();
+    const Eigen::FullPivLU<Eigen::MatrixXd> lu(AW * A.transpose());
+    if (lu.rcond() < 1e-8) return {};
+    const Eigen::VectorXd w = AW.transpose() * lu.solve(r);
+    if (w.lpNorm<1>() > 8) return {};
+    return std::vector<double>(w.data(), w.data() + n);
+}
+
+/// One region's rows changed so that each coarse function's integral over
+/// it is its fine one's (fluxConstraints()).
+void keepIntegrals(const Space3& space, const Interface& f, const NodeSide& fine, const NodeSide& coarse, const Region& region,
+                   const std::vector<int>& coarseDomain, std::map<int, Combination>& rows)
+{
+    const Mesh3& m = space.mesh();
+    const Space& plan = space.plan(f.fine);
+    const Space& other = space.plan(f.coarse);
+    const bool quadratic = space.order() == 2;
+    const Mesh& pm = *m.bands[std::size_t(f.fine)].plan;
+    // Its rim's vertices: on an edge of one of its triangles alone.
+    std::map<std::pair<int, int>, int> uses;
+    for (int t : region.triangles) {
+        const std::array<int, 3>& v = pm.triangles[std::size_t(t)];
+        for (int k = 0; k < 3; ++k) ++uses[std::minmax(v[std::size_t(k)], v[std::size_t((k + 1) % 3)])];
+    }
+    std::set<int> rim;
+    for (const auto& [e, n] : uses)
+        if (n == 1) {
+            rim.insert(e.first);
+            rim.insert(e.second);
+        }
+    // Each vertex: its degree of freedom, its point, its measure (a third of
+    // its triangles' areas), its neighbours, and its share's moments.
+    struct Vertex {
+        int dof = -1;
+        QPointF at;
+        double measure = 0;
+        bool free = false;
+        std::set<int> beside;
+        std::vector<int> middles;   // order 2: its edges' dofs
+        Combination moment;
+    };
+    std::map<int, Vertex> vertices;
+    const auto dofOf = [&](int planDof) { return space.dofAt(f.fine, planDof, fine.level); };
+    // (A fine dof's value: its constraint's row, or itself.)
+    const auto valueOf = [&rows](int dof) {
+        const auto it = rows.find(dof);
+        return it != rows.end() ? it->second : Combination{{dof, 1.0}};
+    };
+    for (int t : region.triangles) {
+        const std::array<int, 3>& v = pm.triangles[std::size_t(t)];
+        const int* d2 = plan.dofs(t);
+        const Corners& c = fine.at.corners(t);
+        const double area = std::abs(twiceArea(c)) / 2;
+        for (int k = 0; k < 3; ++k) {
+            Vertex& x = vertices[v[std::size_t(k)]];
+            x.dof = dofOf(d2[k]);
+            x.at = c[std::size_t(k)];
+            x.measure += area / 3;
+            x.beside.insert(v[std::size_t((k + 1) % 3)]);
+            x.beside.insert(v[std::size_t((k + 2) % 3)]);
+            if (quadratic)
+                for (int e : {k, (k + 2) % 3}) x.middles.push_back(dofOf(d2[3 + e]));
+        }
+        // The coarse trace less its interpolant, against each corner's
+        // weight, over the pieces the two plans' triangles share.
+        const QPointF lo(std::min({c[0].x(), c[1].x(), c[2].x()}), std::min({c[0].y(), c[1].y(), c[2].y()}));
+        const QPointF hi(std::max({c[0].x(), c[1].x(), c[2].x()}), std::max({c[0].y(), c[1].y(), c[2].y()}));
+        std::array<std::vector<double>, 3> held;   // the interpolant's, by local function
+        for (auto& h : held) h.assign(quadratic ? 6 : 3, 0.0);
+        std::array<Combination, 3> moment;
+        for (int u : coarse.at.near(lo, hi)) {
+            if (coarseDomain[std::size_t(u)] != region.domain) continue;
+            const std::vector<QPointF> piece = clipTriangle(coarse.at.corners(u), c, 1e-9 * sizeOf(c));
+            const int* du = other.dofs(u);
+            for (std::size_t i = 1; i + 1 < piece.size(); ++i) {
+                const Corners part{piece[0], piece[i], piece[i + 1]};
+                const double det = std::abs(twiceArea(part));
+                for (const auto& q : triangleRule(4).points) {
+                    const QPointF p = part[0] + (part[1] - part[0]) * q[0] + (part[2] - part[0]) * q[1];
+                    double xi = 0, eta = 0;
+                    barycentric(c, p, &xi, &eta);
+                    const double hat[3] = {1 - xi - eta, xi, eta};
+                    locateIn(plan, t, c, p, &xi, &eta);
+                    Shape own, its;
+                    shapeAt(space.order(), xi, eta, own);
+                    locateIn(other, u, coarse.at.corners(u), p, &xi, &eta);
+                    shapeAt(space.order(), xi, eta, its);
+                    for (int k = 0; k < 3; ++k) {
+                        const double w = q[2] * det * hat[k];
+                        for (int a = 0; a < its.count; ++a) {
+                            const int dof = space.dofAt(f.coarse, du[a], coarse.level);
+                            if (dof >= 0) moment[std::size_t(k)][dof] += w * its.n[a];
+                        }
+                        for (int a = 0; a < own.count; ++a) held[std::size_t(k)][std::size_t(a)] += w * own.n[a];
+                    }
                 }
-                // An edge's middle: from the trace's mean along it (a
-                // straight edge's), its value there on a curved one.
-                const QPointF pa = plan.point(d2[a - 3]), pb = plan.point(d2[(a - 3 + 1) % 3]);
-                const QPointF mid = (pa + pb) * 0.5;
-                if (std::hypot(p.x() - mid.x(), p.y() - mid.y()) > 1e-9 * std::hypot(pb.x() - pa.x(), pb.y() - pa.y())) {
-                    rows[dof] = traceAt(coarse, p);
-                    continue;
-                }
-                Combination row;
-                addTo(row, traceMean(coarse, pa, pb), 6.0 / 4);
-                addTo(row, traceAt(coarse, pa), -1.0 / 4);
-                addTo(row, traceAt(coarse, pb), -1.0 / 4);
-                rows[dof] = row;
             }
         }
+        for (int k = 0; k < 3; ++k) {
+            for (int a = 0; a < int(held[std::size_t(k)].size()); ++a) addTo(moment[std::size_t(k)], valueOf(dofOf(d2[a])), -held[std::size_t(k)][std::size_t(a)]);
+            addTo(vertices[v[std::size_t(k)]].moment, moment[std::size_t(k)], 1.0);
+        }
+    }
+    bool any = false;
+    for (auto& [v, x] : vertices) {
+        x.free = !rim.count(v) && rows.count(x.dof);
+        for (int d : x.middles) x.free = x.free && rows.count(d);
+        any = any || x.free;
+    }
+    if (!any) return;
+    // A held vertex's share to the free ones nearest it, through the
+    // region's edges.
+    std::map<int, Combination> given;
+    for (const auto& [v, x] : vertices) {
+        double largest = 0;
+        for (const auto& [d, w] : x.moment) largest = std::max(largest, std::abs(w));
+        if (largest <= 1e-13 * x.measure) continue;   // (the two sides' triangles the same)
+        if (x.free) {
+            addTo(given[v], x.moment, 1.0);
+            continue;
+        }
+        std::set<int> seen{v};
+        std::vector<int> ring{v}, near;
+        std::vector<std::pair<QPointF, double>> at;
+        std::vector<double> share;
+        // (Three rings past the first that has one, at most: else too few,
+        // or all on a line, and their sum alone.)
+        for (int past = 0; !ring.empty() && share.empty() && past < 4; past += near.empty() ? 0 : 1) {
+            std::vector<int> next;
+            for (int r : ring)
+                for (int o : vertices[r].beside)
+                    if (seen.insert(o).second) next.push_back(o);
+            for (int o : next)
+                if (vertices[o].free) {
+                    near.push_back(o);
+                    at.emplace_back(vertices[o].at, vertices[o].measure);
+                }
+            ring = std::move(next);
+            share = sharesOf(x.at, at, quadratic);
+        }
+        if (share.empty()) share = sharesOf(x.at, at, false);
+        for (std::size_t i = 0; i < share.size(); ++i) addTo(given[near[i]], x.moment, share[i]);
+    }
+    // Each free vertex's function that gives its moment back: order 1 its hat
+    // (its integral its measure, the hats' sum 1: the whole's integral kept),
+    // order 2 six of its own and a half of each of its edges' (χ_i, with
+    // ∫ χ_i λ_j = δ_ij |T|/3: those against linear functions too).
+    for (const auto& [v, moment] : given) {
+        const Vertex& x = vertices[v];
+        addTo(rows[x.dof], moment, (quadratic ? 6.0 : 1.0) / x.measure);
+        // (Each edge inside twice in the list, by its two triangles.)
+        for (int d : x.middles) addTo(rows[d], moment, 0.25 / x.measure);
+    }
+}
+
+} // namespace
+
+Constraints3 nodalConstraints(const Space3& space)
+{
+    const Mesh3& m = space.mesh();
+    if (!m.byBand()) return {};
+    std::map<int, Combination> rows;
+    for (const Interface& f : interfacesOf(m)) rows.merge(interpolatedRows(space, f, NodeSide(space, f.fine, f.height), NodeSide(space, f.coarse, f.height)));
+    return finish(rows);
+}
+
+Constraints3 fluxConstraints(const Space3& space)
+{
+    const Mesh3& m = space.mesh();
+    if (!m.byBand()) return {};
+    std::map<int, Combination> rows;
+    for (const Interface& f : interfacesOf(m)) {
+        const NodeSide fine(space, f.fine, f.height), coarse(space, f.coarse, f.height);
+        std::map<int, Combination> here = interpolatedRows(space, f, fine, coarse);
+        std::vector<int> coarseDomain(std::size_t(coarse.at.triangles()), -1);
+        const int layer = layerBeside(m, f.coarse, f.height);
+        for (std::size_t e = 0; e < m.prisms.size(); ++e)
+            if (m.prismBand[e] == f.coarse && m.prismLayer[e] == layer) coarseDomain[std::size_t(m.prismTriangle[e])] = m.domain[e];
+        for (const Region& region : regionsOf(m, *m.bands[std::size_t(f.fine)].plan, f.fine, layerBeside(m, f.fine, f.height)))
+            keepIntegrals(space, f, fine, coarse, region, coarseDomain, here);
+        rows.merge(here);
     }
     return finish(rows);
 }

@@ -82,6 +82,37 @@ struct Equations {
         }
         for (const auto& [m, w] : constraints->rows[std::size_t(c)]) f(eq[std::size_t(m)], fixed[std::size_t(m)], w);
     }
+    /// An element's degrees of freedom of which one or more are
+    /// constrained: what they come to together, each (equation, fixed index)
+    /// once, and each one's weights on them (its row) - the element's matrix
+    /// taken to them whole: a pair of constrained ones' masters multiplied
+    /// out, each with each, is thousands of products. False: none is.
+    struct Joined {
+        std::vector<std::pair<int, int>> to;
+        Eigen::MatrixXd W;
+    };
+    bool join(const std::vector<int>& dofs, Joined& out) const
+    {
+        const auto constrained = [this](int d) { return d >= 0 && cons[std::size_t(d)] >= 0; };
+        if (cons.empty() || std::none_of(dofs.begin(), dofs.end(), constrained)) return false;
+        out.to.clear();
+        for (int d : dofs)
+            if (d >= 0)
+                expand(d, [&out](int e, int fx, double) {
+                    if (e >= 0 || fx >= 0) out.to.emplace_back(e, fx);
+                });
+        std::sort(out.to.begin(), out.to.end());
+        out.to.erase(std::unique(out.to.begin(), out.to.end()), out.to.end());
+        out.W.setZero(Eigen::Index(dofs.size()), Eigen::Index(out.to.size()));
+        for (std::size_t i = 0; i < dofs.size(); ++i)
+            if (dofs[i] >= 0)
+                expand(dofs[i], [&](int e, int fx, double w) {
+                    if (e < 0 && fx < 0) return;
+                    const auto at = std::lower_bound(out.to.begin(), out.to.end(), std::pair<int, int>(e, fx));
+                    out.W(Eigen::Index(i), at - out.to.begin()) += w;
+                });
+        return true;
+    }
 };
 
 /// A system assembled: the free equations', and the fixed dofs' rows for
@@ -215,9 +246,9 @@ bool ScalarProblem3::setup(QString* error)
     a_es = type == QLatin1String("electrostatics");
     a_ec = type == QLatin1String("currents");
     a_heat = type == QLatin1String("heat");
-    // (A mesh by band: its interfaces' finer side's values the coarser's
-    // interpolation - fem3_bands.h.)
-    a_constraints = mesh.byBand() && f.space ? nodalConstraints(*f.space) : Constraints3();
+    // (A mesh by band: its interfaces' finer side's values the coarser's,
+    // their flux balanced - fem3_bands.h.)
+    a_constraints = mesh.byBand() && f.space ? fluxConstraints(*f.space) : Constraints3();
     if (!a_constraints.empty() && !constraintsUnchained(a_constraints, f.space->size(), error)) return false;
     a_scale = a_es ? Eps0 : 1.0;
     const std::size_t D = topo.domains.size(), F = topo.faces.size();
@@ -768,8 +799,31 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
     };
     // (Newton's: where the field reads itself - its coefficient, its source.)
     const bool newton = jacobian && a_self;
-    const auto scatterInto = [&q](Part& p, const std::vector<int>& dofs, const std::vector<double>& K, const std::vector<double>& Fe) {
+    using RowMajor = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    const auto scatterInto = [&q](Part& p, const std::vector<int>& dofs, const std::vector<double>& K, const std::vector<double>& Fe,
+                                  const Equations::Joined* joined) {
         const int m = int(dofs.size());
+        if (joined) {
+            const Eigen::MatrixXd k = joined->W.transpose() * (Eigen::Map<const RowMajor>(K.data(), m, m) * joined->W);
+            const Eigen::VectorXd g = joined->W.transpose() * Eigen::Map<const Eigen::VectorXd>(Fe.data(), m);
+            for (int i = 0; i < int(joined->to.size()); ++i) {
+                const auto [ei, fi] = joined->to[std::size_t(i)];
+                if (ei >= 0) p.f.emplace_back(ei, g(i));
+                else p.fd.emplace_back(fi, g(i));
+                for (int j = 0; j < int(joined->to.size()); ++j) {
+                    const auto [ej, fj] = joined->to[std::size_t(j)];
+                    if (k(i, j) == 0) continue;
+                    if (ei >= 0) {
+                        if (ej >= 0) p.ta.emplace_back(ei, ej, k(i, j));
+                        else p.tc.emplace_back(ei, fj, k(i, j));
+                    } else {
+                        if (ej >= 0) p.tr.emplace_back(fi, ej, k(i, j));
+                        else p.td.emplace_back(fi, fj, k(i, j));
+                    }
+                }
+            }
+            return;
+        }
         for (int i = 0; i < m; ++i) {
             const int di = dofs[std::size_t(i)];
             if (di < 0) continue;
@@ -821,6 +875,7 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
         std::vector<double> Me(mass != 0 ? static_cast<std::size_t>(per * per) : 0);
         std::vector<double> grads(static_cast<std::size_t>(per) * 3);
         std::vector<double> Je(newton ? static_cast<std::size_t>(per * per) : 0);
+        Equations::Joined joined;
         for (int e = from; e < to; ++e) {
             const int d = mesh.domain[std::size_t(e)];
             if (d < 0 || !f.domains[std::size_t(d)]) continue;
@@ -1024,8 +1079,15 @@ void ScalarProblem3::assemble(const Equations& q, bool withSources, Assembled& o
                         K[std::size_t(i * per + j)] += mass * v;
                         if (history) Fe[std::size_t(i)] += v * (*history)[std::size_t(dofs[std::size_t(j)])];
                     }
-            scatterInto(part, dofs, K, Fe);
-            if (derived)
+            const bool joins = q.join(dofs, joined);
+            scatterInto(part, dofs, K, Fe, joins ? &joined : nullptr);
+            if (derived && joins) {
+                const Eigen::MatrixXd k = joined.W.transpose() * (Eigen::Map<const RowMajor>(Je.data(), per, per) * joined.W);
+                for (int i = 0; i < int(joined.to.size()); ++i)
+                    for (int j = 0; j < int(joined.to.size()); ++j)
+                        if (joined.to[std::size_t(i)].first >= 0 && joined.to[std::size_t(j)].first >= 0 && k(i, j) != 0)
+                            part.tj.emplace_back(joined.to[std::size_t(i)].first, joined.to[std::size_t(j)].first, k(i, j));
+            } else if (derived)
                 for (int i = 0; i < per; ++i) {
                     if (dofs[std::size_t(i)] < 0) continue;
                     q.expand(dofs[std::size_t(i)], [&](int ei, int, double wi) {
