@@ -5926,7 +5926,10 @@ private slots:
         QCOMPARE((View3D::Ruler{Vec3{1, 2, 3}, Vec3{4, 6, 15}}.length()), 13.0);
         QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 0, 0}}.length()) == 0.0);
         QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{5e-324, 0, 0}}.length()) == 5e-324);
-        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 3e-324, 4e-324}}.length()) == 5e-324);
+        // (3-4-5 in the least subnormal, as products: 3e-324 and 4e-324
+        // written out are both that one.)
+        const double least = std::numeric_limits<double>::denorm_min();
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 3 * least, 4 * least}}.length()) == 5 * least);
         // (Measurable - kept by the view, said by fem_plot - from the least
         // normal number up to the largest finite one.)
         QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.measurable()));
