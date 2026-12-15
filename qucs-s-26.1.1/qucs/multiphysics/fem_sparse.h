@@ -103,6 +103,14 @@ int acceleratedFrom();
 /// against 20 (QUCS_FEM_ACCELERATE_FROM another for both; the choice of
 /// Accelerate 0).
 int acceleratedFromAtOnce();
+/// The same for a matrix factorized many times with one pattern
+/// (SparseLu::setFactorizedOften()): its analysis once, kept, against
+/// many factorizations, Accelerate's quicker from some 1000 unknowns - a
+/// semiconductor's Newton steps of 1300 to 9000 triangles 0.9 to 0.45
+/// times Eigen's time, a reverse recovery's 2202 LUs of ~5000 unknowns
+/// 18.5 s against 33.6 (QUCS_FEM_ACCELERATE_FROM another for this too;
+/// the choice of Accelerate 0).
+int acceleratedFromOften();
 /// "Accelerate", "MUMPS", "STRUMPACK" or "Eigen" (the LU's: luBackend()),
 /// for the log.
 QString directSolverName();
@@ -185,6 +193,11 @@ public:
     /// One of many solved at once, each on a thread of its own: Accelerate's
     /// from acceleratedFromAtOnce() unknowns, not acceleratedFrom().
     void setManyAtOnce(bool on);
+    /// Factorized many times with one pattern - a Newton's Jacobians, a
+    /// step's after another's: Accelerate's from acceleratedFromOften()
+    /// unknowns, its analysis made once (and kept) and each factorization
+    /// after quicker than Eigen's. Not with setManyAtOnce().
+    void setFactorizedOften(bool on);
     /// Accelerate's analysis ordered by METIS, not its default - a 3D
     /// model's curl-curl system of second-order edge elements: at 75 000
     /// unknowns its LU 1.7 times quicker in four fifths of the memory. Before

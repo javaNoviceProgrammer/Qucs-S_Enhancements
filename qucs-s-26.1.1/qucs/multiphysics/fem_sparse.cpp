@@ -507,6 +507,14 @@ int acceleratedFrom()
     return directSolver() == DirectSolver::Accelerate ? 0 : 20000;
 }
 
+int acceleratedFromOften()
+{
+    bool ok = false;
+    const int from = qgetenv("QUCS_FEM_ACCELERATE_FROM").toInt(&ok);
+    if (ok && from >= 0) return from;
+    return directSolver() == DirectSolver::Accelerate ? 0 : 1000;
+}
+
 int acceleratedFromAtOnce()
 {
     bool ok = false;
@@ -663,6 +671,7 @@ struct SparseLu<Scalar>::Impl {
     bool accelerate = false;
     bool conditionChecked = false;
     bool manyAtOnce = false;   // setManyAtOnce()
+    bool often = false;        // setFactorizedOften()
     bool metis = false;        // setMetisOrdering()
     int analyses = 0;
     Eigen::ComputationInfo info = Eigen::InvalidInput;
@@ -853,7 +862,8 @@ template <typename Scalar> void SparseLu<Scalar>::analyzePattern(const Matrix& g
     if (d.accelerate) d.release();
 #endif
     const Backend backend = luBackend();
-    const bool large = given.rows() == given.cols() && given.rows() >= backendFrom(backend, d.manyAtOnce);
+    const int from = backend == Backend::Accelerate && d.often && !d.manyAtOnce ? acceleratedFromOften() : backendFrom(backend, d.manyAtOnce);
+    const bool large = given.rows() == given.cols() && given.rows() >= from;
     d.accelerate = backend == Backend::Accelerate && large;
     d.library = (backend == Backend::Mumps || backend == Backend::Strumpack) && large ? backend : Backend::Eigen;
     d.ext.reset();
@@ -1054,6 +1064,11 @@ template <typename Scalar> void SparseLu<Scalar>::setMetisOrdering(bool on)
 template <typename Scalar> void SparseLu<Scalar>::setManyAtOnce(bool on)
 {
     a_impl->manyAtOnce = on;
+}
+
+template <typename Scalar> void SparseLu<Scalar>::setFactorizedOften(bool on)
+{
+    a_impl->often = on;
 }
 
 template <typename Scalar> void SparseLu<Scalar>::setSingularChecked(bool on)
