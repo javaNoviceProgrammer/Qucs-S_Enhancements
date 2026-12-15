@@ -67,7 +67,9 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 
 using namespace qucs_s::fem;
@@ -3078,6 +3080,15 @@ QString MultiphysicsDoc::showGraphs(const QString& tag, QString* error, bool ope
     if (!g || g->type != QLatin1String("plotgroup1d")) return fail(tr("there is no 1D plot group %1").arg(tag));
     const std::shared_ptr<SolutionSet> set = solutions(g->text(QStringLiteral("study")));
     if (!set || set->solutions.empty()) return fail(tr("%1: its study is not computed yet - Compute it").arg(g->name()));
+    // One point locator a mesh, not one a point and a solution: a study in
+    // time has every snapshot on one mesh. (The solutions held by set
+    // while it is drawn.)
+    std::unordered_map<const Mesh*, std::unique_ptr<Locator>> locators;
+    auto locatorOf = [&locators](const Solution& s) -> const Locator& {
+        std::unique_ptr<Locator>& l = locators[&s.mesh()];
+        if (!l) l = std::make_unique<Locator>(s.mesh());
+        return *l;
+    };
     using qucs_s::dataset::Variable;
     QList<Variable> vars;
     QSet<QString> names;
@@ -3487,8 +3498,7 @@ QString MultiphysicsDoc::showGraphs(const QString& tag, QString* error, bool ope
                         problems << tr("%1: %2").arg(data->name(), why);
                         break;
                     }
-                    const Locator locator(sol->mesh());
-                    const LineData ld = lineData(*sol, locator, text, {*x0, *y0}, {*x1, *y1}, count);
+                    const LineData ld = lineData(*sol, locatorOf(*sol), text, {*x0, *y0}, {*x1, *y1}, count);
                     if (!ld.error.isEmpty()) {
                         problems << tr("%1: %2").arg(text, ld.error);
                         break;
@@ -3529,8 +3539,7 @@ QString MultiphysicsDoc::showGraphs(const QString& tag, QString* error, bool ope
                         double value = std::numeric_limits<double>::quiet_NaN();
                         Dim dim;
                         if (x && y) {
-                            const Locator locator(sol->mesh());
-                            if (const std::optional<double> got = evaluateAt(*sol, locator, text, {*x, *y}, &why, &dim)) {
+                            if (const std::optional<double> got = evaluateAt(*sol, locatorOf(*sol), text, {*x, *y}, &why, &dim)) {
                                 const DisplayUnit du = displayUnit(unitText, dim);
                                 value = (*got - du.offset) / du.scale;
                                 if (unitShown.isEmpty()) unitShown = du.name.isEmpty() ? dimName(dim) : du.name;

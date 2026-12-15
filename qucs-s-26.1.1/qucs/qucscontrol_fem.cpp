@@ -43,6 +43,8 @@
 #include <QUndoStack>
 #include <cmath>
 #include <map>
+#include <memory>
+#include <unordered_map>
 
 using namespace qucs_s::control;
 using namespace qucs_s::fem;
@@ -2763,12 +2765,16 @@ QJsonObject QucsControl::femEvaluate(const QJsonObject& args)
         out.any = true;
         if (which.size() > 1 || !which.front().label.isEmpty())
             out.solutions = which.size() > 1 ? tr("%1: each value's name says which").arg(which.size()) : which.front().label;
+        // (One point locator a mesh: a study in time has every snapshot on one.)
+        std::unordered_map<const qucs_s::fem::Mesh*, std::unique_ptr<Locator>> locators;
         for (const Instance& at : which) {
             Solution* sol = qucs_s::fem::select(in, at);
             if (!sol) continue;
             const QString prefix = which.size() > 1 && !at.label.isEmpty() ? at.label + QStringLiteral(": ") : QString();
             if (args.contains(QLatin1String("at"))) {
-                const Locator locator(sol->mesh());
+                std::unique_ptr<Locator>& kept = locators[&sol->mesh()];
+                if (!kept) kept = std::make_unique<Locator>(sol->mesh());
+                const Locator& locator = *kept;
                 for (const QJsonValue& v : args.value(QLatin1String("at")).toArray()) {
                     const QJsonArray p = v.toArray();
                     const QPointF point(p.at(0).toDouble(), p.at(1).toDouble());
