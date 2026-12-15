@@ -36,6 +36,8 @@ class SimulationRun;
 
 namespace qucs_s::runs {
 
+class FullSpeed;
+
 /// What a document is doing now, as read from it.
 struct Activity {
     bool busy = false;      ///< closing it now would lose work
@@ -87,6 +89,8 @@ public:
 
     // What a document runs.
     Activity activity(QucsDoc* doc) const;
+    /// What keeps macOS from slowing the runs (fullspeed.h).
+    const FullSpeed* fullSpeed() const { return a_fullSpeed; }
     bool isBusy(QucsDoc* doc) const { return activity(doc).busy; }
     /// Asks the run of \a doc to stop; false when nothing could be asked.
     bool stop(QucsDoc* doc);
@@ -189,6 +193,7 @@ private:
     QSet<QObject*> a_followed;           // documents whose signals are watched
     QList<QPair<QString, QPointer<QObject>>> a_jobDocuments;   // each listed run's job and its document, the oldest first
     ClaudeLookup a_claude;
+    FullSpeed* a_fullSpeed = nullptr;
     QTimer* a_poll = nullptr;
     QTimer* a_soon = nullptr;
     bool a_quitting = false;
