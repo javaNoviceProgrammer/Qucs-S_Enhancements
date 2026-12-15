@@ -16,6 +16,7 @@
  */
 #include <QtTest>
 #include <functional>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QPointer>
 #include <QDialog>
@@ -1164,6 +1165,33 @@ private slots:
             shoot(app, QStringLiteral("draw-") + action->objectName());
             action->trigger();
             QVERIFY2(checks() == view->drawn() && view->picture() == before, qPrintable(action->text()));
+        }
+        // By the mouse: one click opens the menu, one on an item changes it.
+        QCOMPARE(button->text(), QStringLiteral("Draw \u25BE"));
+        for (QAction* action : {vertices, edges, nodes, lines}) {
+            const bool was = action->isChecked();
+            QMenu* menu = button->menu();
+            QElapsedTimer waited;
+            waited.start();
+            bool opened = false;
+            QTimer poll;
+            // (The menu's own loop runs inside the click: looked for from a timer.)
+            connect(&poll, &QTimer::timeout, menu, [&] {
+                if (menu->isVisible()) {
+                    poll.stop();
+                    opened = true;
+                    QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(action).center());
+                } else if (waited.elapsed() > 5000) {
+                    poll.stop();
+                }
+            });
+            poll.start(10);
+            QTest::mouseClick(button, Qt::LeftButton);
+            if (!opened) QTest::qWait(100);
+            poll.stop();
+            QVERIFY2(opened, "a click on Draw opens no menu");
+            QVERIFY2(action->isChecked() != was && checks() == view->drawn(), qPrintable(action->text()));
+            action->trigger();
         }
         doc->setDrawn({false, true, true, false});
         QVERIFY((view->drawn() == Drawn{false, true, true, false}) && checks() == view->drawn());

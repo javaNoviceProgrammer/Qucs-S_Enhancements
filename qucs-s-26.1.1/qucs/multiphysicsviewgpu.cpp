@@ -47,7 +47,7 @@ struct LineUniforms {
 };
 constexpr quint32 kSlotBytes = 128;
 static_assert(sizeof(LineUniforms) == kSlotBytes && sizeof(FillUniforms) <= kSlotBytes);
-// (A frame's draws: seven at most.)
+// (A frame's draws: nine at most.)
 constexpr int kSlots = 32;
 
 // A line's quad, a strip: its corners' numbers.
@@ -87,7 +87,7 @@ void GpuCanvas::canvasFailed()
 
 void GpuCanvas::releaseNativeResources()
 {
-    for (Batch* b : {&a_domains, &a_quality, &a_surfaceBatch, &a_mesh, &a_boundaries, &a_contours, &a_rays}) *b = Batch();
+    for (Batch* b : {&a_domains, &a_quality, &a_surfaceBatch, &a_mesh, &a_nodes, &a_boundaries, &a_contours, &a_rays}) *b = Batch();
     a_fill.reset();
     a_surface.reset();
     a_lines.reset();

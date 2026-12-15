@@ -26,6 +26,7 @@
 #include <QWidget>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace qucs_s::fem {
@@ -249,7 +250,20 @@ private:
     void rebuildPaths();
     void paintGrid(QPainter& p, const Colors& c) const;
     void paintGeometry(QPainter& p, const Colors& c, bool faded);
+    /// The boundaries as the geometry and the mesh show them; \a chosen:
+    /// those chosen or under the pointer alone.
+    void paintBoundaries(QPainter& p, const Colors& c, bool chosen);
+    /// Boundary \a b's colour (transparent: not drawn) and width there.
+    std::pair<QColor, double> boundaryStroke(int b, const Colors& c) const;
+    /// Boundary \a b chosen, the outline of a chosen domain, or under the
+    /// pointer.
+    bool boundaryStandsOut(int b) const;
+    /// The geometry's points, and the places marked.
+    void paintPoints(QPainter& p, const Colors& c);
+    /// What is chosen, marked or under the pointer once more, over the mesh.
+    void paintChosen(QPainter& p, const Colors& c);
     void paintMesh(QPainter& p, const Colors& c, bool quality);
+    void paintNodes(QPainter& p, const QColor& color, double across) const;
     void paintResults(QPainter& p, const Colors& c);
     void paintLegend(QPainter& p, const Colors& c, const QString& label, const QString& colors, double lo, double hi);
     void paintArrows(QPainter& p, const PlotScene::Arrows& arrows);
