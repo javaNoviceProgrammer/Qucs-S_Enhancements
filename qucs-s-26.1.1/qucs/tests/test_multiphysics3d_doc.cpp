@@ -5918,12 +5918,23 @@ private slots:
         QCOMPARE(o.value(QStringLiteral("rulers")).toArray().at(0).toObject().value(QStringLiteral("length")).toDouble(), 1e200);
         QVERIFY2(!view->rulerSaid().contains(QStringLiteral("inf")), qPrintable(view->rulerSaid()));
         // (Ends a hair apart: a length above zero, kept and said.)
-        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.length()), 1e-300);
+        // (QCOMPARE takes any two doubles under 1e-12 as equal: the tiny
+        // ones compared exactly.)
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.length()) == 1e-300);
         // (Its length alike under every library's maths: the runs' own,
         // infinite for a run that is or is no number, a subnormal for one.)
         QCOMPARE((View3D::Ruler{Vec3{1, 2, 3}, Vec3{4, 6, 15}}.length()), 13.0);
-        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 0, 0}}.length()), 0.0);
-        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{5e-324, 0, 0}}.length()), 5e-324);
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 0, 0}}.length()) == 0.0);
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{5e-324, 0, 0}}.length()) == 5e-324);
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 3e-324, 4e-324}}.length()) == 5e-324);
+        // (Measurable - kept by the view, said by fem_plot - from the least
+        // normal number up to the largest finite one.)
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.measurable()));
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{std::numeric_limits<double>::min(), 0, 0}}.measurable()));
+        QVERIFY(!(View3D::Ruler{Vec3{0, 0, 0}, Vec3{5e-324, 0, 0}}.measurable()));
+        QVERIFY(!(View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 0, 0}}.measurable()));
+        QVERIFY(!(View3D::Ruler{Vec3{-1e308, 0, 0}, Vec3{1e308, 0, 0}}.measurable()));
+        QVERIFY((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e308, 0, 0}}.measurable()));
         QCOMPARE((View3D::Ruler{Vec3{-1e308, 0, 0}, Vec3{1e308, 0, 0}}.length()), std::numeric_limits<double>::infinity());
         QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, std::numeric_limits<double>::quiet_NaN(), 0}}.length()), std::numeric_limits<double>::infinity());
         QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e200, 1e200, 0}}.length()), std::sqrt(2.0) * 1e200);

@@ -3501,7 +3501,7 @@ QJsonObject QucsControl::fem3PlotPen(Multiphysics3DDoc* doc, const QJsonObject& 
                                        .arg(r.from.y)
                                        .arg(r.from.z));
             if (!std::isfinite(length)) return errorResult(tr("'rulers': a ruler's two ends are too far apart to measure."));
-            if (!(length >= std::numeric_limits<double>::min())) return errorResult(tr("'rulers': a ruler's two ends are too close to measure."));
+            if (!r.measurable()) return errorResult(tr("'rulers': a ruler's two ends are too close to measure."));
         }
     }
     if (!newRulers.isEmpty() && !doc->geometry().topology)

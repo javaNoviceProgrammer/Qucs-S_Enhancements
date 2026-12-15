@@ -232,6 +232,13 @@ public:
             const double u = run[0] / a, v = run[1] / a, w = run[2] / a;
             return a * std::sqrt(u * u + v * v + w * w);
         }
+        /// Whether its length can be said: finite, and at least the least
+        /// normal number (a subnormal one has few digits to say).
+        bool measurable() const
+        {
+            const double l = length();
+            return std::isfinite(l) && l >= std::numeric_limits<double>::min();
+        }
     };
     /// The rulers, the geometry's unit; the last one is being drawn while
     /// measuring().
