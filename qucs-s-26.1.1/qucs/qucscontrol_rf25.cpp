@@ -2240,6 +2240,8 @@ QJsonObject QucsControl::rf25Optimize(const QJsonObject& args)
     QJsonObject out = r.toJson(std::clamp(args.value(QLatin1String("rows")).toInt(20), 0, 20000));
     out.insert(QStringLiteral("node"), tag);
     out.insert(QStringLiteral("old"), doc->analysisOld(tag));
+    // (As rf25_sweep says it: its job is then one stopped, not finished.)
+    if (r.status == qucs_s::optimization::statusWord(qucs_s::optimization::SearchStatus::Interrupted)) out.insert(QStringLiteral("stopped"), true);
     return jsonResult(out);
 }
 

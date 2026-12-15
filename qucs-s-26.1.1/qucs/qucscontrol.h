@@ -494,6 +494,7 @@ private:
     Jobs& jobsOfCalls();
     quint64 jobBegins(quint64 caller, const QString& tool, const QJsonObject& arguments);
     void listJob(quint64 number);
+    bool joinsAnalysis(quint64 number);
     void jobQueued(quint64 number);
     void jobRuns(quint64 number);
     void jobCancelled(quint64 caller, const QString& tool);

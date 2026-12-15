@@ -68,6 +68,7 @@ QString kindText(const QString& kind)
     if (kind == QLatin1String("task")) return ClaudeJobsWindow::tr("Task");
     if (kind == QLatin1String("simulation")) return ClaudeJobsWindow::tr("Simulation");
     if (kind == QLatin1String("solve")) return ClaudeJobsWindow::tr("Solve");
+    if (kind == QLatin1String("sweep")) return ClaudeJobsWindow::tr("Parametric sweep");
     if (kind == QLatin1String("build")) return ClaudeJobsWindow::tr("Build");
     if (kind == QLatin1String("tune")) return ClaudeJobsWindow::tr("Tuning");
     if (kind == QLatin1String("script")) return ClaudeJobsWindow::tr("Script");
@@ -148,7 +149,7 @@ void ClaudeJobsWindow::setDocumentShower(DocumentShower shower)
 
 bool ClaudeJobsWindow::passes(const Job& job, Filter filter)
 {
-    static const QStringList simulations{QStringLiteral("simulation"), QStringLiteral("solve"), QStringLiteral("build"),
+    static const QStringList simulations{QStringLiteral("simulation"), QStringLiteral("solve"), QStringLiteral("sweep"), QStringLiteral("build"),
                                          QStringLiteral("mesh"), QStringLiteral("optimization"), QStringLiteral("convergence"),
                                          QStringLiteral("tune")};
     switch (filter) {

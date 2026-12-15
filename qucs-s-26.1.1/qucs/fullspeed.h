@@ -42,6 +42,9 @@ public:
     bool wanted() const { return !a_running.isEmpty(); }
     /// Whether macOS holds the activity now (never, elsewhere).
     bool held() const { return a_activity != nullptr; }
+    /// macOS's activities begun and not ended, every FullSpeed's: as many as
+    /// are held. One more goes on until Qucs-S quits, never slowed again.
+    static int activities();
 
 private:
     void follow(const QString& id);

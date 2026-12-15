@@ -65,6 +65,53 @@ QString simulatorName()
 
 } // namespace
 
+namespace {
+
+// An RF 2.5D model's Parametric Sweep or Optimization, as it runs. (Beside it
+// the model may be solved by itself: a run of its own.)
+Activity analysisOf(const RF25Doc* rf)
+{
+    Activity a;
+    int done = 0, of = 0;
+    const QString tag = rf->analysisRunning(&done, &of, &a.said);
+    if (tag.isEmpty()) return a;
+    a.busy = a.listed = true;
+    const qucs_s::rf25::Node* node = rf->model().find(tag);
+    // (Its node may have been taken out of the model meanwhile.)
+    const QString name = node == nullptr || node->label.isEmpty() ? tag : node->label;
+    if (rf->optimizing()) {
+        a.kind = QStringLiteral("optimization");
+        a.what = Tracker::tr("optimization %1").arg(name);
+        a.whyNoPercent = Tracker::tr("Its first solve is not done yet.");
+    } else {
+        a.kind = QStringLiteral("sweep");
+        a.what = Tracker::tr("parametric sweep %1").arg(name);
+        a.whyNoPercent = Tracker::tr("No point of it is solved yet.");
+    }
+    a.percent = of > 0 && done > 0 ? std::clamp(int(100 * qint64(done) / of), 0, 100) : -1;
+    return a;
+}
+
+// Its solve, as it runs. (Its shapes and mesh, made again at every edit in a
+// moment, are no run.)
+Activity solveOf(const RF25Doc* rf)
+{
+    Activity a;
+    a.busy = rf->isSolving();
+    if (!a.busy) return a;
+    a.listed = true;
+    a.kind = QStringLiteral("solve");
+    a.what = rf->studyIsFullWave() ? Tracker::tr("full-wave sweep") : Tracker::tr("quasi-static solve");
+    int done = 0, of = 0;
+    const QString count = rf->solveCount(&done, &of);
+    a.percent = of > 0 && done > 0 ? std::clamp(100 * done / of, 0, 100) : -1;
+    a.said = rf->solvingSaid().isEmpty() ? count : rf->solvingSaid();
+    a.whyNoPercent = Tracker::tr("This step cannot be counted: a matrix being filled and factored says nothing until it is done.");
+    return a;
+}
+
+} // namespace
+
 Activity activityOf(QucsDoc* doc)
 {
     Activity a;
@@ -111,21 +158,7 @@ Activity activityOf(QucsDoc* doc)
         a.whyNoPercent = tr("The model has not said how far it has got yet.");
         return a;
     }
-    if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
-        // (Its shapes and mesh, made again at every edit in a moment, are no
-        // run: the solve is.)
-        a.busy = rf->isSolving();
-        if (!a.busy) return a;
-        a.listed = true;
-        a.kind = QStringLiteral("solve");
-        a.what = rf->studyIsFullWave() ? tr("full-wave sweep") : tr("quasi-static solve");
-        int done = 0, of = 0;
-        const QString count = rf->solveCount(&done, &of);
-        a.percent = of > 0 && done > 0 ? std::clamp(100 * done / of, 0, 100) : -1;
-        a.said = rf->solvingSaid().isEmpty() ? count : rf->solvingSaid();
-        a.whyNoPercent = tr("This step cannot be counted: a matrix being filled and factored says nothing until it is done.");
-        return a;
-    }
+    if (auto* rf = dynamic_cast<RF25Doc*>(doc)) return rf->isAnalysing() ? analysisOf(rf) : solveOf(rf);
     return a;
 }
 
@@ -142,9 +175,11 @@ bool stopActivity(QucsDoc* doc)
         return true;
     }
     if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
-        if (!rf->isSolving()) return false;
-        rf->stopSolving();
-        return true;
+        // (Both, where the model is solved beside its sweep.)
+        const bool solving = rf->isSolving(), analysing = rf->isAnalysing();
+        if (solving) rf->stopSolving();
+        if (analysing) rf->stopAnalysis();
+        return solving || analysing;
     }
     return false;
 }
@@ -237,7 +272,7 @@ bool Tracker::stop(QucsDoc* doc)
     return stopRun(dynamic_cast<QObject*>(doc));
 }
 
-bool Tracker::stopRun(QObject* document)
+bool Tracker::stopRun(QObject* document, bool itsJob)
 {
     Run* run = runOf(document);
     if (run != nullptr) run->stopAsked = true;
@@ -250,6 +285,12 @@ bool Tracker::stopRun(QObject* document)
         if (!run->qucsator || run->qucsator->SimProcess.state() == QProcess::NotRunning) return false;
         // (Its Abort button's own slot.)
         return QMetaObject::invokeMethod(run->qucsator, "AbortSim");
+    }
+    if (auto* rf = qobject_cast<RF25Doc*>(document); rf != nullptr && run != nullptr && itsJob) {
+        if (run->analysis != 0 ? !rf->isAnalysing() : !rf->isSolving()) return false;
+        if (run->analysis != 0) rf->stopAnalysis();
+        else rf->stopSolving();
+        return true;
     }
     return stopActivity(dynamic_cast<QucsDoc*>(document));
 }
@@ -406,6 +447,10 @@ void Tracker::begin(QucsDoc* doc, const Activity& now)
     r.last = now;
     if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) r.stopsBefore = model->stops();
     else if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc)) r.stopsBefore = model3->stops();
+    else if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
+        r.stopsBefore = rf->stops();
+        if (rf->isAnalysing()) r.analysis = rf->analysesBegun();
+    }
     a_runs.append(r);
     Run& run = a_runs.last();
     if (now.listed) list(run);
@@ -416,7 +461,7 @@ void Tracker::list(Run& run)
 {
     if (!run.job.isEmpty()) return;
     // A run Claude's tool began is that tool's job, which follows it to its end.
-    if (a_claude && !run.claudes && run.caller == 0) {
+    if (a_claude && !run.claudes && run.caller == 0 && !run.byClaude) {
         run.job = a_claude(run.document.data(), &run.caller);
         run.claudes = !run.job.isEmpty();
     }
@@ -430,7 +475,7 @@ void Tracker::list(Run& run)
     jobs::Job job;
     // (Begun by a call of Claude's that is no job of a run - a menu action it
     // triggered -: its conversation's, all the same.)
-    job.source = run.caller != 0 ? QStringLiteral("qucs-s") : QStringLiteral("user");
+    job.source = run.caller != 0 || run.byClaude ? QStringLiteral("qucs-s") : QStringLiteral("user");
     job.caller = run.caller;
     job.kind = run.last.kind;
     const QString title = file.isEmpty() ? titleOf(run.document.data()) : QFileInfo(file).fileName();
@@ -465,7 +510,7 @@ void Tracker::list(Run& run)
             if (!qucsator || qucsator->SimProcess.state() == QProcess::NotRunning) return false;
             return QMetaObject::invokeMethod(qucsator, "AbortSim");
         }
-        return document && self->stopRun(document);
+        return document && self->stopRun(document, true);
     };
     run.job = jobs::Registry::instance().add(job, [ask] { return ask(false); }, [ask] { return ask(true); });
     rememberJob(run);
@@ -521,13 +566,41 @@ void Tracker::endModelRun(Run& run, QucsDoc* doc)
             outcome = model3->messages().isEmpty() ? tr("It ended without a solution of the model as it stands.") : model3->messages().constLast();
         }
     } else if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
-        if (asked) status = int(jobs::Status::Stopped);
+        if (run.analysis != 0) {
+            // (As its own result says: one that came to its end before the
+            // stop reached it was not stopped.)
+            const RF25Doc::AnalysisEnd end = rf->analysisEnd();
+            outcome = end.said;
+            if (end.failed) status = int(jobs::Status::Failed);
+            else if (end.stopped) status = int(jobs::Status::Stopped);
+        } else if (rf->stops() != run.stopsBefore || asked) status = int(jobs::Status::Stopped);
         else if (!rf->extraction() && !rf->fullWave()) {
             status = int(jobs::Status::Failed);
             outcome = rf->solveProblem().isEmpty() ? tr("It ended without a result.") : rf->solveProblem();
         }
     }
     end(run.document.data(), status, outcome, status == int(jobs::Status::Finished) ? 100 : -1);
+}
+
+// A run that was the job of a call of Claude's, where that call is over and
+// the run goes on - a batch or a script whose solve took longer than it
+// waited: listed by itself from here, or as the call's that waits on it now.
+void Tracker::outliveItsCall(Run& run)
+{
+    const auto job = jobs::Registry::instance().job(run.job);
+    // (Stopped: it is coming to its end.)
+    if (job && (!jobs::isOver(job->status) || job->status == jobs::Status::Stopped || job->stopAsked)) return;
+    quint64 caller = 0;
+    const QString now = a_claude ? a_claude(run.document.data(), &caller) : QString();
+    if (!now.isEmpty()) {
+        run.job = now;
+        rememberJob(run);
+        return;
+    }
+    run.job.clear();
+    run.claudes = false;
+    run.byClaude = true;
+    if (run.caller == 0 && job) run.caller = job->caller;
 }
 
 void Tracker::follow(QObject* document)
@@ -543,6 +616,7 @@ void Tracker::follow(QObject* document)
     else if (auto* model3 = qobject_cast<Multiphysics3DDoc*>(document)) connect(model3, &Multiphysics3DDoc::stateChanged, this, &Tracker::pollSoon);
     else if (auto* rf = qobject_cast<RF25Doc*>(document)) {
         connect(rf, &RF25Doc::solvedChanged, this, &Tracker::pollSoon);
+        connect(rf, &RF25Doc::analysedChanged, this, &Tracker::pollSoon);
         connect(rf, &RF25Doc::progressed, this, &Tracker::pollSoon);   // (how far, for its job)
     }
 }
@@ -570,8 +644,20 @@ void Tracker::pollNow()
             && qobject_cast<RF25Doc*>(object) == nullptr)
             continue;
         follow(object);
-        const Activity now = activityOf(doc);
+        Activity now = activityOf(doc);
         Run* run = runOf(object);
+        // An RF 2.5D model's solve and its sweep are two runs, listed one
+        // after the other where both go on - and a sweep begun as the last
+        // ended is another.
+        if (auto* rf = qobject_cast<RF25Doc*>(object); rf != nullptr && run != nullptr && now.busy) {
+            const bool its = run->analysis != 0 ? rf->isAnalysing() && rf->analysesBegun() == run->analysis : rf->isSolving();
+            if (!its) {
+                endModelRun(*run, doc);
+                begin(doc, now);
+                continue;
+            }
+            now = run->analysis != 0 ? analysisOf(rf) : solveOf(rf);
+        }
         if (now.busy && run == nullptr) {
             begin(doc, now);
             continue;
@@ -582,6 +668,7 @@ void Tracker::pollNow()
             changedAny = true;
             continue;
         }
+        if (run->claudes && now.listed) outliveItsCall(*run);
         // What it runs may move on within one job (a geometry, then its mesh,
         // then the study): the newest is said.
         const bool kindChanged = run->last.kind != now.kind || run->last.what != now.what;

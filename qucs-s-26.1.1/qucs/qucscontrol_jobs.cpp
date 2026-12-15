@@ -43,9 +43,18 @@ namespace jobs = qucs_s::claude::jobs;
 
 namespace {
 
-// Listed as they begin: each is what a job is, whatever it takes.
-QString kindOfTool(const QString& tool)
+// An RF 2.5D model's Parametric Sweep or Optimization run. (Not its result
+// read, its Touchstone files written or its optimum applied.)
+bool runsAnalysis(const QString& tool, const QJsonObject& arguments)
 {
+    return (tool == QLatin1String("rf25_sweep") || tool == QLatin1String("rf25_optimize"))
+           && arguments.value(QLatin1String("action")).toString(QStringLiteral("run")) == QLatin1String("run");
+}
+
+// Listed as they begin: each is what a job is, whatever it takes.
+QString kindOfTool(const QString& tool, const QJsonObject& arguments)
+{
+    if (runsAnalysis(tool, arguments)) return tool == QLatin1String("rf25_sweep") ? QStringLiteral("sweep") : QStringLiteral("optimization");
     if (tool == QLatin1String("simulate")) return QStringLiteral("simulation");
     if (tool == QLatin1String("fem_solve") || tool == QLatin1String("fem_converge") || tool == QLatin1String("rf25_solve")
         || tool == QLatin1String("rf25_converge"))
@@ -60,9 +69,9 @@ QString kindOfTool(const QString& tool)
 constexpr int kListedPast = 2000;   // ms
 constexpr int kPollEvery = 250;     // ms
 
-bool isListedAtOnce(const QString& tool)
+bool isListedAtOnce(const QString& tool, const QJsonObject& arguments)
 {
-    return !kindOfTool(tool).isEmpty();
+    return !kindOfTool(tool, arguments).isEmpty();
 }
 
 // Those that tell of jobs, and a wait: nothing runs in them. (A wait the user
@@ -81,6 +90,10 @@ QString whyNoPercentOf(const QString& tool)
         return QCoreApplication::translate("QucsControl", "The model has not said how far it has got yet.");
     if (tool == QLatin1String("rf25_solve") || tool == QLatin1String("rf25_converge"))
         return QCoreApplication::translate("QucsControl", "This step cannot be counted: a matrix being filled and factored says nothing until it is done.");
+    if (tool == QLatin1String("rf25_sweep"))
+        return QCoreApplication::translate("QucsControl", "No point of it is solved yet.");
+    if (tool == QLatin1String("rf25_optimize"))
+        return QCoreApplication::translate("QucsControl", "Its first solve is not done yet.");
     if (tool == QLatin1String("run_script"))
         return QCoreApplication::translate("QucsControl", "A script may do anything: nothing knows how much of it is left.");
     if (tool == QLatin1String("tune"))
@@ -140,6 +153,8 @@ struct QucsControl::Jobs {
         int simRun = 0;          // the run it goes on as, by its id
         bool followsDocument = false;   // ... or the document it solves
         quint64 stopsBefore = 0; // the document's stops as it was followed
+        int analysis = 0;        // the sweep or optimization followed, by RF25Doc::analysesBegun()
+        bool joins = false;      // waits on a run that is a job already: none of its own
         QPointer<QObject> document;     // what it works on (a model)
         int stepDone = 0, stepOf = 0;   // a batch's calls, a convergence's meshes
     };
@@ -183,9 +198,27 @@ quint64 QucsControl::jobBegins(quint64 caller, const QString& tool, const QJsonO
     one.age.start();
     const quint64 number = one.number;
     jobs.all.insert(number, one);
-    if (isListedAtOnce(tool)) listJob(number);
+    if (runsAnalysis(tool, arguments)) jobs.all[number].joins = joinsAnalysis(number);
+    if (isListedAtOnce(tool, arguments) && !jobs.all.value(number).joins) listJob(number);
     if (!jobs.poll->isActive()) jobs.poll->start();
     return number;
+}
+
+// Whether call \a number - an rf25_sweep or rf25_optimize, asked again to wait
+// more or of a run the user began - is of a run that is listed already.
+bool QucsControl::joinsAnalysis(quint64 number)
+{
+    Jobs& all = jobsOfCalls();
+    const auto it = all.all.constFind(number);
+    qucs_s::runs::Tracker* runs = a_app->runTracker();
+    if (it == all.all.constEnd() || runs == nullptr) return false;
+    QucsDoc* doc = it->arguments.value(QLatin1String("path")).toString().isEmpty() ? a_app->getDoc() : jobDocument(number);
+    auto* rf = dynamic_cast<RF25Doc*>(doc);
+    if (rf == nullptr || !rf->isAnalysing()) return false;
+    const QString node = it->arguments.value(QLatin1String("node")).toString().trimmed();
+    if (!node.isEmpty() && node != rf->analysisRunning()) return false;   // (refused: one at a time)
+    const auto job = jobs::Registry::instance().job(runs->jobOf(rf));
+    return job && !jobs::isOver(job->status);
 }
 
 void QucsControl::listJob(quint64 number)
@@ -195,7 +228,7 @@ void QucsControl::listJob(quint64 number)
     if (it == all.all.end() || !it->id.isEmpty()) return;
     jobs::Job job;
     job.source = QStringLiteral("qucs-s");
-    job.kind = kindOfTool(it->tool);
+    job.kind = kindOfTool(it->tool, it->arguments);
     if (job.kind.isEmpty()) {
         job.kind = it->tool == QLatin1String("run_script") ? QStringLiteral("script")
                    : it->tool == QLatin1String("batch")    ? QStringLiteral("batch")
@@ -327,7 +360,7 @@ QString QucsControl::jobWorkingOn(QObject* document, quint64* caller)
         // calls in it: their job is the run's. (Any other - a menu action -
         // ends before the run does: the run is a job of its own, Claude's.)
         const bool waitsOnIt = it->tool == QLatin1String("batch") || it->tool == QLatin1String("run_script");
-        if (!isListedAtOnce(it->tool) && !waitsOnIt) continue;
+        if ((!isListedAtOnce(it->tool, it->arguments) || it->joins) && !waitsOnIt) continue;
         listJob(it.key());
         return it->id;
     }
@@ -370,6 +403,7 @@ void QucsControl::jobAnswered(quint64 number, const QJsonObject& result)
                 it->stopsBefore = model3->stops();
             } else if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
                 busy = rf->isSolving();
+                it->stopsBefore = rf->stops();
             }
             if (busy) {
                 it->followsDocument = true;
@@ -377,6 +411,13 @@ void QucsControl::jobAnswered(quint64 number, const QJsonObject& result)
                 jobs::Registry::instance().update(it->id, [](jobs::Job& job) { job.background = true; });
                 return;
             }
+        }
+    } else if (runsAnalysis(it->tool, it->arguments) && !it->id.isEmpty() && jsonOfResult(result).value(QLatin1String("running")).toBool()) {
+        if (auto* rf = dynamic_cast<RF25Doc*>(jobDocument(number)); rf != nullptr && rf->isAnalysing()) {
+            it->followsDocument = true;
+            it->analysis = rf->analysesBegun();
+            jobs::Registry::instance().update(it->id, [](jobs::Job& job) { job.background = true; });
+            return;
         }
     }
     endJob(number, result);
@@ -393,6 +434,8 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result)
     if (id.isEmpty()) return;   // (over in a moment: no job)
     const QJsonObject o = jsonOfResult(result);
     const bool failed = result.value(QLatin1String("isError")).toBool()
+                        || (tool == QLatin1String("rf25_sweep") && !o.value(QLatin1String("stopped")).toBool()
+                            && (o.contains(QLatin1String("error")) || (o.contains(QLatin1String("solved")) && o.value(QLatin1String("solved")).toInt() == 0)))
                         || (tool == QLatin1String("simulate") && o.contains(QLatin1String("succeeded")) && !o.value(QLatin1String("succeeded")).toBool());
     const QString outcome = outcomeOf(result);
     jobs::Registry::instance().update(id, [failed, outcome, &o](jobs::Job& job) {
@@ -450,6 +493,14 @@ bool QucsControl::stopJob(quint64 number)
             run->stoppedBy = tr("the Background Jobs window");
         return true;
     }
+    // (A sweep or an optimization is stopped as its tab's Stop does, its call
+    //  still waiting or not: it keeps what it has.)
+    if (runsAnalysis(it->tool, it->arguments)) {
+        auto* rf = dynamic_cast<RF25Doc*>(jobDocument(number));
+        if (rf == nullptr || !rf->isAnalysing()) return false;
+        rf->stopAnalysis();
+        return true;
+    }
     if (it->followsDocument) {
         QucsDoc* doc = jobDocument(number);
         if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) model->cancelJob();
@@ -468,7 +519,7 @@ void QucsControl::pollJobs()
     for (const quint64 number : numbers) {
         const auto it = all.all.find(number);
         if (it == all.all.end()) continue;
-        if (it->id.isEmpty() && it->tool != QLatin1String("wait_for") && it->age.elapsed() >= kListedPast) listJob(number);
+        if (it->id.isEmpty() && it->tool != QLatin1String("wait_for") && !it->joins && it->age.elapsed() >= kListedPast) listJob(number);
         if (it->id.isEmpty()) continue;
 
         // How far: from what does the work, as its own bar shows it.
@@ -486,6 +537,10 @@ void QucsControl::pollJobs()
         } else if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc); model3 != nullptr && model3->isBusy()) {
             percent = percentOfFraction(model3->jobFraction());
             said = model3->jobProgress();
+        } else if (auto* rf = dynamic_cast<RF25Doc*>(doc); rf != nullptr && rf->isAnalysing() && runsAnalysis(it->tool, it->arguments)) {
+            int done = 0, of = 0;
+            rf->analysisRunning(&done, &of, &said);
+            percent = of > 0 && done > 0 ? std::clamp(int(100 * qint64(done) / of), 0, 100) : -1;
         } else if (auto* rf = dynamic_cast<RF25Doc*>(doc); rf != nullptr && rf->isSolving()) {
             int done = 0, of = 0;
             said = rf->solveCount(&done, &of);
@@ -503,6 +558,7 @@ void QucsControl::pollJobs()
             if (s.call.job == number) stoppableNow = true;
         for (const Waiting& w : std::as_const(a_waiting))
             if (w.job == number) stoppableNow = true;
+        if (auto* rf = dynamic_cast<RF25Doc*>(doc); rf != nullptr && rf->isAnalysing() && runsAnalysis(it->tool, it->arguments)) stoppableNow = true;
 
         const QString file = doc != nullptr ? doc->getDocName() : QString();
         jobs::Registry::instance().update(it->id, [percent, said, stoppableNow, file](jobs::Job& job) {
@@ -518,6 +574,7 @@ void QucsControl::pollJobs()
         // A solve followed past its answer: over when its document is free.
         if (it->followsDocument) {
             bool busy = false, stopsChanged = false, unsolved = false;
+            std::optional<RF25Doc::AnalysisEnd> analysed;
             const QString tool = it->tool;
             const QString study = it->arguments.value(QLatin1String("study")).toString();
             const QString closed = doc == nullptr ? tr("Its document was closed.") : QString();
@@ -530,15 +587,22 @@ void QucsControl::pollJobs()
                 stopsChanged = model3->stops() != it->stopsBefore;
                 unsolved = tool == QLatin1String("fem_solve") && (!model3->solution() || model3->solutionStale());
             } else if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
-                busy = rf->isSolving();
+                busy = it->analysis != 0 ? rf->isAnalysing() && rf->analysesBegun() == it->analysis : rf->isSolving();
+                if (it->analysis != 0) analysed = rf->analysisEnd();
+                else stopsChanged = rf->stops() != it->stopsBefore;
             }
             if (!busy) {
                 const QString id = it->id;
                 all.all.erase(it);
-                jobs::Registry::instance().update(id, [closed, stopsChanged, unsolved](jobs::Job& job) {
+                jobs::Registry::instance().update(id, [closed, stopsChanged, unsolved, analysed](jobs::Job& job) {
                     if (!closed.isEmpty()) {
                         job.status = jobs::Status::Lost;
                         job.said = closed;
+                    } else if (analysed) {
+                        // (As its own result says it ended.)
+                        job.outcome = jobs::oneLine(analysed->said, 400);
+                        job.status = analysed->failed ? jobs::Status::Failed : analysed->stopped ? jobs::Status::Stopped : jobs::Status::Finished;
+                        if (job.status == jobs::Status::Finished) job.percent = 100;
                     } else if (stopsChanged || job.stopAsked) {
                         job.status = jobs::Status::Stopped;
                     } else if (unsolved) {
