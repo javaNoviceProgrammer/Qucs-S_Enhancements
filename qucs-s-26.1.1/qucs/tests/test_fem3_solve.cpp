@@ -1570,27 +1570,29 @@ private slots:
     // Cuts asked at a wall's place as one reads it, the wall a rounding off
     // it - a block from -2.3 by 4.1 ends at 1.7999999999999998, one from
     // 0.1 by 0.2 at 0.30000000000000004 -: the wall drawn whole, once, on
-    // either side of the number, by slice() and by a normal either way; a
-    // slanted plane through two of its edges too. Past the rounding, none.
+    // either side of the number, by slice() and by a normal either way; past
+    // the rounding, none. A slanted plane too: through two of the block's
+    // edges, and along the walls of the block turned. And far from the
+    // origin, where the rounding is a hundred thousand times larger.
     void aCutAtAWallToRounding()
     {
-        Model m = model3d(1);
-        addBox(m, QStringLiteral("block"), -2.3, 0.1, 0.1, 4.1, 0.2, 0.2);
-        const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
-        addFeature(m, ht, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"),
-                   QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*(x + 2*y + 3*z)")}});
-        const Solved sv = solve(m);
-        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
-        const Mesh3& mesh = sv.s().mesh();
-        const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
-        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
-        for (const Vec3& x : mesh.nodes) {
-            lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
-            hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
-        }
-        // (The wall a rounding inside 1.8, or this tests nothing.)
-        QVERIFY2(hi.x < 1.8 && 1.8 - hi.x < 1e-15, qPrintable(QString::number(hi.x, 'g', 17)));
-        const auto said = [](const std::vector<SliceTriangle>& cut, double area) {
+        // The block of 4.1 by 0.2 by 0.2 mm from \a from, turned by
+        // \a degrees, its T linear from there.
+        const auto block = [](const Vec3& from, double degrees) {
+            Model m = model3d(1);
+            addBox(m, QStringLiteral("block"), from.x, from.y, from.z, 4.1, 0.2, 0.2);
+            for (Node& n : m.geometry().children)
+                if (n.label == QLatin1String("block")) n.props.insert(QStringLiteral("rotation"), QStringLiteral("%1[deg]").arg(degrees));
+            const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
+            addFeature(m, ht, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"),
+                       QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*((x - (%1)*1[mm]) + 2*(y - (%2)*1[mm]) + 3*(z - (%3)*1[mm]))")
+                                                              .arg(from.x, 0, 'g', 17)
+                                                              .arg(from.y, 0, 'g', 17)
+                                                              .arg(from.z, 0, 'g', 17)}});
+            return solve(m);
+        };
+        // What is wrong with \a cut, of \a area: nothing, or said.
+        const auto said = [](const std::vector<SliceTriangle>& cut, double area, const Vec3& from) {
             double sum = 0, worst = 0;
             for (std::size_t i = 0; i < cut.size(); ++i) {
                 const SliceTriangle& t = cut[i];
@@ -1598,38 +1600,133 @@ private slots:
                 for (std::size_t j = 0; j < i; ++j)
                     if (((cut[j].p[0] + cut[j].p[1] + cut[j].p[2]) - (t.p[0] + t.p[1] + t.p[2])).norm() < 1e-9) return QStringLiteral("a triangle twice");
                 for (int k = 0; k < 3; ++k) {
-                    const Vec3& p = t.p[std::size_t(k)];
-                    worst = std::max(worst, std::abs(t.value[std::size_t(k)] - (300 + 10 * (p.x + 2 * p.y + 3 * p.z))));
+                    const Vec3 d = t.p[std::size_t(k)] - from;
+                    worst = std::max(worst, std::abs(t.value[std::size_t(k)] - (300 + 10 * (d.x + 2 * d.y + 3 * d.z))));
                 }
             }
             if (std::abs(sum - area) > 1e-9) return QStringLiteral("area %1, not %2").arg(sum, 0, 'g', 12).arg(area);
             return worst > 1e-6 ? QStringLiteral("a value %1 K off").arg(worst) : QString();
         };
-        const double ends[3][2] = {{lo.x, hi.x}, {lo.y, hi.y}, {lo.z, hi.z}}, areas[3] = {0.04, 0.82, 0.82};
-        for (int axis = 0; axis < 3; ++axis)
-            for (int end = 0; end < 2; ++end)
-                for (double off : {0.0, 5e-16, -5e-16, 1e-9, -1e-9}) {
-                    const double at = ends[axis][end] + off;
-                    // (Past the rounding and outside the block: nothing.)
-                    const double area = std::abs(off) > 1e-12 && (off > 0) == (end == 1) ? 0 : areas[axis];
-                    const QString what = QStringLiteral("axis %1 at %2: ").arg(axis).arg(at, 0, 'g', 17);
-                    QString why;
-                    QVERIFY2((why = said(slice(sv.s(), T, axis, at), area)).isEmpty(), qPrintable(what + why));
-                    for (double way : {1.0, -1.0}) {
-                        const Vec3 origin{axis == 0 ? at : 0, axis == 1 ? at : 0, axis == 2 ? at : 0};
-                        const Vec3 normal{axis == 0 ? way : 0, axis == 1 ? way : 0, axis == 2 ? way : 0};
-                        QVERIFY2((why = said(slicePlane(sv.s(), T, origin, normal), area)).isEmpty(),
-                                 qPrintable(what + QStringLiteral("normal %1: ").arg(way) + why));
-                    }
-                }
-        // As typed.
+        const auto along = [](int axis, double c) { return Vec3{axis == 0 ? c : 0, axis == 1 ? c : 0, axis == 2 ? c : 0}; };
+        const double areas[3] = {0.04, 0.82, 0.82};
+        // (The mesh's ends along \a n.)
+        const auto endsAlong = [](const Solved& sv, const Vec3& n) {
+            std::array<double, 2> ends{1e300, -1e300};
+            for (const Vec3& x : sv.s().mesh().nodes) ends = {std::min(ends[0], x.dot(n)), std::max(ends[1], x.dot(n))};
+            return ends;
+        };
         QString why;
-        QVERIFY2((why = said(slice(sv.s(), T, 0, 1.8), 0.04)).isEmpty(), qPrintable(QStringLiteral("x 1.8: ") + why));
-        QVERIFY2((why = said(slicePlane(sv.s(), T, Vec3{1.8, 0, 0}, Vec3{1, 0, 0}), 0.04)).isEmpty(), qPrintable(QStringLiteral("normal +x at 1.8: ") + why));
-        // Through two opposite edges along x: 4.1 by the diagonal.
-        for (double way : {1.0, -1.0})
-            QVERIFY2((why = said(slicePlane(sv.s(), T, Vec3{0, 0.3, 0.3}, Vec3{0, way, -way}), 4.1 * 0.2 * std::sqrt(2.0))).isEmpty(),
-                     qPrintable(QStringLiteral("slanted: ") + why));
+        {
+            const Vec3 from{-2.3, 0.1, 0.1};
+            const Solved sv = block(from, 0);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
+            // (The wall a rounding inside 1.8, or this tests nothing.)
+            const double right = endsAlong(sv, Vec3{1, 0, 0})[1];
+            QVERIFY2(right < 1.8 && 1.8 - right < 1e-15, qPrintable(QString::number(right, 'g', 17)));
+            for (int axis = 0; axis < 3; ++axis)
+                for (int end = 0; end < 2; ++end)
+                    for (double off : {0.0, 5e-16, -5e-16, 1e-9, -1e-9}) {
+                        const double at = endsAlong(sv, along(axis, 1))[std::size_t(end)] + off;
+                        // (Past the rounding and outside the block: nothing.)
+                        const double area = std::abs(off) > 1e-12 && (off > 0) == (end == 1) ? 0 : areas[axis];
+                        const QString what = QStringLiteral("axis %1 at %2: ").arg(axis).arg(at, 0, 'g', 17);
+                        QVERIFY2((why = said(slice(sv.s(), T, axis, at), area, from)).isEmpty(), qPrintable(what + why));
+                        for (double way : {1.0, -1.0})
+                            QVERIFY2((why = said(slicePlane(sv.s(), T, along(axis, at), along(axis, way)), area, from)).isEmpty(),
+                                     qPrintable(what + QStringLiteral("normal %1: ").arg(way) + why));
+                    }
+            // As typed.
+            QVERIFY2((why = said(slice(sv.s(), T, 0, 1.8), 0.04, from)).isEmpty(), qPrintable(QStringLiteral("x 1.8: ") + why));
+            QVERIFY2((why = said(slicePlane(sv.s(), T, Vec3{1.8, 0, 0}, Vec3{1, 0, 0}), 0.04, from)).isEmpty(),
+                     qPrintable(QStringLiteral("normal +x at 1.8: ") + why));
+            // Through two opposite edges along x: 4.1 by the diagonal.
+            for (double way : {1.0, -1.0})
+                QVERIFY2((why = said(slicePlane(sv.s(), T, Vec3{0, 0.3, 0.3}, Vec3{0, way, -way}), 4.1 * 0.2 * std::sqrt(2.0), from)).isEmpty(),
+                         qPrintable(QStringLiteral("slanted: ") + why));
+        }
+        {
+            // Turned by 30 degrees: along its four upright walls, whose
+            // corners' distances round each its own way.
+            const Vec3 from{-2.3, 0.1, 0.1};
+            const Solved sv = block(from, 30);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
+            const double c = std::cos(M_PI / 6), s = std::sin(M_PI / 6);
+            const Vec3 normals[2] = {Vec3{c, s, 0}, Vec3{-s, c, 0}};
+            for (int wall = 0; wall < 2; ++wall)
+                for (double at : endsAlong(sv, normals[wall]))
+                    for (double way : {1.0, -1.0})
+                        QVERIFY2((why = said(slicePlane(sv.s(), T, normals[wall] * at, normals[wall] * way), areas[wall], from)).isEmpty(),
+                                 qPrintable(QStringLiteral("turned, wall %1 at %2, normal %3: ").arg(wall).arg(at, 0, 'g', 17).arg(way) + why));
+        }
+        {
+            // At -100000: one double outside each of its walls, some 1.5e-11.
+            const Vec3 from{-100002.3, -99999.9, -99999.9};
+            const Solved sv = block(from, 0);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
+            for (int axis = 0; axis < 3; ++axis)
+                for (int end = 0; end < 2; ++end) {
+                    const double at = std::nextafter(endsAlong(sv, along(axis, 1))[std::size_t(end)], end == 1 ? 1e300 : -1e300);
+                    const QString what = QStringLiteral("far, axis %1 at %2: ").arg(axis).arg(at, 0, 'g', 17);
+                    QVERIFY2((why = said(slice(sv.s(), T, axis, at), areas[axis], from)).isEmpty(), qPrintable(what + why));
+                    QVERIFY2((why = said(slicePlane(sv.s(), T, along(axis, at), along(axis, 1)), areas[axis], from)).isEmpty(),
+                             qPrintable(what + QStringLiteral("by a normal: ") + why));
+                }
+        }
+    }
+
+    // A point at a block's top or floor as one reads it, far up, where the
+    // rounding is past 1e-12: a block from 20000.1 by 0.1 ends at
+    // 20000.199999999997, a taller one beside it so that the layers above
+    // and below it are there, without it. Read there as inside it, and a few
+    // roundings past either end; a micrometre past, nothing. So too at the
+    // ends of stacks from -20000 to 0 and from 0 to 20000.
+    void aPointAtATopFarUp()
+    {
+        const auto solved = [](Model& m, double z0) {
+            const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
+            addFeature(m, ht, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"),
+                       QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*(z - (%1)*1[mm])").arg(z0, 0, 'g', 17)}});
+            return solve(m);
+        };
+        {
+            Model m = model3d(0.5);
+            addBox(m, QStringLiteral("low"), 0, 0, 20000.1, 1, 1, 0.1);
+            addBox(m, QStringLiteral("tall"), 1, 0, 20000, 1, 1, 0.3);
+            const Solved sv = solved(m, 20000);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
+            // (The top a rounding below 20000.2, more than 1e-12, or this
+            // tests nothing.)
+            double top = -1e300;
+            for (const Vec3& x : sv.s().mesh().nodes)
+                if (x.x < 0.5) top = std::max(top, x.z);
+            QVERIFY2(20000.2 - top > 1e-12 && 20000.2 - top < 1e-11, qPrintable(QString::number(top, 'g', 17)));
+            PointEvaluator3 ev(sv.s());
+            for (double z : {20000.1, 20000.15, 20000.2, 20000.1 - 1.5e-11, 20000.2 + 1.5e-11}) {
+                QVERIFY2(ev.at(Vec3{0.4e-3, 0.4e-3, z * 1e-3}), qPrintable(QStringLiteral("none at z %1").arg(z, 0, 'g', 17)));
+                const double v = ev.eval(T);
+                QVERIFY2(std::abs(v - (300 + 10 * (z - 20000))) < 1e-6, qPrintable(QStringLiteral("%1 K at z %2").arg(v, 0, 'g', 12).arg(z, 0, 'g', 17)));
+            }
+            for (double z : {20000.1 - 1e-3, 20000.2 + 1e-3}) QVERIFY2(!ev.at(Vec3{0.4e-3, 0.4e-3, z * 1e-3}), qPrintable(QStringLiteral("one at z %1").arg(z, 0, 'g', 17)));
+            // (The taller one's own ends, the stack's.)
+            for (double z : {20000.0, 20000.3, 20000 - 1.5e-11, 20000.3 + 1.5e-11})
+                QVERIFY2(ev.at(Vec3{1.4e-3, 0.4e-3, z * 1e-3}), qPrintable(QStringLiteral("none at z %1 in the taller").arg(z, 0, 'g', 17)));
+        }
+        // (Stacks with one end at 0: the rounding that of the other.)
+        for (double floor : {-20000.0, 0.0}) {
+            Model m = model3d(5000);
+            addBox(m, QStringLiteral("deep"), 0, 0, floor, 5000, 5000, 20000);
+            const Solved sv = solved(m, floor);
+            QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+            PointEvaluator3 ev(sv.s());
+            for (double z : {floor, floor - 1.5e-11, floor + 20000, floor + 20000 + 1.5e-11})
+                QVERIFY2(ev.at(Vec3{2, 2, z * 1e-3}), qPrintable(QStringLiteral("none at z %1, the floor at %2").arg(z, 0, 'g', 17).arg(floor)));
+            for (double z : {floor - 1e-3, floor + 20000 + 1e-3})
+                QVERIFY2(!ev.at(Vec3{2, 2, z * 1e-3}), qPrintable(QStringLiteral("one at z %1, the floor at %2").arg(z, 0, 'g', 17).arg(floor)));
+        }
     }
 
     // Plots drawn deformed: a displacement linear in x, y and z, read at the

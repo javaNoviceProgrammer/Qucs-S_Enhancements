@@ -942,7 +942,11 @@ bool PointEvaluator3::at(const Vec3& x)
     const double s = m.unitScale;
     const double z = x.z / s;
     const std::vector<double>& h = m.heights;
-    if (h.size() < 2 || z < h.front() - 1e-12 * (std::abs(h.back()) + 1) || z > h.back() + 1e-12 * (std::abs(h.back()) + 1)) return false;
+    if (h.size() < 2) return false;
+    // (On a height to rounding, which grows with the heights: a block from
+    // 20000.1 by 0.1 ends at 20000.199999999997, and 20000.2 is its top.)
+    const double slack = 1e-12 * (std::max(std::abs(h.front()), std::abs(h.back())) + 1);
+    if (z < h.front() - slack || z > h.back() + slack) return false;
     int j = int(std::upper_bound(h.begin(), h.end(), z) - h.begin()) - 1;
     j = std::clamp(j, 0, int(h.size()) - 2);
     // (By band: the band of the layer that holds the point, its own plan.)
@@ -957,7 +961,7 @@ bool PointEvaluator3::at(const Vec3& x)
     int e = -1, t = -1;
     double xi = 0, eta = 0;
     for (int k : {j, j - 1, j + 1}) {
-        if (k < 0 || k > int(h.size()) - 2 || z < h[std::size_t(k)] - 1e-12 || z > h[std::size_t(k) + 1] + 1e-12) continue;
+        if (k < 0 || k > int(h.size()) - 2 || z < h[std::size_t(k)] - slack || z > h[std::size_t(k) + 1] + slack) continue;
         const int b = m.byBand() ? bandOf(k) : 0;
         std::unique_ptr<Locator>& at = a_locators[std::size_t(b)];
         if (!at) at = std::make_unique<Locator>(m.byBand() ? *m.bands[std::size_t(b)].plan : *m.plan);
