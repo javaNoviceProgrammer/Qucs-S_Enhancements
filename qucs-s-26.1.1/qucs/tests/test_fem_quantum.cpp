@@ -1476,9 +1476,10 @@ private slots:
 
             // Broadened a little, the cells' sums: each cell's emission
             // against its absorption the same, at its middle - the relation
-            // a few percent from exact (the line mixes the cells' energies),
-            // away from ΔF, where the absorption crosses nought. (A cell's
-            // emission taken as its absorption's occupation: 31 off.)
+            // to 5 % (2 % at 0.5 meV, growing with the width as the line
+            // mixes the cells' energies: 4 % at 1 meV), away from ΔF, where
+            // the absorption crosses nought. (A cell's emission taken as its
+            // absorption's occupation: 31 off.)
             const Run narrow = run(modelOf(lighter(box(
                 QStringLiteral("20"), QStringLiteral("10"), QString(), QStringLiteral("0[eV]"),
                 QString::fromUtf8(R"x({"type": "spectrum", "energies": "linspace(1.62[eV], 1.78[eV], 17)", "states": 3, "linewidth": "0.5[meV]", "density": "3e18[1/cm^3]"})x")))));

@@ -210,6 +210,7 @@ private slots:
     // when QUCS_FEM_SOLVER=eigen.
     void theLuOnEachBackend()
     {
+        const ChoiceReset reset;   // (Accelerate chosen below: put back where a check fails too.)
         qInfo("Accelerate's LU here: %s (the direct solver: %s)", acceleratedLu() ? "yes" : "no", qPrintable(directSolverName()));
         // (By default from 20 000 unknowns: 3200 Eigen's.)
         QCOMPARE(acceleratedFrom(), 20000);
