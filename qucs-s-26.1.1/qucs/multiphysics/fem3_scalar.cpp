@@ -249,7 +249,8 @@ bool ScalarProblem3::setup(QString* error)
     // (A mesh by band: its interfaces' finer side's values the coarser's,
     // their flux balanced - fem3_bands.h.)
     a_constraints = mesh.byBand() && f.space ? fluxConstraints(*f.space) : Constraints3();
-    if (!a_constraints.empty() && !constraintsUnchained(a_constraints, f.space->size(), error)) return false;
+    if (!a_constraints.empty() && !(constraintsUnchained(a_constraints, f.space->size(), error) && constraintsWhole(a_constraints, *f.space, error)))
+        return false;
     a_scale = a_es ? Eps0 : 1.0;
     const std::size_t D = topo.domains.size(), F = topo.faces.size();
     QString why;

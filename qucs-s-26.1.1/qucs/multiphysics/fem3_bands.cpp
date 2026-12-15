@@ -280,6 +280,44 @@ int PlanLocator::locate(QPointF p, double* xi, double* eta) const
     return bestMargin >= -1e-7 ? best : -1;
 }
 
+int PlanLocator::nearest(QPointF p, const std::vector<char>& among, double* xi, double* eta) const
+{
+    const auto toSide = [p](QPointF a, QPointF b) {
+        const QPointF d = b - a, r = p - a;
+        const double l2 = d.x() * d.x() + d.y() * d.y();
+        const double s = l2 > 0 ? std::clamp((r.x() * d.x() + r.y() * d.y()) / l2, 0.0, 1.0) : 0.0;
+        return std::hypot(r.x() - s * d.x(), r.y() - s * d.y());
+    };
+    // (Boxes about it, each twice the last, until one holds all that could
+    // be nearer than the nearest found.)
+    const double all = 2 * (a_box.width() + a_box.height());
+    for (double reach = std::max(a_cw, a_ch);; reach *= 2) {
+        int best = -1;
+        double bestOff = 1e300;
+        for (int t : near(p - QPointF(reach, reach), p + QPointF(reach, reach))) {
+            if (!among[std::size_t(t)]) continue;
+            const Corners& c = a_corners[std::size_t(t)];
+            double a = 0, b = 0, off = 0, longest = 0;
+            barycentric(c, p, &a, &b);
+            for (int k = 0; k < 3; ++k) {
+                const QPointF q = c[std::size_t(k)], r = c[std::size_t((k + 1) % 3)];
+                const double side = toSide(q, r);
+                off = k == 0 ? side : std::min(off, side);
+                longest = std::max(longest, std::hypot(r.x() - q.x(), r.y() - q.y()));
+            }
+            if (std::min({a, b, 1 - a - b}) >= 0) off = 0;
+            if (off < bestOff && off <= 0.5 * longest) {
+                bestOff = off;
+                best = t;
+                *xi = a;
+                *eta = b;
+            }
+        }
+        if (best >= 0 && bestOff <= reach) return best;
+        if (reach > all) return best;
+    }
+}
+
 std::vector<QPointF> clipTriangle(const Corners& c, const Corners& p, double tol)
 {
     std::vector<QPointF> poly(p.begin(), p.end());
@@ -432,9 +470,21 @@ struct NodeSide {
     const Space3& space;
     int band, height, level;
     PlanLocator at;
+    std::vector<char> beside;   // by plan triangle: whether it has a prism beside the interface
     NodeSide(const Space3& s, int b, int h)
-        : space(s), band(b), height(h), level(s.order() == 2 ? 2 * h : h), at(*s.mesh().bands[std::size_t(b)].plan, s.mesh().unitScale)
+        : space(s), band(b), height(h), level(s.order() == 2 ? 2 * h : h), at(*s.mesh().bands[std::size_t(b)].plan, s.mesh().unitScale),
+          beside(std::size_t(at.triangles()), 0)
     {
+        for (int t : trianglesIn(s.mesh(), b, layerBeside(s.mesh(), b, h))) beside[std::size_t(t)] = 1;
+    }
+    /// The triangle whose trace is read at \a p: the one holding it, or (on
+    /// an arc at the outline, outside them all or in one of no prism there)
+    /// the nearest.
+    int find(QPointF p) const
+    {
+        double xi = 0, eta = 0;
+        const int t = at.locate(p, &xi, &eta);
+        return t >= 0 && beside[std::size_t(t)] ? t : at.nearest(p, beside, &xi, &eta);
     }
 };
 
@@ -443,8 +493,8 @@ Combination traceAt(const NodeSide& coarse, QPointF p)
 {
     Combination out;
     double xi = 0, eta = 0;
-    const int t = coarse.at.locate(p, &xi, &eta);
-    if (t < 0) return out;
+    const int t = coarse.find(p);
+    if (t < 0) return out;   // (constraintsWhole() refuses it)
     const Space& plan = coarse.space.plan(coarse.band);
     locateIn(plan, t, coarse.at.corners(t), p, &xi, &eta);
     Shape sh;
@@ -838,6 +888,25 @@ bool constraintsUnchained(const Constraints3& c, int n, QString* why)
                                .arg(m);
                 return false;
             }
+    return true;
+}
+
+bool constraintsWhole(const Constraints3& c, const Space3& space, QString* why)
+{
+    for (std::size_t k = 0; k < c.dofs.size(); ++k) {
+        double sum = 0;
+        for (const auto& [m, w] : c.rows[k]) sum += w;
+        if (std::abs(sum - 1) <= 1e-6) continue;
+        if (why) {
+            const Vec3 p = space.point(c.dofs[k]) / space.mesh().unitScale;
+            *why = QCoreApplication::translate("fem3", "the mesh by band does not join at (%1, %2, %3): the two bands' triangles do not "
+                                                       "meet there - set the mesh's Plan to one for every layer")
+                       .arg(p.x)
+                       .arg(p.y)
+                       .arg(p.z);
+        }
+        return false;
+    }
     return true;
 }
 

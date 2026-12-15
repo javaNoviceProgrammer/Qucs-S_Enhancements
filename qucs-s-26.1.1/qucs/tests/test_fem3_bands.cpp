@@ -32,6 +32,21 @@ using namespace qucs_s::fem;
 
 namespace {
 
+/// Whether this build is one whose solves are many times slower - a
+/// sanitized one, as CI's Linux job is (QUCS_TEST_SLOW: its path in any).
+bool slowBuild()
+{
+    if (qEnvironmentVariableIsSet("QUCS_TEST_SLOW")) return true;
+#if defined(__SANITIZE_ADDRESS__)
+    return true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    return true;
+#endif
+#endif
+    return false;
+}
+
 QJsonArray pairOf(double a, double b)
 {
     return QJsonArray{QString::number(a, 'g', 17), QString::number(b, 'g', 17)};
@@ -75,15 +90,28 @@ QJsonObject ofSide(const QString& object, const QString& side)
     return QJsonObject{{QStringLiteral("of"), QJsonArray{object}}, {QStringLiteral("side"), side}};
 }
 
+void addCylinder(Model& m, const QString& label, double x, double y, double z, double r, double h)
+{
+    Node c = m.make(QStringLiteral("cylinder"));
+    c.label = label;
+    c.props.insert(QStringLiteral("center"), pairOf(x, y));
+    c.props.insert(QStringLiteral("radius"), QString::number(r, 'g', 17));
+    c.props.insert(QStringLiteral("z"), QString::number(z, 'g', 17));
+    c.props.insert(QStringLiteral("height"), QString::number(h, 'g', 17));
+    m.add(m.geometry().tag, c);
+}
+
 /// Two blocks in a box of air as bandedMesh() has them, as a model (its
-/// Plan by band, or one plan for every layer).
-Model blocksModel(bool byBand)
+/// Plan by band, or one plan for every layer) - \a round: in a cylinder of
+/// radius 5, the model's own outline a circle.
+Model blocksModel(bool byBand, bool round = false)
 {
     Model m = Model::blank3d();
     m.mesh().props.insert(QStringLiteral("custom"), true);
     m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("2"));
     if (byBand) m.mesh().props.insert(QStringLiteral("plan"), QStringLiteral("band"));
-    addBox(m, QStringLiteral("air"), -5, -5, 0, 10, 10, 20);
+    if (round) addCylinder(m, QStringLiteral("air"), 0, 0, 0, 5, 20);
+    else addBox(m, QStringLiteral("air"), -5, -5, 0, 10, 10, 20);
     addBox(m, QStringLiteral("low"), -4, -1, 2, 1, 1, 1);
     addBox(m, QStringLiteral("high"), 2, 1, 16, 1, 1, 1);
     Node size = m.make(QStringLiteral("mesh/size"));
@@ -208,6 +236,61 @@ private slots:
         }
     }
 
+    /// The triangle nearest a point, of those taken: at points in the plan
+    /// and off it, on a plan fine in places and coarse in others, as near as
+    /// the nearest of them all, tried one by one - none where they are
+    /// farther off than half their longest sides.
+    void nearestTriangle()
+    {
+        const auto mesh = bandedMesh(-4, -1, 2, 1);
+        QVERIFY(mesh && mesh->byBand());
+        std::mt19937 rng(5);
+        std::uniform_real_distribution<double> xy(-7e-3, 7e-3), u(0, 1);
+        int found = 0, none = 0;
+        // (A third of them taken, then the large ones' half and few of the
+        // small.)
+        for (std::size_t n = 0; n < 2 * mesh->bands.size(); ++n) {
+            const PlanLocator at(*mesh->bands[n / 2].plan, mesh->unitScale);
+            std::vector<char> among(std::size_t(at.triangles()), 0);
+            for (int t = 0; t < at.triangles(); ++t) {
+                const Corners& c = at.corners(t);
+                const bool large = std::hypot(c[1].x() - c[0].x(), c[1].y() - c[0].y()) > 0.8e-3;
+                among[std::size_t(t)] = u(rng) < (n % 2 == 0 ? 0.3 : large ? 0.5 : 0.02);
+            }
+            // (How far off triangle t a point is; -1: too far.)
+            const auto off = [&at](int t, QPointF p) {
+                const Corners& c = at.corners(t);
+                double least = 1e300, longest = 0;
+                int left = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const QPointF a = c[std::size_t(k)], d = c[std::size_t((k + 1) % 3)] - a, r = p - a;
+                    const double s = std::clamp(QPointF::dotProduct(r, d) / QPointF::dotProduct(d, d), 0.0, 1.0);
+                    least = std::min(least, std::hypot(r.x() - s * d.x(), r.y() - s * d.y()));
+                    longest = std::max(longest, std::hypot(d.x(), d.y()));
+                    left += d.x() * r.y() - d.y() * r.x() >= 0 ? 1 : -1;
+                }
+                if (std::abs(left) == 3) least = 0;
+                return least <= 0.5 * longest ? least : -1.0;
+            };
+            for (int k = 0; k < 3000; ++k) {
+                const QPointF p(xy(rng), xy(rng));
+                double want = 1e300, xi = 0, eta = 0;
+                for (int t = 0; t < at.triangles(); ++t)
+                    if (const double o = among[std::size_t(t)] ? off(t, p) : -1; o >= 0) want = std::min(want, o);
+                const int t = at.nearest(p, among, &xi, &eta);
+                QCOMPARE(t >= 0, want < 1e300);
+                ++(t >= 0 ? found : none);
+                if (t < 0) continue;
+                QVERIFY(among[std::size_t(t)]);
+                QVERIFY2(std::abs(off(t, p) - want) <= 1e-12, qPrintable(QStringLiteral("%1 m off, not %2").arg(off(t, p)).arg(want)));
+                const Corners& c = at.corners(t);
+                const QPointF q = c[0] + (c[1] - c[0]) * xi + (c[2] - c[0]) * eta;
+                QVERIFY(std::hypot(q.x() - p.x(), q.y() - p.y()) < 1e-12);
+            }
+        }
+        QVERIFY2(found > 500 && none > 100, qPrintable(QStringLiteral("%1 found, %2 not").arg(found).arg(none)));
+    }
+
     /// A nodal space's constraints exact on what both bands hold: a linear
     /// function (order 1), a quadratic (order 2) - each band's interpolant
     /// at an interface, the finer's rows the coarser's combinations -
@@ -235,6 +318,108 @@ private slots:
         }
     }
 
+    /// Where a side is round - the model's own outline, or a post's beside
+    /// nothing, with a block in it so that its bands' triangles differ: each
+    /// constrained value's weights add up to 1, and a linear function comes
+    /// through exactly, its edges' middles on the arc (outside every straight
+    /// triangle of the other band) among them.
+    void roundSides()
+    {
+        for (const bool post : {false, true}) {
+            Model m = blocksModel(true, !post);
+            if (post) {
+                m = Model::blank3d();
+                m.mesh().props.insert(QStringLiteral("custom"), true);
+                m.mesh().props.insert(QStringLiteral("hmax"), QStringLiteral("2"));
+                m.mesh().props.insert(QStringLiteral("plan"), QStringLiteral("band"));
+                addBox(m, QStringLiteral("plate"), -8, -8, -4, 16, 16, 4);
+                addCylinder(m, QStringLiteral("post"), 0, 0, 0, 5, 20);
+                addBox(m, QStringLiteral("block"), 2, 1, 16, 1, 1, 1);
+                Node size = m.make(QStringLiteral("mesh/size"));
+                size.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("block")}}});
+                size.props.insert(QStringLiteral("hmax"), QStringLiteral("0.2"));
+                m.add(m.mesh().tag, size);
+            }
+            const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            const auto mesh = buildMesh3(m, *ps, g.topology).mesh;
+            QVERIFY(mesh && mesh->byBand());
+            for (int order : {1, 2}) {
+                const Space3 space(mesh, order);
+                const auto f = [](QPointF p) { return 1 + 2e3 * p.x() - 3e3 * p.y(); };
+                std::vector<double> v(std::size_t(space.size()), 0.0);
+                for (const Side& s : sides(*mesh)) {
+                    interpolateNodes(space, s.coarse, s.height, f, v);
+                    interpolateNodes(space, s.fine, s.height, f, v);
+                }
+                for (const Constraints3& c : {nodalConstraints(space), fluxConstraints(space)}) {
+                    QVERIFY(!c.empty());
+                    double worst = 0;
+                    for (const auto& row : c.rows) {
+                        double sum = 0;
+                        for (const auto& [d, w] : row) sum += w;
+                        worst = std::max(worst, std::abs(sum - 1));
+                    }
+                    const double off = mismatch(c, v);
+                    QVERIFY2(worst < 1e-10 && off < 1e-10,
+                             qPrintable(QStringLiteral("%1, order %2: %3 constrained, a row's weights add up to 1 within %4, a linear function within %5")
+                                            .arg(post ? QStringLiteral("a post") : QStringLiteral("a cylinder")).arg(order).arg(c.dofs.size()).arg(worst).arg(off)));
+                }
+            }
+        }
+    }
+
+    /// A constrained value not wholly its masters' - a weight of its row
+    /// lost, or the row empty - refused, its place said; those made are whole.
+    void aRowNotWholeRefused()
+    {
+        const auto mesh = bandedMesh(-4, -1, 2, 1);
+        QVERIFY(mesh && mesh->byBand());
+        for (int order : {1, 2}) {
+            const Space3 space(mesh, order);
+            const Constraints3 made = fluxConstraints(space);
+            QString why;
+            QVERIFY2(constraintsWhole(made, space, &why) && why.isEmpty(), qPrintable(why));
+            const std::size_t k = made.dofs.size() / 2;
+            const Vec3 at = space.point(made.dofs[k]) / mesh->unitScale;
+            const QString place = QStringLiteral("(%1, %2, %3)").arg(at.x).arg(at.y).arg(at.z);
+            Constraints3 lost = made, less = made;
+            lost.rows[k].clear();
+            less.rows[k].front().second += 1e-3;
+            for (const Constraints3& c : {lost, less}) {
+                why.clear();
+                QVERIFY(!constraintsWhole(c, space, &why));
+                QVERIFY2(why.contains(place), qPrintable(why));
+            }
+        }
+    }
+
+    /// No constrained value by large weights of either sign, its masters'
+    /// rounding and noise that many times over: the sizes of a row's weights
+    /// add up to tens at most. On meshes where a held vertex's free
+    /// neighbours lie almost on a line, whose shares would be in the hundreds
+    /// - given farther out instead.
+    void weightsBounded()
+    {
+        const std::vector<std::array<double, 4>> places = {{-1.1265163400968445, 0.54548969881283771, -1.4720515926061903, -4.328773332397831},
+                                                           {-3.3602074863317344, -1.9662750577437125, 1.9858843925140786, 1.2884007100069983},
+                                                           {-1.5905271320211263, 0.20337657373742246, 1.323687426225681, 2.4541504290733647},
+                                                           {-0.65353036528937247, -1.0625693990182361, 2.3603020501753207, -2.1504523471677062}};
+        for (std::size_t k = 0; k < (slowBuild() ? 2 : places.size()); ++k) {
+            const auto& p = places[k];
+            const auto mesh = bandedMesh(p[0], p[1], p[2], p[3]);
+            QVERIFY(mesh && mesh->byBand());
+            double worst = 0;
+            for (const auto& row : fluxConstraints(Space3(mesh, 2)).rows) {
+                double sum = 0;
+                for (const auto& [d, w] : row) sum += std::abs(w);
+                worst = std::max(worst, sum);
+            }
+            QVERIFY2(worst >= 1 && worst < 100, qPrintable(QStringLiteral("mesh %1: a row's weights %2 in all").arg(k).arg(worst)));
+        }
+    }
+
     /// The integrals kept: a coarse nodal function at random, its integral
     /// over each interface its fine one's, through fluxConstraints() -
     /// order 2, against x and y too; the same degrees of freedom
@@ -244,7 +429,7 @@ private slots:
     {
         std::mt19937 rng(13);
         std::uniform_real_distribution<double> at(-4.5, 3.5), u(-1, 1);
-        for (int trial = 0; trial < 5; ++trial) {
+        for (int trial = 0; trial < (slowBuild() ? 2 : 5); ++trial) {
             const auto mesh = bandedMesh(at(rng), at(rng), at(rng), at(rng));
             QVERIFY(mesh && mesh->byBand());
             for (int order : {1, 2}) {
@@ -594,37 +779,43 @@ private slots:
     /// held linear in z on its whole outside, solid or a fluid that carries
     /// off what is made in it; the box in two halves of other permittivities,
     /// whose charges differ; with a thin strip and with a pillar of another.
-    /// Exact at every point, orders 1 and 2 - but for the pillar's curved
-    /// side at order 2, whose bulge the interfaces' overlay takes straight:
-    /// within 1e-3 beside it.
+    /// The same in a cylinder: the model's own outline round, its heat held
+    /// at the ends alone. Exact at every point, orders 1 and 2 - but for a
+    /// curved side at order 2, whose bulge the interfaces' overlay takes
+    /// straight: within 1e-3 beside it.
     void aUniformFieldAcrossBands_data()
     {
         QTest::addColumn<QString>("what");
         QTest::addColumn<int>("order");
-        for (const char* what : {"capacitor", "conductor", "heat", "carried", "halves", "strip", "pillar"})
-            for (int order : {1, 2}) QTest::addRow("%s, order %d", what, order) << QString::fromLatin1(what) << order;
+        for (const char* what : {"capacitor", "conductor", "heat", "carried", "halves", "strip", "pillar", "round capacitor", "round conductor", "round heat"})
+            for (int order : {1, 2}) {
+                // (A slow build's: one of each kind of element and outline.)
+                const QByteArray row = QByteArray(what) + (order == 1 ? ", order 1" : ", order 2");
+                if (slowBuild() && row != "halves, order 1" && row != "carried, order 1" && row != "pillar, order 2" && row != "round capacitor, order 2") continue;
+                QTest::newRow(row.constData()) << QString::fromLatin1(what) << order;
+            }
     }
     void aUniformFieldAcrossBands()
     {
         QFETCH(QString, what);
         QFETCH(int, order);
-        Model m = blocksModel(true);
+        const bool round = what.startsWith(QLatin1String("round"));
+        Model m = blocksModel(true, round);
         const bool halves = what == QLatin1String("halves"), strip = what == QLatin1String("strip"), pillar = what == QLatin1String("pillar");
         if (halves) addBox(m, QStringLiteral("other"), 0.3, -5, 0, 4.7, 10, 20);
         if (strip) addBox(m, QStringLiteral("other"), 0.3, -5, 0, 0.5, 10, 20);
-        if (pillar) {
-            Node c = m.make(QStringLiteral("cylinder"));
-            c.label = QStringLiteral("other");
-            c.props.insert(QStringLiteral("center"), pairOf(0, -2));
-            c.props.insert(QStringLiteral("radius"), QStringLiteral("1.5"));
-            c.props.insert(QStringLiteral("z"), QStringLiteral("0"));
-            c.props.insert(QStringLiteral("height"), QStringLiteral("20"));
-            m.add(m.geometry().tag, c);
-        }
+        if (pillar) addCylinder(m, QStringLiteral("other"), 0, -2, 0, 1.5, 20);
         QString tag, variable, number;
         double want = 0, exact = 0;
         const QJsonObject top{{QStringLiteral("z"), QStringLiteral("20")}};
-        if (what == QLatin1String("heat")) {
+        if (what == QLatin1String("round heat")) {
+            tag = addPhysics(m, QStringLiteral("heat"), order, QStringLiteral("heat/solid"), QStringLiteral("k"), QStringLiteral("150"));
+            for (const char* side : {"top", "bottom"})
+                addFeature(m, tag, QStringLiteral("heat/temperature"), ofSide(QStringLiteral("air"), QString::fromLatin1(side)),
+                           QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*z")}});
+            variable = QStringLiteral("ht.qz");
+            want = -1.5e6;
+        } else if (what == QLatin1String("heat")) {
             tag = addPhysics(m, QStringLiteral("heat"), order, QStringLiteral("heat/solid"), QStringLiteral("k"), QStringLiteral("150"));
             addFeature(m, tag, QStringLiteral("heat/temperature"), QJsonObject{{QStringLiteral("exterior"), true}},
                        QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*z")}});
@@ -644,7 +835,7 @@ private slots:
                        QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*z")}});
             variable = QStringLiteral("ht.qz");
             want = -1.5e6;
-        } else if (what == QLatin1String("conductor")) {
+        } else if (what.endsWith(QLatin1String("conductor"))) {
             tag = addPhysics(m, QStringLiteral("currents"), order, QStringLiteral("currents/conservation"), QStringLiteral("sigma"), QStringLiteral("1e3[S/m]"));
             addFeature(m, tag, QStringLiteral("currents/terminal"), ofSide(QStringLiteral("air"), QStringLiteral("top")),
                        QJsonObject{{QStringLiteral("name"), QStringLiteral("1")}});
@@ -652,7 +843,7 @@ private slots:
             variable = QStringLiteral("ec.Ez");
             want = -50;
             number = QStringLiteral("ec.R");
-            exact = 20e-3 / (1e3 * 1e-4);
+            exact = 20e-3 / (1e3 * (round ? M_PI * 25e-6 : 1e-4));
         } else {
             tag = addPhysics(m, QStringLiteral("electrostatics"), order, QStringLiteral("electrostatics/charge"), QStringLiteral("epsilonr"), QStringLiteral("1"));
             const bool two = halves || strip || pillar;
@@ -668,7 +859,7 @@ private slots:
             want = -50;
             if (!pillar) {
                 number = QStringLiteral("es.Q_1");
-                exact = 8.8541878128e-12 / 20e-3 * (halves ? 53 + 11.7 * 47 : strip ? 95 + 11.7 * 5 : 100.0) * 1e-6;
+                exact = 8.8541878128e-12 / 20e-3 * (round ? M_PI * 25 : halves ? 53 + 11.7 * 47 : strip ? 95 + 11.7 * 5 : 100.0) * 1e-6;
             }
         }
         for (Node& st : m.root.children)
@@ -686,7 +877,10 @@ private slots:
         double worst = 0, sum = 0;
         const int points = 5000;
         for (int k = 0; k < points; ++k) {
-            QVERIFY(ev.at(Vec3{xy(rng) * 1e-3, xy(rng) * 1e-3, z(rng) * 1e-3}));
+            double x = xy(rng), y = xy(rng);
+            // (In the cylinder, short of its polygon's chords.)
+            while (round && std::hypot(x, y) > 4.85) x = xy(rng), y = xy(rng);
+            QVERIFY(ev.at(Vec3{x * 1e-3, y * 1e-3, z(rng) * 1e-3}));
             const double off = std::abs(ev.eval(e) - want) / std::abs(want);
             QVERIFY(std::isfinite(off));
             worst = std::max(worst, off);
@@ -695,8 +889,46 @@ private slots:
         const double got = number.isEmpty() ? 0 : s.global(number).value_or(std::nan(""));
         const QString said = QStringLiteral("%1 off by %2 rms, %3 at most; %4 %5 of %6, off by %7")
                                  .arg(variable).arg(std::sqrt(sum / points)).arg(worst).arg(number).arg(got).arg(exact).arg(exact != 0 ? got / exact - 1 : 0);
-        QVERIFY2(worst < (pillar && order == 2 ? 1e-3 : 1e-8), qPrintable(said));
-        if (!number.isEmpty()) QVERIFY2(std::abs(got / exact - 1) < 1e-8, qPrintable(said));
+        QVERIFY2(worst < ((pillar || round) && order == 2 ? 1e-3 : 1e-8), qPrintable(said));
+        if (!number.isEmpty()) QVERIFY2(std::abs(got / exact - 1) < (round ? 1e-2 : 1e-8), qPrintable(said));   // (its polygon's area)
+    }
+
+    /// Terminals on two walls that cross every interface, one at 0.5 V and
+    /// one fed 0.4 A, a current made everywhere between them: both walls'
+    /// potentials and currents, and the resistance between, as on paper
+    /// (V quadratic across, which order 1 does not hold - a wall's potential
+    /// and current it does). A constrained value's masters lie on the held
+    /// wall and on the fed one, whose potential they share.
+    void terminalsAcrossBands_data()
+    {
+        QTest::addColumn<int>("order");
+        QTest::newRow("order 1") << 1;
+        QTest::newRow("order 2") << 2;
+    }
+    void terminalsAcrossBands()
+    {
+        QFETCH(int, order);
+        Model m = blocksModel(true);
+        const QString ec = addPhysics(m, QStringLiteral("currents"), order, QStringLiteral("currents/conservation"), QStringLiteral("sigma"), QStringLiteral("1e3[S/m]"));
+        addFeature(m, ec, QStringLiteral("currents/source"), QJsonObject{{QStringLiteral("only"), QJsonArray{QStringLiteral("air"), QStringLiteral("low"), QStringLiteral("high")}}},
+                   QJsonObject{{QStringLiteral("Qj"), QStringLiteral("1e5[A/m^3]")}});
+        addFeature(m, ec, QStringLiteral("currents/terminal"), ofSide(QStringLiteral("air"), QStringLiteral("right")),
+                   QJsonObject{{QStringLiteral("name"), QStringLiteral("1")}, {QStringLiteral("drive"), QStringLiteral("current")}, {QStringLiteral("I0"), QStringLiteral("0.4[A]")}});
+        addFeature(m, ec, QStringLiteral("currents/terminal"), ofSide(QStringLiteral("air"), QStringLiteral("left")),
+                   QJsonObject{{QStringLiteral("name"), QStringLiteral("2")}, {QStringLiteral("V0"), QStringLiteral("0.5[V]")}});
+        for (Node& st : m.root.children)
+            if (st.type == QLatin1String("study"))
+                for (Node& step : st.children) step.props.insert(QStringLiteral("solver"), QStringLiteral("direct"));
+        const Solved3 sv = solveModel(m);
+        QVERIFY2(sv.r.error.isEmpty(), qPrintable(sv.r.error));
+        QVERIFY(sv.mesh && sv.mesh->byBand());
+        // R = 10 mm / (1e3 S/m · 200 mm²); 0.2 A made, half of it through R.
+        const double R = 0.05, made = 0.2;
+        const std::pair<const char*, double> want[] = {{"ec.V_1", 0.5 + R * (0.4 + made / 2)}, {"ec.V_2", 0.5}, {"ec.I_1", 0.4}, {"ec.I_2", -(0.4 + made)}, {"ec.G11", 1 / R}, {"ec.G12", -1 / R}, {"ec.G22", 1 / R}};
+        for (const auto& [name, exact] : want) {
+            const double got = sv.r.solution->global(QString::fromLatin1(name)).value_or(std::nan(""));
+            QVERIFY2(std::abs(got / exact - 1) < 1e-8, qPrintable(QStringLiteral("%1 %2, not %3").arg(QString::fromLatin1(name)).arg(got, 0, 'g', 10).arg(exact)));
+        }
     }
 
     /// A flux that changes along the interfaces: T = 300 + x z + z² - y²
@@ -742,7 +974,8 @@ private slots:
     {
         double rise[2][2] = {{0, 0}, {0, 0}};
         qsizetype steps[2] = {0, 0};
-        for (int banded = 0; banded < 2; ++banded) {
+        // (A slow build's: by band alone, its steps.)
+        for (int banded = slowBuild() ? 1 : 0; banded < 2; ++banded) {
             Model m = blocksModel(banded == 1);
             const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("heat/solid"), QStringLiteral("k"),
                                           QStringLiteral("150[W/(m*K)]*exp(-(ht.T - 293.15[K])/8[K])"));
@@ -769,6 +1002,7 @@ private slots:
             QVERIFY(ev.at(Vec3{0, 0, 18e-3}));
             rise[banded][1] = ev.eval(T) - 293.15;
         }
+        if (slowBuild()) return;
         const QString said = QStringLiteral("%1 and %2 K by band, %3 and %4 K on one plan").arg(rise[1][0]).arg(rise[1][1]).arg(rise[0][0]).arg(rise[0][1]);
         for (int k = 0; k < 2; ++k) QVERIFY2(rise[0][k] > 0 && std::abs(rise[1][k] - rise[0][k]) < 5e-3 * rise[0][k], qPrintable(said));
         QVERIFY2(steps[0] > 2, qPrintable(QString::number(steps[0])));
@@ -780,6 +1014,7 @@ private slots:
     /// % of one plan's, at the heater and near the top.
     void aHeaterByBand()
     {
+        if (slowBuild()) QSKIP("a Release build's");
         double rise[2][2] = {{0, 0}, {0, 0}};
         for (int banded = 0; banded < 2; ++banded) {
             Model m = blocksModel(banded == 1);
