@@ -32,8 +32,10 @@
 class QPainter;
 class View3DCanvas;
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 class View3D : public QWidget
@@ -216,9 +218,20 @@ public:
     void setRulerActive(bool active);
     struct Ruler {
         qucs_s::fem::Vec3 from, to;
-        /// (Taken without squaring: finite while the ends' runs are, zero
-        /// only for ends the same or a few subnormals apart.)
-        double length() const { return std::hypot(to.x - from.x, to.y - from.y, to.z - from.z); }
+        /// (Scaled by the longest run, not squared: infinite when a run is
+        /// (or NaN), a subnormal for ends a few subnormals apart - alike
+        /// with every library's maths, which three-argument std::hypot is
+        /// not at those ends.)
+        double length() const
+        {
+            const double run[3] = {std::abs(to.x - from.x), std::abs(to.y - from.y), std::abs(to.z - from.z)};
+            for (double r : run)
+                if (!std::isfinite(r)) return std::numeric_limits<double>::infinity();
+            const double a = std::max({run[0], run[1], run[2]});
+            if (a == 0) return 0;
+            const double u = run[0] / a, v = run[1] / a, w = run[2] / a;
+            return a * std::sqrt(u * u + v * v + w * w);
+        }
     };
     /// The rulers, the geometry's unit; the last one is being drawn while
     /// measuring().

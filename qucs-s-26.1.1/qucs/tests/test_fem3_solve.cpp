@@ -1483,6 +1483,90 @@ private slots:
         QVERIFY(worst < 0.025);
     }
 
+    // Slices on the mesh's own faces, of two blocks side by side (0 to 1 and
+    // 1 to 2 by 1, 0.5 mm high) and a lid on the first (0.5 mm): each part
+    // of the plane drawn once, from the part past it where there is one -
+    // across z on the blocks' top the lid and the second block's, across x
+    // along the border the second block's, on the model's sides the side
+    // there; a plane given by its normal alike either way round.
+    void slicesOnTheMeshsFaces()
+    {
+        Model m = model3d(0.25);
+        addBox(m, QStringLiteral("a"), 0, 0, 0, 1, 1, 0.5);
+        addBox(m, QStringLiteral("b"), 1, 0, 0, 1, 1, 0.5);
+        addBox(m, QStringLiteral("lid"), 0, 0, 0.5, 1, 1, 0.5);
+        const QString ht = addPhysics(m, QStringLiteral("heat"), 1, QStringLiteral("1[W/(m*K)]"));
+        addFeature(m, ht, QStringLiteral("heat/temperature"), rule(R"({"exterior": true})"),
+                   QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 1e4[K/m]*(x + 2*y + 3*z)")}});
+        const Solved sv = solve(m);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(sv.error));
+        const Mesh3& mesh = sv.s().mesh();
+        const Expression T = Expression::compile(QStringLiteral("ht.T"), sv.s().pointScope());
+        // (Each part's domain, by a prism's centre in it.)
+        const auto domainAt = [&mesh](double x, double y, double z) {
+            for (int p = 0; p < int(mesh.prisms.size()); ++p) {
+                Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                for (int n : mesh.prisms[std::size_t(p)]) {
+                    const Vec3& v = mesh.nodes[std::size_t(n)];
+                    lo = Vec3{std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
+                    hi = Vec3{std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
+                }
+                if (x > lo.x && x < hi.x && y > lo.y && y < hi.y && z > lo.z && z < hi.z) return mesh.domain[std::size_t(p)];
+            }
+            return -1;
+        };
+        const int a = domainAt(0.37, 0.41, 0.13), b = domainAt(1.37, 0.41, 0.13), lid = domainAt(0.37, 0.41, 0.63);
+        QVERIFY2(a >= 0 && b >= 0 && lid >= 0 && a != b && b != lid && a != lid, qPrintable(QStringLiteral("%1 %2 %3").arg(a).arg(b).arg(lid)));
+        // (Its area, none drawn twice, each triangle's domain as \a want
+        // says by its centre, and its values the field's: 1e4 K/m, in mm.)
+        const auto check = [&](const std::vector<SliceTriangle>& cut, double area, const std::function<int(const Vec3&)>& want) {
+            double sum = 0, worst = 0;
+            std::vector<Vec3> centres;
+            for (const SliceTriangle& t : cut) {
+                sum += (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).norm() / 2;
+                const Vec3 c = (t.p[0] + t.p[1] + t.p[2]) / 3.0;
+                for (const Vec3& o : centres)
+                    if ((o - c).norm() < 1e-9) return QStringLiteral("a triangle at %1, %2, %3 twice").arg(c.x).arg(c.y).arg(c.z);
+                centres.push_back(c);
+                if (t.domain != want(c)) return QStringLiteral("at %1, %2, %3 domain %4, not %5").arg(c.x).arg(c.y).arg(c.z).arg(t.domain).arg(want(c));
+                for (int k = 0; k < 3; ++k) {
+                    const Vec3& p = t.p[std::size_t(k)];
+                    worst = std::max(worst, std::abs(t.value[std::size_t(k)] - (300 + 10 * (p.x + 2 * p.y + 3 * p.z))));
+                }
+            }
+            if (std::abs(sum - area) > 1e-9) return QStringLiteral("area %1, not %2").arg(sum, 0, 'g', 12).arg(area);
+            if (worst > 1e-6) return QStringLiteral("a value %1 K off").arg(worst);
+            return QString();
+        };
+        const auto byX = [&](const Vec3& c) { return c.z > 0.5 ? lid : c.x < 1 ? a : b; };
+        QString why;
+        // Across z on the blocks' top: the lid's over the first, the second
+        // block's top beside it.
+        // (By a normal, from the side it points to: down, the first
+        // block's top.)
+        const auto lidOver = [&](const Vec3& c) { return c.x < 1 ? lid : b; };
+        QVERIFY2((why = check(slice(sv.s(), T, 2, 0.5), 2, lidOver)).isEmpty(), qPrintable(QStringLiteral("z 0.5: ") + why));
+        QVERIFY2((why = check(slicePlane(sv.s(), T, Vec3{0, 0, 0.5}, Vec3{0, 0, 1}), 2, lidOver)).isEmpty(), qPrintable(QStringLiteral("normal +z: ") + why));
+        QVERIFY2((why = check(slicePlane(sv.s(), T, Vec3{0, 0, 0.5}, Vec3{0, 0, -1}), 2, [&](const Vec3& c) { return c.x < 1 ? a : b; })).isEmpty(),
+                 qPrintable(QStringLiteral("normal -z: ") + why));
+        // Across x along the border: the second block's below, the lid's
+        // side above; on the model's sides, its side.
+        const auto onBorder = [&](const Vec3& c) { return c.z > 0.5 ? lid : b; };
+        QVERIFY2((why = check(slice(sv.s(), T, 0, 1), 1, onBorder)).isEmpty(), qPrintable(QStringLiteral("x 1: ") + why));
+        QVERIFY2((why = check(slice(sv.s(), T, 0, 0), 1, byX)).isEmpty(), qPrintable(QStringLiteral("x 0: ") + why));
+        QVERIFY2((why = check(slice(sv.s(), T, 0, 2), 0.5, byX)).isEmpty(), qPrintable(QStringLiteral("x 2: ") + why));
+        // Across y on the sides: both blocks' and the lid's.
+        for (double y : {0.0, 1.0}) QVERIFY2((why = check(slice(sv.s(), T, 1, y), 1.5, byX)).isEmpty(), qPrintable(QStringLiteral("y %1: ").arg(y) + why));
+        // By a normal, either way round: the same parts (along the border,
+        // from the side the normal points to, else the other).
+        for (double nx : {1.0, -1.0}) {
+            const auto atBorder = [&](const Vec3& c) { return c.z > 0.5 ? lid : nx > 0 ? b : a; };
+            QVERIFY2((why = check(slicePlane(sv.s(), T, Vec3{1, 0, 0}, Vec3{nx, 0, 0}), 1, atBorder)).isEmpty(), qPrintable(QStringLiteral("x 1, normal %1: ").arg(nx) + why));
+            QVERIFY2((why = check(slicePlane(sv.s(), T, Vec3{0, 0, 0}, Vec3{nx, 0, 0}), 1, byX)).isEmpty(), qPrintable(QStringLiteral("x 0, normal %1: ").arg(nx) + why));
+            QVERIFY2((why = check(slicePlane(sv.s(), T, Vec3{2, 0, 0}, Vec3{nx, 0, 0}), 0.5, byX)).isEmpty(), qPrintable(QStringLiteral("x 2, normal %1: ").arg(nx) + why));
+        }
+    }
+
     // Plots drawn deformed: a displacement linear in x, y and z, read at the
     // nodes, moves each node by itself times the scale (in the geometry's
     // unit), and a slice's, an isosurface's and an arrow's points - inside

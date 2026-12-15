@@ -104,13 +104,15 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
     const std::vector<double>& h = m.heights;
     if (axis == 2) {
         // The layer the plane is in (on a height: the one above it, or the
-        // top one's).
+        // top one's; where the one above has no prism, the one below's top -
+        // a part on part of another).
         if (at < h.front() || at > h.back()) return out;
         int j = int(std::upper_bound(h.begin(), h.end(), at) - h.begin()) - 1;
         j = std::clamp(j, 0, int(h.size()) - 2);
         const double zeta = (at - h[std::size_t(j)]) / (h[std::size_t(j) + 1] - h[std::size_t(j)]);
-        for (int p = 0; p < int(m.prisms.size()); ++p) {
-            if (m.prismLayer[std::size_t(p)] != j) continue;
+        const bool onHeight = j > 0 && at == h[std::size_t(j)];
+        std::vector<std::array<QPointF, 3>> above;
+        const auto take = [&](int p, double z) {
             // (By band: its band's plan.)
             const Mesh& plan = m.bands.empty() ? *m.plan : m.planOf(p);
             const std::array<int, 3>& tri = plan.triangles[std::size_t(m.prismTriangle[std::size_t(p)])];
@@ -118,13 +120,64 @@ std::vector<SliceTriangle> slice(const Solution3& s, const Expression& e, int ax
             t.domain = m.domain[std::size_t(p)];
             t.prism = p;
             const double ref[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+            std::array<QPointF, 3> q;
             for (int k = 0; k < 3; ++k) {
-                const QPointF q = plan.nodes[std::size_t(tri[std::size_t(k)])];
-                t.p[std::size_t(k)] = Vec3{q.x(), q.y(), at};
-                t.value[std::size_t(k)] = value(p, ref[k][0], ref[k][1], zeta);
-                t.ref[std::size_t(k)] = {ref[k][0], ref[k][1], zeta};
+                q[std::size_t(k)] = plan.nodes[std::size_t(tri[std::size_t(k)])];
+                t.p[std::size_t(k)] = Vec3{q[std::size_t(k)].x(), q[std::size_t(k)].y(), at};
+                t.value[std::size_t(k)] = value(p, ref[k][0], ref[k][1], z);
+                t.ref[std::size_t(k)] = {ref[k][0], ref[k][1], z};
             }
             out.push_back(t);
+            return q;
+        };
+        for (int p = 0; p < int(m.prisms.size()); ++p) {
+            if (m.prismLayer[std::size_t(p)] != j) continue;
+            const std::array<QPointF, 3> q = take(p, zeta);
+            if (onHeight) above.push_back(q);
+        }
+        if (!onHeight) return out;
+        // The layer below: each of its triangles where none above covers its
+        // centre (its band's plan may be another: by place, not index), the
+        // ones above found by a grid over them.
+        double x0 = std::numeric_limits<double>::infinity(), y0 = x0, x1 = -x0, y1 = -x0;
+        for (const auto& q : above)
+            for (const QPointF& v : q) {
+                x0 = std::min(x0, v.x());
+                x1 = std::max(x1, v.x());
+                y0 = std::min(y0, v.y());
+                y1 = std::max(y1, v.y());
+            }
+        const int n = std::max(1, int(std::sqrt(double(above.size()))));
+        const double dx = x1 > x0 ? (x1 - x0) / n : 1, dy = y1 > y0 ? (y1 - y0) / n : 1;
+        const auto cellOf = [&](double x, double y) {
+            return std::clamp(int((y - y0) / dy), 0, n - 1) * n + std::clamp(int((x - x0) / dx), 0, n - 1);
+        };
+        std::vector<std::vector<int>> cells(above.empty() ? 0 : std::size_t(n) * std::size_t(n));
+        for (int k = 0; k < int(above.size()); ++k) {
+            const auto& q = above[std::size_t(k)];
+            const int c0 = cellOf(std::min({q[0].x(), q[1].x(), q[2].x()}), std::min({q[0].y(), q[1].y(), q[2].y()}));
+            const int c1 = cellOf(std::max({q[0].x(), q[1].x(), q[2].x()}), std::max({q[0].y(), q[1].y(), q[2].y()}));
+            for (int r = c0 / n; r <= c1 / n; ++r)
+                for (int c = c0 % n; c <= c1 % n; ++c) cells[std::size_t(r * n + c)].push_back(k);
+        }
+        const auto covered = [&](const QPointF& x) {
+            if (cells.empty() || x.x() < x0 || x.x() > x1 || x.y() < y0 || x.y() > y1) return false;
+            for (int k : cells[std::size_t(cellOf(x.x(), x.y()))]) {
+                const auto& q = above[std::size_t(k)];
+                const auto side = [&x](const QPointF& a, const QPointF& b) {
+                    return (b.x() - a.x()) * (x.y() - a.y()) - (b.y() - a.y()) * (x.x() - a.x());
+                };
+                const double s0 = side(q[0], q[1]), s1 = side(q[1], q[2]), s2 = side(q[2], q[0]);
+                if ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0)) return true;
+            }
+            return false;
+        };
+        for (int p = 0; p < int(m.prisms.size()); ++p) {
+            if (m.prismLayer[std::size_t(p)] != j - 1) continue;
+            const Mesh& plan = m.bands.empty() ? *m.plan : m.planOf(p);
+            const std::array<int, 3>& tri = plan.triangles[std::size_t(m.prismTriangle[std::size_t(p)])];
+            const QPointF centre = (plan.nodes[std::size_t(tri[0])] + plan.nodes[std::size_t(tri[1])] + plan.nodes[std::size_t(tri[2])]) / 3.0;
+            if (!covered(centre)) take(p, 1.0);
         }
         return out;
     }
@@ -330,11 +383,26 @@ std::vector<SliceTriangle> slicePlane(const Solution3& s, const Expression& e, c
     }
     PointEvaluator3 ev(s);
     std::vector<std::array<Crossing, 3>> cut;
+    // A tetrahedron's face in the plane: marchTet() draws it from the
+    // tetrahedron on the normal's side (a corner on the plane counted below
+    // it); where none is there (the model's side), from the one on the
+    // other - once, by its nodes.
+    using FaceKey = std::array<int, 3>;
+    std::set<FaceKey> inPlaneTaken;
+    struct InPlane {
+        FaceKey key;
+        int prism;
+        std::array<int, 3> corners;
+    };
+    std::vector<InPlane> inPlaneBelow;
     for (int p = 0; p < int(m.prisms.size()); ++p) {
         const std::array<int, 6>& g = m.prisms[std::size_t(p)];
-        bool pos = false, neg = false;
-        for (int k : g) (distance[std::size_t(k)] > 0 ? pos : neg) = true;
-        if (!pos || !neg) continue;
+        bool pos = false, neg = false, on = false;
+        for (int k : g) {
+            const double d = distance[std::size_t(k)];
+            (d > 0 ? pos : d < 0 ? neg : on) = true;
+        }
+        if (!on && (!pos || !neg)) continue;
         for (const auto& t : prismTets(g)) {
             std::array<Vec3, 4> x;
             std::array<std::array<double, 3>, 4> r;
@@ -344,6 +412,22 @@ std::vector<SliceTriangle> slicePlane(const Solution3& s, const Expression& e, c
                 x[std::size_t(k)] = m.nodes[std::size_t(g[std::size_t(corner)])];
                 r[std::size_t(k)] = {CornerRef[corner][0], CornerRef[corner][1], CornerRef[corner][2]};
                 v[std::size_t(k)] = distance[std::size_t(g[std::size_t(corner)])];
+            }
+            int onPlane = 0, off = -1;
+            for (int k = 0; k < 4; ++k) {
+                if (v[std::size_t(k)] == 0) ++onPlane;
+                else off = k;
+            }
+            if (onPlane == 3) {
+                InPlane face{{}, p, {}};
+                for (int k = 0, i = 0; k < 4; ++k)
+                    if (k != off) {
+                        face.corners[std::size_t(i)] = t[std::size_t(k)];
+                        face.key[std::size_t(i++)] = g[std::size_t(t[std::size_t(k)])];
+                    }
+                std::sort(face.key.begin(), face.key.end());
+                if (v[std::size_t(off)] > 0) inPlaneTaken.insert(face.key);
+                else inPlaneBelow.push_back(face);
             }
             cut.clear();
             marchTet(x, r, v, cut);
@@ -367,6 +451,21 @@ std::vector<SliceTriangle> slicePlane(const Solution3& s, const Expression& e, c
                 out.push_back(st);
             }
         }
+    }
+    for (const InPlane& face : inPlaneBelow) {
+        if (!inPlaneTaken.insert(face.key).second) continue;
+        SliceTriangle st;
+        st.domain = m.domain[std::size_t(face.prism)];
+        st.prism = face.prism;
+        const std::array<int, 6>& g = m.prisms[std::size_t(face.prism)];
+        for (int k = 0; k < 3; ++k) {
+            const int corner = face.corners[std::size_t(k)];
+            st.p[std::size_t(k)] = m.nodes[std::size_t(g[std::size_t(corner)])];
+            st.ref[std::size_t(k)] = {CornerRef[corner][0], CornerRef[corner][1], CornerRef[corner][2]};
+            ev.at(face.prism, CornerRef[corner][0], CornerRef[corner][1], CornerRef[corner][2]);
+            st.value[std::size_t(k)] = ev.eval(e);
+        }
+        out.push_back(st);
     }
     return out;
 }

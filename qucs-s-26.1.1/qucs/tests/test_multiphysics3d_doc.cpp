@@ -52,6 +52,8 @@
 #include <QUndoStack>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "config.h"
 #include "apptheme.h"
@@ -5917,6 +5919,14 @@ private slots:
         QVERIFY2(!view->rulerSaid().contains(QStringLiteral("inf")), qPrintable(view->rulerSaid()));
         // (Ends a hair apart: a length above zero, kept and said.)
         QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e-300, 0, 0}}.length()), 1e-300);
+        // (Its length alike under every library's maths: the runs' own,
+        // infinite for a run that is or is no number, a subnormal for one.)
+        QCOMPARE((View3D::Ruler{Vec3{1, 2, 3}, Vec3{4, 6, 15}}.length()), 13.0);
+        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, 0, 0}}.length()), 0.0);
+        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{5e-324, 0, 0}}.length()), 5e-324);
+        QCOMPARE((View3D::Ruler{Vec3{-1e308, 0, 0}, Vec3{1e308, 0, 0}}.length()), std::numeric_limits<double>::infinity());
+        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{0, std::numeric_limits<double>::quiet_NaN(), 0}}.length()), std::numeric_limits<double>::infinity());
+        QCOMPARE((View3D::Ruler{Vec3{0, 0, 0}, Vec3{1e200, 1e200, 0}}.length()), std::sqrt(2.0) * 1e200);
         // Ends a subnormal apart, and farther apart than a number holds:
         // refused, said why.
         const int kept = int(view->rulers().size());
@@ -6024,6 +6034,24 @@ private slots:
         cut = view->clipValue();
         QVERIFY(std::abs(cut - 0.25) < 1e-12);
         for (const QPointF& at : {QPointF(1, 0.5), QPointF(1.2, 0.5), QPointF(0.3, 0.5), QPointF(1.7, 0.2)}) {
+            drag(near(at.x(), at.y(), cut), near(at.x() + 0.1, at.y() + 0.05, cut));
+            r = view->rulers().last();
+            QVERIFY2(r.from.z == cut && r.to.z == cut, qPrintable(said(r)));
+        }
+        // The core hidden (the Cut set again: the view's parts set anew
+        // clear it; at 0.35, off the model's middle height): its hole no
+        // part of the Cut's face - a start over it off the Cut, the block's
+        // still on it.
+        QVERIFY(doc->setVisibility(core.tag, Multiphysics3DDoc::Visibility::Hidden));
+        view->setClip(2, 0.7);
+        cut = view->clipValue();
+        QVERIFY(std::abs(cut - 0.35) < 1e-12);
+        for (const QPointF& at : {QPointF(1, 0.5), QPointF(1.2, 0.5)}) {
+            drag(near(at.x(), at.y(), cut), near(at.x() + 0.05, at.y() + 0.05, cut));
+            r = view->rulers().last();
+            QVERIFY2(r.from.z != cut, qPrintable(said(r)));
+        }
+        for (const QPointF& at : {QPointF(0.3, 0.5), QPointF(1.7, 0.2)}) {
             drag(near(at.x(), at.y(), cut), near(at.x() + 0.1, at.y() + 0.05, cut));
             r = view->rulers().last();
             QVERIFY2(r.from.z == cut && r.to.z == cut, qPrintable(said(r)));
