@@ -112,6 +112,17 @@ public:
     void setDomainColors(const std::vector<QColor>& colors);
     const std::vector<QColor>& domainColors() const { return a_domainColors; }
 
+    /// What is drawn besides the domains and the results: the geometry's
+    /// vertices and edges (the boundaries), the mesh's nodes, and its
+    /// elements' edges where the mesh is shown. An entity chosen or under
+    /// the pointer is drawn whatever this says.
+    struct Drawn {
+        bool vertices = true, edges = true, meshNodes = false, meshEdges = true;
+        bool operator==(const Drawn&) const = default;
+    };
+    const Drawn& drawn() const { return a_drawn; }
+    void setDrawn(const Drawn& drawn);
+
     /// The entities of \a level shown as chosen (the node's selection).
     void setHighlight(Level level, const QVector<int>& entities);
     Level highlightLevel() const { return a_highlightLevel; }
@@ -278,6 +289,7 @@ private:
     std::vector<QPainterPath> a_contourPaths;    // by contour plot and level, flattened
     std::vector<QColor> a_contourColors;
 
+    Drawn a_drawn;
     std::vector<QColor> a_domainColors;          // each domain's own, invalid: the view's
 
     Level a_highlightLevel = Level::None;

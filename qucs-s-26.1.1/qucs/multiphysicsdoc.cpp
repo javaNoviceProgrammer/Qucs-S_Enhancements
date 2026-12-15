@@ -43,6 +43,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -455,6 +456,35 @@ void MultiphysicsDoc::buildUi()
             if (v.size() > 3 && v[3].toInt() > 0) n.props.insert(QStringLiteral("mode"), v[3].toInt());
         }, tr("Show %1").arg(a_instanceBox->itemText(index)));
     });
+    // What the view draws besides the domains and the results: the 3D tab's
+    // Draw menu, its arrow in its text as there.
+    a_drawButton = button(tr("Draw"), tr("What the view draws besides the domains and the results: the geometry's vertices and edges, "
+                                         "the mesh's nodes and edges"), "mpDraw");
+    a_drawButton->setPopupMode(QToolButton::InstantPopup);
+    a_drawButton->setText(tr("Draw") + QStringLiteral(" \u25BE"));
+    a_drawButton->setAccessibleName(tr("Draw"));
+    a_drawButton->setStyleSheet(QStringLiteral("QToolButton#mpDraw::menu-indicator { image: none; width: 0px; }"));
+    {
+        auto* menu = new QMenu(a_drawButton);
+        menu->setObjectName(QStringLiteral("mpDrawMenu"));
+        auto add = [&](const QString& text, const char* name, bool on) {
+            QAction* a = menu->addAction(text);
+            a->setObjectName(QString::fromLatin1(name));
+            a->setCheckable(true);
+            a->setChecked(on);
+            connect(a, &QAction::toggled, this, [this] {
+                a_view->setDrawn({a_drawVertices->isChecked(), a_drawEdges->isChecked(), a_drawMeshNodes->isChecked(), a_drawMeshEdges->isChecked()});
+            });
+            return a;
+        };
+        const GraphicsView::Drawn drawn;
+        a_drawVertices = add(tr("Vertices"), "mpDrawVertices", drawn.vertices);
+        a_drawEdges = add(tr("Edges"), "mpDrawEdges", drawn.edges);
+        menu->addSeparator();
+        a_drawMeshNodes = add(tr("Mesh Nodes"), "mpDrawMeshNodes", drawn.meshNodes);
+        a_drawMeshEdges = add(tr("Mesh Edges"), "mpDrawMeshEdges", drawn.meshEdges);
+        a_drawButton->setMenu(menu);
+    }
     row->addStretch(1);
     // At the right: the pen, as the other viewers have it - what the user
     // draws over the model, Claude reads (its menu: the arrow beside it) -,
@@ -4373,6 +4403,17 @@ QString MultiphysicsDoc::drawingSentences(int most)
 {
     const QString unit = unitName();
     return modelSentences(readDrawing(true), unit.isEmpty() ? tr("the geometry's unit") : unit, most);
+}
+
+void MultiphysicsDoc::setDrawn(const GraphicsView::Drawn& drawn)
+{
+    a_view->setDrawn(drawn);
+    // (The menu's checks kept as given, without telling it again.)
+    for (auto [action, on] : {std::pair{a_drawVertices, drawn.vertices}, std::pair{a_drawEdges, drawn.edges},
+                              std::pair{a_drawMeshNodes, drawn.meshNodes}, std::pair{a_drawMeshEdges, drawn.meshEdges}}) {
+        const QSignalBlocker quiet(action);
+        action->setChecked(on);
+    }
 }
 
 bool MultiphysicsDoc::exportImage(const QString& path, QString* error)

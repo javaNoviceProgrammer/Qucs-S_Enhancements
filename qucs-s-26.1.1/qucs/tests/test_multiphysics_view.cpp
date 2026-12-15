@@ -215,6 +215,131 @@ private slots:
                  qPrintable(QStringLiteral("%1 over %2: %3").arg(full, 8, 16).arg(under, 8, 16).arg(blended, 8, 16)));
     }
 
+    void whatIsDrawnBesides_data()
+    {
+        QTest::addColumn<bool>("gpu");
+        QTest::newRow("CPU") << false;
+        QTest::newRow("GPU") << true;
+    }
+
+    // The geometry's vertices and edges, the mesh's nodes and edges each
+    // drawn or not as setDrawn() says, the others as they were - in the
+    // geometry, the mesh and the results -, what is chosen or under the
+    // pointer drawn all the same; by the CPU and by the GPU.
+    void whatIsDrawnBesides()
+    {
+        QFETCH(bool, gpu);
+        if (gpu && !GraphicsView::gpuAvailable()) QSKIP("no GPU backend here (the offscreen platform)");
+        auto topology = squareTopology();
+        for (int k = 0; k < 4; ++k) {
+            Topology::Point p;
+            p.vertex = k;
+            topology->points.push_back(p);
+        }
+        GraphicsView view;
+        view.setGpu(gpu);
+        QCOMPARE(view.gpu(), gpu);
+        view.resize(400, 300);
+        view.setTopology(topology);
+        view.setMesh(gridMesh(4));
+        view.setView(QPointF(0.5, 0.5), 200);
+        if (gpu) {
+            view.setVisible(true);
+            (void)QTest::qWaitForWindowExposed(&view, 1000);
+        }
+        using Drawn = GraphicsView::Drawn;
+        QVERIFY((view.drawn() == Drawn{true, true, false, true}));
+        const auto shot = [&view, gpu] { return gpu ? canvasOf(view)->grabFramebuffer() : view.picture(); };
+        // Whether anything is drawn at \a at (the model's) that is not in
+        // \a bare, the picture with none of them: in the 3 by 3 pixels there.
+        // (Little is enough: a mesh's lines are faint over results.)
+        const auto inked = [&view](const QImage& image, const QImage& bare, QPointF at) {
+            const QPoint px = (view.toPixel(at) * view.devicePixelRatioF()).toPoint();
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const QColor a = image.pixelColor(px + QPoint(dx, dy)), b = bare.pixelColor(px + QPoint(dx, dy));
+                    if (std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) > 12) return true;
+                }
+            return false;
+        };
+        // A corner, a side (neither a node nor a mesh line's crossing of it),
+        // a node inside, a mesh line's middle between two nodes.
+        const QPointF corner(1, 1), side(0.6, 0), node(0.25, 0.5), line(0.375, 0.5);
+        const Drawn none{false, false, false, false};
+
+        // The geometry: no mesh in it.
+        view.setShow(GraphicsView::Show::Geometry);
+        view.setDrawn(none);
+        const QImage geometry = shot();
+        for (const bool vertices : {false, true})
+            for (const bool edges : {false, true}) {
+                view.setDrawn({vertices, edges, true, true});
+                const QImage image = shot();
+                QCOMPARE(inked(image, geometry, corner), vertices || edges);   // (a side ends there)
+                QCOMPARE(inked(image, geometry, side), edges);
+                QVERIFY(!inked(image, geometry, node) && !inked(image, geometry, line));
+            }
+        // With the edges, the vertices' dots over their ends all the same.
+        view.setDrawn({false, true, false, false});
+        const QImage withoutDots = shot();
+        view.setDrawn({true, true, false, false});
+        QVERIFY(inked(shot(), withoutDots, corner + QPointF(1.6, 1.6) / 200));
+        // What is chosen, whatever is drawn: that alone.
+        view.setDrawn(none);
+        view.setHighlight(Level::Boundary, {0});
+        QVERIFY(inked(shot(), geometry, side) && !inked(shot(), geometry, QPointF(0.6, 1)));
+        view.setHighlight(Level::Point, {2});
+        QVERIFY(inked(shot(), geometry, corner) && !inked(shot(), geometry, QPointF(0, 1)) && !inked(shot(), geometry, side));
+        view.setHighlight(Level::None, {});
+        // What is under the pointer, to be picked.
+        view.setPickLevel(Level::Boundary);
+        QMouseEvent over(QEvent::MouseMove, view.toPixel(side), view.mapToGlobal(view.toPixel(side)), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &over);
+        QCOMPARE(view.hovered(), 0);
+        QVERIFY(inked(shot(), geometry, side) && !inked(shot(), geometry, QPointF(0.6, 1)));
+        view.setPickLevel(Level::None);
+
+        // The mesh: its nodes and its edges, apart from the geometry's.
+        view.setShow(GraphicsView::Show::Mesh);
+        const QImage mesh = shot();
+        for (const bool nodes : {false, true})
+            for (const bool edges : {false, true}) {
+                view.setDrawn({false, false, nodes, edges});
+                const QImage image = shot();
+                QCOMPARE(inked(image, mesh, node), nodes || edges);   // (its lines meet there)
+                QCOMPARE(inked(image, mesh, line), edges);
+            }
+        view.setDrawn({true, true, false, false});
+        QVERIFY(inked(shot(), mesh, corner) && inked(shot(), mesh, side) && !inked(shot(), mesh, node) && !inked(shot(), mesh, line));
+
+        // Another mesh: its nodes, not the last one's.
+        view.setDrawn({false, false, true, false});
+        view.setMesh(gridMesh(5));
+        QVERIFY(inked(shot(), mesh, QPointF(0.4, 0.6)) && !inked(shot(), mesh, node));
+        view.setMesh(gridMesh(4));
+        QVERIFY(!inked(shot(), mesh, QPointF(0.4, 0.6)) && inked(shot(), mesh, node));
+
+        // The results: the sides over the colours, the plot's mesh; its
+        // triangles' quality colours kept without their edges.
+        view.setShow(GraphicsView::Show::Results);
+        auto scene = sceneOf(*view.mesh(), [](QPointF) { return 0.0; }, false);
+        scene->mesh = true;
+        view.setPlot(scene);
+        view.setDrawn(none);
+        const QImage results = shot();
+        view.setDrawn({false, true, false, false});
+        QVERIFY(inked(shot(), results, side) && !inked(shot(), results, line));
+        view.setDrawn({false, false, true, false});
+        QVERIFY(inked(shot(), results, node) && !inked(shot(), results, line));
+        view.setDrawn({false, false, false, true});
+        QVERIFY(inked(shot(), results, line));
+        scene = std::make_shared<PlotScene>(*scene);
+        scene->quality = true;
+        view.setPlot(scene);
+        view.setDrawn(none);
+        QVERIFY2(inked(shot(), results, QPointF(0.45, 0.3)), "the quality's colours went with the mesh's edges");
+    }
+
     // Without a GPU (the offscreen platform) the CPU draws, asked for one
     // or not; a view made after the same.
     void theGpuWhenThereIsNone()
