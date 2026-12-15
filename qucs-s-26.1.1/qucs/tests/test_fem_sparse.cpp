@@ -233,6 +233,30 @@ private slots:
                 const Eigen::VectorXd b = Eigen::VectorXd::Random(a.rows());
                 QVERIFY(residual(a, lu.solve(b), b) < 1e-12);
             }
+        // Its threshold the others' too: QUCS_FEM_ACCELERATE_FROM over it,
+        // Accelerate chosen from 0.
+        for (const char* from : {"20000", "0", "chosen"}) {
+            init();
+            const bool chosen = QByteArray(from) == "chosen";
+            if (chosen)
+                setDirectSolver(DirectSolver::Accelerate);
+            else
+                qputenv("QUCS_FEM_ACCELERATE_FROM", from);
+            const int expected = chosen ? 0 : QByteArray(from).toInt();
+            QCOMPARE(acceleratedFromOften(), expected);
+            for (const int m : {20, 30}) {
+                SparseLu<double> lu;
+                lu.setFactorizedOften(true);
+                const auto a = grid<double>(m);
+                lu.compute(a);
+                QCOMPARE(lu.info(), Eigen::Success);
+                QVERIFY2(lu.accelerated() == (acceleratedLu() && a.rows() >= expected),
+                         qPrintable(QStringLiteral("%1, %2 unknowns").arg(QLatin1String(from)).arg(a.rows())));
+                const Eigen::VectorXd b = Eigen::VectorXd::Random(a.rows());
+                QVERIFY(residual(a, lu.solve(b), b) < 1e-12);
+            }
+            setDirectSolver(DirectSolver::Automatic);
+        }
         for (const char* from : {"0", "100000", "eigen"}) {
             init();
             if (QByteArray(from) == "eigen") {

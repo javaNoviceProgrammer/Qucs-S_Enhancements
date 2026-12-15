@@ -4190,6 +4190,66 @@ private slots:
         QCOMPARE(data.find(QStringLiteral("Tline"))->dependencies, (QStringList{QStringLiteral("x"), QStringLiteral("time"), QStringLiteral("P")}));
     }
 
+    // A sweep of the geometry: each point its own mesh - a point's graph,
+    // a line's and the fem tool's values at a point each on its own
+    // solution's mesh, not on the first's. (A slab held at 300 K at its left
+    // end, heated through: T = 300 K + (P/k)(L x - x²/2), quadratic
+    // elements' exactly.)
+    void pointsOverASweepOfTheGeometry()
+    {
+        const QString file = path(QStringLiteral("slab_lengths.qfem"));
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(R"json({"format": "qucs-s multiphysics 1", "parameters": [{"name": "L", "expression": "10[mm]"}],
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "slab", "size": ["L", "2"]}],
+            "materials": [{"label": "m", "k": "1[W/(m*K)]", "selection": {"all": true}}],
+            "physics": [{"type": "heat", "tag": "ht", "order": "2", "features": [
+              {"type": "source", "Q0": "1e5[W/m^3]", "selection": {"all": true}},
+              {"type": "temperature", "T0": "300[K]", "selection": {"of": ["slab"], "side": "left"}}]}],
+            "mesh": {"size": "coarse"}}],
+          "studies": [{"type": "study", "tag": "std1", "steps": [{"type": "sweep", "parameters": [["L", "10, 20, 30", "mm"]]},
+                                                                 {"type": "stationary"}]}],
+          "results": {"plots": [{"type": "cutpoint", "tag": "cpt1", "coordinates": [["5", "1"]]},
+                                {"type": "cutline", "tag": "cln1", "start": ["0", "1"], "end": ["10", "1"], "points": 11},
+                                {"type": "plotgroup1d", "tag": "pgp", "label": "At the point", "study": "std1", "against": "sweep",
+                                 "plots": [{"type": "pointgraph", "label": "Tmid", "data": "cpt1", "expression": "T"}]},
+                                {"type": "plotgroup1d", "tag": "pgl", "label": "Along", "study": "std1",
+                                 "plots": [{"type": "linegraph", "label": "Tline", "data": "cln1", "expression": "T", "xaxis": "x"}]}]}})json");
+        f.close();
+        MultiphysicsDoc* doc = open(file);
+        QVERIFY(doc != nullptr);
+        QJsonObject r = call("fem_solve");
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const double lengths[] = {10, 20, 30};
+        auto T = [](double L, double x) { return 300 + 1e5 * (L * x - x * x / 2) * 1e-6; };   // (mm)
+        QString why;
+        qucs_s::dataset::Dataset data;
+        QString display = doc->showGraphs(QStringLiteral("pgp"), &why, false);
+        QVERIFY2(!display.isEmpty() && data.read(display.left(display.size() - 4) + QStringLiteral(".dat"), &why), qPrintable(why));
+        const qucs_s::dataset::Variable* mid = data.find(QStringLiteral("Tmid"));
+        QVERIFY(mid != nullptr);
+        QCOMPARE(mid->re.size(), 3);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY2(std::abs(mid->re.at(i) - T(lengths[i], 5)) < 1e-6, qPrintable(QStringLiteral("L %1 mm: %2 K").arg(lengths[i]).arg(mid->re.at(i))));
+        display = doc->showGraphs(QStringLiteral("pgl"), &why, false);
+        QVERIFY2(!display.isEmpty() && data.read(display.left(display.size() - 4) + QStringLiteral(".dat"), &why), qPrintable(why));
+        const qucs_s::dataset::Variable* line = data.find(QStringLiteral("Tline"));
+        QVERIFY(line != nullptr);
+        QCOMPARE(line->re.size(), 33);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 11; ++j)
+                QVERIFY2(std::abs(line->re.at(11 * i + j) - T(lengths[i], j)) < 1e-6,
+                         qPrintable(QStringLiteral("L %1 mm, x %2 mm: %3 K").arg(lengths[i]).arg(j).arg(line->re.at(11 * i + j))));
+        QJsonArray points;   // (appended: a braced list of one list is a copy to some compilers)
+        points.append(QJsonArray{5, 1});
+        r = call("fem_evaluate", {{"expression", "T"}, {"at", points}, {"all", true}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const QJsonArray values = json(r).value("values").toArray();
+        QCOMPARE(values.size(), 3);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY2(std::abs(values.at(i).toObject().value("SI").toDouble() - T(lengths[i], 5)) < 1e-6, qPrintable(text(r)));
+    }
+
     // A sweep of two parameters: of all their combinations an axis each, the
     // last the faster (T over the conductivity, a curve per power); one of a
     // value not an axis (T over the power, not over an index of the points);
