@@ -1473,6 +1473,28 @@ private slots:
             QVERIFY2(split.error.isEmpty(), qPrintable(split.error));
             const double whole = global(s, QStringLiteral("qw.Rsp")), parts = global(*split.solution, QStringLiteral("qw.Rsp"));
             QVERIFY2(std::abs(parts / whole - 1) < 1e-9, qPrintable(QStringLiteral("%1 against %2").arg(parts).arg(whole)));
+
+            // Broadened a little, the cells' sums: each cell's emission
+            // against its absorption the same, at its middle - the relation
+            // a few percent from exact (the line mixes the cells' energies),
+            // away from ΔF, where the absorption crosses nought. (A cell's
+            // emission taken as its absorption's occupation: 31 off.)
+            const Run narrow = run(modelOf(lighter(box(
+                QStringLiteral("20"), QStringLiteral("10"), QString(), QStringLiteral("0[eV]"),
+                QString::fromUtf8(R"x({"type": "spectrum", "energies": "linspace(1.62[eV], 1.78[eV], 17)", "states": 3, "linewidth": "0.5[meV]", "density": "3e18[1/cm^3]"})x")))));
+            QVERIFY2(narrow.error.isEmpty(), qPrintable(narrow.error));
+            Solution& b = *narrow.solution;
+            double worstB = 0;
+            for (int k = 0; k < b.snapshotCount(); ++k) {
+                b.select(k);
+                const double E = global(b, QStringLiteral("qw.Ephoton")), dF = global(b, QStringLiteral("qw.dF"));
+                const double aTE = global(b, QStringLiteral("qw.alphaTE")), aTM = global(b, QStringLiteral("qw.alphaTM"));
+                const double expected = n * n * E * E / (M_PI * M_PI * Hbar * Hbar * Hbar * 299792458.0 * 299792458.0) * (2 * aTE + aTM) / 3
+                                        / (std::exp((E - dF) / kT) - 1);
+                if (std::abs(E - dF) > kT) worstB = std::max(worstB, std::abs(global(b, QStringLiteral("qw.rsp")) / expected - 1));
+            }
+            qInfo("broadened 0.5 meV: the emission its relation to the gain to %.2g", worstB);
+            QVERIFY2(worstB < 0.05, qPrintable(QString::number(worstB)));
         }
     }
 
@@ -2487,6 +2509,35 @@ private slots:
             // (Its absorption some 6000 per cm: the 1D density's 1/√ε over
             // its cells left out, 6 per cm.)
             QVERIFY2(te > 1e5, qPrintable(QString::number(te)));
+
+            // Broadened within a window that ends 2 meV above e1-hh1: each
+            // transition's cells its own, cut to the window - the others'
+            // edges above it, nothing of theirs; the same with e1 and hh1
+            // alone.
+            auto windowed = [&](bool alone) {
+                Model w = m;
+                Node& step = w.find(QStringLiteral("std2"))->children.front();
+                step.props.insert(QStringLiteral("energies"),
+                                  QStringLiteral("linspace(%1[eV], %2[eV], 9)").arg(first - 0.03, 0, 'f', 6).arg(first + 0.001, 0, 'f', 6));
+                step.props.insert(QStringLiteral("broaden"), QStringLiteral("window"));
+                step.props.insert(QStringLiteral("window_ext"), QStringLiteral("1[meV]"));
+                if (alone) {
+                    step.props.insert(QStringLiteral("cstates"), 1);
+                    step.props.insert(QStringLiteral("vstates"), 1);
+                }
+                return solve(w, QStringLiteral("std2"));
+            };
+            const StudyRun all = windowed(false), lowest = windowed(true);
+            Solution &wa = *all.solutions.front(), &wl = *lowest.solutions.front();
+            QCOMPARE(wa.snapshotCount(), 9);
+            QCOMPARE(wl.snapshotCount(), 9);
+            for (int k = 0; k < 9; ++k) {
+                wa.select(k);
+                wl.select(k);
+                const double got = global(wa, QStringLiteral("qw.alphaTE")), want = global(wl, QStringLiteral("qw.alphaTE"));
+                QVERIFY2(want > 0 && std::abs(got / want - 1) < 1e-6,
+                         qPrintable(QStringLiteral("%1 eV: %2 /m against e1-hh1's %3").arg(global(wa, QStringLiteral("qw.Ephoton")) / 1.602176634e-19).arg(got).arg(want)));
+            }
         }
     }
 
