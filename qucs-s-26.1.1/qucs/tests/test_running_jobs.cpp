@@ -45,6 +45,7 @@
 #include "claudejobswindow.h"
 #include "config.h"
 #include "extsimkernels/spicecompat.h"
+#include "fullspeed.h"
 #include "isolated_settings.h"
 #include "main.h"
 #include "misc.h"
@@ -243,6 +244,77 @@ private slots:
         QCOMPARE(w->table()->horizontalHeaderItem(ClaudeJobsWindow::StartedBy)->text(), QStringLiteral("Started by"));
         app->showJobsAction->trigger();
         QCOMPARE(ClaudeJobsWindow::existing(), w);
+    }
+
+    // macOS kept from slowing a run while no window shows (App Nap,
+    // fullspeed.h): held from the first run that begins to the last that
+    // ends, however each does; not for one that waits its turn, nor for a
+    // task of the Claude Code program's own.
+    void fullSpeedIsHeldWhileARunIsUnderWay()
+    {
+        const qucs_s::runs::FullSpeed* speed = runs()->fullSpeed();
+        QVERIFY(speed != nullptr);
+#ifdef Q_OS_MACOS
+        const bool mac = true;
+#else
+        const bool mac = false;
+#endif
+        // (macOS's activity as the runs want it.)
+        const auto is = [speed, mac](bool wanted) { return speed->wanted() == wanted && speed->held() == (mac && wanted); };
+        const auto made = [](const QString& source, Status status) {
+            Job job;
+            job.source = source;
+            job.kind = QStringLiteral("simulation");
+            job.name = QStringLiteral("made up");
+            job.status = status;
+            return job;
+        };
+        const auto to = [this](const QString& id, Status status) { registry().update(id, [status](Job& job) { job.status = status; }); };
+        QVERIFY(is(false));
+        registry().add(made(QStringLiteral("claude-code"), Status::Running));
+        QVERIFY(is(false));
+        const QString waits = registry().add(made(QStringLiteral("qucs-s"), Status::Queued));
+        QVERIFY(is(false));
+        const QString mine = registry().add(made(QStringLiteral("user"), Status::Started));
+        QVERIFY(is(true));
+        to(waits, Status::Running);
+        to(mine, Status::Finished);
+        QVERIFY(is(true));   // (the other goes on)
+        to(waits, Status::Stopping);
+        QVERIFY(is(true));   // (asked to stop, not ended)
+        to(waits, Status::Stopped);
+        QVERIFY(is(false));
+        for (const Status end : {Status::Failed, Status::Lost}) {
+            const QString id = registry().add(made(QStringLiteral("user"), Status::Running));
+            QVERIFY(is(true));
+            to(id, end);
+            QVERIFY(is(false));
+        }
+        // One taken off the list while it ran.
+        registry().add(made(QStringLiteral("user"), Status::Running));
+        QVERIFY(is(true));
+        registry().reset();
+        QVERIFY(is(false));
+        // One made while a run is under way holds from the start.
+        registry().add(made(QStringLiteral("user"), Status::Running));
+        {
+            const qucs_s::runs::FullSpeed later;
+            QVERIFY(later.wanted());
+            QCOMPARE(later.held(), mac);
+        }
+        QVERIFY(is(true));
+        registry().reset();
+
+        // A model's own solve, from its start to its Cancel.
+        MultiphysicsDoc* doc = openModel(longTransient("speed.qfem"));
+        QVERIFY(doc != nullptr);
+        QVERIFY(is(false));
+        doc->compute();
+        QTRY_VERIFY_WITH_TIMEOUT(is(true), 10000);
+        QVERIFY(doc->isBusy());
+        QVERIFY(runs()->stop(doc));
+        QTRY_VERIFY_WITH_TIMEOUT(!doc->isBusy(), 60000);
+        QTRY_VERIFY_WITH_TIMEOUT(is(false), 10000);
     }
 
     // A 2D model solving, its tab closed: asked, kept running in the

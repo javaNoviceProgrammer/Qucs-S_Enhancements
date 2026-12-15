@@ -15,6 +15,7 @@
 #include "claudejobs.h"
 #include "dialogs/simmessage.h"
 #include "extsimkernels/simulationrun.h"
+#include "fullspeed.h"
 #include "main.h"
 #include "misc.h"
 #include "multiphysics3ddoc.h"
@@ -156,6 +157,7 @@ Tracker::Tracker(QucsApp* app) : QObject(app), a_app(app)
     a_holder = new QWidget(app);
     a_holder->setObjectName(QStringLiteral("keptRunningDocuments"));
     a_holder->hide();
+    a_fullSpeed = new FullSpeed(this);
     a_poll = new QTimer(this);
     a_poll->setInterval(kPollEvery);
     connect(a_poll, &QTimer::timeout, this, &Tracker::pollNow);

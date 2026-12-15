@@ -205,7 +205,7 @@ ADD_SUBDIRECTORY( spicecomponents )
 
 SET(QUCS_SRCS
   claudejobs.cpp claudejobswindow.cpp qucscontrol_jobs.cpp
-  simulationruns.cpp qucs_runs.cpp
+  simulationruns.cpp fullspeed.cpp qucs_runs.cpp
   qucscontrol_digitizer.cpp
   element.cpp	octave_window.cpp	qucsdoc.cpp
   textdoc.cpp  markdowndoc.cpp  pythondoc.cpp  pythonassist.cpp  pythonedit.cpp  pythonrun.cpp  pythonviews.cpp  qucs_python.cpp  qucs_git.cpp  sheetdoc.cpp  spreadsheet.cpp  zipfile.cpp svgguard.cpp  zipdoc.cpp  layout.cpp  layerstyles.cpp  layoutdoc.cpp  columnwidths.cpp  rf25/rf25_model.cpp  rf25/rf25_layout.cpp  rf25/rf25_mesh.cpp  rf25/rf25_green.cpp  rf25/rf25_static.cpp  rf25/rf25_sparams.cpp  rf25/rf25_inductance.cpp  rf25/rf25_wave.cpp  rf25/rf25_box.cpp  rf25/rf25_fullwave.cpp  rf25/rf25_currents.cpp  rf25/rf25_farfield.cpp  rf25/rf25_bondwire.cpp  rf25/rf25_tdr.cpp  rf25/rf25_dense.cpp  rf25/rf25_openblas.cpp  rf25/rf25_deembed.cpp  rf25/rf25_adaptive.cpp  rf25/rf25_dielectric.cpp  rf25/rf25_edge.cpp  rf25/rf25_trl.cpp  rf25/rf25_solve.cpp  rf25/rf25_optimize.cpp  rf25/rf25_fast.cpp  rf25/rf25_kept.cpp  rf25/rf25_circuit.cpp  rf25/rf25_edb.cpp  rf25/rf25_hfss.cpp  rf25/rf25_hfss_import.cpp  rf25/rf25_export.cpp  rf25/rf25_palace.cpp  rf25/rf25_stackfile.cpp  rf25/rf25_stackdrawing.cpp  rf25doc.cpp  rf25doc_draw.cpp  rf25analysis.cpp  rf25panel.cpp  qucs_rf25.cpp  multiphysicsview.cpp  multiphysicsdoc.cpp multiphysicsoptimization.cpp  multiphysicspanel.cpp  multiphysicssettings.cpp  rf25settings.cpp  gpurendering.cpp  qucs_multiphysics.cpp  view3d.cpp  multiphysics3ddoc.cpp  multiphysics3dpanel.cpp  qucs_multiphysics3d.cpp  imagedoc.cpp  pptx.cpp  pptxdoc.cpp  docx.cpp  docxdoc.cpp  main.cpp	schematic.cpp
@@ -259,6 +259,7 @@ claudegitbar.h
 claudejobs.h
 claudejobswindow.h
 simulationruns.h
+fullspeed.h
 vamodule.h
 optimization.h
 ngoptimize.h
@@ -547,6 +548,13 @@ if(QUCS_SCRIPTING AND Qt6Qml_FOUND)
 endif()
 if(QUCS_GPU_VIEW_ON)
   list(APPEND QUCS_LINK_LIBRARIES Qt6::GuiPrivate)
+endif()
+if(APPLE)
+  # App Nap held off while a run is under way (fullspeed.cpp): the one file
+  # of Objective-C++, by its own option so that the rest needs no such
+  # language of CMake's.
+  set_property(SOURCE fullspeed.cpp APPEND PROPERTY COMPILE_OPTIONS -x objective-c++ -fno-objc-arc)
+  list(APPEND QUCS_LINK_LIBRARIES "-framework Foundation")
 endif()
 if(UNIX AND NOT APPLE)
   # forkpty() for the Terminal and Python Shell docks (processconsole.cpp)
