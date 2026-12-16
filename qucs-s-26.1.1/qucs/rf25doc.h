@@ -279,12 +279,12 @@ public:
     /// The solves still at work on their threads: the one going on, and
     /// any let go that have not yet come to their next check. A stopped
     /// solve let go ran on to its end before, beside the next.
-    int solvesAtWork() const { return a_solvesAtWork->load(); }
+    int solvesAtWork() const;
     /// How many solves this tab has begun on their threads: one joined by
     /// rf25_solve is not begun again.
     int solvesBegun() const { return a_solvesBegun; }
-    /// Waits \a ms at most for every solve's thread to end; whether they
-    /// had.
+    /// Waits \a ms at most for the thread of every solve at work now to end
+    /// (not of one begun meanwhile); whether they had.
     bool waitForSolvesToEnd(int ms);
     /// Waits for it, a solve waiting for the mesh included, \a ms at most - or
     /// until \a givenUp, where given, says so; whether it ended.
@@ -916,8 +916,9 @@ private:
     std::shared_ptr<std::atomic_bool> a_solvesHeld = std::make_shared<std::atomic_bool>(false);
     /// allowFrequencies(): held by each solve job, as that is.
     std::shared_ptr<std::atomic_int> a_frequenciesAllowed = std::make_shared<std::atomic_int>(-1);
-    /// solvesAtWork(): each solve's thread holds it and counts itself out.
-    std::shared_ptr<std::atomic_int> a_solvesAtWork = std::make_shared<std::atomic_int>(0);
+    /// solvesAtWork(): of each solve, whether its thread is over, which holds
+    /// it too and says so.
+    QList<std::shared_ptr<std::atomic_bool>> a_solvesOut;
     int a_solvesBegun = 0;
     quint64 a_stops = 0;
     bool a_showProcessed = true;

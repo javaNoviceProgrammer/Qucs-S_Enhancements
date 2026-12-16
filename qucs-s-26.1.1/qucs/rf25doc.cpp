@@ -2580,10 +2580,12 @@ void RF25Doc::solveWith(const SolveRequest& request)
     job->held = a_solvesHeld;
     job->allowed = a_frequenciesAllowed;
     a_solveJob = job;
-    ++*a_solvesAtWork;
+    a_solvesOut.removeIf([](const std::shared_ptr<std::atomic_bool>& over) { return over->load(); });
+    const auto over = std::make_shared<std::atomic_bool>(false);
+    a_solvesOut.append(over);
     ++a_solvesBegun;
-    QThread* thread = QThread::create([job, atWork = a_solvesAtWork] {
-        const auto counted = qScopeGuard([&atWork] { --*atWork; });
+    QThread* thread = QThread::create([job, over] {
+        const auto said = qScopeGuard([&over] { *over = true; });
         // Held by a test, until it lets go; and a solve let go before it
         // computes anything - overtaken by an edit's mesh, or stopped - has
         // nothing to compute.
@@ -2707,8 +2709,16 @@ bool RF25Doc::waitForSolvesToEnd(int ms)
     // (Closed meanwhile, the solves still end on their own copies: waited
     //  for as before, the model held.)
     const Held held(this);
-    waitWhile([this] { return a_solvesAtWork->load() > 0; }, ms);
-    return a_solvesAtWork->load() == 0;
+    const auto going = [those = a_solvesOut] {
+        return std::any_of(those.cbegin(), those.cend(), [](const std::shared_ptr<std::atomic_bool>& over) { return !over->load(); });
+    };
+    waitWhile(going, ms);
+    return !going();
+}
+
+int RF25Doc::solvesAtWork() const
+{
+    return int(std::count_if(a_solvesOut.cbegin(), a_solvesOut.cend(), [](const std::shared_ptr<std::atomic_bool>& over) { return !over->load(); }));
 }
 
 RF25Doc::Count RF25Doc::countNow() const

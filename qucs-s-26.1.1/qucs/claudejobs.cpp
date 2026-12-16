@@ -293,7 +293,8 @@ void Registry::update(const QString& id, const std::function<void(Job&)>& change
                       && job.background == before.background && job.name == before.name && job.detail == before.detail
                       && job.began == before.began && job.ended == before.ended && job.outputFile == before.outputFile
                       && job.stopAsked == before.stopAsked && job.conversation == before.conversation
-                      && job.whyNoPercent == before.whyNoPercent && job.document == before.document;
+                      && job.whyNoPercent == before.whyNoPercent && job.document == before.document
+                      && job.kind == before.kind;
     if (same) return;
     if (job.status == Status::Started) tickSoon();
     const bool statusChanged = job.status != before.status;

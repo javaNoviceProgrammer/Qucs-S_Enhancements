@@ -162,8 +162,9 @@ public:
     /// Calls \a then once the work going on - a build, a solve, what waits
     /// behind it - has ended (true), or \a ms have gone by (false); nothing
     /// at work, at once. No loop of its own: a tool's call answers from it.
-    /// Closed first: false, after.
-    void whenJobEnds(int ms, std::function<void(bool)> then);
+    /// Closed first: false, after. \a runningNow: what is at work now alone, not
+    /// what is asked for meanwhile.
+    void whenJobEnds(int ms, std::function<void(bool)> then, bool runningNow = false);
     /// Whether nothing is at work or waiting to be.
     bool idle() const;
     // As a 2D model's (MultiphysicsDoc): who asked waits for its own work, and
@@ -422,9 +423,9 @@ private:
     struct Waiting {
         std::function<void(bool)> then;
         QTimer* timer = nullptr;
-        quint64 number = 0;   // for that work to end; 0: for all of it
+        std::function<bool()> over;   // whether what it waits for has ended
     };
-    void wait(quint64 number, int ms, std::function<void(bool)> then);
+    void wait(std::function<bool()> over, int ms, std::function<void(bool)> then);
     std::vector<std::shared_ptr<Waiting>> a_waiting;
     /// Each call waiting for the work to end told, where it has.
     void wakeWaiting();

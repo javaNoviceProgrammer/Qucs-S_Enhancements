@@ -313,7 +313,10 @@ MultiphysicsDoc::MultiphysicsDoc(QucsApp* app, const QString& name) : QFrame(), 
             updateHighlight();
         };
         // (A process flow's in the background, shown once built.)
-        if (slowGeometry(a_model) || a_build) return requestGeometry(shown);
+        if (slowGeometry(a_model) || a_build) {
+            const quint64 number = ++a_works;
+            return requestGeometryFor(number, false, geometryAlone(number, shown));
+        }
         if (isBusy()) return;
         QString why;
         shown(buildGeometry(&why));
@@ -735,10 +738,12 @@ bool MultiphysicsDoc::load()
     // the structure shown when built.)
     if (slowGeometry(a_model)) {
         showGeometry();
-        requestGeometry([this](bool) {
+        // (Whose it is, read as the model is first looked at: nobody is told yet.)
+        a_opening = {++a_works, QucsDoc::editor()};
+        requestGeometryFor(a_opening.first, false, geometryAlone(a_opening.first, [this](bool) {
             showGeometry();
             a_view->fit();
-        });
+        }));
         return true;
     }
     QString error;
@@ -1058,20 +1063,46 @@ quint64 MultiphysicsDoc::askFor(const std::function<void(quint64)>& work)
     const quint64 number = ++a_works;
     emit workAsked(number);
     work(number);
+    workEnded(number);
     return number;
+}
+
+// Once something was begun, or refused, for \a number: no job of it, and none to
+// come, it ended there, for what was just said.
+void MultiphysicsDoc::workEnded(quint64 number)
+{
+    if (number != 0 && !worksOn(number) && !a_ends.contains(number)) keepEnd(number, a_lastError);
+}
+
+void MultiphysicsDoc::keepEnd(quint64 number, const QString& error)
+{
+    a_ends.insert(number, error);
+    while (a_ends.size() > 64) a_ends.erase(a_ends.begin());   // (the oldest: long read)
 }
 
 quint64 MultiphysicsDoc::askGeometry()
 {
     const quint64 number = ++a_works;
     emit workAsked(number);
-    requestGeometryFor(number, true, [](bool) {});
+    requestGeometryFor(number, true, geometryAlone(number, {}));
     return number;
 }
 
 void MultiphysicsDoc::requestGeometry(std::function<void(bool)> then)
 {
-    requestGeometryFor(then ? ++a_works : 0, false, std::move(then));
+    const quint64 number = then ? ++a_works : 0;
+    if (number != 0) emit workAsked(number);
+    requestGeometryFor(number, false, then ? geometryAlone(number, std::move(then)) : nullptr);
+}
+
+// What was asked for is the geometry alone: its end is that build's, not what an
+// earlier solve came to (errorOf()).
+std::function<void(bool)> MultiphysicsDoc::geometryAlone(quint64 number, std::function<void(bool)> then)
+{
+    return [this, number, then = std::move(then)](bool built) {
+        keepEnd(number, built ? QString() : a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError());
+        if (then) then(built);
+    };
 }
 
 void MultiphysicsDoc::requestGeometryFor(quint64 number, bool work, std::function<void(bool)> then)
@@ -1221,7 +1252,7 @@ void MultiphysicsDoc::jobFinished()
         say(job->error, true);
     }
     if (job->done) job->done(*job);
-    a_endedWork = {job->number, a_lastError};
+    keepEnd(job->number, a_lastError);
     // (The model's geometry changed while it worked: built now.)
     if (a_geometryStale && !a_build) a_geometryTimer->start();
     updateState();
@@ -1230,9 +1261,10 @@ void MultiphysicsDoc::jobFinished()
     // (What was asked for with it: begun once those waiting for it have read
     //  what it came to.)
     while (self && !a_closed && !a_job && !a_afterJob.empty()) {
-        const std::function<void()> next = a_afterJob.front().second;
+        const auto [number, next] = a_afterJob.front();
         a_afterJob.erase(a_afterJob.begin());
         next();
+        if (self) workEnded(number);
     }
 }
 
@@ -1366,14 +1398,25 @@ void MultiphysicsDoc::buildFinished()
     if (!job) return;
     job->ended = true;
     job->thread->deleteLater();
+    // (What was asked for before a stop went with it, the model changed since or
+    //  not. What was asked for after it waits for a build of its own: it was
+    //  dropped with the rest.)
+    const auto kept = std::stable_partition(a_afterBuild.begin(), a_afterBuild.end(), [](const Awaiting& a) { return a.stopped; });
+    const std::vector<Awaiting> stopped(std::make_move_iterator(a_afterBuild.begin()), std::make_move_iterator(kept));
+    a_afterBuild.erase(a_afterBuild.begin(), kept);
+    const auto tell = [this](const std::vector<Awaiting>& those, bool built) {
+        for (const Awaiting& a : those) {
+            a.then(built);
+            workEnded(a.number);
+        }
+    };
     if (job->whole) {
         if (job->superseded) {
             // (For a newer model: built for it, what waits waiting on.)
             a_buildWanted = true;
         } else if (job->cancel) {
-            say(tr("The geometry's build was cancelled: Build Geometry builds it, as does a change of the model."), true);
-            for (const Awaiting& a : std::exchange(a_afterBuild, {})) a.then(false);
-            a_buildWanted = false;
+            say(a_buildWanted ? tr("The geometry's build was cancelled; it is built again for what was asked for since.")
+                              : tr("The geometry's build was cancelled: Build Geometry builds it, as does a change of the model."), true);
         } else {
             QString why;
             a_builtRevision = job->geometryRevision;
@@ -1383,12 +1426,13 @@ void MultiphysicsDoc::buildFinished()
                 a_geometryStale = true;
                 a_buildWanted = true;
             } else {
-                for (const Awaiting& a : std::exchange(a_afterBuild, {})) a.then(ok);
+                tell(std::exchange(a_afterBuild, {}), ok);
             }
         }
     } else if (job->done) {
         job->done(*job);
     }
+    tell(stopped, false);
     // What was asked meanwhile: the geometry, else a step shown.
     if (a_closed) {
     } else if (!a_build && a_buildWanted) {
@@ -2329,7 +2373,7 @@ void MultiphysicsDoc::whenWorkEnds(quint64 number, int ms, std::function<void(bo
 
 QString MultiphysicsDoc::errorOf(quint64 number) const
 {
-    return a_endedWork.first == number ? a_endedWork.second : a_lastError;
+    return a_ends.value(number);
 }
 
 bool MultiphysicsDoc::stopWork(quint64 number, bool forAll)
@@ -2459,6 +2503,7 @@ void MultiphysicsDoc::cancelBuild()
     a_build->superseded = false;
     a_geometryTimer->stop();
     a_buildWanted = false;
+    for (Awaiting& a : a_afterBuild) a.stopped = true;
     say(tr("Cancelling…"));
 }
 

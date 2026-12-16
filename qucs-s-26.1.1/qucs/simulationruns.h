@@ -187,6 +187,7 @@ private:
     Run* runOf(const QObject* document);
     const Run* runOf(const QObject* document) const;
     void begin(QucsDoc* doc, const Activity& now);
+    QString nameOf(const Run& run) const;
     void list(Run& run);
     void end(QObject* document, int status, const QString& outcome, int percent = -1);
     void endModelRun(Run& run, QucsDoc* doc);

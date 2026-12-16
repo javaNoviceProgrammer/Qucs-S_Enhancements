@@ -24,6 +24,7 @@
 
 #include <QDateTime>
 #include <QFrame>
+#include <QMap>
 #include <QPointer>
 
 #include <atomic>
@@ -249,6 +250,9 @@ public:
     /// The number of what is at work now: the job's, or the first that the
     /// geometry being built is for (0: nothing that was asked for).
     quint64 workNumber() const;
+    /// The geometry built to be shown as the model opened: its number, and who
+    /// opened it (QucsDoc::editor()). 0: none.
+    std::pair<quint64, quint64> opening() const { return a_opening; }
     /// As whenJobEnds(), for \a number alone (one ended already: at once).
     void whenWorkEnds(quint64 number, int ms, std::function<void(bool ended)> then);
     /// Stops \a number alone: at work, it is asked to stop, and true - its end
@@ -256,8 +260,8 @@ public:
     /// on, others asked for. \a forAll: one at work is stopped though others
     /// wait for it too (the geometry they were all built on).
     bool stopWork(quint64 number, bool forAll = false);
-    /// Why \a number, the last to end, or the one before what began as it
-    /// ended, failed (empty: it did not).
+    /// Why \a number failed (empty: it did not, or has not ended): its own end,
+    /// whatever ended before it or since.
     QString errorOf(quint64 number) const;
     /// The job at work, how far: "61 % - Vc = -9.5 V (point 21 of 34):
     /// Solving Stationary - collector at -9.31 V of -9.5 V (step 412,
@@ -451,6 +455,9 @@ private:
     void startJob(quint64 number, const QString& what, std::function<void(Job&)> work, std::function<void(Job&)> done);
     quint64 askFor(const std::function<void(quint64)>& work);
     void requestGeometryFor(quint64 number, bool work, std::function<void(bool)> then);
+    void workEnded(quint64 number);
+    void keepEnd(quint64 number, const QString& error);
+    std::function<void(bool)> geometryAlone(quint64 number, std::function<void(bool)> then);
     void buildMeshAs(quint64 number);
     void computeAs(quint64 number, const QString& study);
     void optimizeAs(quint64 number, const QString& tag);
@@ -511,12 +518,14 @@ private:
         quint64 number = 0;
         bool work = false;   // asked for; else the geometry to be shown alone
         std::function<void(bool)> then;
+        bool stopped = false;   // goes with the build under way, which was stopped
     };
     std::vector<Awaiting> a_afterBuild;
     // Asked for with another, for one geometry: begun as the one before ends.
     std::vector<std::pair<quint64, std::function<void()>>> a_afterJob;
     quint64 a_works = 0;      // the last number given
-    std::pair<quint64, QString> a_endedWork;   // the last job's, and its error
+    std::pair<quint64, quint64> a_opening{0, 0};
+    QMap<quint64, QString> a_ends;   // how each ended, by its number: its error, or none
     bool a_buildWanted = false;
     QString a_stepWanted;
     bool a_stepWantedFocused = false;
