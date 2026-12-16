@@ -1996,6 +1996,7 @@ void QucsControl::femBuild(const QJsonObject& args, const Done& given)
         stopped(stop);
         given(r);
     };
+    runBegins(running());
     femGeometryThen(doc, deadline, timeout, true, [this, d, args, done, deadline, timeout](const QString& stopped) {
         if (!stopped.isEmpty()) return done(errorResult(stopped));
         if (!d) return done(errorResult(tr("The model was closed.")));
@@ -4181,6 +4182,7 @@ void QucsControl::fem3Build(Multiphysics3DDoc* doc, const QJsonObject& args, con
         given(r);
     };
     const qsizetype before = doc->messages().size();
+    runBegins(running());
     if (mesh) doc->buildMesh();
     else if (doc->geometryStale()) doc->requestGeometry();
     doc->whenJobEnds(timeout * 1000, [d, done, mesh, most, timeout, before](bool ended) {
@@ -4261,11 +4263,17 @@ void QucsControl::fem3Solve(Multiphysics3DDoc* doc, const QJsonObject& args, con
         *begun = 1;
         runBegins(call);
         const qsizetype before = d->messages().size();
+        const quint64 stops = d->stops();
         d->compute(study, solver, force);
-        d->whenJobEnds(timeout * 1000, [this, d, timeout, args, done, before](bool ended) {
+        d->whenJobEnds(timeout * 1000, [this, d, timeout, args, done, before, stops](bool ended) {
             if (!d) return done(errorResult(tr("The model was closed.")));
             if (!ended)
                 return done(errorResult(tr("Still solving after %1 s, %2: it goes on (fem_describe says how far; fem_stop stops it).").arg(timeout).arg(d->jobProgress())));
+            // (Stopped in its tab, or by another call: nothing of it is kept, and
+            // the solution there is, an earlier solve's - of another study, it may
+            // be -, is not its answer.)
+            if (d->stops() != stops)
+                return done(errorResult(tr("%1's solve was stopped before it ended: there is nothing of it to answer (fem_solve again solves it).").arg(titleOf(d))));
             // (Why not, as the tab said it - before the solution there is,
             // which may be an earlier solve's: one refused past the memory
             // limit leaves it.)

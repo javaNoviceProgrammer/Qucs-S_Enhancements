@@ -111,6 +111,15 @@ class TestRunningJobs : public QObject
         text.replace("range(0, 2[s], 60[s])", "range(0, 0.5[s], 100000[s])");
         return write(name, text);
     }
+    // A 2D model's sweep of many points, each solved in a moment.
+    QString longSweep(const QString& name)
+    {
+        QFile example(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/microstrip_sweep.qfem"));
+        if (!example.open(QIODevice::ReadOnly)) return {};
+        QByteArray text = example.readAll();
+        text.replace("range(1, 0.5, 5)", "range(1, 0.002, 5)");
+        return write(name, text);
+    }
     MultiphysicsDoc* openModel(const QString& file)
     {
         if (!app->gotoPage(file)) return nullptr;
@@ -159,6 +168,14 @@ class TestRunningJobs : public QObject
         if (!app->gotoPage(write(name, m->toJson()))) return nullptr;
         auto* doc = qobject_cast<RF25Doc*>(app->DocumentTab->currentWidget());
         return doc != nullptr && doc->waitForLayout(120000) && doc->waitForPrepared(120000) ? doc : nullptr;
+    }
+    // Of a permittivity below zero: no solve of it ends with a solution.
+    static void unsolvable(qucs_s::rf25::Model& m)
+    {
+        for (qucs_s::rf25::Node& n : m.root.children)
+            if (n.type == QLatin1String("rf_parameters"))
+                n.props.insert(QStringLiteral("rows"), QJsonArray{QJsonArray{"h", "100[um]", ""}, QJsonArray{"er", "-1", ""},
+                                                                  QJsonArray{"w", "60[um]", ""}, QJsonArray{"L", "1000[um]", ""}});
     }
     // Solved at 1 GHz up to 90 um of width and at 2 GHz past it, and read by its
     // sweep at 1 GHz: a point past 90 um solves, and cannot be read.
@@ -1159,7 +1176,7 @@ private slots:
     void anRf25AnalysisFailsAsItsResultSays_data()
     {
         QTest::addColumn<QString>("type");
-        QTest::addColumn<bool>("unsolvable");
+        QTest::addColumn<bool>("solvesNone");
         QTest::addColumn<QString>("says");
         QTest::newRow("a sweep that solves nothing") << QStringLiteral("rf_sweep") << true << QStringLiteral("0 of 2");
         QTest::newRow("a sweep with a point it cannot read")
@@ -1169,14 +1186,11 @@ private slots:
     void anRf25AnalysisFailsAsItsResultSays()
     {
         QFETCH(QString, type);
-        QFETCH(bool, unsolvable);
+        QFETCH(bool, solvesNone);
         QFETCH(QString, says);
         RF25Doc* doc = openAnalysed("fails.qrf25", QStringLiteral("60[um], 100[um]"), QStringLiteral("Z0"), [&](qucs_s::rf25::Model& m) {
-            if (!unsolvable) unreadPast90um(m);
-            for (qucs_s::rf25::Node& n : m.root.children)
-                if (unsolvable && n.type == QLatin1String("rf_parameters"))
-                    n.props.insert(QStringLiteral("rows"), QJsonArray{QJsonArray{"h", "100[um]", ""}, QJsonArray{"er", "-1", ""},
-                                                                      QJsonArray{"w", "60[um]", ""}, QJsonArray{"L", "1000[um]", ""}});
+            if (!solvesNone) unreadPast90um(m);
+            if (solvesNone) unsolvable(m);
             for (qucs_s::rf25::Node& n : m.root.child(QStringLiteral("rf_analyses"))->children)
                 if (n.type == QLatin1String("rf_optimization")) {
                     n.props.insert(QStringLiteral("method"), QStringLiteral("nm"));
@@ -1195,7 +1209,7 @@ private slots:
         runs()->pollNow();
         QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1 && going() == 0, 600000);
         QVERIFY(failed("the user's"));
-        if (type == QLatin1String("rf_sweep")) QCOMPARE(doc->sweepResult().solved, unsolvable ? 0 : 1);
+        if (type == QLatin1String("rf_sweep")) QCOMPARE(doc->sweepResult().solved, solvesNone ? 0 : 1);
         const QString tool = type == QLatin1String("rf_sweep") ? QStringLiteral("rf25_sweep") : QStringLiteral("rf25_optimize");
         registry().reset();
         std::optional<QJsonObject> answer;
@@ -1370,6 +1384,8 @@ private slots:
         QVERIFY(users());
         QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 2 && going() == 1, 10000);
         QCOMPARE(int(registry().job(id)->status), int(end == QLatin1String("by itself") ? Status::Finished : Status::Stopped));
+        // (Claude's sweep over, what it said last is its own, not the solve's.)
+        if (claudeSweeps) QVERIFY2(!registry().job(id)->said.contains(QStringLiteral("Solving")), qPrintable(registry().job(id)->said));
         const auto theirs = userJobOf(doc->getDocName());
         QVERIFY(theirs.has_value() && theirs->id != id);
         QCOMPARE(theirs->kind, claudeSweeps ? QStringLiteral("solve") : QStringLiteral("sweep"));
@@ -1414,9 +1430,297 @@ private slots:
         QVERIFY(stopped);
         const QString said = answer->value("content").toArray().first().toObject().value("text").toString();
         QVERIFY2(answer->value("isError").toBool() && said.contains(QStringLiteral("was stopped")), qPrintable(said.left(300)));
-        if (tool == QLatin1String("rf25_inductance")) return;   // (no job of its own in a moment)
         QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
         QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Stopped));
+    }
+
+    // A 2D or 3D model's run stopped in its tab while a tool of Claude's waits
+    // for it: the job is stopped - not failed, nor finished with what there was -,
+    // and nothing of an earlier solve, of the same study or of another, is the
+    // answer. (A 3D solve's was the earlier solution.)
+    void aModelsRunStoppedUnderItsCall_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QJsonObject>("more");
+        QTest::addColumn<QString>("says");   // (the error's; none: an answer with what there was)
+        QTest::newRow("2D solve") << QStringLiteral("2d") << QStringLiteral("fem_solve") << QJsonObject() << QStringLiteral("cancelled");
+        QTest::newRow("2D sweep") << QStringLiteral("sweep") << QStringLiteral("fem_solve") << QJsonObject() << QString();
+        QTest::newRow("2D mesh") << QStringLiteral("2d") << QStringLiteral("fem_build") << QJsonObject{{"what", "mesh"}} << QStringLiteral("cancelled");
+        QTest::newRow("2D convergence, uniform")
+            << QStringLiteral("2d") << QStringLiteral("fem_converge") << QJsonObject{{"values", QJsonArray{"ht.Tmax"}}} << QStringLiteral("cancelled");
+        QTest::newRow("2D convergence, adaptive")
+            << QStringLiteral("sweep") << QStringLiteral("fem_converge") << QJsonObject{{"method", "adaptive"}, {"values", QJsonArray{"es.C11"}}} << QString();
+        QTest::newRow("3D solve") << QStringLiteral("3d") << QStringLiteral("fem_solve") << QJsonObject() << QStringLiteral("was stopped");
+        QTest::newRow("3D, its second study")
+            << QStringLiteral("3d") << QStringLiteral("fem_solve") << QJsonObject{{"study", "second"}} << QStringLiteral("was stopped");
+        QTest::newRow("3D mesh") << QStringLiteral("3d") << QStringLiteral("fem_build") << QJsonObject{{"what", "mesh"}} << QStringLiteral("not made");
+    }
+    void aModelsRunStoppedUnderItsCall()
+    {
+        QFETCH(QString, file);
+        QFETCH(QString, tool);
+        QFETCH(QJsonObject, more);
+        QFETCH(QString, says);
+        QString path;
+        std::optional<QJsonObject> answer;
+        const bool three = file == QLatin1String("3d");
+        if (three) {
+            QFile example(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics3d/chip_heater.qfem3d"));
+            QVERIFY(example.open(QIODevice::ReadOnly));
+            QJsonObject model = QJsonDocument::fromJson(example.readAll()).object();
+            QJsonArray studies = model.value("studies").toArray();
+            QJsonObject second = studies.first().toObject();
+            second.insert("tag", "second");
+            second.insert("label", "Study 2");
+            studies.append(second);
+            model.insert("studies", studies);
+            path = write("stopped.qfem3d", QJsonDocument(model).toJson());
+        } else if (file == QLatin1String("sweep")) {
+            path = longSweep("stopped_sweep.qfem");
+        } else {
+            path = longTransient("stopped.qfem");
+        }
+        QVERIFY(app->gotoPage(path));
+        QWidget* const tab = app->DocumentTab->currentWidget();
+        auto* model = qobject_cast<MultiphysicsDoc*>(tab);
+        auto* model3 = qobject_cast<Multiphysics3DDoc*>(tab);
+        QVERIFY(three ? model3 != nullptr : model != nullptr);
+        // Solved before, the 3D one: that solution stays the tab's. (Not for its
+        // mesh, which that solve would have made.)
+        if (three) QVERIFY(model3->waitForIdle(60000));
+        if (three && tool == QLatin1String("fem_solve")) {
+            claude("fem_solve", {{"path", path}}, &answer);
+            QVERIFY2(!answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+        }
+        const auto kept = three ? model3->solution() : nullptr;
+        if (!three) QVERIFY(model->waitForJob(60000));
+        runs()->pollNow();
+        registry().reset();
+
+        more.insert("path", path);
+        more.insert("timeout", 300);
+        bool stopped = false;
+        answer.reset();
+        app->findChild<QucsControl*>()->callToolFor(7, tool, more, [&answer](const QJsonObject& r) { answer = r; });
+        const auto stop = [&] {
+            stopped = true;
+            if (three) model3->cancel();
+            else model->cancelJob();
+        };
+        if (says.isEmpty()) {   // (a sweep's, once some of its points are solved)
+            QTRY_VERIFY_WITH_TIMEOUT(answer.has_value() || model->jobFraction() > 0.02, 60000);
+            QVERIFY(!answer.has_value());
+            stop();
+        } else if (three ? model3->isBusy() : model->isBusy()) {
+            stop();
+        }
+        QVERIFY(stopped);
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        const QString said = answer->value("content").toArray().first().toObject().value("text").toString();
+        QCOMPARE(answer->value("isError").toBool(), !says.isEmpty());
+        QVERIFY2(said.contains(says), qPrintable(said.left(400)));
+        if (three) QVERIFY(model3->solution() == kept);
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(registry().count(), 1);
+        const Job job = registry().jobs().first();
+        QCOMPARE(int(job.status), int(Status::Stopped));
+        QVERIFY(job.percent < 100);
+
+        // Not stopped, the next one ends as it ends: the stop was that one's.
+        if (!three) return;
+        registry().reset();
+        claude(tool, more, &answer);
+        QVERIFY2(!answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Finished));
+    }
+
+    // A batch stopped at a 2D sweep, which keeps its points: stopped, as it was.
+    void aBatchStoppedAtASweep()
+    {
+        const QString file = longSweep("batch_sweep.qfem");
+        MultiphysicsDoc* model = openModel(file);
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        registry().reset();
+        const auto [outer, arguments] = asWithin(QStringLiteral("batch"), QStringLiteral("fem_solve"), {{"path", file}, {"timeout", 300}});
+        std::optional<QJsonObject> answer;
+        app->findChild<QucsControl*>()->callToolFor(7, outer, arguments, [&answer](const QJsonObject& r) { answer = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(model->jobFraction() > 0.02 && registry().count() == 1 && registry().jobs().first().canStop, 60000);
+        QVERIFY(registry().stop(registry().jobs().first().id));
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value() && going() == 0, 60000);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Stopped));
+    }
+
+    // An adaptive convergence check past its call goes on as its job: stopped in
+    // its tab, it was stopped. (It was listed as failed while it went on.)
+    void aConvergenceCheckGoesOnPastItsCall()
+    {
+        const QString file = longSweep("check.qfem");
+        MultiphysicsDoc* model = openModel(file);
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        registry().reset();
+        std::optional<QJsonObject> answer;
+        claude("fem_converge", {{"path", file}, {"method", "adaptive"}, {"values", QJsonArray{"es.C11"}}, {"tolerance", 1e-7},
+                                {"max_meshes", 40}, {"max_unknowns", 5e6}, {"timeout", 1}}, &answer);
+        QVERIFY2(answer->value("isError").toBool() && model->isBusy(), QJsonDocument(*answer).toJson().left(600).constData());
+        runs()->pollNow();
+        QTest::qWait(600);
+        QCOMPARE(registry().count(), 1);
+        const QString id = registry().jobs().first().id;
+        QVERIFY(!isOver(registry().job(id)->status) && atFullSpeed());
+        model->cancelJob();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().job(id)->status), int(Status::Stopped));
+    }
+
+    // One that ends while a run goes on that is not its own - the user's, beside
+    // which it is refused; a solve of the uniform method's that takes too long,
+    // past which it checks no more -: failed, that run a job by itself.
+    void aConvergenceCheckEndsBesideARun()
+    {
+        const QString file = longTransient("beside.qfem");
+        MultiphysicsDoc* model = openModel(file);
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        registry().reset();
+        std::optional<QJsonObject> answer;
+        for (const bool users : {true, false}) {
+            if (users) model->compute();
+            claude("fem_converge", {{"path", file}, {"method", users ? "adaptive" : "uniform"}, {"values", QJsonArray{"ht.Tmax"}}, {"timeout", 2}}, &answer);
+            QVERIFY(answer->value("isError").toBool() && model->isBusy());
+            runs()->pollNow();
+            QTest::qWait(600);
+            QCOMPARE(registry().count(), 2);
+            QCOMPARE(going(), 1);
+            int failed = 0;
+            for (const Job& job : registry().jobs()) {
+                if (isOver(job.status)) {
+                    QCOMPARE(job.tool, QStringLiteral("fem_converge"));
+                    QCOMPARE(int(job.status), int(Status::Failed));
+                    ++failed;
+                } else {
+                    QCOMPARE(startedBy(job), users ? QStringLiteral("user") : QStringLiteral("claude"));
+                }
+            }
+            QCOMPARE(failed, 1);
+            model->cancelJob();
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 0 && !model->isBusy(), 60000);
+            runs()->pollNow();
+            registry().reset();
+        }
+    }
+
+    // One that fails past its call: failed, and why. (Its mesh fine enough for
+    // its first solve to outlast the call; its value is of no result.)
+    void aConvergenceCheckFailsPastItsCall()
+    {
+        QFile example(longSweep("fails_late.qfem"));
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QJsonObject o = QJsonDocument::fromJson(example.readAll()).object();
+        example.close();
+        QJsonArray components = o.value("components").toArray();
+        QJsonObject component = components.first().toObject();
+        component.insert("mesh", QJsonObject{{"size", "normal"}, {"custom", true}, {"hmax", "0.1[mm]"}});
+        components[0] = component;
+        o.insert("components", components);
+        const QString file = write("fails_late.qfem", QJsonDocument(o).toJson());
+        MultiphysicsDoc* model = openModel(file);
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        registry().reset();
+        std::optional<QJsonObject> answer;
+        claude("fem_converge", {{"path", file}, {"method", "adaptive"}, {"values", QJsonArray{"es.nothing"}}, {"timeout", 1}}, &answer);
+        QVERIFY2(answer->value("isError").toBool() && model->isBusy(), QJsonDocument(*answer).toJson().left(600).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 120000);
+        QCOMPARE(registry().count(), 1);
+        const Job job = registry().jobs().first();
+        QCOMPARE(int(job.status), int(Status::Failed));
+        QVERIFY2(job.outcome.contains(QStringLiteral("es.nothing")), qPrintable(job.outcome));
+    }
+
+    // A solve that fails in a model whose solve before was stopped: failed.
+    void aSolveThatFailsAfterAStoppedOne()
+    {
+        RF25Doc* doc = openAnalysed("unsolvable.qrf25");
+        QVERIFY(doc != nullptr);
+        doc->holdSolves(true);
+        doc->solve();
+        QTRY_VERIFY_WITH_TIMEOUT(doc->isSolving(), 10000);
+        doc->stopSolving();
+        doc->holdSolves(false);
+        QVERIFY(doc->waitForSolved(60000) && doc->stops() > 0);
+        qucs_s::rf25::Model m = doc->model();
+        unsolvable(m);
+        doc->setModel(m, QStringLiteral("Not to be solved"));
+        runs()->pollNow();
+        registry().reset();
+        std::optional<QJsonObject> answer;
+        claude("rf25_solve", {{"path", doc->getDocName()}, {"timeout", 300}}, &answer);
+        QVERIFY2(answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Failed));
+    }
+
+    // rf25_sweep and rf25_optimize stopped while the model's layout is still
+    // read: nothing is run.
+    void aSweepStoppedBeforeItBegan()
+    {
+        RF25Doc* doc = openAnalysed("early.qrf25");
+        QVERIFY(doc != nullptr);
+        const QString file = doc->getDocName();
+        closeTabOf(app->documentWidget(doc));
+        QucsControl* control = app->findChild<QucsControl*>();
+        for (const QString& tool : {QStringLiteral("rf25_sweep"), QStringLiteral("rf25_optimize")}) {
+            registry().reset();
+            bool early = false;
+            QTimer::singleShot(0, this, [&] {
+                auto* opened = dynamic_cast<RF25Doc*>(app->findDoc(file));
+                early = opened != nullptr && opened->analysesBegun() == 0;
+                control->cancelCall(7, tool);
+            });
+            std::optional<QJsonObject> answer;
+            claude(tool, {{"path", file}, {"timeout", 5}}, &answer);
+            QVERIFY(early);
+            QVERIFY2(answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+            auto* opened = dynamic_cast<RF25Doc*>(app->findDoc(file));
+            QVERIFY(opened != nullptr);
+            QCOMPARE(opened->analysesBegun(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+            QCOMPARE(int(registry().jobs().first().status), int(Status::Stopped));
+            closeTabOf(app->documentWidget(opened));
+        }
+    }
+
+    // rf25_inductance is the solve it waits for: one job past two seconds too,
+    // with its Stop, which it says. (It was two: the tool, without one, and the
+    // solve.)
+    void anInductanceIsOneJob()
+    {
+        RF25Doc* doc = openAnalysed("loop.qrf25");
+        QVERIFY(doc != nullptr);
+        registry().reset();
+        doc->holdSolves(true);
+        bool stopped = false;
+        int most = 0;
+        std::optional<QJsonObject> answer;
+        QElapsedTimer since;
+        since.start();
+        claude("rf25_inductance", {{"path", doc->getDocName()}, {"timeout", 300}}, &answer, [&] {
+            most = std::max(most, int(registry().count()));
+            if (stopped || since.elapsed() < 3000 || !registry().jobs().first().canStop) return;
+            stopped = registry().stop(registry().jobs().first().id);
+        });
+        QVERIFY(stopped);
+        QVERIFY(since.elapsed() < 60000);
+        doc->holdSolves(false);
+        QCOMPARE(most, 1);
+        QVERIFY2(QJsonDocument(*answer).toJson().contains("was stopped"), QJsonDocument(*answer).toJson().left(400).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(registry().jobs().first().kind, QStringLiteral("solve"));
         QCOMPARE(int(registry().jobs().first().status), int(Status::Stopped));
     }
 
@@ -1489,6 +1793,8 @@ private slots:
         QTest::addColumn<bool>("users");
         QTest::newRow("RF 2.5D, Claude's") << QStringLiteral("rf25_solve") << false;
         QTest::newRow("RF 2.5D, the user's") << QStringLiteral("rf25_solve") << true;
+        QTest::newRow("RF 2.5D's inductance, Claude's") << QStringLiteral("rf25_inductance") << false;
+        QTest::newRow("RF 2.5D's inductance, the user's") << QStringLiteral("rf25_inductance") << true;
         QTest::newRow("2D, Claude's") << QStringLiteral("fem_solve") << false;
         QTest::newRow("2D, the user's") << QStringLiteral("fem_solve") << true;
     }
@@ -1499,7 +1805,7 @@ private slots:
         QString file;
         RF25Doc* rf = nullptr;
         MultiphysicsDoc* model = nullptr;
-        if (tool == QLatin1String("rf25_solve")) {
+        if (tool.startsWith(QLatin1String("rf25_"))) {
             rf = openAnalysed("twice.qrf25");
             QVERIFY(rf != nullptr);
             rf->holdSolves(true);

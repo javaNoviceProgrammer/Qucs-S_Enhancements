@@ -1296,6 +1296,15 @@ QJsonObject QucsControl::rf25Inductance(const QJsonObject& args)
     const QString heldName = QFileInfo(model->getDocName()).fileName();
 
     const int timeout = waitsFor(QStringLiteral("rf25_inductance"), args);
+    // Cancelled while it waits, as rf25_solve: its solve stopped, or not begun.
+    QPointer<RF25Doc> solving(model);
+    const auto cancelled = std::make_shared<bool>(false);
+    const auto startedHere = std::make_shared<bool>(false);
+    const int stop = stoppable(running(), [solving, cancelled, startedHere] {
+        *cancelled = true;
+        if (solving && *startedHere) solving->stopSolving();
+    });
+    const auto over = qScopeGuard([this, stop] { stopped(stop); });
     // A frequency of its own is only for Q, and L and R do not move with
     // it here, so it is taken afterwards rather than by editing the
     // model's own study - a tool that is asked a question should not
@@ -1330,7 +1339,12 @@ QJsonObject QucsControl::rf25Inductance(const QJsonObject& args)
         return errorResult(tr("%1 is solving already, full-wave (%2): rf25_inductance's loop is of a quasi-static solve "
                               "- ask again once that one has ended, or after rf25_stop.")
                                .arg(QFileInfo(model->getDocName()).fileName(), model->solvingSaid()));
-    if (!model->isSolving()) model->solveWith(quasiStatic);
+    if (*cancelled) return errorResult(tr("Cancelled by the client before it was solved."));
+    if (!model->isSolving()) {
+        *startedHere = true;
+        runBegins(running());
+        model->solveWith(quasiStatic);
+    }
     const quint64 stops = model->stops();
     const bool solved = model->waitForSolved(timeout * 1000);
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
