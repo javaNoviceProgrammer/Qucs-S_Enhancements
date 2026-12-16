@@ -1565,21 +1565,30 @@ private slots:
     }
 
     // A call cancelled that waits on a solve it did not begin - the user's, or an
-    // earlier call's -: that solve goes on.
+    // earlier call's -: it ends at once, and that solve goes on. (It waited out
+    // its time, in a batch or a script with every other call behind it.)
     void aCancelledCallLeavesTheSolveItJoined_data()
     {
         QTest::addColumn<QString>("tool");
         QTest::addColumn<bool>("users");
-        QTest::newRow("rf25_solve, the user's") << QStringLiteral("rf25_solve") << true;
-        QTest::newRow("rf25_solve, Claude's") << QStringLiteral("rf25_solve") << false;
-        QTest::newRow("rf25_converge, Claude's") << QStringLiteral("rf25_converge") << false;
-        QTest::newRow("rf25_inductance, the user's") << QStringLiteral("rf25_inductance") << true;
-        QTest::newRow("rf25_inductance, Claude's") << QStringLiteral("rf25_inductance") << false;
+        QTest::addColumn<QString>("within");
+        for (const char* within : {"", "batch", "run_script"}) {
+            const auto row = [within](const char* tool, bool users) {
+                QTest::addRow("%s, %s%s%s", tool, users ? "the user's" : "Claude's", *within ? ", in a " : "", within)
+                    << QString(tool) << users << QString(within);
+            };
+            row("rf25_solve", true);
+            row("rf25_solve", false);
+            row("rf25_converge", false);   // (the tab begins no such check)
+            row("rf25_inductance", true);
+            row("rf25_inductance", false);
+        }
     }
     void aCancelledCallLeavesTheSolveItJoined()
     {
         QFETCH(QString, tool);
         QFETCH(bool, users);
+        QFETCH(QString, within);
         RF25Doc* doc = openAnalysed("joined.qrf25");
         QVERIFY(doc != nullptr);
         doc->holdSolves(true);
@@ -1589,18 +1598,24 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(doc->isSolving() && registry().count() == 1, 10000);
         const QString id = registry().jobs().first().id;
         const quint64 stops = doc->stops();
-        bool cancelled = false;
+        QElapsedTimer since;
         int looks = 0;
-        claude(tool, {{"path", doc->getDocName()}, {"timeout", 3}}, &answer, [&] {
+        const auto [outer, arguments] = asWithin(within, tool, {{"path", doc->getDocName()}, {"timeout", 120}});
+        claude(outer, arguments, &answer, [&, outer = outer] {
             if (++looks != 10) return;
-            cancelled = true;
-            app->findChild<QucsControl*>()->cancelCall(7, tool);
+            since.start();
+            app->findChild<QucsControl*>()->cancelCall(7, outer);
         });
-        QVERIFY(cancelled);
+        QVERIFY(since.isValid());
+        QVERIFY2(since.elapsed() < 60000, "the call waited out its time");
+        QVERIFY(answer->value("isError").toBool());
+        // (A script is stopped there: what its call answered is not its answer.)
+        const QByteArray said = QJsonDocument(*answer).toJson();
+        if (within != QLatin1String("run_script")) QVERIFY2(said.contains("which it had not begun, goes on"), said.left(600).constData());
         runs()->pollNow();
         QVERIFY(doc->isSolving());
         QCOMPARE(doc->stops(), stops);
-        QCOMPARE(registry().count(), 1);
+        QCOMPARE(going(), 1);
         QVERIFY(!isOver(registry().job(id)->status) && atFullSpeed());
         QVERIFY(registry().stop(id));
         QTRY_VERIFY_WITH_TIMEOUT(going() == 0 && !doc->isSolving(), 60000);

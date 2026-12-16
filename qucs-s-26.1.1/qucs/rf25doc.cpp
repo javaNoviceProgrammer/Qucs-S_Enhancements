@@ -2994,10 +2994,10 @@ void RF25Doc::keepSolution()
         a_keptSaid = tr("The solution could not be kept beside the model: %1").arg(error);
 }
 
-bool RF25Doc::waitForSolved(int ms)
+bool RF25Doc::waitForSolved(int ms, const std::function<bool()>& givenUp)
 {
     const Held held(this);
-    waitWhile([this] { return (a_solveJob || a_solveWhenPrepared) && !a_closed; }, ms);
+    waitWhile([this, &givenUp] { return (a_solveJob || a_solveWhenPrepared) && !a_closed && !(givenUp && givenUp()); }, ms);
     return !a_solveJob && !a_solveWhenPrepared;
 }
 
