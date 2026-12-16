@@ -206,7 +206,7 @@ void QucsControl::femConvergeAdaptive(MultiphysicsDoc* doc, const QJsonObject& a
         given(r);
     };
     const quint64 caller = a_callers.isEmpty() ? 0 : a_callers.last();
-    const auto run = [this, d, tag, props, timeout, done, begun, keepAfter, caller] {
+    const auto run = [this, call = running(), d, tag, props, timeout, done, begun, keepAfter, caller] {
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         // The check run with the call's settings over its own (made of them where
@@ -216,6 +216,7 @@ void QucsControl::femConvergeAdaptive(MultiphysicsDoc* doc, const QJsonObject& a
         const bool create = existing == nullptr;
         const QString check = existing ? existing->tag : QString();
         *begun = 1;
+        runBegins(call);
         d->converge(check, props, create);
         if (!d->isBusy()) return done(errorResult(d->convergenceError().isEmpty() ? d->lastError() : d->convergenceError()));
         d->whenJobEnds(timeout * 1000, [this, d, timeout, done, keepAfter, caller](bool ended) {

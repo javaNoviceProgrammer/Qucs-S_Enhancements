@@ -597,7 +597,7 @@ bool Tracker::stopping(const Run& run) const
 // A run that was the job of a call of Claude's, where that call is over and
 // the run goes on - a batch or a script whose solve or simulation took longer
 // than it waited, or that was stopped beside a run not its own -: listed by
-// itself from here, or as the call's that waits on it now.
+// itself from here.
 void Tracker::outliveItsCall(Run& run)
 {
     const auto job = jobs::Registry::instance().job(run.job);
