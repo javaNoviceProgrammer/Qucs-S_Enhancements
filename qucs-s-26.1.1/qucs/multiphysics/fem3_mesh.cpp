@@ -416,6 +416,13 @@ std::vector<BandPlan> bandPlans(const Topology3& t, const MeshSizes& s, const st
 void matchBandBoundaries(std::vector<std::shared_ptr<Mesh>>& plans, const std::vector<char>& fixed)
 {
     const int B = int(fixed.size());
+    // The geometry's points first, where it has them: two arcs that end in
+    // one are through it to rounding alone, and a plan's node there is on
+    // whichever its mesher came to last. (The plans' nodes are paired by
+    // their places to the last bit: adoptDomain(), an interface's nodes.)
+    for (auto& pl : plans)
+        for (std::size_t p = 0; p < pl->pointNode.size(); ++p)
+            if (const int n = pl->pointNode[p]; n >= 0) pl->nodes[std::size_t(n)] = pl->topology->vertices[std::size_t(pl->topology->points[p].vertex)];
     for (int b = 0; b < B; ++b) {
         if (!fixed[std::size_t(b)]) continue;
         for (int pass = 0; pass < 16; ++pass) {
@@ -485,7 +492,10 @@ void matchBandBoundaries(std::vector<std::shared_ptr<Mesh>>& plans, const std::v
 /// two bands' plans made one there, its rim's nodes the same in both
 /// (matchBandBoundaries() first): its triangles copied, its inner nodes
 /// added, the target's old ones there left out, the boundary edges told
-/// their triangles again.
+/// their triangles again. Its own kept where the two rims' nodes are not the
+/// same - a split of each band's a hair apart, about two outlines' crossing:
+/// the copied triangles would not meet the target's, and the interface is
+/// joined as any other is.
 void adoptDomain(Mesh& target, const Mesh& master, int pd)
 {
     // The rim's nodes: those of the boundary edges by the domain.
@@ -507,8 +517,10 @@ void adoptDomain(Mesh& target, const Mesh& master, int pd)
     std::vector<int> map(master.nodes.size(), -1);
     for (int n : rimM) {
         const auto it = at.find({master.nodes[std::size_t(n)].x(), master.nodes[std::size_t(n)].y()});
-        if (it != at.end()) map[std::size_t(n)] = it->second;
+        if (it == at.end()) return;
+        map[std::size_t(n)] = it->second;
     }
+    if (rimT.size() != rimM.size()) return;
     std::vector<std::array<int, 3>> triangles;
     std::vector<int> domain;
     for (std::size_t i = 0; i < target.triangles.size(); ++i)

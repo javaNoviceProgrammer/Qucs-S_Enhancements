@@ -358,14 +358,15 @@ double overlayArea(const PlanLocator& at, const Corners& p)
 namespace {
 
 /// The segment from \a a to \a b in the located triangles' pieces: cut where
-/// it crosses their sides, each piece the triangle that holds its middle -
-/// one, also where it runs along a side two triangles share (a tangential
-/// trace the same from either).
+/// it crosses their sides, each piece the triangle \a find gives for its
+/// middle (-1: left out) - one, also where it runs along a side two triangles
+/// share (a tangential trace the same from either).
 struct Piece {
     double s0, s1;
     int t;
 };
-std::vector<Piece> piecesOf(const PlanLocator& at, QPointF a, QPointF b)
+template <typename Find>
+std::vector<Piece> piecesOf(const PlanLocator& at, QPointF a, QPointF b, Find find)
 {
     std::vector<double> cuts{0.0, 1.0};
     const QPointF d = b - a;
@@ -383,8 +384,7 @@ std::vector<Piece> piecesOf(const PlanLocator& at, QPointF a, QPointF b)
     std::vector<Piece> out;
     for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
         if (cuts[i + 1] - cuts[i] <= 1e-12) continue;
-        double xi = 0, eta = 0;
-        const int t = at.locate(a + d * (0.5 * (cuts[i] + cuts[i + 1])), &xi, &eta);
+        const int t = find(a + d * (0.5 * (cuts[i] + cuts[i + 1])));
         if (t >= 0) out.push_back({cuts[i], cuts[i + 1], t});
     }
     return out;
@@ -410,7 +410,11 @@ void segmentMoments(const EdgeSide& coarse, QPointF a, QPointF b, Combination& m
 {
     const QPointF d = b - a;
     const EdgeSpace& edges = coarse.space.planEdges(coarse.band);
-    for (const Piece& piece : piecesOf(coarse.at, a, b)) {
+    const auto holding = [&coarse](QPointF p) {
+        double xi = 0, eta = 0;
+        return coarse.at.locate(p, &xi, &eta);
+    };
+    for (const Piece& piece : piecesOf(coarse.at, a, b, holding)) {
         const int t = piece.t;
         const double s0 = piece.s0, s1 = piece.s1;
         const AffineMap am = coarse.mapOf(t);
@@ -507,13 +511,16 @@ Combination traceAt(const NodeSide& coarse, QPointF p)
     return out;
 }
 
-/// Its mean along the segment from \a a to \a b.
+/// Its mean along the segment from \a a to \a b - all of it: where a round
+/// outline crosses another or a wall, a piece of the segment reaches past
+/// this side's triangles, or into one of no prism there (left out, the
+/// piece's weight was lost, and the row's sum off from 1).
 Combination traceMean(const NodeSide& coarse, QPointF a, QPointF b)
 {
     Combination out;
     const QPointF d = b - a;
     const Space& plan = coarse.space.plan(coarse.band);
-    for (const Piece& piece : piecesOf(coarse.at, a, b)) {
+    for (const Piece& piece : piecesOf(coarse.at, a, b, [&coarse](QPointF p) { return coarse.find(p); })) {
         const int t = piece.t;
         const double s0 = piece.s0, s1 = piece.s1;
         const int* d2 = plan.dofs(t);

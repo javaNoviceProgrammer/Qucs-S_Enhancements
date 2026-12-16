@@ -20,6 +20,7 @@
 #include "fem_edge.h"
 
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QtTest>
 
 #include <array>
@@ -159,6 +160,92 @@ Solved3 solveModel(const Model& m)
     out.mesh = mb.mesh;
     if (mb.mesh) out.r = solveStudy3(m, ps, mb.mesh);
     else out.r.error = mb.error;
+    return out;
+}
+
+/// \a object's elements asked to \a h.
+void addSize(Model& m, const QString& object, double h)
+{
+    Node size = m.make(QStringLiteral("mesh/size"));
+    size.props.insert(QStringLiteral("selection"), QJsonObject{{QStringLiteral("only"), QJsonArray{object}}});
+    size.props.insert(QStringLiteral("hmax"), QString::number(h, 'g', 17));
+    m.add(m.mesh().tag, size);
+}
+
+/// A 3D model meshed to \a hmax, its Plan by band or one for every layer.
+Model emptyModel(bool byBand, double hmax)
+{
+    Model m = Model::blank3d();
+    m.mesh().props.insert(QStringLiteral("custom"), true);
+    m.mesh().props.insert(QStringLiteral("hmax"), QString::number(hmax, 'g', 17));
+    if (byBand) m.mesh().props.insert(QStringLiteral("plan"), QStringLiteral("band"));
+    return m;
+}
+
+/// A cylinder "low" of radius 5 and height 10 (mm), one "top" of radius
+/// \a r on it with its axis at (\a x, \a y), their outlines crossing; a
+/// block in each, meshed finely.
+Model crossingModel(bool byBand, double x, double y, double r)
+{
+    Model m = emptyModel(byBand, 2);
+    addCylinder(m, QStringLiteral("low"), 0, 0, 0, 5, 10);
+    addCylinder(m, QStringLiteral("top"), x, y, 10, r, 10);
+    addBox(m, QStringLiteral("b1"), -1, -1, 4, 1, 1, 1);
+    addBox(m, QStringLiteral("b2"), 0, 0, 15, 1, 1, 1);
+    addSize(m, QStringLiteral("b1"), 0.3);
+    addSize(m, QStringLiteral("b2"), 0.35);
+    return m;
+}
+
+/// What is torn in a mesh's plans (empty: nothing): each side of a triangle
+/// shared by another or on the geometry's outline, each boundary's edge
+/// between nodes there are, a triangle on both sides of it inside.
+QString tornIn(const Mesh3& m)
+{
+    for (std::size_t b = 0; b < m.bands.size(); ++b) {
+        const Mesh& plan = *m.bands[b].plan;
+        std::map<std::pair<int, int>, int> sides;
+        for (const std::array<int, 3>& v : plan.triangles)
+            for (int k = 0; k < 3; ++k) ++sides[std::minmax(v[std::size_t(k)], v[std::size_t((k + 1) % 3)])];
+        std::set<std::pair<int, int>> outline;
+        for (const Mesh::Edge& e : plan.edges) {
+            if (e.a < 0 || e.b < 0 || e.a >= int(plan.nodes.size()) || e.b >= int(plan.nodes.size()))
+                return QStringLiteral("band %1: a boundary's edge from node %2 to %3").arg(b).arg(e.a).arg(e.b);
+            if (plan.topology->boundaries[std::size_t(e.boundary)].exterior()) outline.insert(std::minmax(e.a, e.b));
+            else if (e.left < 0 || e.right < 0)
+                return QStringLiteral("band %1: no triangle beside an inner boundary's edge").arg(b);
+        }
+        for (const auto& [side, n] : sides)
+            if (n != 2 && !(n == 1 && outline.count(side))) {
+                const QPointF p = plan.nodes[std::size_t(side.first)];
+                return QStringLiteral("band %1: a side of %2 triangles at (%3, %4)").arg(b).arg(n).arg(p.x(), 0, 'g', 12).arg(p.y(), 0, 'g', 12);
+            }
+    }
+    return {};
+}
+
+/// How many plan domains whole in two bands that meet - none merged into
+/// them - have other triangles in one than in the other.
+int domainsNotShared(const Mesh3& m)
+{
+    const auto whole = [](const Mesh3::Band& b, int d) {
+        if (b.merged.empty()) return true;
+        return b.merged[std::size_t(d)] == d && std::count(b.merged.begin(), b.merged.end(), d) == 1;
+    };
+    const auto trianglesOf = [](const Mesh& plan, int d) {
+        std::set<std::set<std::pair<double, double>>> out;
+        for (std::size_t t = 0; t < plan.triangles.size(); ++t) {
+            if (plan.domain[t] != d) continue;
+            std::set<std::pair<double, double>> corners;
+            for (int v : plan.triangles[t]) corners.insert({plan.nodes[std::size_t(v)].x(), plan.nodes[std::size_t(v)].y()});
+            out.insert(corners);
+        }
+        return out;
+    };
+    int out = 0;
+    for (std::size_t b = 0; b + 1 < m.bands.size(); ++b)
+        for (int d = 0; d < int(m.bands[b].plan->topology->domains.size()); ++d)
+            if (whole(m.bands[b], d) && whole(m.bands[b + 1], d) && trianglesOf(*m.bands[b].plan, d) != trianglesOf(*m.bands[b + 1].plan, d)) ++out;
     return out;
 }
 
@@ -370,6 +457,102 @@ private slots:
         }
     }
 
+    /// A round outline crossing another: cylinders one on the other, off
+    /// its axis, with sigma 1e6 S/m and 1 V from top to bottom - solved, the
+    /// resistance by band one plan's. A finer band's edge reaches past the
+    /// other's outline there by a hair, where no triangle of its is.
+    void outlinesCrossing_data()
+    {
+        QTest::addColumn<int>("order");
+        QTest::newRow("order 1") << 1;
+        QTest::newRow("order 2") << 2;
+    }
+    void outlinesCrossing()
+    {
+        QFETCH(int, order);
+        // (A slow build's order 2: its rows alone, no solve.)
+        if (order == 2 && slowBuild()) {
+            const Model m = crossingModel(true, 1, 0.5, 5);
+            const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            const auto mesh = buildMesh3(m, *ps, g.topology).mesh;
+            QVERIFY(mesh && mesh->byBand());
+            const Space3 space(mesh, order);
+            QString why;
+            QVERIFY2(constraintsWhole(fluxConstraints(space), space, &why), qPrintable(why));
+            return;
+        }
+        double R[2] = {0, 0};
+        for (const bool byBand : {false, true}) {
+            Model m = crossingModel(byBand, 1, 0.5, 5);
+            const QString ec = addPhysics(m, QStringLiteral("currents"), order, QStringLiteral("currents/conservation"), QStringLiteral("sigma"), QStringLiteral("1e6[S/m]"));
+            addFeature(m, ec, QStringLiteral("currents/terminal"), ofSide(QStringLiteral("top"), QStringLiteral("top")), QJsonObject{{QStringLiteral("name"), QStringLiteral("1")}});
+            addFeature(m, ec, QStringLiteral("currents/ground"), ofSide(QStringLiteral("low"), QStringLiteral("bottom")));
+            const Solved3 sv = solveModel(m);
+            QVERIFY2(sv.r.error.isEmpty(), qPrintable(sv.r.error));
+            QCOMPARE(sv.mesh && sv.mesh->byBand(), byBand);
+            R[byBand] = sv.r.solution->global(QStringLiteral("ec.R")).value_or(std::nan(""));
+        }
+        QVERIFY2(std::abs(R[1] / R[0] - 1) < (order == 1 ? 5e-3 : 5e-4),
+                 qPrintable(QStringLiteral("R %1 uohm by band, %2 on one plan").arg(R[1] * 1e6, 0, 'g', 8).arg(R[0] * 1e6, 0, 'g', 8)));
+    }
+
+    /// Each band's plan whole where round outlines cross or a circle's arcs
+    /// end: a triangle on both sides of every edge inside - a whole domain's
+    /// triangles copied from another band's plan meet its neighbours at the
+    /// same nodes, or are not copied (the first model's, whose bands split an
+    /// arc a hair apart).
+    void plansNotTorn_data()
+    {
+        QTest::addColumn<int>("model");
+        QTest::addColumn<bool>("shared");
+        QTest::newRow("cylinders, (1, 0.5) apart") << 0 << false;
+        QTest::newRow("cylinders, (2, 0) apart") << 1 << true;
+        QTest::newRow("a ring far from the origin") << 2 << true;
+    }
+    void plansNotTorn()
+    {
+        QFETCH(int, model);
+        QFETCH(bool, shared);
+        Model m = model == 0 ? crossingModel(true, 1, 0.5, 5) : model == 1 ? crossingModel(true, 2, 0, 5) : emptyModel(true, 3);
+        if (model == 2) {
+            Node ring = m.make(QStringLiteral("extrude"));
+            ring.label = QStringLiteral("ring");
+            ring.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+            ring.props.insert(QStringLiteral("height"), QStringLiteral("20"));
+            const auto circle = [&m](const QString& label, double x, double y, double r) {
+                Node c = m.make(QStringLiteral("circle"));
+                c.label = label;
+                c.props.insert(QStringLiteral("center"), pairOf(x, y));
+                c.props.insert(QStringLiteral("radius"), QString::number(r, 'g', 17));
+                return c;
+            };
+            ring.children.push_back(circle(QStringLiteral("outer"), 10000, -10000, 3.4881468396633863));
+            ring.children.push_back(circle(QStringLiteral("inner"), 9999.9905069817796, -10000, 1.9774245784152298));
+            Node less = m.make(QStringLiteral("difference"));
+            less.label = QStringLiteral("rest");
+            less.props.insert(QStringLiteral("input"), QJsonArray{QStringLiteral("outer")});
+            less.props.insert(QStringLiteral("tools"), QJsonArray{QStringLiteral("inner")});
+            ring.children.push_back(less);
+            m.add(m.geometry().tag, ring);
+            addCylinder(m, QStringLiteral("b0"), 9999.3491952666591, -9999.7666846241427, 1.7316056091804057, 0.40347708715630493, 1.28454896628391);
+            addCylinder(m, QStringLiteral("b1"), 9999.4727415042416, -10000.582177191285, 17.246775950305164, 0.34523308025902755, 0.2547511481912807);
+            addBox(m, QStringLiteral("b2"), 10000.053727638842, -10001.512545678306, 15.497324455529451, 0.86160327718477014, 0.86160327718477014, 1.268957037711516);
+            addSize(m, QStringLiteral("b0"), 0.190662);
+            addSize(m, QStringLiteral("b1"), 0.0715531);
+            addSize(m, QStringLiteral("b2"), 0.157914);
+        }
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
+        QVERIFY2(mb.mesh && mb.mesh->byBand(), qPrintable(mb.error));
+        const QString torn = tornIn(*mb.mesh);
+        QVERIFY2(torn.isEmpty(), qPrintable(torn));
+        if (shared) QCOMPARE(domainsNotShared(*mb.mesh), 0);
+    }
+
     /// A constrained value not wholly its masters' - a weight of its row
     /// lost, or the row empty - refused, its place said; those made are whole.
     void aRowNotWholeRefused()
@@ -393,6 +576,53 @@ private slots:
                 QVERIFY2(why.contains(place), qPrintable(why));
             }
         }
+    }
+
+    /// A mesh whose bands do not meet - the coarser's prisms at an interface
+    /// taken away about (1, 1), farther about than a triangle near could stand
+    /// in for -: not solved, refused, the place said one in the hole.
+    void aHoleRefused()
+    {
+        Model m = blocksModel(true);
+        const QString ec = addPhysics(m, QStringLiteral("currents"), 2, QStringLiteral("currents/conservation"), QStringLiteral("sigma"), QStringLiteral("1e3[S/m]"));
+        addFeature(m, ec, QStringLiteral("currents/terminal"), ofSide(QStringLiteral("air"), QStringLiteral("top")), QJsonObject{{QStringLiteral("name"), QStringLiteral("1")}});
+        addFeature(m, ec, QStringLiteral("currents/ground"), ofSide(QStringLiteral("air"), QStringLiteral("bottom")));
+        const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+        const GeometryBuild3 g = buildGeometry3(m, *ps);
+        QVERIFY(g.ok());
+        const auto mesh = buildMesh3(m, *ps, g.topology).mesh;
+        QVERIFY(mesh && mesh->byBand());
+        const Side s = sides(*mesh).front();
+        const int layer = s.height == mesh->bands[std::size_t(s.coarse)].first ? s.height : s.height - 1;
+        const double reach = 2;
+        auto holed = std::make_shared<Mesh3>(*mesh);
+        std::size_t kept = 0;
+        for (std::size_t e = 0; e < mesh->prisms.size(); ++e) {
+            const Mesh& plan = *mesh->bands[std::size_t(mesh->prismBand[e])].plan;
+            const std::array<int, 3>& v = plan.triangles[std::size_t(mesh->prismTriangle[e])];
+            const QPointF c = (plan.nodes[std::size_t(v[0])] + plan.nodes[std::size_t(v[1])] + plan.nodes[std::size_t(v[2])]) / 3;
+            if (mesh->prismBand[e] == s.coarse && mesh->prismLayer[e] == layer && std::hypot(c.x() - 1, c.y() - 1) < reach) continue;
+            holed->prisms[kept] = mesh->prisms[e];
+            holed->domain[kept] = mesh->domain[e];
+            holed->prismTriangle[kept] = mesh->prismTriangle[e];
+            holed->prismLayer[kept] = mesh->prismLayer[e];
+            holed->prismBand[kept] = mesh->prismBand[e];
+            ++kept;
+        }
+        QVERIFY(kept < mesh->prisms.size());
+        holed->prisms.resize(kept);
+        for (std::vector<int>* v : {&holed->domain, &holed->prismTriangle, &holed->prismLayer, &holed->prismBand}) v->resize(kept);
+        const StudyResult3 r = solveStudy3(m, ps, holed);
+        const QRegularExpressionMatch at = QRegularExpression(QStringLiteral("does not join at \\(([^,]+), ([^,]+), ([^)]+)\\)")).match(r.error);
+        QVERIFY2(at.hasMatch(), qPrintable(r.error));
+        QVERIFY2(std::hypot(at.captured(1).toDouble() - 1, at.captured(2).toDouble() - 1) < reach, qPrintable(r.error));
+        QVERIFY2(std::abs(at.captured(3).toDouble() - mesh->heights[std::size_t(s.height)]) < 1e-3, qPrintable(r.error));
+        // (Interpolated, its row not whole: not one that keeping the
+        // integrals spread the lost weight to.)
+        const Space3 space(holed, 2);
+        QString why;
+        QVERIFY(!constraintsWhole(nodalConstraints(space), space, &why));
+        QVERIFY2(r.error.contains(why), qPrintable(r.error + QStringLiteral(" / ") + why));
     }
 
     /// No constrained value by large weights of either sign, its masters'
