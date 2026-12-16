@@ -341,6 +341,7 @@ struct RF25Doc::AnalysisRun {
     bool optimization = false;
     OptimizationPlan search;
     fem::OptimizationResult found;
+    bool stopAsked = false;
 };
 
 struct RF25Doc::PrepareJob {
@@ -3152,13 +3153,20 @@ bool RF25Doc::optimizing() const
 
 void RF25Doc::stopAnalysis()
 {
-    if (a_analysis) a_analysis->control.requestStop();
+    if (!a_analysis) return;
+    a_analysis->stopAsked = true;
+    a_analysis->control.requestStop();
 }
 
-bool RF25Doc::waitForAnalysis(int ms)
+bool RF25Doc::analysisStopping() const
+{
+    return a_analysis && a_analysis->stopAsked;
+}
+
+bool RF25Doc::waitForAnalysis(int ms, const std::function<bool()>& givenUp)
 {
     const Held held(this);
-    waitWhile([this] { return a_analysis && !a_closed; }, ms);
+    waitWhile([this, &givenUp] { return a_analysis && !a_closed && !(givenUp && givenUp()); }, ms);
     return !a_analysis;
 }
 

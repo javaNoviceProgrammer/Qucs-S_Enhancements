@@ -232,7 +232,7 @@ public:
     void noteForConversations(const QString& text);
     /// Served with no window (qucs-s --mcp-server): no one answers a
     /// message box at all.
-    void setHeadless(bool headless) { a_headless = headless; }
+    void setHeadless(bool headless);
     /// Whether this is a server with no user at the window: a message box
     /// here would be answered by nobody.
     bool isHeadless() const { return a_headless; }
@@ -243,9 +243,11 @@ public:
     /// The listed job of a call of Claude's that follows the work on
     /// \a document now (simulate, fem_solve, fem_build, fem_converge,
     /// rf25_solve, tune), its id; empty: none. \a caller, given, is set to the
-    /// conversation of any call under way on it (0: none). For the Jobs
-    /// window's runs (simulationruns.h): a run is not listed twice.
-    QString jobWorkingOn(QObject* document, quint64* caller = nullptr);
+    /// conversation of any call under way on it (0: none). Of an RF 2.5D
+    /// model, \a analysis says which of its two runs is asked about: its sweep
+    /// or optimization, by RF25Doc::analysesBegun(), or (0) its solve. For the
+    /// Jobs window's runs (simulationruns.h): a run is not listed twice.
+    QString jobWorkingOn(QObject* document, quint64* caller = nullptr, int analysis = 0);
 
 protected:
     /// A message box that opens while a tool call runs (one no one would
@@ -494,12 +496,16 @@ private:
     Jobs& jobsOfCalls();
     quint64 jobBegins(quint64 caller, const QString& tool, const QJsonObject& arguments);
     void listJob(quint64 number);
-    bool joinsAnalysis(quint64 number);
+    bool joinsRun(quint64 number);
+    // Call \a call begins the run it waits for now: its own, \a analysis an RF
+    // 2.5D model's sweep or optimization by its number (begun already).
+    void runBegins(const Running& call, int analysis = 0);
+    QString jobName(quint64 number);
     void jobQueued(quint64 number);
     void jobRuns(quint64 number);
     void jobCancelled(quint64 caller, const QString& tool);
     void jobAnswered(quint64 number, const QJsonObject& result);
-    void endJob(quint64 number, const QJsonObject& result);
+    void endJob(quint64 number, const QJsonObject& result, bool wasStopped = false);
     void jobSimEnded(int simRunId, const QJsonObject& result);
     bool stopJob(quint64 number);
     QucsDoc* jobDocument(quint64 number);
@@ -545,6 +551,7 @@ private:
     RF25Doc* rf25ModelOf(const QJsonObject& args, const QString& tool, QString* why);
     QJsonObject rf25Sweep(const QJsonObject& args);
     QJsonObject rf25Optimize(const QJsonObject& args);
+    std::optional<QJsonObject> rf25Analyse(RF25Doc* doc, const QString& tag, const QString& tool, const QJsonObject& args);
     QJsonObject newDocument(const QJsonObject& args);
     QJsonObject showDocument(const QJsonObject& args);
     /// What a schematic's save did to the project's library folders (QucsApp::syncProjectLibraries()), as a sentence; empty for none.

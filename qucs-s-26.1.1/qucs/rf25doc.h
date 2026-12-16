@@ -309,6 +309,8 @@ public:
     /// Whether the analysis running is an Optimization (else a sweep).
     bool optimizing() const;
     void stopAnalysis();
+    /// Whether the analysis running was asked to stop: it is coming to its end.
+    bool analysisStopping() const;
     /// How many analyses this tab has begun: whether the one running is still
     /// the one seen before.
     int analysesBegun() const { return a_analysesBegun; }
@@ -319,8 +321,9 @@ public:
         QString said;   ///< as the status line said it
     };
     AnalysisEnd analysisEnd() const { return a_analysisEnd; }
-    /// Waits for the analysis running; whether it ended.
-    bool waitForAnalysis(int ms = 600000);
+    /// Waits for the analysis running - or until \a givenUp, where given, says
+    /// so; whether it ended.
+    bool waitForAnalysis(int ms = 600000, const std::function<bool()>& givenUp = {});
     /// What the Parametric Sweep \a tag (empty: the first) found, as its
     /// node keeps it; empty where it has not run.
     qucs_s::rf25::SweepResult sweepResult(const QString& tag = {}) const;

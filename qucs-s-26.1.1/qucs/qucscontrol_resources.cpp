@@ -872,7 +872,10 @@ QJsonObject QucsControl::askUser(const QString& message, const QJsonObject& sche
         // for within one is inside its time already.
         if (a_askedUserDepth++ == 0) a_askedUserSince.store(monotonicMs());
         ++a_spinning;
-        loop.exec();
+        {
+            const misc::ErrorCapture::Waiting users;
+            loop.exec();
+        }
         --a_spinning;
         if (--a_askedUserDepth == 0)
             if (const qint64 since = a_askedUserSince.exchange(0); since > 0) a_askedUserMs += monotonicMs() - since;

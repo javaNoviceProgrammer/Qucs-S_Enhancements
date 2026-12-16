@@ -383,7 +383,7 @@ const char* const kTools = R"JSON([
    "choose": {"type": "string", "description": "The entry chosen, by its path in the menu (\"Edit Properties\", \"Toggle hierarchy search view > Flat\") or its name alone; none: the menu is only read"},
    "path": {"type": "string", "description": "The schematic, for part, diagram and canvas, the presentation, for slide, or the Word document, for page: its file or tab's title; the one in front when not given"}}, "required": ["on"]}},
 {"name": "list_background_jobs",
- "description": "The jobs, the newest first, as the Background Jobs window lists them (the dock's ⋯ menu, the Jobs button of the toolbar, Simulation > Running Jobs; show_background_jobs opens it): the user's own runs - every schematic simulation (ngspice, Xyce, SPICE OPUS, Qucsator), 2D and 3D multiphysics solve, mesh, optimization and convergence check, RF 2.5D solve, also of a document whose tab the user closed while it ran (kept in the background: open_document brings it back) - and what Claude has run: Claude Code's own commands and agents, in every conversation of the dock, and the long Qucs-S tools - simulate, fem_solve, fem_build, fem_converge, rf25_solve, tune as they begin, any other past two seconds or sent to the background. A run Claude's tool began is that tool's job, listed once. Each with its id, kind, name, started_by (user or claude), document (its file, when it works on one), conversation ('yours' when it is of this one), status (queued, started, running, stopping, finished, failed, stopped, lost), percent (null when the job has not said or cannot say: why_no_percent says why, and nothing is worked out from the time taken), can_stop, its times and what it said last. get_background_job gives the whole of one. The user stops a job in the window; these tools do not stop any.",
+ "description": "The jobs, the newest first, as the Background Jobs window lists them (the dock's ⋯ menu, the Jobs button of the toolbar, Simulation > Running Jobs; show_background_jobs opens it): the user's own runs - every schematic simulation (ngspice, Xyce, SPICE OPUS, Qucsator), 2D and 3D multiphysics solve, mesh, optimization and convergence check, RF 2.5D solve, parametric sweep and optimization, also of a document whose tab the user closed while it ran (kept in the background: open_document brings it back) - and what Claude has run: Claude Code's own commands and agents, in every conversation of the dock, and the long Qucs-S tools - simulate, fem_solve, fem_build, fem_converge, rf25_solve, rf25_converge, rf25_sweep, rf25_optimize, tune as they begin, any other past two seconds or sent to the background. A run Claude's tool began is that tool's job, listed once. Each with its id, kind, name, started_by (user or claude), document (its file, when it works on one), conversation ('yours' when it is of this one), status (queued, started, running, stopping, finished, failed, stopped, lost), percent (null when the job has not said or cannot say: why_no_percent says why, and nothing is worked out from the time taken), can_stop, its times and what it said last. get_background_job gives the whole of one. The user stops a job in the window; these tools do not stop any.",
  "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "description": "Only these: all (the default), going, over, or a job's status (running, failed...)"}, "mine": {"type": "boolean", "description": "Only this conversation's"}, "max": {"type": "integer", "minimum": 1, "description": "How many at most, the newest (50)"}, "started_by": {"type": "string", "enum": ["any", "user", "claude"], "description": "Only the user's own runs, or only what Claude began (any, the default)"}}}},
 {"name": "get_background_job",
  "description": "All that is known of one job of list_background_jobs: as it lists it, and the whole command, prompt or arguments ('detail'), the file Claude Code writes its output to ('output_file': read it there), the agent it runs under, and how it ended.",
@@ -4781,8 +4781,9 @@ bool QucsControl::eventFilter(QObject* watched, QEvent* event)
 {
     // (Shown while a call runs: a box exec()'d within it. One the user's
     // own action opens between calls - or while a call waits in an event
-    // loop of its own - is theirs; with no window, there is no user.)
-    if (event->type() == QEvent::Show && misc::ErrorCapture::active() && (a_headless || a_spinning == 0))
+    // loop of its own (ErrorCapture::Waiting) - is theirs; with no window,
+    // there is no user.)
+    if (event->type() == QEvent::Show && misc::ErrorCapture::active())
         if (auto* box = qobject_cast<QMessageBox*>(watched); box != nullptr && box->windowModality() != Qt::NonModal) {
             QPointer<QMessageBox> held(box);
             QTimer::singleShot(0, box, [held] {
@@ -5201,7 +5202,10 @@ QJsonObject QucsControl::callNow(const QString& tool, const QJsonObject& argumen
         timer.start(int(std::min<qint64>(std::max<qint64>(timeoutMs, qint64(waitsFor(tool, arguments)) * 1000 + 10000), qint64(std::numeric_limits<int>::max()))));
         wait->loop = &loop;
         ++a_spinning;
-        loop.exec();
+        {
+            const misc::ErrorCapture::Waiting users;
+            loop.exec();
+        }
         --a_spinning;
         wait->loop = nullptr;
     }
@@ -5884,6 +5888,12 @@ QJsonObject QucsControl::call(const QString& tool, const QJsonObject& args, cons
 
 // ----------------------------------------------------------------------
 // Documents
+
+void QucsControl::setHeadless(bool headless)
+{
+    a_headless = headless;
+    misc::ErrorCapture::setNoUser(headless);
+}
 
 QString QucsControl::titleOf(QucsDoc* doc) const
 {

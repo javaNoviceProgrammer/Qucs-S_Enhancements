@@ -2166,10 +2166,11 @@ void QucsControl::femSolve(const QJsonObject& args, const Done& given)
         given(r);
     };
     // (Waited for without a loop of its own: whenJobEnds.)
-    const auto solve = [this, d, study, timeout, args, done, begun] {
+    const auto solve = [this, call = running(), d, study, timeout, args, done, begun] {
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         *begun = 1;
+        runBegins(call);
         d->compute(study);
         d->whenJobEnds(timeout * 1000, [this, d, study, timeout, args, done](bool ended) {
             if (!d) return done(errorResult(tr("The model was closed.")));
@@ -4254,10 +4255,11 @@ void QucsControl::fem3Solve(Multiphysics3DDoc* doc, const QJsonObject& args, con
         stopped(stop);
         given(r);
     };
-    const auto solve = [this, d, study, solver, force, timeout, args, done, begun] {
+    const auto solve = [this, call = running(), d, study, solver, force, timeout, args, done, begun] {
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         *begun = 1;
+        runBegins(call);
         const qsizetype before = d->messages().size();
         d->compute(study, solver, force);
         d->whenJobEnds(timeout * 1000, [this, d, timeout, args, done, before](bool ended) {

@@ -12,6 +12,7 @@
 #include "layoutrouting.h"
 
 #include "markup.h"
+#include "misc.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -491,6 +492,7 @@ bool Session::wait(int ms)
     connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
     connect(this, &Session::runFinished, &loop, &QEventLoop::quit);
     timer.start(ms);
+    const misc::ErrorCapture::Waiting users;
     if (a_thread) loop.exec();
     return a_thread == nullptr;
 }

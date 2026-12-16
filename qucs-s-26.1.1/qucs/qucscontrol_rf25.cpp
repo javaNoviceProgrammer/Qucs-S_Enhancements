@@ -400,6 +400,16 @@ QJsonObject closedWhileWaited(const QString& name)
                            .arg(name));
 }
 
+/// A solve stopped while a call waited on it, in its tab or by another call:
+/// said. (The model's solution is then an earlier solve's, of the model as it
+/// was: given, it passed for this one's.)
+QJsonObject stoppedWhileWaited(const QString& name, const QString& tool)
+{
+    return errorResult(QucsControl::tr("%1's solve was stopped before it ended, while this call waited on it: there is nothing of "
+                                       "it to answer (%2 again solves it).")
+                           .arg(name, tool));
+}
+
 /// A model with no full-wave solve shown: what to do - and where a
 /// solution was kept beside it and not taken, why not.
 QString noFullWaveSolve(const RF25Doc& model)
@@ -545,10 +555,13 @@ QJsonObject QucsControl::rf25Solve(const QJsonObject& args)
                                .arg(QFileInfo(model->getDocName()).fileName(), model->solvingSaid()));
     if (!joined) {
         *startedHere = true;
+        runBegins(running());
         model->solveWith(request);
     }
+    const quint64 stops = model->stops();
     const bool solved = model->waitForSolved(timeout * 1000);
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
+    if (solved && model->stops() != stops) return stoppedWhileWaited(heldName, QStringLiteral("rf25_solve"));
     if (!solved) {
         // It goes on: stopped here, the next call started it from nothing
         // and its time went for nought. Where the time goes decides what
@@ -1000,10 +1013,13 @@ QJsonObject QucsControl::rf25Converge(const QJsonObject& args)
                                .arg(heldName, model->solvingSaid()));
     if (!joined) {
         *startedHere = true;
+        runBegins(running());
         model->solveWith(request);
     }
+    const quint64 stops = model->stops();
     const bool done = model->waitForSolved(timeout * 1000);
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
+    if (done && model->stops() != stops) return stoppedWhileWaited(heldName, QStringLiteral("rf25_converge"));
     if (!done)
         return errorResult(tr("It is still checking after %1 s: %2 It goes on - rf25_converge asked again waits for it, and "
                               "rf25_stop stops it.")
@@ -1315,8 +1331,10 @@ QJsonObject QucsControl::rf25Inductance(const QJsonObject& args)
                               "- ask again once that one has ended, or after rf25_stop.")
                                .arg(QFileInfo(model->getDocName()).fileName(), model->solvingSaid()));
     if (!model->isSolving()) model->solveWith(quasiStatic);
+    const quint64 stops = model->stops();
     const bool solved = model->waitForSolved(timeout * 1000);
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
+    if (solved && model->stops() != stops) return stoppedWhileWaited(heldName, QStringLiteral("rf25_inductance"));
     if (!solved) {
         const bool greens = model->quasiStaticStep() == ExtractControl::Greens;
         return errorResult(tr("It is still solving after %1 s: %2 It goes on - rf25_inductance asked again waits for it, "
@@ -2123,6 +2141,44 @@ QJsonObject QucsControl::rf25Edit(const QJsonObject& args)
                                   {QStringLiteral("problems"), QJsonArray::fromStringList(doc->model().problems())}});
 }
 
+// An rf25_sweep's or rf25_optimize's run of \a tag: begun, or - running already,
+// the user's or an earlier call's - joined, and waited for. Its answer where it
+// could not be run or the wait was given up; none where the run has ended, or
+// goes on past the call's timeout.
+std::optional<QJsonObject> QucsControl::rf25Analyse(RF25Doc* doc, const QString& tag, const QString& tool, const QJsonObject& args)
+{
+    const QString heldName = QFileInfo(doc->getDocName()).fileName();
+    const Running call = running();
+    // Stopped - the call by itself, or the batch or the script it is of -: the
+    // run it began is stopped with it, with what it has; one it joined, which is
+    // someone else's, goes on, waited for no more.
+    QPointer<RF25Doc> at(doc);
+    const auto cancelled = std::make_shared<bool>(false);
+    const auto begun = std::make_shared<int>(0);
+    const int stop = stoppable(call, [at, cancelled, begun] {
+        *cancelled = true;
+        if (at && *begun != 0 && at->isAnalysing() && at->analysesBegun() == *begun) at->stopAnalysis();
+    });
+    const auto over = qScopeGuard([this, stop] { stopped(stop); });
+    if (doc->analysisRunning() != tag) {
+        const bool laidOut = doc->waitForLayout(120000);
+        if (doc->closedWhenFree()) return closedWhileWaited(heldName);
+        if (!laidOut) return errorResult(tr("Its layout is still being read after 120 s."));
+        doc->waitForPrepared(120000);
+        if (doc->closedWhenFree()) return closedWhileWaited(heldName);
+        if (*cancelled) return errorResult(tr("Cancelled by the client before it was run."));
+        QString why;
+        if (!doc->runAnalysis(tag, &why)) return errorResult(why);
+        *begun = doc->analysesBegun();
+        runBegins(call, *begun);
+    }
+    doc->waitForAnalysis(waitsFor(tool, args) * 1000, [cancelled, begun] { return *cancelled && *begun == 0; });
+    if (doc->closedWhenFree()) return closedWhileWaited(heldName);
+    if (*cancelled && *begun == 0 && doc->isAnalysing())
+        return errorResult(tr("Cancelled by the client: the run it waited for, which it had not begun, goes on."));
+    return std::nullopt;
+}
+
 QJsonObject QucsControl::rf25Sweep(const QJsonObject& args)
 {
     QString why;
@@ -2130,7 +2186,6 @@ QJsonObject QucsControl::rf25Sweep(const QJsonObject& args)
     if (doc == nullptr) return errorResult(why);
     namespace rf = qucs_s::rf25;
     const RF25Doc::Held held(doc);
-    const QString heldName = QFileInfo(doc->getDocName()).fileName();
     QString tag = args.value(QLatin1String("node")).toString().trimmed();
     if (tag.isEmpty()) {
         const rf::Node* chosen = doc->model().find(doc->focusedNode());
@@ -2146,15 +2201,9 @@ QJsonObject QucsControl::rf25Sweep(const QJsonObject& args)
         return jsonResult(QJsonObject{{QStringLiteral("written"), QJsonArray::fromStringList(written)}});
     }
     if (action == QLatin1String("run")) {
-        if (doc->analysisRunning() != tag) {
-            if (!doc->waitForLayout(120000)) return errorResult(tr("Its layout is still being read after 120 s."));
-            doc->waitForPrepared(120000);
-            if (!doc->runAnalysis(tag, &why)) return errorResult(why);
-        }
-        const int timeout = waitsFor(QStringLiteral("rf25_sweep"), args);
-        const bool ended = doc->waitForAnalysis(timeout * 1000);
-        if (doc->closedWhenFree()) return closedWhileWaited(heldName);
-        if (!ended) {
+        if (const auto answer = rf25Analyse(doc, tag, QStringLiteral("rf25_sweep"), args)) return *answer;
+        if (doc->isAnalysing()) {
+            const int timeout = waitsFor(QStringLiteral("rf25_sweep"), args);
             int done = 0, of = 0;
             QString said;
             doc->analysisRunning(&done, &of, &said);
@@ -2194,7 +2243,6 @@ QJsonObject QucsControl::rf25Optimize(const QJsonObject& args)
     if (doc == nullptr) return errorResult(why);
     namespace rf = qucs_s::rf25;
     const RF25Doc::Held held(doc);
-    const QString heldName = QFileInfo(doc->getDocName()).fileName();
     QString tag = args.value(QLatin1String("node")).toString().trimmed();
     if (tag.isEmpty()) {
         const rf::Node* chosen = doc->model().find(doc->focusedNode());
@@ -2213,15 +2261,9 @@ QJsonObject QucsControl::rf25Optimize(const QJsonObject& args)
         return jsonResult(out);
     }
     if (action == QLatin1String("run")) {
-        if (doc->analysisRunning() != tag) {
-            if (!doc->waitForLayout(120000)) return errorResult(tr("Its layout is still being read after 120 s."));
-            doc->waitForPrepared(120000);
-            if (!doc->runAnalysis(tag, &why)) return errorResult(why);
-        }
-        const int timeout = waitsFor(QStringLiteral("rf25_optimize"), args);
-        const bool ended = doc->waitForAnalysis(timeout * 1000);
-        if (doc->closedWhenFree()) return closedWhileWaited(heldName);
-        if (!ended) {
+        if (const auto answer = rf25Analyse(doc, tag, QStringLiteral("rf25_optimize"), args)) return *answer;
+        if (doc->isAnalysing()) {
+            const int timeout = waitsFor(QStringLiteral("rf25_optimize"), args);
             QString said;
             doc->analysisRunning(nullptr, nullptr, &said);
             return jsonResult(QJsonObject{{QStringLiteral("running"), true},
