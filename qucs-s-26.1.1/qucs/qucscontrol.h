@@ -136,6 +136,9 @@ public:
     /// How far \a call has got of those it counts, for its job: a batch's
     /// calls, a convergence's meshes.
     void jobStep(const Running& call, int done, int of);
+    /// \a call, a batch or a script, comes to its call of \a tool: a run that
+    /// begins now is of what that one works on.
+    void jobStepsTo(const Running& call, const QString& tool, const QJsonObject& arguments);
     /// The tools that take the document they act on as 'path' (the one in
     /// front when not given) are given \a document, and get_state names
     /// it; open_document and show_document name theirs, reload_data
@@ -509,6 +512,8 @@ private:
     void jobSimEnded(int simRunId, const QJsonObject& result);
     bool stopJob(quint64 number);
     QucsDoc* jobDocument(quint64 number);
+    QucsDoc* documentWithin(quint64 number);
+    QucsDoc* documentAt(const QString& path) const;
     void pollJobs();
     void pollJobsIfAny();
     QJsonObject listBackgroundJobs(const QJsonObject& args);

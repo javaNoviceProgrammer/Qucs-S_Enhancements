@@ -91,6 +91,21 @@ bool isNeverAJob(const QString& tool)
            || tool == QLatin1String("show_background_jobs");
 }
 
+// A batch's job, and a script's, is that of the calls in it.
+bool holdsCalls(const QString& tool)
+{
+    return tool == QLatin1String("batch") || tool == QLatin1String("run_script");
+}
+
+// Those that may take long and begin no run of a document: one begun meanwhile
+// is the user's, be it of the tab in front, which such a call is taken to be of
+// where it names none.
+bool beginsNoRun(const QString& tool)
+{
+    return tool == QLatin1String("wait_for") || tool == QLatin1String("console") || tool == QLatin1String("build_verilog_a")
+           || tool.startsWith(QLatin1String("git_"));
+}
+
 QString whyNoPercentOf(const QString& tool)
 {
     if (tool == QLatin1String("simulate"))
@@ -199,6 +214,15 @@ struct QucsControl::Jobs {
         bool began = false;      // its run begun by it
         bool joins = false;      // waits on a run that is a job already: none of its own
         QPointer<QObject> document;     // what it works on (a model)
+        // Of a batch or a script, the call in it under way, or the last one: by
+        // it, and not by the tab in front as they began, a run is known as theirs.
+        struct Within {
+            QString tool;            // empty: none yet
+            QJsonObject arguments;
+            QPointer<QObject> document;
+            int analysis = 0;        // as the above, of that call
+            bool began = false;
+        } within;
         int stepDone = 0, stepOf = 0;   // a batch's calls, a convergence's meshes
     };
 
@@ -279,8 +303,14 @@ void QucsControl::runBegins(const Running& call, int analysis)
 {
     if (call.job == 0 || !a_jobs) return;
     const auto it = a_jobs->all.find(call.job);
-    // (A batch's or a script's job is that of all its calls.)
-    if (it == a_jobs->all.end() || !isListedAtOnce(it->tool, it->arguments)) return;
+    if (it == a_jobs->all.end()) return;
+    // (A batch's or a script's job is that of all its calls: the run is of the
+    //  one under way.)
+    if (holdsCalls(it->tool)) {
+        it->within.analysis = analysis;
+        it->within.began = true;
+    }
+    if (!isListedAtOnce(it->tool, it->arguments)) return;
     it->analysis = analysis;
     it->began = true;
     it->joins = false;
@@ -356,8 +386,9 @@ void QucsControl::jobRuns(quint64 number)
     const auto it = jobs.all.find(number);
     if (it == jobs.all.end()) return;
     it->queued = false;
-    // What it works on when it names none: what is in front as it begins.
-    if (it->arguments.value(QLatin1String("path")).toString().isEmpty())
+    // What it works on when it names none: what is in front as it begins. (A
+    // batch or a script: what its calls do, jobStepsTo().)
+    if (!holdsCalls(it->tool) && it->arguments.value(QLatin1String("path")).toString().isEmpty())
         if (auto* object = dynamic_cast<QObject*>(a_app->getDoc())) it->document = object;
     if (it->id.isEmpty()) return;
     const QString name = jobName(number);
@@ -375,6 +406,19 @@ void QucsControl::jobStep(const Running& call, int done, int of)
     if (it == jobs.all.end()) return;
     it->stepDone = std::clamp(done, 0, of);
     it->stepOf = of;
+}
+
+void QucsControl::jobStepsTo(const Running& call, const QString& tool, const QJsonObject& arguments)
+{
+    if (call.job == 0 || !a_jobs) return;
+    const auto it = a_jobs->all.find(call.job);
+    if (it == a_jobs->all.end() || !holdsCalls(it->tool)) return;
+    // (As jobBegins(): a run the user began a moment ago is listed first.)
+    if (qucs_s::runs::Tracker* runs = a_app->runTracker(); runs != nullptr && isListedAtOnce(tool, arguments)) runs->pollNow();
+    it->within = {};
+    it->within.tool = tool;
+    it->within.arguments = arguments;
+    if (arguments.value(QLatin1String("path")).toString().trimmed().isEmpty()) it->within.document = dynamic_cast<QObject*>(a_app->getDoc());
 }
 
 void QucsControl::callSentToBackground(quint64 caller, const QString& tool)
@@ -409,8 +453,32 @@ QucsDoc* QucsControl::jobDocument(quint64 number)
     Jobs& jobs = jobsOfCalls();
     const auto it = jobs.all.find(number);
     if (it == jobs.all.end()) return nullptr;
-    if (it->document) return dynamic_cast<QucsDoc*>(it->document.data());
-    const QString path = it->arguments.value(QLatin1String("path")).toString();
+    if (holdsCalls(it->tool)) {
+        // (What its call works on. One that only looks leaves it at what the
+        //  calls before it worked on.)
+        if (QucsDoc* doc = documentWithin(number); doc != nullptr && (!it->document || !a_readOnly.contains(it->within.tool)))
+            it->document = dynamic_cast<QObject*>(doc);
+        return dynamic_cast<QucsDoc*>(it->document.data());
+    }
+    if (!it->document) it->document = dynamic_cast<QObject*>(documentAt(it->arguments.value(QLatin1String("path")).toString()));
+    return dynamic_cast<QucsDoc*>(it->document.data());
+}
+
+// What the call under way in a batch or a script, call \a number, works on.
+QucsDoc* QucsControl::documentWithin(quint64 number)
+{
+    Jobs& jobs = jobsOfCalls();
+    const auto it = jobs.all.find(number);
+    if (it == jobs.all.end()) return nullptr;
+    // (Looked for until it is there: the call may open it.)
+    Jobs::One::Within& within = it->within;
+    if (!within.document) within.document = dynamic_cast<QObject*>(documentAt(within.arguments.value(QLatin1String("path")).toString().trimmed()));
+    return dynamic_cast<QucsDoc*>(within.document.data());
+}
+
+// The document a call's 'path' names, open or kept running with its tab closed.
+QucsDoc* QucsControl::documentAt(const QString& path) const
+{
     if (path.isEmpty()) return nullptr;
     // (Its file, else - a path relative to a folder not known here - its name.)
     QList<QucsDoc*> documents = a_app->allDocuments();
@@ -421,10 +489,7 @@ QucsDoc* QucsControl::jobDocument(quint64 number)
     for (const bool exact : {true, false})
         for (QucsDoc* doc : documents) {
             const QString name = doc->getDocName();
-            if (!name.isEmpty() && (exact ? sameFile(name, path) : QFileInfo(name).fileName() == QFileInfo(path).fileName())) {
-                it->document = dynamic_cast<QObject*>(doc);
-                return doc;
-            }
+            if (!name.isEmpty() && (exact ? sameFile(name, path) : QFileInfo(name).fileName() == QFileInfo(path).fileName())) return doc;
         }
     return nullptr;
 }
@@ -437,21 +502,26 @@ QString QucsControl::jobWorkingOn(QObject* document, quint64* caller, int analys
     for (auto it = a_jobs->all.end(); it != a_jobs->all.begin();) {
         --it;
         if (it->queued) continue;
-        QucsDoc* doc = jobDocument(it.key());
+        // Of a batch or a script that waits on the calls in it, the one under
+        // way: what that one works on, and the run it began.
+        const bool holds = holdsCalls(it->tool);
+        const QString tool = holds ? it->within.tool : it->tool;
+        const QJsonObject arguments = holds ? it->within.arguments : it->arguments;
+        if (tool.isEmpty() || beginsNoRun(tool)) continue;
+        QucsDoc* doc = holds ? documentWithin(it.key()) : jobDocument(it.key());
         if (doc == nullptr || dynamic_cast<QObject*>(doc) != document) continue;
         // (Waiting on a run that is not its own.)
         if (it->joins) continue;
         // An RF 2.5D model's solve and its sweep run side by side, the one
         // Claude's and the other the user's: a call is of the one it began.
-        if (dynamic_cast<RF25Doc*>(doc) != nullptr && isListedAtOnce(it->tool, it->arguments)
-            && (!it->began || it->analysis != analysis))
+        if (dynamic_cast<RF25Doc*>(doc) != nullptr && isListedAtOnce(tool, arguments)
+            && (holds ? !it->within.began || it->within.analysis != analysis : !it->began || it->analysis != analysis))
             continue;
         if (caller != nullptr && *caller == 0) *caller = it->caller;
-        // A tool that follows its run, or a batch or script that waits on the
-        // calls in it: their job is the run's. (Any other - a menu action -
-        // ends before the run does: the run is a job of its own, Claude's.)
-        const bool waitsOnIt = it->tool == QLatin1String("batch") || it->tool == QLatin1String("run_script");
-        if (!isListedAtOnce(it->tool, it->arguments) && !waitsOnIt) continue;
+        // A tool that follows its run, or a batch or a script: their job is the
+        // run's. (Any other - a menu action - ends before the run does: the run
+        // is a job of its own, Claude's.)
+        if (!holds && !isListedAtOnce(tool, arguments)) continue;
         listJob(it.key());
         return it->id;
     }
