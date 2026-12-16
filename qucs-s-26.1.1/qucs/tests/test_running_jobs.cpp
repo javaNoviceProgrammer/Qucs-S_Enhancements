@@ -228,12 +228,28 @@ class TestRunningJobs : public QObject
     // call of a batch or of a script: the tool to call, and its arguments.
     static std::pair<QString, QJsonObject> asWithin(const QString& outer, const QString& tool, const QJsonObject& arguments)
     {
-        if (outer == QLatin1String("batch"))
-            return {outer, {{"calls", QJsonArray{QJsonObject{{"tool", tool}, {"arguments", arguments}}}}}};
-        if (outer == QLatin1String("run_script"))
-            return {outer, {{"script", QStringLiteral("qucs.call(\"%1\", %2)").arg(tool, QString::fromUtf8(QJsonDocument(arguments).toJson(QJsonDocument::Compact)))},
-                            {"timeout", 300}}};
-        return {tool, arguments};
+        return outer.isEmpty() ? std::pair{tool, arguments} : asWithin(outer, {{tool, arguments}});
+    }
+    // ... or \a calls of them, one after the other, whether they fail or not.
+    static std::pair<QString, QJsonObject> asWithin(const QString& outer, const QList<std::pair<QString, QJsonObject>>& calls)
+    {
+        QJsonArray list;
+        QStringList lines;
+        for (const auto& [tool, arguments] : calls) {
+            list.append(QJsonObject{{"tool", tool}, {"arguments", arguments}});
+            lines << QStringLiteral("qucs.call(\"%1\", %2)").arg(tool, QString::fromUtf8(QJsonDocument(arguments).toJson(QJsonDocument::Compact)));
+            if (calls.size() > 1) lines.last() = QStringLiteral("try { %1 } catch (e) { }").arg(lines.last());
+        }
+        if (outer == QLatin1String("batch")) return {outer, {{"calls", list}, {"keep_going", calls.size() > 1}}};
+        return {outer, {{"script", lines.join(QLatin1Char('\n'))}, {"timeout", 300}}};
+    }
+    // What is listed, a line each, sorted: "claude both.qrf25".
+    QStringList listed() const
+    {
+        QStringList lines;
+        for (const Job& job : registry().jobs()) lines << startedBy(job) + QLatin1Char(' ') + QFileInfo(job.document).fileName();
+        lines.sort();
+        return lines;
     }
     void closeTabOf(QWidget* w)
     {
@@ -1394,6 +1410,229 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!users() && going() == 0, 60000);
         QCOMPARE(int(registry().job(theirs->id)->status), int(Status::Stopped));
         QCOMPARE(registry().count(), 2);
+    }
+
+    // A run a batch or a script of Claude's begins is its job, with the file it
+    // is of, whatever tab was in front as it began - and what the user begins
+    // meanwhile in that tab is the user's. (The first was listed as the user's,
+    // the second as Claude's.)
+    void aRunWithinIsOfItsFile_data()
+    {
+        QTest::addColumn<QString>("within");
+        QTest::addColumn<bool>("rf");
+        QTest::addColumn<bool>("byPath");
+        for (const char* within : {"batch", "run_script"})
+            for (const bool rf : {false, true})
+                for (const bool byPath : {true, false})
+                    QTest::addRow("%s, %s, %s", within, rf ? "RF 2.5D" : "2D", byPath ? "named" : "brought in front")
+                        << QString(within) << rf << byPath;
+    }
+    void aRunWithinIsOfItsFile()
+    {
+        QFETCH(QString, within);
+        QFETCH(bool, rf);
+        QFETCH(bool, byPath);
+        QucsDoc* theirs = nullptr;
+        if (rf) theirs = openAnalysed("within.qrf25");
+        else theirs = openModel(longTransient("within.qfem"));
+        QVERIFY(theirs != nullptr);
+        const QString file = theirs->getDocName(), name = QFileInfo(file).fileName();
+        MultiphysicsDoc* front = openModel(longTransient("front.qfem"));
+        QVERIFY(front != nullptr && front->waitForJob(60000));
+        runs()->pollNow();
+        registry().reset();
+        QJsonObject arguments{{"timeout", 300}};
+        QList<std::pair<QString, QJsonObject>> calls;
+        if (byPath) arguments.insert("path", file);
+        else calls.append({QStringLiteral("show_document"), {{"path", file}}});
+        calls.append({rf ? QStringLiteral("rf25_sweep") : QStringLiteral("fem_solve"), arguments});
+        const auto [outer, asked] = asWithin(within, calls);
+        QStringList alone, both;
+        int looks = 0;
+        std::optional<QJsonObject> answer;
+        claude(outer, asked, &answer, [&] {
+            if (!runs()->isBusy(theirs) || !both.isEmpty() || ++looks % 10 != 0) return;
+            if (alone.isEmpty()) {
+                alone = listed();
+                front->compute();
+            } else {
+                both = listed();
+                runs()->stop(theirs);
+            }
+        });
+        QCOMPARE(alone, QStringList{"claude " + name});
+        QCOMPARE(both, (QStringList{"claude " + name, "user front.qfem"}));
+        QVERIFY(front->isBusy() && atFullSpeed());
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 1, 10000);
+        QVERIFY(runs()->stop(front));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+        QCOMPARE(registry().count(), 2);
+    }
+
+    // What a batch's job is of, for the window's Show: the file it solves, not
+    // one it looks at after.
+    void aBatchsJobIsOfWhatItSolves()
+    {
+        const QString file = longTransient("solved.qfem");
+        QVERIFY(openModel(file) != nullptr);
+        const QString other = longTransient("looked_at.qfem");
+        QVERIFY(openModel(other) != nullptr);
+        const auto [outer, arguments] = asWithin(QStringLiteral("batch"), {{"fem_solve", {{"path", file}, {"timeout", 1}}},
+                                                                          {"fem_describe", {{"path", other}}},
+                                                                          {"list_background_jobs", {}}});
+        std::optional<QJsonObject> answer;
+        claude(outer, arguments, &answer);
+        const Job job = registry().jobs().last();
+        QCOMPARE(job.tool, QStringLiteral("batch"));
+        QCOMPARE(QFileInfo(job.document).fileName(), QStringLiteral("solved.qfem"));
+    }
+
+    // A run the user began the moment before a batch or a script of Claude's
+    // asks for one of the same model, or while a call of Claude's only waits, its
+    // tab in front: the user's. (The second was listed as Claude's.)
+    void theUsersRunBesideAWaitingCall_data()
+    {
+        QTest::addColumn<QString>("within");
+        QTest::newRow("a batch") << QStringLiteral("batch");
+        QTest::newRow("a script") << QStringLiteral("run_script");
+        QTest::newRow("wait_for") << QString();
+    }
+    void theUsersRunBesideAWaitingCall()
+    {
+        QFETCH(QString, within);
+        MultiphysicsDoc* model = openModel(longTransient("users.qfem"));
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        runs()->pollNow();
+        registry().reset();
+        const auto [tool, arguments] = within.isEmpty()
+                                           ? std::pair{QStringLiteral("wait_for"), QJsonObject{{"event", "dialog"}, {"timeout", 2}}}
+                                           : asWithin(within, QStringLiteral("fem_solve"), {{"path", model->getDocName()}, {"timeout", 5}});
+        if (!within.isEmpty()) model->compute();
+        std::optional<QJsonObject> answer;
+        QStringList during;
+        claude(tool, arguments, &answer, [&] {
+            if (!model->isBusy()) model->compute();
+            else if (during.isEmpty()) during = listed();
+        });
+        QCOMPARE(during, QStringList{"user users.qfem"});
+        QVERIFY(model->isBusy());
+        runs()->pollNow();
+        QVERIFY(userJobOf(model->getDocName()).has_value());
+        QCOMPARE(going(), 1);
+    }
+
+    // So, too, one model solved and swept at once, the one by a batch of Claude's
+    // that has more to do, the other by the user.
+    void theUsersRunBesideABatchs_data()
+    {
+        QTest::addColumn<bool>("claudeSweeps");
+        QTest::newRow("Claude's sweep") << true;
+        QTest::newRow("Claude's solve") << false;
+    }
+    void theUsersRunBesideABatchs()
+    {
+        QFETCH(bool, claudeSweeps);
+        const QString next = longTransient("next.qfem");
+        QVERIFY(openModel(next) != nullptr);
+        RF25Doc* doc = openAnalysed("both.qrf25");
+        QVERIFY(doc != nullptr);
+        doc->holdSolves(true);
+        const auto [outer, arguments] = asWithin(QStringLiteral("batch"), {{claudeSweeps ? "rf25_sweep" : "rf25_solve", {{"path", doc->getDocName()}, {"timeout", 300}}},
+                                                                          {"fem_solve", {{"path", next}, {"timeout", 300}}}});
+        auto* other = dynamic_cast<MultiphysicsDoc*>(app->findDoc(next));
+        QVERIFY(other != nullptr);
+        bool begun = false, stopped = false;
+        QStringList during;
+        std::optional<QJsonObject> answer;
+        claude(outer, arguments, &answer, [&] {
+            if (!begun) {
+                if (registry().count() == 0 || !(claudeSweeps ? doc->isAnalysing() : doc->isSolving())) return;
+                begun = true;
+                if (claudeSweeps) doc->solve();
+                else doc->runAnalysis(tagOf(doc, QStringLiteral("rf_sweep")));
+            } else if (!stopped) {
+                stopped = true;
+                claudeSweeps ? doc->stopAnalysis() : doc->stopSolving();
+            } else if (other->isBusy() && going() == 2) {
+                during = listed();
+                other->cancelJob();
+            }
+        });
+        QCOMPARE(during, (QStringList{"claude next.qfem", "user both.qrf25"}));
+        QVERIFY(userJobOf(doc->getDocName()).has_value());
+        QCOMPARE(userJobOf(doc->getDocName())->kind, claudeSweeps ? QStringLiteral("solve") : QStringLiteral("sweep"));
+        QCOMPARE(going(), 1);
+    }
+
+    // A call cancelled that waits on a solve it did not begin - the user's, or an
+    // earlier call's -: that solve goes on.
+    void aCancelledCallLeavesTheSolveItJoined_data()
+    {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<bool>("users");
+        QTest::newRow("rf25_solve, the user's") << QStringLiteral("rf25_solve") << true;
+        QTest::newRow("rf25_solve, Claude's") << QStringLiteral("rf25_solve") << false;
+        QTest::newRow("rf25_converge, Claude's") << QStringLiteral("rf25_converge") << false;
+        QTest::newRow("rf25_inductance, the user's") << QStringLiteral("rf25_inductance") << true;
+        QTest::newRow("rf25_inductance, Claude's") << QStringLiteral("rf25_inductance") << false;
+    }
+    void aCancelledCallLeavesTheSolveItJoined()
+    {
+        QFETCH(QString, tool);
+        QFETCH(bool, users);
+        RF25Doc* doc = openAnalysed("joined.qrf25");
+        QVERIFY(doc != nullptr);
+        doc->holdSolves(true);
+        std::optional<QJsonObject> answer;
+        if (users) doc->solve();
+        else claude(tool, {{"path", doc->getDocName()}, {"timeout", 1}}, &answer);
+        QTRY_VERIFY_WITH_TIMEOUT(doc->isSolving() && registry().count() == 1, 10000);
+        const QString id = registry().jobs().first().id;
+        const quint64 stops = doc->stops();
+        bool cancelled = false;
+        int looks = 0;
+        claude(tool, {{"path", doc->getDocName()}, {"timeout", 3}}, &answer, [&] {
+            if (++looks != 10) return;
+            cancelled = true;
+            app->findChild<QucsControl*>()->cancelCall(7, tool);
+        });
+        QVERIFY(cancelled);
+        runs()->pollNow();
+        QVERIFY(doc->isSolving());
+        QCOMPARE(doc->stops(), stops);
+        QCOMPARE(registry().count(), 1);
+        QVERIFY(!isOver(registry().job(id)->status) && atFullSpeed());
+        QVERIFY(registry().stop(id));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0 && !doc->isSolving(), 60000);
+        QCOMPARE(int(registry().job(id)->status), int(Status::Stopped));
+    }
+
+    // A stop that comes as the work is done, before the call is answered: it
+    // ended, and was not stopped.
+    void aStopAfterTheEndIsNoStop()
+    {
+        const QString file = path("ended.qfem3d");
+        QFile::remove(file);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics3d/chip_heater.qfem3d"), file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QVERIFY(app->gotoPage(file));
+        auto* model = qobject_cast<Multiphysics3DDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(model != nullptr && model->waitForIdle(60000));
+        registry().reset();
+        QVERIFY(!model->mesh());
+        const quint64 stops = model->stops();
+        // (Told before the call's own wait is: it waits from its call on.)
+        const auto late = connect(model, &Multiphysics3DDoc::stateChanged, this, [&] {
+            if (model->idle() && model->mesh() && model->stops() == stops) model->cancel();
+        });
+        std::optional<QJsonObject> answer;
+        claude("fem_build", {{"path", file}, {"what", "mesh"}, {"timeout", 300}}, &answer);
+        disconnect(late);
+        QCOMPARE(model->stops(), stops + 1);
+        QVERIFY2(!answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().jobs().first().status), int(Status::Finished));
     }
 
     // A solve stopped in its tab while a tool of Claude's waits for it, the

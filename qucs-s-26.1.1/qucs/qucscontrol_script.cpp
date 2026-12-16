@@ -173,6 +173,7 @@ public:
         // (A use the guards name: not unasked from a script.)
         if (const QString no = a_control->unaskedWithin(tool, arguments); !no.isEmpty()) return fail(no);
         a_running = a_last = tool;
+        a_control->jobStepsTo(a_control->running(), tool, arguments);
         // (What the tool takes is not the script's own: its memory is
         // counted between its calls.)
         callStarts();

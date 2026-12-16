@@ -4913,6 +4913,7 @@ void QucsControl::callToolWithin(const Running& call, const QString& tool, const
                                  std::function<void(const QJsonObject&)> done)
 {
     const Running outer = std::exchange(a_running, call);
+    jobStepsTo(call, tool, arguments);
     callTool(tool, arguments, std::move(done));
     a_running = outer;
 }
