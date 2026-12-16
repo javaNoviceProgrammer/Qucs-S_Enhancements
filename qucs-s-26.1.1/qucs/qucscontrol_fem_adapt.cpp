@@ -196,19 +196,13 @@ void QucsControl::femConvergeAdaptive(MultiphysicsDoc* doc, const QJsonObject& a
     const bool keepAfter = args.value(QLatin1String("keep_mesh")).toBool();
     const int timeout = waitsFor(QStringLiteral("fem_optimize"), args);
     QPointer<MultiphysicsDoc> d(doc);
-    auto begun = std::make_shared<int>(0);   // 1: its run begun, -1: cancelled first
-    const int stop = stoppable(running(), [d, begun] {
-        if (*begun == 1 && d) d->cancelJob();
-        else *begun = -1;
-    });
-    const Done done = [this, stop, given](const QJsonObject& r) {
-        stopped(stop);
-        given(r);
-    };
+    auto begun = std::make_shared<int>(0);   // 1: its run begun, -1: cancelled
+    const auto work = std::make_shared<quint64>(0);   // ... by its number
+    const Done done = answersFor(given, begun, [d, work] { return d && d->stopWork(*work); }, tr("Cancelled by the client before it began."));
     const quint64 caller = a_callers.isEmpty() ? 0 : a_callers.last();
-    const auto run = [this, call = running(), d, tag, props, timeout, done, begun, keepAfter, caller] {
+    const auto run = [this, call = running(), d, tag, props, timeout, done, begun, work, keepAfter, caller] {
+        if (*begun == -1) return;
         if (!d) return done(errorResult(tr("The model was closed.")));
-        if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         // The check run with the call's settings over its own (made of them where
         // the model has none): written into it with the result, and not at all if
         // the run is refused or fails.
@@ -217,9 +211,11 @@ void QucsControl::femConvergeAdaptive(MultiphysicsDoc* doc, const QJsonObject& a
         const QString check = existing ? existing->tag : QString();
         *begun = 1;
         runBegins(call, d);
-        d->converge(check, props, create);
-        if (!d->isBusy()) return done(errorResult(d->convergenceError().isEmpty() ? d->lastError() : d->convergenceError()));
-        d->whenJobEnds(timeout * 1000, [this, d, timeout, done, keepAfter, caller](bool ended) {
+        *work = d->converge(check, props, create);
+        runIs(call, d, *work);
+        if (!d->worksOn(*work)) return done(errorResult(d->convergenceError().isEmpty() ? d->lastError() : d->convergenceError()));
+        d->whenWorkEnds(*work, timeout * 1000, [this, d, timeout, done, begun, keepAfter, caller](bool ended) {
+            if (*begun == -1) return;
             if (!d) return done(errorResult(tr("The model was closed.")));
             if (!ended)
                 return done(errorResult(tr("Still checking after %1 s, %2: it goes on (fem_describe says how far; fem_stop stops it, keeping the meshes solved; fem_converge "
@@ -247,9 +243,10 @@ void QucsControl::femConvergeAdaptive(MultiphysicsDoc* doc, const QJsonObject& a
             done(answer);
         });
     };
-    if (!doc->isBusy()) return run();
+    if (!doc->isBusy() && !doc->workAwaited()) return run();
     const quint64 stops = doc->stops();
-    doc->whenJobEnds(1000, [this, d, done, run, stops](bool ended) {
+    doc->whenJobEnds(1000, [this, d, done, begun, run, stops](bool ended) {
+        if (*begun == -1) return;
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (!ended) return done(errorResult(tr("It is busy building or solving; fem_converge again in a while.")));
         if (d->stops() != stops) return done(errorResult(tr("Not run: the work it waited behind was stopped (fem_stop, Cancel), and a stop stops what waits for it too; fem_converge again to run it.")));

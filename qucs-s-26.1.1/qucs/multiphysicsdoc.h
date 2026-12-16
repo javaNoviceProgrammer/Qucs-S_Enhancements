@@ -130,8 +130,8 @@ public:
     /// Build Mesh asked for, to start once it is - rather than only shown or
     /// made again after an edit (the Jobs window's runs, simulationruns.h).
     bool buildAwaited() const { return a_build != nullptr && !a_afterBuild.empty(); }
-    /// ... and how many do: one more is something asked for meanwhile.
-    int buildsAwaited() const { return a_build != nullptr ? int(a_afterBuild.size()) : 0; }
+    /// ... what was asked for (a Compute, a Build Mesh...), not its showing alone.
+    bool workAwaited() const;
     std::shared_ptr<const qucs_s::fem::Mesh> mesh() const { return a_mesh; }
     bool meshStale() const { return a_meshStale || a_geometryStale; }
     /// The solution of study \a study (empty: the first) - its sweep's last
@@ -171,14 +171,18 @@ public:
     /// background (its progress and Cancel below the toolbar); \a then once
     /// it is built (true), or not (failed, cancelled: false).
     void requestGeometry(std::function<void(bool built)> then = {});
+    /// The geometry asked for, as a piece of work (see worksOn()): built where
+    /// it is stale, or the build under way waited for; its number.
+    quint64 askGeometry();
     /// The geometry as it is built, built again only when stale: false, and
     /// why, when it stopped.
     bool currentGeometry(QString* error = nullptr);
-    /// Starts building the mesh (the geometry first, when stale).
-    void buildMesh();
+    /// Starts building the mesh (the geometry first, when stale); its number
+    /// among what is asked for (worksOn()), as of the others'.
+    quint64 buildMesh();
     /// Starts solving \a study (the first: empty) - its geometry and mesh
     /// first, when stale.
-    void compute(const QString& study = {});
+    quint64 compute(const QString& study = {});
     /// Every solution let go.
     void clearSolutions();
     // An optimization: a study solved again and again, as a job of its own.
@@ -186,7 +190,7 @@ public:
     /// first, when stale - with its progress and Cancel; what stops it keeps
     /// the best point so far. What it found stays in its node: a step of Undo,
     /// saved with the model.
-    void optimize(const QString& tag = {});
+    quint64 optimize(const QString& tag = {});
     /// The optimization the job at work runs (empty: none).
     QString optimizing() const;
     /// \a tag's last result, as its node keeps it (none: not run).
@@ -211,7 +215,7 @@ public:
     /// node's properties for this run (\a create: a node made of them), written
     /// into the model with the result, and not at all where the run is refused
     /// or fails.
-    void converge(const QString& tag = {}, const QJsonObject& settings = {}, bool create = false);
+    quint64 converge(const QString& tag = {}, const QJsonObject& settings = {}, bool create = false);
     /// Why the last run asked of converge() did not end with a result (empty: it
     /// did, or is under way).
     QString convergenceError() const { return a_convergenceError; }
@@ -234,7 +238,27 @@ public:
     /// own only where the model has a check).
     qucs_s::fem::ConvergencePage* convergencePage() const { return a_convergencePage; }
     QString shownConvergence() const { return a_shownConvergence; }
-    bool isBusy() const { return a_job != nullptr; }
+    bool isBusy() const { return a_job != nullptr || !a_afterJob.empty(); }
+
+    // What is asked for - a geometry, a mesh, a solve, an optimization, a
+    // check - has a number, which compute() and the others give (0: refused,
+    // another at work). So one who asked waits for its own, and stops its own,
+    // whatever others ask for meanwhile.
+    /// Whether \a number is at work, or waits its turn.
+    bool worksOn(quint64 number) const;
+    /// The number of what is at work now: the job's, or the first that the
+    /// geometry being built is for (0: nothing that was asked for).
+    quint64 workNumber() const;
+    /// As whenJobEnds(), for \a number alone (one ended already: at once).
+    void whenWorkEnds(quint64 number, int ms, std::function<void(bool ended)> then);
+    /// Stops \a number alone: at work, it is asked to stop, and true - its end
+    /// comes. False: it was taken out of those waiting, or is none; what goes
+    /// on, others asked for. \a forAll: one at work is stopped though others
+    /// wait for it too (the geometry they were all built on).
+    bool stopWork(quint64 number, bool forAll = false);
+    /// Why \a number, the last to end, or the one before what began as it
+    /// ended, failed (empty: it did not).
+    QString errorOf(quint64 number) const;
     /// The job at work, how far: "61 % - Vc = -9.5 V (point 21 of 34):
     /// Solving Stationary - collector at -9.31 V of -9.5 V (step 412,
     /// 300 µV); Newton's step 6, its residual 2.1e-05" (empty: none).
@@ -409,6 +433,8 @@ signals:
     void modelChanged();
     /// Built, meshed, solved, failed, busy or not.
     void stateChanged();
+    /// Work \a number is asked for: told as it is, before it begins.
+    void workAsked(quint64 number);
     void focusChanged(const QString& tag);
 
 protected:
@@ -422,7 +448,15 @@ private:
     void applyModel(const qucs_s::fem::Model& model, bool read = false);
     void invalidate(const qucs_s::fem::Model& before, const qucs_s::fem::Model& after);
     void say(const QString& text, bool error = false);
-    void startJob(const QString& what, std::function<void(Job&)> work, std::function<void(Job&)> done);
+    void startJob(quint64 number, const QString& what, std::function<void(Job&)> work, std::function<void(Job&)> done);
+    quint64 askFor(const std::function<void(quint64)>& work);
+    void requestGeometryFor(quint64 number, bool work, std::function<void(bool)> then);
+    void buildMeshAs(quint64 number);
+    void computeAs(quint64 number, const QString& study);
+    void optimizeAs(quint64 number, const QString& tag);
+    void convergeAs(quint64 number, const QString& tag, const QJsonObject& settings, bool create);
+    void cancelBuild();
+    void whenOver(const std::function<bool()>& over, int ms, std::function<void(bool ended)> then);
     void launch(const std::shared_ptr<Job>& job, std::function<void(Job&)> work);
     void jobFinished();
     // In the background: the geometry (whole), or a flow's step's state.
@@ -473,7 +507,16 @@ private:
     // changes, the model's.
     std::shared_ptr<Job> a_build;
     bool a_buildWhole = false;
-    std::vector<std::function<void(bool)>> a_afterBuild;
+    struct Awaiting {
+        quint64 number = 0;
+        bool work = false;   // asked for; else the geometry to be shown alone
+        std::function<void(bool)> then;
+    };
+    std::vector<Awaiting> a_afterBuild;
+    // Asked for with another, for one geometry: begun as the one before ends.
+    std::vector<std::pair<quint64, std::function<void()>>> a_afterJob;
+    quint64 a_works = 0;      // the last number given
+    std::pair<quint64, QString> a_endedWork;   // the last job's, and its error
     bool a_buildWanted = false;
     QString a_stepWanted;
     bool a_stepWantedFocused = false;

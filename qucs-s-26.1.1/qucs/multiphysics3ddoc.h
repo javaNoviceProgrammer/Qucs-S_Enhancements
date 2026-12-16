@@ -101,15 +101,17 @@ public:
     bool meshBeingMade() const;
     /// Builds the geometry in the background (now: not waiting for the
     /// edits of a burst to end).
-    void requestGeometry();
+    /// What is asked for has a number, which this and the next two give (0: the
+    /// model is closed): see worksOn().
+    quint64 requestGeometry();
     /// Builds the mesh in the background, the geometry first where it is
     /// stale; shown when made.
-    void buildMesh();
+    quint64 buildMesh();
     /// Solves study \a study (the first when empty) in the background - its
     /// geometry and mesh first where they are stale -; shown when solved.
     /// \a solver (auto, direct, iterative) for this solve alone; a study
     /// estimated past the memory limit is not solved unless \a force.
-    void compute(const QString& study = {}, const QString& solver = {}, bool force = false);
+    quint64 compute(const QString& study = {}, const QString& solver = {}, bool force = false);
     /// What the last mesh made or solve was estimated to hold and take, each
     /// physics' (none before).
     const std::vector<qucs_s::fem::Estimate3>& estimates() const { return a_estimates; }
@@ -164,6 +166,19 @@ public:
     void whenJobEnds(int ms, std::function<void(bool)> then);
     /// Whether nothing is at work or waiting to be.
     bool idle() const;
+    // As a 2D model's (MultiphysicsDoc): who asked waits for its own work, and
+    // stops its own, whatever others ask for meanwhile.
+    /// Whether \a number is at work, or waits its turn.
+    bool worksOn(quint64 number) const;
+    /// The number of what is at work now (0: nothing that was asked for).
+    quint64 workNumber() const;
+    /// As whenJobEnds(), for \a number alone (one ended already: at once).
+    void whenWorkEnds(quint64 number, int ms, std::function<void(bool)> then);
+    /// Stops \a number alone: at work, it is asked to stop, and true - its end
+    /// comes. False: it is none, or was taken back; what goes on, others asked
+    /// for (the one job solves for two who asked while another worked). \a
+    /// forAll: one at work is stopped for them too.
+    bool stopWork(quint64 number, bool forAll = false);
     /// How far the work going on is ("Solving, 42 %"); empty: none.
     QString jobProgress() const;
     /// How much of what it works at is done, 0 to 1, as its bar shows it; -1
@@ -340,6 +355,8 @@ signals:
     void modelChanged();
     /// Built, being built, stale: what the panel's status column shows.
     void stateChanged();
+    /// Work \a number is asked for: told as it is, before it begins.
+    void workAsked(quint64 number);
     void signalFileChanged(bool);
 
 protected:
@@ -351,7 +368,8 @@ private:
     void restylePen();
     void applyModel(const qucs_s::fem::Model& model, bool read = false);
     void say(const QString& text, bool error = false);
-    void startJob(bool mesh, bool solve = false);
+    void startJob(bool mesh, bool solve, const QList<quint64>& numbers);
+    quint64 askFor(QList<quint64>& wanted, bool mesh, bool solve);
     void sayFinished(const qucs_s::fem::StudyRun3& run, qint64 ms);
     void fillPlotChoices();
     void fillPointChoices();
@@ -393,9 +411,10 @@ private:
     bool a_meshStale = true;
     bool a_firstShown = false;
     std::shared_ptr<Job> a_job;
-    bool a_geometryWanted = false;   // a build asked while another worked
-    bool a_meshWanted = false;
-    bool a_solveWanted = false;
+    QList<quint64> a_geometryWanted;   // builds asked for while another worked, by their numbers
+    QList<quint64> a_meshWanted;
+    QList<quint64> a_solveWanted;
+    quint64 a_works = 0;               // the last number given
     QString a_study;                 // the study a solve asked for (empty: the first)
     qucs_s::fem::SolveAsked3 a_asked;   // and its solver and force (the limit set as it starts)
     std::vector<qucs_s::fem::Estimate3> a_estimates;
@@ -403,7 +422,9 @@ private:
     struct Waiting {
         std::function<void(bool)> then;
         QTimer* timer = nullptr;
+        quint64 number = 0;   // for that work to end; 0: for all of it
     };
+    void wait(quint64 number, int ms, std::function<void(bool)> then);
     std::vector<std::shared_ptr<Waiting>> a_waiting;
     /// Each call waiting for the work to end told, where it has.
     void wakeWaiting();

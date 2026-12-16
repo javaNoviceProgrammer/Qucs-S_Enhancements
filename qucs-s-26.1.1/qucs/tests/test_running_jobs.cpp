@@ -1946,6 +1946,7 @@ private slots:
         QTest::newRow("applies an optimum, in a batch, and looks on") << false << true;
         QTest::newRow("presses Compute") << true << false;
         QTest::newRow("presses Compute, and waits") << true << true;
+        QTest::newRow("presses Compute, the build long listed") << true << true;
     }
     void whatClaudeAskedForIsClaudes()
     {
@@ -1954,7 +1955,8 @@ private slots:
         std::optional<QJsonObject> answer;
         if (presses) {
             // (A process flow, its anneal built in the background as it opens.)
-            const QString file = write("flow.qfem", R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+            const bool late = QLatin1String(QTest::currentDataTag()).endsWith(QLatin1String("listed"));
+            const QString file = write("flow.qfem", QByteArray(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
               "geometry": [{"type": "process", "tag": "pf1", "width": "2", "dx": "50[nm]", "dy": "2[nm]", "depth": "1", "features": [
                   {"type": "substrate", "tag": "sub", "label": "si", "material": "Silicon", "thickness": "2", "dopant": "P", "concentration": "1e15"},
                   {"type": "implant", "tag": "imp", "species": "B", "energy": "40", "dose": "1e15"},
@@ -1965,14 +1967,28 @@ private slots:
                   {"type": "terminal", "name": "1", "V0": "1[V]", "selection": {"of": ["si"], "side": "top"}},
                   {"type": "ground", "selection": {"of": ["si"], "side": "bottom"}}]}],
               "mesh": {"size": "normal", "custom": true, "hmax": "0.02"}}],
-              "studies": [{"type": "study", "tag": "std1", "steps": [{"type": "stationary"}]}]})");
+              "studies": [{"type": "study", "tag": "std1", "steps": [{"type": "stationary"}]}]})")
+                                                       .replace("\"dx\": \"50[nm]\", \"dy\": \"2[nm]\"", late ? "\"dx\": \"20[nm]\", \"dy\": \"1[nm]\"" : "\"dx\": \"50[nm]\", \"dy\": \"2[nm]\""));
             MultiphysicsDoc* model = openModel(file);
             QVERIFY(model != nullptr);
             // (Built to be shown, and seen so before Compute asks for more.)
             QTRY_VERIFY_WITH_TIMEOUT(model->buildAwaited(), 10000);
-            runs()->pollNow();
+            QVERIFY(!model->workAwaited());
+            const quint64 shown = model->workNumber();
+            if (more) runs()->pollNow();   // (else pressed as it opens, not looked at yet)
+            if (late) {   // (the user's: the model opened)
+                QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1, 10000);
+                QCOMPARE(listed(), QStringList{"user flow.qfem"});
+            }
             claude("trigger_action", {{"action", "Multiphysics > Compute"}}, &answer);
             QVERIFY2(model->building() && !model->isBusy(), "its geometry was built before Compute was pressed");
+            QVERIFY(model->workAwaited() && model->workNumber() != shown);
+            if (late) {
+                QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 2, 120000);
+                QCOMPARE(listed(), (QStringList{"claude flow.qfem", "user flow.qfem"}));
+                QVERIFY(model->waitForJob(120000));
+                return;
+            }
             QCOMPARE(registry().count(), 0);
             if (more) claude("wait_for", {{"event", "dialog"}, {"timeout", 5}}, &answer);
             QTRY_VERIFY_WITH_TIMEOUT(registry().count() > 0, 120000);
@@ -2232,6 +2248,328 @@ private slots:
         // (What the solve came to: this model has no ports, so no loop.)
         if (tool == QLatin1String("rf25_inductance")) QVERIFY2(said.contains("No ports"), said.left(600).constData());
         else QVERIFY2(!answer->value("isError").toBool(), said.left(600).constData());
+    }
+
+    // A 2D model whose geometry is a process flow's, made in the background in
+    // some seconds, and whose solve is over in a moment or (\a lasts) runs for
+    // hours; open, its geometry made, then changed: to be made again.
+    MultiphysicsDoc* openFlow(bool lasts)
+    {
+        const QByteArray times = lasts ? "range(0, 1[ns], 200[us])" : "range(0, 1[us], 5[us])";
+        const QString file = write("flows.qfem", QByteArray(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "um",
+              "geometry": [{"type": "process", "tag": "pf1", "width": "2", "dx": "50[nm]", "dy": "2[nm]", "depth": "1", "features": [
+                  {"type": "substrate", "tag": "sub", "label": "si", "material": "Silicon", "thickness": "2", "dopant": "P", "concentration": "1e15"},
+                  {"type": "implant", "tag": "imp", "species": "B", "energy": "40", "dose": "1e15"},
+                  {"type": "diffuse", "tag": "anl", "temperature": "1000[degC]", "time": "30[min]"}]},
+                {"type": "form union", "tag": "fin"}],
+              "materials": [{"tag": "m1", "material": "Silicon", "selection": {"all": true}}],
+              "physics": [{"type": "heat", "tag": "ht", "features": [
+                  {"type": "init", "default": true, "T0": "20[degC]", "selection": {"all": true}},
+                  {"type": "source", "kind": "power", "P0": "1[mW]", "selection": {"all": true}},
+                  {"type": "temperature", "T0": "20[degC]", "selection": {"of": ["si"], "side": "bottom"}}]}],
+              "mesh": {"size": "normal"}}],
+              "studies": [{"type": "study", "tag": "std1", "steps": [{"type": "transient", "times": "TIMES"}]}]})json").replace("TIMES", times));
+        MultiphysicsDoc* model = openModel(file);
+        if (model == nullptr) return nullptr;
+        QElapsedTimer since;
+        since.start();
+        while ((model->building() || model->geometryStale()) && since.elapsed() < 300000) QTest::qWait(20);
+        if (!model->editNode(QStringLiteral("anl"), [](qucs_s::fem::Node& n) { n.props.insert(QStringLiteral("time"), QStringLiteral("31[min]")); }, QStringLiteral("a longer anneal"))) return nullptr;
+        runs()->pollNow();
+        registry().reset();
+        return model;
+    }
+    std::optional<Job> claudesJob() const
+    {
+        for (const Job& job : registry().jobs())
+            if (startedBy(job) == QLatin1String("claude")) return job;
+        return std::nullopt;
+    }
+
+    // The user's Compute, pressed while a call of Claude's works on the model:
+    // done after it, a run of its own in the list, and not stopped with it - the
+    // call cancelled, or its job stopped, before the solve has begun or while it
+    // runs. (It was listed as Claude's, and stopped with it.)
+    void theUsersComputeBehindClaudesWork_data()
+    {
+        QTest::addColumn<bool>("three");
+        QTest::addColumn<QString>("claudes");
+        QTest::addColumn<QString>("how");
+        for (const bool three : {false, true})
+            for (const char* claudes : {"geometry", "mesh", "solve"}) {
+                for (const char* how : {"left", "cancelled"}) QTest::addRow("%s, %s, %s", three ? "3D" : "2D", claudes, how) << three << QString(claudes) << QString(how);
+                if (!three) QTest::addRow("2D, %s, its job stopped", claudes) << three << QString(claudes) << QStringLiteral("stopped");
+            }
+    }
+    void theUsersComputeBehindClaudesWork()
+    {
+        QFETCH(bool, three);
+        QFETCH(QString, claudes);
+        QFETCH(QString, how);
+        QWidget* tab = three ? openToBuild(true) : openFlow(false);
+        auto* model = qobject_cast<MultiphysicsDoc*>(tab);
+        auto* model3 = qobject_cast<Multiphysics3DDoc*>(tab);
+        QVERIFY(three ? model3 != nullptr : model != nullptr);
+        const QString file = dynamic_cast<QucsDoc*>(tab)->getDocName();
+        const bool solves = claudes == QLatin1String("solve");
+        if (three && !solves) {   // (a wider heater: its geometry to make too; a solve would wait for it)
+            qucs_s::fem::Model m = model3->model();
+            QList<qucs_s::fem::Model::Parameter> parameters = m.parameters();
+            QVERIFY(!parameters.isEmpty());
+            for (qucs_s::fem::Model::Parameter& p : parameters)
+                if (p.name == QLatin1String("w")) p.expression = QStringLiteral("41[um]");
+            m.setParameters(parameters);
+            QVERIFY(model3->setModel(m, QStringLiteral("wider")));
+        }
+        QJsonObject arguments{{"path", file}, {"timeout", 250}};
+        if (!solves) arguments.insert("what", claudes);
+        std::optional<QJsonObject> answer;
+        int answers = 0;
+        auto* control = app->findChild<QucsControl*>();
+        const QString tool = solves ? QStringLiteral("fem_solve") : QStringLiteral("fem_build");
+        control->callToolFor(7, tool, arguments, [&](const QJsonObject& r) {
+            answer = r;
+            ++answers;
+        });
+        QVERIFY(!answer.has_value());
+        const quint64 users = three ? model3->compute() : model->compute();
+        QVERIFY(users != 0 && (three ? model3->worksOn(users) && model3->workNumber() != users : model->worksOn(users) && model->workNumber() != users));
+        if (how == QLatin1String("cancelled")) {
+            if (!three) QTest::qWait(0);   // (a 3D geometry is made in a moment)
+            control->cancelCall(7, tool);
+            QVERIFY(three || (!model->worksOn(users - 1) && model->worksOn(users)));   // (taken back, and not done for nobody)
+        } else if (how == QLatin1String("stopped")) {
+            QTRY_VERIFY_WITH_TIMEOUT(claudesJob().has_value() && claudesJob()->canStop, 10000);
+            QVERIFY(model->building());
+            QVERIFY(registry().stop(claudesJob()->id));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 300000);
+        QVERIFY(three ? model3->waitForIdle(600000) : model->waitForJob(300000));
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(answers, 1);
+        const QByteArray said = QJsonDocument(*answer).toJson().left(600);
+        QVERIFY2(answer->value("isError").toBool() == (how != QLatin1String("left")), said.constData());
+        // The user's: solved, of the model as it is.
+        if (three) QVERIFY(model3->solution() != nullptr && !model3->solutionStale());
+        else QVERIFY2(model->solution() != nullptr && !model->solutionStale() && model->lastError().isEmpty(), qPrintable(model->lastError()));
+        const auto its = userJobOf(file);
+        QVERIFY2(its.has_value(), qPrintable(listed().join(QLatin1String(", "))));
+        QCOMPARE(its->kind, QStringLiteral("solve"));
+        QCOMPARE(int(its->status), int(Status::Finished));
+        QVERIFY(claudesJob().has_value());
+        QCOMPARE(int(claudesJob()->status), int(how == QLatin1String("left") ? Status::Finished : Status::Stopped));
+        QCOMPARE(registry().count(), 2);
+    }
+
+    // ... and cancelled once the user's solve runs, the call waiting on for its
+    // mesh: that solve goes on. What was made for the call alone is answered as
+    // it is made, not once the solve behind it has ended.
+    void aBuildBesideTheUsersComputeEnds_data()
+    {
+        QTest::addColumn<bool>("mesh");
+        QTest::newRow("a geometry") << false;
+        QTest::newRow("a mesh, cancelled") << true;
+    }
+    void aBuildBesideTheUsersComputeEnds()
+    {
+        QFETCH(bool, mesh);
+        MultiphysicsDoc* model = openFlow(true);
+        QVERIFY(model != nullptr);
+        auto* control = app->findChild<QucsControl*>();
+        std::optional<QJsonObject> answer;
+        control->callToolFor(7, "fem_build", {{"path", model->getDocName()}, {"what", mesh ? "mesh" : "geometry"}, {"timeout", 250}}, [&](const QJsonObject& r) { answer = r; });
+        const quint64 users = model->compute();
+        QTRY_VERIFY_WITH_TIMEOUT(model->isBusy() && model->workNumber() == users, 120000);
+        runs()->pollNow();
+        QVERIFY(userJobOf(model->getDocName()).has_value());
+        const quint64 stops = model->stops();
+        if (mesh) {
+            QTest::qWait(300);
+            QVERIFY(!answer.has_value());
+            QVERIFY(!claudesJob()->said.contains(QLatin1String("Time Dependent")));   // (the solve's, not its own)
+            control->cancelCall(7, "fem_build");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 5000);
+        QCOMPARE(answer->value("isError").toBool(), mesh);
+        if (mesh) QVERIFY(QJsonDocument(*answer).toJson().contains("which it had not begun, goes on"));
+        QTest::qWait(300);
+        QVERIFY(model->isBusy() && model->workNumber() == users);
+        QCOMPARE(model->stops(), stops);
+        QCOMPARE(going(), 1);
+        // Its own Stop stops it.
+        QVERIFY(registry().stop(userJobOf(model->getDocName())->id));
+        QTRY_VERIFY_WITH_TIMEOUT(!model->isBusy() && going() == 0, 60000);
+        QCOMPARE(int(userJobOf(model->getDocName())->status), int(Status::Stopped));
+    }
+
+    // The user's asked for first, of a model whose geometry is being made: what
+    // Claude then asks for takes no part of it for its own, and its cancel leaves
+    // it. (A solve took the user's for its own.)
+    void claudesWorkBehindTheUsersCompute_data()
+    {
+        QTest::addColumn<QString>("claudes");
+        QTest::addColumn<bool>("cancelled");
+        for (const char* claudes : {"geometry", "mesh", "solve"})
+            for (const bool cancelled : {true, false}) QTest::addRow("%s, %s", claudes, cancelled ? "cancelled" : "left") << QString(claudes) << cancelled;
+    }
+    void claudesWorkBehindTheUsersCompute()
+    {
+        QFETCH(QString, claudes);
+        QFETCH(bool, cancelled);
+        MultiphysicsDoc* model = openFlow(true);
+        QVERIFY(model != nullptr);
+        const quint64 users = model->compute();
+        QVERIFY(model->workAwaited() && model->workNumber() == users);
+        const bool solves = claudes == QLatin1String("solve");
+        QJsonObject arguments{{"path", model->getDocName()}, {"timeout", 8}};
+        if (!solves) arguments.insert("what", claudes);
+        auto* control = app->findChild<QucsControl*>();
+        const QString tool = solves ? QStringLiteral("fem_solve") : QStringLiteral("fem_build");
+        std::optional<QJsonObject> answer;
+        control->callToolFor(7, tool, arguments, [&](const QJsonObject& r) { answer = r; });
+        if (cancelled) {
+            QTest::qWait(0);
+            control->cancelCall(7, tool);
+            QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 500);
+            QVERIFY(model->building());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        QCOMPARE(answer->value("isError").toBool(), cancelled || claudes != QLatin1String("geometry"));
+        // (A solve behind another's, as ever: asked for again in a while.)
+        if (solves && !cancelled) QVERIFY(QJsonDocument(*answer).toJson().contains("It is busy building or solving"));
+        QTRY_VERIFY_WITH_TIMEOUT(model->isBusy(), 120000);
+        QCOMPARE(model->workNumber(), users);
+        runs()->pollNow();
+        QTest::qWait(300);
+        QCOMPARE(going(), 1);
+        const auto its = userJobOf(model->getDocName());
+        QVERIFY2(its.has_value() && !isOver(its->status), qPrintable(listed().join(QLatin1String(", "))));
+        QCOMPARE(registry().count(), 1);   // (the call, waiting on it, has no job of its own)
+    }
+
+    // A solve of a batch's that begins once the batch is over - it waited for the
+    // geometry longer than its call did -: Claude's still.
+    void aBatchsSolveBegunAfterIt()
+    {
+        MultiphysicsDoc* model = openFlow(true);
+        QVERIFY(model != nullptr);
+        const auto [tool, arguments] = asWithin(QStringLiteral("batch"), QStringLiteral("fem_solve"), {{"path", model->getDocName()}, {"timeout", 1}});
+        std::optional<QJsonObject> answer;
+        claude(tool, arguments, &answer);
+        QVERIFY(model->building() && !model->isBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(model->isBusy(), 120000);
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 1, 10000);
+        for (const Job& job : registry().jobs()) QCOMPARE(startedBy(job), QStringLiteral("claude"));
+    }
+
+    // Two solves of one model asked for while its geometry is made: one after
+    // the other, each a run; the second taken back, the first alone.
+    void twoSolvesOfOneGeometry()
+    {
+        MultiphysicsDoc* model = openFlow(false);
+        QVERIFY(model != nullptr);
+        int begun = 0;
+        quint64 at = 0;
+        connect(model, &MultiphysicsDoc::stateChanged, this, [&, model] {
+            if (!model->computing().isEmpty() && model->workNumber() != at) {
+                at = model->workNumber();
+                ++begun;
+            }
+        });
+        const quint64 first = model->compute(), second = model->compute();
+        QVERIFY(first != 0 && second != 0 && first != second);
+        bool answered = false;
+        model->whenWorkEnds(first, 250000, [&](bool ended) { answered = ended && model->worksOn(second) && model->solution() != nullptr; });
+        QVERIFY(model->waitForJob(250000));
+        QVERIFY(answered);
+        QCOMPARE(begun, 2);
+        QVERIFY(model->editNode(QStringLiteral("anl"), [](qucs_s::fem::Node& n) { n.props.insert(QStringLiteral("time"), QStringLiteral("32[min]")); }, QStringLiteral("longer still")));
+        begun = 0;
+        const quint64 third = model->compute(), fourth = model->compute();
+        QTRY_COMPARE_WITH_TIMEOUT(begun, 1, 120000);
+        QCOMPARE(model->workNumber(), third);
+        QVERIFY(model->worksOn(fourth) && !model->stopWork(fourth) && !model->worksOn(fourth));
+        QVERIFY(model->waitForJob(60000));
+        QTest::qWait(100);
+        QCOMPARE(begun, 1);
+        disconnect(model, &MultiphysicsDoc::stateChanged, this, nullptr);
+
+        // A mesh asked for first: the solve after it all the same. (Dropped,
+        // without a word.)
+        QVERIFY(model->editNode(QStringLiteral("anl"), [](qucs_s::fem::Node& n) { n.props.insert(QStringLiteral("time"), QStringLiteral("33[min]")); }, QStringLiteral("and longer")));
+        const quint64 mesh = model->buildMesh(), solve = model->compute();
+        QVERIFY(mesh != 0 && model->worksOn(mesh) && model->worksOn(solve));
+        QVERIFY(model->waitForJob(250000));
+        QVERIFY(!model->meshStale() && !model->solutionStale());
+        QVERIFY2(model->lastError().isEmpty(), qPrintable(model->lastError()));
+    }
+
+    // One job of a 3D model for two who asked while its geometry was made: the
+    // call cancelled, it goes on for the user; its own Stop stops it.
+    void oneJobForTwo_data()
+    {
+        QTest::addColumn<bool>("stops");
+        QTest::newRow("the call cancelled") << false;
+        QTest::newRow("stopped in the window") << true;
+    }
+    void oneJobForTwo()
+    {
+        QFETCH(bool, stops);
+        auto* model = qobject_cast<Multiphysics3DDoc*>(openToBuild(true));
+        QVERIFY(model != nullptr);
+        model->requestGeometry();
+        QVERIFY(model->isBusy() && !model->meshing());
+        auto* control = app->findChild<QucsControl*>();
+        std::optional<QJsonObject> answer;
+        control->callToolFor(7, "fem_build", {{"path", model->getDocName()}, {"what", "mesh"}, {"timeout", 250}}, [&](const QJsonObject& r) { answer = r; });
+        const quint64 users = model->compute();
+        QTRY_VERIFY_WITH_TIMEOUT(model->solving(), 60000);
+        QCOMPARE(model->workNumber(), users);
+        QVERIFY(!answer.has_value());
+        runs()->pollNow();
+        const auto its = userJobOf(model->getDocName());
+        QVERIFY2(its.has_value(), qPrintable(listed().join(QLatin1String(", "))));
+        if (stops) {
+            QVERIFY(registry().stop(its->id));
+        } else {
+            control->cancelCall(7, "fem_build");
+            QVERIFY(answer.has_value() && model->solving());
+            QVERIFY2(QJsonDocument(*answer).toJson().contains("which others asked for too"), QJsonDocument(*answer).toJson().constData());
+        }
+        QVERIFY(model->waitForIdle(600000));
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value() && going() == 0, 10000);
+        QCOMPARE(int(registry().job(its->id)->status), int(stops ? Status::Stopped : Status::Finished));
+        QCOMPARE(model->solution() != nullptr, !stops);
+    }
+
+    // The user's Build Mesh of a 3D model, Claude's behind it cancelled: made.
+    // And a build asked for as an edit's is about to be made is Claude's job.
+    void a3DBuildBesideAnother()
+    {
+        auto* model = qobject_cast<Multiphysics3DDoc*>(openToBuild(true));
+        QVERIFY(model != nullptr && model->mesh() == nullptr);
+        model->buildMesh();
+        QVERIFY(model->meshing());
+        auto* control = app->findChild<QucsControl*>();
+        std::optional<QJsonObject> answer;
+        const QJsonObject arguments{{"path", model->getDocName()}, {"what", "mesh"}, {"timeout", 250}};
+        control->callToolFor(7, "fem_build", arguments, [&](const QJsonObject& r) { answer = r; });
+        control->cancelCall(7, "fem_build");
+        QVERIFY(answer.has_value() && model->meshing());
+        QVERIFY(QJsonDocument(*answer).toJson().contains("which it had not begun, goes on"));
+        QVERIFY(model->waitForIdle(120000));
+        QVERIFY(model->mesh() != nullptr && !model->meshStale());
+
+        registry().reset();
+        qucs_s::fem::Model m = model->model();
+        QVERIFY(m.remove(m.geometry().children.at(m.geometry().children.size() - 2).tag));
+        QVERIFY(model->setModel(m, QStringLiteral("one less")));
+        QVERIFY(!model->idle() && !model->isBusy());
+        claude("fem_build", {{"path", model->getDocName()}, {"timeout", 250}}, &answer);
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(registry().jobs().first().tool, QStringLiteral("fem_build"));
     }
 
     // A stop that comes as the work is done, before the call is answered: it

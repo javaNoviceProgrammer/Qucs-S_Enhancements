@@ -135,8 +135,8 @@ void QucsApp::initRuns()
 {
   a_runs = new qucs_s::runs::Tracker(this);
   // A run Claude's tool began is that tool's job (qucscontrol_jobs.cpp).
-  a_runs->setClaudeLookup([this](QObject *document, quint64 *caller, int analysis, bool lookOnly) {
-    return a_control != nullptr ? a_control->jobWorkingOn(document, caller, analysis, lookOnly) : QString();
+  a_runs->setClaudeLookup([this](QObject *document, quint64 *caller, quint64 run, bool lookOnly) {
+    return a_control != nullptr ? a_control->jobWorkingOn(document, caller, run, lookOnly) : QString();
   });
 
   showJobsAction = new QAction(QIcon(new DrawnIcon(DrawnIcon::Jobs)), tr("Running Jobs..."), this);
