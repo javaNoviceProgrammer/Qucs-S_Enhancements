@@ -14956,6 +14956,7 @@ void QucsControl::simulate(const QJsonObject& args, const Done& givenToCaller)
         return;
     }
     a_app->showDocument(sch);
+    jobIsOf(running(), sch);
     // The operating point alone: a DC bias run (Simulation > Calculate DC
     // bias), whatever analyses the schematic has - a transient-only one's
     // too; its datasets are left as they are.

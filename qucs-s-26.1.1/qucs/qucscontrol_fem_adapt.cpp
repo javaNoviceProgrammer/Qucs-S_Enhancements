@@ -216,7 +216,7 @@ void QucsControl::femConvergeAdaptive(MultiphysicsDoc* doc, const QJsonObject& a
         const bool create = existing == nullptr;
         const QString check = existing ? existing->tag : QString();
         *begun = 1;
-        runBegins(call);
+        runBegins(call, d);
         d->converge(check, props, create);
         if (!d->isBusy()) return done(errorResult(d->convergenceError().isEmpty() ? d->lastError() : d->convergenceError()));
         d->whenJobEnds(timeout * 1000, [this, d, timeout, done, keepAfter, caller](bool ended) {

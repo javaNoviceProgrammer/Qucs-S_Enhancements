@@ -562,7 +562,7 @@ QJsonObject QucsControl::rf25Solve(const QJsonObject& args)
                                .arg(QFileInfo(model->getDocName()).fileName(), model->solvingSaid()));
     if (!joined) {
         *startedHere = true;
-        runBegins(running());
+        runBegins(running(), model);
         model->solveWith(request);
     }
     const quint64 stops = model->stops();
@@ -1021,7 +1021,7 @@ QJsonObject QucsControl::rf25Converge(const QJsonObject& args)
                                .arg(heldName, model->solvingSaid()));
     if (!joined) {
         *startedHere = true;
-        runBegins(running());
+        runBegins(running(), model);
         model->solveWith(request);
     }
     const quint64 stops = model->stops();
@@ -1351,7 +1351,7 @@ QJsonObject QucsControl::rf25Inductance(const QJsonObject& args)
     if (*cancelled) return errorResult(tr("Cancelled by the client before it was solved."));
     if (!model->isSolving()) {
         *startedHere = true;
-        runBegins(running());
+        runBegins(running(), model);
         model->solveWith(quasiStatic);
     }
     const quint64 stops = model->stops();
@@ -2194,7 +2194,7 @@ std::optional<QJsonObject> QucsControl::rf25Analyse(RF25Doc* doc, const QString&
         QString why;
         if (!doc->runAnalysis(tag, &why)) return errorResult(why);
         *begun = doc->analysesBegun();
-        runBegins(call, *begun);
+        runBegins(call, doc, *begun);
     }
     doc->waitForAnalysis(waitsFor(tool, args) * 1000, [cancelled, begun] { return *cancelled && *begun == 0; });
     if (doc->closedWhenFree()) return closedWhileWaited(heldName);

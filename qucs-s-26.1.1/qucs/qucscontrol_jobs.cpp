@@ -283,7 +283,8 @@ bool QucsControl::joinsRun(quint64 number)
     const auto it = all.all.constFind(number);
     if (it == all.all.constEnd()) return false;
     const bool analysis = runsAnalysis(it->tool, it->arguments);
-    if (!analysis && it->tool != QLatin1String("fem_solve") && it->tool != QLatin1String("rf25_solve") && it->tool != QLatin1String("rf25_converge")
+    const bool builds = it->tool == QLatin1String("fem_build");
+    if (!analysis && !builds && it->tool != QLatin1String("fem_solve") && it->tool != QLatin1String("rf25_solve") && it->tool != QLatin1String("rf25_converge")
         && it->tool != QLatin1String("rf25_inductance"))
         return false;
     QucsDoc* doc = it->arguments.value(QLatin1String("path")).toString().isEmpty() ? a_app->getDoc() : jobDocument(number);
@@ -294,16 +295,26 @@ bool QucsControl::joinsRun(quint64 number)
                               && (node.isEmpty() || node == rf->analysisRunning())
                         : rf->isSolving();
     }
-    if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) return model->isBusy();
-    if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc)) return !model3->idle();
+    if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) return model->isBusy() || (builds && model->buildAwaited());
+    if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc)) return builds ? model3->solving() || model3->meshing() : !model3->idle();
     return false;
 }
 
-void QucsControl::runBegins(const Running& call, int analysis)
+void QucsControl::jobIsOf(const Running& call, QucsDoc* doc)
 {
     if (call.job == 0 || !a_jobs) return;
     const auto it = a_jobs->all.find(call.job);
     if (it == a_jobs->all.end()) return;
+    it->document = dynamic_cast<QObject*>(doc);
+    if (holdsCalls(it->tool)) it->within.document = it->document;
+}
+
+void QucsControl::runBegins(const Running& call, QucsDoc* doc, int analysis)
+{
+    if (call.job == 0 || !a_jobs) return;
+    const auto it = a_jobs->all.find(call.job);
+    if (it == a_jobs->all.end()) return;
+    jobIsOf(call, doc);
     // (A batch's or a script's job is that of all its calls: the run is of the
     //  one under way.)
     if (holdsCalls(it->tool)) {
@@ -314,7 +325,7 @@ void QucsControl::runBegins(const Running& call, int analysis)
     it->analysis = analysis;
     it->began = true;
     it->joins = false;
-    it->stopsBefore = stopsOf(jobDocument(call.job));
+    it->stopsBefore = stopsOf(doc);
     listJob(call.job);
     // (What ran there before is seen to have ended, not taken for this one.)
     if (qucs_s::runs::Tracker* runs = a_app->runTracker()) runs->pollNow();
@@ -476,22 +487,17 @@ QucsDoc* QucsControl::documentWithin(quint64 number)
     return dynamic_cast<QucsDoc*>(within.document.data());
 }
 
-// The document a call's 'path' names, open or kept running with its tab closed.
+// The document a call's 'path' names, as the tools find it (document()), or the
+// one kept running with its tab closed; none while its file is not open. (Never
+// another of the same file name: its run would be taken for the call's, and
+// stopped with it.)
 QucsDoc* QucsControl::documentAt(const QString& path) const
 {
     if (path.isEmpty()) return nullptr;
-    // (Its file, else - a path relative to a folder not known here - its name.)
-    QList<QucsDoc*> documents = a_app->allDocuments();
-    // (Kept running with its tab closed: still what it works on.)
-    if (const qucs_s::runs::Tracker* runs = a_app->runTracker())
-        for (QWidget* w : runs->parked())
-            if (auto* kept = dynamic_cast<QucsDoc*>(w)) documents << kept;
-    for (const bool exact : {true, false})
-        for (QucsDoc* doc : documents) {
-            const QString name = doc->getDocName();
-            if (!name.isEmpty() && (exact ? sameFile(name, path) : QFileInfo(name).fileName() == QFileInfo(path).fileName())) return doc;
-        }
-    return nullptr;
+    QString none;
+    if (QucsDoc* doc = document(QJsonObject{{QStringLiteral("path"), path}}, &none)) return doc;
+    const qucs_s::runs::Tracker* runs = a_app->runTracker();
+    return runs != nullptr ? dynamic_cast<QucsDoc*>(runs->parkedFile(absolute(path))) : nullptr;
 }
 
 QString QucsControl::jobWorkingOn(QObject* document, quint64* caller, int analysis)
