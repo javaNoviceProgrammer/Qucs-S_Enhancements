@@ -144,8 +144,9 @@ public:
 
     /// Claude's job for a run of \a document beginning now (a tool's that
     /// follows it: simulate, fem_solve...), its id; empty: none. \a caller is
-    /// set to the conversation whose call is under way on it, if any.
-    using ClaudeLookup = std::function<QString(QObject* document, quint64* caller)>;
+    /// set to the conversation whose call is under way on it, if any; \a analysis
+    /// the number of an RF 2.5D model's sweep or optimization (0: its solve).
+    using ClaudeLookup = std::function<QString(QObject* document, quint64* caller, int analysis)>;
     void setClaudeLookup(ClaudeLookup lookup) { a_claude = std::move(lookup); }
 
     /// Reads every document now (the timer does, every kPollEvery).
@@ -181,6 +182,7 @@ private:
     void end(QObject* document, int status, const QString& outcome, int percent = -1);
     void endModelRun(Run& run, QucsDoc* doc);
     void outliveItsCall(Run& run);
+    bool stopping(const Run& run) const;
     void follow(QObject* document);
     void rememberJob(const Run& run);
     void trimParked();

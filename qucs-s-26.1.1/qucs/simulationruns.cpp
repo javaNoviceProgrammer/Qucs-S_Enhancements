@@ -335,7 +335,7 @@ void Tracker::watchSpiceRun(SimulationRun* run, Schematic* schematic)
     r.last.busy = true;
     r.last.whyNoPercent = tr("The simulator has said no percentage yet: this run may have none to say (a DC operating point, a build "
                              "that prints none).");
-    if (a_claude) r.job = a_claude(document, &r.caller);
+    if (a_claude) r.job = a_claude(document, &r.caller, 0);
     r.claudes = !r.job.isEmpty();
     a_runs.append(r);
     if (r.claudes) {
@@ -397,7 +397,7 @@ void Tracker::watchQucsatorRun(SimMessage* sim, QWidget* document)
     r.last.listed = true;
     r.last.busy = true;
     r.last.whyNoPercent = tr("Qucsator has said no percentage yet.");
-    if (a_claude) r.job = a_claude(document, &r.caller);
+    if (a_claude) r.job = a_claude(document, &r.caller, 0);
     r.claudes = !r.job.isEmpty();
     a_runs.append(r);
     if (r.claudes) {
@@ -462,7 +462,7 @@ void Tracker::list(Run& run)
     if (!run.job.isEmpty()) return;
     // A run Claude's tool began is that tool's job, which follows it to its end.
     if (a_claude && !run.claudes && run.caller == 0 && !run.byClaude) {
-        run.job = a_claude(run.document.data(), &run.caller);
+        run.job = a_claude(run.document.data(), &run.caller, run.analysis);
         run.claudes = !run.job.isEmpty();
     }
     QString file = run.file;
@@ -582,21 +582,26 @@ void Tracker::endModelRun(Run& run, QucsDoc* doc)
     end(run.document.data(), status, outcome, status == int(jobs::Status::Finished) ? 100 : -1);
 }
 
+// Whether what \a run runs was asked to stop: it is coming to its end.
+bool Tracker::stopping(const Run& run) const
+{
+    if (run.spiceRun) return !run.spice || !run.spice->isRunning() || run.spice->wasStopped();
+    if (run.qucsatorRun) return !run.qucsator || run.qucsator->SimProcess.state() == QProcess::NotRunning || run.qucsator->simKilled;
+    if (auto* model = qobject_cast<MultiphysicsDoc*>(run.document.data())) return model->stops() != run.stopsBefore;
+    if (auto* model3 = qobject_cast<Multiphysics3DDoc*>(run.document.data())) return model3->stops() != run.stopsBefore;
+    if (auto* rf = qobject_cast<RF25Doc*>(run.document.data()))
+        return run.analysis != 0 ? rf->analysisStopping() : rf->stops() != run.stopsBefore;
+    return true;
+}
+
 // A run that was the job of a call of Claude's, where that call is over and
-// the run goes on - a batch or a script whose solve took longer than it
-// waited: listed by itself from here, or as the call's that waits on it now.
+// the run goes on - a batch or a script whose solve or simulation took longer
+// than it waited, or that was stopped beside a run not its own -: listed by
+// itself from here, or as the call's that waits on it now.
 void Tracker::outliveItsCall(Run& run)
 {
     const auto job = jobs::Registry::instance().job(run.job);
-    // (Stopped: it is coming to its end.)
-    if (job && (!jobs::isOver(job->status) || job->status == jobs::Status::Stopped || job->stopAsked)) return;
-    quint64 caller = 0;
-    const QString now = a_claude ? a_claude(run.document.data(), &caller) : QString();
-    if (!now.isEmpty()) {
-        run.job = now;
-        rememberJob(run);
-        return;
-    }
+    if ((job && !jobs::isOver(job->status)) || stopping(run)) return;
     run.job.clear();
     run.claudes = false;
     run.byClaude = true;
@@ -715,6 +720,13 @@ void Tracker::pollNow()
 
     // A schematic's run: how far, as its own bar shows it.
     for (Run& run : a_runs) {
+        if ((run.spiceRun || run.qucsatorRun) && run.claudes) {
+            outliveItsCall(run);
+            if (!run.claudes) {
+                list(run);
+                changedAny = true;
+            }
+        }
         if ((!run.spiceRun && !run.qucsatorRun) || run.job.isEmpty() || run.claudes) continue;
         int percent = -1;
         if (run.spiceRun) {

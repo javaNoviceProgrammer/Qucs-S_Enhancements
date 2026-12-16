@@ -328,7 +328,7 @@ void ClaudeJobsWindow::setWidths()
         Column column;
         int width;
     } widths[] = {
-        {Kind, width(tr("Qucs-S tool"))},
+        {Kind, std::max({width(kindText(QStringLiteral("tool"))), width(kindText(QStringLiteral("sweep"))), width(kindText(QStringLiteral("convergence")))})},
         {Conversation, 130},
         {Status, width(tr("stopping"))},
         {Progress, 170},
