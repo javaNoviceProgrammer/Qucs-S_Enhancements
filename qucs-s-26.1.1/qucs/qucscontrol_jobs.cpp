@@ -106,6 +106,13 @@ bool beginsNoRun(const QString& tool)
            || tool.startsWith(QLatin1String("git_"));
 }
 
+// Those that act as the user does, and may begin any run without a word of it.
+bool actsAsTheUser(const QString& tool)
+{
+    return tool == QLatin1String("trigger_action") || tool == QLatin1String("send_input") || tool == QLatin1String("set_ui")
+           || tool == QLatin1String("context_menu") || tool == QLatin1String("set_dialog");
+}
+
 QString whyNoPercentOf(const QString& tool)
 {
     if (tool == QLatin1String("simulate"))
@@ -320,6 +327,8 @@ void QucsControl::runBegins(const Running& call, QucsDoc* doc, int analysis)
     if (holdsCalls(it->tool)) {
         it->within.analysis = analysis;
         it->within.began = true;
+        // (As below: a run it waited behind is seen to have ended.)
+        runsSeen();
     }
     if (!isListedAtOnce(it->tool, it->arguments)) return;
     it->analysis = analysis;
@@ -328,6 +337,11 @@ void QucsControl::runBegins(const Running& call, QucsDoc* doc, int analysis)
     it->stopsBefore = stopsOf(doc);
     listJob(call.job);
     // (What ran there before is seen to have ended, not taken for this one.)
+    runsSeen();
+}
+
+void QucsControl::runsSeen()
+{
     if (qucs_s::runs::Tracker* runs = a_app->runTracker()) runs->pollNow();
 }
 
@@ -398,8 +412,9 @@ void QucsControl::jobRuns(quint64 number)
     if (it == jobs.all.end()) return;
     it->queued = false;
     // What it works on when it names none: what is in front as it begins. (A
-    // batch or a script: what its calls do, jobStepsTo().)
-    if (!holdsCalls(it->tool) && it->arguments.value(QLatin1String("path")).toString().isEmpty())
+    // batch or a script: what its calls do, jobStepsTo(). One that begins no
+    // run: nothing, or it told of the user's in that tab as of its own.)
+    if (!holdsCalls(it->tool) && !beginsNoRun(it->tool) && it->arguments.value(QLatin1String("path")).toString().isEmpty())
         if (auto* object = dynamic_cast<QObject*>(a_app->getDoc())) it->document = object;
     if (it->id.isEmpty()) return;
     const QString name = jobName(number);
@@ -424,8 +439,11 @@ void QucsControl::jobStepsTo(const Running& call, const QString& tool, const QJs
     if (call.job == 0 || !a_jobs) return;
     const auto it = a_jobs->all.find(call.job);
     if (it == a_jobs->all.end() || !holdsCalls(it->tool)) return;
-    // (As jobBegins(): a run the user began a moment ago is listed first.)
-    if (qucs_s::runs::Tracker* runs = a_app->runTracker(); runs != nullptr && isListedAtOnce(tool, arguments)) runs->pollNow();
+    // (As jobBegins(): a run the user began a moment ago is listed first. And
+    //  what the call before this asked for is seen as its.)
+    if (isListedAtOnce(tool, arguments) || actsAsTheUser(it->within.tool)) runsSeen();
+    // (And what that one worked on kept, as the file of the job.)
+    jobDocument(call.job);
     it->within = {};
     it->within.tool = tool;
     it->within.arguments = arguments;
@@ -480,7 +498,7 @@ QucsDoc* QucsControl::documentWithin(quint64 number)
 {
     Jobs& jobs = jobsOfCalls();
     const auto it = jobs.all.find(number);
-    if (it == jobs.all.end()) return nullptr;
+    if (it == jobs.all.end() || beginsNoRun(it->within.tool)) return nullptr;
     // (Looked for until it is there: the call may open it.)
     Jobs::One::Within& within = it->within;
     if (!within.document) within.document = dynamic_cast<QObject*>(documentAt(within.arguments.value(QLatin1String("path")).toString().trimmed()));
@@ -500,7 +518,7 @@ QucsDoc* QucsControl::documentAt(const QString& path) const
     return runs != nullptr ? dynamic_cast<QucsDoc*>(runs->parkedFile(absolute(path))) : nullptr;
 }
 
-QString QucsControl::jobWorkingOn(QObject* document, quint64* caller, int analysis)
+QString QucsControl::jobWorkingOn(QObject* document, quint64* caller, int analysis, bool lookOnly)
 {
     if (caller != nullptr) *caller = 0;
     if (!a_jobs || document == nullptr) return {};
@@ -524,6 +542,7 @@ QString QucsControl::jobWorkingOn(QObject* document, quint64* caller, int analys
             && (holds ? !it->within.began || it->within.analysis != analysis : !it->began || it->analysis != analysis))
             continue;
         if (caller != nullptr && *caller == 0) *caller = it->caller;
+        if (lookOnly) return {};
         // A tool that follows its run, or a batch or a script: their job is the
         // run's. (Any other - a menu action - ends before the run does: the run
         // is a job of its own, Claude's.)
@@ -539,6 +558,8 @@ void QucsControl::jobAnswered(quint64 number, const QJsonObject& result)
     Jobs& all = jobsOfCalls();
     const auto it = all.all.find(number);
     if (it == all.all.end()) return;
+    // (What it asked for is seen as its, before it is over.)
+    if (actsAsTheUser(holdsCalls(it->tool) ? it->within.tool : it->tool)) runsSeen();
     it->answered = true;
     // (It waited on a run that has its own job: nothing of its own goes on.)
     if (it->joins && it->id.isEmpty()) return endJob(number, result);
@@ -696,7 +717,14 @@ void QucsControl::pollJobs()
         int percent = -1;
         QString said;
         QucsDoc* doc = jobDocument(number);
-        if (it->tool == QLatin1String("simulate") && !it->queued) {
+        // (Of a batch or a script, by the call in it under way. One that begins
+        //  no run says nothing: what goes on in its tab is another's.)
+        const bool holds = holdsCalls(it->tool);
+        const QString tool = holds ? it->within.tool : it->tool;
+        const QJsonObject arguments = holds ? it->within.arguments : it->arguments;
+        if (beginsNoRun(tool)) {
+            // (nothing)
+        } else if (tool == QLatin1String("simulate") && !it->queued) {
             if (SimulationConsole* console = a_app->simulationConsole(); console != nullptr && console->isRunning())
                 percent = console->percent() > 0 ? console->percent() : -1;
             for (SimMessage* m : a_app->findChildren<SimMessage*>())
@@ -707,7 +735,7 @@ void QucsControl::pollJobs()
         } else if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc); model3 != nullptr && model3->isBusy()) {
             percent = percentOfFraction(model3->jobFraction());
             said = model3->jobProgress();
-        } else if (auto* rf = dynamic_cast<RF25Doc*>(doc); rf != nullptr && runsAnalysis(it->tool, it->arguments)) {
+        } else if (auto* rf = dynamic_cast<RF25Doc*>(doc); rf != nullptr && runsAnalysis(tool, arguments)) {
             // (Not the solve that goes on beside it.)
             int done = 0, of = 0;
             if (rf->isAnalysing()) rf->analysisRunning(&done, &of, &said);
@@ -745,7 +773,6 @@ void QucsControl::pollJobs()
         if (it->followsDocument) {
             bool busy = false, stopsChanged = false, unsolved = false;
             std::optional<RF25Doc::AnalysisEnd> analysed;
-            const QString tool = it->tool;
             QString why;   // (it failed)
             const QString study = it->arguments.value(QLatin1String("study")).toString();
             const QString closed = doc == nullptr ? tr("Its document was closed.") : QString();

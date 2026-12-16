@@ -124,6 +124,7 @@ Activity activityOf(QucsDoc* doc)
         a.busy = model->isBusy() || model->buildAwaited();
         if (!a.busy) return a;
         a.listed = model->isBusy();
+        a.asked = model->buildsAwaited();
         a.percent = percentOfFraction(fraction);
         a.said = model->jobProgress();
         a.whyNoPercent = tr("The model has not said how far it has got yet.");
@@ -335,7 +336,7 @@ void Tracker::watchSpiceRun(SimulationRun* run, Schematic* schematic)
     r.last.busy = true;
     r.last.whyNoPercent = tr("The simulator has said no percentage yet: this run may have none to say (a DC operating point, a build "
                              "that prints none).");
-    if (a_claude) r.job = a_claude(document, &r.caller, 0);
+    if (a_claude) r.job = a_claude(document, &r.caller, 0, false);
     r.claudes = !r.job.isEmpty();
     a_runs.append(r);
     if (r.claudes) {
@@ -397,7 +398,7 @@ void Tracker::watchQucsatorRun(SimMessage* sim, QWidget* document)
     r.last.listed = true;
     r.last.busy = true;
     r.last.whyNoPercent = tr("Qucsator has said no percentage yet.");
-    if (a_claude) r.job = a_claude(document, &r.caller, 0);
+    if (a_claude) r.job = a_claude(document, &r.caller, 0, false);
     r.claudes = !r.job.isEmpty();
     a_runs.append(r);
     if (r.claudes) {
@@ -451,10 +452,22 @@ void Tracker::begin(QucsDoc* doc, const Activity& now)
         r.stopsBefore = rf->stops();
         if (rf->isAnalysing()) r.analysis = rf->analysesBegun();
     }
+    if (!now.listed) {
+        r.awaited = true;
+        r.askedBy = whoAsks(r);
+    }
     a_runs.append(r);
     Run& run = a_runs.last();
     if (now.listed) list(run);
     emit changed();
+}
+
+// The conversation whose call is under way on what \a run is of (0: none).
+quint64 Tracker::whoAsks(const Run& run) const
+{
+    quint64 caller = 0;
+    if (a_claude) a_claude(run.document.data(), &caller, run.analysis, true);
+    return caller;
 }
 
 void Tracker::list(Run& run)
@@ -462,8 +475,11 @@ void Tracker::list(Run& run)
     if (!run.job.isEmpty()) return;
     // A run Claude's tool began is that tool's job, which follows it to its end.
     if (a_claude && !run.claudes && run.caller == 0 && !run.byClaude) {
-        run.job = a_claude(run.document.data(), &run.caller, run.analysis);
+        run.job = a_claude(run.document.data(), &run.caller, run.analysis, false);
         run.claudes = !run.job.isEmpty();
+        // (No call follows it: whose it is was seen as it was asked for, not
+        //  by what is under way now.)
+        if (run.awaited && !run.claudes) run.caller = run.askedBy;
     }
     QString file = run.file;
     if (auto* doc = dynamic_cast<QucsDoc*>(run.document.data())) file = doc->getDocName();
@@ -674,6 +690,9 @@ void Tracker::pollNow()
             continue;
         }
         if (run->claudes && now.listed) outliveItsCall(*run);
+        // (Asked for more while its geometry is built: by whom, seen now.)
+        if (run->awaited && run->job.isEmpty() && now.asked > run->last.asked) run->askedBy = whoAsks(*run);
+        run->last.asked = now.asked;
         // What it runs may move on within one job (a geometry, then its mesh,
         // then the study): the newest is said.
         const bool kindChanged = run->last.kind != now.kind || run->last.what != now.what;

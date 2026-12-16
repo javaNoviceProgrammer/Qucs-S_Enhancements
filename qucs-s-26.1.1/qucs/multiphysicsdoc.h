@@ -130,6 +130,8 @@ public:
     /// Build Mesh asked for, to start once it is - rather than only shown or
     /// made again after an edit (the Jobs window's runs, simulationruns.h).
     bool buildAwaited() const { return a_build != nullptr && !a_afterBuild.empty(); }
+    /// ... and how many do: one more is something asked for meanwhile.
+    int buildsAwaited() const { return a_build != nullptr ? int(a_afterBuild.size()) : 0; }
     std::shared_ptr<const qucs_s::fem::Mesh> mesh() const { return a_mesh; }
     bool meshStale() const { return a_meshStale || a_geometryStale; }
     /// The solution of study \a study (empty: the first) - its sweep's last
