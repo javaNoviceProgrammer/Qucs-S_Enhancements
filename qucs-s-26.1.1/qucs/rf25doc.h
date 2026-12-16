@@ -286,9 +286,9 @@ public:
     /// Waits \a ms at most for every solve's thread to end; whether they
     /// had.
     bool waitForSolvesToEnd(int ms);
-    /// Waits for it, a solve waiting for the mesh included, \a ms at most;
-    /// whether it ended.
-    bool waitForSolved(int ms = 600000);
+    /// Waits for it, a solve waiting for the mesh included, \a ms at most - or
+    /// until \a givenUp, where given, says so; whether it ended.
+    bool waitForSolved(int ms = 600000, const std::function<bool()>& givenUp = {});
 
     /*!
      * A Parametric Sweep run (Analyses > Parametric Sweep): \a tag, or

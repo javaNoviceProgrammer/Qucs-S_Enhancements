@@ -410,6 +410,13 @@ QJsonObject stoppedWhileWaited(const QString& name, const QString& tool)
                            .arg(name, tool));
 }
 
+/// A call cancelled while it waited on a solve it had not begun - the user's, or
+/// an earlier call's -: said, that solve left to go on.
+QJsonObject joinedSolveGoesOn()
+{
+    return errorResult(QucsControl::tr("Cancelled by the client: the solve it waited for, which it had not begun, goes on."));
+}
+
 /// A model with no full-wave solve shown: what to do - and where a
 /// solution was kept beside it and not taken, why not.
 QString noFullWaveSolve(const RF25Doc& model)
@@ -559,9 +566,10 @@ QJsonObject QucsControl::rf25Solve(const QJsonObject& args)
         model->solveWith(request);
     }
     const quint64 stops = model->stops();
-    const bool solved = model->waitForSolved(timeout * 1000);
+    const bool solved = model->waitForSolved(timeout * 1000, [cancelled, startedHere] { return *cancelled && !*startedHere; });
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
     if (solved && model->stops() != stops) return stoppedWhileWaited(heldName, QStringLiteral("rf25_solve"));
+    if (!solved && *cancelled && !*startedHere) return joinedSolveGoesOn();
     if (!solved) {
         // It goes on: stopped here, the next call started it from nothing
         // and its time went for nought. Where the time goes decides what
@@ -1017,9 +1025,10 @@ QJsonObject QucsControl::rf25Converge(const QJsonObject& args)
         model->solveWith(request);
     }
     const quint64 stops = model->stops();
-    const bool done = model->waitForSolved(timeout * 1000);
+    const bool done = model->waitForSolved(timeout * 1000, [cancelled, startedHere] { return *cancelled && !*startedHere; });
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
     if (done && model->stops() != stops) return stoppedWhileWaited(heldName, QStringLiteral("rf25_converge"));
+    if (!done && *cancelled && !*startedHere) return joinedSolveGoesOn();
     if (!done)
         return errorResult(tr("It is still checking after %1 s: %2 It goes on - rf25_converge asked again waits for it, and "
                               "rf25_stop stops it.")
@@ -1346,9 +1355,10 @@ QJsonObject QucsControl::rf25Inductance(const QJsonObject& args)
         model->solveWith(quasiStatic);
     }
     const quint64 stops = model->stops();
-    const bool solved = model->waitForSolved(timeout * 1000);
+    const bool solved = model->waitForSolved(timeout * 1000, [cancelled, startedHere] { return *cancelled && !*startedHere; });
     if (model->closedWhenFree()) return closedWhileWaited(heldName);
     if (solved && model->stops() != stops) return stoppedWhileWaited(heldName, QStringLiteral("rf25_inductance"));
+    if (!solved && *cancelled && !*startedHere) return joinedSolveGoesOn();
     if (!solved) {
         const bool greens = model->quasiStaticStep() == ExtractControl::Greens;
         return errorResult(tr("It is still solving after %1 s: %2 It goes on - rf25_inductance asked again waits for it, "
