@@ -124,8 +124,12 @@ Sections sections(const Model& m)
     s.parameters = compact(o.value(QStringLiteral("parameters"))) + compact(o.value(QStringLiteral("functions")));
     s.geometry = compact(c.value(QStringLiteral("geometry"))) + compact(c.value(QStringLiteral("unit")));
     s.mesh = compact(c.value(QStringLiteral("mesh"))) + compact(c.value(QStringLiteral("selections")));
-    s.physics = compact(c.value(QStringLiteral("materials"))) + compact(c.value(QStringLiteral("physics")))
-                + compact(c.value(QStringLiteral("thickness"))) + compact(c.value(QStringLiteral("selections")));
+    // (All of the component that is not drawn, built or meshed with: its
+    //  thickness, whether it is of revolution - left out, a solution of the
+    //  plane stayed current of the body -, what it may come to have.)
+    QJsonObject solved = c;
+    for (const char* key : {"tag", "label", "unit", "geometry", "mesh"}) solved.remove(QLatin1String(key));
+    s.physics = compact(solved);
     s.studies = compact(o.value(QStringLiteral("studies")));
     s.results = compact(o.value(QStringLiteral("results")));
     s.materials = compact(c.value(QStringLiteral("materials")));

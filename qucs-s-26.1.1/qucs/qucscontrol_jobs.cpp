@@ -486,10 +486,15 @@ void QucsControl::jobStepsTo(const Running& call, const QString& tool, const QJs
     if (isListedAtOnce(tool, arguments) || actsAsTheUser(tool)) runsSeen();
     // (And what that one worked on kept, as the file of the job.)
     jobDocument(call.job);
+    // (One more of the same file: not looked for again, each call of a script
+    //  of thousands through every open document.)
+    const auto pathOf = [](const QJsonObject& a) { return a.value(QLatin1String("path")).toString().trimmed(); };
+    const QString path = pathOf(arguments);
+    const QPointer<QObject> same = !path.isEmpty() && path == pathOf(it->within.arguments) ? it->within.document : nullptr;
     it->within = {};
     it->within.tool = tool;
     it->within.arguments = arguments;
-    if (arguments.value(QLatin1String("path")).toString().trimmed().isEmpty()) it->within.document = dynamic_cast<QObject*>(a_app->getDoc());
+    it->within.document = path.isEmpty() ? dynamic_cast<QObject*>(a_app->getDoc()) : same.data();
 }
 
 void QucsControl::callSentToBackground(quint64 caller, const QString& tool)
@@ -527,8 +532,8 @@ QucsDoc* QucsControl::jobDocument(quint64 number)
     if (holdsCalls(it->tool)) {
         // (What its call works on. One that only looks leaves it at what the
         //  calls before it worked on.)
-        if (QucsDoc* doc = documentWithin(number); doc != nullptr && (!it->document || !a_readOnly.contains(it->within.tool)))
-            it->document = dynamic_cast<QObject*>(doc);
+        if (!it->document || !a_readOnly.contains(it->within.tool))
+            if (QucsDoc* doc = documentWithin(number)) it->document = dynamic_cast<QObject*>(doc);
         return dynamic_cast<QucsDoc*>(it->document.data());
     }
     if (!it->document) it->document = dynamic_cast<QObject*>(documentAt(it->arguments.value(QLatin1String("path")).toString()));
@@ -822,12 +827,12 @@ void QucsControl::pollJobs()
             bool busy = false, stopsChanged = false, unsolved = false;
             std::optional<RF25Doc::AnalysisEnd> analysed;
             QString why;   // (it failed)
-            const QString study = it->arguments.value(QLatin1String("study")).toString();
             const QString closed = doc == nullptr ? tr("Its document was closed.") : QString();
             if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) {
                 busy = model->worksOn(it->work);
-                unsolved = tool == QLatin1String("fem_solve") && model->solutionStale(study);
-                if (tool == QLatin1String("fem_converge")) why = model->convergenceError();
+                // (As its own end says, and not by whether the model was changed
+                //  since: that is no failure of the solve.)
+                why = tool == QLatin1String("fem_converge") ? model->convergenceError() : model->errorOf(it->work);
             } else if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc)) {
                 busy = model3->worksOn(it->work);
                 unsolved = tool == QLatin1String("fem_solve") && (!model3->solution() || model3->solutionStale());

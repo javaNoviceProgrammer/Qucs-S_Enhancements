@@ -1451,6 +1451,24 @@ private slots:
         QVERIFY(doc->solutionStale());
         QVERIFY(doc->solution() != nullptr);
         QVERIFY(doc->meshStale());
+        // Its space alone: another problem, on the same mesh. (The solution of
+        // the plane stayed current.)
+        doc->compute();
+        QVERIFY(doc->waitForJob(jobWait()));
+        QVERIFY(!doc->solutionStale() && !doc->meshStale());
+        m = doc->model();
+        m.component().props.insert(QStringLiteral("space"), m.axisymmetric() ? QStringLiteral("2D") : QStringLiteral("axisymmetric"));
+        QVERIFY(doc->setModel(m, QStringLiteral("its space")));
+        QVERIFY(doc->solutionStale() && !doc->meshStale());
+        // Its name is none of that.
+        doc->undo();
+        doc->compute();
+        QVERIFY(doc->waitForJob(jobWait()));
+        m = doc->model();
+        m.component().label = QStringLiteral("Cable");
+        QVERIFY(doc->setModel(m, QStringLiteral("its name")));
+        QVERIFY(!doc->solutionStale() && !doc->meshStale());
+        doc->undo();
         // Undo: the parameter as it was (the solution stays marked: its
         // model changed once).
         QVERIFY(doc->undoStack()->canUndo());
@@ -1475,6 +1493,7 @@ private slots:
             QTest::addRow("%s, a parameter", what) << QStringLiteral("parameter") << solves << true << solves;
             QTest::addRow("%s, its mesh", what) << QStringLiteral("mesh") << solves << true << solves;
             QTest::addRow("%s, its physics", what) << QStringLiteral("physics") << solves << false << solves;
+            QTest::addRow("%s, its space", what) << QStringLiteral("space") << solves << false << solves;
             QTest::addRow("%s, its study", what) << QStringLiteral("study") << solves << false << solves;
             QTest::addRow("%s, another study", what) << QStringLiteral("another") << solves << false << false;
             QTest::addRow("%s, a drawing it reads", what) << QStringLiteral("drawing") << solves << true << solves;
@@ -1488,9 +1507,10 @@ private slots:
         QFETCH(bool, meshOld);
         QFETCH(bool, solutionOld);
         // The heater's, with a second study.
+        // (From the axis on, so that it may be one of revolution.)
         QFile example(examples() + "heater_transient.qfem");
         QVERIFY(example.open(QIODevice::ReadOnly));
-        QJsonObject o = QJsonDocument::fromJson(example.readAll()).object();
+        QJsonObject o = QJsonDocument::fromJson(example.readAll().replace("\"-W/2\"", "\"0\"").replace("\"-wp/2\"", "\"0\"")).object();
         QJsonArray studies = o.value("studies").toArray();
         QJsonObject first = studies.first().toObject(), second = first;
         first.insert("tag", "std1");
@@ -1518,6 +1538,9 @@ private slots:
                     for (const qucs_s::fem::Node& feature : physics->children)
                         if (feature.type.endsWith(QLatin1String("source"))) source = feature.tag;
                 if (qucs_s::fem::Node* heater = m.find(source)) heater->props.insert(QStringLiteral("P0"), QStringLiteral("2*P"));
+            } else if (edit == QLatin1String("space")) {
+                // (A body of revolution, and back.)
+                m.component().props.insert(QStringLiteral("space"), m.axisymmetric() ? QStringLiteral("2D") : QStringLiteral("axisymmetric"));
             } else if (edit == QLatin1String("plot")) {
                 for (qucs_s::fem::Node& n : m.results().children)
                     if (n.type == QLatin1String("plotgroup")) n.children.pop_back();
@@ -1537,6 +1560,11 @@ private slots:
         QVERIFY(doc->mesh() != nullptr);
         QCOMPARE(doc->meshStale(), meshOld);
         QCOMPARE(doc->solutionStale(QStringLiteral("std1")), solutionOld);
+        // (Said in the messages too - and not that there is no mesh.)
+        const QString said = doc->messages().join(QLatin1Char('\n'));
+        QCOMPARE(said.contains(QLatin1String("changed while it was solved")), solves && solutionOld);
+        QCOMPARE(said.contains(QLatin1String("changed while it was meshed")), !solves && meshOld);
+        QVERIFY(!said.contains(QLatin1String("No mesh yet")));
         // Once more, nothing changed meanwhile: of the model as it is.
         work();
         QVERIFY(doc->waitForJob(jobWait()));
@@ -1552,6 +1580,15 @@ private slots:
         const QJsonObject answer = solves ? call("fem_solve", {{"study", "std1"}}, jobWait()) : call("fem_build", {{"what", "mesh"}}, jobWait());
         QVERIFY2(!failed(answer), qPrintable(text(answer)));
         QCOMPARE(json(answer).contains("changed since"), solves ? solutionOld : meshOld);
+        // ... of the study that was solved.
+        if (solves && edit == QLatin1String("another")) {
+            doc->undo();
+            QTimer::singleShot(0, doc, [&] {
+                if (doc->isBusy()) change();
+            });
+            const QJsonObject second = call("fem_solve", {{"study", "std2"}}, jobWait());
+            QVERIFY2(!failed(second) && json(second).contains("changed since"), qPrintable(text(second).left(600)));
+        }
         doc->setDocChanged(false);
     }
 
