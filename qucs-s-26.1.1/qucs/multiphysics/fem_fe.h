@@ -48,7 +48,8 @@ void shapeAt(int order, double xi, double eta, Shape& s);
  * at each node, and (order 2) one at each edge's middle. Coordinates in
  * metres (SI): the mesh's are in the geometry's unit. An element's map
  * from the reference triangle is affine, or (order 2, an edge on an arc)
- * quadratic: its middle node on the arc.
+ * quadratic: its middle node on the arc (off it as far as the edge's ends
+ * are, where they are not on it).
  */
 class Space
 {

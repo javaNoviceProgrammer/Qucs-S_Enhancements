@@ -900,12 +900,30 @@ bool constraintsUnchained(const Constraints3& c, int n, QString* why)
 
 bool constraintsWhole(const Constraints3& c, const Space3& space, QString* why)
 {
+    // (The plan's size: what a place's rounding is against, where a value's
+    // one master is at its own.)
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (int d : c.dofs) {
+        const Vec3 p = space.point(d);
+        x0 = std::min(x0, p.x);
+        y0 = std::min(y0, p.y);
+        x1 = std::max(x1, p.x);
+        y1 = std::max(y1, p.y);
+    }
+    const double rounding = c.empty() ? 0 : 1e-10 * std::hypot(x1 - x0, y1 - y0);
     for (std::size_t k = 0; k < c.dofs.size(); ++k) {
-        double sum = 0;
-        for (const auto& [m, w] : c.rows[k]) sum += w;
-        if (std::abs(sum - 1) <= 1e-6) continue;
+        const Vec3 at = space.point(c.dofs[k]);
+        double sum = 0, x = 0, y = 0, farthest = 0;
+        for (const auto& [m, w] : c.rows[k]) {
+            const Vec3 d = space.point(m) - at;
+            sum += w;
+            x += w * d.x;
+            y += w * d.y;
+            farthest = std::max(farthest, std::hypot(d.x, d.y));
+        }
+        if (std::abs(sum - 1) <= 1e-6 && std::hypot(x, y) <= 1e-6 * farthest + rounding) continue;
         if (why) {
-            const Vec3 p = space.point(c.dofs[k]) / space.mesh().unitScale;
+            const Vec3 p = at / space.mesh().unitScale;
             *why = QCoreApplication::translate("fem3", "the mesh by band does not join at (%1, %2, %3): the two bands' triangles do not "
                                                        "meet there - set the mesh's Plan to one for every layer")
                        .arg(p.x)

@@ -118,7 +118,8 @@ Constraints3 edgeConstraints(const EdgeSpace3& space);
 bool constraintsUnchained(const Constraints3& c, int n, QString* why);
 /// Whether each of a nodal space's constrained values is wholly made of its
 /// masters': its weights add up to 1 - else part of it is held at zero, and
-/// the solution wrong by as much without a word; where not in \a why.
+/// the solution wrong by as much without a word - and x and y are the
+/// masters' by them too, as any linear function is; where not in \a why.
 bool constraintsWhole(const Constraints3& c, const Space3& space, QString* why);
 /// u = C v for \a n degrees of freedom: C (n by the unconstrained), each
 /// one's reduced number in \a reduced (-1: constrained). A master

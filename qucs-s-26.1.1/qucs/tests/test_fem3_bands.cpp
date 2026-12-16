@@ -510,6 +510,7 @@ private slots:
         QTest::newRow("cylinders, (1, 0.5) apart") << 0 << false;
         QTest::newRow("cylinders, (2, 0) apart") << 1 << true;
         QTest::newRow("a ring far from the origin") << 2 << true;
+        QTest::newRow("a cylinder on a hexagon in its circle") << 3 << false;
     }
     void plansNotTorn()
     {
@@ -543,18 +544,123 @@ private slots:
             addSize(m, QStringLiteral("b1"), 0.0715531);
             addSize(m, QStringLiteral("b2"), 0.157914);
         }
+        if (model == 3) {
+            // (Two rims of one domain, the nodes of one all among the
+            // other's, which has more: each band keeps its own triangles.)
+            m = emptyModel(true, 2);
+            Node low = m.make(QStringLiteral("extrude"));
+            low.label = QStringLiteral("low");
+            low.props.insert(QStringLiteral("z"), QStringLiteral("0"));
+            low.props.insert(QStringLiteral("height"), QStringLiteral("10"));
+            Node hexagon = m.make(QStringLiteral("polygon"));
+            hexagon.label = QStringLiteral("hexagon");
+            QJsonArray corners;
+            for (int k = 0; k < 6; ++k) corners.append(pairOf(5 * std::cos(0.3 + k * M_PI / 3), 5 * std::sin(0.3 + k * M_PI / 3)));
+            hexagon.props.insert(QStringLiteral("points"), corners);
+            low.children.push_back(hexagon);
+            m.add(m.geometry().tag, low);
+            addCylinder(m, QStringLiteral("top"), 0, 0, 10, 5, 10);
+            addBox(m, QStringLiteral("b1"), -1, -1, 4, 1, 1, 1);
+            addBox(m, QStringLiteral("b2"), 0.2, 0.1, 15, 1, 1, 1);
+            addSize(m, QStringLiteral("b1"), 0.3);
+            addSize(m, QStringLiteral("b2"), 0.35);
+        }
         const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
         const GeometryBuild3 g = buildGeometry3(m, *ps);
         QVERIFY(g.ok());
         const Mesh3Build mb = buildMesh3(m, *ps, g.topology);
         QVERIFY2(mb.mesh && mb.mesh->byBand(), qPrintable(mb.error));
-        const QString torn = tornIn(*mb.mesh);
+        // (The hexagon's corners on the circle leave gaps on one plan too.)
+        const QString torn = model == 3 ? QString() : tornIn(*mb.mesh);
         QVERIFY2(torn.isEmpty(), qPrintable(torn));
-        if (shared) QCOMPARE(domainsNotShared(*mb.mesh), 0);
+        const int apart = domainsNotShared(*mb.mesh);
+        if (shared) QCOMPARE(apart, 0);
+        if (model == 3) QVERIFY(apart > 0);
+    }
+
+    /// Round outlines that cross, at both orders: each row whole - its
+    /// weights adding up to 1, a linear function met -, also where a piece of
+    /// an edge reaches past the other band's outline (the first), and beside
+    /// arcs' nodes left off their arcs (the cylinder that touches the box's
+    /// side, the one near the other's). A slow build takes the first alone.
+    void rowsWhole()
+    {
+        for (int k = 0; k < (slowBuild() ? 1 : 4); ++k) {
+            Model m = k == 0 ? crossingModel(true, 0.7, 0.6, 4.5) : k == 1 ? crossingModel(true, 0.5, 0, 4.5) : emptyModel(true, 2);
+            if (k >= 2) {
+                addBox(m, QStringLiteral("low"), -5, -5, 0, 10, 10, 10);
+                if (k == 2) addCylinder(m, QStringLiteral("top"), 1, 0, 10, 4, 10);
+                else addCylinder(m, QStringLiteral("top"), 2, 1, 10, 4, 10);
+                addBox(m, QStringLiteral("b1"), -1, -1, 4, 1, 1, 1);
+                addBox(m, QStringLiteral("b2"), 0, 0, 15, 1, 1, 1);
+                addSize(m, QStringLiteral("b1"), 0.3);
+                addSize(m, QStringLiteral("b2"), 0.35);
+            }
+            const std::shared_ptr<ParameterScope> ps = evaluateParameters(m);
+            const GeometryBuild3 g = buildGeometry3(m, *ps);
+            QVERIFY(g.ok());
+            const auto mesh = buildMesh3(m, *ps, g.topology).mesh;
+            QVERIFY(mesh && mesh->byBand());
+            for (int order : {1, 2}) {
+                const Space3 space(mesh, order);
+                const Constraints3 c = fluxConstraints(space);
+                QString why;
+                QVERIFY2(!c.empty() && constraintsWhole(c, space, &why), qPrintable(QStringLiteral("model %1, order %2: %3").arg(k).arg(order).arg(why)));
+                std::vector<double> v(std::size_t(space.size()), 0.0);
+                const auto f = [](QPointF p) { return 1 + 2e3 * p.x() - 3e3 * p.y(); };
+                for (const Side& s : sides(*mesh)) {
+                    interpolateNodes(space, s.coarse, s.height, f, v);
+                    interpolateNodes(space, s.fine, s.height, f, v);
+                }
+                const double off = mismatch(c, v);
+                QVERIFY2(off < 1e-9, qPrintable(QStringLiteral("model %1, order %2: a linear function off by %3").arg(k).arg(order).arg(off)));
+            }
+        }
+    }
+
+    /// A temperature linear in x, y and z, held on the outside of a box and
+    /// of a cylinder on it that touches its side, at order 2: exact on one
+    /// plan - no element folded over where the arc's nodes are left off it -,
+    /// by band within a thousandth of its range (an interface's integrals
+    /// take the round side straight).
+    void aLinearTemperatureBesideAnArc()
+    {
+        if (slowBuild()) QSKIP("a Release build's");
+        for (const bool byBand : {false, true}) {
+            Model m = emptyModel(byBand, 2);
+            addBox(m, QStringLiteral("low"), -5, -5, 0, 10, 10, 10);
+            addCylinder(m, QStringLiteral("top"), 1, 0, 10, 4, 10);
+            addBox(m, QStringLiteral("b1"), -1, -1, 4, 1, 1, 1);
+            addBox(m, QStringLiteral("b2"), 0, 0, 15, 1, 1, 1);
+            addSize(m, QStringLiteral("b1"), 0.5);
+            addSize(m, QStringLiteral("b2"), 0.35);
+            const QString ht = addPhysics(m, QStringLiteral("heat"), 2, QStringLiteral("heat/solid"), QStringLiteral("k"), QStringLiteral("1"));
+            addFeature(m, ht, QStringLiteral("heat/temperature"), QJsonObject{{QStringLiteral("exterior"), true}},
+                       QJsonObject{{QStringLiteral("T0"), QStringLiteral("300[K] + 4e3[K/m]*x - 3e3[K/m]*y + 2.5e3[K/m]*z")}});
+            for (Node& st : m.root.children)
+                if (st.type == QLatin1String("study"))
+                    for (Node& step : st.children) step.props.insert(QStringLiteral("solver"), QStringLiteral("direct"));
+            const Solved3 sv = solveModel(m);
+            QVERIFY2(sv.r.error.isEmpty(), qPrintable(sv.r.error));
+            QCOMPARE(sv.mesh && sv.mesh->byBand(), byBand);
+            const Solution3& s = *sv.r.solution;
+            PointEvaluator3 ev(s);
+            const Expression T = Expression::compile(QStringLiteral("ht.T"), s.pointScope());
+            double worst = 0;
+            int read = 0;
+            for (const Vec3& p : sv.mesh->nodes) {
+                if (!ev.at(p * 1e-3)) continue;
+                ++read;
+                worst = std::max(worst, std::abs(ev.eval(T) - (300 + 4 * p.x - 3 * p.y + 2.5 * p.z)));
+            }
+            QVERIFY2(read > int(sv.mesh->nodes.size()) / 2 && worst < (byBand ? 0.12 : 1e-8),
+                     qPrintable(QStringLiteral("%1: %2 of %3 nodes read, T off by %4 K").arg(byBand ? "by band" : "one plan").arg(read).arg(sv.mesh->nodes.size()).arg(worst)));
+        }
     }
 
     /// A constrained value not wholly its masters' - a weight of its row
-    /// lost, or the row empty - refused, its place said; those made are whole.
+    /// lost, the row empty, or its weights adding up to 1 but moved from one
+    /// master to another - refused, its place said; those made are whole.
     void aRowNotWholeRefused()
     {
         const auto mesh = bandedMesh(-4, -1, 2, 1);
@@ -567,10 +673,13 @@ private slots:
             const std::size_t k = made.dofs.size() / 2;
             const Vec3 at = space.point(made.dofs[k]) / mesh->unitScale;
             const QString place = QStringLiteral("(%1, %2, %3)").arg(at.x).arg(at.y).arg(at.z);
-            Constraints3 lost = made, less = made;
+            Constraints3 lost = made, less = made, moved = made;
             lost.rows[k].clear();
             less.rows[k].front().second += 1e-3;
-            for (const Constraints3& c : {lost, less}) {
+            QVERIFY(made.rows[k].size() > 1);
+            moved.rows[k].front().second += 1e-3;
+            moved.rows[k].back().second -= 1e-3;
+            for (const Constraints3& c : {lost, less, moved}) {
                 why.clear();
                 QVERIFY(!constraintsWhole(c, space, &why));
                 QVERIFY2(why.contains(place), qPrintable(why));

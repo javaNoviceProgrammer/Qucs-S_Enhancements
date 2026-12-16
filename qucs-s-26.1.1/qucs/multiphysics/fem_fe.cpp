@@ -132,18 +132,23 @@ Space::Space(std::shared_ptr<const Mesh> mesh, int order) : a_mesh(std::move(mes
     const int per = perElement();
     a_dofs.resize(std::size_t(nt) * std::size_t(per));
     std::unordered_map<unsigned long long, int> edges;
-    // The middles on arcs: the curved boundary edges'.
+    // The middles on arcs: the curved boundary edges', each off its chord
+    // as the arc is off the chord between the edge's parameters. (An end may
+    // be off the arc, left on a longer edge's chord where taking it to the
+    // arc would turn a triangle over: the middle put on the arc all the same
+    // folded the elements beside an edge not much longer than that gap.)
     std::unordered_map<unsigned long long, QPointF> curvedMid;
     if (a_order == 2 && m.topology)
         for (const Mesh::Edge& e : m.edges) {
             if (e.curve < 0) continue;
             const Curve& c = m.topology->curves[std::size_t(e.curve)];
             if (c.kind != Curve::Arc) continue;
-            const QPointF mid = c.at((e.ta + e.tb) / 2) * s;
+            const QPointF bulge = (c.at((e.ta + e.tb) / 2) - (c.at(e.ta) + c.at(e.tb)) / 2) * s;
             const QPointF chord = (a_points[std::size_t(e.a)] + a_points[std::size_t(e.b)]) / 2;
+            const QPointF mid = chord + bulge;
             const double len = std::hypot(a_points[std::size_t(e.b)].x() - a_points[std::size_t(e.a)].x(),
                                           a_points[std::size_t(e.b)].y() - a_points[std::size_t(e.a)].y());
-            if (std::hypot(mid.x() - chord.x(), mid.y() - chord.y()) > 1e-10 * len) curvedMid[edgeKey(e.a, e.b)] = mid;
+            if (std::hypot(bulge.x(), bulge.y()) > 1e-10 * len) curvedMid[edgeKey(e.a, e.b)] = mid;
         }
     int next = nn;
     for (int t = 0; t < nt; ++t) {
