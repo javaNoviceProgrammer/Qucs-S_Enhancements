@@ -1,7 +1,8 @@
 /*
  * router_assign.cpp - the least-distance pairing of starts with pads
  *                     (router.h's assignPads): the Hungarian algorithm on
- *                     Manhattan distances, pairs given by hand kept
+ *                     Manhattan distances, or on the shortest
+ *                     lines' with runs at 45°, pairs given by hand kept
  *
  * Least-distance pairings cross little, which is why they route easily:
  * the chip measured on 5 November routed in 3.6 s paired so, 66 s paired
@@ -16,11 +17,19 @@
  */
 #include "router.h"
 
+#include <algorithm>
 #include <limits>
+#include <numbers>
 
 namespace qucs_s::router {
 
-QVector<int> assignPads(const QVector<Pt>& starts, const QVector<Pt>& pads, const QVector<QPair<int, int>>& fixed)
+double lineDistance(Pt a, Pt b, bool diagonals)
+{
+    const double dx = double(std::abs(a.x - b.x)), dy = double(std::abs(a.y - b.y));
+    return diagonals ? std::max(dx, dy) + (std::numbers::sqrt2 - 1) * std::min(dx, dy) : dx + dy;
+}
+
+QVector<int> assignPads(const QVector<Pt>& starts, const QVector<Pt>& pads, const QVector<QPair<int, int>>& fixed, bool diagonals)
 {
     QVector<int> out(starts.size(), -1);
     QVector<bool> startTaken(starts.size(), false), padTaken(pads.size(), false);
@@ -44,7 +53,7 @@ QVector<int> assignPads(const QVector<Pt>& starts, const QVector<Pt>& pads, cons
     const auto cost = [&](int i, int j) {
         const Pt a = transposed ? starts[C[j]] : starts[R[i]];
         const Pt b = transposed ? pads[R[i]] : pads[C[j]];
-        return double(std::abs(a.x - b.x) + std::abs(a.y - b.y));
+        return lineDistance(a, b, diagonals);
     };
     // Jonker-Volgenant style potentials (e-maxx's O(n^2 m)).
     const double inf = std::numeric_limits<double>::infinity();

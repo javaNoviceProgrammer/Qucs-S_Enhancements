@@ -218,6 +218,8 @@ private slots:
         QVERIFY2(!failed(r), qPrintable(text(r)));
         QJsonObject o = json(r);
         QCOMPARE(o.value("nets").toInt(), 2);
+        QCOMPARE(o.value("metals").toArray(), (QJsonArray{"M1 1/0 (h)", "M2 2/0 (v)"}));
+        QCOMPARE(o.value("costs").toString(), QStringLiteral("bend 2, via 10, wrong_way 2"));   // (no 45° lines: not theirs)
         QVERIFY2(o.value("problem").isUndefined(), qPrintable(text(r)));
         const QJsonArray terminals = o.value("terminals").toArray();
         QCOMPARE(terminals.size(), 4);
@@ -342,6 +344,12 @@ private slots:
         call("route_setup", {{"path", chip}, {"remove_nets", QJsonArray{"lost"}}, {"remove_keep_outs", QJsonArray{"*"}}});
         o = json(call("route_assign_pads", {{"path", chip}}));
         QVERIFY(o.value("distance after µm").toDouble() <= o.value("distance before µm").toDouble());
+        QCOMPARE(o.value("distance is").toString(), QStringLiteral("along x and y"));
+        for (const char* wrong : {"45", "far"}) {   // (no metal of it runs at 45°; no such distance)
+            r = call("route_assign_pads", {{"path", chip}, {"distance", wrong}});
+            QVERIFY(failed(r));
+            QVERIFY2(text(r).contains("'distance'"), qPrintable(text(r)));
+        }
         QCOMPARE(o.value("applied").toBool(), false);
     }
 
@@ -816,6 +824,33 @@ private slots:
         nets.append(QJsonObject{{"name", "d"}, {"start", xy(50, 100)}, {"pads", pad}});
         QJsonObject r = call("route_setup", {{"path", chip}, {"technology", tech}, {"nets", nets}, {"terminals", "none"}});
         QVERIFY2(!failed(r), qPrintable(text(r)));
+        // Said before a run: which metals take 45°, and what it costs.
+        QCOMPARE(json(r).value("metals").toArray(), (QJsonArray{"M1 1/0 (45°)", "M2 2/0 (v)"}));
+        QCOMPARE(json(r).value("costs").toString(), QStringLiteral("bend 2, via 10, wrong_way 2, bend45 0.5, diagonal 1; min_diagonal 1 µm"));
+        // The pairing's distance is along x and y, or where asked such a
+        // line's: 50 at 45°.
+        QJsonObject paired = json(call("route_assign_pads", {{"path", chip}}));
+        QCOMPARE(paired.value("distance before µm").toDouble(), 100.0);
+        QCOMPARE(paired.value("distance is").toString(), QStringLiteral("along x and y"));
+        paired = json(call("route_assign_pads", {{"path", chip}, {"distance", "45"}}));
+        QCOMPARE(paired.value("distance before µm").toDouble(), 70.711);
+        QCOMPARE(paired.value("distance after µm").toDouble(), 70.711);
+        QVERIFY(paired.value("distance is").toString().contains("45°"));
+        // Two nets paired by it: the pads the other way round from x + y's.
+        const QString two = path("paired.gds");
+        writeChip(two);
+        QJsonArray pairNets, padOfA, padOfB;
+        padOfA.append(xy(90, 80));
+        padOfB.append(xy(80, 30));
+        pairNets.append(QJsonObject{{"name", "a"}, {"start", xy(90, 0)}, {"pads", padOfA}});
+        pairNets.append(QJsonObject{{"name", "b"}, {"start", xy(20, 0)}, {"pads", padOfB}});
+        QVERIFY(!failed(call("route_setup", {{"path", two}, {"technology", tech}, {"nets", pairNets}, {"terminals", "none"}})));
+        QJsonArray pairs = json(call("route_assign_pads", {{"path", two}})).value("pairs").toArray();
+        QCOMPARE(pairs.size(), 2);
+        QCOMPARE(pairs.at(0).toObject().value("pad").toArray(), xy(90, 80));
+        pairs = json(call("route_assign_pads", {{"path", two}, {"distance", "45"}})).value("pairs").toArray();
+        QCOMPARE(pairs.size(), 2);
+        QCOMPARE(pairs.at(0).toObject().value("pad").toArray(), xy(80, 30));
         const QJsonObject techRead = json(call("route_report", {{"path", chip}, {"what", "job"}})).value("technology read").toObject();
         QCOMPARE(techRead.value("metals").toArray().at(0).toObject().value("diagonals").toBool(), true);
         QCOMPARE(techRead.value("costs").toObject().value("bend45").toDouble(), 0.5);

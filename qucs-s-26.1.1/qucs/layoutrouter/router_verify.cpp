@@ -369,10 +369,96 @@ QVector<QVector<Poly>> newMetalWith(const Problem& p, const MetalMap& m, const N
     return out;
 }
 
+// A gap along a 45° edge without its slivers: the parts of it two units thick
+// or more. The closing's rounding leaves one a unit thick along the whole
+// edge, and where a slot lies against that edge the two are one polygon - its
+// box the edge's, not the slot's. (In sixteenths of a unit: the offsets'
+// own rounding is not added.)
+std::vector<Poly> withoutSlivers(const Path& gap)
+{
+    constexpr ClipperLib::cInt Fine = 16;
+    Path fine = gap;
+    for (ClipperLib::IntPoint& v : fine) {
+        v.X *= Fine;
+        v.Y *= Fine;
+    }
+    // (miter limit 3: a 45° tip is grown back to its point)
+    ClipperLib::ClipperOffset shrink(3.0), grow(3.0);
+    Paths core, grown, cut;
+    shrink.AddPath(fine, ClipperLib::jtMiter, ClipperLib::etClosedPolygon);
+    shrink.Execute(core, -double(Fine));
+    if (core.empty()) return {};
+    grow.AddPaths(core, ClipperLib::jtMiter, ClipperLib::etClosedPolygon);
+    grow.Execute(grown, 2.0 * double(Fine));
+    ClipperLib::Clipper c;
+    c.AddPath(fine, ClipperLib::ptSubject, true);
+    c.AddPaths(grown, ClipperLib::ptClip, true);
+    c.Execute(ClipperLib::ctIntersection, cut, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+    std::vector<Poly> out;
+    for (const Path& q : cut) {
+        if (ClipperLib::Area(q) <= 0) continue;
+        Poly poly;
+        for (const ClipperLib::IntPoint& v : q) {
+            const Pt at{Coord(std::llround(double(v.X) / Fine)), Coord(std::llround(double(v.Y) / Fine))};
+            if (poly.empty() || poly.back().x != at.x || poly.back().y != at.y) poly.push_back(at);
+        }
+        while (poly.size() > 1 && poly.front().x == poly.back().x && poly.front().y == poly.back().y) poly.pop_back();
+        if (poly.size() >= 3 && area2(poly) != 0) out.push_back(poly);
+    }
+    return out;
+}
+
+// Whether every edge of \a q is along x or y.
+bool edgesAlongAxes(const Poly& q)
+{
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt &u = q[i], &w = q[(i + 1) % q.size()];
+        if (u.x != w.x && u.y != w.y) return false;
+    }
+    return true;
+}
+
+// An edge of a fill under this many units is rounding's.
+constexpr Coord FewUnits = 10;
+
+// The wedges the outlines \a metal (a union: the metal on each edge's left)
+// leave at 45°, between an edge along x or y and a slanted one: each as far
+// as it is narrower than \a notch, the right triangle from its tip with a leg
+// of that along the straight edge - or as far as the shorter edge goes: past
+// its end the triangle would be a sharp corner of its own. What is left open
+// beyond has no corner under 90°. (The closing below stops short of it: the mouth it leaves is two
+// thirds of the rule.)
+std::vector<Poly> wedgesOf(const Paths& metal, Coord notch)
+{
+    std::vector<Poly> out;
+    const auto sign = [](ClipperLib::cInt v) { return Coord(v > 0) - Coord(v < 0); };
+    for (const Path& q : metal)
+        for (std::size_t i = 0; i < q.size(); ++i) {
+            const ClipperLib::IntPoint &before = q[(i + q.size() - 1) % q.size()], &at = q[i], &after = q[(i + 1) % q.size()];
+            // Both edges as they leave the corner.
+            Pt u{Coord(before.X - at.X), Coord(before.Y - at.Y)}, w{Coord(after.X - at.X), Coord(after.Y - at.Y)};
+            const auto along = [](const Pt& d) { return d.x == 0 || d.y == 0; };
+            const auto slanted = [](const Pt& d) { return std::abs(d.x) == std::abs(d.y); };
+            if (!(along(u) && slanted(w)) && !(slanted(u) && along(w))) continue;
+            const Coord leg = std::min({notch, std::max(std::abs(u.x), std::abs(u.y)), std::max(std::abs(w.x), std::abs(w.y))});
+            if (leg < FewUnits) continue;
+            u = {sign(u.x), sign(u.y)}, w = {sign(w.x), sign(w.y)};
+            // (45° between them, and the free side the narrow one)
+            if (u.x * w.x + u.y * w.y <= 0 || u.x * w.y - u.y * w.x <= 0) continue;
+            const Pt straight = along(u) ? u : w, slant = along(u) ? w : u;
+            const Pt tip{Coord(at.X), Coord(at.Y)};
+            Poly wedge{tip, {tip.x + leg * straight.x, tip.y + leg * straight.y}, {tip.x + leg * slant.x, tip.y + leg * slant.y}};
+            if (area2(wedge) < 0) std::swap(wedge[1], wedge[2]);
+            out.push_back(wedge);
+        }
+    return out;
+}
+
 // The slots narrower than \a notch between a net's lines and its own metal
 // (and its other lines) on a plane: what closing their union by half the
 // rule fills, the pieces that touch its new lines. A Manhattan closing (miter
-// joins): an inner corner is not a slot.
+// joins): an inner corner is not a slot. A wedge at 45° is as wedgesOf() has
+// it.
 std::vector<Poly> slotsOf(const Problem& p, const MetalMap& m, int net, int l, const std::vector<Poly>& boxes, const QVector<QPair<int, Poly>>& fills,
                           Coord notch)
 {
@@ -403,24 +489,121 @@ std::vector<Poly> slotsOf(const Problem& p, const MetalMap& m, int net, int l, c
     d.AddPaths(a, ClipperLib::ptClip, true);
     Paths gaps;
     d.Execute(ClipperLib::ctDifference, gaps, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+    const auto touches = [&](const Poly& poly) {
+        const Box qb = boundsOf(poly);
+        return std::any_of(boxes.begin(), boxes.end(), [&](const Poly& b) { return boundsOf(b).meets(qb) && polyDistance(b, poly) == 0; });
+    };
+    // A wedge less the metal in it.
+    std::vector<Poly> wedges;
+    for (const Poly& wedge : wedgesOf(a, notch)) {
+        ClipperLib::Clipper c;
+        c.AddPath(pathOf(wedge), ClipperLib::ptSubject, true);
+        c.AddPaths(a, ClipperLib::ptClip, true);
+        Paths rest;
+        c.Execute(ClipperLib::ctDifference, rest, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+        for (const Path& q : rest) {
+            const Poly piece = polyOfPath(q);
+            if (ClipperLib::Area(q) <= 0 || roundingSliver(piece, true) || !touches(piece)) continue;
+            wedges.push_back(piece);
+        }
+    }
+    out = wedges;
     for (const Path& q : gaps) {
         if (ClipperLib::Area(q) <= 0) continue;   // (a hole, or nothing)
-        const Poly poly = polyOfPath(q);
-        if (roundingSliver(poly)) continue;   // (the closing's rounding along a 45° edge; a Manhattan gap is exact)
-        const Box qb = boundsOf(poly);
-        bool touches = false;
-        for (const Poly& b : boxes) touches = touches || (boundsOf(b).meets(qb) && polyDistance(b, poly) == 0);
-        if (touches) out.push_back(poly);
+        const Poly gap = polyOfPath(q);
+        if (roundingSliver(gap)) continue;   // (the closing's rounding along a 45° edge; a Manhattan gap is exact)
+        for (const Poly& poly : edgesAlongAxes(gap) ? std::vector<Poly>{gap} : withoutSlivers(q)) {
+            // (in a wedge: that is the slot; what it leaves is the next look's)
+            const bool known = std::any_of(wedges.begin(), wedges.end(), [&](const Poly& w) { return overlapArea(w, poly) > 0; });
+            if (!known && touches(poly)) out.push_back(poly);
+        }
     }
     return out;
 }
 
-// The slot \a q made clean: its bounding box less the net's metal there (its
-// drawn shapes, fills and own metal), the piece of it that holds q's middle;
-// empty when there is none.
-Poly boxedSlot(const Problem& p, const MetalMap& m, int net, int l, const Poly& q, const std::vector<Poly>& drawn, const QVector<QPair<int, Poly>>& fills)
+int shortEdges(const Poly& q)
 {
-    const Box qb = boundsOf(q);
+    int n = 0;
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt &u = q[i], &w = q[(i + 1) % q.size()];
+        n += std::max(std::abs(u.x - w.x), std::abs(u.y - w.y)) < FewUnits;
+    }
+    return n;
+}
+
+// \a q without its edges of a few units: the edges beside each carried on
+// until they meet. Empty when they meet nowhere near, or not on a whole unit.
+Poly withoutShortEdges(const Poly& q)
+{
+    // An edge's line, a x + b y = c.
+    struct Side { Coord a, b, c; };
+    std::vector<Side> sides;
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        const Pt &u = q[i], &w = q[(i + 1) % q.size()];
+        if (std::max(std::abs(u.x - w.x), std::abs(u.y - w.y)) < FewUnits) continue;
+        const Coord a = (w.y > u.y) - (w.y < u.y), b = (u.x > w.x) - (u.x < w.x);
+        sides.push_back({a, b, a * u.x + b * u.y});
+    }
+    if (sides.size() < 3) return {};
+    const Box near = boundsOf(q).grown(3 * FewUnits);
+    Poly out;
+    for (std::size_t i = 0; i < sides.size(); ++i) {
+        const Side &s = sides[i], &t = sides[(i + 1) % sides.size()];
+        const Coord det = s.a * t.b - t.a * s.b, x = s.c * t.b - t.c * s.b, y = s.a * t.c - t.a * s.c;
+        if (det == 0 || x % det != 0 || y % det != 0) return {};
+        const Pt at{x / det, y / det};
+        if (at.x < near.x0 || at.x > near.x1 || at.y < near.y0 || at.y > near.y1) return {};
+        out.push_back(at);
+    }
+    return anglesOf45(out) && shortEdges(out) == 0 ? out : Poly{};
+}
+
+// The least polygon round \a q with its edges at 0°, 45° or 90° (an octagon
+// at most, as x, y, x + y and x - y bound it), the 45° sides named by the
+// bits of \a out a unit further out. A side of a few units, where two of q's
+// corners are one but for rounding, is left out: the sides beside it meet
+// instead, when that is on a whole unit.
+Poly hullAt45(const Poly& q, int out)
+{
+    const Coord far = std::numeric_limits<Coord>::max();
+    Coord x0 = far, y0 = far, s0 = far, d0 = far, x1 = -far, y1 = -far, s1 = -far, d1 = -far;   // s: x + y, d: x - y
+    for (const Pt& v : q) {
+        x0 = std::min(x0, v.x), x1 = std::max(x1, v.x);
+        y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
+        s0 = std::min(s0, v.x + v.y), s1 = std::max(s1, v.x + v.y);
+        d0 = std::min(d0, v.x - v.y), d1 = std::max(d1, v.x - v.y);
+    }
+    if (out & 1) --s0;
+    if (out & 2) ++s1;
+    if (out & 4) --d0;
+    if (out & 8) ++d1;
+    if (x1 + y1 - s1 < FewUnits) s1 = x1 + y1;
+    if (s0 - x0 - y0 < FewUnits) s0 = x0 + y0;
+    if (x1 - y0 - d1 < FewUnits) d1 = x1 - y0;
+    if (d0 - x0 + y1 < FewUnits) d0 = x0 - y1;
+    const auto meet = [](Coord side) { return side < FewUnits && side % 2 == 0; };
+    if (meet(s1 - d0 - 2 * y1)) y1 = (s1 - d0) / 2;
+    if (meet(2 * y0 + d1 - s0)) y0 = (s0 - d1) / 2;
+    if (meet(s1 + d1 - 2 * x1)) x1 = (s1 + d1) / 2;
+    if (meet(2 * x0 - s0 - d0)) x0 = (s0 + d0) / 2;
+    Poly hull;
+    for (const Pt& v : {Pt{s0 - y0, y0}, Pt{d1 + y0, y0}, Pt{x1, x1 - d1}, Pt{x1, s1 - x1}, Pt{s1 - y1, y1}, Pt{d0 + y1, y1}, Pt{x0, x0 - d0}, Pt{x0, s0 - x0}})
+        if (hull.empty() || hull.back().x != v.x || hull.back().y != v.y) hull.push_back(v);
+    while (hull.size() > 1 && hull.front().x == hull.back().x && hull.front().y == hull.back().y) hull.pop_back();
+    return hull;
+}
+
+// The slot \a q made clean: the least polygon round it at 0°, 45° and 90°
+// less the net's metal there (its drawn shapes, fills and own metal), the
+// piece of it that holds most of q; empty when there is none at those
+// angles. At a wedge's tip that is the tip with an edge square to the 45°
+// line: the slot's box there has a side that leaves a wedge of its own
+// against the line. Two 45° sides may cross on half a unit, and rounding
+// then tilts one: of the polygons with such sides a unit further out, the
+// one with the fewest edges of a few units, then the least.
+Poly cleanedSlot(const Problem& p, const MetalMap& m, int net, int l, const Poly& q, const std::vector<Poly>& drawn, const QVector<QPair<int, Poly>>& fills)
+{
+    const Box qb = boundsOf(q).grown(2 * FewUnits);
     std::vector<const Poly*> metal;
     for (const Poly& d : drawn)
         if (boundsOf(d).meets(qb)) metal.push_back(&d);
@@ -431,23 +614,45 @@ Poly boxedSlot(const Problem& p, const MetalMap& m, int net, int l, const Poly& 
         if (ownerOf(m, s) == net) metal.push_back(&p.metal.at(s).outline);
         return true;
     });
-    // q's middle: a point inside it (the mean of its vertices, a convex slot's).
-    double cx = 0, cy = 0;
-    for (const Pt& v : q) {
-        cx += double(v.x);
-        cy += double(v.y);
+    Poly best;
+    int bestShort = 0;
+    double bestArea = 0;
+    for (int out = 0; out < 16; ++out) {
+        Poly piece;
+        double most = 0;
+        for (const Path& x : difference(Paths{pathOf(hullAt45(q, out))}, metal)) {
+            if (ClipperLib::Area(x) <= 0) continue;
+            const Poly candidate = polyOfPath(x);
+            if (const double a = overlapArea(candidate, q); a > most) {
+                most = a;
+                piece = candidate;
+            }
+        }
+        if (piece.empty() || !anglesOf45(piece)) continue;
+        const int shorts = shortEdges(piece);
+        const double area = std::abs(double(area2(piece)));
+        if (!best.empty() && (shorts > bestShort || (shorts == bestShort && area >= bestArea))) continue;
+        best = piece;
+        bestShort = shorts;
+        bestArea = area;
     }
-    const Pt mid{Coord(std::llround(cx / double(q.size()))), Coord(std::llround(cy / double(q.size())))};
-    for (const Path& x : difference(Paths{pathOf(polyOf(qb))}, metal)) {
-        if (ClipperLib::Area(x) <= 0) continue;
-        const Poly piece = polyOfPath(x);
-        if (inside(piece, mid)) return piece;
-    }
-    return {};
+    if (bestShort > 0)
+        if (const Poly clean = withoutShortEdges(best); !clean.empty()) return clean;
+    return best;
+}
+
+// Whether \a net may go into the keep-out \a k: named in it, or with a
+// terminal inside, where it lets any in.
+bool letsIn(const KeepOut& k, const Net& net)
+{
+    if (k.letThrough == KeepOut::LetThrough::None) return false;
+    if (k.except.contains(net.name)) return true;
+    return std::any_of(net.terminals.begin(), net.terminals.end(), [&](const Terminal& t) { return inside(k.outline, t.at); });
 }
 
 // Whether metal \a q of \a net on plane \a l keeps clear of everything not
-// its own: other metal, other nets' \a lines, obstacles and keep-outs.
+// its own: other metal, other nets' \a lines, obstacles and the keep-outs
+// that do not let it in.
 bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Poly& q,
                    const std::vector<std::vector<std::pair<int, Poly>>>& lines, const std::vector<Paths>& regions)
 {
@@ -478,8 +683,8 @@ bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Po
         if (c > 0 ? polyDistance(q, o.outline) < double(c) : overlapArea(q, o.outline) > 0) return false;
     }
     for (const KeepOut& k : p.keepOuts) {
-        if (!k.metals.isEmpty() && !k.metals.contains(l)) continue;
-        if (overlapArea(q, k.outline) > 0) return false;   // a fill never goes into one
+        if ((!k.metals.isEmpty() && !k.metals.contains(l)) || letsIn(k, p.nets.at(net))) continue;
+        if (overlapArea(q, k.outline) > 0) return false;
     }
     return true;
 }
@@ -508,23 +713,33 @@ void fillNotches(const Problem& p, Result* result)
     for (int n = 0; n < result->nets.size() && n < p.nets.size(); ++n) {
         if (drawnOf[std::size_t(n)].empty()) continue;
         NetResult& r = result->nets[n];
-        for (int l = 0; l < planes; ++l)
-            for (const Poly& q : slotsOf(p, m, n, l, drawnOf[std::size_t(n)][std::size_t(l)], r.fills, p.units(p.tech.notchOn(l)))) {
-                // A slot a 45° line leaves at an acute join - against a pad's
-                // side, a branch off a straight run - closes with an edge at
-                // 22.5° and a spike: filled instead as far as the slot's box,
-                // which the net's metal (edges at 0°, 45°, 90°) and the box
-                // bound. One that is not clean so is left (and the net routed
-                // again round it).
-                Poly fill = q;
-                if (!anglesOf45(fill)) {
-                    fill = boxedSlot(p, m, n, l, q, drawnOf[std::size_t(n)][std::size_t(l)], r.fills);
-                    if (fill.empty() || !anglesOf45(fill)) continue;
+        for (int l = 0; l < planes; ++l) {
+            const std::vector<Poly>& own = drawnOf[std::size_t(n)][std::size_t(l)];
+            // (Again after one beside a 45° line: its side may leave a
+            // pocket where that line soon turns.)
+            bool again = true;
+            for (int round = 0; again && round < 3; ++round) {
+                again = false;
+                for (const Poly& q : slotsOf(p, m, n, l, own, r.fills, p.units(p.tech.notchOn(l)))) {
+                    // A slot a 45° line leaves at an acute join - against a
+                    // pad's side, a branch off a straight run - closes with an
+                    // edge at 22.5°: filled instead as far as the least
+                    // polygon at 0°, 45° and 90° round it. One that is not
+                    // clean so is left (and the net routed again round it).
+                    // One at those angles is filled as it is, but for edges of
+                    // a unit that rounding left it; one along x and y always.
+                    const bool asIs = anglesOf45(q);
+                    Poly fill = edgesAlongAxes(q) || (asIs && shortEdges(q) == 0) ? q : cleanedSlot(p, m, n, l, q, own, r.fills);
+                    if (fill.empty() || !clearOfOthers(p, m, n, l, fill, lines, regions)) {
+                        fill = q;
+                        if (!asIs || !clearOfOthers(p, m, n, l, fill, lines, regions)) continue;
+                    }
+                    r.fills.append({l, fill});
+                    lines[std::size_t(l)].push_back({n, fill});
+                    again = again || !edgesAlongAxes(q);
                 }
-                if (!clearOfOthers(p, m, n, l, fill, lines, regions)) continue;
-                r.fills.append({l, fill});
-                lines[std::size_t(l)].push_back({n, fill});
             }
+        }
     }
 }
 
@@ -1088,9 +1303,7 @@ Verification verify(const Problem& problem, const Result& result)
 
         // Keep-outs.
         for (const KeepOut& k : p.keepOuts) {
-            bool letIn = k.letThrough != KeepOut::LetThrough::None && k.except.contains(net.name);
-            if (k.letThrough != KeepOut::LetThrough::None)
-                for (const Terminal& t : net.terminals) letIn = letIn || inside(k.outline, t.at);
+            const bool letIn = letsIn(k, net);
             const Box kb = boundsOf(k.outline);
             for (int l = 0; l < planes; ++l) {
                 if (!k.metals.isEmpty() && !k.metals.contains(l)) continue;
