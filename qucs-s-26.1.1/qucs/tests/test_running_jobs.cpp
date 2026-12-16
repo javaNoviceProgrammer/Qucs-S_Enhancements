@@ -1622,6 +1622,277 @@ private slots:
         QCOMPARE(int(registry().job(id)->status), int(Status::Stopped));
     }
 
+    // Claude's run of a file beside the user's of another file of the same name:
+    // its job is of its own file, and Stop on it stops its own run. (It was taken
+    // for the user's, whose run the Stop then stopped.)
+    void aJobIsOfItsFileNotOfItsName_data()
+    {
+        QTest::addColumn<bool>("rf");
+        QTest::addColumn<bool>("open");
+        QTest::newRow("2D, by a relative path") << false << true;
+        QTest::newRow("2D, not open yet") << false << false;
+        QTest::newRow("RF 2.5D, by a relative path") << true << true;
+        QTest::newRow("RF 2.5D, not open yet") << true << false;
+    }
+    void aJobIsOfItsFileNotOfItsName()
+    {
+        QFETCH(bool, rf);
+        QFETCH(bool, open);
+        const QString name = rf ? QStringLiteral("same.qrf25") : QStringLiteral("same.qfem");
+        QVERIFY(QDir().mkpath(path("a")) && QDir().mkpath(path("b")));
+        const QString theirs = path("a/" + name), its = path("b/" + name);
+        // (The user's the first of the tabs: the first of that name.)
+        for (const QString& file : {QStringLiteral("a/"), QStringLiteral("b/")}) {
+            if (rf) QVERIFY(openAnalysed(file + name) != nullptr);
+            else QVERIFY(openModel(longTransient(file + name)) != nullptr);
+        }
+        if (!open) closeTabOf(app->documentWidget(app->findDoc(its)));
+        QCOMPARE(app->findDoc(its) != nullptr, open);
+        QucsDoc* users = app->findDoc(theirs);
+        QVERIFY(users != nullptr);
+        if (auto* model = dynamic_cast<MultiphysicsDoc*>(users)) QVERIFY(model->waitForJob(60000));
+        runs()->pollNow();
+        registry().reset();
+        if (auto* model = dynamic_cast<MultiphysicsDoc*>(users)) model->compute();
+        if (auto* model = dynamic_cast<RF25Doc*>(users)) QVERIFY(model->runAnalysis(tagOf(model, QStringLiteral("rf_sweep"))));
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1, 10000);
+        std::optional<QJsonObject> answer;
+        claude(rf ? "rf25_sweep" : "fem_solve", {{"path", open ? "b/" + name : its}, {"timeout", 1}}, &answer);
+        QucsDoc* claudes = app->findDoc(its);
+        QVERIFY(claudes != nullptr && claudes != users);
+        QVERIFY(runs()->isBusy(claudes) && runs()->isBusy(users));
+        runs()->pollNow();
+        QTest::qWait(600);
+        QCOMPARE(registry().count(), 2);
+        const auto job = userJobOf(theirs);
+        QVERIFY(job.has_value() && QFileInfo(job->document) == QFileInfo(theirs));
+        QString id;
+        for (const Job& j : registry().jobs())
+            if (startedBy(j) == QLatin1String("claude")) id = j.id;
+        QVERIFY(!id.isEmpty());
+        QVERIFY2(QFileInfo(registry().job(id)->document) == QFileInfo(its), qPrintable(registry().job(id)->document));
+        QVERIFY(registry().stop(id));
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(registry().job(id)->status) && !runs()->isBusy(claudes), 60000);
+        QCOMPARE(int(registry().job(id)->status), int(Status::Stopped));
+        QVERIFY(runs()->isBusy(users) && !isOver(registry().job(job->id)->status));
+    }
+
+    // Named as the tools take it - a model with no file by its title, a file by
+    // its name in another case -: the one job. (The run was listed as the user's.)
+    void aJobOfAModelNamedOtherwise_data()
+    {
+        QTest::addColumn<bool>("saved");
+        QTest::addColumn<QString>("within");
+        for (const char* within : {"", "batch", "run_script"}) {
+            QTest::addRow("by its title%s%s", *within ? ", in a " : "", within) << false << QString(within);
+            QTest::addRow("in another case%s%s", *within ? ", in a " : "", within) << true << QString(within);
+        }
+    }
+    void aJobOfAModelNamedOtherwise()
+    {
+        QFETCH(bool, saved);
+        QFETCH(QString, within);
+        const QString file = longTransient("named.qfem");
+        MultiphysicsDoc* front = openModel(longTransient("front.qfem"));
+        QVERIFY(front != nullptr);
+        std::optional<QJsonObject> answer;
+        QString name = QStringLiteral("NAMED.qfem");
+        if (saved) {
+            QVERIFY(openModel(file) != nullptr);
+        } else {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            claude("fem_model", {{"action", "new"}, {"model", QJsonDocument::fromJson(f.readAll()).object()}}, &answer);
+            name = app->DocumentTab->tabText(app->DocumentTab->currentIndex()).remove(QLatin1Char('&'));
+        }
+        auto* model = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(model != nullptr && model->getDocName().isEmpty() != saved);
+        app->showDocument(front);
+        QVERIFY(model->waitForJob(60000));
+        runs()->pollNow();
+        registry().reset();
+        const auto [tool, arguments] = asWithin(within, QStringLiteral("fem_solve"), {{"path", name}, {"timeout", 300}});
+        QStringList owners;
+        int looks = 0;
+        claude(tool, arguments, &answer, [&] {
+            if (!model->isBusy() || ++looks != 10) return;
+            for (const Job& job : registry().jobs()) owners << startedBy(job);
+            model->cancelJob();
+        });
+        QVERIFY2(looks >= 10, QJsonDocument(*answer).toJson().left(400).constData());
+        QCOMPARE(owners, QStringList{"claude"});
+        model->setDocChanged(false);
+    }
+
+    // A fem_build that waits behind the user's solve of the model, and is
+    // cancelled: it ends at once, the solve goes on, and nothing is built after
+    // it. (It stopped the solve.)
+    void aCancelledBuildLeavesTheUsersSolve_data()
+    {
+        QTest::addColumn<bool>("three");
+        QTest::addColumn<QString>("within");
+        for (const bool three : {false, true})
+            for (const char* within : {"", "batch", "run_script"})
+                QTest::addRow("%s%s%s", three ? "3D" : "2D", *within ? ", in a " : "", within) << three << QString(within);
+    }
+    // The model of \a three dimensions, or two, open: the first solves in some
+    // seconds, the second for hours unless \a brief.
+    QWidget* openToBuild(bool three, bool brief = false)
+    {
+        QString file = path("built.qfem3d");
+        if (three) {
+            QFile::remove(file);
+            if (!QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics3d/chip_heater.qfem3d"), file)) return nullptr;
+            QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        } else if (brief) {
+            QFile example(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/heater_transient.qfem"));
+            if (!example.open(QIODevice::ReadOnly)) return nullptr;
+            file = write("brief.qfem", example.readAll());
+        } else {
+            file = longTransient("built.qfem");
+        }
+        if (!app->gotoPage(file)) return nullptr;
+        QWidget* tab = app->DocumentTab->currentWidget();
+        if (auto* model = qobject_cast<MultiphysicsDoc*>(tab)) {
+            model->waitForJob(60000);
+            if (brief) model->buildMesh();   // (its solve makes none then)
+            model->waitForJob(60000);
+        }
+        if (auto* model = qobject_cast<Multiphysics3DDoc*>(tab)) model->waitForIdle(60000);
+        runs()->pollNow();
+        registry().reset();
+        return tab;
+    }
+    static void changeItsMesh(MultiphysicsDoc* model)
+    {
+        qucs_s::fem::Model m = model->model();
+        if (qucs_s::fem::Node* mesh = m.find(m.mesh().tag)) mesh->props.insert(QStringLiteral("size"), QStringLiteral("coarse"));
+        model->setModel(m, QStringLiteral("a coarser mesh"));
+    }
+    void aCancelledBuildLeavesTheUsersSolve()
+    {
+        QFETCH(bool, three);
+        QFETCH(QString, within);
+        QWidget* tab = openToBuild(three, true);
+        auto* model = qobject_cast<MultiphysicsDoc*>(tab);
+        auto* model3 = qobject_cast<Multiphysics3DDoc*>(tab);
+        QVERIFY(three ? model3 != nullptr : model != nullptr);
+        three ? model3->compute() : model->compute();
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1, 10000);
+        const quint64 stops = three ? model3->stops() : model->stops();
+        const auto [outer, arguments] = asWithin(within, QStringLiteral("fem_build"),
+                                                 {{"path", dynamic_cast<QucsDoc*>(tab)->getDocName()}, {"what", "mesh"}, {"timeout", 120}});
+        QTimer::singleShot(0, this, [&, outer = outer] { app->findChild<QucsControl*>()->cancelCall(7, outer); });
+        std::optional<QJsonObject> answer;
+        bool busy = false;
+        app->findChild<QucsControl*>()->callToolFor(7, outer, arguments, [&](const QJsonObject& r) {
+            busy = three ? model3->solving() : model->isBusy();
+            answer = r;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 60000);
+        QVERIFY(busy && answer->value("isError").toBool());
+        const QByteArray said = QJsonDocument(*answer).toJson();
+        if (within != QLatin1String("run_script")) QVERIFY2(said.contains("which it had not begun, goes on"), said.left(600).constData());
+        QCOMPARE(three ? model3->stops() : model->stops(), stops);
+        QCOMPARE(registry().count(), 1);
+        const auto users = userJobOf(dynamic_cast<QucsDoc*>(tab)->getDocName());
+        QVERIFY(users.has_value() && !isOver(users->status));
+        // The user's over by itself, nothing is built for the call that went: the
+        // 3D mesh the solve's, the 2D one, of a size changed meanwhile, not made.
+        std::shared_ptr<const void> its;
+        if (three) {
+            connect(model3, &Multiphysics3DDoc::stateChanged, this, [&, model3] {
+                if (its == nullptr && !model3->isBusy()) its = model3->mesh();
+            });
+        } else {
+            changeItsMesh(model);
+        }
+        QVERIFY(three ? model3->waitForIdle(600000) : model->waitForJob(120000));
+        QTest::qWait(600);
+        if (three) disconnect(model3, &Multiphysics3DDoc::stateChanged, this, nullptr);
+        QVERIFY(!runs()->isBusy(dynamic_cast<QucsDoc*>(tab)));
+        if (three) QVERIFY(model3->solution() != nullptr && !model3->solutionStale() && its != nullptr && model3->mesh() == its);
+        else QVERIFY(model->meshStale());
+        QCOMPARE(registry().count(), 1);
+        QCOMPARE(int(registry().job(users->id)->status), int(Status::Finished));
+    }
+
+    // Not cancelled: past its time it says so, the solve still the user's, with
+    // its one job; the solve ended, it answers with the mesh, or builds it; the
+    // solve stopped, it builds nothing.
+    void aBuildBehindTheUsersSolve_data()
+    {
+        QTest::addColumn<bool>("three");
+        QTest::addColumn<QString>("end");
+        for (const bool three : {false, true})
+            for (const char* end : {"ended", "stopped"}) QTest::addRow("%s, %s", three ? "3D" : "2D", end) << three << QString(end);
+        QTest::newRow("2D, ended, changed meanwhile") << false << QStringLiteral("ended, changed meanwhile");
+        QTest::newRow("2D, past its time") << false << QStringLiteral("past its time");   // (the 3D one solves within it)
+    }
+    void aBuildBehindTheUsersSolve()
+    {
+        QFETCH(bool, three);
+        QFETCH(QString, end);
+        const bool late = end == QLatin1String("past its time"), stopped = end == QLatin1String("stopped"), ended = end.startsWith(QLatin1String("ended"));
+        const bool changed = end.endsWith(QLatin1String("meanwhile"));
+        QWidget* tab = openToBuild(three, ended);
+        auto* model = qobject_cast<MultiphysicsDoc*>(tab);
+        auto* model3 = qobject_cast<Multiphysics3DDoc*>(tab);
+        QVERIFY(three ? model3 != nullptr : model != nullptr);
+        three ? model3->compute() : model->compute();
+        QTRY_VERIFY_WITH_TIMEOUT(registry().count() == 1, 10000);
+        const QString users = registry().jobs().first().id;
+        if (stopped) QTimer::singleShot(50, this, [&] { three ? model3->cancel() : model->cancelJob(); });
+        if (changed) QTimer::singleShot(0, this, [&] { changeItsMesh(model); });
+        std::optional<QJsonObject> answer;
+        claude("fem_build", {{"path", dynamic_cast<QucsDoc*>(tab)->getDocName()}, {"what", "mesh"}, {"timeout", late ? 1 : 250}}, &answer);
+        const QByteArray said = QJsonDocument(*answer).toJson();
+        QCOMPARE(answer->value("isError").toBool(), !ended);
+        if (late) QVERIFY2(said.contains("It is still busy with other work"), said.left(600).constData());
+        if (stopped) QVERIFY2(said.contains("Not built"), said.left(600).constData());
+        runs()->pollNow();
+        if (late) {
+            QTest::qWait(600);
+            QCOMPARE(registry().count(), 1);
+            QVERIFY(model->isBusy() && !isOver(registry().job(users)->status));
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+            QCOMPARE(int(registry().job(users)->status), int(stopped ? Status::Stopped : Status::Finished));
+        }
+        if (ended) QVERIFY(three ? model3->mesh() && !model3->meshStale() : model->mesh() && !model->meshStale());
+        QCOMPARE(startedBy(*registry().job(users)), QStringLiteral("user"));
+        // (What it built after is a job of its own.)
+        const bool built = changed || (three && ended);
+        QCOMPARE(registry().count(), built ? 2 : 1);
+        for (const Job& job : registry().jobs())
+            if (job.id != users) QVERIFY(job.tool == QLatin1String("fem_build") && job.status == Status::Finished);
+    }
+
+    // A build that it began, cancelled: stopped.
+    void aCancelledBuildIsStopped_data()
+    {
+        QTest::addColumn<bool>("three");
+        QTest::newRow("2D") << false;
+        QTest::newRow("3D") << true;
+    }
+    void aCancelledBuildIsStopped()
+    {
+        QFETCH(bool, three);
+        QWidget* tab = openToBuild(three);
+        auto* model = qobject_cast<MultiphysicsDoc*>(tab);
+        auto* model3 = qobject_cast<Multiphysics3DDoc*>(tab);
+        QVERIFY(three ? model3 != nullptr : model != nullptr);
+        const quint64 stops = three ? model3->stops() : model->stops();
+        std::optional<QJsonObject> answer;
+        app->findChild<QucsControl*>()->callToolFor(7, "fem_build", {{"path", dynamic_cast<QucsDoc*>(tab)->getDocName()}, {"what", "mesh"}, {"timeout", 120}},
+                                                    [&](const QJsonObject& r) { answer = r; });
+        QVERIFY(three ? model3->meshing() : model->isBusy());
+        app->findChild<QucsControl*>()->cancelCall(7, "fem_build");
+        QCOMPARE(three ? model3->stops() : model->stops(), stops + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value() && going() == 0, 60000);
+        QVERIFY(!runs()->isBusy(dynamic_cast<QucsDoc*>(tab)));
+    }
+
     // A stop that comes as the work is done, before the call is answered: it
     // ended, and was not stopped.
     void aStopAfterTheEndIsNoStop()

@@ -1975,6 +1975,42 @@ void QucsControl::femGeometryThen(MultiphysicsDoc* doc, const QDeadlineTimer& de
     });
 }
 
+namespace {
+
+QString stillBusyBefore(int timeout)
+{
+    return QucsControl::tr("It is still busy with other work after %1 s: nothing was built; fem_build again in a while.").arg(timeout);
+}
+
+QString stoppedBefore()
+{
+    return QucsControl::tr("Not built: the work it waited behind was stopped (fem_stop, Cancel), and a stop stops what waits for it too; fem_build again "
+                           "to build.");
+}
+
+} // namespace
+
+// How a fem_build of \a model answers \a given. Cancelled by its client, it
+// has what it began (\a begun 1) stopped by \a stopIt, whose end it then answers;
+// or (0) it answers at once, what it waited on going on, and begins nothing (-1).
+QucsControl::Done QucsControl::buildAnswers(QObject* model, const Done& given, const std::function<void()>& stopIt, const std::shared_ptr<int>& begun)
+{
+    const auto id = std::make_shared<int>(0);
+    const Done done = [this, id, given](const QJsonObject& r) {
+        stopped(*id);
+        given(r);
+    };
+    *id = stoppable(running(), [model = QPointer<QObject>(model), done, stopIt, begun] {
+        if (*begun == 1) {
+            if (model) stopIt();
+            return;
+        }
+        *begun = -1;
+        done(errorResult(tr("Cancelled by the client: the work it waited for, which it had not begun, goes on.")));
+    });
+    return done;
+}
+
 void QucsControl::femBuild(const QJsonObject& args, const Done& given)
 {
     QString error;
@@ -1987,25 +2023,41 @@ void QucsControl::femBuild(const QJsonObject& args, const Done& given)
     const int timeout = waitsFor(QStringLiteral("fem_build"), args);
     const QDeadlineTimer deadline(qint64(timeout) * 1000);
     QPointer<MultiphysicsDoc> d(doc);
-    // Cancelled by its client: the build it waits for stopped, as Cancel
-    // stops it.
-    const int stop = stoppable(running(), [d] {
-        if (d) d->cancelJob();
-    });
-    const Done done = [this, stop, given](const QJsonObject& r) {
-        stopped(stop);
-        given(r);
-    };
-    runBegins(running());
-    femGeometryThen(doc, deadline, timeout, true, [this, d, args, done, deadline, timeout](const QString& stopped) {
+    // Cancelled by its client: the build it began stopped, as Cancel stops it.
+    // Where it waits on what it did not begin - the user's solve, say -, that
+    // goes on, and the call ends at once.
+    auto begun = std::make_shared<int>(0);
+    const Done done = buildAnswers(doc, given, [d] { d->cancelJob(); }, begun);
+    if (!doc->isBusy() && !doc->buildAwaited()) {
+        *begun = 1;
+        runBegins(running(), doc);
+    }
+    femGeometryThen(doc, deadline, timeout, true, [this, call = running(), d, args, done, begun, deadline, timeout](const QString& stopped) {
+        if (*begun == -1) return;
         if (!stopped.isEmpty()) return done(errorResult(stopped));
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (args.value(QLatin1String("what")).toString(QStringLiteral("geometry")) != QLatin1String("mesh")) return done(femBuilt(d, args));
-        d->buildMesh();
-        d->whenJobEnds(int(std::max<qint64>(1, deadline.remainingTime())), [this, d, done, timeout](bool ended) {
+        const auto mesh = [this, call, d, done, begun, deadline, timeout] {
+            *begun = 1;
+            runBegins(call, d);
+            d->buildMesh();
+            d->whenJobEnds(int(std::max<qint64>(1, deadline.remainingTime())), [this, d, done, timeout](bool ended) {
+                if (!d) return done(errorResult(tr("The model was closed.")));
+                if (!ended) return done(errorResult(tr("The mesh is still being built after %1 s (fem_build again waits more).").arg(timeout)));
+                done(femMeshBuilt(d));
+            });
+        };
+        if (!d->isBusy()) return mesh();
+        // Behind another's work: the mesh that leaves, or one built after it.
+        *begun = 0;
+        const quint64 stops = d->stops();
+        d->whenJobEnds(int(std::max<qint64>(1, deadline.remainingTime())), [this, d, done, begun, mesh, stops, timeout](bool ended) {
+            if (*begun == -1) return;
             if (!d) return done(errorResult(tr("The model was closed.")));
-            if (!ended) return done(errorResult(tr("The mesh is still being built after %1 s (fem_build again waits more).").arg(timeout)));
-            done(femMeshBuilt(d));
+            if (!ended) return done(errorResult(stillBusyBefore(timeout)));
+            if (d->stops() != stops) return done(errorResult(stoppedBefore()));
+            if (d->mesh() && !d->meshStale() && d->lastError().isEmpty()) return done(femMeshBuilt(d));
+            mesh();
         });
     });
 }
@@ -2171,7 +2223,7 @@ void QucsControl::femSolve(const QJsonObject& args, const Done& given)
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         *begun = 1;
-        runBegins(call);
+        runBegins(call, d);
         d->compute(study);
         d->whenJobEnds(timeout * 1000, [this, d, study, timeout, args, done](bool ended) {
             if (!d) return done(errorResult(tr("The model was closed.")));
@@ -2546,10 +2598,11 @@ void QucsControl::femOptimize(const QJsonObject& args, const Done& given)
     };
     const bool applyAfter = args.value(QLatin1String("apply_optimum")).toBool();
     const quint64 caller = a_callers.isEmpty() ? 0 : a_callers.last();
-    const auto run = [this, d, found, timeout, args, done, begun, applyAfter, point, caller] {
+    const auto run = [this, call = running(), d, found, timeout, args, done, begun, applyAfter, point, caller] {
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         *begun = 1;
+        jobIsOf(call, d);
         d->optimize(found);
         // (Not begun: what cannot be run, said at once.)
         d->whenJobEnds(timeout * 1000, [this, d, found, timeout, args, done, applyAfter, point, caller](bool ended) {
@@ -4174,18 +4227,36 @@ void QucsControl::fem3Build(Multiphysics3DDoc* doc, const QJsonObject& args, con
     const bool mesh = args.value(QLatin1String("what")).toString(QStringLiteral("geometry")) == QLatin1String("mesh");
     const int most = std::clamp(args.value(QLatin1String("max")).toInt(100), 1, 5000);
     QPointer<Multiphysics3DDoc> d(doc);
-    const int stop = stoppable(running(), [d] {
-        if (d) d->cancel();
-    });
-    const Done done = [this, stop, given](const QJsonObject& r) {
-        stopped(stop);
-        given(r);
-    };
+    // (As femBuild(): cancelled, what it began stopped, and no other's.)
+    auto begun = std::make_shared<int>(0);
+    const Done done = buildAnswers(doc, given, [d] { d->cancel(); }, begun);
+    const QDeadlineTimer deadline(qint64(timeout) * 1000);
+    if (doc->solving() || doc->meshing()) {
+        // (Waited for first, not asked for beside it: a stop of the one would
+        //  be a stop of both.)
+        const quint64 stops = doc->stops();
+        doc->whenJobEnds(timeout * 1000, [this, call = running(), d, done, begun, mesh, most, deadline, timeout, stops](bool ended) {
+            if (*begun == -1) return;
+            if (!d) return done(errorResult(tr("The model was closed.")));
+            if (!ended) return done(errorResult(stillBusyBefore(timeout)));
+            if (d->stops() != stops) return done(errorResult(stoppedBefore()));
+            fem3BuildNow(d, call, done, begun, mesh, most, deadline, timeout);
+        });
+        return;
+    }
+    fem3BuildNow(doc, running(), done, begun, mesh, most, deadline, timeout);
+}
+
+void QucsControl::fem3BuildNow(Multiphysics3DDoc* doc, const Running& call, const Done& done, const std::shared_ptr<int>& begun, bool mesh, int most,
+                               const QDeadlineTimer& deadline, int timeout)
+{
+    QPointer<Multiphysics3DDoc> d(doc);
     const qsizetype before = doc->messages().size();
-    runBegins(running());
+    *begun = 1;
+    runBegins(call, doc);
     if (mesh) doc->buildMesh();
     else if (doc->geometryStale()) doc->requestGeometry();
-    doc->whenJobEnds(timeout * 1000, [d, done, mesh, most, timeout, before](bool ended) {
+    doc->whenJobEnds(int(std::max<qint64>(1, deadline.remainingTime())), [d, done, mesh, most, timeout, before](bool ended) {
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (!ended)
             return done(errorResult(tr("Still building after %1 s, %2: it goes on (fem_build again waits more; fem_stop stops it).").arg(timeout).arg(d->jobProgress())));
@@ -4261,7 +4332,7 @@ void QucsControl::fem3Solve(Multiphysics3DDoc* doc, const QJsonObject& args, con
         if (!d) return done(errorResult(tr("The model was closed.")));
         if (*begun == -1) return done(errorResult(tr("Cancelled by the client before it began.")));
         *begun = 1;
-        runBegins(call);
+        runBegins(call, d);
         const qsizetype before = d->messages().size();
         const quint64 stops = d->stops();
         d->compute(study, solver, force);

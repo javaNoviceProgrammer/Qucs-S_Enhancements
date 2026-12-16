@@ -500,9 +500,11 @@ private:
     quint64 jobBegins(quint64 caller, const QString& tool, const QJsonObject& arguments);
     void listJob(quint64 number);
     bool joinsRun(quint64 number);
-    // Call \a call begins the run it waits for now: its own, \a analysis an RF
-    // 2.5D model's sweep or optimization by its number (begun already).
-    void runBegins(const Running& call, int analysis = 0);
+    // Call \a call begins the run of \a doc it waits for now: its own, \a analysis
+    // an RF 2.5D model's sweep or optimization by its number (begun already).
+    void runBegins(const Running& call, QucsDoc* doc, int analysis = 0);
+    // What \a call works on, as its tool has found it.
+    void jobIsOf(const Running& call, QucsDoc* doc);
     QString jobName(quint64 number);
     void jobQueued(quint64 number);
     void jobRuns(quint64 number);
@@ -940,6 +942,9 @@ private:
     QJsonObject fem3Describe(Multiphysics3DDoc* doc, const QJsonObject& args);
     QJsonObject fem3Model(const QJsonObject& args, Multiphysics3DDoc* doc);
     void fem3Build(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);
+    void fem3BuildNow(Multiphysics3DDoc* doc, const Running& call, const Done& done, const std::shared_ptr<int>& begun, bool mesh, int most,
+                      const QDeadlineTimer& deadline, int timeout);
+    Done buildAnswers(QObject* model, const Done& given, const std::function<void()>& stopIt, const std::shared_ptr<int>& begun);
     void fem3Solve(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);
     void fem3Stop(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);
     QJsonObject fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& args);
