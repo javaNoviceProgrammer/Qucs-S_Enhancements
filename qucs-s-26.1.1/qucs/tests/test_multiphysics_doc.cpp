@@ -29,6 +29,7 @@
 #include <QDialogButtonBox>
 #include <QComboBox>
 #include <QCompleter>
+#include <QFileSystemWatcher>
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -1458,6 +1459,100 @@ private slots:
         doc->redo();
         QCOMPARE(doc->model().parameters().first().expression, QStringLiteral("0.5[mm]"));
         QVERIFY(doc->getDocChanged());
+    }
+
+    // Changed while it is solved or meshed: what that gives is old where the
+    // change is of what it was made from, and is not where it is not. (It was
+    // taken for the changed model's.)
+    void anEditWhileItWorksMakesItsResultOld_data()
+    {
+        QTest::addColumn<QString>("edit");
+        QTest::addColumn<bool>("solves");
+        QTest::addColumn<bool>("meshOld");
+        QTest::addColumn<bool>("solutionOld");
+        for (const bool solves : {true, false}) {
+            const char* what = solves ? "solved" : "meshed";
+            QTest::addRow("%s, a parameter", what) << QStringLiteral("parameter") << solves << true << solves;
+            QTest::addRow("%s, its mesh", what) << QStringLiteral("mesh") << solves << true << solves;
+            QTest::addRow("%s, its physics", what) << QStringLiteral("physics") << solves << false << solves;
+            QTest::addRow("%s, its study", what) << QStringLiteral("study") << solves << false << solves;
+            QTest::addRow("%s, another study", what) << QStringLiteral("another") << solves << false << false;
+            QTest::addRow("%s, a drawing it reads", what) << QStringLiteral("drawing") << solves << true << solves;
+            QTest::addRow("%s, a plot", what) << QStringLiteral("plot") << solves << false << false;
+        }
+    }
+    void anEditWhileItWorksMakesItsResultOld()
+    {
+        QFETCH(QString, edit);
+        QFETCH(bool, solves);
+        QFETCH(bool, meshOld);
+        QFETCH(bool, solutionOld);
+        // The heater's, with a second study.
+        QFile example(examples() + "heater_transient.qfem");
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QJsonObject o = QJsonDocument::fromJson(example.readAll()).object();
+        QJsonArray studies = o.value("studies").toArray();
+        QJsonObject first = studies.first().toObject(), second = first;
+        first.insert("tag", "std1");
+        second.insert("tag", "std2");
+        o.insert("studies", QJsonArray() << first << second);
+        const QJsonObject made = call("fem_model", {{"action", "new"}, {"model", o}});
+        QVERIFY2(!failed(made), qPrintable(text(made)));
+        auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(doc != nullptr && doc->waitForJob(jobWait()));
+        const auto change = [&] {
+            // (Its file written anew, as its watcher tells it.)
+            if (edit == QLatin1String("drawing"))
+                return QMetaObject::invokeMethod(doc->findChild<QFileSystemWatcher*>(), "fileChanged", Q_ARG(QString, examples() + "heater_transient.qfem"));
+            Model m = doc->model();
+            QList<Model::Parameter> parameters = m.parameters();
+            if (edit == QLatin1String("parameter")) {
+                for (Model::Parameter& p : parameters)
+                    if (p.name == QLatin1String("wp")) p.expression = QStringLiteral("5[mm]");
+                m.setParameters(parameters);
+            } else if (edit == QLatin1String("mesh")) {
+                m.find(m.mesh().tag)->props.insert(QStringLiteral("size"), QStringLiteral("coarse"));
+            } else if (edit == QLatin1String("physics")) {
+                QString source;
+                for (const qucs_s::fem::Node* physics : m.physics())
+                    for (const qucs_s::fem::Node& feature : physics->children)
+                        if (feature.type.endsWith(QLatin1String("source"))) source = feature.tag;
+                if (qucs_s::fem::Node* heater = m.find(source)) heater->props.insert(QStringLiteral("P0"), QStringLiteral("2*P"));
+            } else if (edit == QLatin1String("plot")) {
+                for (qucs_s::fem::Node& n : m.results().children)
+                    if (n.type == QLatin1String("plotgroup")) n.children.pop_back();
+            } else {
+                qucs_s::fem::Node* study = m.find(edit == QLatin1String("study") ? QStringLiteral("std1") : QStringLiteral("std2"));
+                study->children.front().props.insert(QStringLiteral("times"), QStringLiteral("range(0, 2[s], 30[s])"));
+            }
+            return doc->setModel(m, QStringLiteral("changed"));
+        };
+        const auto work = [&] { solves ? doc->compute(QStringLiteral("std1")) : doc->buildMesh(); };
+        work();
+        QVERIFY(doc->isBusy());
+        QVERIFY(change());
+        QVERIFY(doc->waitForJob(jobWait()));
+        QTRY_VERIFY(!doc->geometryStale());   // (a parameter's: built anew)
+        QVERIFY2(doc->lastError().isEmpty(), qPrintable(doc->lastError()));
+        QVERIFY(doc->mesh() != nullptr);
+        QCOMPARE(doc->meshStale(), meshOld);
+        QCOMPARE(doc->solutionStale(QStringLiteral("std1")), solutionOld);
+        // Once more, nothing changed meanwhile: of the model as it is.
+        work();
+        QVERIFY(doc->waitForJob(jobWait()));
+        QVERIFY(!doc->meshStale() && !doc->solutionStale(QStringLiteral("std1")));
+
+        // The tools say so in their answer.
+        doc->undo();
+        QVERIFY(doc->waitForJob(jobWait()));
+        QTRY_VERIFY(!doc->geometryStale());
+        QTimer::singleShot(0, doc, [&] {
+            if (doc->isBusy()) change();
+        });
+        const QJsonObject answer = solves ? call("fem_solve", {{"study", "std1"}}, jobWait()) : call("fem_build", {{"what", "mesh"}}, jobWait());
+        QVERIFY2(!failed(answer), qPrintable(text(answer)));
+        QCOMPARE(json(answer).contains("changed since"), solves ? solutionOld : meshOld);
+        doc->setDocChanged(false);
     }
 
     // ---- Building a model in the panel
