@@ -60,6 +60,9 @@ QString kindOfTool(const QString& tool, const QJsonObject& arguments)
         || tool == QLatin1String("rf25_converge") || tool == QLatin1String("rf25_inductance"))
         return QStringLiteral("solve");
     if (tool == QLatin1String("fem_build")) return QStringLiteral("build");
+    // (Not its result read, or its optimum applied.)
+    if (tool == QLatin1String("fem_optimize") && arguments.value(QLatin1String("action")).toString(QStringLiteral("run")).trimmed() == QLatin1String("run"))
+        return QStringLiteral("optimization");
     if (tool == QLatin1String("tune")) return QStringLiteral("tune");
     return {};
 }
@@ -99,16 +102,11 @@ bool isMultiphysics(QucsDoc* doc)
 constexpr int kListedPast = 2000;   // ms
 constexpr int kPollEvery = 250;     // ms
 
+// (They say which run of a model they begin: a run is theirs by its number
+// alone, whatever else goes on in that model while they are under way.)
 bool isListedAtOnce(const QString& tool, const QJsonObject& arguments)
 {
     return !kindOfTool(tool, arguments).isEmpty();
-}
-
-// Those that say which run of a model they begin: a run is theirs by its number
-// alone, whatever else goes on in that model while they are under way.
-bool namesItsRun(const QString& tool, const QJsonObject& arguments)
-{
-    return isListedAtOnce(tool, arguments) || tool == QLatin1String("fem_optimize");
 }
 
 // Those that tell of jobs, and a wait: nothing runs in them. (A wait the user
@@ -125,13 +123,19 @@ bool holdsCalls(const QString& tool)
     return tool == QLatin1String("batch") || tool == QLatin1String("run_script");
 }
 
+// The stops: they work on a document whose run is another's.
+bool isAStop(const QString& tool)
+{
+    return tool == QLatin1String("fem_stop") || tool == QLatin1String("rf25_stop") || tool == QLatin1String("stop_simulation");
+}
+
 // Those that may take long and begin no run of a document: one begun meanwhile
 // is the user's, be it of the tab in front, which such a call is taken to be of
 // where it names none.
 bool beginsNoRun(const QString& tool)
 {
     return tool == QLatin1String("wait_for") || tool == QLatin1String("console") || tool == QLatin1String("build_verilog_a")
-           || tool.startsWith(QLatin1String("git_"));
+           || isAStop(tool) || tool.startsWith(QLatin1String("git_"));
 }
 
 // Those that act as the user does, and may begin any run without a word of it.
@@ -145,7 +149,8 @@ QString whyNoPercentOf(const QString& tool)
 {
     if (tool == QLatin1String("simulate"))
         return QCoreApplication::translate("QucsControl", "The simulator has said no percentage yet: this run may have none to say (a DC operating point, a build of ngspice that prints none).");
-    if (tool == QLatin1String("fem_solve") || tool == QLatin1String("fem_build") || tool == QLatin1String("fem_converge"))
+    if (tool == QLatin1String("fem_solve") || tool == QLatin1String("fem_build") || tool == QLatin1String("fem_converge")
+        || tool == QLatin1String("fem_optimize"))
         return QCoreApplication::translate("QucsControl", "The model has not said how far it has got yet.");
     if (tool == QLatin1String("rf25_solve") || tool == QLatin1String("rf25_converge") || tool == QLatin1String("rf25_inductance"))
         return QCoreApplication::translate("QucsControl", "This step cannot be counted: a matrix being filled and factored says nothing until it is done.");
@@ -173,11 +178,13 @@ QJsonObject jsonOfResult(const QJsonObject& result)
 }
 
 // Whether an answer is of what a run had when it was stopped: a 2D sweep's
-// points before (why it stopped said), a convergence check's meshes.
+// points before (why it stopped said), a convergence check's meshes, an
+// optimization's best so far.
 bool isCutShort(const QJsonObject& o)
 {
     const QJsonValue stopped = o.value(QLatin1String("stopped"));
-    return stopped.toBool() || !stopped.toString().isEmpty() || o.value(QLatin1String("status")).toString() == QLatin1String("cancelled");
+    const QString status = o.value(QLatin1String("status")).toString();
+    return stopped.toBool() || !stopped.toString().isEmpty() || status == QLatin1String("cancelled") || status == QLatin1String("interrupted");
 }
 
 // Whether the last call of a batch, of those \a result holds, was stopped.
@@ -321,7 +328,7 @@ bool QucsControl::joinsRun(quint64 number)
     if (it == all.all.constEnd()) return false;
     const bool analysis = runsAnalysis(it->tool, it->arguments);
     const bool builds = it->tool == QLatin1String("fem_build");
-    if (!analysis && !builds && it->tool != QLatin1String("fem_solve") && it->tool != QLatin1String("rf25_solve") && it->tool != QLatin1String("rf25_converge")
+    if (!analysis && !builds && it->tool != QLatin1String("fem_solve") && it->tool != QLatin1String("fem_optimize") && it->tool != QLatin1String("rf25_solve") && it->tool != QLatin1String("rf25_converge")
         && it->tool != QLatin1String("rf25_inductance"))
         return false;
     QucsDoc* doc = it->arguments.value(QLatin1String("path")).toString().isEmpty() ? a_app->getDoc() : jobDocument(number);
@@ -456,7 +463,7 @@ void QucsControl::jobRuns(quint64 number)
     // What it works on when it names none: what is in front as it begins. (A
     // batch or a script: what its calls do, jobStepsTo(). One that begins no
     // run: nothing, or it told of the user's in that tab as of its own.)
-    if (!holdsCalls(it->tool) && !beginsNoRun(it->tool) && it->arguments.value(QLatin1String("path")).toString().isEmpty())
+    if (!holdsCalls(it->tool) && (!beginsNoRun(it->tool) || isAStop(it->tool)) && it->arguments.value(QLatin1String("path")).toString().isEmpty())
         if (auto* object = dynamic_cast<QObject*>(a_app->getDoc())) it->document = object;
     if (it->id.isEmpty()) return;
     const QString name = jobName(number);
@@ -588,7 +595,7 @@ QString QucsControl::jobWorkingOn(QObject* document, quint64* caller, quint64 ru
         // An RF 2.5D model's solve and its sweep run side by side, the one
         // Claude's and the other the user's; a multiphysics model does one thing
         // after the other: a call is of the one it began.
-        if (namesItsRun(tool, arguments)) {
+        if (isListedAtOnce(tool, arguments)) {
             const bool began = holds ? it->within.began : it->began;
             const int analysis = holds ? it->within.analysis : it->analysis;
             const quint64 work = holds ? it->within.work : it->work;
@@ -775,7 +782,7 @@ void QucsControl::pollJobs()
         const QString tool = holds ? it->within.tool : it->tool;
         const QJsonObject arguments = holds ? it->within.arguments : it->arguments;
         const quint64 work = holds ? it->within.work : it->work;
-        if (beginsNoRun(tool) || (isMultiphysics(doc) && namesItsRun(tool, arguments) && (work == 0 || work != workOf(doc)))) {
+        if (beginsNoRun(tool) || (isMultiphysics(doc) && isListedAtOnce(tool, arguments) && (work == 0 || work != workOf(doc)))) {
             // (Nothing: nor of what it waits behind.)
         } else if (tool == QLatin1String("simulate") && !it->queued) {
             if (SimulationConsole* console = a_app->simulationConsole(); console != nullptr && console->isRunning())

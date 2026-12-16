@@ -1460,6 +1460,15 @@ private slots:
         m.component().props.insert(QStringLiteral("space"), m.axisymmetric() ? QStringLiteral("2D") : QStringLiteral("axisymmetric"));
         QVERIFY(doc->setModel(m, QStringLiteral("its space")));
         QVERIFY(doc->solutionStale() && !doc->meshStale());
+        doc->undo();
+        // Its thickness, as that.
+        doc->compute();
+        QVERIFY(doc->waitForJob(jobWait()));
+        QVERIFY(!doc->solutionStale());
+        m = doc->model();
+        m.component().props.insert(QStringLiteral("thickness"), QStringLiteral("3[mm]"));
+        QVERIFY(doc->setModel(m, QStringLiteral("its thickness")));
+        QVERIFY(doc->solutionStale() && !doc->meshStale());
         // Its name is none of that.
         doc->undo();
         doc->compute();

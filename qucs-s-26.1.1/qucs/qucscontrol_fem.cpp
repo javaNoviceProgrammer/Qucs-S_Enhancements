@@ -2577,7 +2577,7 @@ void QucsControl::femOptimize(const QJsonObject& args, const Done& given)
         if (*begun == -1) return;
         if (!d) return done(errorResult(tr("The model was closed.")));
         *begun = 1;
-        jobIsOf(call, d);
+        runBegins(call, d);
         *work = d->optimize(found);
         runIs(call, d, *work);
         // (Not begun: what cannot be run, said at once.)
@@ -4270,12 +4270,13 @@ void QucsControl::fem3BuildNow(Multiphysics3DDoc* doc, const Running& call, cons
 
 void QucsControl::fem3Stop(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done)
 {
-    if (doc->idle())
+    if (!doc->isBusy())
         return done(jsonResult(QJsonObject{{QStringLiteral("stopped"), false}, {QStringLiteral("note"), tr("Nothing is being built or solved in %1.").arg(titleOf(doc))}}));
     const qsizetype before = doc->messages().size();
     doc->cancel();
     const int timeout = waitsFor(QStringLiteral("fem_stop"), args);
     QPointer<Multiphysics3DDoc> d(doc);
+    // (What it stopped alone, as femStop().)
     doc->whenJobEnds(timeout * 1000, [d, done, before, timeout](bool ended) {
         if (!d)
             return done(jsonResult(QJsonObject{{QStringLiteral("stopped"), ended},
@@ -4287,7 +4288,7 @@ void QucsControl::fem3Stop(Multiphysics3DDoc* doc, const QJsonObject& args, cons
         const QJsonArray said = saidSince(d->messages(), before);
         if (!said.isEmpty()) o.insert(QStringLiteral("log"), said);
         done(jsonResult(o));
-    });
+    }, true);
 }
 
 void QucsControl::fem3Solve(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& given)

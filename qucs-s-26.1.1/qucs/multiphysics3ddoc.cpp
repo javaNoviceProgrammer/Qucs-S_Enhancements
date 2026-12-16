@@ -1039,30 +1039,30 @@ double Multiphysics3DDoc::jobFraction() const
     return a_job ? a_job->permille.load() / 1000.0 : -1;
 }
 
-void Multiphysics3DDoc::whenJobEnds(int ms, std::function<void(bool)> then)
+void Multiphysics3DDoc::whenJobEnds(int ms, std::function<void(bool)> then, bool runningNow)
 {
-    wait(0, ms, std::move(then));
+    if (!runningNow) return wait([this] { return idle(); }, ms, std::move(then));
+    wait([this, job = std::weak_ptr<Job>(a_job)] { return !a_job || a_job != job.lock(); }, ms, std::move(then));
 }
 
 void Multiphysics3DDoc::whenWorkEnds(quint64 number, int ms, std::function<void(bool)> then)
 {
-    if (!a_closed && !worksOn(number)) return then(true);
-    wait(number, ms, std::move(then));
+    wait([this, number] { return !worksOn(number); }, ms, std::move(then));
 }
 
-void Multiphysics3DDoc::wait(quint64 number, int ms, std::function<void(bool)> then)
+void Multiphysics3DDoc::wait(std::function<bool()> over, int ms, std::function<void(bool)> then)
 {
     if (a_closed) {
         QTimer::singleShot(0, qApp, [then] { then(false); });
         return;
     }
-    if (number == 0 && idle()) {
+    if (over()) {
         then(true);
         return;
     }
     auto w = std::make_shared<Waiting>();
     w->then = std::move(then);
-    w->number = number;
+    w->over = std::move(over);
     w->timer = new QTimer(this);
     w->timer->setSingleShot(true);
     connect(w->timer, &QTimer::timeout, this, [this, w] {
@@ -1077,8 +1077,8 @@ void Multiphysics3DDoc::wait(quint64 number, int ms, std::function<void(bool)> t
 void Multiphysics3DDoc::wakeWaiting()
 {
     std::vector<std::shared_ptr<Waiting>> ready;
-    std::erase_if(a_waiting, [this, &ready](const std::shared_ptr<Waiting>& w) {
-        if (w->number != 0 ? worksOn(w->number) : !idle()) return false;
+    std::erase_if(a_waiting, [&ready](const std::shared_ptr<Waiting>& w) {
+        if (!w->over()) return false;
         ready.push_back(w);
         return true;
     });
@@ -1106,6 +1106,9 @@ bool Multiphysics3DDoc::waitForIdle(int ms)
 
 void Multiphysics3DDoc::startJob(bool mesh, bool solve, const QList<quint64>& numbers)
 {
+    // (The change the timer waits to build is in this one. Over before the
+    //  timer was, nobody was told that the model was idle.)
+    a_geometryTimer->stop();
     auto job = std::make_shared<Job>();
     job->mesh = mesh;
     job->solve = solve;

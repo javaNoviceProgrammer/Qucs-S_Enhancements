@@ -473,6 +473,15 @@ void Tracker::askedBy(QObject* document, quint64 number, quint64 caller)
     while (askers.size() > 64) askers.erase(askers.begin());   // (the oldest: long over)
 }
 
+// Its job's name: its document's, and what it runs there.
+QString Tracker::nameOf(const Run& run) const
+{
+    auto* doc = dynamic_cast<QucsDoc*>(run.document.data());
+    const QString file = doc != nullptr ? doc->getDocName() : run.file;
+    const QString title = file.isEmpty() ? titleOf(run.document.data()) : QFileInfo(file).fileName();
+    return jobs::oneLine(run.last.what.isEmpty() ? title : QStringLiteral("%1: %2").arg(title, run.last.what), 300);
+}
+
 void Tracker::list(Run& run)
 {
     if (!run.job.isEmpty()) return;
@@ -498,8 +507,7 @@ void Tracker::list(Run& run)
     job.source = run.caller != 0 || run.byClaude ? QStringLiteral("qucs-s") : QStringLiteral("user");
     job.caller = run.caller;
     job.kind = run.last.kind;
-    const QString title = file.isEmpty() ? titleOf(run.document.data()) : QFileInfo(file).fileName();
-    job.name = jobs::oneLine(run.last.what.isEmpty() ? title : QStringLiteral("%1: %2").arg(title, run.last.what), 300);
+    job.name = nameOf(run);
     job.detail = file.isEmpty() ? tr("A document without a file.") : QDir::toNativeSeparators(file);
     job.document = file;
     job.status = jobs::Status::Started;
@@ -640,6 +648,11 @@ void Tracker::follow(QObject* document)
     };
     if (auto* model = qobject_cast<MultiphysicsDoc*>(document)) connect(model, &MultiphysicsDoc::workAsked, this, asked);
     else if (auto* model3 = qobject_cast<Multiphysics3DDoc*>(document)) connect(model3, &Multiphysics3DDoc::workAsked, this, asked);
+    // (What it had to build as it opened was asked for before that.)
+    if (auto* model = qobject_cast<MultiphysicsDoc*>(document)) {
+        const auto [number, by] = model->opening();
+        askedBy(document, number, by == QucsDoc::kOnDisk || by == QucsDoc::kSimulation ? 0 : by);
+    }
     connect(document, &QObject::destroyed, this, [this, document] {
         a_followed.remove(document);
         a_askers.remove(document);
@@ -711,18 +724,22 @@ void Tracker::pollNow()
         }
         if (run->claudes && now.listed) outliveItsCall(*run);
         // What it runs may move on within one job (a geometry, then its mesh,
-        // then the study): the newest is said.
-        const bool kindChanged = run->last.kind != now.kind || run->last.what != now.what;
-        run->last.percent = now.percent >= 0 ? now.percent : run->last.percent;
+        // then the study): the newest is said, with how far that is, also of one
+        // listed already. (One listed as its geometry was made was a build to its
+        // end.)
+        const bool moved = run->last.kind != now.kind || run->last.what != now.what;
+        run->last.percent = now.percent >= 0 || moved ? now.percent : run->last.percent;
         if (!now.said.isEmpty()) run->last.said = now.said;
-        if (kindChanged && run->job.isEmpty()) {
-            run->last.kind = now.kind;
-            run->last.what = now.what;
-            run->last.listed = run->last.listed || now.listed;
-        }
+        run->last.kind = now.kind;
+        run->last.what = now.what;
+        run->last.listed = run->last.listed || now.listed;
+        if (moved && !run->job.isEmpty() && !run->claudes)
+            jobs::Registry::instance().update(run->job, [this, run](jobs::Job& job) {
+                job.kind = run->last.kind;
+                job.name = nameOf(*run);
+                job.percent = run->last.percent;
+            });
         if (run->job.isEmpty() && (now.listed || run->age.elapsed() >= kListedPast)) {
-            run->last.kind = now.kind;
-            run->last.what = now.what;
             list(*run);
             changedAny = true;
         }
