@@ -1495,6 +1495,8 @@ private slots:
         QTest::addColumn<QString>("within");
         QTest::newRow("a batch") << QStringLiteral("batch");
         QTest::newRow("a script") << QStringLiteral("run_script");
+        QTest::newRow("a script in a batch") << QStringLiteral("batch run_script");
+        QTest::newRow("a batch in a script") << QStringLiteral("run_script batch");
         QTest::newRow("wait_for") << QString();
     }
     void theUsersRunBesideAWaitingCall()
@@ -1504,9 +1506,13 @@ private slots:
         QVERIFY(model != nullptr && model->waitForJob(60000));
         runs()->pollNow();
         registry().reset();
-        const auto [tool, arguments] = within.isEmpty()
-                                           ? std::pair{QStringLiteral("wait_for"), QJsonObject{{"event", "dialog"}, {"timeout", 2}}}
-                                           : asWithin(within, QStringLiteral("fem_solve"), {{"path", model->getDocName()}, {"timeout", 5}});
+        std::pair<QString, QJsonObject> call{QStringLiteral("wait_for"), {{"event", "dialog"}, {"timeout", 2}}};
+        if (!within.isEmpty()) {
+            call = {QStringLiteral("fem_solve"), {{"path", model->getDocName()}, {"timeout", 5}}};
+            const QStringList outers = within.split(QLatin1Char(' '));   // (the outermost first)
+            for (qsizetype i = outers.size() - 1; i >= 0; --i) call = asWithin(outers.at(i), call.first, call.second);
+        }
+        const auto& [tool, arguments] = call;
         if (!within.isEmpty()) model->compute();
         std::optional<QJsonObject> answer;
         QStringList during;
@@ -2192,6 +2198,40 @@ private slots:
         QVERIFY(doc->isSolving());
         QCOMPARE(listed(), QStringList{"user parked.qrf25"});
         QCOMPARE(going(), 1);
+    }
+
+    // Cancelled just as the solve it joined ends: not told that the solve goes on.
+    void aCallCancelledAsItsSolveEnds_data()
+    {
+        QTest::addColumn<QString>("tool");
+        for (const char* tool : {"rf25_solve", "rf25_converge", "rf25_inductance"}) QTest::newRow(tool) << QString(tool);
+    }
+    void aCallCancelledAsItsSolveEnds()
+    {
+        QFETCH(QString, tool);
+        RF25Doc* doc = openAnalysed("ends.qrf25");
+        QVERIFY(doc != nullptr);
+        doc->holdSolves(true);
+        std::optional<QJsonObject> answer;
+        claude(tool, {{"path", doc->getDocName()}, {"timeout", 1}}, &answer);
+        QVERIFY(doc->isSolving());
+        bool cancelled = false;
+        const auto ends = connect(doc, &RF25Doc::solvedChanged, this, [&] {
+            if (cancelled || doc->isSolving()) return;
+            cancelled = true;
+            app->findChild<QucsControl*>()->cancelCall(7, tool);
+        });
+        int looks = 0;
+        claude(tool, {{"path", doc->getDocName()}, {"timeout", 250}}, &answer, [&] {
+            if (++looks == 5) doc->holdSolves(false);
+        });
+        disconnect(ends);
+        QVERIFY(cancelled && !doc->isSolving());
+        const QByteArray said = QJsonDocument(*answer).toJson();
+        QVERIFY2(!said.contains("goes on"), said.left(600).constData());
+        // (What the solve came to: this model has no ports, so no loop.)
+        if (tool == QLatin1String("rf25_inductance")) QVERIFY2(said.contains("No ports"), said.left(600).constData());
+        else QVERIFY2(!answer->value("isError").toBool(), said.left(600).constData());
     }
 
     // A stop that comes as the work is done, before the call is answered: it
