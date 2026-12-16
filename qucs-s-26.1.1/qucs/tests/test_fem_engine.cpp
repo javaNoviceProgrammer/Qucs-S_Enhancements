@@ -187,6 +187,8 @@ private slots:
     void slabWithConvection();
     void surfaceSmoothing();
     void pipeConduction();
+    void noElementFoldedAtAnArc_data();
+    void noElementFoldedAtAnArc();
     void heatSource();
     void jouleHeating();
     void microstripAgainstTranscalc();
@@ -1281,6 +1283,58 @@ void TestFemEngine::pipeConduction()
     QVERIFY2(d.error.isEmpty(), qPrintable(d.error));
     const double exact = 2 * M_PI * 10 * 100 / std::log(2.0);
     QVERIFY2(std::abs(d.values.first().value - exact) < 0.01 * exact, qPrintable(QString::number(d.values.first().value)));
+}
+
+void TestFemEngine::noElementFoldedAtAnArc_data()
+{
+    QTest::addColumn<QByteArray>("geometry");
+    QTest::newRow("a circle touching a square's side") << QByteArray(R"({"type": "rectangle", "name": "a", "position": ["-5", "-5"], "size": ["10", "10"]}, {"type": "circle", "name": "b", "center": ["1", "0"], "radius": "4"})");
+    QTest::newRow("a circle over a square's side") << QByteArray(R"({"type": "rectangle", "name": "a", "position": ["-5", "-5"], "size": ["10", "10"]}, {"type": "circle", "name": "b", "center": ["1.5", "1"], "radius": "4"})");
+    QTest::newRow("a circle near another's rim") << QByteArray(R"({"type": "circle", "name": "a", "radius": "5"}, {"type": "circle", "name": "b", "center": ["0.5", "0"], "radius": "4.5"})");
+}
+
+// At order 2 where a node of an arc's edge is left off the arc - no room to
+// take it there without turning a triangle over, in the thin gap between two
+// outlines -: the edge bulges as the arc does, its middle off its own ends'
+// and not on the arc, and no element folds over. A temperature linear in x
+// and y, held on the outside, exact in all of it.
+void TestFemEngine::noElementFoldedAtAnArc()
+{
+    QFETCH(QByteArray, geometry);
+    const Model m = modelOf(R"({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "geometry": [)" + geometry + R"(],
+        "materials": [{"label": "m", "k": "1", "selection": {"all": true}}],
+        "physics": [{"type": "heat", "tag": "ht", "order": "2", "features": [
+          {"type": "temperature", "T0": "300[K] + 1e4[K/m]*x - 5e3[K/m]*y", "selection": {"exterior": true}}]}],
+        "mesh": {"custom": true, "hmax": "2"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})");
+    const Run r = run(m);
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const Space space(r.mesh, 2);
+    int folded = 0;
+    for (int t = 0; t < space.elements(); ++t) {
+        double least = INFINITY;
+        for (const auto& [xi, eta] : {std::pair<double, double>(0, 0), {1, 0}, {0, 1}, {0.5, 0}, {0.5, 0.5}, {0, 0.5}})
+            least = std::min(least, space.map(t, xi, eta).det);
+        if (!(least > 0)) ++folded;
+    }
+    // (Off its arc: one of these at least.)
+    int off = 0;
+    for (const Mesh::Edge& e : r.mesh->edges) {
+        if (e.curve < 0 || r.topology->curves[std::size_t(e.curve)].kind != Curve::Arc) continue;
+        const QPointF d = r.topology->curves[std::size_t(e.curve)].at(e.ta) - r.mesh->nodes[std::size_t(e.a)];
+        off += std::hypot(d.x(), d.y()) > 1e-9;
+    }
+    QVERIFY(off > 0);
+    const Locator locator(*r.mesh);
+    QString why;
+    double worst = 0;
+    for (const std::array<int, 3>& v : r.mesh->triangles) {
+        const QPointF p = (r.mesh->nodes[std::size_t(v[0])] + r.mesh->nodes[std::size_t(v[1])] + r.mesh->nodes[std::size_t(v[2])]) / 3;
+        const std::optional<double> T = evaluateAt(*r.solution, locator, QStringLiteral("T"), p, &why);
+        if (T) worst = std::max(worst, std::abs(*T - (300 + 10 * p.x() - 5 * p.y())));
+    }
+    QVERIFY2(folded == 0 && worst < 1e-8,
+             qPrintable(QStringLiteral("%1 of %2 elements folded; the temperature off by %3 K").arg(folded).arg(space.elements()).arg(worst)));
 }
 
 void TestFemEngine::heatSource()
