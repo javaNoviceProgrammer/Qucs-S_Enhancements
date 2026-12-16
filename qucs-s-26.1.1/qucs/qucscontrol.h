@@ -249,8 +249,9 @@ public:
     /// conversation of any call under way on it (0: none). Of an RF 2.5D
     /// model, \a analysis says which of its two runs is asked about: its sweep
     /// or optimization, by RF25Doc::analysesBegun(), or (0) its solve. For the
-    /// Jobs window's runs (simulationruns.h): a run is not listed twice.
-    QString jobWorkingOn(QObject* document, quint64* caller = nullptr, int analysis = 0);
+    /// Jobs window's runs (simulationruns.h): a run is not listed twice. \a
+    /// lookOnly: \a caller alone is asked for; no job is listed, none given.
+    QString jobWorkingOn(QObject* document, quint64* caller = nullptr, int analysis = 0, bool lookOnly = false);
 
 protected:
     /// A message box that opens while a tool call runs (one no one would
@@ -503,6 +504,9 @@ private:
     // Call \a call begins the run of \a doc it waits for now: its own, \a analysis
     // an RF 2.5D model's sweep or optimization by its number (begun already).
     void runBegins(const Running& call, QucsDoc* doc, int analysis = 0);
+    // The runs read now, in the call that asked for one and may be over before
+    // it is seen: whose it is is known by the call.
+    void runsSeen();
     // What \a call works on, as its tool has found it.
     void jobIsOf(const Running& call, QucsDoc* doc);
     QString jobName(quint64 number);

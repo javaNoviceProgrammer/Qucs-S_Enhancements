@@ -2279,6 +2279,9 @@ QJsonObject QucsControl::rf25Optimize(const QJsonObject& args)
     if (action == QLatin1String("apply")) {
         QStringList written;
         if (!doc->applyOptimum(tag, args.value(QLatin1String("point")).toInt(0), &written, &why)) return errorResult(why);
+        // (Its solve goes on after this answer: the caller's.)
+        jobIsOf(running(), doc);
+        runsSeen();
         QJsonObject out{{QStringLiteral("written"), QJsonArray::fromStringList(written)},
                         {QStringLiteral("note"), tr("One step of Undo; the model is being solved there (rf25_solve waits for it).")}};
         if (!why.isEmpty()) out.insert(QStringLiteral("warning"), why);

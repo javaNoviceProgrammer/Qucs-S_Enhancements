@@ -47,6 +47,7 @@ struct Activity {
     int percent = -1;       ///< 0 to 100 as its own bar shows it; -1: it says none
     QString said;           ///< what it says of how it goes
     QString whyNoPercent;   ///< why there is no percentage, for this kind
+    int asked = 0;          ///< of a geometry built for what was asked: how much was (a Compute, a Build Mesh)
 };
 
 /// What \a doc - a 2D or 3D multiphysics model, an RF 2.5D model - runs now.
@@ -145,8 +146,9 @@ public:
     /// Claude's job for a run of \a document beginning now (a tool's that
     /// follows it: simulate, fem_solve...), its id; empty: none. \a caller is
     /// set to the conversation whose call is under way on it, if any; \a analysis
-    /// the number of an RF 2.5D model's sweep or optimization (0: its solve).
-    using ClaudeLookup = std::function<QString(QObject* document, quint64* caller, int analysis)>;
+    /// the number of an RF 2.5D model's sweep or optimization (0: its solve);
+    /// \a lookOnly: for \a caller alone, no job listed for it.
+    using ClaudeLookup = std::function<QString(QObject* document, quint64* caller, int analysis, bool lookOnly)>;
     void setClaudeLookup(ClaudeLookup lookup) { a_claude = std::move(lookup); }
 
     /// Reads every document now (the timer does, every kPollEvery).
@@ -164,6 +166,10 @@ private:
         bool claudes = false;          // a job of Claude's tool: it ends that job
         quint64 caller = 0;            // a call of Claude's under way on it as it began
         bool byClaude = false;         // begun by a call of Claude's that is over: its own job now
+        // Not listed as it began (a geometry built first, for what was asked):
+        // whose the last thing asked was as it was asked, and how many were.
+        bool awaited = false;
+        quint64 askedBy = 0;
         int analysis = 0;              // an RF 2.5D model's sweep or optimization, by RF25Doc::analysesBegun(); 0: not one
         quint64 stopsBefore = 0;       // a model's stops as it began
         QElapsedTimer age;
@@ -178,6 +184,7 @@ private:
     Run* runOf(const QObject* document);
     const Run* runOf(const QObject* document) const;
     void begin(QucsDoc* doc, const Activity& now);
+    quint64 whoAsks(const Run& run) const;
     void list(Run& run);
     void end(QObject* document, int status, const QString& outcome, int percent = -1);
     void endModelRun(Run& run, QucsDoc* doc);
