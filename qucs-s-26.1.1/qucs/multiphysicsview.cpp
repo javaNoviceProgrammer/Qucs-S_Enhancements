@@ -35,6 +35,7 @@
 #include <array>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 namespace qucs_s::fem {
 
@@ -79,6 +80,59 @@ QColor domainColor(int d, bool dark)
     static const QRgb darkPalette[] = {0x38506b, 0x6b5733, 0x3d6640, 0x66435a, 0x4f4a72, 0x3f6663, 0x6e5b3c, 0x58643b};
     const int n = int(sizeof(light) / sizeof(light[0]));
     return QColor::fromRgb(dark ? darkPalette[d % n] : light[d % n]);
+}
+
+/// Domain \a d's outline, to be filled: the edges of its triangles that no
+/// other of them shares, chained into loops - its own counter-clockwise, its
+/// holes' clockwise. (Filled as its triangles, a ring's hundreds of slivers
+/// took half a second a frame.)
+QPainterPath outlineOf(const Topology& t, const Topology::Domain& d)
+{
+    const auto at = [&t](int v) { return t.vertices[std::size_t(v)]; };
+    // Each edge from its lower vertex, once for each triangle on it: +1
+    // walked that way, -1 walked back, every triangle the same way round.
+    std::vector<std::tuple<int, int, int>> edges;
+    edges.reserve(d.triangles.size() * 3);
+    for (auto tri : d.triangles) {
+        const QPointF a = at(tri[0]), u = at(tri[1]) - a, v = at(tri[2]) - a;
+        if (u.x() * v.y() - u.y() * v.x() < 0) std::swap(tri[1], tri[2]);
+        for (std::size_t k = 0; k < 3; ++k) {
+            const int from = tri[k], to = tri[(k + 1) % 3];
+            if (from < to) edges.emplace_back(from, to, 1);
+            else edges.emplace_back(to, from, -1);
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    // What is left of each, as it is walked, by the vertex it leaves.
+    std::vector<std::pair<int, int>> left;
+    for (std::size_t i = 0; i < edges.size();) {
+        const auto [a, b, first] = edges[i];
+        int net = 0;
+        for (; i < edges.size() && std::get<0>(edges[i]) == a && std::get<1>(edges[i]) == b; ++i) net += std::get<2>(edges[i]);
+        for (; net > 0; --net) left.emplace_back(a, b);
+        for (; net < 0; ++net) left.emplace_back(b, a);
+    }
+    std::sort(left.begin(), left.end());
+    // As many edges leave a vertex as come to it: each walk ends where it
+    // began.
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    std::vector<char> walked(left.size(), 0);
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (walked[i]) continue;
+        path.moveTo(at(left[i].first));
+        for (std::size_t k = i; k < left.size();) {
+            walked[k] = 1;
+            const int to = left[k].second;
+            if (to == left[i].first) break;
+            path.lineTo(at(to));
+            k = std::size_t(std::lower_bound(left.begin(), left.end(), std::pair{to, -1}) - left.begin());
+            while (k < left.size() && left[k].first == to && walked[k]) ++k;
+            if (k < left.size() && left[k].first != to) break;
+        }
+        path.closeSubpath();
+    }
+    return path;
 }
 
 } // namespace
@@ -306,15 +360,7 @@ void GraphicsView::rebuildPaths()
     if (!a_topology) return;
     const Topology& t = *a_topology;
     for (const Topology::Domain& d : t.domains) {
-        QPainterPath path;
-        path.setFillRule(Qt::WindingFill);
-        for (const auto& tri : d.triangles) {
-            QPolygonF poly;
-            poly << t.vertices[std::size_t(tri[0])] << t.vertices[std::size_t(tri[1])] << t.vertices[std::size_t(tri[2])];
-            path.addPolygon(poly);
-            path.closeSubpath();
-        }
-        a_domainPaths.push_back(path);
+        a_domainPaths.push_back(outlineOf(t, d));
     }
     for (const Topology::Boundary& b : t.boundaries) {
         QPainterPath path;

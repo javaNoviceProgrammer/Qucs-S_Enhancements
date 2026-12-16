@@ -27,6 +27,8 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
 #include <QMenu>
 #include <QActionEvent>
 #include <QTimer>
@@ -217,6 +219,125 @@ private slots:
         QVERIFY2(std::abs(qRed(blended) - mix(qRed(full), qRed(under))) <= 3 && std::abs(qGreen(blended) - mix(qGreen(full), qGreen(under))) <= 3
                      && std::abs(qBlue(blended) - mix(qBlue(full), qBlue(under))) <= 3,
                  qPrintable(QStringLiteral("%1 over %2: %3").arg(full, 8, 16).arg(under, 8, 16).arg(blended, 8, 16)));
+    }
+
+    // A domain filled by its outline: every pixel of its triangles and none
+    // past them - a ring's hole empty, two squares touching in a corner, a
+    // hole touching the outline in a corner, triangles turned either way,
+    // one of no area -, and a ring of slivers not slow. (Filled a triangle
+    // at a time, Qt took half a second a frame for a ring.)
+    void aDomainIsFilledByItsOutline()
+    {
+        const auto topologyOf = [](const std::vector<QPointF>& vertices, const std::vector<std::array<int, 3>>& triangles) {
+            auto t = std::make_shared<Topology>();
+            t->vertices = vertices;
+            Topology::Domain d;
+            d.triangles = triangles;
+            t->domains.push_back(d);
+            t->bounds = QRectF(0, 0, 1, 1);
+            return t;
+        };
+        // The ring: 360 steps, its slivers from the inner circle to the outer.
+        std::vector<QPointF> round;
+        std::vector<std::array<int, 3>> slivers;
+        constexpr int steps = 360;
+        for (int k = 0; k < steps; ++k) {
+            const double w = 2 * M_PI * k / steps;
+            round.push_back(QPointF(0.5 + 0.15 * std::cos(w), 0.5 + 0.15 * std::sin(w)));
+            round.push_back(QPointF(0.5 + 0.48 * std::cos(w), 0.5 + 0.48 * std::sin(w)));
+        }
+        for (int k = 0; k < steps; ++k) {
+            const int in = 2 * k, out = in + 1, nextIn = 2 * ((k + 1) % steps), nextOut = nextIn + 1;
+            slivers.push_back({in, out, nextOut});
+            slivers.push_back({in, nextOut, nextIn});
+        }
+        auto eitherWay = slivers;
+        for (std::size_t k = 0; k < eitherWay.size(); k += 3) std::swap(eitherWay[k][0], eitherWay[k][1]);
+        const struct {
+            const char* name;
+            std::shared_ptr<Topology> topology;
+        } shapes[] = {
+            {"ring", topologyOf(round, slivers)},
+            {"ring, its triangles turned either way", topologyOf(round, eitherWay)},
+            {"two squares, a corner shared",
+             topologyOf({{0, 0}, {0.5, 0}, {0.5, 0.5}, {0, 0.5}, {1, 0.5}, {1, 1}, {0.5, 1}}, {{0, 1, 2}, {0, 2, 3}, {2, 4, 5}, {2, 5, 6}})},
+            {"a hole at the outline's corner",
+             topologyOf({{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0.6, 0.2}, {0.2, 0.6}}, {{0, 1, 4}, {1, 2, 4}, {4, 2, 5}, {5, 2, 3}, {0, 5, 3}})},
+            {"a triangle of no area",
+             topologyOf({{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0.5, 0.5}}, {{0, 1, 2}, {0, 4, 2}, {0, 4, 3}, {4, 2, 3}})},
+        };
+        for (const auto& shape : shapes) {
+            GraphicsView view;
+            view.setGpu(false);
+            view.resize(400, 300);
+            view.setTopology(topologyOf(shape.topology->vertices, {}));
+            view.setView(QPointF(0.5, 0.5), 270);
+            const QImage bare = view.picture();
+            view.setTopology(shape.topology);
+            view.setView(QPointF(0.5, 0.5), 270);
+            const QImage image = view.picture();
+            const auto inside = [&shape](QPointF p) {
+                const Topology& t = *shape.topology;
+                for (const auto& tri : t.domains[0].triangles) {
+                    double least = 1, most = -1;
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const QPointF a = t.vertices[std::size_t(tri[k])], e = t.vertices[std::size_t(tri[(k + 1) % 3])] - a, to = p - a;
+                        const double side = e.x() * to.y() - e.y() * to.x();
+                        least = std::min(least, side);
+                        most = std::max(most, side);
+                    }
+                    if ((least >= 0 || most <= 0) && most > least) return true;
+                }
+                return false;
+            };
+            // (A pixel whose neighbours are all on its side: not the rim.)
+            const double dpr = view.devicePixelRatioF();
+            const QColor fill = image.pixelColor((view.toPixel(QPointF(0.47, 0.06)) * dpr).toPoint());
+            int in = 0, out = 0;
+            for (int y = int(30 * dpr); y < image.height() - 2; y += 3)   // (under the title)
+                for (int x = 2; x < image.width() - 2; x += 3) {
+                    int within = 0;
+                    for (const QPointF d : {QPointF(0, 0), QPointF(1.5, 1.5), QPointF(-1.5, 1.5), QPointF(1.5, -1.5), QPointF(-1.5, -1.5)})
+                        within += inside(view.toModel((QPointF(x + 0.5, y + 0.5) + d) / dpr));
+                    if (within != 0 && within != 5) continue;
+                    ++(within ? in : out);
+                    QVERIFY2(within ? image.pixelColor(x, y) == fill : image.pixel(x, y) == bare.pixel(x, y),
+                             qPrintable(QStringLiteral("%1: (%2, %3), %4").arg(QLatin1String(shape.name)).arg(x).arg(y).arg(within ? "in" : "out")));
+                }
+            QVERIFY2(in > 2000 && out > 2000, qPrintable(QStringLiteral("%1: %2 in, %3 out").arg(QLatin1String(shape.name)).arg(in).arg(out)));
+        }
+        // The ring's frame next to its triangles filled as one path.
+        GraphicsView view;
+        view.setGpu(false);
+        view.resize(400, 300);
+        view.setTopology(shapes[0].topology);
+        view.setView(QPointF(0.5, 0.5), 270);
+        QPainterPath triangles;
+        triangles.setFillRule(Qt::WindingFill);
+        for (const auto& tri : slivers) {
+            QPolygonF poly;
+            for (const int v : tri) poly << view.toPixel(round[std::size_t(v)]);
+            triangles.addPolygon(poly);
+            triangles.closeSubpath();
+        }
+        (void)view.picture();   // (its font found)
+        QImage canvas = view.picture();
+        QElapsedTimer clock;
+        clock.start();
+        {
+            QPainter p(&canvas);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.fillPath(triangles, Qt::red);
+        }
+        const double slow = double(clock.nsecsElapsed()) * 1e-6;
+        double frame = 1e9;
+        for (int k = 0; k < 3; ++k) {
+            clock.start();
+            (void)view.picture();
+            frame = std::min(frame, double(clock.nsecsElapsed()) * 1e-6);
+        }
+        qInfo("a ring of %d triangles: a frame %.2f ms; its triangles filled as one path %.1f ms", int(slivers.size()), frame, slow);
+        QVERIFY2(frame < slow / 4, qPrintable(QStringLiteral("%1 ms, its triangles %2").arg(frame).arg(slow)));
     }
 
     void whatIsDrawnBesides_data()

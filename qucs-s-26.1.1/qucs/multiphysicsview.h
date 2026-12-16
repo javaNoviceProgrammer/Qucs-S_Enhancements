@@ -295,7 +295,7 @@ private:
     std::shared_ptr<const Topology> a_topology;
     std::shared_ptr<const Mesh> a_mesh;
     std::shared_ptr<const PlotScene> a_plot;
-    std::vector<QPainterPath> a_domainPaths;     // the geometry's unit
+    std::vector<QPainterPath> a_domainPaths;     // their outlines, the geometry's unit
     std::vector<QPainterPath> a_boundaryPaths;
     std::vector<std::pair<int, int>> a_meshEdges;   // nodes, each edge once
     QPainterPath a_meshPath;                     // made when the CPU draws it
