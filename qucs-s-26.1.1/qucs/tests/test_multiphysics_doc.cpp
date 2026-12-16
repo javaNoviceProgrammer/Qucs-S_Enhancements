@@ -2604,6 +2604,36 @@ private slots:
         app->slotFileClose(app->DocumentTab->indexOf(QucsApp::documentWidget(doc)));
     }
 
+    // While a call waits for a model - its geometry, its solve -, what happens
+    // is the user's: errors are no longer kept for the call, nor questions
+    // answered for the user, until it goes on.
+    void aWaitOfACallIsTheUsers()
+    {
+        MultiphysicsDoc* flow = open(flowModel(QStringLiteral("flow_waited.qfem"), QStringLiteral("60[min]")));
+        QVERIFY(flow != nullptr);
+        QVERIFY(flow->geometryBeingBuilt());
+        QList<bool> kept;
+        const auto look = [this, &kept] { QTimer::singleShot(0, this, [&kept] { kept << misc::ErrorCapture::active(); }); };
+        {
+            const misc::ErrorCapture call;
+            look();
+            QString why;
+            QVERIFY2(flow->buildGeometry(&why), qPrintable(why));
+            QCOMPARE(kept, QList<bool>{false});
+            QVERIFY(misc::ErrorCapture::active());
+            flow->buildMesh();
+            QVERIFY(flow->isBusy());
+            look();
+            QVERIFY(flow->waitForJob(60000));
+            QCOMPARE(kept, (QList<bool>{false, false}));
+            misc::reportError(QStringLiteral("the call's"));
+            QCOMPARE(call.errors(), QStringList{"the call's"});
+        }
+        QVERIFY(!misc::ErrorCapture::active());
+        flow->setDocChanged(false);
+        app->slotFileClose(app->DocumentTab->indexOf(QucsApp::documentWidget(flow)));
+    }
+
     // fem_build waits for a process flow's geometry up to its 'timeout', as
     // for a mesh: past it, how far it is (its step) - it went on (it waited
     // without a limit).

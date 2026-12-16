@@ -1269,6 +1269,7 @@ bool MultiphysicsDoc::waitFor(const std::shared_ptr<Job>& job)
         if (job->ended) loop.quit();
     });
     connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
+    const misc::ErrorCapture::Waiting users;
     while (self && !job->ended) loop.exec();
     return !self.isNull();
 }
@@ -2163,6 +2164,7 @@ bool MultiphysicsDoc::waitForJob(int ms)
     });
     connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
     timeout.start(ms);
+    const misc::ErrorCapture::Waiting users;
     while (self && (a_job || a_build) && timeout.isActive()) loop.exec();
     return self && !a_job && !a_build;
 }

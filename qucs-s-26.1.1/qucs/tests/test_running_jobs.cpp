@@ -2280,6 +2280,170 @@ private slots:
         runs()->setQuitting(false);
     }
 
+    // While a call of Claude's waits for a solve, what the user does asks as it
+    // does when no tool is called: a tab closed with its run going, changes not
+    // saved, a file written over, Quit. (They were answered for the user: the
+    // run stopped, the file written over, Qucs-S quit.) With no window, there
+    // is no one to ask.
+    void aWaitingCallLeavesTheUserTheirQuestions_data()
+    {
+        QTest::addColumn<QString>("within");
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<bool>("headless");
+        for (const char* tool : {"rf25_solve", "rf25_sweep"}) {
+            QTest::addRow("%s", tool) << QString() << QString(tool) << false;
+            QTest::addRow("%s in a script", tool) << QStringLiteral("run_script") << QString(tool) << false;
+            QTest::addRow("%s, no window", tool) << QString() << QString(tool) << true;
+        }
+        QTest::newRow("fem_solve in a script") << QStringLiteral("run_script") << QStringLiteral("fem_solve") << false;
+        QTest::newRow("fem_solve in a script, no window") << QStringLiteral("run_script") << QStringLiteral("fem_solve") << true;
+    }
+    void aWaitingCallLeavesTheUserTheirQuestions()
+    {
+        QFETCH(QString, within);
+        QFETCH(QString, tool);
+        QFETCH(bool, headless);
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        // Another model of the user's, solving.
+        MultiphysicsDoc* other = openModel(longTransient("others.qfem"));
+        QVERIFY(other != nullptr);
+        const QPointer<MultiphysicsDoc> others(other);
+        other->compute();
+        // One changed, and changed on disk since.
+        const QString changedFile = longTransient("changed.qfem");
+        MultiphysicsDoc* changed = openModel(changedFile);
+        QVERIFY(changed != nullptr);
+        const QPointer<MultiphysicsDoc> changes(changed);
+        // The one Claude's call works on.
+        QString file;
+        RF25Doc* rf = nullptr;
+        if (tool == QLatin1String("fem_solve")) {
+            file = longTransient("claudes.qfem");
+            QVERIFY(openModel(file) != nullptr);
+        } else {
+            rf = openAnalysed("claudes.qrf25");
+            QVERIFY(rf != nullptr);
+            file = rf->getDocName();
+            if (tool == QLatin1String("rf25_solve")) rf->holdSolves(true);
+        }
+        QucsDoc* model = app->findDoc(file);
+        QVERIFY(model != nullptr);
+
+        control->setHeadless(headless);
+        const auto unset = qScopeGuard([&] {
+            control->setHeadless(false);
+            runs()->setQuitting(false);
+        });
+        // Each question as it comes, its Cancel the answer.
+        QStringList questions;
+        QTimer user;
+        user.setInterval(20);
+        connect(&user, &QTimer::timeout, this, [&] {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (box == nullptr || !box->isVisible() || headless) return;
+            questions << (box->objectName().isEmpty() ? box->text().section(QLatin1Char('\n'), 0, 0) : box->objectName());
+            box->button(QMessageBox::Cancel)->click();
+        });
+        user.start();
+
+        bool done = false, quits = true, saved = true, othersGoes = false, claudesGoes = false, changesKept = false;
+        int looks = 0;
+        std::optional<QJsonObject> answer;
+        const auto [outer, arguments] = asWithin(within, tool, {{"path", file}, {"timeout", 300}});
+        claude(outer, arguments, &answer, [&] {
+            if (done || !runs()->isBusy(model) || ++looks < 10) return;
+            done = true;
+            closeTabOf(app->documentWidget(other));
+            othersGoes = others && others->isBusy();
+            closeTabOf(app->documentWidget(model));
+            claudesGoes = app->findDoc(file) != nullptr && runs()->isBusy(model);
+            if (!headless) quits = app->confirmQuitWithRuns();
+            changed->setDocChanged(true);
+            closeTabOf(app->documentWidget(changed));
+            changesKept = !changes.isNull();
+            if (!changesKept) return;
+            QFile disk(changedFile);
+            if (disk.open(QIODevice::ReadWrite)) disk.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime);
+            disk.close();
+            app->showDocument(changed);
+            saved = app->saveFile(changed);
+            if (claudesGoes) runs()->stop(model);
+        });
+        user.stop();
+        if (rf != nullptr && app->findDoc(file) == rf) rf->holdSolves(false);
+        QVERIFY(done);
+        QVERIFY(changesKept);   // (with no window: closed by its Cancel)
+        if (headless) {
+            QVERIFY2(questions.isEmpty(), qPrintable(questions.join(QLatin1Char(' '))));
+            QVERIFY(!othersGoes && !claudesGoes);
+            QVERIFY(saved);
+        } else {
+            QCOMPARE(questions, (QStringList{"closeRunningQuestion", "closeRunningQuestion", "quitWithRunsQuestion",
+                                             QucsApp::tr("The document contains unsaved changes!\n").trimmed(), "writeOverChanged"}));
+            QVERIFY(othersGoes && claudesGoes && !quits && !saved);
+            QVERIFY(runs()->stop(other));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 60000);
+        QVERIFY(!misc::ErrorCapture::active());
+    }
+
+    // So too while a call waits for the user's own answer to a card.
+    void aCardWaitedForIsTheUsers()
+    {
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        const QString there = write("there.qfem", "there");
+        MultiphysicsDoc* doc = openModel(longTransient("card.qfem"));
+        QVERIFY(doc != nullptr);
+        int asked = 0, kept = 0;   // (the cards; those during which errors were the call's)
+        control->setAsker(7, [&](const QString&, const QJsonObject&, std::function<void(const QJsonObject&)> answer) {
+            QTimer::singleShot(100, this, [&, answer] {
+                ++asked;
+                if (misc::ErrorCapture::active()) ++kept;
+                answer(QJsonObject{{"action", "decline"}});
+            });
+        });
+        const auto none = qScopeGuard([&] { control->setAsker(7, {}); });
+        std::optional<QJsonObject> answer;
+        claude("save_document", {{"path", doc->getDocName()}, {"as", there}}, &answer);
+        QVERIFY(answer->value("isError").toBool());
+        QCOMPARE(asked, 1);
+        QCOMPARE(kept, 0);
+    }
+
+    // A box that a call itself raises is still closed, not left for the user, and
+    // said in its answer: one of a script's calls too.
+    void aBoxOfACallWithinAScriptIsAnswered()
+    {
+        QucsControl* control = app->findChild<QucsControl*>();
+        QVERIFY(control != nullptr);
+        const QString file = longTransient("boxed.qfem");
+        int raised = 0;
+        const auto link = connect(app->DocumentTab, &QTabWidget::currentChanged, this, [&raised] {
+            if (raised++ == 0) QMessageBox::information(nullptr, QStringLiteral("Raised"), QStringLiteral("raised within the call"));
+        });
+        const auto off = qScopeGuard([&] { disconnect(link); });
+        QTimer late;   // (left open: closed here, and the test fails)
+        bool leftOpen = false;
+        late.setInterval(5000);
+        connect(&late, &QTimer::timeout, this, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                leftOpen = true;
+                box->reject();
+            }
+        });
+        late.start();
+        const auto [outer, arguments] = asWithin(QStringLiteral("run_script"), QStringLiteral("open_document"), {{"path", file}});
+        std::optional<QJsonObject> answer;
+        QJsonObject said = arguments;
+        said.insert("script", QStringLiteral("return ") + arguments.value("script").toString());
+        claude(outer, said, &answer);
+        QCOMPARE(raised > 0, true);
+        QVERIFY(!leftOpen);
+        QVERIFY2(QJsonDocument(*answer).toJson().contains("raised within the call"), QJsonDocument(*answer).toJson().left(600).constData());
+    }
+
     // Headless (--mcp-server, whose client has gone: its quit closes the
     // window), quitting with runs going asks no one: they are stopped, a held
     // one with changes left as it was saved - not back in a tab for a save

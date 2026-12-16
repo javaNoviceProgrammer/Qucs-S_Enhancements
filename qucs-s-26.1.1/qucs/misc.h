@@ -228,8 +228,23 @@ namespace misc {
     ErrorCapture(const ErrorCapture&) = delete;
     ErrorCapture& operator=(const ErrorCapture&) = delete;
     QStringList errors() const { return a_errors; }
-    /// Whether one is alive.
+    /// Whether one is alive (and none of its calls waits: Waiting).
     static bool active();
+    /// Whether there is no user at the window (a server's: --mcp-server).
+    static void setNoUser(bool none);
+    /// While a call of a tool waits in an event loop of its own - for a
+    /// solve, for a script's call -, what happens is the user's: closing a
+    /// tab, quitting or saving asks as it does when no tool is called. None
+    /// is active until the wait ends, but where there is no user to ask.
+    class Waiting {
+    public:
+      Waiting();
+      ~Waiting();
+      Waiting(const Waiting&) = delete;
+      Waiting& operator=(const Waiting&) = delete;
+    private:
+      ErrorCapture* a_was;
+    };
   private:
     friend void reportError(const QString& text);
     QStringList a_errors;

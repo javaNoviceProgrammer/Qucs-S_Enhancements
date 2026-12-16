@@ -314,6 +314,7 @@ void misc::waitWhile(const std::function<bool()>& going, int ms,
   QObject::connect(&every, &QTimer::timeout, &loop, look);
   every.start();
   if (wake) wake(&loop, look);
+  const ErrorCapture::Waiting waiting;
   loop.exec();
 }
 
@@ -1097,6 +1098,7 @@ bool misc::checkVersion(QString& Line)
 // modal box would wait forever for a click, so it goes to the log instead.
 namespace {
 misc::ErrorCapture* s_errorCapture = nullptr;
+bool s_noUser = false;
 }
 
 misc::ErrorCapture::ErrorCapture() : a_outer(s_errorCapture)
@@ -1112,6 +1114,21 @@ misc::ErrorCapture::~ErrorCapture()
 bool misc::ErrorCapture::active()
 {
   return s_errorCapture != nullptr;
+}
+
+void misc::ErrorCapture::setNoUser(bool none)
+{
+  s_noUser = none;
+}
+
+misc::ErrorCapture::Waiting::Waiting() : a_was(s_errorCapture)
+{
+  if (!s_noUser) s_errorCapture = nullptr;
+}
+
+misc::ErrorCapture::Waiting::~Waiting()
+{
+  s_errorCapture = a_was;
 }
 
 void misc::reportError(const QString& text)

@@ -4781,8 +4781,9 @@ bool QucsControl::eventFilter(QObject* watched, QEvent* event)
 {
     // (Shown while a call runs: a box exec()'d within it. One the user's
     // own action opens between calls - or while a call waits in an event
-    // loop of its own - is theirs; with no window, there is no user.)
-    if (event->type() == QEvent::Show && misc::ErrorCapture::active() && (a_headless || a_spinning == 0))
+    // loop of its own (ErrorCapture::Waiting) - is theirs; with no window,
+    // there is no user.)
+    if (event->type() == QEvent::Show && misc::ErrorCapture::active())
         if (auto* box = qobject_cast<QMessageBox*>(watched); box != nullptr && box->windowModality() != Qt::NonModal) {
             QPointer<QMessageBox> held(box);
             QTimer::singleShot(0, box, [held] {
@@ -5201,7 +5202,10 @@ QJsonObject QucsControl::callNow(const QString& tool, const QJsonObject& argumen
         timer.start(int(std::min<qint64>(std::max<qint64>(timeoutMs, qint64(waitsFor(tool, arguments)) * 1000 + 10000), qint64(std::numeric_limits<int>::max()))));
         wait->loop = &loop;
         ++a_spinning;
-        loop.exec();
+        {
+            const misc::ErrorCapture::Waiting users;
+            loop.exec();
+        }
         --a_spinning;
         wait->loop = nullptr;
     }
@@ -5884,6 +5888,12 @@ QJsonObject QucsControl::call(const QString& tool, const QJsonObject& args, cons
 
 // ----------------------------------------------------------------------
 // Documents
+
+void QucsControl::setHeadless(bool headless)
+{
+    a_headless = headless;
+    misc::ErrorCapture::setNoUser(headless);
+}
 
 QString QucsControl::titleOf(QucsDoc* doc) const
 {

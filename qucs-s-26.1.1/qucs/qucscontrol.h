@@ -232,7 +232,7 @@ public:
     void noteForConversations(const QString& text);
     /// Served with no window (qucs-s --mcp-server): no one answers a
     /// message box at all.
-    void setHeadless(bool headless) { a_headless = headless; }
+    void setHeadless(bool headless);
     /// Whether this is a server with no user at the window: a message box
     /// here would be answered by nobody.
     bool isHeadless() const { return a_headless; }

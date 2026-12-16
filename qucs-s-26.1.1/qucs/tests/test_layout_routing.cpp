@@ -487,7 +487,11 @@ private slots:
         if (o.value("state").toString() == QLatin1String("running")) {
             QVERIFY(o.value("passes so far").isArray());
             QVERIFY(json(call("route_report", {{"path", chip}, {"what", "passes"}})).value("passes").isArray());
+            // (What happens while route_stop waits is the user's.)
+            bool kept = false;
+            QTimer::singleShot(0, this, [&kept] { kept = misc::ErrorCapture::active(); });
             o = json(call("route_stop", {{"path", chip}, {"timeout", 120}}));
+            QVERIFY(!kept);
             QCOMPARE(o.value("ended").toBool(), true);
             QVERIFY(!o.value("stopped").toString().isEmpty());
         } else {
