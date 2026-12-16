@@ -1485,6 +1485,18 @@ private slots:
         const Job job = registry().jobs().last();
         QCOMPARE(job.tool, QStringLiteral("batch"));
         QCOMPARE(QFileInfo(job.document).fileName(), QStringLiteral("solved.qfem"));
+        // One that it changes after is the one it is of then.
+        QucsDoc* solved = app->findDoc(file);
+        QVERIFY(solved != nullptr);
+        runs()->stop(solved);
+        QVERIFY(dynamic_cast<MultiphysicsDoc*>(solved)->waitForJob(60000));
+        runs()->pollNow();
+        registry().reset();
+        const QJsonObject more{{"path", other}, {"action", "parameters"}, {"parameters", QJsonArray{QJsonObject{{"name", "extra"}, {"expression", "1"}}}}};
+        const auto [again, both] = asWithin(QStringLiteral("batch"), {{"fem_solve", {{"path", file}, {"timeout", 1}}}, {"fem_edit", more}, {"list_background_jobs", {}}});
+        claude(again, both, &answer);
+        QCOMPARE(registry().jobs().last().tool, QStringLiteral("batch"));
+        QCOMPARE(QFileInfo(registry().jobs().last().document).fileName(), QStringLiteral("looked_at.qfem"));
     }
 
     // A run the user began the moment before a batch or a script of Claude's
@@ -2571,6 +2583,137 @@ private slots:
         QCOMPARE(registry().count(), 1);
         QCOMPARE(registry().jobs().first().tool, QStringLiteral("fem_build"));
     }
+
+    // A solve of Claude's past its call's time, as it ends by itself: done, though
+    // the model was changed meanwhile; failed, and why, though there was never a
+    // solution. (They were listed as failed, and as finished.)
+    void aSolvePastItsCallEnds_data()
+    {
+        QTest::addColumn<QString>("what");
+        QTest::newRow("done, the model changed") << QStringLiteral("changed");
+        QTest::newRow("failed") << QStringLiteral("fails");
+        QTest::newRow("failed, solved before") << QStringLiteral("fails again");
+    }
+    void aSolvePastItsCallEnds()
+    {
+        QFETCH(QString, what);
+        QFile example(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/heater_transient.qfem"));
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QByteArray text = example.readAll();
+        text.replace("range(0, 2[s], 60[s])", "range(0, 0.002[s], 10[s])");
+        MultiphysicsDoc* model = openModel(write("late.qfem", text));
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        const auto of = [model](const QString& type) {
+            for (const qucs_s::fem::Node* physics : model->model().physics())
+                for (const qucs_s::fem::Node& feature : physics->children)
+                    if (feature.type.endsWith(type)) return feature.tag;
+            return QString();
+        };
+        if (what == QLatin1String("fails again")) {
+            model->compute();
+            QVERIFY(model->waitForJob(250000));
+            QVERIFY(model->solution() != nullptr);
+        }
+        // (An air that is no number from the third second on.)
+        if (what != QLatin1String("changed"))
+            QVERIFY(model->editNode(of(QStringLiteral("flux")), [](qucs_s::fem::Node& n) {
+                n.props.insert(QStringLiteral("h"), QStringLiteral("15[W/(m^2*K)]*if(t < 3[s], 1, sqrt(-1))"));
+            }, QStringLiteral("an air that fails")));
+        runs()->pollNow();
+        registry().reset();
+        std::optional<QJsonObject> answer;
+        claude("fem_solve", {{"path", model->getDocName()}, {"timeout", 1}}, &answer);
+        QVERIFY2(model->isBusy(), QJsonDocument(*answer).toJson().left(600).constData());
+        if (what == QLatin1String("changed"))
+            QVERIFY(model->editNode(of(QStringLiteral("source")), [](qucs_s::fem::Node& n) { n.props.insert(QStringLiteral("P0"), QStringLiteral("2*P")); }, QStringLiteral("twice the power")));
+        QVERIFY(model->waitForJob(250000));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(registry().count(), 1);
+        const Job job = registry().jobs().first();
+        if (what == QLatin1String("changed")) {
+            QVERIFY(model->solutionStale());
+            QCOMPARE(int(job.status), int(Status::Finished));
+            return;
+        }
+        QVERIFY(!model->lastError().isEmpty());
+        QCOMPARE(int(job.status), int(Status::Failed));
+        QVERIFY2(job.outcome.startsWith(oneLine(model->lastError(), 60).left(40)), qPrintable(job.outcome));
+    }
+
+    // Claude presses Compute of a model whose geometry is yet to be made, or is
+    // being made for the user's: Claude's, beside the user's; in a batch too,
+    // which does something else next.
+    void claudesPressIsClaudes_data()
+    {
+        QTest::addColumn<bool>("usersFirst");
+        QTest::addColumn<bool>("inABatch");
+        for (const bool usersFirst : {false, true})
+            for (const bool inABatch : {false, true})
+                QTest::addRow("%s%s", usersFirst ? "behind the user's" : "by itself", inABatch ? ", in a batch" : "") << usersFirst << inABatch;
+    }
+    void claudesPressIsClaudes()
+    {
+        QFETCH(bool, usersFirst);
+        QFETCH(bool, inABatch);
+        MultiphysicsDoc* model = openFlow(false);
+        QVERIFY(model != nullptr);
+        QVERIFY(!model->building() && model->geometryStale());
+        if (usersFirst) model->compute();
+        const std::pair<QString, QJsonObject> press{QStringLiteral("trigger_action"), {{"action", "Multiphysics > Compute"}}};
+        const auto [tool, arguments] = inABatch ? asWithin(QStringLiteral("batch"), {press, {QStringLiteral("list_documents"), {}}}) : press;
+        std::optional<QJsonObject> answer;
+        claude(tool, arguments, &answer);
+        QVERIFY2(!answer->value("isError").toBool() && model->building(), QJsonDocument(*answer).toJson().left(600).constData());
+        QVERIFY(model->waitForJob(250000));
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QStringList solves;
+        for (const Job& job : registry().jobs())
+            if (job.kind == QLatin1String("solve")) solves << startedBy(job);
+        solves.sort();
+        QCOMPARE(solves, usersFirst ? (QStringList{"claude", "user"}) : QStringList{"claude"});
+    }
+
+#ifndef Q_OS_WIN
+    // How far a simulation in a batch or a script is, as its simulator says.
+    void aSimulationWithinSaysHowFarItIs_data()
+    {
+        QTest::addColumn<QString>("within");
+        QTest::newRow("a batch") << QStringLiteral("batch");
+        QTest::newRow("a script") << QStringLiteral("run_script");
+    }
+    void aSimulationWithinSaysHowFarItIs()
+    {
+        QFETCH(QString, within);
+        const auto back = qScopeGuard([simulatorWas = QucsSettings.DefaultSimulator, ngspiceWas = QucsSettings.NgspiceExecutable] {
+            QucsSettings.DefaultSimulator = simulatorWas;
+            QucsSettings.NgspiceExecutable = ngspiceWas;
+        });
+        const QString slow = write("slow-ngspice.sh", "#!/bin/sh\nprintf '%%42.00%%\\n'\nexec sleep 120\n");
+        QFile::setPermissions(slow, QFile::permissions(slow) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QucsSettings.DefaultSimulator = spicecompat::simNgspice;
+        QucsSettings.NgspiceExecutable = slow;
+        const QString file = path("RCL_resonance.sch");
+        QFile::remove(file);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/RF/Miscellaneous/RCL_resonance.sch"), file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QVERIFY(app->gotoPage(file));
+        Schematic* sch = app->currentSchematic();
+        QVERIFY(sch != nullptr);
+        const auto [tool, arguments] = asWithin(within, QStringLiteral("simulate"), {{"path", file}, {"timeout", 100}});
+        int percent = -1;
+        QElapsedTimer since;
+        since.start();
+        std::optional<QJsonObject> answer;
+        claude(tool, arguments, &answer, [&] {
+            if (percent < 0 && registry().count() > 0) percent = registry().jobs().first().percent;
+            if (percent > 0 || since.elapsed() > 20000) runs()->stop(sch);
+            else percent = -1;
+        });
+        QCOMPARE(percent, 42);
+        QTRY_VERIFY_WITH_TIMEOUT(!runs()->isBusy(sch) && going() == 0, 30000);
+    }
+#endif
 
     // A stop that comes as the work is done, before the call is answered: it
     // ended, and was not stopped.
