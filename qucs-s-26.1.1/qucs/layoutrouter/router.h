@@ -1,6 +1,7 @@
 /*
- * router.h - the layout viewer's metal router: Manhattan lines on a few
- *            metals, from device contacts to pads, for DC and low-speed
+ * router.h - the layout viewer's metal router: lines along x and y, and at
+ *            45° on the metals that allow it, on a few metals, from device
+ *            contacts to pads, for DC and low-speed
  *            nets. A lattice a plane a metal, each obstacle grown by the
  *            line it keeps away, A* a net, negotiated congestion
  *            (PathFinder's) between them, and the routes drawn with exact
@@ -440,10 +441,15 @@ private:
     std::unique_ptr<Impl> d;
 };
 
-/// The least total distance pairing of \a starts with \a pads (each at
-/// most once), with \a fixed pairs (start, pad) kept: for each start, its
-/// pad's index (-1 when there are fewer pads). Hungarian algorithm.
-QVector<int> assignPads(const QVector<Pt>& starts, const QVector<Pt>& pads, const QVector<QPair<int, int>>& fixed = {});
+/// How long a line between \a a and \a b is at least, units: along x and y,
+/// or where lines may run at 45° (\a diagonals) at 45° and then straight.
+double lineDistance(Pt a, Pt b, bool diagonals);
+
+/// The least total distance (lineDistance()) pairing of \a starts with
+/// \a pads (each at most once), with \a fixed pairs (start, pad) kept: for
+/// each start, its pad's index (-1 when there are fewer pads). Hungarian
+/// algorithm.
+QVector<int> assignPads(const QVector<Pt>& starts, const QVector<Pt>& pads, const QVector<QPair<int, int>>& fixed = {}, bool diagonals = false);
 
 } // namespace qucs_s::router
 

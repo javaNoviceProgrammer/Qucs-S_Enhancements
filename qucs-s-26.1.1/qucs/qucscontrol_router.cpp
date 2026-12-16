@@ -534,8 +534,12 @@ void QucsControl::routeSetup(const QJsonObject& args, const Done& done)
         QJsonObject o{{"layout", QDir::toNativeSeparators(layout->file)}, {"technology", t.name}, {"grid µm", t.grid},
                       {"nets", job.nets.size()}, {"keep-outs", job.keepOuts.size()}, {"route cell", job.routeCell}};
         QJsonArray metals, classes;
-        for (const Metal& m : t.metals)
-            metals.append(QStringLiteral("%1 %2%3").arg(m.name, m.layer.text(), m.direction ? QStringLiteral(" (%1)").arg(QLatin1Char(m.direction)) : QString()));
+        for (const Metal& m : t.metals) {
+            QStringList ways;
+            if (m.direction) ways << QString(QLatin1Char(m.direction));
+            if (m.diagonals) ways << QStringLiteral("45°");
+            metals.append(QStringLiteral("%1 %2%3").arg(m.name, m.layer.text(), ways.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(ways.join(QStringLiteral(", ")))));
+        }
         for (const NetClass& c : t.classes) classes.append(QStringLiteral("%1 %2 µm, %3 µm apart").arg(c.name).arg(c.width).arg(std::max(c.spacing, t.sameLayer)));
         o.insert(QStringLiteral("metals"), metals);
         o.insert(QStringLiteral("classes"), classes);
@@ -544,6 +548,12 @@ void QucsControl::routeSetup(const QJsonObject& args, const Done& done)
                                                 .arg(t.sameLayer)
                                                 .arg(t.toMetal)
                                                 .arg(t.toTerminal));
+        // (Those of 45° lines only where a metal takes them.)
+        const auto number = [](double v) { return QString::number(v); };
+        QString costs = QStringLiteral("bend %1, via %2, wrong_way %3").arg(number(t.bendCost), number(t.viaCost), number(t.wrongWayCost));
+        if (t.anyDiagonals())
+            costs += QStringLiteral(", bend45 %1, diagonal %2; min_diagonal %3 µm").arg(number(t.bend45()), number(t.diagonalCost), number(t.minDiagonal > 0 ? t.minDiagonal : t.grid));
+        o.insert(QStringLiteral("costs"), costs);
         o.insert(QStringLiteral("job file"), saved ? QDir::toNativeSeparators(s->jobFile()) : tr("not written: %1").arg(saveError));
         o.insert(QStringLiteral("job changed"), changed);
         if (job.nets.isEmpty()) {
@@ -914,17 +924,21 @@ QJsonObject QucsControl::routeAssignPads(const QJsonObject& args)
                                        .arg(xy.at(1).toDouble()));
         fixed.append({at, pad});
     }
-    const QVector<int> pairing = assignPads(starts, pads, fixed);
+    const QString distance = args.value(QLatin1String("distance")).toString(QStringLiteral("xy"));
+    if (distance != QLatin1String("xy") && distance != QLatin1String("45")) return errorResult(tr("'distance' is xy or 45."));
+    const bool diagonals = distance == QLatin1String("45");
+    if (diagonals && !p.tech.anyDiagonals()) return errorResult(tr("'distance' 45 is for lines at 45°, and no metal of this technology has 'diagonals'."));
+    const QVector<int> pairing = assignPads(starts, pads, fixed, diagonals);
     QJsonArray rows;
     double before = 0, after = 0;
     for (int k = 0; k < nets.size(); ++k) {
         const Net& n = p.nets.at(nets[k]);
         const Pt was = n.terminals.at(1).at;
-        before += p.um(std::abs(starts[k].x - was.x) + std::abs(starts[k].y - was.y));
+        before += lineDistance(starts[k], was, diagonals) * p.unit;
         QJsonObject row{{"net", n.name}, {"was", pointJson(p, was)}};
         if (pairing[k] >= 0) {
             const Pt to = pads[pairing[k]];
-            after += p.um(std::abs(starts[k].x - to.x) + std::abs(starts[k].y - to.y));
+            after += lineDistance(starts[k], to, diagonals) * p.unit;
             row.insert(QStringLiteral("pad"), pointJson(p, to));
         } else {
             row.insert(QStringLiteral("pad"), QStringLiteral("none left"));
@@ -950,6 +964,7 @@ QJsonObject QucsControl::routeAssignPads(const QJsonObject& args)
     return jsonResult(QJsonObject{{"pairs", rows},
                                   {"distance before µm", um3(before)},
                                   {"distance after µm", um3(after)},
+                                  {"distance is", diagonals ? tr("the shortest line's with runs at 45°") : tr("along x and y")},
                                   {"applied", apply},
                                   {"note", apply ? tr("The nets' pads are set as paired: route_run routes them.")
                                                  : tr("A proposal: pad order is often a system decision. 'apply' true sets it.")}});
