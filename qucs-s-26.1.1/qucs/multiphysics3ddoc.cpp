@@ -147,6 +147,7 @@ const QColor Highlight(31, 111, 235);
 struct Multiphysics3DDoc::Job {
     bool mesh = false;                       ///< a mesh asked (its geometry first, when none given)
     bool solve = false;                      ///< a solve asked (its mesh first, when none given)
+    QList<quint64> numbers;                  ///< of what it was asked for, the first its own (worksOn())
     std::shared_ptr<const Mesh3> givenMesh;  ///< the mesh a solve is on (none: made by it)
     StudyRun3 study;
     QString studyTag;                        ///< the study solved (empty: the first)
@@ -954,53 +955,73 @@ bool Multiphysics3DDoc::meshing() const
     return a_job && a_job->mesh && !a_job->solve;
 }
 
-void Multiphysics3DDoc::compute(const QString& study, const QString& solver, bool force)
+quint64 Multiphysics3DDoc::askFor(QList<quint64>& wanted, bool mesh, bool solve)
+{
+    const quint64 number = ++a_works;
+    emit workAsked(number);
+    if (a_job) wanted << number;
+    else startJob(mesh, solve, {number});
+    return number;
+}
+
+quint64 Multiphysics3DDoc::compute(const QString& study, const QString& solver, bool force)
 {
     endAnimation();
-    if (a_closed) return;
+    if (a_closed) return 0;
     a_study = study;
     a_asked.solver = solver;
     a_asked.force = force;
-    if (a_job) {
-        a_solveWanted = true;
-        return;
-    }
-    startJob(false, true);
+    return askFor(a_solveWanted, false, true);
 }
 
-void Multiphysics3DDoc::requestGeometry()
+quint64 Multiphysics3DDoc::requestGeometry()
 {
     a_geometryTimer->stop();
-    if (a_closed) return;
-    if (a_job) {
-        a_geometryWanted = true;
-        return;
-    }
-    startJob(false);
+    return a_closed ? 0 : askFor(a_geometryWanted, false, false);
 }
 
-void Multiphysics3DDoc::buildMesh()
+quint64 Multiphysics3DDoc::buildMesh()
 {
-    if (a_closed) return;
-    if (a_job) {
-        a_meshWanted = true;
-        return;
-    }
-    startJob(true);
+    return a_closed ? 0 : askFor(a_meshWanted, true, false);
 }
 
 void Multiphysics3DDoc::cancel()
 {
     ++a_stops;
-    a_geometryWanted = false;
-    a_meshWanted = false;
-    a_solveWanted = false;
+    a_geometryWanted.clear();
+    a_meshWanted.clear();
+    a_solveWanted.clear();
     if (a_job) a_job->cancel = true;
 }
 
 bool Multiphysics3DDoc::idle() const
 {
-    return !a_job && !a_geometryTimer->isActive() && !a_geometryWanted && !a_meshWanted && !a_solveWanted;
+    return !a_job && !a_geometryTimer->isActive() && a_geometryWanted.isEmpty() && a_meshWanted.isEmpty() && a_solveWanted.isEmpty();
+}
+
+bool Multiphysics3DDoc::worksOn(quint64 number) const
+{
+    return number != 0
+           && ((a_job && a_job->numbers.contains(number)) || a_geometryWanted.contains(number) || a_meshWanted.contains(number) || a_solveWanted.contains(number));
+}
+
+quint64 Multiphysics3DDoc::workNumber() const
+{
+    return a_job && !a_job->numbers.isEmpty() ? a_job->numbers.first() : 0;
+}
+
+bool Multiphysics3DDoc::stopWork(quint64 number, bool forAll)
+{
+    if (!worksOn(number)) return false;
+    for (QList<quint64>* wanted : {&a_geometryWanted, &a_meshWanted, &a_solveWanted}) wanted->removeAll(number);
+    if (!a_job || !a_job->numbers.contains(number)) return false;
+    if (a_job->numbers.size() > 1 && !forAll) {
+        a_job->numbers.removeAll(number);
+        return false;
+    }
+    ++a_stops;
+    a_job->cancel = true;
+    return true;
 }
 
 QString Multiphysics3DDoc::jobProgress() const
@@ -1020,16 +1041,28 @@ double Multiphysics3DDoc::jobFraction() const
 
 void Multiphysics3DDoc::whenJobEnds(int ms, std::function<void(bool)> then)
 {
+    wait(0, ms, std::move(then));
+}
+
+void Multiphysics3DDoc::whenWorkEnds(quint64 number, int ms, std::function<void(bool)> then)
+{
+    if (!a_closed && !worksOn(number)) return then(true);
+    wait(number, ms, std::move(then));
+}
+
+void Multiphysics3DDoc::wait(quint64 number, int ms, std::function<void(bool)> then)
+{
     if (a_closed) {
         QTimer::singleShot(0, qApp, [then] { then(false); });
         return;
     }
-    if (idle()) {
+    if (number == 0 && idle()) {
         then(true);
         return;
     }
     auto w = std::make_shared<Waiting>();
     w->then = std::move(then);
+    w->number = number;
     w->timer = new QTimer(this);
     w->timer->setSingleShot(true);
     connect(w->timer, &QTimer::timeout, this, [this, w] {
@@ -1043,9 +1076,12 @@ void Multiphysics3DDoc::whenJobEnds(int ms, std::function<void(bool)> then)
 
 void Multiphysics3DDoc::wakeWaiting()
 {
-    if (!idle() || a_waiting.empty()) return;
-    const std::vector<std::shared_ptr<Waiting>> ready = std::move(a_waiting);
-    a_waiting.clear();
+    std::vector<std::shared_ptr<Waiting>> ready;
+    std::erase_if(a_waiting, [this, &ready](const std::shared_ptr<Waiting>& w) {
+        if (w->number != 0 ? worksOn(w->number) : !idle()) return false;
+        ready.push_back(w);
+        return true;
+    });
     for (const auto& w : ready) {
         w->timer->stop();
         w->timer->deleteLater();
@@ -1062,18 +1098,18 @@ bool Multiphysics3DDoc::waitForIdle(int ms)
 {
     // (In an event loop that sleeps, woken as the model's state moves: a
     //  loop of processEvents never slept.)
-    misc::waitWhile([this] { return a_job || a_geometryTimer->isActive() || a_geometryWanted || a_meshWanted || a_solveWanted; },
-                    ms, [this](QObject* context, const std::function<void()>& look) {
-                        connect(this, &Multiphysics3DDoc::stateChanged, context, look, Qt::QueuedConnection);
-                    });
-    return !a_job && !a_geometryTimer->isActive() && !a_geometryWanted && !a_meshWanted && !a_solveWanted;
+    misc::waitWhile([this] { return !idle(); }, ms, [this](QObject* context, const std::function<void()>& look) {
+        connect(this, &Multiphysics3DDoc::stateChanged, context, look, Qt::QueuedConnection);
+    });
+    return idle();
 }
 
-void Multiphysics3DDoc::startJob(bool mesh, bool solve)
+void Multiphysics3DDoc::startJob(bool mesh, bool solve, const QList<quint64>& numbers)
 {
     auto job = std::make_shared<Job>();
     job->mesh = mesh;
     job->solve = solve;
+    job->numbers = numbers;
     job->studyTag = a_study;
     job->asked = a_asked;
     job->asked.limit = memoryLimit();
@@ -1235,15 +1271,15 @@ void Multiphysics3DDoc::jobFinished()
     updateHighlight();
     updateScene(fit);
     // What was asked meanwhile, or the model changed under it.
-    const bool geometryAgain = a_geometryWanted || (a_geometryStale && !job->cancel);
-    const bool meshAgain = a_meshWanted;
-    const bool solveAgain = a_solveWanted;
-    a_geometryWanted = false;
-    a_meshWanted = false;
-    a_solveWanted = false;
-    if (solveAgain) startJob(false, true);
-    else if (meshAgain) startJob(true);
-    else if (geometryAgain) startJob(false);
+    const bool geometryAgain = !a_geometryWanted.isEmpty() || (a_geometryStale && !job->cancel);
+    const bool meshAgain = !a_meshWanted.isEmpty();
+    const bool solveAgain = !a_solveWanted.isEmpty();
+    // (One job for all: a solve makes the mesh, a mesh the geometry. It is
+    //  the solve's first, then the mesh's.)
+    const QList<quint64> numbers = std::exchange(a_solveWanted, {}) + std::exchange(a_meshWanted, {}) + std::exchange(a_geometryWanted, {});
+    if (solveAgain) startJob(false, true, numbers);
+    else if (meshAgain) startJob(true, false, numbers);
+    else if (geometryAgain) startJob(false, false, numbers);
     updateState();
     wakeWaiting();
 }

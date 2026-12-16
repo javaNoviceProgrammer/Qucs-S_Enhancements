@@ -247,11 +247,12 @@ public:
     /// \a document now (simulate, fem_solve, fem_build, fem_converge,
     /// rf25_solve, tune), its id; empty: none. \a caller, given, is set to the
     /// conversation of any call under way on it (0: none). Of an RF 2.5D
-    /// model, \a analysis says which of its two runs is asked about: its sweep
-    /// or optimization, by RF25Doc::analysesBegun(), or (0) its solve. For the
+    /// model, \a run says which of its two runs is asked about: its sweep
+    /// or optimization, by RF25Doc::analysesBegun(), or (0) its solve; of a
+    /// multiphysics model, which by its number (worksOn()). For the
     /// Jobs window's runs (simulationruns.h): a run is not listed twice. \a
     /// lookOnly: \a caller alone is asked for; no job is listed, none given.
-    QString jobWorkingOn(QObject* document, quint64* caller = nullptr, int analysis = 0, bool lookOnly = false);
+    QString jobWorkingOn(QObject* document, quint64* caller = nullptr, quint64 run = 0, bool lookOnly = false);
 
 protected:
     /// A message box that opens while a tool call runs (one no one would
@@ -504,6 +505,9 @@ private:
     // Call \a call begins the run of \a doc it waits for now: its own, \a analysis
     // an RF 2.5D model's sweep or optimization by its number (begun already).
     void runBegins(const Running& call, QucsDoc* doc, int analysis = 0);
+    // ... and, once asked for, that run's number among what the model was asked
+    // for (a multiphysics model's worksOn()).
+    void runIs(const Running& call, QucsDoc* doc, quint64 work);
     // The runs read now, in the call that asked for one and may be over before
     // it is seen: whose it is is known by the call.
     void runsSeen();
@@ -912,10 +916,6 @@ private:
     QJsonObject femBuilt(MultiphysicsDoc* doc, const QJsonObject& args);
     QJsonObject femMeshBuilt(MultiphysicsDoc* doc);
     QJsonObject femSolved(MultiphysicsDoc* doc, const QJsonObject& args, const QString& study);
-    /// \a doc's geometry made current - a process flow's waited for up to
-    /// \a deadline - then \a then told why it is not (empty: it is).
-    void femGeometryThen(MultiphysicsDoc* doc, const QDeadlineTimer& deadline, int timeout, bool first,
-                         std::function<void(const QString& stopped)> then);
     QJsonObject femEvaluate(const QJsonObject& args);
     /// An answer's \a values measured against \a reference (one number,
     /// {name: number} or a table's file beside \a model): each value's
@@ -946,9 +946,9 @@ private:
     QJsonObject fem3Describe(Multiphysics3DDoc* doc, const QJsonObject& args);
     QJsonObject fem3Model(const QJsonObject& args, Multiphysics3DDoc* doc);
     void fem3Build(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);
-    void fem3BuildNow(Multiphysics3DDoc* doc, const Running& call, const Done& done, const std::shared_ptr<int>& begun, bool mesh, int most,
-                      const QDeadlineTimer& deadline, int timeout);
-    Done buildAnswers(QObject* model, const Done& given, const std::function<void()>& stopIt, const std::shared_ptr<int>& begun);
+    void fem3BuildNow(Multiphysics3DDoc* doc, const Running& call, const Done& done, const std::shared_ptr<int>& begun,
+                      const std::shared_ptr<quint64>& work, bool mesh, int most, const QDeadlineTimer& deadline, int timeout);
+    Done answersFor(const Done& given, const std::shared_ptr<int>& begun, const std::function<bool()>& stopIt, const QString& waiting);
     void fem3Solve(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);
     void fem3Stop(Multiphysics3DDoc* doc, const QJsonObject& args, const Done& done);
     QJsonObject fem3Solved(Multiphysics3DDoc* doc, const QJsonObject& args);

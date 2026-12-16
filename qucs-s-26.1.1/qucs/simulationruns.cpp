@@ -124,7 +124,7 @@ Activity activityOf(QucsDoc* doc)
         a.busy = model->isBusy() || model->buildAwaited();
         if (!a.busy) return a;
         a.listed = model->isBusy();
-        a.asked = model->buildsAwaited();
+        a.work = model->workNumber();
         a.percent = percentOfFraction(fraction);
         a.said = model->jobProgress();
         a.whyNoPercent = tr("The model has not said how far it has got yet.");
@@ -151,6 +151,7 @@ Activity activityOf(QucsDoc* doc)
         // is no run: closed, nothing asked for is lost.)
         a.busy = model3->solving() || model3->meshing();
         if (!a.busy) return a;
+        a.work = model3->workNumber();
         a.listed = true;
         a.kind = model3->solving() ? QStringLiteral("solve") : QStringLiteral("mesh");
         a.what = model3->solving() ? tr("solve") : tr("mesh");
@@ -292,6 +293,11 @@ bool Tracker::stopRun(QObject* document, bool itsJob)
         if (run->analysis != 0) rf->stopAnalysis();
         else rf->stopSolving();
         return true;
+    }
+    // (A multiphysics model's: what the user asked for behind it goes on.)
+    if (run != nullptr && itsJob && run->work != 0) {
+        if (auto* model = qobject_cast<MultiphysicsDoc*>(document)) return model->stopWork(run->work, true);
+        if (auto* model3 = qobject_cast<Multiphysics3DDoc*>(document)) return model3->stopWork(run->work, true);
     }
     return stopActivity(dynamic_cast<QucsDoc*>(document));
 }
@@ -446,15 +452,12 @@ void Tracker::begin(QucsDoc* doc, const Activity& now)
     r.file = doc->getDocName();
     r.age.start();
     r.last = now;
+    r.work = now.work;
     if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) r.stopsBefore = model->stops();
     else if (auto* model3 = dynamic_cast<Multiphysics3DDoc*>(doc)) r.stopsBefore = model3->stops();
     else if (auto* rf = dynamic_cast<RF25Doc*>(doc)) {
         r.stopsBefore = rf->stops();
         if (rf->isAnalysing()) r.analysis = rf->analysesBegun();
-    }
-    if (!now.listed) {
-        r.awaited = true;
-        r.askedBy = whoAsks(r);
     }
     a_runs.append(r);
     Run& run = a_runs.last();
@@ -462,12 +465,12 @@ void Tracker::begin(QucsDoc* doc, const Activity& now)
     emit changed();
 }
 
-// The conversation whose call is under way on what \a run is of (0: none).
-quint64 Tracker::whoAsks(const Run& run) const
+void Tracker::askedBy(QObject* document, quint64 number, quint64 caller)
 {
-    quint64 caller = 0;
-    if (a_claude) a_claude(run.document.data(), &caller, run.analysis, true);
-    return caller;
+    if (document == nullptr || number == 0) return;
+    QMap<quint64, quint64>& askers = a_askers[document];
+    askers.insert(number, caller);
+    while (askers.size() > 64) askers.erase(askers.begin());   // (the oldest: long over)
 }
 
 void Tracker::list(Run& run)
@@ -475,11 +478,12 @@ void Tracker::list(Run& run)
     if (!run.job.isEmpty()) return;
     // A run Claude's tool began is that tool's job, which follows it to its end.
     if (a_claude && !run.claudes && run.caller == 0 && !run.byClaude) {
-        run.job = a_claude(run.document.data(), &run.caller, run.analysis, false);
+        run.job = a_claude(run.document.data(), &run.caller, run.work != 0 ? run.work : quint64(run.analysis), false);
         run.claudes = !run.job.isEmpty();
         // (No call follows it: whose it is was seen as it was asked for, not
         //  by what is under way now.)
-        if (run.awaited && !run.claudes) run.caller = run.askedBy;
+        if (const auto asked = a_askers.constFind(run.document.data()); !run.claudes && asked != a_askers.cend() && asked->contains(run.work))
+            run.caller = asked->value(run.work);
     }
     QString file = run.file;
     if (auto* doc = dynamic_cast<QucsDoc*>(run.document.data())) file = doc->getDocName();
@@ -569,9 +573,9 @@ void Tracker::endModelRun(Run& run, QucsDoc* doc)
                        }());
     if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc)) {
         if (model->stops() != run.stopsBefore || asked) status = int(jobs::Status::Stopped);
-        else if (!model->lastError().isEmpty()) {
+        else if (const QString error = run.work != 0 ? model->errorOf(run.work) : model->lastError(); !error.isEmpty()) {
             status = int(jobs::Status::Failed);
-            outcome = model->lastError();
+            outcome = error;
         } else if (!model->lastWarnings().isEmpty()) {
             outcome = model->lastWarnings().constFirst();
         }
@@ -628,8 +632,17 @@ void Tracker::follow(QObject* document)
 {
     if (document == nullptr || a_followed.contains(document)) return;
     a_followed.insert(document);
+    // (Whose each thing asked of it is, as it is asked.)
+    const auto asked = [this, document](quint64 number) {
+        quint64 caller = 0;
+        if (a_claude) a_claude(document, &caller, number, true);
+        askedBy(document, number, caller);
+    };
+    if (auto* model = qobject_cast<MultiphysicsDoc*>(document)) connect(model, &MultiphysicsDoc::workAsked, this, asked);
+    else if (auto* model3 = qobject_cast<Multiphysics3DDoc*>(document)) connect(model3, &Multiphysics3DDoc::workAsked, this, asked);
     connect(document, &QObject::destroyed, this, [this, document] {
         a_followed.remove(document);
+        a_askers.remove(document);
         pollSoon();
     });
     // (A run is seen as it begins and ends, not only at the next reading.)
@@ -679,6 +692,13 @@ void Tracker::pollNow()
             }
             now = run->analysis != 0 ? analysisOf(rf) : solveOf(rf);
         }
+        // A multiphysics model's work over, and what was asked for behind it
+        // begun in the same moment: another run.
+        if (run != nullptr && now.busy && now.work != run->work) {
+            endModelRun(*run, doc);
+            begin(doc, now);
+            continue;
+        }
         if (now.busy && run == nullptr) {
             begin(doc, now);
             continue;
@@ -690,9 +710,6 @@ void Tracker::pollNow()
             continue;
         }
         if (run->claudes && now.listed) outliveItsCall(*run);
-        // (Asked for more while its geometry is built: by whom, seen now.)
-        if (run->awaited && run->job.isEmpty() && now.asked > run->last.asked) run->askedBy = whoAsks(*run);
-        run->last.asked = now.asked;
         // What it runs may move on within one job (a geometry, then its mesh,
         // then the study): the newest is said.
         const bool kindChanged = run->last.kind != now.kind || run->last.what != now.what;

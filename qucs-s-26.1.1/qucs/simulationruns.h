@@ -16,7 +16,9 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
+#include <QMap>
 #include <QPair>
 #include <QObject>
 #include <QPointer>
@@ -47,7 +49,7 @@ struct Activity {
     int percent = -1;       ///< 0 to 100 as its own bar shows it; -1: it says none
     QString said;           ///< what it says of how it goes
     QString whyNoPercent;   ///< why there is no percentage, for this kind
-    int asked = 0;          ///< of a geometry built for what was asked: how much was (a Compute, a Build Mesh)
+    quint64 work = 0;       ///< a multiphysics model's: the number of what it works on (worksOn())
 };
 
 /// What \a doc - a 2D or 3D multiphysics model, an RF 2.5D model - runs now.
@@ -145,11 +147,15 @@ public:
 
     /// Claude's job for a run of \a document beginning now (a tool's that
     /// follows it: simulate, fem_solve...), its id; empty: none. \a caller is
-    /// set to the conversation whose call is under way on it, if any; \a analysis
-    /// the number of an RF 2.5D model's sweep or optimization (0: its solve);
+    /// set to the conversation whose call is under way on it, if any; \a run
+    /// the number of an RF 2.5D model's sweep or optimization (0: its solve), or
+    /// of a multiphysics model's work;
     /// \a lookOnly: for \a caller alone, no job listed for it.
-    using ClaudeLookup = std::function<QString(QObject* document, quint64* caller, int analysis, bool lookOnly)>;
+    using ClaudeLookup = std::function<QString(QObject* document, quint64* caller, quint64 run, bool lookOnly)>;
     void setClaudeLookup(ClaudeLookup lookup) { a_claude = std::move(lookup); }
+
+    /// Work \a number was asked of \a document by \a caller (0: the user).
+    void askedBy(QObject* document, quint64 number, quint64 caller);
 
     /// Reads every document now (the timer does, every kPollEvery).
     void pollNow();
@@ -166,10 +172,7 @@ private:
         bool claudes = false;          // a job of Claude's tool: it ends that job
         quint64 caller = 0;            // a call of Claude's under way on it as it began
         bool byClaude = false;         // begun by a call of Claude's that is over: its own job now
-        // Not listed as it began (a geometry built first, for what was asked):
-        // whose the last thing asked was as it was asked, and how many were.
-        bool awaited = false;
-        quint64 askedBy = 0;
+        quint64 work = 0;              // a multiphysics model's, by its number (worksOn())
         int analysis = 0;              // an RF 2.5D model's sweep or optimization, by RF25Doc::analysesBegun(); 0: not one
         quint64 stopsBefore = 0;       // a model's stops as it began
         QElapsedTimer age;
@@ -184,7 +187,6 @@ private:
     Run* runOf(const QObject* document);
     const Run* runOf(const QObject* document) const;
     void begin(QucsDoc* doc, const Activity& now);
-    quint64 whoAsks(const Run& run) const;
     void list(Run& run);
     void end(QObject* document, int status, const QString& outcome, int percent = -1);
     void endModelRun(Run& run, QucsDoc* doc);
@@ -206,6 +208,7 @@ private:
     QSet<QObject*> a_followed;           // documents whose signals are watched
     QList<QPair<QString, QPointer<QObject>>> a_jobDocuments;   // each listed run's job and its document, the oldest first
     ClaudeLookup a_claude;
+    QHash<const QObject*, QMap<quint64, quint64>> a_askers;   // who asked for a model's work, by its number
     FullSpeed* a_fullSpeed = nullptr;
     QTimer* a_poll = nullptr;
     QTimer* a_soon = nullptr;
