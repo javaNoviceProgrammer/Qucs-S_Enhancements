@@ -827,6 +827,13 @@ private slots:
         // Said before a run: which metals take 45°, and what it costs.
         QCOMPARE(json(r).value("metals").toArray(), (QJsonArray{"M1 1/0 (45°)", "M2 2/0 (v)"}));
         QCOMPARE(json(r).value("costs").toString(), QStringLiteral("bend 2, via 10, wrong_way 2, bend45 0.5, diagonal 1; min_diagonal 1 µm"));
+        // Given no bend45, a quarter of a bend: what the run takes for it.
+        QJsonObject none = tech;
+        none.insert("costs", QJsonObject{{"bend", 3}});
+        r = call("route_setup", {{"path", chip}, {"technology", none}, {"nets", nets}, {"terminals", "none"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY2(json(r).value("costs").toString().contains(QLatin1String("bend45 0.75, ")), qPrintable(json(r).value("costs").toString()));
+        r = call("route_setup", {{"path", chip}, {"technology", tech}, {"nets", nets}, {"terminals", "none"}});
         // The pairing's distance is along x and y, or where asked such a
         // line's: 50 at 45°.
         QJsonObject paired = json(call("route_assign_pads", {{"path", chip}}));
