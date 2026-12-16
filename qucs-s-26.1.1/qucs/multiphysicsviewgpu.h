@@ -52,6 +52,8 @@ public:
     void drawDomains(QPainter& p, const std::vector<QColor>& fills);
     void drawBoundaries(QPainter& p, const std::vector<Stroke>& strokes);
     void drawMesh(QPainter& p, QColor ink, float width);
+    /// The mesh's nodes, dots \a across the view's pixels.
+    void drawNodes(QPainter& p, const QColor& color, float across);
     void drawQuality(QPainter& p);
     void drawSurface(QPainter& p);
     void drawContours(QPainter& p);
@@ -97,7 +99,7 @@ private:
     std::unique_ptr<QRhiSampler> a_nearest;
     std::unique_ptr<QRhiShaderResourceBindings> a_plainBindings, a_surfaceBindings;
     std::unique_ptr<QRhiGraphicsPipeline> a_fill, a_surface, a_lines;
-    Batch a_domains, a_quality, a_surfaceBatch, a_mesh, a_boundaries, a_contours, a_rays;
+    Batch a_domains, a_quality, a_surfaceBatch, a_mesh, a_nodes, a_boundaries, a_contours, a_rays;
     // What the batches were made of: the view's data's stamps, the origin
     // their coordinates are relative to (floats near it).
     quint64 a_topologyStamp = 0, a_meshStamp = 0, a_plotStamp = 0;

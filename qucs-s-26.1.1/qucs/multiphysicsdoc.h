@@ -34,6 +34,7 @@
 #include <vector>
 
 class LayoutDoc;
+class QAction;
 class QComboBox;
 class QFileSystemWatcher;
 class QLabel;
@@ -378,6 +379,11 @@ public:
     /// The last ruler as the status line says it - its length, its run
     /// across and up, its ends -; empty where there is none.
     QString rulerSaid() const;
+    /// Its Draw menu, as the 3D tab has it: what the Graphics view draws
+    /// besides the domains and the results (GraphicsView::setDrawn()), the
+    /// menu's checks set with it.
+    QToolButton* drawButton() const { return a_drawButton; }
+    void setDrawn(const qucs_s::fem::GraphicsView::Drawn& drawn);
     QToolButton* fitButton() const { return a_fit; }
     QToolButton* imageButton() const { return a_image; }
     /// What the color map shown reads at a point (none where results with
@@ -519,6 +525,11 @@ private:
     QComboBox* a_showBox = nullptr;
     QComboBox* a_plotBox = nullptr;
     QComboBox* a_instanceBox = nullptr;
+    QToolButton* a_drawButton = nullptr;
+    QAction* a_drawVertices = nullptr;
+    QAction* a_drawEdges = nullptr;
+    QAction* a_drawMeshNodes = nullptr;
+    QAction* a_drawMeshEdges = nullptr;
     qucs_s::markup::PenButton* a_penButton = nullptr;
     QToolButton* a_rulerButton = nullptr;
     QToolButton* a_fit = nullptr;

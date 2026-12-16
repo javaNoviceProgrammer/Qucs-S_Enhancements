@@ -16,6 +16,7 @@
  */
 #include <QtTest>
 #include <functional>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QPointer>
 #include <QDialog>
@@ -1127,6 +1128,81 @@ private slots:
         QVERIFY2(QImage(png) != saved, "the strokes are not in the saved image");
         QVERIFY(app->drawingsOf(file, 0).second.isEmpty());
         markup::setCurrentPen(markup::Pen());
+    }
+
+    // The toolbar's Draw menu, as the 3D tab's: the geometry's vertices and
+    // edges, the mesh's nodes and edges, each the view's - unchecked, its
+    // picture without them, checked again, the picture it was -, and set by
+    // code, the menu's checks with it; each tab its own.
+    void theDrawMenu()
+    {
+        MultiphysicsDoc* doc = open(examples() + "microstrip.qfem");
+        QVERIFY(doc != nullptr && !doc->geometryStale() && doc->geometry().ok());
+        doc->buildMesh();
+        QVERIFY(doc->waitForJob(jobWait()));
+        QVERIFY(doc->mesh() != nullptr);
+        GraphicsView* view = doc->view();
+        using Drawn = GraphicsView::Drawn;
+        QToolButton* button = doc->drawButton();
+        QVERIFY(button != nullptr && button->isVisible() && button->menu() != nullptr);
+        QCOMPARE(button->accessibleName(), QStringLiteral("Draw"));
+        QAction* vertices = button->menu()->findChild<QAction*>(QStringLiteral("mpDrawVertices"));
+        QAction* edges = button->menu()->findChild<QAction*>(QStringLiteral("mpDrawEdges"));
+        QAction* nodes = button->menu()->findChild<QAction*>(QStringLiteral("mpDrawMeshNodes"));
+        QAction* lines = button->menu()->findChild<QAction*>(QStringLiteral("mpDrawMeshEdges"));
+        QVERIFY(vertices && edges && nodes && lines);
+        const auto checks = [&] { return Drawn{vertices->isChecked(), edges->isChecked(), nodes->isChecked(), lines->isChecked()}; };
+        QVERIFY((checks() == Drawn{true, true, false, true}) && checks() == view->drawn());
+        for (const auto& [action, show] : {std::pair{vertices, GraphicsView::Show::Geometry}, std::pair{edges, GraphicsView::Show::Geometry},
+                                           std::pair{nodes, GraphicsView::Show::Mesh}, std::pair{lines, GraphicsView::Show::Mesh}}) {
+            if (show == GraphicsView::Show::Mesh) doc->showMesh();
+            else doc->showGeometry();
+            const QImage before = view->picture();
+            action->trigger();
+            QVERIFY2(checks() == view->drawn(), qPrintable(action->text()));
+            const QImage after = view->picture();
+            QVERIFY2(after != before, qPrintable(action->text()));
+            shoot(app, QStringLiteral("draw-") + action->objectName());
+            action->trigger();
+            QVERIFY2(checks() == view->drawn() && view->picture() == before, qPrintable(action->text()));
+        }
+        // By the mouse: one click opens the menu, one on an item changes it.
+        QCOMPARE(button->text(), QStringLiteral("Draw \u25BE"));
+        for (QAction* action : {vertices, edges, nodes, lines}) {
+            const bool was = action->isChecked();
+            QMenu* menu = button->menu();
+            QElapsedTimer waited;
+            waited.start();
+            bool opened = false;
+            QTimer poll;
+            // (The menu's own loop runs inside the click: looked for from a timer.)
+            connect(&poll, &QTimer::timeout, menu, [&] {
+                if (menu->isVisible()) {
+                    poll.stop();
+                    opened = true;
+                    QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(action).center());
+                } else if (waited.elapsed() > 5000) {
+                    poll.stop();
+                }
+            });
+            poll.start(10);
+            QTest::mouseClick(button, Qt::LeftButton);
+            if (!opened) QTest::qWait(100);
+            poll.stop();
+            QVERIFY2(opened, "a click on Draw opens no menu");
+            QVERIFY2(action->isChecked() != was && checks() == view->drawn(), qPrintable(action->text()));
+            action->trigger();
+        }
+        doc->setDrawn({false, true, true, false});
+        QVERIFY((view->drawn() == Drawn{false, true, true, false}) && checks() == view->drawn());
+        // Kept as the geometry, the mesh and another node are shown; another
+        // tab's its own.
+        doc->showGeometry();
+        doc->showMesh();
+        QVERIFY((view->drawn() == Drawn{false, true, true, false}));
+        MultiphysicsDoc* other = open(examples() + "coax.qfem");
+        QVERIFY(other != nullptr && other != doc);
+        QVERIFY(other->view()->drawn() == Drawn());
     }
 
     // The ruler, right of the pen, as a layout's tab has it: a drag measures,

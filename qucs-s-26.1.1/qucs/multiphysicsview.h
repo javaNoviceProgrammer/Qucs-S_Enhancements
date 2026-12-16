@@ -26,6 +26,7 @@
 #include <QWidget>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace qucs_s::fem {
@@ -111,6 +112,17 @@ public:
     /// material's (fem::domainColors()).
     void setDomainColors(const std::vector<QColor>& colors);
     const std::vector<QColor>& domainColors() const { return a_domainColors; }
+
+    /// What is drawn besides the domains and the results: the geometry's
+    /// vertices and edges (the boundaries), the mesh's nodes, and its
+    /// elements' edges where the mesh is shown. An entity chosen or under
+    /// the pointer is drawn whatever this says.
+    struct Drawn {
+        bool vertices = true, edges = true, meshNodes = false, meshEdges = true;
+        bool operator==(const Drawn&) const = default;
+    };
+    const Drawn& drawn() const { return a_drawn; }
+    void setDrawn(const Drawn& drawn);
 
     /// The entities of \a level shown as chosen (the node's selection).
     void setHighlight(Level level, const QVector<int>& entities);
@@ -238,7 +250,20 @@ private:
     void rebuildPaths();
     void paintGrid(QPainter& p, const Colors& c) const;
     void paintGeometry(QPainter& p, const Colors& c, bool faded);
+    /// The boundaries as the geometry and the mesh show them; \a chosen:
+    /// those chosen or under the pointer alone.
+    void paintBoundaries(QPainter& p, const Colors& c, bool chosen);
+    /// Boundary \a b's colour (transparent: not drawn) and width there.
+    std::pair<QColor, double> boundaryStroke(int b, const Colors& c) const;
+    /// Boundary \a b chosen, the outline of a chosen domain, or under the
+    /// pointer.
+    bool boundaryStandsOut(int b) const;
+    /// The geometry's points, and the places marked.
+    void paintPoints(QPainter& p, const Colors& c);
+    /// What is chosen, marked or under the pointer once more, over the mesh.
+    void paintChosen(QPainter& p, const Colors& c);
     void paintMesh(QPainter& p, const Colors& c, bool quality);
+    void paintNodes(QPainter& p, const QColor& color, double across) const;
     void paintResults(QPainter& p, const Colors& c);
     void paintLegend(QPainter& p, const Colors& c, const QString& label, const QString& colors, double lo, double hi);
     void paintArrows(QPainter& p, const PlotScene::Arrows& arrows);
@@ -270,7 +295,7 @@ private:
     std::shared_ptr<const Topology> a_topology;
     std::shared_ptr<const Mesh> a_mesh;
     std::shared_ptr<const PlotScene> a_plot;
-    std::vector<QPainterPath> a_domainPaths;     // the geometry's unit
+    std::vector<QPainterPath> a_domainPaths;     // their outlines, the geometry's unit
     std::vector<QPainterPath> a_boundaryPaths;
     std::vector<std::pair<int, int>> a_meshEdges;   // nodes, each edge once
     QPainterPath a_meshPath;                     // made when the CPU draws it
@@ -278,6 +303,7 @@ private:
     std::vector<QPainterPath> a_contourPaths;    // by contour plot and level, flattened
     std::vector<QColor> a_contourColors;
 
+    Drawn a_drawn;
     std::vector<QColor> a_domainColors;          // each domain's own, invalid: the view's
 
     Level a_highlightLevel = Level::None;

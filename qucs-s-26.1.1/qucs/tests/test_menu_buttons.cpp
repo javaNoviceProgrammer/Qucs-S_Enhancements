@@ -388,10 +388,14 @@ private slots:
             w->show();
         }
         QTest::qWait(50);   // (the viewers' restyle, a palette change later)
-        // (The 3D tab's words with a menu are drawn by the platform's style,
-        //  which off the screen draws no text under Qt's macOS one: its pen.)
-        roots.removeOne(&model3);
-        roots << model3.penButton();
+        // (The multiphysics tabs' words with a menu are drawn by the platform's
+        //  style, and Qt's macOS one draws no text off the screen: there, the
+        //  tabs' pens alone.)
+        if (native.contains("mac", Qt::CaseInsensitive)) {
+            roots.removeOne(&model);
+            roots.removeOne(&model3);
+            roots << model.penButton() << model3.penButton();
+        }
         const QStringList wrong = check(roots, native.isEmpty() ? name(theme) : native);
         QVERIFY2(wrong.isEmpty(), qPrintable("\n" + wrong.join('\n')));
     }

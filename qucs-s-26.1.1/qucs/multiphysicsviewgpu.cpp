@@ -47,7 +47,7 @@ struct LineUniforms {
 };
 constexpr quint32 kSlotBytes = 128;
 static_assert(sizeof(LineUniforms) == kSlotBytes && sizeof(FillUniforms) <= kSlotBytes);
-// (A frame's draws: seven at most.)
+// (A frame's draws: nine at most.)
 constexpr int kSlots = 32;
 
 // A line's quad, a strip: its corners' numbers.
@@ -87,7 +87,7 @@ void GpuCanvas::canvasFailed()
 
 void GpuCanvas::releaseNativeResources()
 {
-    for (Batch* b : {&a_domains, &a_quality, &a_surfaceBatch, &a_mesh, &a_boundaries, &a_contours, &a_rays}) *b = Batch();
+    for (Batch* b : {&a_domains, &a_quality, &a_surfaceBatch, &a_mesh, &a_nodes, &a_boundaries, &a_contours, &a_rays}) *b = Batch();
     a_fill.reset();
     a_surface.reset();
     a_lines.reset();
@@ -186,7 +186,7 @@ void GpuCanvas::sync()
     }
     if (v.a_meshStamp != a_meshStamp) {
         a_meshStamp = v.a_meshStamp;
-        a_mesh.built = a_quality.built = false;
+        a_mesh.built = a_nodes.built = a_quality.built = false;
     }
     if (v.a_plotStamp != a_plotStamp) {
         a_plotStamp = v.a_plotStamp;
@@ -382,6 +382,23 @@ void GpuCanvas::drawMesh(QPainter& p, QColor ink, float width)
         buildLines(a_mesh, segments, {}, {});
     }
     drawLines(p, a_mesh, false, true, &ink, width);
+}
+
+void GpuCanvas::drawNodes(QPainter& p, const QColor& color, float across)
+{
+    if (!a_rhi || !a_view->a_mesh) return;
+    sync();
+    if (!a_nodes.built) {
+        // (A line of no length with round ends: a dot.)
+        std::vector<float> segments;
+        segments.reserve(a_view->a_mesh->nodes.size() * 4);
+        for (const QPointF& n : a_view->a_mesh->nodes) {
+            const float x = float(n.x() - a_origin.x()), y = float(n.y() - a_origin.y());
+            segments.insert(segments.end(), {x, y, x, y});
+        }
+        buildLines(a_nodes, segments, {}, {});
+    }
+    drawLines(p, a_nodes, true, false, &color, across);
 }
 
 void GpuCanvas::drawQuality(QPainter& p)

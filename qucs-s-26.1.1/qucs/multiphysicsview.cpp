@@ -32,8 +32,10 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <thread>
+#include <tuple>
 
 namespace qucs_s::fem {
 
@@ -78,6 +80,59 @@ QColor domainColor(int d, bool dark)
     static const QRgb darkPalette[] = {0x38506b, 0x6b5733, 0x3d6640, 0x66435a, 0x4f4a72, 0x3f6663, 0x6e5b3c, 0x58643b};
     const int n = int(sizeof(light) / sizeof(light[0]));
     return QColor::fromRgb(dark ? darkPalette[d % n] : light[d % n]);
+}
+
+/// Domain \a d's outline, to be filled: the edges of its triangles that no
+/// other of them shares, chained into loops - its own counter-clockwise, its
+/// holes' clockwise. (Filled as its triangles, a ring's hundreds of slivers
+/// took half a second a frame.)
+QPainterPath outlineOf(const Topology& t, const Topology::Domain& d)
+{
+    const auto at = [&t](int v) { return t.vertices[std::size_t(v)]; };
+    // Each edge from its lower vertex, once for each triangle on it: +1
+    // walked that way, -1 walked back, every triangle the same way round.
+    std::vector<std::tuple<int, int, int>> edges;
+    edges.reserve(d.triangles.size() * 3);
+    for (auto tri : d.triangles) {
+        const QPointF a = at(tri[0]), u = at(tri[1]) - a, v = at(tri[2]) - a;
+        if (u.x() * v.y() - u.y() * v.x() < 0) std::swap(tri[1], tri[2]);
+        for (std::size_t k = 0; k < 3; ++k) {
+            const int from = tri[k], to = tri[(k + 1) % 3];
+            if (from < to) edges.emplace_back(from, to, 1);
+            else edges.emplace_back(to, from, -1);
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    // What is left of each, as it is walked, by the vertex it leaves.
+    std::vector<std::pair<int, int>> left;
+    for (std::size_t i = 0; i < edges.size();) {
+        const auto [a, b, first] = edges[i];
+        int net = 0;
+        for (; i < edges.size() && std::get<0>(edges[i]) == a && std::get<1>(edges[i]) == b; ++i) net += std::get<2>(edges[i]);
+        for (; net > 0; --net) left.emplace_back(a, b);
+        for (; net < 0; ++net) left.emplace_back(b, a);
+    }
+    std::sort(left.begin(), left.end());
+    // As many edges leave a vertex as come to it: each walk ends where it
+    // began.
+    QPainterPath path;
+    path.setFillRule(Qt::WindingFill);
+    std::vector<char> walked(left.size(), 0);
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (walked[i]) continue;
+        path.moveTo(at(left[i].first));
+        for (std::size_t k = i; k < left.size();) {
+            walked[k] = 1;
+            const int to = left[k].second;
+            if (to == left[i].first) break;
+            path.lineTo(at(to));
+            k = std::size_t(std::lower_bound(left.begin(), left.end(), std::pair{to, -1}) - left.begin());
+            while (k < left.size() && left[k].first == to && walked[k]) ++k;
+            if (k < left.size() && left[k].first != to) break;
+        }
+        path.closeSubpath();
+    }
+    return path;
 }
 
 } // namespace
@@ -276,6 +331,13 @@ void GraphicsView::setDomainColors(const std::vector<QColor>& colors)
     redraw();
 }
 
+void GraphicsView::setDrawn(const Drawn& drawn)
+{
+    if (a_drawn == drawn) return;
+    a_drawn = drawn;
+    redraw();
+}
+
 void GraphicsView::setMarks(const QVector<QPointF>& at)
 {
     if (a_marks == at) return;
@@ -298,15 +360,7 @@ void GraphicsView::rebuildPaths()
     if (!a_topology) return;
     const Topology& t = *a_topology;
     for (const Topology::Domain& d : t.domains) {
-        QPainterPath path;
-        path.setFillRule(Qt::WindingFill);
-        for (const auto& tri : d.triangles) {
-            QPolygonF poly;
-            poly << t.vertices[std::size_t(tri[0])] << t.vertices[std::size_t(tri[1])] << t.vertices[std::size_t(tri[2])];
-            path.addPolygon(poly);
-            path.closeSubpath();
-        }
-        a_domainPaths.push_back(path);
+        a_domainPaths.push_back(outlineOf(t, d));
     }
     for (const Topology::Boundary& b : t.boundaries) {
         QPainterPath path;
@@ -708,6 +762,7 @@ void GraphicsView::paintFrame(QPainter& p, GpuCanvas* gl)
     case Show::Mesh:
         paintGeometry(p, c, true);
         paintMesh(p, c, false);
+        paintChosen(p, c);   // (the mesh's lines and dots hid it)
         break;
     case Show::Results: paintResults(p, c); break;
     }
@@ -1025,51 +1080,81 @@ void GraphicsView::paintGrid(QPainter& p, const Colors& c) const
 void GraphicsView::paintGeometry(QPainter& p, const Colors& c, bool faded)
 {
     if (!a_topology) return;
-    const Topology& t = *a_topology;
-    // A chosen domain drawn in a colour of its own keeps it: its outline is
-    // what tells it chosen.
-    const auto outlined = [this, &t](int b) {
-        if (a_highlightLevel != Level::Domain || b < 0 || b >= int(t.boundaries.size())) return false;
-        for (const int d : {t.boundaries[std::size_t(b)].up, t.boundaries[std::size_t(b)].down})
-            if (d >= 0 && a_highlight.contains(d) && ownColor(d).isValid()) return true;
-        return false;
-    };
-    auto boundaryPen = [this, &c, &outlined](int b) {
-        const bool chosen = (a_highlightLevel == Level::Boundary && a_highlight.contains(b)) || outlined(b);
-        const bool hover = a_pickLevel == Level::Boundary && a_hovered == b;
-        return std::make_pair(hover ? c.hover : chosen ? c.highlight : c.boundary, hover || chosen ? 3.0 : 1.2);
-    };
 #ifdef QUCS_GPU_VIEW
     if (a_gl) {
         std::vector<QColor> fills(a_domainPaths.size());
         for (int d = 0; d < int(fills.size()); ++d) fills[std::size_t(d)] = domainFill(d, c, faded);
         a_gl->drawDomains(p, fills);
-        std::vector<GpuCanvas::Stroke> strokes(a_boundaryPaths.size());
-        for (int b = 0; b < int(strokes.size()); ++b) {
-            const auto [color, w] = boundaryPen(b);
-            strokes[std::size_t(b)] = {color, float(w)};
-        }
-        a_gl->drawBoundaries(p, strokes);
     } else
 #endif
     {
         p.save();
         p.setTransform(modelToPixel());
         for (int d = 0; d < int(a_domainPaths.size()); ++d) p.fillPath(a_domainPaths[std::size_t(d)], domainFill(d, c, faded));
-        for (int b = 0; b < int(a_boundaryPaths.size()); ++b) {
-            const auto [color, w] = boundaryPen(b);
-            QPen pen(color, w);
-            pen.setCosmetic(true);
-            pen.setCapStyle(Qt::RoundCap);
-            p.setPen(pen);
-            p.drawPath(a_boundaryPaths[std::size_t(b)]);
-        }
         p.restore();
     }
+    paintBoundaries(p, c, false);
+    paintPoints(p, c);
+}
+
+bool GraphicsView::boundaryStandsOut(int b) const
+{
+    if (a_pickLevel == Level::Boundary && a_hovered == b) return true;
+    if (a_highlightLevel == Level::Boundary) return a_highlight.contains(b);
+    // A chosen domain drawn in a colour of its own keeps it: its outline is
+    // what tells it chosen.
+    if (a_highlightLevel != Level::Domain || b < 0 || b >= int(a_topology->boundaries.size())) return false;
+    const Topology::Boundary& of = a_topology->boundaries[std::size_t(b)];
+    for (const int d : {of.up, of.down})
+        if (d >= 0 && a_highlight.contains(d) && ownColor(d).isValid()) return true;
+    return false;
+}
+
+std::pair<QColor, double> GraphicsView::boundaryStroke(int b, const Colors& c) const
+{
+    // (Edges not drawn: one chosen or under the pointer all the same.)
+    if (!boundaryStandsOut(b)) return {a_drawn.edges ? c.boundary : QColor(Qt::transparent), 1.2};
+    return {a_pickLevel == Level::Boundary && a_hovered == b ? c.hover : c.highlight, 3.0};
+}
+
+void GraphicsView::paintBoundaries(QPainter& p, const Colors& c, bool chosen)
+{
+    const auto stroke = [this, &c, chosen](int b) {
+        return chosen && !boundaryStandsOut(b) ? std::pair<QColor, double>{Qt::transparent, 1.2} : boundaryStroke(b, c);
+    };
+#ifdef QUCS_GPU_VIEW
+    if (a_gl) {
+        std::vector<GpuCanvas::Stroke> strokes(a_boundaryPaths.size());
+        for (int b = 0; b < int(strokes.size()); ++b) {
+            const auto [color, w] = stroke(b);
+            strokes[std::size_t(b)] = {color, float(w)};
+        }
+        a_gl->drawBoundaries(p, strokes);
+        return;
+    }
+#endif
+    p.save();
+    p.setTransform(modelToPixel());
+    for (int b = 0; b < int(a_boundaryPaths.size()); ++b) {
+        const auto [color, w] = stroke(b);
+        if (color.alpha() == 0) continue;
+        QPen pen(color, w);
+        pen.setCosmetic(true);
+        pen.setCapStyle(Qt::RoundCap);
+        p.setPen(pen);
+        p.drawPath(a_boundaryPaths[std::size_t(b)]);
+    }
+    p.restore();
+}
+
+void GraphicsView::paintPoints(QPainter& p, const Colors& c)
+{
+    const Topology& t = *a_topology;
     // Points, in pixels.
     for (int i = 0; i < int(t.points.size()); ++i) {
         const bool chosen = a_highlightLevel == Level::Point && a_highlight.contains(i);
         const bool hover = a_pickLevel == Level::Point && a_hovered == i;
+        if (!a_drawn.vertices && !chosen && !hover) continue;
         const QPointF at = toPixel(t.vertices[std::size_t(t.points[std::size_t(i)].vertex)]);
         p.setPen(Qt::NoPen);
         p.setBrush(hover ? c.hover : chosen ? c.highlight : c.boundary);
@@ -1087,6 +1172,18 @@ void GraphicsView::paintGeometry(QPainter& p, const Colors& c, bool faded)
         p.drawLine(at - QPointF(5, 5), at + QPointF(5, 5));
         p.drawLine(at - QPointF(5, -5), at + QPointF(5, -5));
     }
+}
+
+void GraphicsView::paintChosen(QPainter& p, const Colors& c)
+{
+    if (!a_topology) return;
+    bool boundaries = false;
+    for (int b = 0; b < int(a_boundaryPaths.size()) && !boundaries; ++b) boundaries = boundaryStandsOut(b);
+    const bool points = (a_highlightLevel == Level::Point && !a_highlight.isEmpty()) || (a_pickLevel == Level::Point && a_hovered >= 0);
+    // (Nothing of them: the mesh stays as it was drawn.)
+    if (!boundaries && !points && a_marks.isEmpty()) return;
+    if (boundaries) paintBoundaries(p, c, true);
+    paintPoints(p, c);   // (a chosen boundary's ends over it)
 }
 
 QColor GraphicsView::ownColor(int d) const
@@ -1119,10 +1216,12 @@ void GraphicsView::paintMesh(QPainter& p, const Colors& c, bool quality)
     if (!a_mesh) return;
     QColor ink = c.ink;
     ink.setAlpha(a_show == Show::Results ? 70 : 150);
+    const double node = 3;   // a node's dot across, in pixels
 #ifdef QUCS_GPU_VIEW
     if (a_gl) {
         if (quality) a_gl->drawQuality(p);
-        a_gl->drawMesh(p, ink, 0.6f);
+        if (a_drawn.meshEdges) a_gl->drawMesh(p, ink, 0.6f);
+        if (a_drawn.meshNodes) a_gl->drawNodes(p, c.boundary, float(node));
         return;
     }
 #endif
@@ -1140,17 +1239,56 @@ void GraphicsView::paintMesh(QPainter& p, const Colors& c, bool quality)
         }
         p.restore();
     }
-    buildMeshPath();
-    p.save();
-    p.setTransform(modelToPixel());
-    // (A large mesh's edges antialiased only in a picture: on screen, the
-    // CPU strokes them some six times faster without.)
-    p.setRenderHint(QPainter::Antialiasing, a_exporting || a_meshEdges.size() < 60000);
-    QPen pen(ink, 0.6);
-    pen.setCosmetic(true);
-    p.setPen(pen);
-    p.drawPath(a_meshPath);
-    p.restore();
+    if (a_drawn.meshEdges) {
+        buildMeshPath();
+        p.save();
+        p.setTransform(modelToPixel());
+        // (A large mesh's edges antialiased only in a picture: on screen, the
+        // CPU strokes them some six times faster without.)
+        p.setRenderHint(QPainter::Antialiasing, a_exporting || a_meshEdges.size() < 60000);
+        QPen pen(ink, 0.6);
+        pen.setCosmetic(true);
+        p.setPen(pen);
+        p.drawPath(a_meshPath);
+        p.restore();
+    }
+    if (a_drawn.meshNodes) paintNodes(p, c.boundary, node);
+}
+
+void GraphicsView::paintNodes(QPainter& p, const QColor& color, double across) const
+{
+    // Each dot's pixels written into a picture of the view, covered by their
+    // distance from it, as the GPU's lines' shader covers them; the picture
+    // drawn once. (A dot at a time, QPainter took five seconds a frame for a
+    // million of them.)
+    const double dpr = devicePixelRatioF();
+    const int W = std::max(1, int(width() * dpr)), H = std::max(1, int(height() * dpr));
+    QImage dots(W, H, QImage::Format_ARGB32_Premultiplied);
+    dots.fill(Qt::transparent);
+    std::array<QRgb, 256> shade;
+    for (int a = 0; a < 256; ++a) shade[std::size_t(a)] = qPremultiply(qRgba(color.red(), color.green(), color.blue(), a * color.alpha() / 255));
+    uchar* const bits = dots.bits();
+    const qsizetype stride = dots.bytesPerLine();
+    const double reach = 0.5 * across * dpr + 0.5;   // (to a pixel not covered)
+    for (const QPointF& n : a_mesh->nodes) {
+        const QPointF at = toPixel(n) * dpr;
+        if (!(at.x() > -reach && at.x() < W + reach && at.y() > -reach && at.y() < H + reach)) continue;
+        const int x0 = std::max(0, int(std::floor(at.x() - reach))), x1 = std::min(W - 1, int(std::floor(at.x() + reach)));
+        const int y0 = std::max(0, int(std::floor(at.y() - reach))), y1 = std::min(H - 1, int(std::floor(at.y() + reach)));
+        for (int y = y0; y <= y1; ++y) {
+            QRgb* const line = reinterpret_cast<QRgb*>(bits + y * stride);
+            const double dy = y + 0.5 - at.y();
+            for (int x = x0; x <= x1; ++x) {
+                const double dx = x + 0.5 - at.x();
+                const double cover = std::clamp(reach - std::sqrt(dx * dx + dy * dy), 0.0, 1.0);
+                const QRgb ink = shade[std::size_t(int(cover * 255 + 0.5))];
+                // (Dots over one another: the most covered, no darker rim.)
+                if (qAlpha(ink) > qAlpha(line[x])) line[x] = ink;
+            }
+        }
+    }
+    dots.setDevicePixelRatio(dpr);
+    p.drawImage(QPointF(0, 0), dots);
 }
 
 void GraphicsView::rasterize()
@@ -1256,7 +1394,8 @@ void GraphicsView::paintResults(QPainter& p, const Colors& c)
     edge.setAlpha(a_plot->surface ? 150 : 255);
     auto boundaryPen = [this, &c, &edge](int b) {
         const bool chosen = a_highlightLevel == Level::Boundary && a_highlight.contains(b);
-        return std::make_pair(chosen ? c.highlight : edge, chosen ? 2.5 : 0.8);
+        const QColor plain = a_drawn.edges ? edge : QColor(Qt::transparent);
+        return std::make_pair(chosen ? c.highlight : plain, chosen ? 2.5 : 0.8);
     };
 #ifdef QUCS_GPU_VIEW
     if (a_gl) {
@@ -1275,6 +1414,7 @@ void GraphicsView::paintResults(QPainter& p, const Colors& c)
         p.setTransform(modelToPixel());
         for (int b = 0; b < int(a_boundaryPaths.size()); ++b) {
             const auto [color, w] = boundaryPen(b);
+            if (color.alpha() == 0) continue;
             QPen pen(color, w);
             pen.setCosmetic(true);
             p.setPen(pen);

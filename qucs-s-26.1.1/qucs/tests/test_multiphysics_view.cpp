@@ -27,9 +27,12 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
 #include <QMenu>
 #include <QActionEvent>
 #include <QTimer>
+#include <QRegularExpression>
 #include <QContextMenuEvent>
 #include <QElapsedTimer>
 #include <QRhiWidget>
@@ -39,6 +42,7 @@
 
 #include <cmath>
 #include <functional>
+#include <memory>
 
 using namespace qucs_s::fem;
 
@@ -132,6 +136,8 @@ private slots:
     {
         QVERIFY(dir.isValid());
         useIsolatedSettings(dir.filePath(QStringLiteral("settings")));
+        // (Read once, as the first device goes: theBuffersLetGoWithTheirWindow.)
+        qputenv("QT_RHI_LEAK_CHECK", "1");
     }
 
     // The color surface's raster, in bands of rows on the cores: a field
@@ -213,6 +219,393 @@ private slots:
         QVERIFY2(std::abs(qRed(blended) - mix(qRed(full), qRed(under))) <= 3 && std::abs(qGreen(blended) - mix(qGreen(full), qGreen(under))) <= 3
                      && std::abs(qBlue(blended) - mix(qBlue(full), qBlue(under))) <= 3,
                  qPrintable(QStringLiteral("%1 over %2: %3").arg(full, 8, 16).arg(under, 8, 16).arg(blended, 8, 16)));
+    }
+
+    // A domain filled by its outline: every pixel of its triangles and none
+    // past them - a ring's hole empty, two squares touching in a corner, a
+    // hole touching the outline in a corner, triangles turned either way,
+    // one of no area -, and a ring of slivers not slow. (Filled a triangle
+    // at a time, Qt took half a second a frame for a ring.)
+    void aDomainIsFilledByItsOutline()
+    {
+        const auto topologyOf = [](const std::vector<QPointF>& vertices, const std::vector<std::array<int, 3>>& triangles) {
+            auto t = std::make_shared<Topology>();
+            t->vertices = vertices;
+            Topology::Domain d;
+            d.triangles = triangles;
+            t->domains.push_back(d);
+            t->bounds = QRectF(0, 0, 1, 1);
+            return t;
+        };
+        // The ring: 360 steps, its slivers from the inner circle to the outer.
+        std::vector<QPointF> round;
+        std::vector<std::array<int, 3>> slivers;
+        constexpr int steps = 360;
+        for (int k = 0; k < steps; ++k) {
+            const double w = 2 * M_PI * k / steps;
+            round.push_back(QPointF(0.5 + 0.15 * std::cos(w), 0.5 + 0.15 * std::sin(w)));
+            round.push_back(QPointF(0.5 + 0.48 * std::cos(w), 0.5 + 0.48 * std::sin(w)));
+        }
+        for (int k = 0; k < steps; ++k) {
+            const int in = 2 * k, out = in + 1, nextIn = 2 * ((k + 1) % steps), nextOut = nextIn + 1;
+            slivers.push_back({in, out, nextOut});
+            slivers.push_back({in, nextOut, nextIn});
+        }
+        auto eitherWay = slivers;
+        for (std::size_t k = 0; k < eitherWay.size(); k += 3) std::swap(eitherWay[k][0], eitherWay[k][1]);
+        const struct {
+            const char* name;
+            std::shared_ptr<Topology> topology;
+        } shapes[] = {
+            {"ring", topologyOf(round, slivers)},
+            {"ring, its triangles turned either way", topologyOf(round, eitherWay)},
+            {"two squares, a corner shared",
+             topologyOf({{0, 0}, {0.5, 0}, {0.5, 0.5}, {0, 0.5}, {1, 0.5}, {1, 1}, {0.5, 1}}, {{0, 1, 2}, {0, 2, 3}, {2, 4, 5}, {2, 5, 6}})},
+            {"a hole at the outline's corner",
+             topologyOf({{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0.6, 0.2}, {0.2, 0.6}}, {{0, 1, 4}, {1, 2, 4}, {4, 2, 5}, {5, 2, 3}, {0, 5, 3}})},
+            {"a triangle of no area",
+             topologyOf({{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0.5, 0.5}}, {{0, 1, 2}, {0, 4, 2}, {0, 4, 3}, {4, 2, 3}})},
+        };
+        for (const auto& shape : shapes) {
+            GraphicsView view;
+            view.setGpu(false);
+            view.resize(400, 300);
+            view.setTopology(topologyOf(shape.topology->vertices, {}));
+            view.setView(QPointF(0.5, 0.5), 270);
+            const QImage bare = view.picture();
+            view.setTopology(shape.topology);
+            view.setView(QPointF(0.5, 0.5), 270);
+            const QImage image = view.picture();
+            const auto inside = [&shape](QPointF p) {
+                const Topology& t = *shape.topology;
+                for (const auto& tri : t.domains[0].triangles) {
+                    double least = 1, most = -1;
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        const QPointF a = t.vertices[std::size_t(tri[k])], e = t.vertices[std::size_t(tri[(k + 1) % 3])] - a, to = p - a;
+                        const double side = e.x() * to.y() - e.y() * to.x();
+                        least = std::min(least, side);
+                        most = std::max(most, side);
+                    }
+                    if ((least >= 0 || most <= 0) && most > least) return true;
+                }
+                return false;
+            };
+            // (A pixel whose neighbours are all on its side: not the rim.)
+            const double dpr = view.devicePixelRatioF();
+            const QColor fill = image.pixelColor((view.toPixel(QPointF(0.47, 0.06)) * dpr).toPoint());
+            int in = 0, out = 0;
+            for (int y = int(30 * dpr); y < image.height() - 2; y += 3)   // (under the title)
+                for (int x = 2; x < image.width() - 2; x += 3) {
+                    int within = 0;
+                    for (const QPointF d : {QPointF(0, 0), QPointF(1.5, 1.5), QPointF(-1.5, 1.5), QPointF(1.5, -1.5), QPointF(-1.5, -1.5)})
+                        within += inside(view.toModel((QPointF(x + 0.5, y + 0.5) + d) / dpr));
+                    if (within != 0 && within != 5) continue;
+                    ++(within ? in : out);
+                    QVERIFY2(within ? image.pixelColor(x, y) == fill : image.pixel(x, y) == bare.pixel(x, y),
+                             qPrintable(QStringLiteral("%1: (%2, %3), %4").arg(QLatin1String(shape.name)).arg(x).arg(y).arg(within ? "in" : "out")));
+                }
+            QVERIFY2(in > 2000 && out > 2000, qPrintable(QStringLiteral("%1: %2 in, %3 out").arg(QLatin1String(shape.name)).arg(in).arg(out)));
+        }
+        // The ring's frame next to its triangles filled as one path.
+        GraphicsView view;
+        view.setGpu(false);
+        view.resize(400, 300);
+        view.setTopology(shapes[0].topology);
+        view.setView(QPointF(0.5, 0.5), 270);
+        QPainterPath triangles;
+        triangles.setFillRule(Qt::WindingFill);
+        for (const auto& tri : slivers) {
+            QPolygonF poly;
+            for (const int v : tri) poly << view.toPixel(round[std::size_t(v)]);
+            triangles.addPolygon(poly);
+            triangles.closeSubpath();
+        }
+        (void)view.picture();   // (its font found)
+        QImage canvas = view.picture();
+        QElapsedTimer clock;
+        clock.start();
+        {
+            QPainter p(&canvas);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.fillPath(triangles, Qt::red);
+        }
+        const double slow = double(clock.nsecsElapsed()) * 1e-6;
+        double frame = 1e9;
+        for (int k = 0; k < 3; ++k) {
+            clock.start();
+            (void)view.picture();
+            frame = std::min(frame, double(clock.nsecsElapsed()) * 1e-6);
+        }
+        qInfo("a ring of %d triangles: a frame %.2f ms; its triangles filled as one path %.1f ms", int(slivers.size()), frame, slow);
+        QVERIFY2(frame < slow / 4, qPrintable(QStringLiteral("%1 ms, its triangles %2").arg(frame).arg(slow)));
+    }
+
+    void whatIsDrawnBesides_data()
+    {
+        QTest::addColumn<bool>("gpu");
+        QTest::newRow("CPU") << false;
+        QTest::newRow("GPU") << true;
+    }
+
+    // The geometry's vertices and edges, the mesh's nodes and edges each
+    // drawn or not as setDrawn() says, the others as they were - in the
+    // geometry, the mesh and the results -, what is chosen or under the
+    // pointer drawn all the same; by the CPU and by the GPU.
+    void whatIsDrawnBesides()
+    {
+        QFETCH(bool, gpu);
+        if (gpu && !GraphicsView::gpuAvailable()) QSKIP("no GPU backend here (the offscreen platform)");
+        auto topology = squareTopology();
+        for (int k = 0; k < 4; ++k) {
+            Topology::Point p;
+            p.vertex = k;
+            topology->points.push_back(p);
+        }
+        GraphicsView view;
+        view.setGpu(gpu);
+        QCOMPARE(view.gpu(), gpu);
+        view.resize(400, 300);
+        view.setTopology(topology);
+        view.setMesh(gridMesh(4));
+        view.setView(QPointF(0.5, 0.5), 200);
+        if (gpu) {
+            view.setVisible(true);
+            (void)QTest::qWaitForWindowExposed(&view, 1000);
+        }
+        using Drawn = GraphicsView::Drawn;
+        QVERIFY((view.drawn() == Drawn{true, true, false, true}));
+        const auto shot = [&view, gpu] { return gpu ? canvasOf(view)->grabFramebuffer() : view.picture(); };
+        // Whether anything is drawn at \a at (the model's) that is not in
+        // \a bare, the picture with none of them: in the 3 by 3 pixels there.
+        // (Little is enough: a mesh's lines are faint over results.)
+        const auto inked = [&view](const QImage& image, const QImage& bare, QPointF at) {
+            const QPoint px = (view.toPixel(at) * view.devicePixelRatioF()).toPoint();
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const QColor a = image.pixelColor(px + QPoint(dx, dy)), b = bare.pixelColor(px + QPoint(dx, dy));
+                    if (std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) > 12) return true;
+                }
+            return false;
+        };
+        // A corner, a side (neither a node nor a mesh line's crossing of it),
+        // a node inside, a mesh line's middle between two nodes.
+        const QPointF corner(1, 1), side(0.6, 0), node(0.25, 0.5), line(0.375, 0.5);
+        const Drawn none{false, false, false, false};
+
+        // The geometry: no mesh in it.
+        view.setShow(GraphicsView::Show::Geometry);
+        view.setDrawn(none);
+        const QImage geometry = shot();
+        for (const bool vertices : {false, true})
+            for (const bool edges : {false, true}) {
+                view.setDrawn({vertices, edges, true, true});
+                const QImage image = shot();
+                QCOMPARE(inked(image, geometry, corner), vertices || edges);   // (a side ends there)
+                QCOMPARE(inked(image, geometry, side), edges);
+                QVERIFY(!inked(image, geometry, node) && !inked(image, geometry, line));
+            }
+        // With the edges, the vertices' dots over their ends all the same.
+        view.setDrawn({false, true, false, false});
+        const QImage withoutDots = shot();
+        view.setDrawn({true, true, false, false});
+        QVERIFY(inked(shot(), withoutDots, corner + QPointF(1.6, 1.6) / 200));
+        // What is chosen, whatever is drawn: that alone.
+        view.setDrawn(none);
+        view.setHighlight(Level::Boundary, {0});
+        QVERIFY(inked(shot(), geometry, side) && !inked(shot(), geometry, QPointF(0.6, 1)));
+        view.setHighlight(Level::Point, {2});
+        QVERIFY(inked(shot(), geometry, corner) && !inked(shot(), geometry, QPointF(0, 1)) && !inked(shot(), geometry, side));
+        view.setHighlight(Level::None, {});
+        // What is under the pointer, to be picked.
+        view.setPickLevel(Level::Boundary);
+        QMouseEvent over(QEvent::MouseMove, view.toPixel(side), view.mapToGlobal(view.toPixel(side)), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &over);
+        QCOMPARE(view.hovered(), 0);
+        QVERIFY(inked(shot(), geometry, side) && !inked(shot(), geometry, QPointF(0.6, 1)));
+        // (A vertex too.)
+        view.setPickLevel(Level::Point);
+        QMouseEvent overPoint(QEvent::MouseMove, view.toPixel(corner), view.mapToGlobal(view.toPixel(corner)), Qt::NoButton, Qt::NoButton,
+                              Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &overPoint);
+        QCOMPARE(view.hovered(), 2);
+        QVERIFY(inked(shot(), geometry, corner) && !inked(shot(), geometry, QPointF(0, 1)) && !inked(shot(), geometry, side));
+        view.setPickLevel(Level::None);
+        // A chosen domain of a colour of its own: told by its outline.
+        view.setDomainColors({QColor(200, 120, 60)});
+        const QImage coloured = shot();
+        view.setHighlight(Level::Domain, {0});
+        QVERIFY(inked(shot(), coloured, side) && !inked(shot(), coloured, node));
+        view.setHighlight(Level::None, {});
+        view.setDomainColors({});
+
+        // The mesh: its nodes and its edges, apart from the geometry's.
+        view.setShow(GraphicsView::Show::Mesh);
+        const QImage mesh = shot();
+        for (const bool nodes : {false, true})
+            for (const bool edges : {false, true}) {
+                view.setDrawn({false, false, nodes, edges});
+                const QImage image = shot();
+                QCOMPARE(inked(image, mesh, node), nodes || edges);   // (its lines meet there)
+                QCOMPARE(inked(image, mesh, line), edges);
+            }
+        view.setDrawn({true, true, false, false});
+        QVERIFY(inked(shot(), mesh, corner) && inked(shot(), mesh, side) && !inked(shot(), mesh, node) && !inked(shot(), mesh, line));
+
+        // A dot: a vertex's colour, three pixels across (as many device
+        // pixels as that is, and the soft ones round them).
+        view.setDrawn({true, false, true, false});
+        const QImage dots = shot();
+        const double dpr = view.devicePixelRatioF();
+        const QPoint middle = (view.toPixel(node) * dpr).toPoint();
+        const QColor dot = dots.pixelColor(middle), vertex = dots.pixelColor((view.toPixel(corner) * dpr).toPoint());
+        QVERIFY2(std::abs(dot.red() - vertex.red()) <= 3 && std::abs(dot.green() - vertex.green()) <= 3 && std::abs(dot.blue() - vertex.blue()) <= 3,
+                 qPrintable(dot.name() + QLatin1Char(' ') + vertex.name()));
+        for (const QPoint step : {QPoint(1, 0), QPoint(0, 1)}) {
+            int across = 0;
+            for (int k = int(-12 * dpr); k <= int(12 * dpr); ++k) across += dots.pixel(middle + k * step) != mesh.pixel(middle + k * step);
+            QVERIFY2(across >= 3 * dpr - 1 && across <= 3 * dpr + 2, qPrintable(QString::number(across)));
+        }
+        // Every node in the view, to its rim: one two pixels in from each side.
+        for (const QPointF at : {QPointF(2, 150), QPointF(398, 150), QPointF(200, 2), QPointF(200, 298)}) {
+            const QPointF was = view.center();
+            view.setView(QPointF(0.75 - (at.x() - 200) / 200, 0.5 + (at.y() - 150) / 200), 200);
+            view.setDrawn(none);
+            const QImage empty = shot();
+            view.setDrawn({false, false, true, false});
+            QVERIFY2(inked(shot(), empty, QPointF(0.75, 0.5)), qPrintable(QStringLiteral("%1, %2").arg(at.x()).arg(at.y())));
+            view.setView(was, 200);
+        }
+        // Another mesh: its nodes, not the last one's.
+        view.setDrawn({false, false, true, false});
+        view.setMesh(gridMesh(5));
+        QVERIFY(inked(shot(), mesh, QPointF(0.4, 0.6)) && !inked(shot(), mesh, node));
+        view.setMesh(gridMesh(4));
+        QVERIFY(!inked(shot(), mesh, QPointF(0.4, 0.6)) && inked(shot(), mesh, node));
+
+        // What is chosen or under the pointer over a fine mesh's nodes and
+        // edges, as plain as in the geometry. (Under them, dots closer than
+        // they are wide hid it.)
+        const auto shown = [&view, &shot](QPointF at) { return shot().pixelColor((view.toPixel(at) * view.devicePixelRatioF()).toPoint()); };
+        const auto overTheMesh = [&](QPointF at) {
+            view.setShow(GraphicsView::Show::Geometry);
+            const QColor plain = shown(at);
+            view.setShow(GraphicsView::Show::Mesh);
+            const QColor over = shown(at);
+            return std::abs(plain.red() - over.red()) + std::abs(plain.green() - over.green()) + std::abs(plain.blue() - over.blue()) < 12;
+        };
+        view.setMesh(gridMesh(100));   // (two pixels apart)
+        view.setDrawn({true, true, true, true});
+        QVERIFY(!overTheMesh(QPointF(0.6, 0.3)));
+        const auto otherSide = [&view](const QImage& image) {   // (the top one, away from the corners)
+            const QPointF from = view.toPixel(QPointF(0.1, 1)) - QPointF(0, 10), to = view.toPixel(QPointF(0.9, 1)) + QPointF(0, 10);
+            return image.copy(QRectF(from * view.devicePixelRatioF(), to * view.devicePixelRatioF()).toRect());
+        };
+        view.setHighlight(Level::Boundary, {0});
+        QVERIFY2(overTheMesh(side), "a chosen boundary");
+        view.setDrawn({true, true, false, true});   // (a dot is a side's colour)
+        const QImage withOneChosen = otherSide(shot());
+        view.setHighlight(Level::None, {});
+        QVERIFY2(otherSide(shot()) == withOneChosen, "a side not chosen drawn over the mesh too");
+        view.setDrawn({true, true, true, true});
+        view.setHighlight(Level::Point, {2});
+        QVERIFY2(overTheMesh(corner + QPointF(-2, -2) / 200), "a chosen vertex");
+        view.setDomainColors({QColor(200, 120, 60)});
+        view.setHighlight(Level::Domain, {0});
+        QVERIFY2(overTheMesh(side), "a chosen domain's outline");
+        view.setHighlight(Level::None, {});
+        view.setDomainColors({});
+        view.setPickLevel(Level::Boundary);
+        QCoreApplication::sendEvent(&view, &over);
+        QCOMPARE(view.hovered(), 0);
+        QVERIFY2(overTheMesh(side), "the boundary under the pointer");
+        view.setPickLevel(Level::None);
+        view.setMarks({node});
+        QVERIFY2(overTheMesh(node), "a place marked");
+        view.setMarks({});
+        view.setMesh(gridMesh(4));
+
+        // The results: the sides over the colours, the plot's mesh; its
+        // triangles' quality colours kept without their edges.
+        view.setShow(GraphicsView::Show::Results);
+        auto scene = sceneOf(*view.mesh(), [](QPointF) { return 0.0; }, false);
+        scene->mesh = true;
+        view.setPlot(scene);
+        view.setDrawn(none);
+        const QImage results = shot();
+        view.setHighlight(Level::Boundary, {0});
+        QVERIFY(inked(shot(), results, side) && !inked(shot(), results, QPointF(0.6, 1)));
+        view.setHighlight(Level::None, {});
+        view.setDrawn({false, true, false, false});
+        QVERIFY(inked(shot(), results, side) && !inked(shot(), results, line));
+        view.setDrawn({false, false, true, false});
+        QVERIFY(inked(shot(), results, node) && !inked(shot(), results, line));
+        view.setDrawn({false, false, false, true});
+        QVERIFY(inked(shot(), results, line));
+        scene = std::make_shared<PlotScene>(*scene);
+        scene->quality = true;
+        view.setPlot(scene);
+        view.setDrawn(none);
+        QVERIFY2(inked(shot(), results, QPointF(0.45, 0.3)), "the quality's colours went with the mesh's edges");
+    }
+
+    // On the screen at once: painted again as what is drawn changes, the
+    // view not moved; not for the same again.
+    void aChangeInWhatIsDrawnIsPainted()
+    {
+        struct Paints : QObject {
+            int seen = 0;
+            bool eventFilter(QObject*, QEvent* e) override
+            {
+                seen += e->type() == QEvent::Paint;
+                return false;
+            }
+        } paints;
+        GraphicsView view;
+        view.setGpu(false);
+        view.resize(300, 200);
+        view.setTopology(squareTopology());
+        view.setVisible(true);
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QTest::qWait(50);
+        view.installEventFilter(&paints);
+        view.setDrawn(view.drawn());
+        QTest::qWait(50);
+        QCOMPARE(paints.seen, 0);
+        view.setDrawn({true, false, false, true});
+        QTRY_VERIFY(paints.seen > 0);
+    }
+
+    // The view moved to another window, the first one deleted with its GPU's
+    // device: every buffer of the view's let go with it, the nodes' too.
+    void theBuffersLetGoWithTheirWindow()
+    {
+        if (!GraphicsView::gpuAvailable()) QSKIP("no GPU backend here (the offscreen platform)");
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("unreleased resources")));
+        auto first = std::make_unique<QWidget>();
+        QWidget second;
+        auto* view = new GraphicsView(first.get());
+        view->setGpu(true);
+        QVERIFY(view->gpu());
+        view->setTopology(squareTopology());
+        view->setMesh(gridMesh(4));
+        view->setShow(GraphicsView::Show::Mesh);
+        view->setDrawn({true, true, true, true});
+        const auto showIn = [view](QWidget* w) {
+            w->resize(300, 200);
+            view->setParent(w);
+            view->resize(300, 200);
+            view->setVisible(true);
+            w->show();
+            (void)QTest::qWaitForWindowExposed(w, 1000);
+        };
+        showIn(first.get());
+        QVERIFY(!canvasOf(*view)->grabFramebuffer().isNull());
+        // (Deleted before the view is drawn again: a frame there would let
+        // go of a buffer left over itself.)
+        view->setParent(&second);
+        first.reset();
+        showIn(&second);
+        QVERIFY(differing(view->picture(), canvasOf(*view)->grabFramebuffer(), 40) < 0.03);
     }
 
     // Without a GPU (the offscreen platform) the CPU draws, asked for one
@@ -605,6 +998,18 @@ private slots:
                 }
                 qInfo("%d triangles, %s, dpr %g: %.1f ms a frame", int(mesh->triangles.size()), gpu ? "GPU" : "CPU", view.devicePixelRatioF(),
                       double(t.elapsed()) / frames);
+                // The mesh's nodes alone.
+                view.setPlot(nullptr);
+                view.setShow(GraphicsView::Show::Mesh);
+                view.setDrawn({false, false, true, false});
+                if (gpu) (void)canvas->grabFramebuffer();
+                t.start();
+                for (int k = 0; k < frames; ++k) {
+                    view.zoomBy(k < 10 ? 1.05 : 1 / 1.05);
+                    if (gpu) (void)canvas->grabFramebuffer();
+                    else view.repaint();
+                }
+                qInfo("its %d nodes alone: %.1f ms a frame", int(mesh->nodes.size()), double(t.elapsed()) / frames);
             }
     }
 };
