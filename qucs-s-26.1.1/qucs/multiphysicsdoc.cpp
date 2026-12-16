@@ -239,6 +239,9 @@ struct MultiphysicsDoc::Job {
     std::shared_ptr<const Topology> topology;
     std::shared_ptr<const Mesh> mesh;
     bool meshIt = false;
+    // The model changed since it began, by an edit or a drawing it imports: its
+    // mesh, its solution of the model as it was.
+    bool meshOld = false, solutionOld = false;
     QString study;
     StudyRun run;
     QString error;
@@ -325,6 +328,7 @@ MultiphysicsDoc::MultiphysicsDoc(QucsApp* app, const QString& name) : QFrame(), 
         a_geometryStale = true;
         a_meshStale = true;
         for (auto& [tag, stale] : a_stale) stale = true;
+        if (a_job) a_job->meshOld = a_job->solutionOld = true;
         a_geometryTimer->start();
         updateState();
         emit stateChanged();
@@ -922,16 +926,21 @@ void MultiphysicsDoc::invalidate(const Model& before, const Model& after)
         a_geometryTimer->start();
     }
     if (mesh) a_meshStale = true;
-    if (physics)
+    if (mesh && a_job) a_job->meshOld = true;
+    if (physics) {
         for (auto& [tag, stale] : a_stale) stale = true;
-    else if (a.studies != b.studies) {
+        if (a_job) a_job->solutionOld = true;
+    } else if (a.studies != b.studies) {
         // A study changed: its solution old, not the others' (one added and
         // deleted leaves them as they were).
         const std::map<QString, QByteArray> was = studiesOf(before), now = studiesOf(after);
-        for (auto& [tag, stale] : a_stale) {
+        const auto changed = [&was, &now](const QString& tag) {
             const auto i = was.find(tag), j = now.find(tag);
-            if (i == was.end() || j == now.end() || i->second != j->second) stale = true;
-        }
+            return i == was.end() || j == now.end() || i->second != j->second;
+        };
+        for (auto& [tag, stale] : a_stale)
+            if (changed(tag)) stale = true;
+        if (a_job && changed(a_jobStudy)) a_job->solutionOld = true;
     }
     // A plot changed: drawn again.
     if (a.results != b.results && !a_plotGroup.isEmpty() && a_view->show() == GraphicsView::Show::Results) {
@@ -1400,9 +1409,11 @@ void MultiphysicsDoc::buildMesh()
     }, [this](Job& job) {
         if (!job.mesh) return;
         a_mesh = job.mesh;
-        a_meshStale = false;
+        a_meshStale = job.meshOld;
         a_locator.reset();
-        showMesh();
+        if (!job.meshOld) return showMesh();
+        say(tr("The model was changed while it was meshed: the mesh is of it as it was. Build Mesh again."));
+        showGeometry();
     });
 }
 
@@ -1473,7 +1484,7 @@ void MultiphysicsDoc::compute(const QString& study)
     }, [this](Job& job) {
         if (job.meshIt && job.run.mesh) {
             a_mesh = job.run.mesh;
-            a_meshStale = false;
+            a_meshStale = job.meshOld;
             a_locator.reset();
         }
         if (!job.run.ok()) return;
@@ -1482,7 +1493,8 @@ void MultiphysicsDoc::compute(const QString& study)
         set->swept = job.run.swept;
         set->stopped = job.run.stopped;
         a_solutions[job.study] = set;
-        a_stale[job.study] = false;
+        a_stale[job.study] = job.solutionOld;
+        if (job.solutionOld) say(tr("The model was changed while it was solved: the solution is of it as it was. Compute again."));
         a_solvedAt[job.study] = QDateTime::currentDateTime();
         for (const QString& line : job.run.log) say(line);
         if (set->solutions.size() > 1) say(tr("Swept %1: %2 solutions").arg(set->swept.join(QLatin1String(", "))).arg(set->solutions.size()));

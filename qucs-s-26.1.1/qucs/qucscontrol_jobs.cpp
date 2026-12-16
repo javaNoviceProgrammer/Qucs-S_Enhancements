@@ -498,7 +498,9 @@ QucsDoc* QucsControl::documentWithin(quint64 number)
 {
     Jobs& jobs = jobsOfCalls();
     const auto it = jobs.all.find(number);
-    if (it == jobs.all.end() || beginsNoRun(it->within.tool)) return nullptr;
+    // (A batch in a script, or a script in a batch, begins no run itself: the
+    //  calls in it do, each told as it comes.)
+    if (it == jobs.all.end() || beginsNoRun(it->within.tool) || holdsCalls(it->within.tool)) return nullptr;
     // (Looked for until it is there: the call may open it.)
     Jobs::One::Within& within = it->within;
     if (!within.document) within.document = dynamic_cast<QObject*>(documentAt(within.arguments.value(QLatin1String("path")).toString().trimmed()));

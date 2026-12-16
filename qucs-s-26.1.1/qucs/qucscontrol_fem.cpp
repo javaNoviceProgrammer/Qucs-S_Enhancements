@@ -2137,6 +2137,8 @@ QJsonObject QucsControl::femMeshBuilt(MultiphysicsDoc* doc)
                                                           {QStringLiteral("tenths"), histogram}}}};
     // (Its sizes' warnings: an hmax not used, said - a mesh was the preset's without a word.)
     if (!doc->lastWarnings().isEmpty()) o.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(doc->lastWarnings()));
+    if (doc->meshStale())
+        o.insert(QStringLiteral("changed since"), tr("The model was changed while it was meshed: this is of it as it was (fem_build again meshes it as it is)."));
     return jsonResult(o);
 }
 
@@ -2381,6 +2383,8 @@ QJsonObject QucsControl::femSolved(MultiphysicsDoc* doc, const QJsonObject& args
                                   {QStringLiteral("derived values"), derived},
                                   {QStringLiteral("shown"), doc->shownPlotGroup().isEmpty() ? QString() : doc->model().find(doc->shownPlotGroup())->name()}};
     for (auto it = extra.begin(); it != extra.end(); ++it) result.insert(it.key(), it.value());
+    if (doc->solutionStale(study))
+        result.insert(QStringLiteral("changed since"), tr("The model was changed while it was solved: this is of it as it was (fem_solve again solves it as it is)."));
     // (A sweep stopped before its last point: its points before kept.)
     if (!set->stopped.isEmpty()) result.insert(QStringLiteral("stopped"), set->stopped);
     // (A Newton's method that did not converge, a coupling that did not
