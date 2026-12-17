@@ -1984,6 +1984,8 @@ void QucsControl::femBuild(const QJsonObject& args, const Done& given)
     // (A 3D model's: Multiphysics 3D's.)
     if (Multiphysics3DDoc* three = fem3DocumentFor(args, &error)) return fem3Build(three, args, given);
     if (!error.isEmpty()) return given(errorResult(error));
+    const QString path = args.value(QLatin1String("path")).toString().trimmed();
+    const bool opens = !path.isEmpty() && documentAt(path) == nullptr;
     MultiphysicsDoc* doc = femDocument(args, &error);
     if (doc == nullptr) return given(errorResult(error));
     if (!args.value(QLatin1String("until")).toString().trimmed().isEmpty()) return given(femBuilt(doc, args));
@@ -2035,16 +2037,20 @@ void QucsControl::femBuild(const QJsonObject& args, const Done& given)
     // Current: at once. Else asked for - a process flow's on its thread,
     // another's at once -, or the one under way waited for.
     if (!doc->building() && !doc->geometryStale()) return after(true);
-    const bool others = doc->isBusy() || doc->buildAwaited();
-    *begun = 1;
     const quint64 theirs = doc->buildAskedBy();
+    // (The file opened by this very call: what it is built for as it opens is
+    //  this call's. It was listed beside it, as a build of the user's.)
+    const bool opening = opens && theirs != 0 && theirs == doc->opening().first;
+    const bool others = !opening && (doc->isBusy() || doc->buildAwaited());
+    *begun = 1;
     if (!others) runBegins(running(), doc);
-    *work = doc->askGeometry();
+    *work = opening ? theirs : doc->askGeometry();
     // (Built with what others asked for, it is no job of this call's. Whose it
-    //  is: theirs, or this call's where nobody goes on asking for it - a solve
-    //  stopped, say. It was the user's, also of a model that Claude opened.)
+    //  is: theirs, or this call's once none of them goes on asking for it - a
+    //  solve stopped, say. It was the user's, also of a model that Claude
+    //  opened.)
     if (!others) runIs(running(), doc, *work);
-    else if (qucs_s::runs::Tracker* runs = a_app->runTracker()) runs->askedBy(doc, *work, theirs != 0 ? runs->askerOf(doc, theirs) : running().caller);
+    else if (qucs_s::runs::Tracker* runs = a_app->runTracker()) runs->askedBy(doc, *work, running().caller, theirs);
     doc->whenWorkEnds(*work, timeout * 1000, after);
 }
 

@@ -156,8 +156,10 @@ public:
     using ClaudeLookup = std::function<QString(QObject* document, quint64* caller, quint64 run, bool lookOnly)>;
     void setClaudeLookup(ClaudeLookup lookup) { a_claude = std::move(lookup); }
 
-    /// Work \a number was asked of \a document by \a caller (0: the user).
-    void askedBy(QObject* document, quint64 number, quint64 caller);
+    /// Work \a number was asked of \a document by \a caller (0: the user);
+    /// \a with: for the build of a geometry that was asked for as this number
+    /// before, and is theirs who asked for it while that is still to be done.
+    void askedBy(QObject* document, quint64 number, quint64 caller, quint64 with = 0);
     quint64 askerOf(QObject* document, quint64 number) const;
 
     /// Reads every document now (the timer does, every kPollEvery).
@@ -213,7 +215,11 @@ private:
     QSet<QObject*> a_followed;           // documents whose signals are watched
     QList<QPair<QString, QPointer<QObject>>> a_jobDocuments;   // each listed run's job and its document, the oldest first
     ClaudeLookup a_claude;
-    QHash<const QObject*, QMap<quint64, quint64>> a_askers;   // who asked for a model's work, by its number
+    struct Asker {
+        quint64 caller = 0;
+        quint64 with = 0;   // askedBy()
+    };
+    QHash<const QObject*, QMap<quint64, Asker>> a_askers;   // who asked for a model's work, by its number
     FullSpeed* a_fullSpeed = nullptr;
     QTimer* a_poll = nullptr;
     QTimer* a_soon = nullptr;
