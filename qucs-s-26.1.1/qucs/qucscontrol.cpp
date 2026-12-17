@@ -12857,7 +12857,11 @@ public:
     void setBrief(bool brief) { a_brief = brief; }
 
     /// Cancelled by its client: no call after the one under way.
-    void cancel() { a_stopped = true; }
+    void cancel()
+    {
+        if (!a_stopped) a_cancelled = true;   // (not stopped already, by a call that failed)
+        a_stopped = true;
+    }
 
     void next()
     {
@@ -13017,7 +13021,9 @@ private:
         QString head = tr("%1 of %2 calls done").arg(a_succeeded).arg(a_calls.size());
         if (a_failed > 0) head += tr(", %1 failed").arg(a_failed);
         if (a_stopped && a_next < a_calls.size())
-            head += a_atomic ? tr("; stopped there, the rest not run") : tr("; stopped there, the rest not run (keep_going goes on)");
+            head += a_cancelled ? tr("; stopped on request, the rest not run")
+                    : a_atomic  ? tr("; stopped there, the rest not run")
+                                : tr("; stopped there, the rest not run (keep_going goes on)");
         head += QLatin1Char('.');
         // (A dialog open over a schematic - a label's, the user's double
         // click a call of the batch made - holds its parts: putting the
@@ -13084,6 +13090,7 @@ private:
     int a_succeeded = 0;
     int a_failed = 0;
     bool a_stopped = false;
+    bool a_cancelled = false;   // stopped by its client, not by a call that failed
     QucsControl::Running a_call;   // the batch, as it began
 };
 

@@ -694,6 +694,10 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStop
     const QString id = it->id;
     const QString tool = it->tool;
     const bool lastCutShort = it->lastCutShort;
+    // (Of a batch: its calls begun - the one under way, or the last - and all
+    //  it holds. A stop between two of them leaves the rest not begun.)
+    const qsizetype begun = it->stepOf > 0 ? it->stepDone + 1 : 0;
+    const qsizetype calls = tool == QLatin1String("batch") ? it->arguments.value(QLatin1String("calls")).toArray().size() : 0;
     all.all.erase(it);
     if (id.isEmpty()) return;   // (over in a moment: no job)
     const QJsonObject o = jsonOfResult(result);
@@ -703,8 +707,9 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStop
     const bool aStop = isAStop(tool);
     const QString outcome = why.isEmpty() ? outcomeOf(result, aStop) : jobs::oneLine(why, 400);
     const bool stopped = wasStopped || (!aStop && o.value(QLatin1String("stopped")).toBool());
-    // (A batch asked to stop: its last call says whether it was stopped there.)
-    const bool within = tool == QLatin1String("batch") && lastCutShort;
+    // (A batch asked to stop: stopped in its last call, as that call's own
+    //  answer says, or between two, its rest not run.)
+    const bool within = tool == QLatin1String("batch") && (lastCutShort || begun < calls);
     jobs::Registry::instance().update(id, [failed, outcome, stopped, within](jobs::Job& job) {
         job.outcome = outcome;
         // A stop asked for, and it ended without having done its work: it was
