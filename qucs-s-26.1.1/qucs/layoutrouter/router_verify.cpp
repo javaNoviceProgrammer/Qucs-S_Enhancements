@@ -789,9 +789,8 @@ Poly roomOf(const Slot& s, Coord notch, Coord width, bool* corners)
 
 // What ends the slots in a net's \a metal where the fills along x and y do
 // not: the holes nothing half as wide again as the \a notch fits in; and
-// between two 45° edges that far apart, closed by one edge along x and one
-// along y, one of them shorter than the rule, the corner of those two cut off
-// at 45°, square to the two.
+// between two 45° edges, closed by one edge along x and one along y, the
+// corner of those two cut off at 45°, square to the two.
 std::vector<Poly> endsOf(const NetMetal& metal, Coord notch)
 {
     std::vector<Poly> out;
@@ -814,7 +813,6 @@ std::vector<Poly> endsOf(const NetMetal& metal, Coord notch)
             // (the metal on the left: the free side within a turn to the right)
             if ((u.x != 0 && u.y != 0) || u.x * w.x + u.y * w.y != 0 || crossOf(pointOf(u), pointOf(w)) <= 0) continue;
             const Coord ul = std::abs(u.x) + std::abs(u.y), wl = std::abs(w.x) + std::abs(w.y), far = std::max(ul, wl);
-            if (std::min(ul, wl) >= notch) continue;
             Poly corner{at, {at.x + u.x / ul * far, at.y + u.y / ul * far}, {at.x + w.x / wl * far, at.y + w.y / wl * far}};
             orient(&corner);
             out.push_back(corner);
