@@ -2827,6 +2827,79 @@ private slots:
         QCOMPARE(!model->errorOf(first).isEmpty(), fails);
     }
 
+    // Several calls of Claude's at once on a model solved before and changed since,
+    // each solve of it failing, or not: each is told of its own. (The one waiting
+    // for the model was woken first and began its solve, and the one before it,
+    // which had failed, was answered as solved: with the old solution.)
+    void eachCallIsToldOfItsOwnSolve_data()
+    {
+        QTest::addColumn<QStringList>("tools");
+        QTest::addColumn<bool>("usersFirst");
+        QTest::addColumn<bool>("fails");
+        for (const bool fails : {true, false}) {
+            const char* how = fails ? "failing" : "right";
+            QTest::addRow("three solves, %s", how) << QStringList{"fem_solve", "fem_solve", "fem_solve"} << false << fails;
+            QTest::addRow("two beside the user's, %s", how) << QStringList{"fem_solve", "fem_solve"} << true << fails;
+            QTest::addRow("two and an optimization, %s", how) << QStringList{"fem_solve", "fem_solve", "fem_optimize"} << false << fails;
+            QTest::addRow("two and a check of the mesh, %s", how) << QStringList{"fem_solve", "fem_solve", "fem_converge"} << false << fails;
+        }
+    }
+    void eachCallIsToldOfItsOwnSolve()
+    {
+        QFETCH(QStringList, tools);
+        QFETCH(bool, usersFirst);
+        QFETCH(bool, fails);
+        QFile example(QStringLiteral(QUCS_EXAMPLES_DIR "/multiphysics/heater_transient.qfem"));
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QJsonObject o = QJsonDocument::fromJson(example.readAll()).object();
+        o["optimizations"] = QJsonArray{QJsonObject{{"type", "optimization"}, {"tag", "opt1"}, {"method", "bayes"}, {"maxiter", 2},
+                                                    {"variables", QJsonArray() << QJsonArray{"P", "", "0.5[W]", "2[W]", "LIN_DOUBLE", "yes"}},
+                                                    {"objectives", QJsonArray() << QJsonArray{"ht.Tmax", "MIN"}}}};
+        MultiphysicsDoc* model = openModel(write("together.qfem", QJsonDocument(o).toJson()));
+        QVERIFY(model != nullptr && model->waitForJob(60000));
+        QVERIFY(model->compute() != 0 && model->waitForJob(60000));
+        QVERIFY(model->solution() != nullptr && !model->solutionStale());
+        const QString before = model->solution()->globalText(QStringLiteral("ht.Tmax"));
+        if (fails) {
+            QVERIFY(sourceOfNothing(model));
+        } else {
+            qucs_s::fem::Model m = model->model();
+            QList<qucs_s::fem::Model::Parameter> parameters = m.parameters();
+            for (qucs_s::fem::Model::Parameter& p : parameters)
+                if (p.name == QLatin1String("P")) p.expression = QStringLiteral("2*(%1)").arg(p.expression);
+            m.setParameters(parameters);
+            QVERIFY(model->setModel(m, QStringLiteral("twice the power")));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!model->geometryStale(), 60000);
+        QVERIFY(model->solutionStale());
+        if (usersFirst) QVERIFY(model->compute() != 0);
+        std::vector<std::optional<QJsonObject>> told(std::size_t(tools.size()));
+        for (int k = 0; k < tools.size(); ++k) {
+            QJsonObject arguments{{"path", model->getDocName()}, {"timeout", 250}};
+            if (tools.at(k) == QLatin1String("fem_converge")) {
+                arguments.insert("method", "adaptive");
+                arguments.insert("values", QJsonArray{"ht.Tmax"});
+                arguments.insert("max_meshes", 2);
+            }
+            app->findChild<QucsControl*>()->callToolFor(quint64(20 + k), tools.at(k), arguments, [&told, k](const QJsonObject& r) { told[std::size_t(k)] = r; });
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(told.begin(), told.end(), [](const auto& r) { return r.has_value(); }), 250000);
+        QVERIFY(model->waitForJob(250000));
+        int answered = 0;
+        for (int k = 0; k < tools.size(); ++k) {
+            if (tools.at(k) != QLatin1String("fem_solve")) continue;
+            const QJsonObject& r = *told[std::size_t(k)];
+            const QString text = QString::fromUtf8(QJsonDocument(r).toJson(QJsonDocument::Compact)).left(600);
+            // (Not its turn within a second, where the solves are slow.)
+            if (text.contains(QLatin1String("It is busy building or solving"))) continue;
+            ++answered;
+            QVERIFY2(r.value("isError").toBool() == fails, qPrintable(QStringLiteral("call %1: %2").arg(k + 1).arg(text)));
+            if (fails) QVERIFY2(text.contains(QLatin1String("nothing_of_this_name")), qPrintable(text));
+            else QVERIFY2(answerOf(r).value("globals").toObject().value("ht.Tmax").toString() != before, qPrintable(before));
+        }
+        QVERIFY(answered > 0 || usersFirst);
+    }
+
     // A solve refused as its turn comes, the study taken out while the one before
     // it runs: who waits for it is told once why can be read.
     void aRefusedSolveSaysWhyAtOnce()

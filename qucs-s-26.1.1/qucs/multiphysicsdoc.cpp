@@ -2346,7 +2346,10 @@ void MultiphysicsDoc::whenJobEnds(int ms, std::function<void(bool ended)> then, 
             return (!j || j->ended) && (!b || b->ended);
         };
     }
-    whenOver(over, ms, std::move(then));
+    // (Who waits for the model to be free is told last: it begins work of its
+    //  own then, and who waited for the work that ended has still to read how -
+    //  a solve that failed was answered as solved, with the solution before.)
+    whenOver(over, ms, std::move(then), !runningNow);
 }
 
 bool MultiphysicsDoc::worksOn(quint64 number) const
@@ -2405,7 +2408,7 @@ bool MultiphysicsDoc::stopWork(quint64 number, bool forAll)
     return false;
 }
 
-void MultiphysicsDoc::whenOver(const std::function<bool()>& over, int ms, std::function<void(bool ended)> then)
+void MultiphysicsDoc::whenOver(const std::function<bool()>& over, int ms, std::function<void(bool ended)> then, bool last)
 {
     // (Not a loop of its own, as waitForJob's: a tool waiting so held back
     // every call begun after it, and was held back by them - a call sent to
@@ -2452,7 +2455,7 @@ void MultiphysicsDoc::whenOver(const std::function<bool()>& over, int ms, std::f
     connect(timer, &QTimer::timeout, this, [end] { end(false); });
     st->changed = connect(this, &MultiphysicsDoc::stateChanged, this, [over, end] {
         if (over()) end(true);
-    });
+    }, last ? Qt::QueuedConnection : Qt::AutoConnection);
     timer->start(std::max(1, ms));
 }
 
