@@ -536,6 +536,11 @@ private slots:
         const double want = 8.8541878188e-12 / 2 * std::pow(5 / 3e-3, 2) * 20e-6;
         const double got = global(sv.s(), QStringLiteral("solid.Rz"));
         QVERIFY2(std::abs(got - want) < 1e-6 * want, qPrintable(QStringLiteral("%1 N, %2 N").arg(got).arg(want)));
+        // A field solved there, but the root of less than nought over half
+        // the face: no finite number - not blamed on the field.
+        sv = solve(model(QString(), load, {{QStringLiteral("Fx"), QStringLiteral("1[Pa]*sqrt(es.V/1[V]*(x - 5[mm])/1[mm])")}}));
+        QVERIFY2(sv.error.contains(QLatin1String("Boundary Load cannot be applied: it is no finite number on face")) && !sv.error.contains(QLatin1String("not solved")),
+                 qPrintable(why(sv)));
         // An Electrostatic Force, as a file may have it: refused - let off
         // where it is disabled.
         Model force = model(gap, QString(), {});
