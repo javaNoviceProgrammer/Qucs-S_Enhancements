@@ -2916,7 +2916,17 @@ bool solveGroup(Step& st, const std::vector<int>& subset, const std::function<So
         *error = ranAwayWhy();
         return false;
     }
-    *error = tr("%1: the coupled physics did not converge in %2 iterations").arg(st.node.name()).arg(st.maxIterations);
+    // (Named: a step may have more than one group in turn.)
+    QStringList names;
+    for (int i : subset) {
+        detail::Problem& p = *st.problems[std::size_t(i)];
+        names << (p.node() ? p.node()->name() : p.field().tag);
+    }
+    const QString last = names.takeLast();
+    *error = tr("%1: the coupled physics did not converge in %2 iterations: %3")
+                 .arg(st.node.name())
+                 .arg(st.maxIterations)
+                 .arg(names.isEmpty() ? last : tr("%1 and %2").arg(names.join(QLatin1String(", ")), last));
     return false;
 }
 
