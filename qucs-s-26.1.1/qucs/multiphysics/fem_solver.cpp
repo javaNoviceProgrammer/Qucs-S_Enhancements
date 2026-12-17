@@ -11,6 +11,7 @@
  * (at your option) any later version.
  */
 #include "fem_solver.h"
+#include "fem3_solver.h"
 
 #include "fem_edge.h"
 #include "fem_materials.h"
@@ -2845,10 +2846,11 @@ bool coupled(const Step& st, const std::vector<int>& subset)
     return false;
 }
 
-/// Solves the problems \a subset of \a st, in turn till they agree. \a
-/// optionsOf gives each one's options; \a iterationsUsed how many rounds.
-bool solveTogether(Step& st, const std::vector<int>& subset, const std::function<SolveOptions(int)>& optionsOf, bool log, QString* error,
-                   int* iterationsUsed = nullptr)
+/// Solves the problems \a subset of \a st - a group no other of the step's
+/// feeds back into - in turn till they agree: once where none reads another.
+/// \a solved: each begun marked 1, solved at least once 2.
+bool solveGroup(Step& st, const std::vector<int>& subset, const std::function<SolveOptions(int)>& optionsOf, bool log, std::vector<char>& solved,
+                QString* error)
 {
     const bool loop = coupled(st, subset);
     const int iterations = loop ? st.maxIterations : 1;
@@ -2888,6 +2890,7 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
         for (int i : subset) {
             Field& f = st.s.fields()[std::size_t(st.which[std::size_t(i)])];
             const std::vector<double> before = f.values;
+            solved[std::size_t(i)] = std::max(solved[std::size_t(i)], char(1));
             if (!st.problems[std::size_t(i)]->solve(optionsOf(i), error)) {
                 // (Its own failing - a Newton's method stopped, a solution
                 // not finite - after the change grew: the runaway's.)
@@ -2895,6 +2898,7 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
                     *error = ranAwayWhy() + QStringLiteral(" (at iteration %1: %2)").arg(it + 1).arg(*error);
                 return false;
             }
+            solved[std::size_t(i)] = 2;
             double num = 0, den = 0;
             for (std::size_t k = 0; k < f.values.size() && k < before.size(); ++k) {
                 const double d = f.values[k] - before[k];
@@ -2903,7 +2907,6 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
             }
             change = std::max(change, den > 0 ? std::sqrt(num / den) : std::sqrt(num));
         }
-        if (iterationsUsed) *iterationsUsed = it + 1;
         if (!loop) return true;
         if (log) st.s.log << tr("%1, iteration %2: relative change %3").arg(st.node.name()).arg(it + 1).arg(change, 0, 'g', 3);
         if (change < st.tolerance && it > 0) return true;
@@ -2914,6 +2917,39 @@ bool solveTogether(Step& st, const std::vector<int>& subset, const std::function
         return false;
     }
     *error = tr("%1: the coupled physics did not converge in %2 iterations").arg(st.node.name()).arg(st.maxIterations);
+    return false;
+}
+
+/// Solves the problems \a subset of \a st in the order of what they read:
+/// each once after those it reads, those that read each other in turn till
+/// they agree (solveOrder3()). In turn all together, a flow nothing fed back
+/// into was solved again and again for the heat it carries - and stalled the
+/// third time. \a optionsOf gives each one's options; \a log the rounds
+/// said. With \a unsolved, what comes after physics solved but not agreed
+/// (or that stop later on) is solved all the same; one that fails the first
+/// time ends it, those not begun then named there.
+bool solveTogether(Step& st, const std::vector<int>& subset, const std::function<SolveOptions(int)>& optionsOf, bool log, QString* error,
+                   QStringList* unsolved = nullptr)
+{
+    std::vector<char> solved(st.problems.size(), 0);
+    QString said;
+    for (const std::vector<int>& group :
+         solveOrder3(subset, [&st](int i, int j) { return st.problems[std::size_t(i)]->reads(st.which[std::size_t(j)]); })) {
+        QString why;
+        if (solveGroup(st, group, optionsOf, log, solved, &why)) continue;
+        const bool goOn = unsolved && why.contains(QLatin1String("did not converge")) && !why.contains(QLatin1String("ran away"))
+            && std::all_of(group.begin(), group.end(), [&solved](int i) { return solved[std::size_t(i)] == 2; });
+        if (said.isEmpty() || !goOn) said = why;
+        if (!goOn) break;
+    }
+    if (said.isEmpty()) return true;
+    *error = said;
+    if (unsolved)
+        for (int i : subset)
+            if (solved[std::size_t(i)] == 0) {
+                detail::Problem& p = *st.problems[std::size_t(i)];
+                *unsolved << (p.node() ? p.node()->name() : p.field().tag);
+            }
     return false;
 }
 
@@ -2951,7 +2987,15 @@ bool stationaryStep(Solution& s, const Node& node, const std::function<bool(doub
         return false;
     }
     QString why;
-    if (!solveTogether(st, all, [&](int) { return st.options; }, true, &why)) {
+    QStringList unsolved;
+    if (!solveTogether(st, all, [&](int) { return st.options; }, true, &why, &unsolved)) {
+        // (One not converged is kept, with a warning - but not where others
+        // are then not solved at all: a heat after a turbulent flow was shown
+        // at its initial temperature, as a result.)
+        if (!unsolved.isEmpty() && why.contains(QLatin1String("did not converge"))) {
+            *error = tr("%1. Not solved after it: %2").arg(why, unsolved.join(QLatin1String(", ")));
+            return false;
+        }
         if (why.contains(QLatin1String("did not converge")) && !why.contains(QLatin1String("ran away"))) *warnings << why;
         else {
             *error = why;

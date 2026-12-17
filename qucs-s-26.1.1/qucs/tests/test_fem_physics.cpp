@@ -147,6 +147,7 @@ private slots:
     void losslessResonance();
     void electrostaticForce();
     void thermoelectric();
+    void solvedInTheOrderOfWhatTheyRead();
     void coupledRunaway();
     void solidInWater();
     void thickCylinder();
@@ -1754,6 +1755,57 @@ void TestFemPhysics::electrostaticForce()
         const QString said = QStringLiteral("travel %1, %2, %3 µm at 10, 20, 23.5 V").arg(v[1] * 1e6).arg(v[3] * 1e6).arg(v[7] * 1e6);
         QVERIFY2(std::abs(v[1] / 0.045e-6 - 1) < 0.02 && std::abs(v[3] / 0.23e-6 - 1) < 0.02 && std::abs(v[7] / 0.44e-6 - 1) < 0.02, qPrintable(said));
     }
+}
+
+void TestFemPhysics::solvedInTheOrderOfWhatTheyRead()
+{
+    // A solid that reads a heat's temperature, a heat made by a current, the
+    // current's conductivity the temperature's: the last two in turn till
+    // they agree, then the solid, once - listed first. The bar's ends at
+    // 300 K, Kohlrausch's: its hottest where V²/8 = ∫ k/σ dT = k/σ0
+    // (θ + a θ²/2) - its expansion ∫ α θ dx.
+    auto model = [](int rounds) {
+        return modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "bar", "size": ["10", "1"]}],
+            "materials": [{"label": "m", "k": "10[W/(m*K)]", "sigma": "1e6[S/m]/(1 + 0.004[1/K]*(T - 300[K]))", "E": "100[GPa]", "nu": "0",
+                           "alpha": "1e-5[1/K]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "features": [
+                {"type": "elastic", "default": true, "thermal": true, "T": "ht.T", "Tref": "300[K]", "selection": {"all": true}},
+                {"type": "roller", "selection": {"of": ["bar"], "side": "left"}},
+                {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}}]},
+              {"type": "heat", "tag": "ht", "features": [
+                {"type": "source", "Q0": "ec.Qrh", "selection": {"all": true}},
+                {"type": "temperature", "T0": "300[K]", "selection": {"of": ["bar"], "side": "left"}},
+                {"type": "temperature", "T0": "300[K]", "selection": {"of": ["bar"], "side": "right"}}]},
+              {"type": "currents", "tag": "ec", "features": [
+                {"type": "potential", "V0": "0.07[V]", "selection": {"of": ["bar"], "side": "left"}},
+                {"type": "ground", "selection": {"of": ["bar"], "side": "right"}}]}],
+            "mesh": {"size": "fine"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": %1}]}]})json").arg(rounds).toUtf8());
+    };
+    const double want = (-1 + std::sqrt(1 + 2 * 0.004 * 0.07 * 0.07 / 8 * 1e6 / 10)) / 0.004;
+    Run r = run(model(50));
+    QVERIFY2(r.error.isEmpty() && r.study.warnings.isEmpty(), qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
+    const double hottest = at(r, QStringLiteral("ht.T"), {5, 0.5}) - 300;
+    QVERIFY2(std::abs(hottest / want - 1) < 1e-3, qPrintable(QStringLiteral("%1 K, %2 K").arg(hottest).arg(want)));
+    auto stretch = [](const Run& r) {
+        double sum = 0;
+        for (int k = 0; k < 200; ++k) sum += at(r, QStringLiteral("ht.T - 300[K]"), {(k + 0.5) / 20, 0.5}) * 1e-5 * 10e-3 / 200;
+        return sum;
+    };
+    // (Its end's mean: the end itself bulges, as it is the colder.)
+    auto moved = [](const Run& r) {
+        double sum = 0;
+        for (int k = 0; k < 20; ++k) sum += at(r, QStringLiteral("solid.u"), {9.9999, (k + 0.5) / 20}) / 20;
+        return sum;
+    };
+    QVERIFY2(std::abs(moved(r) / stretch(r) - 1) < 1e-3, qPrintable(QStringLiteral("%1 m, %2 m").arg(moved(r)).arg(stretch(r))));
+    // Two rounds too few for them to agree: kept, with a warning, and the
+    // solid still solved - at the temperature they reached.
+    r = run(model(2));
+    QVERIFY2(r.error.isEmpty() && r.study.warnings.join(QLatin1Char('\n')).contains(QLatin1String("the coupled physics did not converge in 2 iterations")),
+             qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
+    QVERIFY2(moved(r) > 1e-7 && std::abs(moved(r) / stretch(r) - 1) < 1e-3, qPrintable(QStringLiteral("%1 m, %2 m").arg(moved(r)).arg(stretch(r))));
 }
 
 void TestFemPhysics::thermoelectric()
