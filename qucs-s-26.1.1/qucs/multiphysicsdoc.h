@@ -468,7 +468,8 @@ private:
     void optimizeAs(quint64 number, const QString& tag);
     void convergeAs(quint64 number, const QString& tag, const QJsonObject& settings, bool create);
     void cancelBuild();
-    void whenOver(const std::function<bool()>& over, int ms, std::function<void(bool ended)> then);
+    // \a last: told after those told as the model's state moves.
+    void whenOver(const std::function<bool()>& over, int ms, std::function<void(bool ended)> then, bool last = false);
     void launch(const std::shared_ptr<Job>& job, std::function<void(Job&)> work);
     void jobFinished();
     // In the background: the geometry (whole), or a flow's step's state.
