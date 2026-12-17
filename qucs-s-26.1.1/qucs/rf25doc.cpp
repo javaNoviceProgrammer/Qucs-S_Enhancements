@@ -2615,6 +2615,13 @@ void RF25Doc::solveWith(const SolveRequest& request)
     emit solvedChanged();
 }
 
+bool RF25Doc::solvingFullWave() const
+{
+    if (a_solveJob) return a_solveJob->fullWave;
+    // (Waiting for its mesh: set up as it begins.)
+    return a_solveWhenPrepared && (a_solveRequest.solver.isEmpty() ? studyIsFullWave() : a_solveRequest.solver == QLatin1String("full_wave"));
+}
+
 int RF25Doc::frequenciesSolved() const
 {
     return a_solveJob && a_solveJob->fullWave ? a_solveJob->done.load() : 0;

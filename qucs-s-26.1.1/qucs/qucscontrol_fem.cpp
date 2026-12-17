@@ -29,6 +29,7 @@
 #include "qucs.h"
 #include "rf25/rf25_model.h"
 #include "rf25doc.h"
+#include "simulationruns.h"
 
 #include <optional>
 #include <QColor>
@@ -2036,9 +2037,14 @@ void QucsControl::femBuild(const QJsonObject& args, const Done& given)
     if (!doc->building() && !doc->geometryStale()) return after(true);
     const bool others = doc->isBusy() || doc->buildAwaited();
     *begun = 1;
+    const quint64 theirs = doc->buildAskedBy();
     if (!others) runBegins(running(), doc);
     *work = doc->askGeometry();
+    // (Built with what others asked for, it is no job of this call's. Whose it
+    //  is: theirs, or this call's where nobody goes on asking for it - a solve
+    //  stopped, say. It was the user's, also of a model that Claude opened.)
     if (!others) runIs(running(), doc, *work);
+    else if (qucs_s::runs::Tracker* runs = a_app->runTracker()) runs->askedBy(doc, *work, theirs != 0 ? runs->askerOf(doc, theirs) : running().caller);
     doc->whenWorkEnds(*work, timeout * 1000, after);
 }
 

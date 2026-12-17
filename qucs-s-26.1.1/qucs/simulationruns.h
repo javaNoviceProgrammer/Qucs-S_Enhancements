@@ -80,6 +80,8 @@ class Tracker : public QObject
 public:
     /// Rebuilds and other short work are listed once they take this long.
     static constexpr int kListedPast = 2000;   // ms
+    /// (Other than that for a test: what it builds need not be that slow.)
+    void setListedPast(int ms) { a_listedPast = ms; }
     /// How often the documents are read.
     static constexpr int kPollEvery = 400;     // ms
     /// The tabs closed lately that are remembered.
@@ -156,6 +158,7 @@ public:
 
     /// Work \a number was asked of \a document by \a caller (0: the user).
     void askedBy(QObject* document, quint64 number, quint64 caller);
+    quint64 askerOf(QObject* document, quint64 number) const;
 
     /// Reads every document now (the timer does, every kPollEvery).
     void pollNow();
@@ -193,6 +196,7 @@ private:
     void endModelRun(Run& run, QucsDoc* doc);
     void outliveItsCall(Run& run);
     bool stopping(const Run& run) const;
+    bool buildGoesOn(const Run& run) const;
     void follow(QObject* document);
     void rememberJob(const Run& run);
     void trimParked();
@@ -214,6 +218,7 @@ private:
     QTimer* a_poll = nullptr;
     QTimer* a_soon = nullptr;
     bool a_quitting = false;
+    int a_listedPast = kListedPast;
 };
 
 } // namespace qucs_s::runs
