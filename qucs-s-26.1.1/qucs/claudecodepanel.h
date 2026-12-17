@@ -498,8 +498,8 @@ private:
     /// line under it, ready to write. Nothing sent.
     void quoteInComposer(const QString& text);
     qucs_s::math::Typeset typesetMath(const QString& tex, const QFont& font, bool display);
-    /// \a spans' math typeset where their marks are, after \a from.
-    void placeMath(QTextCursor& c, const QList<qucs_s::math::Span>& spans, int from);
+    /// \a spans' math typeset where their \a marks are, after \a from.
+    void placeMath(QTextCursor& c, const QList<qucs_s::math::Span>& spans, const qucs_s::math::MathMarks& marks, int from);
     void append(const Entry& e);
     /// A prompt's line, with where the conversation stands before it -
     /// and, when a prompt was being edited, the conversation taken back to

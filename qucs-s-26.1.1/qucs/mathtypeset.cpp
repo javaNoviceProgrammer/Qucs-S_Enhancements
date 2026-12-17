@@ -3178,6 +3178,56 @@ void outsideCode(const QString& md, bool htmlCode, const std::function<qsizetype
 
 } // namespace
 
+namespace {
+constexpr char16_t kMarkFirst = 0xE000, kMarkEnd = 0xF900;   // (the private use area)
+} // namespace
+
+int MathMarks::formulaOf(QChar c) const
+{
+    const char16_t u = c.unicode();
+    return u >= kMarkFirst && u < kMarkEnd && !index.empty() ? index[u - kMarkFirst] : -1;
+}
+
+MathMarks mathMarks(const QString& text, qsizetype count)
+{
+    MathMarks m;
+    if (count <= 0) return m;
+    std::vector<bool> used(kMarkEnd - kMarkFirst, false);
+    const auto use = [&used](char32_t c) {
+        if (c >= kMarkFirst && c < kMarkEnd) used[c - kMarkFirst] = true;
+    };
+    const qsizetype n = text.size();
+    for (qsizetype i = 0; i < n; ++i) {
+        const char16_t c = text.at(i).unicode();
+        use(c);
+        if (c != u'&' || i + 2 >= n || text.at(i + 1) != QLatin1Char('#')) continue;
+        // (Its digits alone: a few more than a reference has, no ';' asked
+        // for - one taken for a reference only leaves a mark unused.)
+        const bool hex = text.at(i + 2) == QLatin1Char('x') || text.at(i + 2) == QLatin1Char('X');
+        const auto digit = [hex](char16_t u) {
+            if (u >= u'0' && u <= u'9') return int(u - u'0');
+            if (hex && u >= u'a' && u <= u'f') return int(u - u'a') + 10;
+            if (hex && u >= u'A' && u <= u'F') return int(u - u'A') + 10;
+            return -1;
+        };
+        char32_t value = 0;
+        int digits = 0;
+        for (qsizetype k = i + (hex ? 3 : 2); k < n && digits < 8; ++k, ++digits) {
+            const int d = digit(text.at(k).unicode());
+            if (d < 0) break;
+            value = value * (hex ? 16 : 10) + char32_t(d);
+        }
+        if (digits > 0) use(value);
+    }
+    m.index.assign(kMarkEnd - kMarkFirst, -1);
+    for (char16_t c = kMarkFirst; c < kMarkEnd && m.marks.size() < count; ++c)
+        if (!used[c - kMarkFirst]) {
+            m.index[c - kMarkFirst] = int(m.marks.size());
+            m.marks += QChar(c);
+        }
+    return m;
+}
+
 QList<Span> findMath(const QString& markdown)
 {
     const QString md = validUtf16(markdown);   // (as long: the places are the same)

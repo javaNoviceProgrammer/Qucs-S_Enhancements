@@ -291,9 +291,6 @@ QSet<QString>& askedPrograms()
     return asked;
 }
 
-// Math in a reply is kept apart while the Markdown is read: a character
-// of the private use area stands for each formula.
-constexpr char16_t kMathMark = 0xE000;
 
 // A new block with \a format - the empty one the cursor is in, if it is.
 void startBlock(QTextCursor& c, const QTextBlockFormat& format)
@@ -436,10 +433,13 @@ QString itemLines(const QTextList* list, const QTextBlock& item, const QString& 
 // with " | " between its cells, the math as TeX between its $ signs.
 QString plainTextOf(const QString& markdown)
 {
-    const QList<qucs_s::math::Span> spans = qucs_s::math::findMath(markdown);
+    // (Each formula a mark the text has none of: math::mathMarks().)
+    QList<qucs_s::math::Span> spans = qucs_s::math::findMath(markdown);
+    const qucs_s::math::MathMarks marks = qucs_s::math::mathMarks(markdown, spans.size());
+    if (spans.size() > marks.marks.size()) spans.resize(marks.marks.size());
     QString md = markdown;
     for (qsizetype k = spans.size(); k-- > 0;)
-        md.replace(spans.at(k).start, spans.at(k).length, QString(QChar(char16_t(kMathMark + k))));
+        md.replace(spans.at(k).start, spans.at(k).length, QString(marks.marks.at(k)));
     QTextDocument doc;
     qucs_s::markdown::setMarkdown(&doc, md);
 
@@ -492,7 +492,7 @@ QString plainTextOf(const QString& markdown)
     QString result = out.join(QLatin1Char('\n'));
     for (qsizetype k = 0; k < spans.size(); ++k) {
         const QString dollars = spans.at(k).display ? QStringLiteral("$$") : QStringLiteral("$");
-        result.replace(QChar(char16_t(kMathMark + k)), dollars + spans.at(k).tex + dollars);
+        result.replace(marks.marks.at(k), dollars + spans.at(k).tex + dollars);
     }
     return result;
 }
@@ -3729,17 +3729,19 @@ void ClaudeCodePanel::renderEntry(QTextCursor& c, const Entry& e, bool& captione
         c.insertFrame(frame);
         // Its math typeset, as a reply's is - $\Delta x$, $$...$$, \(...\),
         // \[...\]; not in code, not money -; the rest as it was typed.
-        const QList<qucs_s::math::Span> spans = qucs_s::math::findMath(e.text);
+        QList<qucs_s::math::Span> spans = qucs_s::math::findMath(e.text);
+        const qucs_s::math::MathMarks marks = qucs_s::math::mathMarks(e.text, spans.size());
+        if (spans.size() > marks.marks.size()) spans.resize(marks.marks.size());
         QString typed = e.text;
         for (qsizetype k = spans.size(); k-- > 0;)
-            typed.replace(spans.at(k).start, spans.at(k).length, QString(QChar(char16_t(kMathMark + k))));
+            typed.replace(spans.at(k).start, spans.at(k).length, QString(marks.marks.at(k)));
         const int from = c.position();
         const QStringList lines = typed.split(QLatin1Char('\n'));
         for (int i = 0; i < lines.size(); ++i) {
             if (i > 0) c.insertBlock();
             c.insertText(lines.at(i), plain);
         }
-        placeMath(c, spans, from);
+        placeMath(c, spans, marks, from);
         // Its images, small (fitted to the line, never bigger than they
         // are) - the file's name where it is gone.
         if (!e.images.isEmpty()) {
@@ -4145,11 +4147,14 @@ void ClaudeCodePanel::renderMarkdown(QTextCursor& c, const QString& text, bool o
     // The math out of the way of the Markdown: a mark for each formula.
     // Display math that stands on lines of its own is a paragraph of its
     // own (indented as it was, in the list item it may be in).
-    const QList<qucs_s::math::Span> spans = qucs_s::math::findMath(text);
+    // (Each formula a mark the text has none of: math::mathMarks().)
+    QList<qucs_s::math::Span> spans = qucs_s::math::findMath(text);
+    const qucs_s::math::MathMarks marks = qucs_s::math::mathMarks(text, spans.size());
+    if (spans.size() > marks.marks.size()) spans.resize(marks.marks.size());
     QString md = text;
     for (qsizetype k = spans.size(); k-- > 0;) {
         const qucs_s::math::Span& sp = spans.at(k);
-        const QString mark(QChar(char16_t(kMathMark + k)));
+        const QString mark(marks.marks.at(k));
         QString put = mark;
         if (sp.display) {
             const qsizetype lineStart = sp.start == 0 ? 0 : md.lastIndexOf(QLatin1Char('\n'), sp.start - 1) + 1;
@@ -4215,10 +4220,10 @@ void ClaudeCodePanel::renderMarkdown(QTextCursor& c, const QString& text, bool o
         }
         if (b == c.block()) break;
     }
-    placeMath(c, spans, from);
+    placeMath(c, spans, marks, from);
 }
 
-void ClaudeCodePanel::placeMath(QTextCursor& c, const QList<qucs_s::math::Span>& spans, int from)
+void ClaudeCodePanel::placeMath(QTextCursor& c, const QList<qucs_s::math::Span>& spans, const qucs_s::math::MathMarks& marks, int from)
 {
     // The math, typeset where its marks are, in the size of the text
     // around it (a heading's is bigger); its TeX in the tool tip. Display
@@ -4231,7 +4236,7 @@ void ClaudeCodePanel::placeMath(QTextCursor& c, const QList<qucs_s::math::Span>&
     for (QTextBlock b = target->findBlock(from); b.isValid() && b.position() <= c.position(); b = b.next()) {
         const QString text = b.text();
         for (qsizetype i = std::max(0, from - b.position()); i < text.size(); ++i) {
-            const qsizetype k = qsizetype(text.at(i).unicode()) - kMathMark;
+            const int k = marks.formulaOf(text.at(i));
             if (k >= 0 && k < spans.size() && markAt[size_t(k)] < 0) markAt[size_t(k)] = b.position() + int(i);
         }
     }
