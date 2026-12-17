@@ -1373,6 +1373,12 @@ QList<NodeKind> makeKinds()
                  QStringLiteral("2"),
                  tr("Linear elements lock where a thin part bends - too stiff: a bridge 1 µm thick on elements of 0.5 µm moved 40 % "
                     "short of the quadratic ones' (5 % on elements a quarter that size)")),
+          inSpaces(choice(QStringLiteral("time"), tr("In time"), {QStringLiteral("static"), QStringLiteral("dynamic")},
+                          {tr("Quasi-static: at rest at each time"), tr("Dynamic: its inertia, ρ ∂²u/∂t²")}, QStringLiteral("static"),
+                          tr("In a Time Dependent step: at rest at each time under its loads then (a thermal stress), or moving - "
+                             "M ü + (αdM M + βdK K) u̇ + K u = F, from rest at its first time, its velocity solid.ut, solid.vt "
+                             "and kinetic energy solid.Wk; its density needed, a loss factor η left out")),
+                   Spaces::TwoD),
           inSpaces(flag(QStringLiteral("large"), tr("Large deformation"), false,
                         tr("Geometric nonlinearity: the Green-Lagrange strain, Saint Venant-Kirchhoff's stress of it, by Newton's "
                            "method in load steps - large rotations and stretches (its loads dead: the body at rest's area and "
@@ -1393,7 +1399,7 @@ QList<NodeKind> makeKinds()
          tr("The displacement (u, v) of a linear elastic solid: -∇·σ = f, σ = D (ε - ε0), ε0 a thermal strain. In the plane, "
             "in plane strain or plane stress; about an axis, axisymmetric (the component's space); in 3D (u, v, w) on prisms, "
             "order 2 for bending (a linear prism locks). Its natural frequencies in an Eigenfrequency step, its response in a "
-            "Frequency Domain step - its density ρ its mass.")});
+            "Frequency Domain step - its density ρ its mass; in the plane its motion in time too (In time: Dynamic).")});
     add({QStringLiteral("solid/elastic"), tr("Linear Elastic Material"), QStringLiteral("solid"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(choice(QStringLiteral("anisotropy"), tr("Anisotropy"), {QStringLiteral("isotropic"), QStringLiteral("anisotropic")},
@@ -1540,7 +1546,8 @@ QList<NodeKind> makeKinds()
           shownIf(expr(QStringLiteral("alphadM"), tr("Mass damping αdM"), QStringLiteral("1/s"), QStringLiteral("0[1/s]")), QStringLiteral("kind=rayleigh")),
           shownIf(expr(QStringLiteral("betadK"), tr("Stiffness damping βdK"), QStringLiteral("s"), QStringLiteral("0[s]")), QStringLiteral("kind=rayleigh"))},
          {}, {}, false, false, QStringLiteral("dmp"),
-         tr("A solid's damping in a Frequency Domain step: (K (1 + jη) + jω (αdM M + βdK K) - ω² M) u = F. At rest and in its "
+         tr("A solid's damping in a Frequency Domain step: (K (1 + jη) + jω (αdM M + βdK K) - ω² M) u = F; in time, its "
+            "inertia taken, Rayleigh's (αdM M + βdK K) u̇ (a loss factor is the frequency domain's). At rest and in its "
             "eigenfrequencies it does nothing.")});
 
     // Pressure acoustics.
@@ -4144,7 +4151,8 @@ QList<NodeKind> makeKinds()
                 "semiconductors' carriers with ∂n/∂t and ∂p/∂t - a contact's current with its displacement current, contacts' "
                 "voltages and Optical Generation's power of t (switching, a diode's reverse recovery, a photodiode's pulse "
                 "response) -, PDEs with their mass, magnetic fields' eddy currents σ ∂A/∂t and coils' dΦ/dt (a B-H curve by "
-                "Newton's method); the other physics at rest at each step. Kept at the output times.")});
+                "Newton's method), a solid's motion where its In time is Dynamic; the other physics at rest at each step. Kept at "
+                "the output times.")});
         add({QStringLiteral("frequency"), tr("Frequency Domain"), QStringLiteral("step"), QStringLiteral("frequency"), Level::None,
              {physics,
               text(QStringLiteral("frequencies"), tr("Frequencies"), QStringLiteral("logspace(1[kHz], 1[GHz], 31)"),

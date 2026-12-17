@@ -9,7 +9,8 @@
  *                        and a rod about its axis, prestressed - a beam
  *                        pulled, pushed and buckled, a rod stretched, a
  *                        ring under pressure; a bar's harmonic response,
- *                        damped three ways),
+ *                        damped three ways; the bar in time, let go and
+ *                        driven, damped by mass and by stiffness),
  *                        a spherical capacitor about its axis, sweeps that
  *                        mesh again or not, cut lines, DXF and SVG drawings
  *
@@ -141,6 +142,7 @@ private slots:
     void solidHarmonic();
     void solidResonance();
     void solidMassNeeded();
+    void solidInTime();
     void acousticDuct();
     void pulsatingSphere();
     void pulsatingCylinder();
@@ -2281,6 +2283,187 @@ void TestFemPhysics::coupledRunaway()
     // A solve failing after two rounds grown.
     QVERIFY(ranAway({1, 0.01, 0.05, 0.1}, 1e-6, true));
     QVERIFY(!ranAway({1, 0.01, 0.015, 0.05}, 1e-6, true));
+}
+
+void TestFemPhysics::solidInTime()
+{
+    // The bar of solidHarmonic (steel, 100 x 5 mm, ν 0: a rod), its inertia
+    // in time. Held at rest under 100 N at its end and let go at t = 0: its
+    // end's displacement a triangle wave, U0 (1 - c t/L) to t = 2L/c (c =
+    // √(E/ρ), U0 = F L/(E A)) - its energy all kinetic at L/c, the implicit
+    // midpoint rule keeping W + Wk. With a mass damping αdM every mode loses
+    // its energy as exp(-αdM t): after a period 4L/c, its energy that of
+    // the start. Driven by F0 sin ωt with a stiffness damping βdK, once the
+    // start has died away, the frequency domain's response; at rest at each
+    // time where its inertia is not taken; without a density, refused.
+    using cd = std::complex<double>;
+    const double E = 200e9, rho = 7850, L = 0.1, A = 0.005 * 0.001, F0 = 100;
+    const double c = std::sqrt(E / rho), U0 = F0 * L / (E * A), T = 4 * L / c;
+    auto bar = [](const QString& load, const QString& extra, const QString& step, const QString& time = QStringLiteral("dynamic"),
+                  const QString& density = QStringLiteral(R"x(, "rho": "7850[kg/m^3]")x")) {
+        return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+            {"type": "rectangle", "name": "bar", "size": ["100", "5"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0"%5, "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "time": "%4", "features": [
+              {"type": "roller", "selection": {"of": ["bar"], "side": "left"}},
+              {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}},
+              {"type": "load", "Fx": "%1/(5[mm]*1[mm])", "selection": {"of": ["bar"], "side": "right"}}%2]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "1"}]}}],
+          "studies": [{"type": "study", "steps": [%3]}]})json")
+            .arg(load, extra, step, time, density)
+            .toUtf8();
+    };
+    const QString let = QStringLiteral("if(t > 0[s], 0[N], 100[N])");
+    auto times = [&](std::initializer_list<double> fractions) {
+        QStringList out;
+        for (double f : fractions) out << QStringLiteral("%1[s]").arg(f * T, 0, 'g', 17);
+        return out.join(QLatin1String(", "));
+    };
+    // Let go, by the implicit midpoint rule: no damping of its own.
+    {
+        const Run r = run(modelOf(bar(let, QString(), QStringLiteral(R"x({"type": "transient", "times": "%1", "method": "midpoint", "stepping": "fixed",
+            "dt": "%2[s]"})x").arg(times({0, 0.125, 0.25, 0.375, 0.625, 1})).arg(T / 1600, 0, 'g', 17))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QCOMPARE(s.snapshotCount(), 6);
+        s.select(0);
+        const double W0 = global(r, QStringLiteral("solid.W"));
+        QVERIFY2(std::abs(at(r, QStringLiteral("solid.u"), {100, 2.5}) / U0 - 1) < 1e-3, qPrintable(QString::number(at(r, QStringLiteral("solid.u"), {100, 2.5}))));
+        QVERIFY(std::abs(W0 / (0.5 * F0 * U0) - 1) < 1e-3);
+        QCOMPARE(global(r, QStringLiteral("solid.Wk")), 0.0);
+        double worst = 0, drift = 0;
+        for (int k = 1; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            const double tau = s.snapshotTime(k) / T;   // in periods
+            const double phase = 4 * tau - 4 * std::floor(tau);   // in L/c, 0 to 4
+            const double exact = phase <= 2 ? 1 - phase : phase - 3;
+            const double u = at(r, QStringLiteral("solid.u"), {100, 2.5}) / U0;
+            const double W = global(r, QStringLiteral("solid.W")), Wk = global(r, QStringLiteral("solid.Wk"));
+            qInfo("let go: t = %.3f T, end %.4f U0 (exactly %.4f), W %.4f Wk %.4f of W0", tau, u, exact, W / W0, Wk / W0);
+            worst = std::max(worst, std::abs(u - exact));
+            drift = std::max(drift, std::abs((W + Wk) / W0 - 1));
+            if (std::abs(tau - 0.25) < 1e-9) QVERIFY2(Wk / W0 > 0.97, qPrintable(QString::number(Wk / W0)));
+            // Where it is held: -F0 till the wave let go comes back at L/c,
+            // then +F0 to 3L/c.
+            if (std::abs(tau - 0.125) < 1e-9 || std::abs(tau - 0.375) < 1e-9) {
+                const double R = global(r, QStringLiteral("solid.Rx")), expected = tau < 0.25 ? -F0 : F0;
+                qInfo("let go: t = %.3f T, the reaction %.3f N (exactly %.0f N)", tau, R, expected);
+                QVERIFY2(std::abs(R - expected) < 0.03 * F0, qPrintable(QString::number(R)));
+            }
+        }
+        qInfo("let go: the end within %.2e of U0 of the triangle wave, W + Wk within %.2e of W0", worst, drift);
+        QVERIFY2(worst < 0.02, qPrintable(QString::number(worst)));
+        QVERIFY2(drift < 1e-6, qPrintable(QString::number(drift)));
+    }
+    // A mass damping: its energy after a period exp(-αdM T) of the start's.
+    {
+        const double alpha = 2000;
+        const Run r = run(modelOf(bar(let, QStringLiteral(R"x(, {"type": "damping", "kind": "rayleigh", "alphadM": "2000[1/s]", "selection": {"all": true}})x"),
+                                      QStringLiteral(R"x({"type": "transient", "times": "%1", "method": "midpoint", "stepping": "fixed", "dt": "%2[s]"})x")
+                                          .arg(times({0, 1}))
+                                          .arg(T / 1600, 0, 'g', 17))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QCOMPARE(s.snapshotCount(), 2);
+        s.select(0);
+        const double E0 = global(r, QStringLiteral("solid.W")) + global(r, QStringLiteral("solid.Wk"));
+        s.select(1);
+        const double E1 = global(r, QStringLiteral("solid.W")) + global(r, QStringLiteral("solid.Wk"));
+        qInfo("mass damping: energy after a period %.5f of the start's, exp(-αdM T) %.5f", E1 / E0, std::exp(-alpha * T));
+        QVERIFY2(std::abs(E1 / E0 - std::exp(-alpha * T)) < 2e-3, qPrintable(QString::number(E1 / E0)));
+    }
+    // Driven at 5 kHz with a stiffness damping: as in the frequency domain.
+    {
+        const QString damping = QStringLiteral(R"x(, {"type": "damping", "kind": "rayleigh", "betadK": "1e-5[s]", "selection": {"all": true}})x");
+        const Run f = run(modelOf(bar(QStringLiteral("100[N]"), damping, QStringLiteral(R"x({"type": "frequency", "frequencies": "5[kHz]"})x"))));
+        QVERIFY2(f.error.isEmpty(), qPrintable(f.error));
+        const cd x(at(f, QStringLiteral("solid.u"), {100, 2.5}), at(f, QStringLiteral("solid.u_im"), {100, 2.5}));
+        const Run t = run(modelOf(bar(QStringLiteral("100[N]*sin(2*pi*5[kHz]*t)"), damping,
+                                      QStringLiteral(R"x({"type": "transient", "times": "range(0, 20[us], 0.5[ms])", "stepping": "fixed", "dt": "0.5[us]"})x"))));
+        QVERIFY2(t.error.isEmpty(), qPrintable(t.error));
+        Solution& s = *t.solution;
+        QCOMPARE(s.snapshotCount(), 26);
+        double worst = 0;
+        for (int k = 15; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            const double tt = s.snapshotTime(k), w = 2 * M_PI * 5e3;
+            worst = std::max(worst, std::abs(at(t, QStringLiteral("solid.u"), {100, 2.5}) - (x.real() * std::sin(w * tt) + x.imag() * std::cos(w * tt))) / std::abs(x));
+        }
+        qInfo("stiffness damping at 5 kHz: in time within %.2e of the amplitude %.4e m", worst, std::abs(x));
+        QVERIFY2(worst < 5e-3, qPrintable(QString::number(worst)));
+        // (Driven by a body load of t the same: its loads of each time.)
+        const QString body = damping + QStringLiteral(R"x(, {"type": "bodyload", "fx": "%1[N/m^3]", "fy": "0[N/m^3]", "selection": {"all": true}})x");
+        const Run fb = run(modelOf(bar(QStringLiteral("0[N]"), body.arg(QStringLiteral("2e8")), QStringLiteral(R"x({"type": "frequency", "frequencies": "5[kHz]"})x"))));
+        QVERIFY2(fb.error.isEmpty(), qPrintable(fb.error));
+        const cd xb(at(fb, QStringLiteral("solid.u"), {100, 2.5}), at(fb, QStringLiteral("solid.u_im"), {100, 2.5}));
+        const Run tb = run(modelOf(bar(QStringLiteral("0[N]"), body.arg(QStringLiteral("2e8*sin(2*pi*5[kHz]*t)")),
+                                       QStringLiteral(R"x({"type": "transient", "times": "range(0, 20[us], 0.5[ms])", "stepping": "fixed", "dt": "0.5[us]"})x"))));
+        QVERIFY2(tb.error.isEmpty(), qPrintable(tb.error));
+        double worstBody = 0;
+        for (int k = 15; k < tb.solution->snapshotCount(); ++k) {
+            tb.solution->select(k);
+            const double tt = tb.solution->snapshotTime(k), w = 2 * M_PI * 5e3;
+            worstBody = std::max(worstBody, std::abs(at(tb, QStringLiteral("solid.u"), {100, 2.5}) - (xb.real() * std::sin(w * tt) + xb.imag() * std::cos(w * tt))) / std::abs(xb));
+        }
+        qInfo("a body load of t at 5 kHz: in time within %.2e of the amplitude %.4e m", worstBody, std::abs(xb));
+        QVERIFY2(worstBody < 5e-3, qPrintable(QString::number(worstBody)));
+        // Its velocity there the displacement's rate: ω times it, a quarter
+        // period on.
+        s.select(25);
+        const double tt = s.snapshotTime(25), w = 2 * M_PI * 5e3;
+        const double rate = w * (x.real() * std::cos(w * tt) - x.imag() * std::sin(w * tt));
+        QVERIFY2(std::abs(at(t, QStringLiteral("solid.ut"), {100, 2.5}) - rate) < 1e-2 * w * std::abs(x),
+                 qPrintable(QStringLiteral("%1 against %2").arg(at(t, QStringLiteral("solid.ut"), {100, 2.5})).arg(rate)));
+    }
+    // Its held end moved, u0 = U (1 - cos ωt) at 200 Hz, a mass damping
+    // αdM (4000/s) taking the start's ringing away: the support's force
+    // -E A k tan(kL) û0 of the drive's phasor û0 = -U, k² = (ω² - jωαdM)/c²
+    // - the bar's inertia and damping, its held row's share (half an
+    // element's mass) in it too.
+    {
+        const QByteArray json = R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm", "thickness": "1[mm]", "geometry": [
+            {"type": "rectangle", "name": "bar", "size": ["100", "5"]}],
+            "materials": [{"label": "steel", "E": "200[GPa]", "nu": "0", "rho": "7850[kg/m^3]", "selection": {"all": true}}],
+            "physics": [{"type": "solid", "tag": "solid", "model": "planestress", "time": "dynamic", "features": [
+              {"type": "displacement", "x": true, "y": false, "u0": "10[um]*(1 - cos(2*pi*200[Hz]*t))", "selection": {"of": ["bar"], "side": "left"}},
+              {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}},
+              {"type": "damping", "kind": "rayleigh", "alphadM": "4000[1/s]", "selection": {"all": true}}]}],
+            "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"all": true}, "hmax": "1"}]}}],
+          "studies": [{"type": "study", "steps": [{"type": "transient", "times": "range(0, 1.25[ms], 5[ms])", "stepping": "fixed", "dt": "5[us]"}]}]})json";
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QCOMPARE(s.snapshotCount(), 5);
+        const double w = 2 * M_PI * 200;
+        const cd k = std::sqrt(cd(w * w, -w * 4000)) / c, phasor = -E * A * k * std::tan(k * L) * cd(-10e-6, 0);
+        const double amplitude = std::abs(phasor);
+        double worst = 0;
+        for (int i = 3; i < s.snapshotCount(); ++i) {
+            s.select(i);
+            const double R = global(r, QStringLiteral("solid.Rx")), expected = (phasor * std::exp(cd(0, w * s.snapshotTime(i)))).real();
+            qInfo("held end moved: t = %.2f ms, the reaction %.6f N (exactly %.6f N)", s.snapshotTime(i) * 1e3, R, expected);
+            worst = std::max(worst, std::abs(R - expected) / amplitude);
+        }
+        // (Within 2e-5 of it; without the held row's inertia 9e-4 off.)
+        QVERIFY2(worst < 2e-4, qPrintable(QString::number(worst)));
+    }
+    // Its inertia not taken: at rest at each time, let go at once.
+    {
+        const Run r = run(modelOf(bar(let, QString(), QStringLiteral(R"x({"type": "transient", "times": "0, 1[us]"})x"), QStringLiteral("static"))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        r.solution->select(1);
+        QVERIFY(std::abs(at(r, QStringLiteral("solid.u"), {100, 2.5})) < 1e-12 * U0);
+        QVERIFY(!r.solution->global(QStringLiteral("solid.Wk")).has_value());
+        const Run none = run(modelOf(bar(let, QString(), QStringLiteral(R"x({"type": "transient", "times": "0, 1[us]"})x"), QStringLiteral("dynamic"),
+                                         QString())));
+        QVERIFY2(none.error.contains(QLatin1String("no density rho")) && none.error.contains(QLatin1String("inertia")), qPrintable(none.error));
+        // A loss factor: the frequency domain's, said to be left out.
+        const Run loss = run(modelOf(bar(let, QStringLiteral(R"x(, {"type": "damping", "kind": "loss", "eta": "0.02", "selection": {"all": true}})x"),
+                                         QStringLiteral(R"x({"type": "transient", "times": "0, 1[us]"})x"))));
+        QVERIFY2(loss.error.isEmpty(), qPrintable(loss.error));
+        QVERIFY2(!loss.solution->log.filter(QStringLiteral("loss factor η is the frequency domain's - left out in time")).isEmpty(),
+                 qPrintable(loss.solution->log.join(QLatin1Char('\n'))));
+    }
 }
 
 void TestFemPhysics::solidMassNeeded()
