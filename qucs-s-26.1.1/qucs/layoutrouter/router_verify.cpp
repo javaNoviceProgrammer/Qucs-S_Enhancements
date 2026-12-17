@@ -905,27 +905,39 @@ Poly roomOf(const Slot& s, Coord notch, Coord width, bool* corners)
 // the metal, so that the cut, rounded along a 45° edge, is not a unit outside
 // it. (A part off the slot that is as wide as the line with the rest of the
 // room and the metal round it - a corner a fill before cut off - stays.)
-std::vector<Poly> roomFacing(const Poly& room, const Paths& metal, const Poly& between, Coord width)
+// Left whole, its part outside the metal is \a outside; cut, that is empty.
+std::vector<Poly> roomFacing(const Poly& room, const Paths& metal, const Poly& between, Coord width, Paths* outside)
 {
     if (room.empty()) return {};
+    {
+        ClipperLib::Clipper c;
+        c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
+        c.AddPaths(metal, ClipperLib::ptClip, true);
+        c.Execute(ClipperLib::ctDifference, *outside, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+    }
     Paths across;
-    for (const Path& q : outsidePart(room, metal)) {
-        if (ClipperLib::Area(q) <= 0) continue;
+    for (const Path& q : *outside) {
+        if (ClipperLib::Area(q) <= 1) continue;   // (as outsidePart leaves them)
         const Poly piece = polyOfPath(q);
         if (boundsOf(piece).meets(boundsOf(between).grown(1)) && polyDistance(piece, between) <= 1) continue;
         // (narrow as the room would be laid, with the metal near it: not all
-        // within the opening of the two)
+        // within the opening of the two - none of it when it is so alone)
+        const auto uncovered = [&](const Paths& with) {
+            double covered = 0;
+            for (const Poly& part : wideParts(with, width, Paths{q})) covered += std::abs(double(area2(part))) / 2;
+            return std::abs(ClipperLib::Area(q)) - covered > double(width);
+        };
+        if (!uncovered(Paths{q})) continue;
         Paths near;
         ClipperLib::Clipper c;
         c.AddPaths(metal, ClipperLib::ptSubject, true);
         c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
         c.AddPath(pathOf(polyOf(boundsOf(piece).grown(2 * width + 4))), ClipperLib::ptClip, true);
         c.Execute(ClipperLib::ctIntersection, near, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
-        double covered = 0;
-        for (const Poly& part : wideParts(near, width, Paths{q})) covered += std::abs(double(area2(part))) / 2;
-        if (std::abs(ClipperLib::Area(q)) - covered > double(width)) across.push_back(q);
+        if (uncovered(near)) across.push_back(q);
     }
     if (across.empty()) return {room};
+    outside->clear();
     Paths grown;
     ClipperLib::ClipperOffset o;
     o.AddPaths(across, ClipperLib::jtMiter, ClipperLib::etClosedPolygon);
@@ -1225,15 +1237,19 @@ void fillNotches(const Problem& p, Result* result)
                 const NetMetal metal = metalOf(p, m, n, l, own, r.fills, notch);
                 std::vector<Poly> fills;
                 std::vector<Poly> rooms;
-                const auto fits = [&](const Poly& room) {
+                const auto fits = [&](const Poly& room, const Paths* outside = nullptr) {
                     if (std::find(tried.begin(), tried.end(), room) != tried.end()) return false;
                     tried.push_back(room);
                     // (what of it is new, if any, clear of the others)
                     Paths pieces;
-                    ClipperLib::Clipper c;
-                    c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
-                    c.AddPaths(metal.outlines, ClipperLib::ptClip, true);
-                    c.Execute(ClipperLib::ctDifference, pieces, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+                    if (outside && !outside->empty())
+                        pieces = *outside;
+                    else {
+                        ClipperLib::Clipper c;
+                        c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
+                        c.AddPaths(metal.outlines, ClipperLib::ptClip, true);
+                        c.Execute(ClipperLib::ctDifference, pieces, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+                    }
                     // (wide or not with the whole of it, and what this round
                     // fills already)
                     Paths with = metal.outlines;
@@ -1252,8 +1268,13 @@ void fillNotches(const Problem& p, Result* result)
                     if (!rooms.empty()) break;
                     for (const Slot& s : found) {
                         bool corners = false;
-                        for (const Poly& room : roomFacing(roomOf(s, notch, width, &corners), metal.outlines, s.between, width))
-                            if (corners == cornersToo && fits(room)) rooms.push_back(room);
+                        const Poly room = roomOf(s, notch, width, &corners);
+                        if (room.empty() || corners != cornersToo) continue;
+                        // (the room's part outside the metal, found once)
+                        Paths outside;
+                        const std::vector<Poly> pieces = roomFacing(room, metal.outlines, s.between, width, &outside);
+                        for (const Poly& piece : pieces)
+                            if (fits(piece, &outside)) rooms.push_back(piece);
                     }
                 }
                 // Not ended by now: each fill makes the next slot, a strip at
