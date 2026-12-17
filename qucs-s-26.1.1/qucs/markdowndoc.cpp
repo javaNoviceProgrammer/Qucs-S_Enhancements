@@ -857,6 +857,21 @@ void SmoothImages::drawObject(QPainter* painter, const QRectF& rect, QTextDocume
     painter->drawImage(QPointF((target.left() - t.dx()) / t.m11(), (target.top() - t.dy()) / t.m22()), drawn);
 }
 
+QString headingText(const QTextBlock& heading)
+{
+    QString text;
+    for (QTextBlock::iterator it = heading.begin(); !it.atEnd(); ++it) {
+        const QTextFragment f = it.fragment();
+        if (!f.isValid()) continue;
+        const QTextCharFormat cf = f.charFormat();
+        // (A formula a character: the same one twice in a row is one
+        // fragment of two.)
+        if (cf.objectType() == qucs_s::math::MathObject::Type) text += cf.stringProperty(qucs_s::math::MathObject::TexProperty).repeated(f.length());
+        else text += f.text();
+    }
+    return text;
+}
+
 QString anchorOf(const QString& heading)
 {
     QString anchor;
@@ -1307,7 +1322,7 @@ void MarkdownDoc::followLink(const QUrl& url)
         QHash<QString, int> seen;
         for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
             if (b.blockFormat().headingLevel() <= 0) continue;
-            const QString own = qucs_s::markdown::anchorOf(b.text());
+            const QString own = qucs_s::markdown::anchorOf(qucs_s::markdown::headingText(b));
             const int before = seen[own]++;
             if ((before > 0 ? own + QLatin1Char('-') + QString::number(before) : own) == anchor) {
                 a_preview->verticalScrollBar()->setValue(int(doc->documentLayout()->blockBoundingRect(b).top()));

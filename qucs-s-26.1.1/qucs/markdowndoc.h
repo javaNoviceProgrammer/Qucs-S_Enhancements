@@ -35,6 +35,7 @@ class QButtonGroup;
 class QFileSystemWatcher;
 class QMimeData;
 class QScrollBar;
+class QTextBlock;
 class QTextBrowser;
 class QTextDocument;
 class QTimer;
@@ -66,6 +67,9 @@ void render(QTextDocument* document, const QString& markdown, const QFont& font,
 
 /// The anchor GitHub gives a heading: "Getting Started!" -> "getting-started".
 QString anchorOf(const QString& heading);
+/// \a heading's text as GitHub makes its anchor of it: its math as the
+/// TeX it was written in ("Gain $A$" -> "gain-a").
+QString headingText(const QTextBlock& heading);
 
 /// \a document's images no wider than the room their paragraph has when
 /// the document is \a width wide (its margins and the paragraph's indent

@@ -2414,6 +2414,7 @@ QTextCharFormat MathObject::format(const Typeset& math, const QFont& font, const
     f.setObjectType(Type);
     f.setProperty(ImageProperty, image);
     f.setProperty(SizeProperty, QSizeF(math.width, height));
+    f.setProperty(TexProperty, tex);
     f.setVerticalAlignment(QTextCharFormat::AlignBaseline);
     f.setFont(place);   // (its descent places it)
     // (An environment LaTeX numbers: said that it is not, as on GitHub.)
@@ -4093,6 +4094,42 @@ void blocksApart(QTextDocument* document)
     }
 }
 
+// \a md with each empty anchor outside code (<a name="x"></a>, <a
+// id="x"></a>: GitHub's way to name a place) given a character to hold
+// its name, a zero-width space: Qt's importer keeps an anchor's name on
+// its text alone, and a link to one with none went nowhere.
+QString anchorsHeld(const QString& markdown)
+{
+    // (Its tag within the next '<': looked over to its end at each, a text
+    // of "<a x" and no '>' took the square of its length. Its UTF-16 made
+    // valid once, not at each match - by PCRE, the whole text each time.)
+    static const QRegularExpression empty(QStringLiteral("(<a\\b(?=[^<>]*\\b(?:name|id)\\s*=)[^<>]*>)\\s*</a\\s*>"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    const QString md = math::validUtf16(markdown);   // (as long: the places are the same)
+    std::vector<qsizetype> at;   // where a space goes
+    // (Within <code> and <pre> too: Qt reads what is in them as HTML. And
+    // walked so, linear: past their tags to a '>' - none, the text's end.)
+    math::outsideCode(md, false, [&](qsizetype i, bool) -> qsizetype {
+        if (md.at(i) != QLatin1Char('<')) return -1;
+        const QRegularExpressionMatch m = empty.match(md, i, QRegularExpression::NormalMatch,
+                                                      QRegularExpression::AnchorAtOffsetMatchOption | QRegularExpression::DontCheckSubjectStringMatchOption);
+        if (!m.hasMatch()) return -1;
+        at.push_back(m.capturedEnd(1));
+        return m.capturedEnd(0);
+    });
+    if (at.empty()) return md;
+    QString out;
+    out.reserve(md.size() + qsizetype(at.size()));
+    qsizetype done = 0;
+    for (const qsizetype k : at) {
+        out += QStringView(md).mid(done, k - done);
+        out += QChar(0x200B);
+        done = k;
+    }
+    out += QStringView(md).mid(done);
+    return out;
+}
+
 } // namespace
 
 void setMarkdown(QTextDocument* document, const QString& markdown)
@@ -4100,7 +4137,7 @@ void setMarkdown(QTextDocument* document, const QString& markdown)
     // (The marks are its own: noncharacters in the text are taken out.)
     QString md = markdown;
     for (const char16_t mark : {kBlockMark, kInnerBlockMark, kInnerBlockEnd}) md.remove(QChar(mark));
-    document->setMarkdown(htmlBlocksMarked(htmlBalanced(tablesApart(md))), QTextDocument::MarkdownDialectGitHub);
+    document->setMarkdown(htmlBlocksMarked(htmlBalanced(tablesApart(anchorsHeld(md)))), QTextDocument::MarkdownDialectGitHub);
     blocksApart(document);
 }
 

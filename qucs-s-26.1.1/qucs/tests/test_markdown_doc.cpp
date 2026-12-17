@@ -2149,8 +2149,10 @@ private slots:
         QCOMPARE(qucs_s::math::typeset("\\frac{a}{b}", font, Qt::black, false, 2.0).image.devicePixelRatio(), 2.0);
     }
 
-    // A heading's anchor met again is GitHub's with "-1" to it; an anchor
-    // the HTML names is gone to.
+    // A heading's anchor met again is GitHub's with "-1" to it, one with
+    // math GitHub's of its TeX ("Gain $A$": gain-a); an anchor the HTML
+    // names is gone to, an empty one too (<a name="x"></a>: Qt kept no
+    // name with no text).
     void anchorsMetAgainAndNamed()
     {
         QByteArray t = "# Top\n\n";
@@ -2163,6 +2165,14 @@ private slots:
         t += "## Notes\n\nsecond\n\n";
         filler("Again ");
         t += "<a name=\"near\">The named place</a> and <span id=\"spanned\">a span</span>\n\n";
+        filler("Then ");
+        t += "## Gain $A$ and $\\frac{1}{2}$\n\n";
+        filler("Still ");
+        t += "<a name=\"empty\"></a>\n\nThe empty one's place.\n\n";
+        filler("Yet ");
+        t += "Before <a id=\"inline\"></a>the inline place.\n\n";
+        filler("And ");
+        t += "`<a name=\"coded\"></a>`\n\n";
         filler("End ");
         QucsApp app(false);
         MainGuard guard(&app);
@@ -2189,7 +2199,54 @@ private slots:
             md->followLink(QUrl(named));
             QVERIFY2(std::abs(bar->value() - std::min(bar->maximum(), top("The named place"))) <= 1, named);
         }
+        bar->setValue(0);
+        md->followLink(QUrl("#gain-a-and-frac12"));
+        QCOMPARE(bar->value(), std::min(bar->maximum(), top("Gain ")));
+        // (The empty ones: where their names are, a line or less above
+        // the text that follows.)
+        const auto anchorTop = [doc](const QString& name) {
+            for (QTextBlock b = doc->begin(); b.isValid(); b = b.next())
+                for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it)
+                    if (it.fragment().charFormat().anchorNames().contains(name)) return int(doc->documentLayout()->blockBoundingRect(b).top());
+            return -1;
+        };
+        for (const auto& [name, place] : {std::pair{"empty", "The empty one's place."}, std::pair{"inline", "the inline place."}}) {
+            const int at = anchorTop(name);
+            QVERIFY2(at > 0, name);
+            QVERIFY2(top(place) - at < 40, name);
+            bar->setValue(0);
+            md->followLink(QUrl(QStringLiteral("#") + name));
+            QVERIFY2(std::abs(bar->value() - std::min(bar->maximum(), at)) <= 1, name);
+        }
+        // One in code: code still, written as it is.
+        QVERIFY(blockWith(doc, "<a name=\"coded\"></a>").isValid());
+        QCOMPARE(anchorTop("coded"), -1);
         app.closeAllFiles();
+    }
+
+    // The empty anchors are found in time linear in the text: each looked
+    // over to the next '<' at most (to its end, a text of "<a name=" and
+    // no '>' took the square of its length), its UTF-16 checked once.
+    void emptyAnchorsAreFoundInLinearTime()
+    {
+        const auto best = [](const QString& md) {
+            qint64 least = std::numeric_limits<qint64>::max();
+            for (int k = 0; k < 3; ++k) {
+                qucs_test::ThreadClock clock;
+                clock.start();
+                QTextDocument doc;
+                qucs_s::markdown::setMarkdown(&doc, md);
+                least = std::min(least, clock.nsecsElapsed());
+            }
+            return least;
+        };
+        for (const QString& unit : {QStringLiteral("<a name=\"x "), QStringLiteral("<div>\n<a id=x ")}) {
+            const qint64 a = best(unit.repeated(2000)), b = best(unit.repeated(8000));
+            qInfo("%s: %.2f ms, then %.2f ms", qPrintable(QString(unit).replace("\n", "\\n")), a / 1e6, b / 1e6);
+#if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__)
+            QVERIFY2(b < 8 * a, qPrintable(QStringLiteral("%1 ms, then %2 ms").arg(a / 1e6).arg(b / 1e6)));
+#endif
+        }
     }
 
     // Edit > Delete in Preview leaves the text, read-only and hidden, as it
