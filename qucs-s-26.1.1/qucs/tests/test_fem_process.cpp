@@ -644,6 +644,25 @@ private slots:
                                             {"type": "doping", "dopant": "acceptor", "profile": "implant", "dose": "1e14[1/cm^2]", "Rp": "0.1[um]", "dRp": "30[nm]",
                                              "dRl": "30[nm]", "x1": "0.3", "x2": "0.7", "ta": "30[min]", "D0": "0.757[cm^2/s]", "selection": {"all": true}})")));
         QVERIFY2(byProcess.error.isEmpty() && typed.error.isEmpty(), qPrintable(byProcess.error + typed.error));
+        // The flow's dopants and the default, constant mobility: warned of - a
+        // resistor so made came out at a sixth of its resistance. Not typed
+        // ones, a mobility by doping, one the user's own, or few dopants.
+        {
+            const auto warned = [](const Solved& sv) { return sv.solution->log.join(QLatin1Char('\n')).contains(QLatin1String("its mobility is constant")); };
+            const QString geometry = flow + QStringLiteral(R"(, {"type": "form union", "tag": "fin"})");
+            const QString process = QStringLiteral(R"({"type": "doping", "profile": "process", "selection": {"all": true}})");
+            QVERIFY2(warned(byProcess), qPrintable(byProcess.solution->log.join(QLatin1Char('\n'))));
+            QVERIFY(!warned(typed));
+            const QString model = QStringLiteral(R"({"type": "model", %1, "selection": {"all": true}}, )");
+            for (const char* set : {R"("mobility": "masetti")", R"("mobility": "doping")", R"("mobility": "arora")", R"("source": "user")"}) {
+                const Solved sv = solve(device(geometry, model.arg(QLatin1String(set)) + process));
+                QVERIFY2(sv.error.isEmpty() && !warned(sv), qPrintable(QLatin1String(set) + sv.error));
+            }
+            QString light = geometry;
+            light.replace(QLatin1String(R"("dose": "1e14")"), QLatin1String(R"("dose": "1e13")"));
+            const Solved few = solve(device(light, process));
+            QVERIFY2(light != geometry && few.error.isEmpty() && !warned(few), qPrintable(few.error));
+        }
         // (At each one's nodes - their meshes differ, a 40 nm element's
         // interpolation 3 % - against the formula.)
         auto nodes = [&](const Solution& sol, double* nd) {
