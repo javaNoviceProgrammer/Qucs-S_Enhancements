@@ -129,6 +129,7 @@ private slots:
     void turbulentChannelAgainstDean();
     void turbulentPipeAgainstBlasius();
     void turbulenceRefused();
+    void whatComesAfterATurbulentFlow();
     void turbulentPipeHeated();
     void turbulentHeatRefused();
     void turbulentPipeThroughASolid();
@@ -1245,6 +1246,50 @@ void TestFemFlow::turbulentPipeThroughASolid()
         }
         QVERIFY2(wall < air, qPrintable(QStringLiteral("the wall's cells %1, the air's %2").arg(wall).arg(air)));
     }
+}
+
+void TestFemFlow::whatComesAfterATurbulentFlow()
+{
+    // A heat a turbulent flow carries, listed before it: the flow solved
+    // once, then the heat - nothing of the heat's feeds back. (In turn till
+    // they agreed, the flow was solved three times.)
+    auto model = [](int turns, const QString& step = QStringLiteral(R"({"type": "stationary"})")) {
+        return modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "ch", "size": ["100", "5"]}],
+            "materials": [{"label": "air", "rho": "1.2[kg/m^3]", "mu": "1.8e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]",
+                           "selection": {"all": true}}],
+            "physics": [{"type": "heat", "tag": "ht", "features": [
+                {"type": "fluid", "selection": {"all": true}},
+                {"type": "temperature", "T0": "293.15[K]", "selection": {"of": ["ch"], "side": "left"}},
+                {"type": "temperature", "T0": "313.15[K]", "selection": {"of": ["ch"], "side": "bottom"}}]},
+              {"type": "flow", "tag": "spf", "turbulence": "kepsilon", "turns": %1, "features": [
+                {"type": "inlet", "U0": "15[m/s]", "selection": {"of": ["ch"], "side": "left"}},
+                {"type": "outlet", "selection": {"of": ["ch"], "side": "right"}},
+                {"type": "symmetry", "selection": {"of": ["ch"], "side": "top"}}]}],
+            "mesh": {"size": "normal", "custom": true, "hmax": "1.5"}}],
+          "studies": [{"type": "study", "steps": [%2]}]})json").arg(turns).arg(step).toUtf8());
+    };
+    Run r = run(model(300));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    QVERIFY_SETTLED(r);
+    const QString log = r.solution->log.join(QLatin1Char('\n'));
+    QVERIFY2(log.count(QLatin1String("its turbulence at rest in")) == 1 && !log.contains(QLatin1String("relative change")), qPrintable(log));
+    QVERIFY2(global(r, QStringLiteral("ht.Tmax")) > 297, qPrintable(says(global(r, QStringLiteral("ht.Tmax")), 299.9)));
+    // Its turns too few: refused, the heat named - it was shown at 293.15 K
+    // all over, as if solved, beside a warning of the flow's.
+    r = run(model(2));
+    QVERIFY2(r.error.contains(QLatin1String("its turbulence did not converge in 2 turns")) && r.error.contains(QLatin1String("Not solved after it: Heat Transfer")),
+             qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
+    // The same in a Frequency Domain step.
+    r = run(model(2, QStringLiteral(R"({"type": "frequency", "frequencies": "50[Hz]"})")));
+    QVERIFY2(r.error.contains(QLatin1String("its turbulence did not converge in 2 turns")) && r.error.contains(QLatin1String("Not solved after it: Heat Transfer")),
+             qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
+    // Alone, what it reached is kept, with its warning.
+    Model alone = model(2);
+    for (Node& c : alone.component().children)
+        if (c.type == QLatin1String("heat")) c.enabled = false;
+    r = run(alone);
+    QVERIFY2(r.error.isEmpty() && r.study.warnings.join(QLatin1Char('\n')).contains(QLatin1String("did not converge in 2 turns")), qPrintable(r.error));
 }
 
 void TestFemFlow::turbulentHeatLowPrandtl()

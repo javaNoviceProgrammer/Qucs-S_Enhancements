@@ -1779,6 +1779,7 @@ bool SemiconductorProblem::setup(QString* error)
     // of a row against two -, 8.5 mV across a uniform PIN.)
     a_Nd.assign(std::size_t(a_n), 0);
     a_Na.assign(std::size_t(a_n), 0);
+    std::vector<double> flowPeak(topo.domains.size(), 0);   // a process flow's most dopants, by domain (1/m³)
     a_nodePoint.assign(std::size_t(a_n), {-1, {0, 0, 0}});
     struct Share {
         int domain, triangle, corner;
@@ -1962,6 +1963,7 @@ bool SemiconductorProblem::setup(QString* error)
                             }
                     nd += sh.area * dn;
                     na += sh.area * ac;
+                    flowPeak[std::size_t(sh.domain)] = std::max(flowPeak[std::size_t(sh.domain)], dn + ac);
                 }
                 a_Nd[std::size_t(i)] += nd / all;
                 a_Na[std::size_t(i)] += na / all;
@@ -2204,6 +2206,19 @@ bool SemiconductorProblem::setup(QString* error)
         if (m.lowField == Medium::LowField::Dorkel || m.lowField == Medium::LowField::Klaassen || m.lowField == Medium::LowField::Yamaguchi
             || (m.lowField == Medium::LowField::Expression && m.exprState))
             a_alongCurrent = true;
+        // (A flow's dopants, and its mobilities the lattice's, the default:
+        // an implanted resistor came out at a sixth of its resistance.)
+        const Node* mf = modelOf[std::size_t(d)];
+        if (m.semiconductor && flowPeak[std::size_t(d)] >= 1e24 && !m.dopingMobility && !m.masetti && m.lowField == Medium::LowField::Plain
+            && !(mf && mf->text(QStringLiteral("source")) == QLatin1String("user"))) {
+            const QString w = tr("Warning: %1, domain %2 (%3): its process flow's dopants reach %4 per cm³, and its mobility is constant, the pure "
+                                 "lattice's - its resistance comes out too low (silicon's, several times): set its model's Mobility to one "
+                                 "by doping (Masetti's)")
+                                  .arg(a_node->name())
+                                  .arg(d + 1)
+                                  .arg(topo.objectNames.value(topo.domains[std::size_t(d)].owner), formatNumber(flowPeak[std::size_t(d)] * 1e-6, 2));
+            if (!a_s.log.contains(w)) a_s.log << w;
+        }
     }
     // Mobilities by element (doping: the element's nodes' mean), then by edge.
     std::vector<double> mun(std::size_t(nt), 0), mup(std::size_t(nt), 0);

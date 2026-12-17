@@ -56,6 +56,13 @@ struct Constraint {
 struct Load {
     bool pressure = false;
     Expression f[3], p;
+    QString name;
+};
+
+/// A Body Load, per volume.
+struct Body {
+    Expression f[3];
+    QString name;
 };
 
 /// A 3D model's axes from the 2D convention's (x across, y up - a wafer's
@@ -309,7 +316,11 @@ private:
     struct Assembled {
         Eigen::SparseMatrix<double> A, Kc, R, Rd, P;
         Eigen::VectorXd F, Fd;
+        QString refused;   ///< a load it could not read, and why (empty: none)
     };
+    /// Why load \a name, its \a e no finite number at a point of domain \a d
+    /// (\a face: on that face of it, -1: inside), cannot be applied.
+    QString unreadLoad(const QString& name, const Expression& e, int d, int face) const;
     /// Its stiffness and loads; \a scale (by domain) its elements'
     /// stiffness alone scaled, a domain of 0 left out - no loads, no faces;
     /// \a thermal false: no thermal strain (the frequency domain's).
@@ -365,7 +376,7 @@ private:
 
     std::vector<Constraint> a_constraints;              // by face
     std::vector<std::vector<Load>> a_loads;             // by face
-    std::vector<std::vector<std::array<Expression, 3>>> a_body;   // by domain
+    std::vector<std::vector<Body>> a_body;              // by domain
     std::vector<Damping> a_damping;                     // by domain
     double a_emax = 0;
     double a_reaction[3] = {0, 0, 0};
@@ -483,14 +494,15 @@ bool SolidProblem3::setup(QString* error)
             for (int d : picked)
                 if (d >= 0 && d < int(D)) a_damping[std::size_t(d)] = dm;
         } else if (t == QLatin1String("solid/bodyload")) {
-            std::array<Expression, 3> b;
+            Body b;
+            b.name = feature.name();
             static const char* keys3[3] = {"fx", "fy", "fz"};
             bool ok = true;
             for (int c = 0; c < 3; ++c) {
                 const QString key = QString::fromLatin1(keys3[c]);
                 const QString text = feature.text(key);
-                b[std::size_t(c)] = compile(text.trimmed().isEmpty() ? QStringLiteral("0[N/m^3]") : text, feature, key);
-                ok = ok && b[std::size_t(c)].isValid();
+                b.f[c] = compile(text.trimmed().isEmpty() ? QStringLiteral("0[N/m^3]") : text, feature, key);
+                ok = ok && b.f[c].isValid();
             }
             if (ok)
                 for (int d : picked)
@@ -524,6 +536,7 @@ bool SolidProblem3::setup(QString* error)
                 if (b >= 0 && b < int(F)) a_constraints[std::size_t(b)] = c;
         } else if (t == QLatin1String("solid/load")) {
             Load l;
+            l.name = feature.name();
             l.pressure = feature.text(QStringLiteral("kind")) == QLatin1String("pressure");
             bool ok = true;
             if (l.pressure) {
@@ -804,6 +817,21 @@ void SolidProblem3::buildEquations(Equations& q) const
 
 // --------------------------------------------------------------- Assembly
 
+QString SolidProblem3::unreadLoad(const QString& name, const Expression& e, int d, int face) const
+{
+    const Topology3& topo = a_s.topology();
+    const QString domain = QStringLiteral("%1 (%2)").arg(d + 1).arg(topo.objectNames.value(topo.domains[std::size_t(d)].owner));
+    const QString where = face >= 0 ? tr("on face %1, in domain %2").arg(face + 1).arg(domain) : tr("in domain %1").arg(domain);
+    for (int slot : e.variables()) {
+        const Solution3::VariableDef& v = a_s.definitions()[std::size_t(slot)];
+        if (v.field < 0 || a_s.fields()[std::size_t(v.field)].domains[std::size_t(d)]) continue;
+        const QString tag = a_s.fields()[std::size_t(v.field)].tag;
+        return face >= 0 ? tr("%1 cannot be applied: it reads %2 %3, the solid's side of it, where %4 is not solved").arg(name, v.info.name, where, tag)
+                         : tr("%1 cannot be applied: it reads %2 %3, where %4 is not solved").arg(name, v.info.name, where, tag);
+    }
+    return tr("%1 cannot be applied: it is no finite number %2").arg(name, where);
+}
+
 void SolidProblem3::assemble(const Equations& q, Assembled& out, const std::vector<double>* scale, bool thermal) const
 {
     const Field3& f = a_s.fields()[std::size_t(a_fi)];
@@ -823,6 +851,7 @@ void SolidProblem3::assemble(const Equations& q, Assembled& out, const std::vect
     struct Part {
         std::vector<T> ta, tc, tr, td;
         std::vector<std::pair<int, double>> f, fd;
+        QString refused;
     };
     // (Local dof 3 i + a: node i's component a.)
     const auto keyOf = [n](const int* dofs, int l) { return (l % 3) * n + dofs[l / 3]; };
@@ -868,8 +897,8 @@ void SolidProblem3::assemble(const Equations& q, Assembled& out, const std::vect
             const double factor = scale ? (*scale)[std::size_t(d)] : 1.0;
             if (factor == 0) continue;
             const Material& mat = mats[std::size_t(d)];
-            static const std::vector<std::array<Expression, 3>> noBody;
-            const std::vector<std::array<Expression, 3>>& body = scale ? noBody : a_body[std::size_t(d)];
+            static const std::vector<Body> noBody;
+            const std::vector<Body>& body = scale ? noBody : a_body[std::size_t(d)];
             std::fill(K.begin(), K.end(), 0.0);
             std::fill(Fe.begin(), Fe.end(), 0.0);
             const int* dofs = sp.dofs(e);
@@ -924,8 +953,10 @@ void SolidProblem3::assemble(const Equations& q, Assembled& out, const std::vect
                 for (const auto& bf : body) {
                     double fb[3];
                     for (int a = 0; a < 3; ++a) {
-                        fb[a] = Material::at(&ev, bf[std::size_t(a)]);
-                        if (!std::isfinite(fb[a])) fb[a] = 0;
+                        fb[a] = Material::at(&ev, bf.f[a]);
+                        if (std::isfinite(fb[a])) continue;
+                        if (part.refused.isEmpty()) part.refused = unreadLoad(bf.name, bf.f[a], d, -1);
+                        fb[a] = 0;
                     }
                     for (int i = 0; i < per; ++i)
                         for (int a = 0; a < 3; ++a) Fe[std::size_t(3 * i + a)] += w * s.n[i] * fb[a];
@@ -988,10 +1019,12 @@ void SolidProblem3::assemble(const Equations& q, Assembled& out, const std::vect
                     const double p = Material::at(&ev, l.p);
                     if (std::isfinite(p))
                         for (int a = 0; a < 3; ++a) t[a] -= p * nv[a];
+                    else if (faces.refused.isEmpty()) faces.refused = unreadLoad(l.name, l.p, side, face);
                 } else {
                     for (int a = 0; a < 3; ++a) {
                         const double v = Material::at(&ev, l.f[a]);
                         if (std::isfinite(v)) t[a] += v;
+                        else if (faces.refused.isEmpty()) faces.refused = unreadLoad(l.name, l.f[a], side, face);
                     }
                 }
             }
@@ -1017,7 +1050,9 @@ void SolidProblem3::assemble(const Equations& q, Assembled& out, const std::vect
             }
     }
     parts.push_back(std::move(faces));
+    out.refused.clear();
     for (Part& p : parts) {
+        if (out.refused.isEmpty()) out.refused = p.refused;
         for (const auto& [i, v] : p.f) out.F(i) += v;
         for (const auto& [i, v] : p.fd) out.Fd(i) += v;
     }
@@ -1074,6 +1109,10 @@ bool SolidProblem3::solve(const Options3& o, QString* error)
     }
     Assembled a;
     assemble(q, a);
+    if (!a.refused.isEmpty()) {
+        *error = a.refused;
+        return false;
+    }
     Eigen::VectorXd b = a.F;
     if (ud.size() > 0) b -= a.Kc * ud;
     // (Held nowhere, or not against every rigid motion: the matrix is
@@ -1840,6 +1879,10 @@ bool SolidProblem3::solvePlastic(const Options3& o, QString* error)
     // them) and an oblique roller's springs.
     Assembled a;
     assemble(q, a, nullptr, false);
+    if (!a.refused.isEmpty()) {
+        *error = a.refused;
+        return false;
+    }
     if (q.fixedKey.empty() && a.P.nonZeros() == 0) {
         *error = tr("%1 is held nowhere: a Fixed Constraint, a Prescribed Displacement or Rollers against every rigid motion are needed")
                      .arg(name);
@@ -2190,6 +2233,10 @@ bool SolidProblem3::solveLarge(const Options3& o, QString* error)
     // roller's springs, as at small strain.
     Assembled a;
     assemble(q, a, nullptr, false);
+    if (!a.refused.isEmpty()) {
+        *error = a.refused;
+        return false;
+    }
     if (q.fixedKey.empty() && a.P.nonZeros() == 0) {
         *error = tr("%1 is held nowhere: a Fixed Constraint, a Prescribed Displacement or Rollers against every rigid motion are needed")
                      .arg(name);
@@ -2372,6 +2419,10 @@ bool SolidProblem3::solveHarmonic(const Options3& o, QString* error)
     o.tell(tr("%1: assembling at %2").arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1))));
     Assembled a;
     assemble(q, a, nullptr, false);
+    if (!a.refused.isEmpty()) {
+        *error = a.refused;
+        return false;
+    }
     const std::size_t D = a_damping.size();
     std::vector<double> kScale(D, 0.0), mScale(D, 0.0);
     bool anyK = false, anyM = false;
