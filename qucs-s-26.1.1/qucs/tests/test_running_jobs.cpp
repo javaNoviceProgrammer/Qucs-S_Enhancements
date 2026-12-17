@@ -3321,8 +3321,11 @@ private slots:
     {
         RF25Doc* doc = openAnalysed(QStringLiteral("renamed_shown.qrf25"), {}, QStringLiteral("Z0"), [](qucs_s::rf25::Model& m) {
             for (qucs_s::rf25::Node& n : m.root.child(QStringLiteral("rf_analyses"))->children)
-                if (n.type == QLatin1String("rf_optimization"))
-                    n.props.insert(QStringLiteral("variables"), QJsonArray{QJsonArray{"w", "", "20[um]", "200[um]", "ODD"}});
+                if (n.type == QLatin1String("rf_optimization")) {
+                    QJsonArray variables;   // (appended: a braced list of one list is a copy to some compilers)
+                    variables.append(QJsonArray{"w", "", "20[um]", "200[um]", "ODD"});
+                    n.props.insert(QStringLiteral("variables"), variables);
+                }
         });
         QVERIFY(doc != nullptr);
         const auto* shown = doc->findChild<QPlainTextEdit*>(QStringLiteral("rfProblems"));
