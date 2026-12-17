@@ -188,35 +188,6 @@ bool isCutShort(const QJsonObject& o)
     return stopped.toBool() || !stopped.toString().isEmpty() || status == QLatin1String("cancelled") || status == QLatin1String("interrupted");
 }
 
-// The tool a batch's answer names in \a text, where that is the head of a
-// call's answer ("[2] rf25_stop:", "[2] rf25_stop failed:"); empty where it
-// is not.
-QString toolOfHead(const QString& text)
-{
-    if (!text.startsWith(QLatin1Char('['))) return {};
-    const qsizetype from = text.indexOf(QLatin1String("] "));
-    if (from < 2) return {};
-    qsizetype to = from + 2;
-    while (to < text.size() && (text.at(to).isLetterOrNumber() || text.at(to) == QLatin1Char('_'))) ++to;
-    const bool head = to > from + 2 && to < text.size() && (text.at(to) == QLatin1Char(':') || text.at(to) == QLatin1Char(' '));
-    return head ? text.mid(from + 2, to - from - 2) : QString();
-}
-
-// Whether the last call of a batch, of those \a result holds, was stopped.
-// (A stop's "stopped" is of what it stopped: the stop did its work.)
-bool lastWasStopped(const QJsonObject& result)
-{
-    const QJsonArray content = result.value(QLatin1String("content")).toArray();
-    const auto textAt = [&content](qsizetype i) { return content.at(i).toObject().value(QLatin1String("text")).toString(); };
-    for (qsizetype i = content.size() - 1; i >= 0; --i)
-        if (const QJsonObject o = QJsonDocument::fromJson(textAt(i).toUtf8()).object(); !o.isEmpty()) {
-            for (qsizetype head = i - 1; head >= 0; --head)
-                if (const QString tool = toolOfHead(textAt(head)); !tool.isEmpty()) return !isAStop(tool) && isCutShort(o);
-            return isCutShort(o);
-        }
-    return false;
-}
-
 // An RF 2.5D model's sweep or optimization over, job \a id's: as its own
 // result says it ended.
 void analysisEnded(const QString& id, const RF25Doc::AnalysisEnd& end)
@@ -289,6 +260,7 @@ struct QucsControl::Jobs {
             bool began = false;
         } within;
         int stepDone = 0, stepOf = 0;   // a batch's calls, a convergence's meshes
+        bool lastCutShort = false;      // a batch's call under way, or the last: stopped before it ended
     };
 
     ~Jobs()
@@ -502,6 +474,17 @@ void QucsControl::jobStep(const Running& call, int done, int of)
     if (it == jobs.all.end()) return;
     it->stepDone = std::clamp(done, 0, of);
     it->stepOf = of;
+    it->lastCutShort = false;
+}
+
+void QucsControl::jobStepAnswered(const Running& call, const QString& tool, const QJsonObject& result)
+{
+    if (call.job == 0 || !a_jobs) return;
+    const auto it = a_jobs->all.find(call.job);
+    if (it == a_jobs->all.end()) return;
+    // (Read of its own answer, which a brief batch's says in a line. A stop's
+    //  "stopped" is of what it stopped: the stop did its work.)
+    it->lastCutShort = !isAStop(tool) && isCutShort(jsonOfResult(result));
 }
 
 void QucsControl::jobStepsTo(const Running& call, const QString& tool, const QJsonObject& arguments)
@@ -710,6 +693,7 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStop
     if (it == all.all.end()) return;
     const QString id = it->id;
     const QString tool = it->tool;
+    const bool lastCutShort = it->lastCutShort;
     all.all.erase(it);
     if (id.isEmpty()) return;   // (over in a moment: no job)
     const QJsonObject o = jsonOfResult(result);
@@ -720,7 +704,7 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStop
     const QString outcome = why.isEmpty() ? outcomeOf(result, aStop) : jobs::oneLine(why, 400);
     const bool stopped = wasStopped || (!aStop && o.value(QLatin1String("stopped")).toBool());
     // (A batch asked to stop: its last call says whether it was stopped there.)
-    const bool within = tool == QLatin1String("batch") && lastWasStopped(result);
+    const bool within = tool == QLatin1String("batch") && lastCutShort;
     jobs::Registry::instance().update(id, [failed, outcome, stopped, within](jobs::Job& job) {
         job.outcome = outcome;
         // A stop asked for, and it ended without having done its work: it was

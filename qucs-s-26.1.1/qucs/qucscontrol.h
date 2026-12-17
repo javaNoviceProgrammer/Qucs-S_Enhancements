@@ -139,6 +139,8 @@ public:
     /// \a call, a batch or a script, comes to its call of \a tool: a run that
     /// begins now is of what that one works on.
     void jobStepsTo(const Running& call, const QString& tool, const QJsonObject& arguments);
+    /// ... and has its answer: whether it was stopped before it ended.
+    void jobStepAnswered(const Running& call, const QString& tool, const QJsonObject& result);
     /// The tools that take the document they act on as 'path' (the one in
     /// front when not given) are given \a document, and get_state names
     /// it; open_document and show_document name theirs, reload_data

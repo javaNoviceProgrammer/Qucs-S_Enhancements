@@ -3121,8 +3121,15 @@ private slots:
     // A batch whose Stop is pressed as its last call, a stop, does its work: the
     // batch ended by itself, its last call stopping what it was asked to. (It
     // was taken to have been stopped there: the stop's "stopped" read as its.)
+    void aBatchEndingInAStopIsNotStopped_data()
+    {
+        QTest::addColumn<bool>("brief");
+        QTest::newRow("its calls' answers") << false;
+        QTest::newRow("brief") << true;
+    }
     void aBatchEndingInAStopIsNotStopped()
     {
+        QFETCH(bool, brief);
         RF25Doc* doc = openAnalysed("batch_stop.qrf25");
         QVERIFY(doc != nullptr);
         registry().reset();
@@ -3140,8 +3147,10 @@ private slots:
         // (The jobs looked at first: the batch is seen to be one that stops.)
         const auto [tool, arguments] = asWithin(QStringLiteral("batch"), {{QStringLiteral("list_background_jobs"), QJsonObject{}},
                                                                           {QStringLiteral("rf25_stop"), {{"path", doc->getDocName()}, {"timeout", 250}}}});
+        QJsonObject asked = arguments;
+        asked.insert("brief", brief);
         std::optional<QJsonObject> answer;
-        claude(tool, arguments, &answer);
+        claude(tool, asked, &answer);
         disconnect(press);
         QVERIFY2(pressed, QJsonDocument(*answer).toJson().left(1500).constData());
         QVERIFY2(!answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(600).constData());
@@ -3942,15 +3951,26 @@ private slots:
     }
 
     // A batch stopped at a 2D sweep, which keeps its points: stopped, as it was.
+    void aBatchStoppedAtASweep_data()
+    {
+        QTest::addColumn<bool>("brief");
+        QTest::newRow("its calls' answers") << false;
+        // (Its calls' answers a line each: the sweep's "stopped" not among
+        //  them. It was listed as finished, having ended by itself.)
+        QTest::newRow("brief") << true;
+    }
     void aBatchStoppedAtASweep()
     {
-        const QString file = longSweep("batch_sweep.qfem");
+        QFETCH(bool, brief);
+        const QString file = longSweep(brief ? "batch_sweep_brief.qfem" : "batch_sweep.qfem");
         MultiphysicsDoc* model = openModel(file);
         QVERIFY(model != nullptr && model->waitForJob(60000));
         registry().reset();
         const auto [outer, arguments] = asWithin(QStringLiteral("batch"), QStringLiteral("fem_solve"), {{"path", file}, {"timeout", 300}});
+        QJsonObject asked = arguments;
+        asked.insert("brief", brief);
         std::optional<QJsonObject> answer;
-        app->findChild<QucsControl*>()->callToolFor(7, outer, arguments, [&answer](const QJsonObject& r) { answer = r; });
+        app->findChild<QucsControl*>()->callToolFor(7, outer, asked, [&answer](const QJsonObject& r) { answer = r; });
         QTRY_VERIFY_WITH_TIMEOUT(model->jobFraction() > 0.02 && registry().count() == 1 && registry().jobs().first().canStop, 60000);
         QVERIFY(registry().stop(registry().jobs().first().id));
         QTRY_VERIFY_WITH_TIMEOUT(answer.has_value() && going() == 0, 60000);
