@@ -471,18 +471,22 @@ void Tracker::begin(QucsDoc* doc, const Activity& now)
     emit changed();
 }
 
-void Tracker::askedBy(QObject* document, quint64 number, quint64 caller)
+void Tracker::askedBy(QObject* document, quint64 number, quint64 caller, quint64 with)
 {
     if (document == nullptr || number == 0) return;
-    QMap<quint64, quint64>& askers = a_askers[document];
-    askers.insert(number, caller);
+    QMap<quint64, Asker>& askers = a_askers[document];
+    askers.insert(number, {caller, with < number ? with : 0});
     while (askers.size() > 64) askers.erase(askers.begin());   // (the oldest: long over)
 }
 
 quint64 Tracker::askerOf(QObject* document, quint64 number) const
 {
     const auto asked = a_askers.constFind(document);
-    return asked != a_askers.cend() ? asked->value(number) : 0;
+    if (asked == a_askers.cend()) return 0;
+    const Asker asker = asked->value(number);
+    // (Theirs, while they go on asking: stopped, it goes on for this one alone.)
+    const auto* model = qobject_cast<const MultiphysicsDoc*>(document);
+    return asker.with != 0 && model != nullptr && model->worksOn(asker.with) ? askerOf(document, asker.with) : asker.caller;
 }
 
 // Its job's name: its document's, and what it runs there.
@@ -504,7 +508,7 @@ void Tracker::list(Run& run)
         // (No call follows it: whose it is was seen as it was asked for, not
         //  by what is under way now.)
         if (const auto asked = a_askers.constFind(run.document.data()); !run.claudes && asked != a_askers.cend() && asked->contains(run.work))
-            run.caller = asked->value(run.work);
+            run.caller = askerOf(run.document.data(), run.work);
     }
     QString file = run.file;
     if (auto* doc = dynamic_cast<QucsDoc*>(run.document.data())) file = doc->getDocName();

@@ -2641,6 +2641,66 @@ private slots:
         QCOMPARE(int(registry().jobs().first().status), int(Status::Finished));
     }
 
+    // fem_build of a file not open yet: the geometry built as it opens is that
+    // call's job, and no other beside it. (A build of the user's was listed too.)
+    void aBuildThatOpensItsFileIsOneJob_data()
+    {
+        QTest::addColumn<QString>("within");
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<QString>("then");
+        QTest::newRow("by itself") << QString() << QStringLiteral("geometry") << QStringLiteral("finished");
+        QTest::newRow("its mesh") << QString() << QStringLiteral("mesh") << QStringLiteral("finished");
+        QTest::newRow("in a batch") << QStringLiteral("batch") << QStringLiteral("geometry") << QStringLiteral("finished");
+        QTest::newRow("in a script") << QStringLiteral("run_script") << QStringLiteral("geometry") << QStringLiteral("finished");
+        QTest::newRow("past its call's time") << QString() << QStringLiteral("geometry") << QStringLiteral("past");
+        QTest::newRow("its job stopped") << QString() << QStringLiteral("geometry") << QStringLiteral("stopped");
+        QTest::newRow("cancelled") << QString() << QStringLiteral("geometry") << QStringLiteral("cancelled");
+    }
+    void aBuildThatOpensItsFileIsOneJob()
+    {
+        QFETCH(QString, within);
+        QFETCH(QString, what);
+        QFETCH(QString, then);
+        runs()->setListedPast(300);
+        runs()->pollNow();
+        registry().reset();
+        QucsControl* control = app->findChild<QucsControl*>();
+        const QString file = flowFile("range(0, 1[us], 5[us])", true);
+        const auto [tool, arguments] = asWithin(within, QStringLiteral("fem_build"), {{"path", file}, {"what", what}, {"timeout", then == QLatin1String("past") ? 1 : 250}});
+        const auto jobs = [this] {
+            QStringList lines;
+            for (const Job& job : registry().jobs()) lines << startedBy(job) + QLatin1Char(' ') + job.tool;
+            return lines;
+        };
+        // (Looked at from a timer: a script's call comes back once it is over.)
+        std::optional<QStringList> seen;
+        QElapsedTimer since;
+        std::optional<QJsonObject> answer;
+        claude(tool, arguments, &answer, [&] {
+            const auto* doc = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+            if (seen || doc == nullptr || !doc->building()) return;
+            if (!since.isValid()) since.start();
+            if (since.elapsed() < 800) return;   // (past the time a build is listed after)
+            seen = jobs();
+            if (then == QLatin1String("stopped")) registry().stop(registry().jobs().first().id);
+            if (then == QLatin1String("cancelled")) control->cancelCall(7, tool);
+        });
+        QVERIFY2(seen.has_value(), "the geometry was made before the list was looked at");
+        QCOMPARE(*seen, QStringList{QStringLiteral("claude ") + tool});
+        const QString id = registry().jobs().first().id;
+        auto* model = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(model != nullptr);
+        QCOMPARE(answer->value("isError").toBool(), then != QLatin1String("finished"));
+        if (then == QLatin1String("past")) QVERIFY(model->building() && going() == 1);
+        QVERIFY(model->waitForJob(250000));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(jobs(), QStringList{QStringLiteral("claude ") + tool});
+        const bool made = then == QLatin1String("finished") || then == QLatin1String("past");
+        QCOMPARE(statusKey(registry().job(id)->status), made ? QStringLiteral("finished") : QStringLiteral("stopped"));
+        QCOMPARE(model->geometryStale(), !made);
+        QCOMPARE(model->mesh() != nullptr, what == QLatin1String("mesh"));
+    }
+
     // A geometry asked for by itself, long in the making, after a solve that
     // failed: it ends as it ends - well, or not, and then why -, whatever that
     // solve came to; Claude's past its call's time, or waited for, the user's, or
@@ -2695,6 +2755,8 @@ private slots:
         for (const char* then : {"Compute", "fem_build"})
             for (const bool fails : {false, true}) QTest::addRow("%s, %s", then, fails ? "failing" : "right") << QString(then) << fails;
         QTest::newRow("Compute, and its Stop") << QStringLiteral("Stop") << false;
+        // (Whose it is then: Claude's alone. It stayed the user's.)
+        QTest::newRow("fem_build, and its Stop") << QStringLiteral("fem_build, Stop") << false;
     }
     void aListedBuildGoesOn()
     {
@@ -2705,27 +2767,47 @@ private slots:
         QVERIFY(model != nullptr && changeFlow(model, fails));
         QTRY_COMPARE_WITH_TIMEOUT(ends(), QStringList{"user build started"}, 60000);
         std::optional<QJsonObject> answer;
-        if (then == QLatin1String("fem_build")) app->findChild<QucsControl*>()->callToolFor(7, then, {{"path", model->getDocName()}, {"timeout", 250}}, [&](const QJsonObject& r) { answer = r; });
+        const bool builds = then.startsWith(QLatin1String("fem_build")), stops = then.endsWith(QLatin1String("Stop"));
+        if (builds) app->findChild<QucsControl*>()->callToolFor(7, QStringLiteral("fem_build"), {{"path", model->getDocName()}, {"timeout", 250}}, [&](const QJsonObject& r) { answer = r; });
         else QVERIFY(model->compute() != 0);
         runs()->pollNow();
         QVERIFY2(model->building() && model->workAwaited(), "the geometry was made before more was asked of it");
         QCOMPARE(ends(), QStringList{"user build started"});
-        if (then == QLatin1String("Stop")) {
+        if (stops) {
             QVERIFY(registry().stop(registry().jobs().first().id));
             QVERIFY(model->building() && model->workAwaited());
-            // (It has ended: what goes on is the Compute's.)
+            // (It has ended: what goes on is the Compute's, or the call's.)
             runs()->pollNow();
             QVERIFY(model->building());
             QCOMPARE(ends(), QStringList{"user build stopped"});
         }
         QVERIFY(model->waitForJob(250000));
-        if (then == QLatin1String("fem_build")) QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 10000);
+        if (builds) QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
-        if (then == QLatin1String("Stop")) QCOMPARE(ends(), (QStringList{"user build stopped", "user solve finished"}));
+        if (stops) QCOMPARE(ends(), (QStringList{"user build stopped", builds ? "claude build finished" : "user solve finished"}));
         else if (fails) QCOMPARE(ends(), QStringList{"user build failed"});
         else QCOMPARE(ends(), then == QLatin1String("Compute") ? (QStringList{"user build finished", "user solve finished"}) : QStringList{"user build finished"});
         if (fails) QVERIFY(!registry().jobs().first().outcome.isEmpty());
-        QCOMPARE(model->solution() != nullptr, !fails && then != QLatin1String("fem_build"));
+        QCOMPARE(model->solution() != nullptr, !fails && !builds);
+    }
+
+    // A Compute at once after an edit, whose build is not listed yet: one run, the
+    // solve, from its geometry on.
+    void aComputeAtOnceAfterAnEditIsOneJob()
+    {
+        runs()->setListedPast(1000);
+        MultiphysicsDoc* model = openFlowOf(flowFile("range(0, 1[us], 5[us])", true));
+        QVERIFY(model != nullptr && changeFlow(model, false));
+        QTRY_VERIFY_WITH_TIMEOUT(model->building(), 10000);
+        runs()->pollNow();   // (the edit's build, seen)
+        QVERIFY(model->compute() != 0);
+        runs()->pollNow();
+        QCOMPARE(registry().count(), 0);
+        QVERIFY2(model->building() && !model->isBusy(), "the geometry was made before the Compute");
+        QTRY_COMPARE_WITH_TIMEOUT(ends(), QStringList{"user build started"}, 60000);
+        QVERIFY(model->waitForJob(250000));
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        QCOMPARE(ends(), QStringList{"user solve finished"});
     }
 
     // A solve that fails, 70 other things asked of the model since, each over
@@ -2942,6 +3024,30 @@ private slots:
         runs()->pollNow();
         QCOMPARE(registry().count(), 1);
         QCOMPARE(registry().jobs().first().name, name);
+        doc->stopSolving();
+        doc->holdSolves(false);
+    }
+
+    // One asked for with a solver of its own, not the study's, while its mesh is
+    // made: named by its own from the start.
+    void aSolveWaitingIsOfItsOwnSolver()
+    {
+        RF25Doc* doc = openAnalysed("solver.qrf25");
+        QVERIFY(doc != nullptr && !doc->studyIsFullWave());
+        doc->holdSolves(true);
+        RF25Doc::holdPreparing(true);
+        const auto freed = qScopeGuard([] { RF25Doc::holdPreparing(false); });
+        doc->prepare();
+        QVERIFY(doc->isPreparing());
+        runs()->pollNow();
+        registry().reset();
+        qucs_s::rf25::SolveRequest request;
+        request.solver = QStringLiteral("full_wave");
+        doc->solveWith(request);
+        QVERIFY(doc->isSolving() && doc->solvingFullWave());
+        runs()->pollNow();
+        QCOMPARE(registry().count(), 1);
+        QVERIFY2(registry().jobs().first().name.contains(QLatin1String("full-wave")), qPrintable(registry().jobs().first().name));
         doc->stopSolving();
         doc->holdSolves(false);
     }
