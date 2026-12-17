@@ -454,6 +454,106 @@ private slots:
         }
     }
 
+    // What cannot be applied is refused, and why: a load reading a field not
+    // solved on the solid's side of its face (a push by the field in an air
+    // gap: it was passed over, the solid left unbent without a word), or
+    // inside it; a value no finite number; a feature of the plane's alone
+    // (an Electrostatic Force: the same). Whichever way it is solved.
+    void aLoadNotAppliedIsSaid()
+    {
+        // A beam over a gap, 5 V between its underside and the plate 2 mm
+        // below: es solved in the gap, or in both.
+        const auto model = [](const QString& in, const QString& type, const QJsonObject& props) {
+            Model m = model3d(2);
+            addBox(m, QStringLiteral("gap"), 0, 0, 0, 10, 2, 2);
+            addBox(m, QStringLiteral("beam"), 0, 0, 2, 10, 2, 1);
+            addMaterial(m, QStringLiteral("stuff"), {{QStringLiteral("epsilonr"), QStringLiteral("1")}}, rule(R"({"all": true})"));
+            Node es = m.make(QStringLiteral("electrostatics"));
+            es.props.insert(QStringLiteral("selection"), in.isEmpty() ? rule(R"({"all": true})") : objects(in));
+            const QString e = es.tag;
+            m.add(m.component().tag, es);
+            addFeature(m, e, QStringLiteral("electrostatics/ground"), ofSide(QStringLiteral("gap"), QStringLiteral("bottom")));
+            addFeature(m, e, QStringLiteral("electrostatics/potential"), in.isEmpty() ? ofSide(QStringLiteral("beam"), QStringLiteral("top"))
+                                                                                      : ofSide(QStringLiteral("gap"), QStringLiteral("top")),
+                       {{QStringLiteral("V0"), QStringLiteral("5[V]")}});
+            const QString solid = addSolid(m, 1, {{QStringLiteral("E"), QStringLiteral("160[GPa]")}, {QStringLiteral("nu"), QStringLiteral("0.2")},
+                                                  {QStringLiteral("rho"), QStringLiteral("2330[kg/m^3]")}});
+            m.find(solid)->props.insert(QStringLiteral("selection"), objects(QStringLiteral("beam")));
+            addFeature(m, solid, QStringLiteral("solid/fixed"), ofSide(QStringLiteral("beam"), QStringLiteral("left")));
+            if (type == QLatin1String("solid/bodyload")) addFeature(m, solid, type, rule(R"({"all": true})"), props);
+            else if (!type.isEmpty()) addFeature(m, solid, type, ofSide(QStringLiteral("beam"), QStringLiteral("bottom")), props);
+            return m;
+        };
+        const auto has = [](const QString& text, const QStringList& parts) {
+            return std::all_of(parts.begin(), parts.end(), [&text](const QString& p) { return text.contains(p); });
+        };
+        const QString load = QStringLiteral("solid/load"), body = QStringLiteral("solid/bodyload"), gap = QStringLiteral("gap");
+        const QJsonObject pull{{QStringLiteral("Fz"), QStringLiteral("-eps0/2*es.normE^2")}};
+        const QJsonObject press{{QStringLiteral("kind"), QStringLiteral("pressure")}, {QStringLiteral("p"), QStringLiteral("-eps0/2*es.normE^2")}};
+        // At rest: by its force, its pressure, inside it.
+        Solved sv = solve(model(gap, load, pull));
+        QVERIFY2(has(sv.error, {QStringLiteral("Boundary Load cannot be applied"), QStringLiteral("es.normE"), QStringLiteral("2 (beam)"),
+                                QStringLiteral("where es is not solved")}),
+                 qPrintable(why(sv)));
+        sv = solve(model(gap, load, press));
+        QVERIFY2(has(sv.error, {QStringLiteral("Boundary Load cannot be applied"), QStringLiteral("es.normE")}), qPrintable(why(sv)));
+        sv = solve(model(gap, body, {{QStringLiteral("fy"), QStringLiteral("eps0*es.normE^2/1[m]")}}));
+        QVERIFY2(has(sv.error, {QStringLiteral("Body Load cannot be applied"), QStringLiteral("es.normE in domain 2 (beam), where es is not solved")}),
+                 qPrintable(why(sv)));
+        // No finite number: the root of less than nought over half the face.
+        sv = solve(model(gap, load, {{QStringLiteral("Fx"), QStringLiteral("1[Pa]*sqrt((x - 5[mm])/1[mm])")}}));
+        QVERIFY2(has(sv.error, {QStringLiteral("Boundary Load cannot be applied: it is no finite number on face")}), qPrintable(why(sv)));
+        sv = solve(model(gap, body, {{QStringLiteral("fx"), QStringLiteral("1[N/m^3]*sqrt((x - 5[mm])/1[mm])")}}));
+        QVERIFY2(has(sv.error, {QStringLiteral("Body Load cannot be applied: it is no finite number in domain 2 (beam)")}), qPrintable(why(sv)));
+        // Large deformation, plasticity and a frequency the same.
+        Model large = model(gap, load, pull);
+        for (Node& c : large.component().children)
+            if (c.type == QLatin1String("solid")) c.props.insert(QStringLiteral("large"), true);
+        sv = solve(large);
+        QVERIFY2(sv.error.contains(QLatin1String("cannot be applied")), qPrintable(why(sv)));
+        Model plastic = model(gap, load, pull);
+        for (Node& c : plastic.component().children)
+            if (c.type == QLatin1String("solid"))
+                for (Node& f : c.children)
+                    if (f.type == QLatin1String("solid/elastic")) f.props.insert(QStringLiteral("plastic"), true);
+        sv = solve(plastic);
+        QVERIFY2(sv.error.contains(QLatin1String("cannot be applied")), qPrintable(why(sv)));
+        Model harmonic = model(gap, load, pull);
+        for (Node& c : harmonic.root.children)
+            if (c.type == QLatin1String("study")) {
+                Node fr = harmonic.make(QStringLiteral("frequency"));
+                fr.props.insert(QStringLiteral("frequencies"), QStringLiteral("100[Hz]"));
+                c.children.push_back(fr);
+                break;
+            }
+        stationary(harmonic).props.insert(QStringLiteral("physics"), QJsonArray{QStringLiteral("es")});
+        sv = solve(harmonic);
+        QVERIFY2(sv.error.contains(QLatin1String("cannot be applied")), qPrintable(why(sv)));
+        // Read where it is solved, it is applied: uniform through both, E is
+        // 5 V over 3 mm, the pull ε0 E²/2 over 20 mm².
+        sv = solve(model(QString(), load, pull));
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+        const double want = 8.8541878188e-12 / 2 * std::pow(5 / 3e-3, 2) * 20e-6;
+        const double got = global(sv.s(), QStringLiteral("solid.Rz"));
+        QVERIFY2(std::abs(got - want) < 1e-6 * want, qPrintable(QStringLiteral("%1 N, %2 N").arg(got).arg(want)));
+        // An Electrostatic Force, as a file may have it: refused - let off
+        // where it is disabled.
+        Model force = model(gap, QString(), {});
+        for (Node& c : force.component().children)
+            if (c.type == QLatin1String("solid")) {
+                Node f = force.make(QStringLiteral("solid/esforce"));
+                f.props.insert(QStringLiteral("selection"), ofSide(QStringLiteral("beam"), QStringLiteral("bottom")));
+                c.children.push_back(f);
+            }
+        sv = solve(force);
+        QVERIFY2(has(sv.error, {QStringLiteral("Electrostatic Force is a 2D model's, not solved in 3D")}), qPrintable(why(sv)));
+        for (Node& c : force.component().children)
+            for (Node& f : c.children)
+                if (f.type == QLatin1String("solid/esforce")) f.enabled = false;
+        sv = solve(force);
+        QVERIFY2(sv.error.isEmpty(), qPrintable(why(sv)));
+    }
+
     // A free bar warmed 100 K, held only on three planes of symmetry by
     // rollers: its far corner moves α ΔT (L, W, H), exactly at order 1, with
     // no stress. Its weight on a fixed base: the base's reaction ρ g V.

@@ -2894,6 +2894,12 @@ StudyResult3 solveStudy3(const Model& model, std::shared_ptr<ParameterScope> par
                                                                     : detail3::makeScalarProblem3(*s, i));
         QString why;
         if (!problems.back()->setup(&why)) errors << why;
+        // A feature of the plane's alone - a file's, or a 2D model's made 3D:
+        // refused, not passed over (an Electrostatic Force pulled nothing).
+        if (const Node* physics = problems.back()->node())
+            for (const Node& feature : physics->children)
+                if (const NodeKind* kind = feature.kind(); feature.enabled && kind && !(kind->spaces & Spaces::ThreeD))
+                    errors << tr("%1: %2 is a 2D model's, not solved in 3D (yet) - disable it, or delete it").arg(physics->name(), feature.name());
     }
     if (!errors.isEmpty()) {
         out.error = errors.join(QLatin1Char('\n'));
