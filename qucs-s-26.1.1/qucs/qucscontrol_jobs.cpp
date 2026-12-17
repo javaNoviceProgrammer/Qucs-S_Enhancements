@@ -188,13 +188,32 @@ bool isCutShort(const QJsonObject& o)
     return stopped.toBool() || !stopped.toString().isEmpty() || status == QLatin1String("cancelled") || status == QLatin1String("interrupted");
 }
 
+// The tool a batch's answer names in \a text, where that is the head of a
+// call's answer ("[2] rf25_stop:", "[2] rf25_stop failed:"); empty where it
+// is not.
+QString toolOfHead(const QString& text)
+{
+    if (!text.startsWith(QLatin1Char('['))) return {};
+    const qsizetype from = text.indexOf(QLatin1String("] "));
+    if (from < 2) return {};
+    qsizetype to = from + 2;
+    while (to < text.size() && (text.at(to).isLetterOrNumber() || text.at(to) == QLatin1Char('_'))) ++to;
+    const bool head = to > from + 2 && to < text.size() && (text.at(to) == QLatin1Char(':') || text.at(to) == QLatin1Char(' '));
+    return head ? text.mid(from + 2, to - from - 2) : QString();
+}
+
 // Whether the last call of a batch, of those \a result holds, was stopped.
+// (A stop's "stopped" is of what it stopped: the stop did its work.)
 bool lastWasStopped(const QJsonObject& result)
 {
     const QJsonArray content = result.value(QLatin1String("content")).toArray();
+    const auto textAt = [&content](qsizetype i) { return content.at(i).toObject().value(QLatin1String("text")).toString(); };
     for (qsizetype i = content.size() - 1; i >= 0; --i)
-        if (const QJsonObject o = QJsonDocument::fromJson(content.at(i).toObject().value(QLatin1String("text")).toString().toUtf8()).object(); !o.isEmpty())
+        if (const QJsonObject o = QJsonDocument::fromJson(textAt(i).toUtf8()).object(); !o.isEmpty()) {
+            for (qsizetype head = i - 1; head >= 0; --head)
+                if (const QString tool = toolOfHead(textAt(head)); !tool.isEmpty()) return !isAStop(tool) && isCutShort(o);
             return isCutShort(o);
+        }
     return false;
 }
 

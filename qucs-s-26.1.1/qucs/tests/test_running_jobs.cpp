@@ -3118,6 +3118,44 @@ private slots:
         QVERIFY2(!stopped.isEmpty(), qPrintable(all.join(QLatin1String(" | "))));
     }
 
+    // A batch whose Stop is pressed as its last call, a stop, does its work: the
+    // batch ended by itself, its last call stopping what it was asked to. (It
+    // was taken to have been stopped there: the stop's "stopped" read as its.)
+    void aBatchEndingInAStopIsNotStopped()
+    {
+        RF25Doc* doc = openAnalysed("batch_stop.qrf25");
+        QVERIFY(doc != nullptr);
+        registry().reset();
+        doc->holdSolves(true);
+        doc->solve();
+        QVERIFY(doc->isSolving());
+        QucsControl::setListedPast(0);
+        // (Pressed as the stop asks the solve to end, before that has ended.)
+        bool pressed = false;
+        const auto press = connect(doc, &RF25Doc::solvedChanged, this, [this, &pressed] {
+            if (pressed) return;
+            for (const Job& job : registry().jobs())
+                if (job.tool == QLatin1String("batch")) pressed = registry().stop(job.id);
+        });
+        // (The jobs looked at first: the batch is seen to be one that stops.)
+        const auto [tool, arguments] = asWithin(QStringLiteral("batch"), {{QStringLiteral("list_background_jobs"), QJsonObject{}},
+                                                                          {QStringLiteral("rf25_stop"), {{"path", doc->getDocName()}, {"timeout", 250}}}});
+        std::optional<QJsonObject> answer;
+        claude(tool, arguments, &answer);
+        disconnect(press);
+        QVERIFY2(pressed, QJsonDocument(*answer).toJson().left(1500).constData());
+        QVERIFY2(!answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(600).constData());
+        QVERIFY(!doc->isSolving());
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        std::optional<Job> batch;
+        for (const Job& job : registry().jobs())
+            if (job.tool == QLatin1String("batch")) batch = job;
+        QVERIFY(batch.has_value() && batch->stopAsked);
+        QVERIFY2(batch->status == Status::Finished, qPrintable(statusKey(batch->status) + QLatin1String(": ") + batch->outcome));
+        QVERIFY2(batch->said.contains(QLatin1String("before the stop reached it")), qPrintable(batch->said));
+    }
+
     // A solve going on, the study or an analysis renamed - nothing solved reads
     // those names -: it goes on, and its solution is kept beside the model as
     // the model's as it is now. A shape renamed: the solve begins again on it.
