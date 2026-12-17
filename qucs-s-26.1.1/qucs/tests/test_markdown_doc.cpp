@@ -2062,6 +2062,52 @@ private slots:
         QFile::remove(big);
     }
 
+    // An image is at most 2^24 pixels high and, a missing one too, as wide
+    // as its room, however big its author made it: Qt lays a document out
+    // in fixed point, and an image of 1e8 by 1e8 - a missing one - made
+    // its size negative. A missing one an author sized within them is left
+    // at that size; one fitted narrower is at its own again when there is
+    // room.
+    void hugeImageSizesHaveABound()
+    {
+        const auto fitted = [](QTextDocument& doc, const QString& md, qreal width) {
+            qucs_s::markdown::render(&doc, md, QFont(), {});
+            QImage tiny(1, 1, QImage::Format_ARGB32);
+            tiny.fill(Qt::red);
+            doc.addResource(QTextDocument::ImageResource, QUrl("tiny.png"), tiny);
+            qucs_s::markdown::fitImages(&doc, width);
+            doc.setTextWidth(width);
+        };
+        const auto imageOf = [](QTextDocument& doc) {
+            for (QTextBlock b = doc.begin(); b.isValid(); b = b.next())
+                for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it)
+                    if (it.fragment().charFormat().isImageFormat()) return it.fragment().charFormat().toImageFormat();
+            return QTextImageFormat();
+        };
+        constexpr qreal most = 1 << 24;
+        for (const char* md : {"<img src=\"nope.png\" width=\"100000000\" height=\"100000000\">", "<img src=\"nope.png\" width=\"10\" height=\"100000000\">",
+                               "<img src=\"nope.png\" height=\"1000000000000\">", "<img src=\"tiny.png\" width=\"10\" height=\"100000000\">",
+                               "<img src=\"tiny.png\" height=\"100000000\">"}) {
+            QTextDocument doc;
+            fitted(doc, QString::fromLatin1(md) + "\n", 800);
+            const QSizeF size = doc.size();
+            const QTextImageFormat f = imageOf(doc);
+            QVERIFY2(size.width() > 0 && size.height() > 0 && size.height() < most + 100, qPrintable(QStringLiteral("%1: %2x%3").arg(md).arg(size.width()).arg(size.height())));
+            QVERIFY2(f.width() <= 800 && f.height() <= most, md);
+        }
+        // Sized within them: as its author sized it.
+        QTextDocument doc;
+        fitted(doc, "<img src=\"nope.png\" width=\"300\">\n", 800);
+        QCOMPARE(imageOf(doc).width(), 300.0);
+        QVERIFY(!imageOf(doc).hasProperty(QTextFormat::ImageHeight));
+        // Narrower, then wider again.
+        fitted(doc, "<img src=\"nope.png\" width=\"2000\" height=\"1000\">\n", 800);
+        QCOMPARE(imageOf(doc).width(), 792.0);   // (the room: the document's margins, 4 a side, off)
+        qucs_s::markdown::fitImages(&doc, 5000);
+        QCOMPARE(imageOf(doc).width(), 2000.0);
+        QCOMPARE(imageOf(doc).height(), 1000.0);
+    }
+
     // A character of the private use area (an icon font's), written or as
     // a numeric reference, stays where it is, the math where its formulas
     // are: they were taken for the marks the math stands in for while the

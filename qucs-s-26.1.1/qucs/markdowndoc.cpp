@@ -299,6 +299,11 @@ constexpr int kOwnWidth = QTextFormat::UserProperty + 0x4D44;
 constexpr int kOwnHeight = kOwnWidth + 1;
 constexpr int kAuthorWidth = kOwnWidth + 2;
 constexpr int kAuthorHeight = kOwnWidth + 3;   // (with its width: kept where the image is at that width)
+// The most an image is high, however high its author made it: half of
+// what Qt lays a document out in (fixed point, 2^25 pixels at most - an
+// image of 1e8, or a missing one an author gave that size, made the
+// document's size negative). A thin picture fitted is millions high.
+constexpr qreal kMostImageHeight = 1 << 24;
 
 QSizeF ownSize(QTextDocument* document, const QString& name)
 {
@@ -547,7 +552,32 @@ bool fitImages(QTextDocument* document, qreal width)
         QTextImageFormat& f = im.format;
         if (!f.hasProperty(kOwnWidth)) {
             const QSizeF own = ownSize(document, f.name());
-            if (own.isEmpty()) continue;   // (not found: drawn as Qt draws a missing one)
+            if (own.isEmpty()) {
+                // Not found: drawn as Qt draws a missing one, at the size its
+                // author gave (one side alone: a square, as Qt's icon is) -
+                // within the room and kMostImageHeight, its proportions kept.
+                if (!f.hasProperty(kAuthorWidth)) {
+                    const qreal gw = f.hasProperty(QTextFormat::ImageWidth) ? f.width() : 0;
+                    const qreal gh = f.hasProperty(QTextFormat::ImageHeight) ? f.height() : 0;
+                    f.setProperty(kAuthorWidth, gw > 0 ? gw : gh);
+                    f.setProperty(kAuthorHeight, gh > 0 ? gh : gw);
+                }
+                const qreal aw = f.doubleProperty(kAuthorWidth), ah = f.doubleProperty(kAuthorHeight);
+                if (aw <= 0 || ah <= 0) continue;   // (none given: Qt's icon at its size)
+                const qreal k = std::min({1.0, std::max(1.0, std::floor(im.room)) / aw, kMostImageHeight / ah});
+                const qreal w = std::max(1.0, aw * k), h = std::max(1.0, ah * k);
+                if (k == 1.0 && !(f.hasProperty(QTextFormat::ImageWidth) && f.hasProperty(QTextFormat::ImageHeight))) continue;   // (as given)
+                if (f.hasProperty(QTextFormat::ImageWidth) && f.hasProperty(QTextFormat::ImageHeight) && std::abs(f.width() - w) < 0.5
+                    && std::abs(f.height() - h) < 0.5)
+                    continue;
+                f.setWidth(w);
+                f.setHeight(h);
+                c.setPosition(im.position);
+                c.setPosition(im.position + 1, QTextCursor::KeepAnchor);
+                c.setCharFormat(f);
+                changed = true;
+                continue;
+            }
             // (A size its author gave: the width the most; a height alone
             // its width in proportion.)
             qreal given = f.hasProperty(QTextFormat::ImageWidth) ? f.width() : 0;
@@ -559,11 +589,15 @@ bool fitImages(QTextDocument* document, qreal width)
         }
         const qreal ownWidth = f.doubleProperty(kOwnWidth), ownHeight = f.doubleProperty(kOwnHeight);
         const qreal wanted = f.doubleProperty(kAuthorWidth) > 0 ? f.doubleProperty(kAuthorWidth) : ownWidth;
-        const qreal w = std::max(1.0, std::min(wanted, std::floor(im.room)));
+        qreal w = std::max(1.0, std::min(wanted, std::floor(im.room)));
         // (At the width its author gave with a height: that height - a
         // thumbnail's whole pixels, not its own size's proportion to a
         // hundredth of one, which drew it otherwise once it had been narrower.)
-        const qreal h = w == wanted && f.doubleProperty(kAuthorHeight) > 0 ? f.doubleProperty(kAuthorHeight) : w * ownHeight / ownWidth;
+        qreal h = w == wanted && f.doubleProperty(kAuthorHeight) > 0 ? f.doubleProperty(kAuthorHeight) : w * ownHeight / ownWidth;
+        if (h > kMostImageHeight) {   // (narrower then, its proportions kept)
+            w = std::max(1.0, w * kMostImageHeight / h);
+            h = kMostImageHeight;
+        }
         if (f.hasProperty(QTextFormat::ImageWidth) && std::abs(f.width() - w) < 0.5 && std::abs(f.height() - h) < 0.5) continue;
         f.setWidth(w);
         f.setHeight(h);
