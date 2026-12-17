@@ -423,6 +423,7 @@ struct StaticBox {
     Kind kind = Kind::Metal;
     int owner = -1;             // the net whose metal it is
     int source = -1;            // Problem::metal's, obstacles' or keepOuts' index; Outside: Technology::inclusions' index
+    Coord wide = 0;             // metal: the widest of its plane's wide_spacing widths its shape holds, units
 };
 
 // What is tested at a cell of the lattice: a square - a class's line, a
@@ -517,7 +518,7 @@ struct Router::Impl {
 
     std::vector<Type> types;
     std::vector<std::vector<int>> typesOnPlane;   // which types a plane has
-    std::vector<int> classLine;                   // a class's line type
+    std::vector<std::vector<int>> classLine;      // a class's line type on each plane [class][plane]
     // On a metal that takes 45° lines, a class's four moves: [class][plane * 4
     // + move - 1] (-1: none); each move type's shape turned about the cell
     // (what an obstacle is grown by), [type].
@@ -532,11 +533,11 @@ struct Router::Impl {
     // (its metal takes them, and the grid is no coarser than the line: a
     // diagonal step is tested as the squares at the four cells round it,
     // which cover the line swept between them only so), whether on any;
-    // the pen's chamfer by class (units); the cost of a diagonal step; the
+    // the pen's chamfer by class and plane (units); the cost of a diagonal step; the
     // fewest steps of a diagonal run; what setup has to say.
     std::vector<std::vector<char>> netDiag;
     std::vector<char> netAnyDiag;
-    std::vector<Coord> classChamfer;
+    std::vector<std::vector<Coord>> classChamfer;
     double diagStep = std::numbers::sqrt2;
     int minDiagSteps = 1;
     QStringList diagNotes;
@@ -577,7 +578,6 @@ struct Router::Impl {
     };
     struct NetState {
         int cls = 0;
-        int lineType = 0;
         Box window;             // cells: i0, j0, i1, j1
         int grow = 0;           // contested passes: its window doubled as often
         std::vector<Zone> zones;
@@ -620,6 +620,8 @@ struct Router::Impl {
         const Box w = st.window.grown(g);
         return {std::max<Coord>(0, w.x0), std::max<Coord>(0, w.y0), std::min<Coord>(nx - 1, w.x1), std::min<Coord>(ny - 1, w.y1)};
     }
+    /// A net's line type on \a plane.
+    int lineOf(const NetState& st, int plane) const { return classLine[std::size_t(st.cls)][std::size_t(plane)]; }
     std::size_t cellAt(int i, int j) const { return std::size_t(j) * std::size_t(nx) + std::size_t(i); }
     Pt pointOf(std::size_t c) const { return {ox + Coord(c % std::size_t(nx)) * pitch, oy + Coord(c / std::size_t(nx)) * pitch}; }
     template<class F> void raster(const Box& b, Coord half, Coord s, F&& row) const;
@@ -641,24 +643,47 @@ struct Router::Impl {
     bool route(int net, bool strict, double present, Buffers& b, bool fullArea);
     void draw(int net);
     void stamp(int net, int sign);
-    void stampBoxes(const std::vector<std::pair<int, Box>>& metal, int lineType, int sign,
+    void stampBoxes(const std::vector<std::pair<int, Box>>& metal, int cls, int sign,
                     const std::vector<std::pair<int, Poly>>& polys = {});
-    /// Calls f(type, plane, row, i0, i1) for each row of cells the metal's
-    /// stamps cover, type by type: boxes, and convex polygons.
-    template<class F> void visitStamps(const std::vector<std::pair<int, Box>>& metal, int lineType, F&& f,
+    /// The spacing between metal \a a and \a b units wide on \a plane that
+    /// its wide_spacing rules ask (0: none).
+    Coord wideSpacing(int plane, Coord a, Coord b) const
+    {
+        const double w = p.um(double(std::max(a, b)));
+        return w > 0 ? p.units(p.tech.wideSpacingOn(plane, w)) : 0;
+    }
+    /// How far a line of type \a k on \a plane keeps from a fixed box: its
+    /// clearance, or where it or the box's shape is wide, the plane's
+    /// wide_spacing.
+    Coord clearanceOf(const StaticBox& b, int k, int plane) const
+    {
+        if (b.kind != Kind::Metal && b.kind != Kind::Terminal) return b.clearance;
+        return std::max(b.clearance, wideSpacing(plane, b.wide, typeWidth(k)));
+    }
+    /// A type's width: its line's, its landing's or its move's pen.
+    Coord typeWidth(int k) const { return std::max(2 * types[std::size_t(k)].half, types[std::size_t(k)].width); }
+    /// Calls f(type, plane, row, i0, i1) for each row of cells the metal of
+    /// a net of class \a cls stamps cover, type by type: boxes, and convex
+    /// polygons.
+    template<class F> void visitStamps(const std::vector<std::pair<int, Box>>& metal, int cls, F&& f,
                                        const std::vector<std::pair<int, Poly>>& polys = {}) const
     {
-        const Coord own = types[std::size_t(lineType)].spacing;
         for (const auto& [plane, box] : metal)
             for (int k : typesOnPlane[std::size_t(plane)]) {
-                const Coord s = std::max({own, types[std::size_t(k)].spacing, planeSpacing[std::size_t(plane)]});
+                const int line = classLine[std::size_t(cls)][std::size_t(plane)];
+                // (a box as wide as the narrower of its sides, or the line)
+                const Coord wide = std::max(2 * types[std::size_t(line)].half, std::min(box.width(), box.height()));
+                const Coord s = std::max({types[std::size_t(line)].spacing, types[std::size_t(k)].spacing, planeSpacing[std::size_t(plane)],
+                                          wideSpacing(plane, wide, typeWidth(k))});
                 const auto row = [&](int j, int i0, int i1) { f(k, plane, j, i0, i1); };
                 if (types[std::size_t(k)].move == Square) raster(box, types[std::size_t(k)].half, s, row);
                 else rasterPoly(minkowski(polyOf(box), negShape[std::size_t(k)]), s, row);
             }
         for (const auto& [plane, poly] : polys)
             for (int k : typesOnPlane[std::size_t(plane)]) {
-                const Coord s = std::max({own, types[std::size_t(k)].spacing, planeSpacing[std::size_t(plane)]});
+                const int line = classLine[std::size_t(cls)][std::size_t(plane)];
+                const Coord s = std::max({types[std::size_t(line)].spacing, types[std::size_t(k)].spacing, planeSpacing[std::size_t(plane)],
+                                          wideSpacing(plane, 2 * types[std::size_t(line)].half, typeWidth(k))});
                 const auto row = [&](int j, int i0, int i1) { f(k, plane, j, i0, i1); };
                 const Coord h = types[std::size_t(k)].half;
                 rasterPoly(minkowski(poly, types[std::size_t(k)].move == Square ? polyOf(Box{-h, -h, h, h}) : negShape[std::size_t(k)]), s, row);
@@ -892,26 +917,26 @@ bool Router::Impl::buildTypes()
         return int(types.size()) - 1;
     };
     typesOnPlane.assign(std::size_t(planes), {});
-    classLine.assign(std::size_t(t.classes.size()), 0);
+    classLine.assign(std::size_t(t.classes.size()), std::vector<int>(std::size_t(planes), 0));
     const auto onPlane = [&](int type, int plane) {
         auto& v = typesOnPlane[std::size_t(plane)];
         if (std::find(v.begin(), v.end(), type) == v.end()) v.push_back(type);
     };
-    for (int c = 0; c < t.classes.size(); ++c) {
-        const NetClass& k = t.classes.at(c);
-        const Coord s = p.units(std::max(k.spacing, t.sameLayer));
-        const int line = typeOf(p.units(k.width) / 2, s);
-        classLine[std::size_t(c)] = line;
-        for (int l = 0; l < planes; ++l) onPlane(line, l);
-    }
+    // (each plane only its own width's: a class as wide on every metal has
+    // one type on all)
+    for (int c = 0; c < t.classes.size(); ++c)
+        for (int l = 0; l < planes; ++l) {
+            const int line = typeOf(p.units(t.lineOn(c, l)) / 2, p.units(std::max(t.classSpacingOn(c, l), t.sameLayer)));
+            classLine[std::size_t(c)][std::size_t(l)] = line;
+            onPlane(line, l);
+        }
     // The moves of each class on a metal that takes 45° lines (the grid no
     // coarser than its line), with the octagon pen it is drawn with.
     classMove.assign(std::size_t(t.classes.size()), std::vector<int>(std::size_t(planes) * 4, -1));
     for (int c = 0; c < t.classes.size(); ++c) {
-        const NetClass& k = t.classes.at(c);
-        const Coord w = p.units(k.width), s = p.units(std::max(k.spacing, t.sameLayer));
-        const Coord chamfer = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
         for (int l = 0; l < planes; ++l) {
+            const Coord w = p.units(t.lineOn(c, l)), s = p.units(std::max(t.classSpacingOn(c, l), t.sameLayer));
+            const Coord chamfer = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
             if (!t.metals.at(l).diagonals || pitch > w) continue;
             for (int m = MoveX; m <= MoveXmY; ++m) {
                 const int type = typeOf(w / 2, s, m, w, chamfer);
@@ -937,19 +962,17 @@ bool Router::Impl::buildTypes()
     // The octagon pen: the square's corners cut by a whole number of units
     // a at most w (1 - 1/√2), so that across its diagonal sides, √2 (w - a),
     // it is never narrower than the line.
-    classChamfer.assign(std::size_t(t.classes.size()), 0);
-    for (int c = 0; c < t.classes.size(); ++c) {
-        const Coord w = p.units(t.classes.at(c).width);
-        classChamfer[std::size_t(c)] = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
-        for (int l = 0; l < planes; ++l)
-            if (t.metals.at(l).diagonals && pitch > w)
+    classChamfer.assign(std::size_t(t.classes.size()), std::vector<Coord>(std::size_t(planes), 0));
+    for (int c = 0; c < t.classes.size(); ++c)
+        for (int l = 0; l < planes; ++l) {
+            const Coord w = p.units(t.lineOn(c, l));
+            classChamfer[std::size_t(c)][std::size_t(l)] = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+            if (t.metals.at(l).diagonals && pitch > w && t.widthOn(c, l) > 0)
                 diagNotes << QStringLiteral("No diagonals for the class %1 on %2: its lines (%3 µm) are narrower than the grid (%4 µm)")
-                                 .arg(t.classes.at(c).name, t.metals.at(l).name, micro(t.classes.at(c).width), micro(t.grid));
-    }
+                                 .arg(t.classes.at(c).name, t.metals.at(l).name, micro(t.lineOn(c, l)), micro(t.grid));
+        }
     for (int n = 0; n < p.nets.size(); ++n) {
         const Net& net = p.nets.at(n);
-        const NetClass& k = t.classes.at(net.netClass);
-        const Coord s = p.units(std::max(k.spacing, t.sameLayer));
         for (int l = 0; l < planes; ++l) netOnPlane[std::size_t(n)][std::size_t(l)] = t.classOn(net.netClass, l);
         for (int l = 0; l < planes; ++l) {
             // From the class's moves, not the rule again: a net let run at 45°
@@ -961,8 +984,11 @@ bool Router::Impl::buildTypes()
         for (int pair = 0; pair < pairs; ++pair) {
             const int v = t.viaFor(net.netClass, net.vias, pair);
             netVia[std::size_t(n)][std::size_t(pair)] = v;
-            const int lower = typeOf(p.units(t.landing(v, pair, k.width)) / 2, s);
-            const int upper = typeOf(p.units(t.landing(v, pair + 1, k.width)) / 2, s);
+            // (each side its metal's line and spacing)
+            const int lower = typeOf(p.units(t.landing(v, pair, t.lineOn(net.netClass, pair))) / 2,
+                                     p.units(std::max(t.classSpacingOn(net.netClass, pair), t.sameLayer)));
+            const int upper = typeOf(p.units(t.landing(v, pair + 1, t.lineOn(net.netClass, pair + 1))) / 2,
+                                     p.units(std::max(t.classSpacingOn(net.netClass, pair + 1), t.sameLayer)));
             netLandLower[std::size_t(n)][std::size_t(pair)] = lower;
             netLandUpper[std::size_t(n)][std::size_t(pair)] = upper;
             onPlane(lower, pair);
@@ -1041,7 +1067,12 @@ bool Router::Impl::prepare()
     // the use 15 to 25 % over the bare sum.
     const qint64 bits = qint64(cells / 8 + 8) * qint64(std::accumulate(typesOnPlane.begin(), typesOnPlane.end(), std::size_t(0),
                                                                      [](std::size_t a, const std::vector<int>& v) { return a + v.size(); }));
-    const qint64 counts = qint64(cells) * planes * qint64(2 * types.size() + 4) / 3;
+    // (each type's counts on the planes it is on: a class as wide on every
+    // metal has its line's on all, as counted from the first)
+    bool byMetal = false;
+    for (const NetClass& k : std::as_const(t.classes)) byMetal = byMetal || !k.widths.isEmpty();
+    const std::size_t typed = std::accumulate(typesOnPlane.begin(), typesOnPlane.end(), std::size_t(0), [](std::size_t a, const std::vector<int>& v) { return a + v.size(); });
+    const qint64 counts = byMetal ? qint64(cells) * qint64(2 * typed + 4 * std::size_t(planes)) / 3 : qint64(cells) * planes * qint64(2 * types.size() + 4) / 3;
     // Each via of a cut layer with a spacing: a map of nets' cuts near, its
     // page table, and a third of its pages (as the counts).
     qint64 cutMaps = 0;
@@ -1136,14 +1167,13 @@ bool Router::Impl::prepare()
                 if (k.letThrough == KeepOut::LetThrough::None && inside(k.outline, term.at))
                     notes << QStringLiteral("it is inside the keep-out %1, which lets no net in: it cannot be left").arg(k.name);
             if (leg.cells.empty() && !p.nets.at(n).fixed) {
-                const NetClass& k = t.classes.at(nets[std::size_t(n)].cls);
                 const QString cure = term.mode == Terminal::Mode::Anywhere
                                          ? QStringLiteral("a narrower class, or more room round it")
                                          : QStringLiteral("a narrower class, the terminal's mode anywhere (the line ends where it meets the shape), or more room round it");
                 notes << (leg.shape.empty()
-                              ? QStringLiteral("no %1 µm line fits at this point clear of what is around it").arg(micro(k.width))
+                              ? QStringLiteral("no %1 µm line fits at this point clear of what is around it").arg(micro(t.lineOn(nets[std::size_t(n)].cls, term.metal >= 0 ? term.metal : 0)))
                               : QStringLiteral("no %1 µm line can leave this shape (%2 x %3 µm)%4 clear of what is around it: %5")
-                                    .arg(micro(k.width), micro(p.um(leg.shape.width())), micro(p.um(leg.shape.height())),
+                                    .arg(micro(t.lineOn(nets[std::size_t(n)].cls, term.metal >= 0 ? term.metal : 0)), micro(p.um(leg.shape.width())), micro(p.um(leg.shape.height())),
                                          term.mode == Terminal::Mode::Anywhere ? QString() : QStringLiteral(", or reach its middle,"), cure));
             }
             r.note = notes.join(QStringLiteral("; "));
@@ -1230,7 +1260,6 @@ bool Router::Impl::buildStatics()
         const Net& net = p.nets.at(n);
         NetState& st = nets[std::size_t(n)];
         st.cls = net.netClass;
-        st.lineType = classLine[std::size_t(net.netClass)];
         st.terminals.assign(std::size_t(net.terminals.size()), Leg());
         for (int ti = 0; ti < net.terminals.size(); ++ti) {
             const Terminal& term = net.terminals.at(ti);
@@ -1308,9 +1337,14 @@ bool Router::Impl::buildStatics()
         if (sh.layer < 0 || sh.layer >= planes) continue;
         const int own = owner[std::size_t(find(s))];
         const Coord rule = planeSpacing[std::size_t(sh.layer)];
+        // (as wide as a rule's width: a square of it fits inside)
+        Coord wide = 0;
+        if (sh.layer < t.wideSpacing.size())
+            for (const auto& [from, spacing] : t.wideSpacing.at(sh.layer))
+                if (p.units(from) > wide && !shrunkUnion({sh.outline}, std::max<Coord>(0, p.units(from) / 2 - 1)).empty()) wide = p.units(from);
         for (const Box& b : outerOf[std::size_t(s)])
             statics[std::size_t(sh.layer)].push_back({b, std::max(isPad[std::size_t(s)] ? toTerminal : toMetal, rule),
-                                                      isPad[std::size_t(s)] ? Kind::Terminal : Kind::Metal, own, s});
+                                                      isPad[std::size_t(s)] ? Kind::Terminal : Kind::Metal, own, s, wide});
         if (own >= 0) {
             for (const Box& b : innerOf[std::size_t(s)]) {
                 ownInner[std::size_t(sh.layer)].push_back(b);
@@ -1367,9 +1401,12 @@ bool Router::Impl::buildStatics()
     for (int l = 0; l < planes; ++l) {
         std::vector<Box> boxes;
         boxes.reserve(statics[std::size_t(l)].size());
+        Coord wide = 0;   // (the largest wide_spacing on the plane)
+        if (l < t.wideSpacing.size())
+            for (const auto& [from, spacing] : t.wideSpacing.at(l)) wide = std::max(wide, p.units(spacing));
         for (const StaticBox& b : statics[std::size_t(l)]) {
             boxes.push_back(b.box);
-            maxClearance = std::max(maxClearance, b.clearance);
+            maxClearance = std::max({maxClearance, b.clearance, b.kind == Kind::Metal || b.kind == Kind::Terminal ? wide : Coord(0)});
         }
         staticIndex[std::size_t(l)].build(boxes);
         ownIndex[std::size_t(l)].build(ownInner[std::size_t(l)]);
@@ -1395,9 +1432,9 @@ void Router::Impl::rasterise()
         const Coord half = types[std::size_t(k)].half;
         const auto set = [&](int j, int i0, int i1) { bits.setRange(cellAt(i0, j), cellAt(i1, j)); };
         if (types[std::size_t(k)].move == Square)
-            for (const StaticBox& b : statics[std::size_t(l)]) raster(b.box, half, b.clearance, set);
+            for (const StaticBox& b : statics[std::size_t(l)]) raster(b.box, half, clearanceOf(b, k, l), set);
         else
-            for (const StaticBox& b : statics[std::size_t(l)]) rasterPoly(minkowski(polyOf(b.box), negShape[std::size_t(k)]), b.clearance, set);
+            for (const StaticBox& b : statics[std::size_t(l)]) rasterPoly(minkowski(polyOf(b.box), negShape[std::size_t(k)]), clearanceOf(b, k, l), set);
     });
 }
 
@@ -1410,7 +1447,7 @@ bool Router::Impl::exactClear(int net, int type, int plane, Pt centre, bool* cos
     const Box sq{centre.x - half, centre.y - half, centre.x + half, centre.y + half};
     std::vector<const StaticBox*> foreign;
     std::vector<Box> own;
-    bool landing = type != nets[std::size_t(net)].lineType;
+    bool landing = type != lineOf(nets[std::size_t(net)], plane);
     *costly = false;
     bool onOwn = false;
     staticIndex[std::size_t(plane)].query(sq.grown(maxClearance), [&](int i) {
@@ -1423,7 +1460,7 @@ bool Router::Impl::exactClear(int net, int type, int plane, Pt centre, bool* cos
                 return true;
             }
         }
-        if (tooNear(sq, b.box, b.clearance)) foreign.push_back(&b);
+        if (tooNear(sq, b.box, clearanceOf(b, type, plane))) foreign.push_back(&b);
         return true;
     });
     if (foreign.empty()) return true;
@@ -1524,7 +1561,7 @@ void Router::Impl::buildTerminals(int n)
     if (net.fixed) return;
     // Zones: the net's line on each plane, its landings on theirs.
     std::vector<std::pair<int, int>> wanted;
-    for (int l = 0; l < planes; ++l) wanted.push_back({st.lineType, l});
+    for (int l = 0; l < planes; ++l) wanted.push_back({lineOf(st, l), l});
     for (int pair = 0; pair + 1 < planes; ++pair) {
         wanted.push_back({netLandLower[std::size_t(n)][std::size_t(pair)], pair});
         wanted.push_back({netLandUpper[std::size_t(n)][std::size_t(pair)], pair + 1});
@@ -1557,14 +1594,14 @@ void Router::Impl::buildTerminals(int n)
         for (int l : leg.metals) {
             const Zone* zone = nullptr;
             for (const Zone& z : st.zones)
-                if (z.type == st.lineType && z.plane == l) zone = &z;
+                if (z.type == lineOf(st, l) && z.plane == l) zone = &z;
             table.assign(std::size_t(px) * std::size_t(py), nullptr);
             if (zone)
                 for (const auto& [pg, v] : zone->pages) table[pg] = const_cast<std::uint8_t*>(v.data());
             const auto consider = [&](int i, int j) {
                 if (i < 0 || j < 0 || i >= nx || j >= ny) return;
                 const std::size_t c = cellAt(i, j);
-                if (staticAt(st, st.lineType, l, c, &table) != Blocked) found.push_back(packState(l, c));
+                if (staticAt(st, lineOf(st, l), l, c, &table) != Blocked) found.push_back(packState(l, c));
             };
             if (leg.shape.empty()) {
                 const Coord fi = Coord(std::floor(double(term.at.x - ox) / double(pitch)));
@@ -1597,7 +1634,7 @@ void Router::Impl::buildTerminals(int n)
             // lies inside the terminal's own metal there.
             if (leg.tail && !netOnPlane[std::size_t(n)][std::size_t(planeOf(s))]) {
                 const int l = planeOf(s);
-                const Coord half = p.units(p.tech.classes.at(st.cls).width) / 2 + 1;
+                const Coord half = p.units(p.tech.lineOn(st.cls, l)) / 2 + 1;
                 const Box tailBox = Box{std::min(c.x, leg.point.x), std::min(c.y, leg.point.y), std::max(c.x, leg.point.x), std::max(c.y, leg.point.y)}.grown(half);
                 bool inside = false;
                 for (std::size_t k = 0; k < ownInner[std::size_t(l)].size() && !inside; ++k)
@@ -1620,7 +1657,9 @@ void Router::Impl::buildTerminals(int n)
 
     // A guide's band, over its window.
     if (net.guide.size() >= 2) {
-        const Coord band = net.band > 0 ? net.band : 3 * (p.units(p.tech.classes.at(st.cls).width) + types[std::size_t(st.lineType)].spacing);
+        Coord widest = 0;   // (of its line and spacing on any plane)
+        for (int l = 0; l < planes; ++l) widest = std::max(widest, 2 * types[std::size_t(lineOf(st, l))].half + types[std::size_t(lineOf(st, l))].spacing);
+        const Coord band = net.band > 0 ? net.band : 3 * widest;
         const int ww = int(st.window.x1 - st.window.x0 + 1), wh = int(st.window.y1 - st.window.y0 + 1);
         st.guideBand.init(std::size_t(ww) * std::size_t(wh), &memory);
         st.hasGuide = true;
@@ -1644,13 +1683,13 @@ bool Router::Impl::runClear(int n, int plane, Pt a, Pt b) const
 {
     if (a == b) return true;
     const NetState& st = nets[std::size_t(n)];
-    const Coord half = types[std::size_t(st.lineType)].half;
+    const Coord half = types[std::size_t(lineOf(st, plane))].half;
     const Coord step = std::max<Coord>(1, std::min<Coord>(pitch, half));
     const Coord len = std::abs(b.x - a.x) + std::abs(b.y - a.y);
     for (Coord d = 0;; d = std::min(len, d + step)) {
         const Pt c{a.x + (b.x - a.x) * d / len, a.y + (b.y - a.y) * d / len};
         bool costly;
-        if (!exactClear(n, st.lineType, plane, c, &costly)) return false;
+        if (!exactClear(n, lineOf(st, plane), plane, c, &costly)) return false;
         if (d == len) break;
     }
     return true;
@@ -1692,8 +1731,8 @@ bool Router::Impl::stillClear(int n) const
         if (!movesClear || !base[std::size_t(mt)][std::size_t(l)].test(cellAt(bi, bj))) return;
         const Type& ty = types[std::size_t(mt)];
         const int ei = bi + (ty.move == MoveY ? 0 : 1), ej = bj + (ty.move == MoveX ? 0 : (ty.move == MoveXmY ? -1 : 1));
-        movesClear = clear(st.lineType, l, cellAt(bi, bj)) && clear(st.lineType, l, cellAt(ei, ej))
-                     && (ty.move == MoveX || ty.move == MoveY || (clear(st.lineType, l, cellAt(ei, bj)) && clear(st.lineType, l, cellAt(bi, ej))));
+        movesClear = clear(lineOf(st, l), l, cellAt(bi, bj)) && clear(lineOf(st, l), l, cellAt(ei, ej))
+                     && (ty.move == MoveX || ty.move == MoveY || (clear(lineOf(st, l), l, cellAt(ei, bj)) && clear(lineOf(st, l), l, cellAt(bi, ej))));
     });
     if (!movesClear) return false;
     std::vector<quint64> sorted = st.path;
@@ -1701,7 +1740,7 @@ bool Router::Impl::stillClear(int n) const
     for (quint64 s : sorted) {
         const int l = planeOf(s);
         const std::size_t c = cellOf(s);
-        if (!netDiag[std::size_t(n)][std::size_t(l)] && !clear(st.lineType, l, c)) return false;
+        if (!netDiag[std::size_t(n)][std::size_t(l)] && !clear(lineOf(st, l), l, c)) return false;
         // The same cell on the metal above: a change of metal, its landings.
         if (l + 1 < planes && std::binary_search(sorted.begin(), sorted.end(), packState(l + 1, c))
             && (!clear(netLandLower[std::size_t(n)][std::size_t(l)], l, c) || !clear(netLandUpper[std::size_t(n)][std::size_t(l)], l + 1, c)))
@@ -1730,18 +1769,23 @@ void Router::Impl::estimateCrowding()
     const int tx = (nx + tile - 1) / tile, ty = (ny + tile - 1) / tile;
     if (tx * ty > 4000000) return;
     std::vector<double> demand(std::size_t(tx) * std::size_t(ty), 0), free(std::size_t(tx) * std::size_t(ty), 0);
-    const int line = classLine[std::size_t(p.tech.defaultClass)];
-    const double track = double(2 * types[std::size_t(line)].half + types[std::size_t(line)].spacing);
+    // Each plane's free cells in tracks of the default class there, as so
+    // many of its tracks on its first metal: a metal of lines twice as wide
+    // holds half as many.
+    const auto trackOf = [&](int line) { return double(2 * types[std::size_t(line)].half + types[std::size_t(line)].spacing); };
+    const double track = trackOf(classLine[std::size_t(p.tech.defaultClass)][0]);
     for (int l = 0; l < planes; ++l) {
+        const int line = classLine[std::size_t(p.tech.defaultClass)][std::size_t(l)];
         const Bits& b = base[std::size_t(line)][std::size_t(l)];
+        const double cell = 4 * track / trackOf(line);
         for (int j = 0; j < ny; j += 2)
             for (int i = 0; i < nx; i += 2)
-                if (!b.test(cellAt(i, j))) free[std::size_t(j / tile) * std::size_t(tx) + std::size_t(i / tile)] += 4;
+                if (!b.test(cellAt(i, j))) free[std::size_t(j / tile) * std::size_t(tx) + std::size_t(i / tile)] += cell;
     }
     for (int n = 0; n < p.nets.size(); ++n) {
         const NetState& st = nets[std::size_t(n)];
         if (p.nets.at(n).fixed || st.terminals.size() < 2) continue;
-        const Coord trackW = 2 * types[std::size_t(st.lineType)].half + types[std::size_t(st.lineType)].spacing;
+        const Coord trackW = 2 * types[std::size_t(lineOf(st, 0))].half + types[std::size_t(lineOf(st, 0))].spacing;
         for (std::size_t t = 1; t < st.terminals.size(); ++t) {
             const Pt a = st.terminals.front().point, b = st.terminals[t].point;
             const double w = std::max<double>(double(std::abs(a.x - b.x)), double(trackW)), h = std::max<double>(double(std::abs(a.y - b.y)), double(trackW));
@@ -1842,6 +1886,7 @@ quint64 Router::Impl::key(int n) const
             addInt(b.box.x1);
             addInt(b.box.y1);
             addInt(b.clearance);
+            if (b.wide > 0) addInt(b.wide);
             addInt(int(b.kind));
             addInt(b.owner == n ? 1 : 0);
         }
@@ -1910,7 +1955,7 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                     if (i < wi0 || j < wj0 || i > wi1 || j > wj1) continue;
                     const Pt c = pointOf(cellAt(int(i), int(j)));
                     if (double(c.x - end.x) * double(c.x - end.x) + double(c.y - end.y) * double(c.y - end.y) > double(r) * double(r)) continue;
-                    if (statAt(st.lineType, l, cellAt(int(i), int(j))) == Blocked) continue;
+                    if (statAt(lineOf(st, l), l, cellAt(int(i), int(j))) == Blocked) continue;
                     targets.emplace(local(int(i), int(j), l), 0.f);
                 }
     } else {
@@ -2031,16 +2076,16 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                     // and the two beside a diagonal step - tested for the net
                     // alone (they cover the pen swept, the grid no coarser than
                     // the line).
-                    sa = statAt(st.lineType, l, nc);
+                    sa = statAt(lineOf(st, l), l, nc);
                     if (sa == Blocked) continue;
                     // (the cell it leaves too, as a kept route is tested)
-                    const std::uint8_t from = statAt(st.lineType, l, cellAt(i, j));
+                    const std::uint8_t from = statAt(lineOf(st, l), l, cellAt(i, j));
                     if (from == Blocked) continue;
                     if (from == Costly) sa = Costly;
                     bool clear = true;
                     if (isDiagonal(m))
                         for (const auto& [si, sj] : {std::pair{ni, j}, std::pair{i, nj}}) {
-                            const std::uint8_t ss = statAt(st.lineType, l, cellAt(si, sj));
+                            const std::uint8_t ss = statAt(lineOf(st, l), l, cellAt(si, sj));
                             if (ss == Blocked) clear = false;
                             if (ss == Costly) sa = Costly;
                         }
@@ -2049,9 +2094,9 @@ bool Router::Impl::search(int n, const std::vector<std::pair<quint64, float>>& s
                 cong = congestion(mt, l, bi, bj, &blocked);
                 if (blocked) continue;
             } else {
-                sa = statAt(st.lineType, l, nc);
+                sa = statAt(lineOf(st, l), l, nc);
                 if (sa == Blocked) continue;
-                cong = congestion(st.lineType, l, ni, nj, &blocked);
+                cong = congestion(lineOf(st, l), l, ni, nj, &blocked);
                 if (blocked) continue;
             }
             double step;
@@ -2207,8 +2252,8 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
                 for (const auto& [pg, v] : z.pages) tab[pg] = const_cast<std::uint8_t*>(v.data());
             }
         }
-        const auto& tab = tables[std::size_t(st.lineType) * std::size_t(planes) + std::size_t(l)];
-        return staticAt(st, st.lineType, l, cellAt(ni, nj), tab.empty() ? nullptr : &tab) != Blocked;
+        const auto& tab = tables[std::size_t(lineOf(st, l)) * std::size_t(planes) + std::size_t(l)];
+        return staticAt(st, lineOf(st, l), l, cellAt(ni, nj), tab.empty() ? nullptr : &tab) != Blocked;
     };
     const auto straighten = [&](std::vector<quint64>& leg) {
         if (minDiagSteps <= 1 || leg.size() < 2) return;
@@ -2306,15 +2351,16 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     r.runs.clear();
     r.vias.clear();
     r.length = 0;
-    const Coord width = p.units(p.tech.classes.at(st.cls).width);
+    // (each metal its own width)
+    const auto widthOn = [&](int metal) { return p.units(p.tech.lineOn(st.cls, metal)); };
     const auto addRun = [&](int metal, Pt a, Pt c) {
         if (a == c && !r.runs.isEmpty()) {
             // A point: drawn only when nothing else is (a net whose start is its pad).
         }
         // On a metal it may run at 45° on, every run with the octagon pen, so
         // that a diagonal joins it cleanly.
-        const Coord chamfer = netDiag[std::size_t(n)][std::size_t(metal)] ? classChamfer[std::size_t(st.cls)] : 0;
-        r.runs.append({metal, a, c, width, chamfer});
+        const Coord chamfer = netDiag[std::size_t(n)][std::size_t(metal)] ? classChamfer[std::size_t(st.cls)][std::size_t(metal)] : 0;
+        r.runs.append({metal, a, c, widthOn(metal), chamfer});
         if (a.x != c.x && a.y != c.y) r.length += Coord(std::llround(std::numbers::sqrt2 * double(std::abs(a.x - c.x))));
         else r.length += std::abs(a.x - c.x) + std::abs(a.y - c.y);
     };
@@ -2403,7 +2449,7 @@ bool Router::Impl::route(int n, bool strict, double present, Buffers& b, bool fu
     if (r.runs.isEmpty() && r.vias.isEmpty() && !tree.empty()) {
         // Start and pad in one cell: a square of line there.
         const Pt c = pointOf(cellOf(tree.front()));
-        r.runs.append({planeOf(tree.front()), c, c, width});
+        r.runs.append({planeOf(tree.front()), c, c, widthOn(planeOf(tree.front()))});
     }
     // Vias the drawing adds over metal already there: none; changes of metal
     // through vias already there show as a path from one metal's cell to the
@@ -2435,8 +2481,8 @@ void Router::Impl::draw(int n)
         const Via& via = p.tech.vias.at(v.via);
         const Coord cw = p.units(via.outlineWidth()), ch = p.units(via.outlineHeight());
         st.cuts.push_back({v.via, Box{v.at.x - cw / 2, v.at.y - ch / 2, v.at.x - cw / 2 + cw, v.at.y - ch / 2 + ch}});
-        const double w = p.tech.classes.at(st.cls).width;
-        const Coord lo = p.units(p.tech.landing(v.via, via.lower, w)), up = p.units(p.tech.landing(v.via, via.lower + 1, w));
+        const Coord lo = p.units(p.tech.landing(v.via, via.lower, p.tech.lineOn(st.cls, via.lower)));
+        const Coord up = p.units(p.tech.landing(v.via, via.lower + 1, p.tech.lineOn(st.cls, via.lower + 1)));
         st.metal.push_back({via.lower, Box{v.at.x - lo / 2, v.at.y - lo / 2, v.at.x - lo / 2 + lo, v.at.y - lo / 2 + lo}});
         st.metal.push_back({via.lower + 1, Box{v.at.x - up / 2, v.at.y - up / 2, v.at.x - up / 2 + up, v.at.y - up / 2 + up}});
     }
@@ -2450,7 +2496,7 @@ void Router::Impl::draw(int n)
 
 void Router::Impl::stamp(int n, int sign)
 {
-    stampBoxes(nets[std::size_t(n)].metal, nets[std::size_t(n)].lineType, sign, nets[std::size_t(n)].metalPolys);
+    stampBoxes(nets[std::size_t(n)].metal, nets[std::size_t(n)].cls, sign, nets[std::size_t(n)].metalPolys);
     // Its cuts: where another via's cut of the same layer would be too near
     // (closer than the larger of the two spacings).
     for (const auto& [via, box] : nets[std::size_t(n)].cuts)
@@ -2469,9 +2515,9 @@ void Router::Impl::stamp(int n, int sign)
         }
 }
 
-void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int lineType, int sign, const std::vector<std::pair<int, Poly>>& polys)
+void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int cls, int sign, const std::vector<std::pair<int, Poly>>& polys)
 {
-    visitStamps(metal, lineType, [&](int k, int plane, int j, int i0, int i1) {
+    visitStamps(metal, cls, [&](int k, int plane, int j, int i0, int i1) {
         Paged<std::uint16_t>& u = use[std::size_t(k)][std::size_t(plane)];
         for (int i = i0; i <= i1; ++i) {
             std::uint16_t& v = u.ref(i, j);
@@ -2493,14 +2539,14 @@ bool Router::Impl::conflicted(int n)
     // squares at its lines' free ends.
     for (std::size_t k = 0; k < st.path.size() && !bad; ++k)
         bad = !netDiag[std::size_t(n)][std::size_t(planeOf(st.path[k]))]
-              && use[std::size_t(st.lineType)][std::size_t(planeOf(st.path[k]))].get(cellOf(st.path[k])) > 0;
+              && use[std::size_t(lineOf(st, planeOf(st.path[k])))][std::size_t(planeOf(st.path[k]))].get(cellOf(st.path[k])) > 0;
     visitMoves(n, [&](int l, int mt, int bi, int bj) { bad = bad || use[std::size_t(mt)][std::size_t(l)].get(bi, bj) > 0; });
     for (const Run& run : std::as_const(st.result.runs)) {
         if (bad || run.chamfer <= 0) continue;
         for (const auto& [end, cap] : {std::pair{run.a, run.capA}, std::pair{run.b, run.capB}}) {
             if (!cap || (end.x - ox) % pitch || (end.y - oy) % pitch) continue;
             const Coord ci = (end.x - ox) / pitch, cj = (end.y - oy) / pitch;
-            if (ci >= 0 && cj >= 0 && ci < nx && cj < ny) bad = bad || use[std::size_t(st.lineType)][std::size_t(run.metal)].get(int(ci), int(cj)) > 0;
+            if (ci >= 0 && cj >= 0 && ci < nx && cj < ny) bad = bad || use[std::size_t(lineOf(st, run.metal))][std::size_t(run.metal)].get(int(ci), int(cj)) > 0;
         }
     }
     // Its vias' landings, where it drew them: not wherever its path is on
@@ -2523,13 +2569,12 @@ bool Router::Impl::conflicted(int n)
 QString Router::Impl::diagnose(int n, Pt* where)
 {
     NetState& st = nets[std::size_t(n)];
-    const NetClass& k = p.tech.classes.at(st.cls);
     for (std::size_t t = 0; t < st.terminals.size(); ++t)
         if (st.terminals[t].cells.empty()) {
             *where = st.terminals[t].point;
             return QStringLiteral("its %1 at (%2, %3) cannot be left: no %4 µm line fits there clear of what is around it")
                 .arg(t == 0 ? QStringLiteral("start") : QStringLiteral("pad %1").arg(t), micro(p.um(where->x)), micro(p.um(where->y)),
-                     micro(k.width));
+                     micro(p.tech.lineOn(st.cls, p.nets.at(n).terminals.at(int(t)).metal >= 0 ? p.nets.at(n).terminals.at(int(t)).metal : 0)));
         }
     Buffers b;
     std::vector<quint64> path;
@@ -2553,7 +2598,7 @@ QString Router::Impl::diagnose(int n, Pt* where)
     QString what;
     double best = std::numeric_limits<double>::max();
     for (int l = 0; l < planes; ++l) {
-        const Coord reach = types[std::size_t(st.lineType)].half + maxClearance + 2 * pitch;
+        const Coord reach = types[std::size_t(lineOf(st, l))].half + maxClearance + 2 * pitch;
         staticIndex[std::size_t(l)].query(Box{nearest.x, nearest.y, nearest.x, nearest.y}.grown(reach), [&](int i) {
             const StaticBox& sb = statics[std::size_t(l)][std::size_t(i)];
             if (sb.owner == n) return true;
@@ -2690,6 +2735,9 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
     for (int t = 0; t < pool.size(); ++t) buffers.push_back(std::make_unique<Buffers>());
     Coord reach = 0;
     for (const Type& k : types) reach = std::max(reach, 2 * k.half + k.spacing);
+    for (int l = 0; l < planes && l < p.tech.wideSpacing.size(); ++l)
+        for (const auto& [from, spacing] : p.tech.wideSpacing.at(l))
+            for (const Type& k : types) reach = std::max(reach, 2 * k.half + p.units(spacing));
     reach = reach / pitch + 2;
 
     // Nets that cannot be routed at all are found once, alone.
@@ -2876,7 +2924,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
             for (quint64 s : st.path) {
                 const int l = planeOf(s);
                 const std::size_t c = cellOf(s);
-                if (!netDiag[std::size_t(n)][std::size_t(l)] && use[std::size_t(st.lineType)][std::size_t(l)].get(c) > 0) {
+                if (!netDiag[std::size_t(n)][std::size_t(l)] && use[std::size_t(lineOf(st, l))][std::size_t(l)].get(c) > 0) {
                     const int i = int(c % std::size_t(nx)), j = int(c / std::size_t(nx));
                     history[std::size_t(l)].ref(i, j) += float(p.options.historyGain);
                 }

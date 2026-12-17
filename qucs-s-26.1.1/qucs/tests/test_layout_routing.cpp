@@ -593,6 +593,39 @@ private slots:
 
     // A net or a class named with a "%2": the next value went into its name -
     // the count of labels in a warning, the width in the panel's list.
+    void aWidthByMetalThroughTheTools()
+    {
+        // A class 2 µm wide on M1 and 4 on M2: route_setup says so, and
+        // that its via lands wider than the M1 line; route_report gives the
+        // widths by metal and each run's.
+        MainGuard guard(app);
+        const QString chip = path("widths.gds");
+        writeChip(chip);
+        QJsonObject t = technology();
+        t.insert("classes", QJsonArray{QJsonObject{{"name", "signal"}, {"width", QJsonObject{{"M1", 2}, {"M2", 4}}}}});
+        QJsonArray nets, hPad, vPad;
+        hPad.append(xy(100, 50));
+        vPad.append(xy(50, 100));
+        nets.append(QJsonObject{{"name", "h"}, {"start", xy(0, 50)}, {"pads", hPad}});
+        nets.append(QJsonObject{{"name", "v"}, {"start", xy(50, 0)}, {"pads", vPad}});
+        QJsonObject r = call("route_setup", {{"path", chip}, {"clear", true}, {"technology", t}, {"nets", nets}, {"terminals", "none"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QCOMPARE(json(r).value("classes").toArray().first().toString(), QStringLiteral("signal M1 2 µm, M2 4 µm, 2 µm apart"));
+        const QString notes = json(r).value("class notes").toArray().first().toString();
+        QVERIFY2(notes.contains("signal's via V1 lands wider than its line on M1: 4 µm for 2 µm"), qPrintable(notes));
+        r = call("route_run", {{"path", chip}, {"timeout", 120}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        for (const char* name : {"h", "v"}) {
+            const QJsonObject n = json(call("route_report", {{"path", chip}, {"what", "net"}, {"net", name}}));
+            QCOMPARE(n.value("status").toString(), QStringLiteral("routed"));
+            QCOMPARE(n.value("width µm").toObject(), (QJsonObject{{"M1", 2}, {"M2", 4}}));
+            const QJsonArray runs = n.value("runs (metal, x0, y0, x1, y1)").toArray(), widths = n.value("run widths µm").toArray();
+            QVERIFY(!runs.isEmpty());
+            QCOMPARE(widths.size(), runs.size());
+            for (int i = 0; i < runs.size(); ++i) QCOMPARE(widths[i].toDouble(), runs[i].toArray().first().toString() == QLatin1String("M1") ? 2.0 : 4.0);
+        }
+    }
+
     void aNameWithAPercentIsSaidAsItIs()
     {
         MainGuard guard(app);
