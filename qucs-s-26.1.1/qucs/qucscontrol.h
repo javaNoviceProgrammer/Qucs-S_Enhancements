@@ -139,6 +139,8 @@ public:
     /// \a call, a batch or a script, comes to its call of \a tool: a run that
     /// begins now is of what that one works on.
     void jobStepsTo(const Running& call, const QString& tool, const QJsonObject& arguments);
+    /// ... and has its answer: whether it was stopped before it ended.
+    void jobStepAnswered(const Running& call, const QString& tool, const QJsonObject& result);
     /// The tools that take the document they act on as 'path' (the one in
     /// front when not given) are given \a document, and get_state names
     /// it; open_document and show_document name theirs, reload_data
@@ -229,6 +231,10 @@ public:
     static int digitizerPdfsHeld();
     /// Whether run_script is in this build (Qt's Qml module found).
     static bool scriptingBuilt();
+    /// Tests: a call of a tool that runs nothing of its own - an edit, a
+    /// stop - is a job of the Running Jobs list once it has taken \a ms
+    /// (2000; 0: as it begins).
+    static void setListedPast(int ms);
     /// Something every conversation is told with its next call's result
     /// ("Since your last call: ..."), for half an hour: a file Claude
     /// changed on disk that was not loaded again, say.

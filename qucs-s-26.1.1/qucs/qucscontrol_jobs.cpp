@@ -100,6 +100,7 @@ bool isMultiphysics(QucsDoc* doc)
 // Any other tool's call is listed once it has taken this long: a batch of
 // edits, a script of a moment, are not jobs.
 constexpr int kListedPast = 2000;   // ms
+int listedPast = kListedPast;        // (as tests set it: QucsControl::setListedPast())
 constexpr int kPollEvery = 250;     // ms
 
 // (They say which run of a model they begin: a run is theirs by its number
@@ -187,16 +188,6 @@ bool isCutShort(const QJsonObject& o)
     return stopped.toBool() || !stopped.toString().isEmpty() || status == QLatin1String("cancelled") || status == QLatin1String("interrupted");
 }
 
-// Whether the last call of a batch, of those \a result holds, was stopped.
-bool lastWasStopped(const QJsonObject& result)
-{
-    const QJsonArray content = result.value(QLatin1String("content")).toArray();
-    for (qsizetype i = content.size() - 1; i >= 0; --i)
-        if (const QJsonObject o = QJsonDocument::fromJson(content.at(i).toObject().value(QLatin1String("text")).toString().toUtf8()).object(); !o.isEmpty())
-            return isCutShort(o);
-    return false;
-}
-
 // An RF 2.5D model's sweep or optimization over, job \a id's: as its own
 // result says it ended.
 void analysisEnded(const QString& id, const RF25Doc::AnalysisEnd& end)
@@ -212,14 +203,15 @@ void analysisEnded(const QString& id, const RF25Doc::AnalysisEnd& end)
     });
 }
 
-QString outcomeOf(const QJsonObject& result)
+// (\a ofAStop: the answer of a stop, whose "stopped" is what it stopped.)
+QString outcomeOf(const QJsonObject& result, bool ofAStop)
 {
     const QJsonObject o = jsonOfResult(result);
     if (o.isEmpty()) return jobs::oneLine(textOfResult(result), 400);
     if (o.value(QLatin1String("error")).isString()) return jobs::oneLine(o.value(QLatin1String("error")).toString(), 400);
     const QString note = o.value(QLatin1String("note")).toString();
     // (Said in full: by what alone was a tool's name, or nothing.)
-    if (o.value(QLatin1String("stopped")).toBool()) {
+    if (!ofAStop && o.value(QLatin1String("stopped")).toBool()) {
         const QString by = o.value(QLatin1String("stopped by")).toString();
         QString said = by.isEmpty() ? QCoreApplication::translate("QucsControl", "Stopped before it ended.")
                                     : QCoreApplication::translate("QucsControl", "Stopped by %1.").arg(by);
@@ -268,6 +260,7 @@ struct QucsControl::Jobs {
             bool began = false;
         } within;
         int stepDone = 0, stepOf = 0;   // a batch's calls, a convergence's meshes
+        bool lastCutShort = false;      // a batch's call under way, or the last: stopped before it ended
     };
 
     ~Jobs()
@@ -313,7 +306,7 @@ quint64 QucsControl::jobBegins(quint64 caller, const QString& tool, const QJsonO
     const quint64 number = one.number;
     jobs.all.insert(number, one);
     jobs.all[number].joins = joinsRun(number);
-    if (isListedAtOnce(tool, arguments) && !jobs.all.value(number).joins) listJob(number);
+    if ((isListedAtOnce(tool, arguments) || (listedPast == 0 && tool != QLatin1String("wait_for"))) && !jobs.all.value(number).joins) listJob(number);
     if (!jobs.poll->isActive()) jobs.poll->start();
     return number;
 }
@@ -481,6 +474,17 @@ void QucsControl::jobStep(const Running& call, int done, int of)
     if (it == jobs.all.end()) return;
     it->stepDone = std::clamp(done, 0, of);
     it->stepOf = of;
+    it->lastCutShort = false;
+}
+
+void QucsControl::jobStepAnswered(const Running& call, const QString& tool, const QJsonObject& result)
+{
+    if (call.job == 0 || !a_jobs) return;
+    const auto it = a_jobs->all.find(call.job);
+    if (it == a_jobs->all.end()) return;
+    // (Read of its own answer, which a brief batch's says in a line. A stop's
+    //  "stopped" is of what it stopped: the stop did its work.)
+    it->lastCutShort = !isAStop(tool) && isCutShort(jsonOfResult(result));
 }
 
 void QucsControl::jobStepsTo(const Running& call, const QString& tool, const QJsonObject& arguments)
@@ -689,15 +693,18 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStop
     if (it == all.all.end()) return;
     const QString id = it->id;
     const QString tool = it->tool;
+    const bool lastCutShort = it->lastCutShort;
     all.all.erase(it);
     if (id.isEmpty()) return;   // (over in a moment: no job)
     const QJsonObject o = jsonOfResult(result);
     const bool failed = !why.isEmpty() || result.value(QLatin1String("isError")).toBool()
                         || (tool == QLatin1String("simulate") && o.contains(QLatin1String("succeeded")) && !o.value(QLatin1String("succeeded")).toBool());
-    const QString outcome = why.isEmpty() ? outcomeOf(result) : jobs::oneLine(why, 400);
-    const bool stopped = wasStopped || o.value(QLatin1String("stopped")).toBool();
+    // (A stop that did its work says "stopped": of what it stopped. It was not.)
+    const bool aStop = isAStop(tool);
+    const QString outcome = why.isEmpty() ? outcomeOf(result, aStop) : jobs::oneLine(why, 400);
+    const bool stopped = wasStopped || (!aStop && o.value(QLatin1String("stopped")).toBool());
     // (A batch asked to stop: its last call says whether it was stopped there.)
-    const bool within = tool == QLatin1String("batch") && lastWasStopped(result);
+    const bool within = tool == QLatin1String("batch") && lastCutShort;
     jobs::Registry::instance().update(id, [failed, outcome, stopped, within](jobs::Job& job) {
         job.outcome = outcome;
         // A stop asked for, and it ended without having done its work: it was
@@ -767,6 +774,11 @@ bool QucsControl::stopJob(quint64 number)
     return false;
 }
 
+void QucsControl::setListedPast(int ms)
+{
+    listedPast = std::max(ms, 0);
+}
+
 void QucsControl::pollJobs()
 {
     Jobs& all = jobsOfCalls();
@@ -774,7 +786,7 @@ void QucsControl::pollJobs()
     for (const quint64 number : numbers) {
         const auto it = all.all.find(number);
         if (it == all.all.end()) continue;
-        if (it->id.isEmpty() && it->tool != QLatin1String("wait_for") && !it->joins && it->age.elapsed() >= kListedPast) listJob(number);
+        if (it->id.isEmpty() && it->tool != QLatin1String("wait_for") && !it->joins && it->age.elapsed() >= listedPast) listJob(number);
         if (it->id.isEmpty()) continue;
 
         // How far: from what does the work, as its own bar shows it.

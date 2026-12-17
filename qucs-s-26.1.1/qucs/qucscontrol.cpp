@@ -4915,7 +4915,11 @@ void QucsControl::callToolWithin(const Running& call, const QString& tool, const
 {
     const Running outer = std::exchange(a_running, call);
     jobStepsTo(call, tool, arguments);
-    callTool(tool, arguments, std::move(done));
+    const QPointer<QucsControl> self(this);
+    callTool(tool, arguments, [self, call, tool, done = std::move(done)](const QJsonObject& result) {
+        if (self) self->jobStepAnswered(call, tool, result);
+        done(result);
+    });
     a_running = outer;
 }
 
