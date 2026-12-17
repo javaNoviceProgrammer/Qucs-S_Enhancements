@@ -266,9 +266,12 @@ void QucsApp::slotEditActivate(bool on) {
 // Is called if "Delete"-Button is pressed.
 void QucsApp::slotEditDelete(bool on) {
   if (auto *Doc = qobject_cast<TextDoc *>(DocumentTab->currentWidget())) {
-    Doc->viewport()->setFocus();
-    // Doc->del();
-    Doc->textCursor().deleteChar();
+    // (Not in a text one reads: a Markdown file's in Preview, hidden, lost
+    // a character at each.)
+    if (!Doc->isReadOnly()) {
+      Doc->viewport()->setFocus();
+      Doc->textCursor().deleteChar();
+    }
 
     editDelete->blockSignals(true);
     editDelete->setChecked(false); // release toolbar button

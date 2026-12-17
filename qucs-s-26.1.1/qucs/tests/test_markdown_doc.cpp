@@ -32,6 +32,14 @@
 #include <QTextTable>
 #include <QWindow>
 
+#include <atomic>
+#include <thread>
+#ifdef Q_OS_UNIX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "gpurendering.h"
 #ifdef QUCS_GPU_VIEW
 #include "rhicanvas.h"
@@ -2004,6 +2012,125 @@ private slots:
     }
 
     // A link to a heading scrolls to it; one to another document opens it.
+    // An image that is no file of its own (a pipe, a device) or has more
+    // bytes than any image decoded here is not read: a pipe waited for a
+    // writer, the window frozen; /dev/zero filled the memory; 600 MB of no
+    // image were read whole.
+    void imagesThatAreNoImagesAreNotRead()
+    {
+        QucsApp app(false);
+        MainGuard guard(&app);
+#ifdef Q_OS_UNIX
+        const QString pipe = dir.filePath("pipe.png");
+        QVERIFY(mkfifo(QFile::encodeName(pipe).constData(), 0600) == 0);
+        // (A writer, should a reader wait: the test ends either way.)
+        std::atomic<bool> done{false}, waited{false};
+        std::thread writer([&] {
+            while (!done) {
+                const int fd = ::open(QFile::encodeName(pipe).constData(), O_WRONLY | O_NONBLOCK);
+                if (fd >= 0) {
+                    waited = true;
+                    ::close(fd);
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+        const bool opened = app.gotoPage(write("pipe.md", "# Pipe\n\n![p](pipe.png)\n"));
+        done = true;
+        writer.join();
+        QVERIFY(opened);
+        QVERIFY2(!waited, "the preview read a pipe");
+        QFile::remove(pipe);
+#endif
+        const QString big = dir.filePath("huge.png");
+        {
+            QFile f(big);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QVERIFY(f.resize(qint64(600) << 20));   // (sparse)
+        }
+        QVERIFY(app.gotoPage(write("huge.md", "# Huge\n\n![h](huge.png)\n")));
+        MarkdownDoc* md = current(app);
+        QVERIFY(md != nullptr);
+        const QVariant got = md->preview()->document()->resource(QTextDocument::ImageResource, QUrl::fromLocalFile(big));
+        QVERIFY2(got.typeId() != QMetaType::QByteArray, qPrintable(QString::number(got.toByteArray().size())));
+        app.closeAllFiles();
+        QFile::remove(big);
+    }
+
+    // A character of the private use area (an icon font's) stays where it
+    // is, the math where its formulas are: they were taken for the marks
+    // the math stands in for while the Markdown is read.
+    void privateUseCharactersStay()
+    {
+        QTextDocument doc;
+        qucs_s::math::MathObject::install(&doc);
+        const QString icon(QChar(0xE000)), other(QChar(0xE001));
+        qucs_s::markdown::render(&doc, icon + " icon, then $x$ and " + other + " and $y$.\n", QFont(), {});
+        const QString math(QChar::ObjectReplacementCharacter);
+        QCOMPARE(doc.toPlainText(), icon + " icon, then " + math + " and " + other + " and " + math + ".");
+    }
+
+    // A heading's anchor met again is GitHub's with "-1" to it; an anchor
+    // the HTML names is gone to.
+    void anchorsMetAgainAndNamed()
+    {
+        QByteArray t = "# Top\n\n";
+        const auto filler = [&t](const char* what) {
+            for (int i = 0; i < 60; ++i) t += what + QByteArray::number(i) + ".\n\n";
+        };
+        filler("Filler ");
+        t += "## Notes\n\nfirst\n\n";
+        filler("More ");
+        t += "## Notes\n\nsecond\n\n";
+        filler("Again ");
+        t += "<a name=\"near\">The named place</a> and <span id=\"spanned\">a span</span>\n\n";
+        filler("End ");
+        QucsApp app(false);
+        MainGuard guard(&app);
+        app.resize(900, 600);
+        app.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&app));
+        QVERIFY(app.gotoPage(write("anchors.md", t)));
+        MarkdownDoc* md = current(app);
+        QVERIFY(md != nullptr);
+        md->setMode(MarkdownDoc::Mode::Preview);
+        pump();
+        QScrollBar* bar = md->preview()->verticalScrollBar();
+        QTextDocument* doc = md->preview()->document();
+        const auto top = [doc](const QString& text) { return int(doc->documentLayout()->blockBoundingRect(blockWith(doc, text)).top()); };
+        QTextBlock second;
+        for (QTextBlock b = doc->begin(); b.isValid(); b = b.next())
+            if (b.text() == "Notes") second = b;
+        QVERIFY(second.isValid());
+        bar->setValue(0);
+        md->followLink(QUrl("#notes-1"));
+        QCOMPARE(bar->value(), std::min(bar->maximum(), int(doc->documentLayout()->blockBoundingRect(second).top())));
+        for (const char* named : {"#near", "#spanned"}) {
+            bar->setValue(0);
+            md->followLink(QUrl(named));
+            QVERIFY2(std::abs(bar->value() - std::min(bar->maximum(), top("The named place"))) <= 1, named);
+        }
+        app.closeAllFiles();
+    }
+
+    // Edit > Delete in Preview leaves the text, read-only and hidden, as it
+    // is (it lost a character at each).
+    void deleteInPreviewDeletesNothing()
+    {
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(app.gotoPage(write("delete.md", "# Title\n\nSome text.\n")));
+        MarkdownDoc* md = current(app);
+        QVERIFY(md != nullptr);
+        md->setMode(MarkdownDoc::Mode::Preview);
+        const QString was = md->toPlainText();
+        app.slotEditDelete(true);
+        QCOMPARE(md->toPlainText(), was);
+        QVERIFY(!md->document()->isModified());
+        app.closeAllFiles();
+    }
+
     void linksLeadWhereTheyPoint()
     {
         QByteArray longText = kReadme;

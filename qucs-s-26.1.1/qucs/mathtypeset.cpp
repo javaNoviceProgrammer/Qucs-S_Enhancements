@@ -3266,7 +3266,11 @@ QList<Span> findMath(const QString& markdown)
         const QRegularExpressionMatch shut = closing.match(md, bodyStart);
         const qsizetype bodyEnd = shut.hasMatch() ? shut.capturedStart(0) : n;
         const qsizetype end = shut.hasMatch() ? shut.capturedEnd(0) : n;
-        if (const QRegularExpressionMatch m = fence.match(md, open.capturedStart(0)); m.hasMatch() && m.capturedStart(0) == open.capturedStart(0)) {
+        // (Matched there alone: searched on from each fence, a README of
+        // 500 code blocks and no math fence was read to its end 500 times.)
+        if (const QRegularExpressionMatch m = fence.match(md, open.capturedStart(0), QRegularExpression::NormalMatch,
+                                                          QRegularExpression::AnchorAtOffsetMatchOption);
+            m.hasMatch()) {
             const qsizetype indent = m.capturedLength(1);
             QStringList lines;
             for (QString line : md.mid(bodyStart, std::max<qsizetype>(0, bodyEnd - bodyStart)).split(QLatin1Char('\n'))) {
