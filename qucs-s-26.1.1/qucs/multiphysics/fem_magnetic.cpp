@@ -2,10 +2,10 @@
  * fem_magnetic.cpp - magnetic fields: the magnetic vector potential out of
  *                    the plane (Az; about an axis Aφ), ∇×(ν ∇×A) = J with
  *                    its coils, magnets and surface currents - at rest (a
- *                    B-H curve by Newton's method) or in the frequency
- *                    domain with its eddy currents jωσA, a conductor fed a
- *                    current and its voltage found; the coils swept for an
- *                    inductance or impedance matrix
+ *                    B-H curve by Newton's method), in time with its eddy
+ *                    currents σ ∂A/∂t, or in the frequency domain with
+ *                    jωσA, a conductor fed a current and its voltage found;
+ *                    the coils swept for an inductance or impedance matrix
  *
  * This file is part of Qucs-S.
  *
@@ -212,6 +212,9 @@ struct CoilDef {
     Role role = Current;
     double current = 0;     // A (of the actual solution): fed (Current), else found
     double voltage = 0;     // V: held (Voltage)
+    /// Its current fed, its voltage held, where they are of t (invalid:
+    /// constant): taken at the solution's time at each solve.
+    Expression currentOfT, voltageOfT;
     double turns = 1;
     QVector<int> domains;
     double area = 0;        // m²: its cross-section in the plane
@@ -238,19 +241,53 @@ public:
     void setGlobals() override;
     bool harmonic() const override { return true; }
     bool converged() const override { return a_converged; }
+    /// In time: its conductors' eddy currents σ ∂A/∂t, and its coils' dΦ/dt
+    /// (a coil of turns' voltage) - what nothing conducts and no coil reads
+    /// solved at rest at each time.
+    bool hasMass() const override;
+    /// Its A alone measured (its imaginary part nought in time, its rate
+    /// ∂A/∂t the step's own).
+    std::size_t steppedValues() const override
+    {
+        const Field& f = a_s.fields()[std::size_t(a_fi)];
+        return f.space ? std::size_t(f.space->size()) : 0;
+    }
+    /// At rest at a study in time's start, unless a step before left it
+    /// solved there.
+    bool solvedAtRestFirst() const override { return a_startAtRest; }
+    /// (Its ∂A/∂t, its eddy currents and coils' voltages, moved so would
+    /// keep the start's error undamped - 97 % of a wire's voltage after
+    /// thirty periods.)
+    QString midpointRefused() const override
+    {
+        return tr("%1's eddy currents and coils' voltages are of ∂A/∂t, which its step to the end does not keep - step it by BDF or "
+                  "backward Euler (Method)")
+            .arg(a_node ? a_node->name() : QStringLiteral("mf"));
+    }
 
 private:
     bool a_converged = true;
+    bool a_startAtRest = true;
+    bool a_inTime = false;                               // solved last in time
     /// Each element's terms at the field \a u (real; the stationary
     /// tangent and internal force at it): K (ν β·β, the tangent where a
     /// curve is), Fint (∫ H·β), Fext (∫ Je N, the magnets' in the frequency
     /// domain), M (∫ σ N N), the coils' Bw (∫ σ g N w) and Bu (∫ σ N dA).
-    void elementTerms(const std::vector<double>& u, bool frequency, bool sources);
+    void elementTerms(const std::vector<double>& u, bool frequency, bool sources, bool mass = false);
     bool buildEquations(bool frequency, QString* error);
     void dirichletValues();
     /// Stationary: Newton's steps (one when linear).
     bool solveStatic(const SolveOptions& o, QString* error);
     bool solveHarmonic(const SolveOptions& o, QString* error);
+    /// A step in time: (K + c0 M) A - Σ U b = F + M h, each conductor's
+    /// S U - c0 u·A = I - u·h (the frequency domain's, jω its c0) - by
+    /// Newton's method where a B-H curve is.
+    bool solveTransient(const SolveOptions& o, QString* error);
+    /// In time: each coil's current, voltage and flux linkage, from A and
+    /// ∂A/∂t as they are (a conductor's U, (I + u·∂A/∂t)/S, from them).
+    void timeTerminals();
+    /// A coil's current or voltage of t, at the solution's time.
+    double atTime(const Expression& e) const;
     /// The coils' S, area and resistance terms (σ may read the fields).
     void coilTerms();
     /// Its flux linkage Φ (Wb): ∫ A j w over coil \a k, j its current
@@ -272,6 +309,7 @@ private:
     std::vector<std::vector<Expression>> a_surface;      // by boundary: surface currents Js
     bool a_nonlinear = false;
     bool a_varies = true;                                // a coefficient reads a field, t or freq
+    bool a_matrixVaries = true;                          // µr or σ do (its matrix with them)
 
     // The equations.
     std::vector<int> a_eq;                               // by dof: equation, -1 none, -3 fixed
@@ -282,6 +320,7 @@ private:
     LinearSystem a_real;
     ComplexSystem a_complex;
     bool a_realFactorized = false;
+    double a_realMass = 0;                               // the c0 of a_real's factors (0: at rest)
 
     // Element terms.
     std::vector<double> a_K, a_Fint, a_Fext, a_M, a_Bw, a_Bu;
@@ -329,6 +368,34 @@ bool MagneticProblem::setup(QString* error)
     a_surface.assign(topo.boundaries.size(), {});
     // Magnetic Insulation is on the boundaries outside the physics only.
     auto inside = [&](int d) { return d >= 0 && f.domains[std::size_t(d)]; };
+    // A coil's current or voltage: a constant, or of t alone - in time each
+    // step's, at rest and in the frequency domain the solution's time's.
+    auto driveOf = [&](const Node& feature, const QString& key, const Dim& dim, const QString& what, double* value, Expression* ofT) {
+        QString cwhy;
+        const QString text = feature.text(key);
+        *ofT = Expression();
+        if (const std::optional<double> v = evaluateConstant(text, a_s.parameters().scope, dim, &cwhy)) {
+            *value = *v;
+            return true;
+        }
+        const Expression e = Expression::compile(text, a_s.pointScope());
+        if (!e.isValid() || e.variables().empty()) {
+            problem(tr("%1: %2: %3").arg(feature.name(), what, cwhy));
+            return false;
+        }
+        for (int slot : e.variables())
+            if (a_s.definitions()[std::size_t(slot)].kind != Solution::VariableDef::Time) {
+                problem(tr("%1: %2 may be of t alone, not of %3").arg(feature.name(), what, a_s.definitions()[std::size_t(slot)].info.name));
+                return false;
+            }
+        if (!e.dim().isNone() && !(e.dim() == dim)) {
+            problem(tr("%1: %2 is in %3, not in %4").arg(feature.name(), what, dimName(e.dim()), dimName(dim)));
+            return false;
+        }
+        *ofT = e;
+        *value = atTime(e);
+        return true;
+    };
     int order = 0;
     for (const Node& feature : a_node->children) {
         ++order;
@@ -357,19 +424,9 @@ bool MagneticProblem::setup(QString* error)
             else if (c.single && role == QLatin1String("floating")) c.role = CoilDef::Floating;
             else if (c.single && role == QLatin1String("grounded")) c.role = CoilDef::Grounded;
             if (c.role == CoilDef::Current) {
-                const std::optional<double> i0 = evaluateConstant(feature.text(QStringLiteral("I0")), a_s.parameters().scope, Dim::current(), &why);
-                if (!i0) {
-                    problem(tr("%1: its current: %2").arg(feature.name(), why));
-                    continue;
-                }
-                c.current = *i0;
+                if (!driveOf(feature, QStringLiteral("I0"), Dim::current(), tr("its current"), &c.current, &c.currentOfT)) continue;
             } else if (c.role == CoilDef::Voltage) {
-                const std::optional<double> v0 = evaluateConstant(feature.text(QStringLiteral("V0")), a_s.parameters().scope, Dim::voltage(), &why);
-                if (!v0) {
-                    problem(tr("%1: its voltage: %2").arg(feature.name(), why));
-                    continue;
-                }
-                c.voltage = *v0;
+                if (!driveOf(feature, QStringLiteral("V0"), Dim::voltage(), tr("its voltage"), &c.voltage, &c.voltageOfT)) continue;
             }
             if (!c.single) {
                 const std::optional<double> n = evaluateConstant(feature.text(QStringLiteral("N")), a_s.parameters().scope, Dim(), &why);
@@ -550,7 +607,10 @@ bool MagneticProblem::setup(QString* error)
             c.area = 0;
             for (int d : c.domains) c.area += area[std::size_t(d)];
             if (!c.single && c.area > 0) {
-                const QString j = QString::number(c.turns * c.current / c.area, 'g', 17) + QStringLiteral("[A/m^2]");
+                // (Its current of t: N/area times it, at each time.)
+                const QString j = c.currentOfT.isValid()
+                                      ? QStringLiteral("%1[A/m^2]*((%2)/1[A])").arg(QString::number(c.turns / c.area, 'g', 17), c.currentOfT.text())
+                                      : QString::number(c.turns * c.current / c.area, 'g', 17) + QStringLiteral("[A/m^2]");
                 for (int d : c.domains) {
                     const QString before = a_je[std::size_t(d)].isValid() ? a_je[std::size_t(d)].text() + QLatin1Char('+') : QString();
                     a_je[std::size_t(d)] = Expression::compile(before + j, a_s.pointScope());
@@ -586,6 +646,9 @@ bool MagneticProblem::setup(QString* error)
     a_varies = false;
     for (const auto* list : {&a_mur, &a_sigma, &a_je, &a_brx, &a_bry, &a_murT[0], &a_murT[1], &a_murT[2], &a_murT[3]})
         for (const Expression& e : *list) a_varies = a_varies || (e.isValid() && a_s.varies(e));
+    a_matrixVaries = false;
+    for (const auto* list : {&a_mur, &a_sigma, &a_murT[0], &a_murT[1], &a_murT[2], &a_murT[3]})
+        for (const Expression& e : *list) a_matrixVaries = a_matrixVaries || (e.isValid() && a_s.varies(e));
     for (const auto& list : a_surface)
         for (const Expression& e : list) a_varies = a_varies || a_s.varies(e);
     // The reference coil of the reduced matrix: one fed a current.
@@ -606,8 +669,33 @@ bool MagneticProblem::setup(QString* error)
 
 void MagneticProblem::initialize()
 {
+    // A, its imaginary part and ∂A/∂t. As a step before left it at rest or
+    // in time (a study in time goes on from there); else nought, and a study
+    // in time solves it at rest at its start.
     Field& f = field();
-    f.values.assign(std::size_t(f.space->size()) * 2, 0.0);
+    const std::size_t n = std::size_t(f.space->size());
+    a_startAtRest = !(f.solved && !a_frequency && f.values.size() == 3 * n);
+    if (!a_startAtRest) return;
+    f.values.assign(3 * n, 0.0);
+}
+
+double MagneticProblem::atTime(const Expression& e) const
+{
+    if (!e.isValid()) return NaN;
+    if (e.isConstant()) return e.constant();
+    std::vector<double> values(std::size_t(a_s.pointScope().slotCount()), NaN);
+    for (int slot : e.variables())
+        if (a_s.definitions()[std::size_t(slot)].kind == Solution::VariableDef::Time) values[std::size_t(slot)] = a_s.time();
+    return e.eval(values.data());
+}
+
+bool MagneticProblem::hasMass() const
+{
+    for (const Expression& e : a_sigma)
+        if (e.isValid()) return true;
+    for (const CoilDef& c : a_coils)
+        if (!c.single) return true;
+    return false;
 }
 
 // ------------------------------------------------------------------ Assembly
@@ -644,7 +732,7 @@ void MagneticProblem::coilTerms()
     }
 }
 
-void MagneticProblem::elementTerms(const std::vector<double>& u, bool frequency, bool sources)
+void MagneticProblem::elementTerms(const std::vector<double>& u, bool frequency, bool sources, bool mass)
 {
     const Field& fld = a_s.fields()[std::size_t(a_fi)];
     const Space& sp = *fld.space;
@@ -656,7 +744,7 @@ void MagneticProblem::elementTerms(const std::vector<double>& u, bool frequency,
     a_K.assign(std::size_t(nt) * pp, 0);
     a_Fint.assign(frequency ? 0 : std::size_t(nt) * std::size_t(per), 0);
     a_Fext.assign(std::size_t(nt) * std::size_t(per), 0);
-    a_M.assign(frequency ? std::size_t(nt) * pp : 0, 0);
+    a_M.assign(frequency || mass ? std::size_t(nt) * pp : 0, 0);
     a_Bw.assign(std::size_t(nt) * std::size_t(per), 0);
     a_Bu.assign(std::size_t(nt) * std::size_t(per), 0);
     parallelFor(nt, [&](int begin, int end) {
@@ -679,7 +767,7 @@ void MagneticProblem::elementTerms(const std::vector<double>& u, bool frequency,
             double* K = &a_K[std::size_t(t) * pp];
             double* Fi = frequency ? nullptr : &a_Fint[std::size_t(t) * std::size_t(per)];
             double* Fe = &a_Fext[std::size_t(t) * std::size_t(per)];
-            double* M = frequency ? &a_M[std::size_t(t) * pp] : nullptr;
+            double* M = frequency || mass ? &a_M[std::size_t(t) * pp] : nullptr;
             double* Bw = &a_Bw[std::size_t(t) * std::size_t(per)];
             double* Bu = &a_Bu[std::size_t(t) * std::size_t(per)];
             const int* dofs = sp.dofs(t);
@@ -940,8 +1028,23 @@ void MagneticProblem::dirichletValues()
 bool MagneticProblem::solve(const SolveOptions& o, QString* error)
 {
     Field& fld = field();
-    if (int(fld.values.size()) != fld.space->size() * 2) initialize();
-    const bool frequency = o.harmonic && o.frequency > 0;
+    if (int(fld.values.size()) != fld.space->size() * 3) {
+        fld.solved = false;
+        initialize();
+    }
+    // Its coils' currents and voltages of t, now.
+    for (CoilDef& c : a_coils) {
+        if (c.currentOfT.isValid()) c.current = atTime(c.currentOfT);
+        if (c.voltageOfT.isValid()) c.voltage = atTime(c.voltageOfT);
+        if (!std::isfinite(c.current) || !std::isfinite(c.voltage)) {
+            *error = tr("%1: coil %2's %3 at t = %4 is no finite number")
+                         .arg(a_node->name(), c.name, std::isfinite(c.current) ? tr("voltage") : tr("current"),
+                              formatQuantity(a_s.time(), Dim::of(0, 0, 1)));
+            return false;
+        }
+    }
+    const bool inTime = o.mass > 0 && o.history && hasMass();
+    const bool frequency = !inTime && o.harmonic && o.frequency > 0;
     if (frequency && a_nonlinear) {
         *error = tr("%1: a B-H curve in the frequency domain - give its domains a relative permeability (Ampère's Law, "
                     "Relative permeability) for a study in frequency")
@@ -952,10 +1055,16 @@ bool MagneticProblem::solve(const SolveOptions& o, QString* error)
         if (!buildEquations(frequency, error)) return false;
     dirichletValues();
     coilTerms();
-    a_frequency = o.harmonic;
-    a_omega = 2 * M_PI * (o.harmonic ? o.frequency : 0.0);
-    if (!(frequency ? solveHarmonic(o, error) : solveStatic(o, error))) return false;
+    a_frequency = o.harmonic && !inTime;
+    a_omega = 2 * M_PI * (a_frequency ? o.frequency : 0.0);
+    a_inTime = false;
+    if (!(inTime ? solveTransient(o, error) : frequency ? solveHarmonic(o, error) : solveStatic(o, error))) return false;
+    a_inTime = inTime;
     fld.solved = true;
+    // (Its unknowns A and its imaginary part, as counted before ∂A/∂t was
+    // kept: that is the step's own.)
+    fld.unknowns = 2 * fld.space->size();
+    if (inTime) timeTerminals();
     energyAndLosses(frequency, a_omega);
     return true;
 }
@@ -1021,7 +1130,7 @@ bool MagneticProblem::solveStatic(const SolveOptions& o, QString* error)
     for (int it = 0; it < iterations; ++it) {
         // The tangent matrix (K where linear): symmetric, positive definite
         // while H rises with B.
-        if (!a_realFactorized || newton || a_varies) {
+        if (!a_realFactorized || a_realMass != 0 || newton || a_varies) {
             a_real.clear();
             for (int t = 0; t < sp.elements(); ++t) {
                 const int dom = mesh.domain[std::size_t(t)];
@@ -1037,8 +1146,10 @@ bool MagneticProblem::solveStatic(const SolveOptions& o, QString* error)
                     }
                 }
             }
+            a_realFactorized = false;
             if (!a_real.factorize(true, o.solver, o.tolerance, a_node->name(), &a_s.log, error)) return false;
             a_realFactorized = true;
+            a_realMass = 0;
         }
         Eigen::VectorXd delta;
         if (!a_real.solve(r, delta, a_node->name(), error)) return false;
@@ -1322,6 +1433,7 @@ bool MagneticProblem::solveHarmonic(const SolveOptions& o, QString* error)
     if (!solveFor(F, currents, true, re, im, U, I)) return false;
     std::copy(re.begin(), re.end(), fld.values.begin());
     std::copy(im.begin(), im.end(), fld.values.begin() + nd);
+    std::fill(fld.values.begin() + 2 * std::ptrdiff_t(nd), fld.values.end(), 0.0);
     a_voltage.assign(ncoils, 0);
     a_flux.assign(ncoils, 0);
     a_current.assign(ncoils, 0);
@@ -1385,6 +1497,235 @@ bool MagneticProblem::solveHarmonic(const SolveOptions& o, QString* error)
         a_swept = true;
     }
     return true;
+}
+
+bool MagneticProblem::solveTransient(const SolveOptions& o, QString* error)
+{
+    // ∂A/∂t is c0 A - h (the step's): (K + c0 M) A - Σ U_l b_l = F + M h,
+    // and each conductor whose voltage is found (fed a current, floating)
+    // S_k U_k - u_k·∂A/∂t = I_k. By Newton's steps (one where no B-H curve
+    // is): J = K' + c0 M, K' the curve's tangent, the conductors' rows
+    // eliminated as in the frequency domain - δA = J⁻¹ r + Σ δU_l X_l, X_l =
+    // J⁻¹ b_l, then their few equations for δU.
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const int nd = sp.size();
+    const int per = sp.perElement();
+    const std::size_t pp = std::size_t(per * per);
+    const Mesh& mesh = a_s.mesh();
+    const double c0 = o.mass;
+    const std::vector<double>& hist = *o.history;
+    auto histAt = [&hist](int dof) { return std::size_t(dof) < hist.size() ? hist[std::size_t(dof)] : 0.0; };
+    std::vector<double> u(fld.values.begin(), fld.values.begin() + nd);
+    for (int dof = 0; dof < nd; ++dof) {
+        if (a_eq[std::size_t(dof)] == -3) u[std::size_t(dof)] = a_fixed[std::size_t(dof)];
+        else if (a_eq[std::size_t(dof)] == -1 || !std::isfinite(u[std::size_t(dof)])) u[std::size_t(dof)] = 0;
+    }
+    // Each single conductor's U: held (a voltage over the length, grounded
+    // none), or found.
+    const std::size_t ncoils = a_coils.size();
+    const double length = a_s.axisymmetric() ? 1.0 : a_s.thickness();
+    std::vector<int> conductors;
+    std::vector<char> found(ncoils, 0);
+    std::vector<double> U(ncoils, 0);
+    for (int k = 0; k < int(ncoils); ++k) {
+        const CoilDef& c = a_coils[std::size_t(k)];
+        if (!c.single) continue;
+        if (c.role == CoilDef::Current || c.role == CoilDef::Floating) {
+            conductors.push_back(k);
+            found[std::size_t(k)] = 1;
+        } else if (c.role == CoilDef::Voltage) {
+            U[std::size_t(k)] = c.voltage / length;
+        }
+    }
+    const int nc = int(conductors.size());
+    const bool newton = a_nonlinear;
+    const int iterations = newton ? std::max(1, o.maxIterations) : 1;
+    bool converged = !newton;
+    std::vector<double> rate(std::size_t(nd), 0.0);
+    auto rateOf = [&] {
+        for (int dof = 0; dof < nd; ++dof) rate[std::size_t(dof)] = a_eq[std::size_t(dof)] == -1 ? 0.0 : c0 * u[std::size_t(dof)] - histAt(dof);
+    };
+    for (int it = 0; it < iterations; ++it) {
+        elementTerms(u, false, true, true);
+        rateOf();
+        // The residuals: A's equations F + Σ U b - Fint(A) - M ∂A/∂t, each
+        // conductor's I + u·∂A/∂t - S U.
+        Eigen::VectorXd r = Eigen::VectorXd::Zero(a_ndofEq);
+        std::vector<Eigen::VectorXd> bvec(ncoils), uvec(ncoils);
+        for (int k : conductors) {
+            bvec[std::size_t(k)] = Eigen::VectorXd::Zero(a_ndofEq);
+            uvec[std::size_t(k)] = Eigen::VectorXd::Zero(a_ndofEq);
+        }
+        std::vector<double> uRate(ncoils, 0.0);
+        for (int t = 0; t < sp.elements(); ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+            const int coil = a_coilOf[std::size_t(dom)];
+            const bool single = coil >= 0 && a_coils[std::size_t(coil)].single;
+            const double drive = coil >= 0 ? U[std::size_t(coil)] : 0.0;
+            const double* M = &a_M[std::size_t(t) * pp];
+            const std::size_t at = std::size_t(t) * std::size_t(per);
+            const int* dofs = sp.dofs(t);
+            for (int i = 0; i < per; ++i) {
+                const int qi = a_eq[std::size_t(dofs[i])];
+                const double bw = a_Bw[at + std::size_t(i)], bu = a_Bu[at + std::size_t(i)];
+                if (single) uRate[std::size_t(coil)] += bu * rate[std::size_t(dofs[i])];
+                if (qi < 0) continue;
+                double v = a_Fext[at + std::size_t(i)] + drive * bw - a_Fint[at + std::size_t(i)];
+                for (int j = 0; j < per; ++j) v -= M[i * per + j] * rate[std::size_t(dofs[j])];
+                r[qi] += v;
+                if (single && found[std::size_t(coil)]) {
+                    bvec[std::size_t(coil)][qi] += bw;
+                    uvec[std::size_t(coil)][qi] += bu;
+                }
+            }
+        }
+        const int ne = sp.order() == 1 ? 2 : 3;
+        for (const EdgeTerm& et : a_edges) {
+            const std::array<int, 3> dofs = sp.edgeDofs(et.edge);
+            for (int i = 0; i < ne; ++i) {
+                const int qi = a_eq[std::size_t(dofs[std::size_t(i)])];
+                if (qi >= 0) r[qi] += et.F[i];
+            }
+        }
+        // J, factorized again where a curve is, µr or σ change, or c0 did
+        // (an adaptive step's).
+        if (!a_realFactorized || newton || a_matrixVaries || std::abs(a_realMass - c0) > 1e-12 * c0) {
+            a_real.clear();
+            for (int t = 0; t < sp.elements(); ++t) {
+                const int dom = mesh.domain[std::size_t(t)];
+                if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+                const double* K = &a_K[std::size_t(t) * pp];
+                const double* M = &a_M[std::size_t(t) * pp];
+                const int* dofs = sp.dofs(t);
+                for (int i = 0; i < per; ++i) {
+                    const int qi = a_eq[std::size_t(dofs[i])];
+                    if (qi < 0) continue;
+                    for (int j = 0; j < per; ++j) {
+                        const int qj = a_eq[std::size_t(dofs[j])];
+                        if (qj >= 0) a_real.add(qi, qj, K[i * per + j] + c0 * M[i * per + j]);
+                    }
+                }
+            }
+            a_realFactorized = false;
+            if (!a_real.factorize(true, o.solver, o.tolerance, a_node->name(), &a_s.log, error)) return false;
+            a_realFactorized = true;
+            a_realMass = c0;
+        }
+        Eigen::VectorXd d0;
+        if (!a_real.solve(r, d0, a_node->name(), error)) return false;
+        std::vector<Eigen::VectorXd> X(static_cast<std::size_t>(nc));
+        for (int l = 0; l < nc; ++l)
+            if (!a_real.solve(bvec[std::size_t(conductors[std::size_t(l)])], X[std::size_t(l)], a_node->name(), error)) return false;
+        // The conductors' equations: (S δ - c0 u_k·X_l) δU = I + u·∂A/∂t - S U
+        // + c0 u_k·J⁻¹ r.
+        Eigen::VectorXd dU;
+        if (nc > 0) {
+            Eigen::MatrixXd Mc = Eigen::MatrixXd::Zero(nc, nc);
+            Eigen::VectorXd rc(nc);
+            for (int k = 0; k < nc; ++k) {
+                const std::size_t ck = std::size_t(conductors[std::size_t(k)]);
+                const CoilDef& c = a_coils[ck];
+                Mc(k, k) += c.S;
+                for (int l = 0; l < nc; ++l) Mc(k, l) -= c0 * uvec[ck].dot(X[std::size_t(l)]);
+                rc[k] = (c.role == CoilDef::Current ? c.current : 0.0) + uRate[ck] - c.S * U[ck] + c0 * uvec[ck].dot(d0);
+            }
+            dU = Mc.partialPivLu().solve(rc);
+        }
+        Eigen::VectorXd delta = d0;
+        for (int l = 0; l < nc; ++l) delta += dU[l] * X[std::size_t(l)];
+        if (!delta.allFinite()) {
+            *error = tr("%1: the solution at t = %2 is not finite").arg(a_node->name(), formatQuantity(a_s.time(), Dim::of(0, 0, 1)));
+            return false;
+        }
+        double change = 0, size = 0;
+        for (int dof = 0; dof < nd; ++dof) {
+            const int q = a_eq[std::size_t(dof)];
+            if (q < 0) continue;
+            u[std::size_t(dof)] += delta[q];
+            change = std::max(change, std::abs(delta[q]));
+            size = std::max(size, std::abs(u[std::size_t(dof)]));
+        }
+        for (int l = 0; l < nc; ++l) U[std::size_t(conductors[std::size_t(l)])] += dU[l];
+        if (newton && change <= o.tolerance * (size + 1e-300)) {
+            converged = true;
+            break;
+        }
+    }
+    a_converged = converged;
+    if (!converged) {
+        *error = tr("%1: Newton's method did not converge in %2 steps at t = %3")
+                     .arg(a_node->name())
+                     .arg(iterations)
+                     .arg(formatQuantity(a_s.time(), Dim::of(0, 0, 1)));
+        return false;
+    }
+    // A, no imaginary part, ∂A/∂t: the coils' currents and voltages of them
+    // (timeTerminals()).
+    rateOf();
+    std::copy(u.begin(), u.end(), fld.values.begin());
+    std::fill(fld.values.begin() + nd, fld.values.begin() + 2 * std::ptrdiff_t(nd), 0.0);
+    std::copy(rate.begin(), rate.end(), fld.values.begin() + 2 * std::ptrdiff_t(nd));
+    a_swept = false;
+    a_matrix.clear();
+    a_ports.clear();
+    return true;
+}
+
+void MagneticProblem::timeTerminals()
+{
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const int nd = sp.size();
+    const int per = sp.perElement();
+    const Mesh& mesh = a_s.mesh();
+    const std::size_t ncoils = a_coils.size();
+    const double length = a_s.axisymmetric() ? 1.0 : a_s.thickness();
+    const std::vector<double> A(fld.values.begin(), fld.values.begin() + nd);
+    const std::vector<double> rate(fld.values.begin() + 2 * std::ptrdiff_t(nd), fld.values.begin() + 3 * std::ptrdiff_t(nd));
+    const std::vector<double> zero(std::size_t(nd), 0.0);
+    // Each single conductor's u·∂A/∂t, ∫ σ ∂A/∂t dA.
+    std::vector<double> uRate(ncoils, 0.0);
+    for (int t = 0; t < sp.elements() && std::size_t(t + 1) * std::size_t(per) <= a_Bu.size(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const int coil = a_coilOf[std::size_t(dom)];
+        if (coil < 0 || !a_coils[std::size_t(coil)].single) continue;
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i) uRate[std::size_t(coil)] += a_Bu[std::size_t(t) * std::size_t(per) + std::size_t(i)] * rate[std::size_t(dofs[i])];
+    }
+    a_voltage.assign(ncoils, 0);
+    a_flux.assign(ncoils, 0);
+    a_current.assign(ncoils, 0);
+    fld.terminals.clear();
+    for (std::size_t k = 0; k < ncoils; ++k) {
+        const CoilDef& c = a_coils[k];
+        double I = c.current, Uk = 0, V = 0;
+        if (c.single) {
+            // I = S U - u·∂A/∂t: the current fed (none floating) gives U; a
+            // voltage held (none grounded), the current.
+            if (c.role == CoilDef::Current || c.role == CoilDef::Floating) {
+                if (c.role == CoilDef::Floating) I = 0;
+                Uk = c.S > 0 ? (I + uRate[k]) / c.S : 0.0;
+            } else {
+                Uk = c.role == CoilDef::Voltage ? c.voltage / length : 0.0;
+                I = c.S * Uk - uRate[k];
+            }
+            V = Uk * length;
+        } else {
+            // Turns: dΦ/dt.
+            V = fluxLinkage(int(k), rate, zero).real();
+        }
+        a_flux[k] = fluxLinkage(int(k), A, zero);
+        a_voltage[k] = V;
+        a_current[k] = I;
+        Field::Terminal tm;
+        tm.name = c.name;
+        tm.potential = Uk;
+        tm.charge = I;
+        fld.terminals.push_back(tm);
+    }
 }
 
 cd MagneticProblem::fluxLinkage(int k, const std::vector<double>& re, const std::vector<double>& im) const
@@ -1455,10 +1796,12 @@ void MagneticProblem::energyAndLosses(bool frequency, double omega)
             const double w = q[2] * std::abs(m.det) * weightOf(m.x);
             const double r = m.x.x();
             cd a = 0, b0 = 0, b1 = 0;
+            double rate = 0;   // ∂A/∂t (in time)
             for (int i = 0; i < s.count; ++i) {
                 Space::gradient(m, s.dxi[i], s.deta[i], gx[i], gy[i]);
                 const cd v(fld.values[std::size_t(dofs[i])], fld.values[std::size_t(nd + dofs[i])]);
                 a += s.n[i] * v;
+                if (std::size_t(3 * nd) <= fld.values.size()) rate += s.n[i] * fld.values[std::size_t(2 * nd + dofs[i])];
                 if (axi) {
                     b0 += -gy[i] * v;
                     b1 += (gx[i] + (r > 0 ? s.n[i] / r : 0.0)) * v;
@@ -1505,7 +1848,7 @@ void MagneticProblem::energyAndLosses(bool frequency, double omega)
             if (a_sigma[std::size_t(dom)].isValid()) {
                 double sigma = at(a_sigma[std::size_t(dom)]);
                 if (!std::isfinite(sigma)) sigma = 0;
-                const cd e = gOf(m.x) * U - cd(0, omega) * a;
+                const cd e = gOf(m.x) * U - cd(0, omega) * a - rate;
                 losses += w * sigma * std::norm(e) * (frequency ? 0.5 : 1.0);
             }
         }
@@ -1523,6 +1866,12 @@ void MagneticProblem::setGlobals()
     const QString p = f.tag + QLatin1Char('.');
     const Dim henry = Dim::of(2, 1, -2, -2), weber = Dim::of(2, 1, -2, -1);
     const bool harmonic = a_frequency && a_omega > 0;
+    // In time, of the field as it is (an implicit midpoint step's end moved
+    // it after its solve).
+    if (a_inTime) {
+        timeTerminals();
+        energyAndLosses(false, 0);
+    }
     for (int k = 0; k < int(a_coils.size()) && k < int(a_voltage.size()) && k < int(a_current.size()); ++k) {
         const CoilDef& c = a_coils[std::size_t(k)];
         const QString n = c.name;
@@ -1535,7 +1884,9 @@ void MagneticProblem::setGlobals()
         if (harmonic && found)
             s.setGlobal(p + QStringLiteral("I_") + n + QStringLiteral("_im"), current.imag(), Dim::current(), tr("coil %1's current, its imaginary part").arg(n));
         s.setGlobal(p + QStringLiteral("V_") + n, a_voltage[std::size_t(k)].real(), Dim::voltage(),
-                    harmonic ? tr("coil %1's voltage, its real part").arg(n) : tr("coil %1's voltage (its resistance's)").arg(n));
+                    harmonic   ? tr("coil %1's voltage, its real part").arg(n)
+                    : a_inTime ? (c.single ? tr("coil %1's voltage") : tr("coil %1's voltage, dΦ/dt")).arg(n)
+                               : tr("coil %1's voltage (its resistance's)").arg(n));
         s.setGlobal(p + QStringLiteral("Phi_") + n, a_flux[std::size_t(k)].real(), weber, tr("coil %1's flux linkage").arg(n));
         if (harmonic) {
             s.setGlobal(p + QStringLiteral("V_") + n + QStringLiteral("_im"), a_voltage[std::size_t(k)].imag(), Dim::voltage(),
@@ -1547,7 +1898,10 @@ void MagneticProblem::setGlobals()
         } else {
             const double rdc = c.single && c.S > 0 ? c.sigmaG2 / (c.S * c.S) : NaN;
             if (c.single) s.setGlobal(p + QStringLiteral("R_") + n, rdc, Dim::resistance(), tr("coil %1's resistance").arg(n));
-            if (current.real() != 0)
+            if (a_inTime)
+                s.setGlobal(p + QStringLiteral("L_") + n, current.real() != 0 ? a_flux[std::size_t(k)].real() / current.real() : NaN, henry,
+                            tr("coil %1's Φ / I now (an inductance where nothing conducts and no curve is)").arg(n));
+            else if (current.real() != 0)
                 s.setGlobal(p + QStringLiteral("L_") + n, a_flux[std::size_t(k)].real() / current.real(), henry,
                             tr("coil %1's inductance, Φ / I (all the coils at their currents)").arg(n));
         }

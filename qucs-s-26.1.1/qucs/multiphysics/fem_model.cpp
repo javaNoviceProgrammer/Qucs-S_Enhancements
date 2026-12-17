@@ -1788,7 +1788,8 @@ QList<NodeKind> makeKinds()
           QStringLiteral("magnetic/pmc"), QStringLiteral("magnetic/surfacecurrent"), QStringLiteral("magnetic/force")},
          {QStringLiteral("magnetic/ampere"), QStringLiteral("magnetic/insulation")}, false, false, QStringLiteral("mf"),
          tr("The magnetic vector potential A out of the plane (round the axis): ∇×(µ⁻¹ ∇×A) = J, with B-H curves at rest "
-            "and eddy currents (jωσA) in the frequency domain. Coils give an inductance or impedance matrix. In 3D, A on edge "
+            "and in time, eddy currents σ ∂A/∂t in time (from rest at its first time, its coils' voltages with dΦ/dt) and jωσA in "
+            "the frequency domain. Coils give an inductance or impedance matrix. In 3D, A on edge "
             "elements, ∇·A = 0 held by a nodal multiplier; its coils' currents a currents physics'; in the frequency domain "
             "eddy currents too, an electric potential V on its conductors' nodes, its coils' impedance matrix. Every layer of "
             "the 3D mesh has the plan's triangles: a wire's fine ones go through all the air above and below it - keep the "
@@ -1798,7 +1799,8 @@ QList<NodeKind> makeKinds()
          {selectionProp(),
           choice(QStringLiteral("constitutive"), tr("Magnetization model"), {QStringLiteral("mur"), QStringLiteral("bh")},
                  {tr("Relative permeability"), tr("B-H curve")}, QStringLiteral("mur"),
-                 tr("A B-H curve is solved by Newton's method; at rest only")),
+                 tr("A B-H curve is solved by Newton's method: at rest, and in time (in 3D at rest at each time, where nothing "
+                    "conducts); in 3D in the frequency domain too, by an effective µr of B's amplitude")),
           source,
           shownIf(choice(QStringLiteral("anisotropy"), tr("Anisotropy"), {QStringLiteral("isotropic"), QStringLiteral("diagonal"), QStringLiteral("symmetric")},
                          {tr("Isotropic"), tr("Diagonal (x, y)"), tr("Symmetric (xx, yy, xy)")}, QStringLiteral("isotropic"),
@@ -1829,8 +1831,8 @@ QList<NodeKind> makeKinds()
           shownIf(spatial(QStringLiteral("sigma"), tr("Electrical conductivity σ"), QStringLiteral("S/m"), QStringLiteral("0[S/m]")),
                   QStringLiteral("source=user"))},
          {}, {}, false, false, QStringLiteral("al"),
-         tr("H = B/(µ0 µr), or by a B-H curve; J = σ E where it conducts (eddy currents in the frequency domain). From "
-            "their material or as given.")});
+         tr("H = B/(µ0 µr), or by a B-H curve; J = σ E where it conducts (eddy currents in time and in the frequency "
+            "domain). From their material or as given.")});
     add({QStringLiteral("magnetic/current"), tr("External Current Density"), QStringLiteral("mf"), QStringLiteral("domainfeature"),
          Level::Domain,
          {selectionProp(none),
@@ -1870,11 +1872,12 @@ QList<NodeKind> makeKinds()
                             "I0 as that physics' J")),
                   QStringLiteral("conductor=single")),
           shownIf(expr(QStringLiteral("I0"), tr("Coil current"), QStringLiteral("A"), QStringLiteral("1[A]"),
-                       tr("Its amplitude in the frequency domain; out of the plane (round the axis)")),
+                       tr("Of t too (a study in time's: 1[A]*sin(2*pi*50[Hz]*t)); its amplitude in the frequency domain; out of the "
+                          "plane (round the axis)")),
                   QStringLiteral("conductor=multi|role=current")),
           shownIf(expr(QStringLiteral("V0"), tr("Coil voltage"), QStringLiteral("V"), QStringLiteral("1[V]"),
                        tr("Between its ends, over the model's thickness (round the axis: one turn; in 3D its terminal's potential "
-                          "over its ground's); its amplitude in the frequency domain")),
+                          "over its ground's); of t too, in time; its amplitude in the frequency domain")),
                   QStringLiteral("conductor=single&role=voltage")),
           shownIf(expr(QStringLiteral("N"), tr("Number of turns"), QString(), QStringLiteral("10")), QStringLiteral("conductor=multi")),
           inSpaces(shownIf(spatial(QStringLiteral("sigmaw"), tr("Wire conductivity"), QStringLiteral("S/m"), QString(),
@@ -4140,7 +4143,8 @@ QList<NodeKind> makeKinds()
              tr("The fields in time, from the initial values (a study's step before: its solution): heat with its ρ Cp ∂T/∂t, "
                 "semiconductors' carriers with ∂n/∂t and ∂p/∂t - a contact's current with its displacement current, contacts' "
                 "voltages and Optical Generation's power of t (switching, a diode's reverse recovery, a photodiode's pulse "
-                "response) -, PDEs with their mass; the other physics at rest at each step. Kept at the output times.")});
+                "response) -, PDEs with their mass, magnetic fields' eddy currents σ ∂A/∂t and coils' dΦ/dt (a B-H curve by "
+                "Newton's method); the other physics at rest at each step. Kept at the output times.")});
         add({QStringLiteral("frequency"), tr("Frequency Domain"), QStringLiteral("step"), QStringLiteral("frequency"), Level::None,
              {physics,
               text(QStringLiteral("frequencies"), tr("Frequencies"), QStringLiteral("logspace(1[kHz], 1[GHz], 31)"),

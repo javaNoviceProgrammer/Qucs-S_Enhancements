@@ -5,7 +5,11 @@
  *                          magnet's field inside it, a solenoid about its
  *                          axis, a wire's skin effect (Bessel functions), a
  *                          two-wire line's inductance matrix; coupled lines'
- *                          matrices, modes and exports; coils' roles
+ *                          matrices, modes and exports; coils' roles; in
+ *                          time a current step's diffusion into a wire,
+ *                          coils' roles and the axisymmetric field against
+ *                          the frequency domain, a B-H curve by Newton's
+ *                          method with and without eddy currents
  *
  * This file is part of Qucs-S.
  *
@@ -394,6 +398,323 @@ private slots:
         QVERIFY(std::abs(global(r, QStringLiteral("mf.P")) / (0.5 * R * 100) - 1) < 5e-3);
         // The impedance matrix's one entry is the coil's own.
         QVERIFY(std::abs(global(r, QStringLiteral("mf.R11")) / R - 1) < 1e-9);
+    }
+
+    void currentStepInTime()
+    {
+        // A current stepped onto a round wire diffuses into it from its
+        // surface: its voltage over its resistance's 1 + Σ exp(-β_n² t/τ),
+        // τ = µ0 σ a², β_n the zeros of J1 - the field outside steady at
+        // once, the surface's E the voltage per length.
+        QByteArray json = wire(QStringLiteral(R"json({"type": "transient", "rtol": "1e-5",
+            "times": "0, 2[us], 5[us], 10[us], 20[us], 50[us], 100[us], 300[us]"})json"),
+                               QStringLiteral("10"), QStringLiteral("0.04"));
+        json.replace(R"x("I0": "10[A]")x", R"x("I0": "if(t > 0[s], 10[A], 0[A])")x");
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QVERIFY(s.timeDependent);
+        QCOMPARE(s.snapshotCount(), 8);
+        const double a = 1e-3, I = 10, tau = Mu0 * SigmaCu * a * a, R = 1 / (SigmaCu * M_PI * a * a);
+        static const double beta[] = {3.831705970207512, 7.015586669815619, 10.17346813506272, 13.32369193631422, 16.47063005087763,
+                                      19.61585851046824, 22.76008438059277, 25.90367208761838, 29.04682853491686, 32.18967991097440,
+                                      35.33230755008387, 38.47476623477162, 41.61709421281445, 44.75931899765282};
+        double worst = 0;
+        for (int k = 0; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            const double t = s.snapshotTime(k);
+            if (t == 0) {
+                // At rest at its start, no current yet.
+                QVERIFY(std::abs(global(r, QStringLiteral("mf.I_1"))) < 1e-12);
+                QVERIFY(std::abs(global(r, QStringLiteral("mf.V_1"))) < 1e-12);
+                continue;
+            }
+            double sum = 1;
+            for (double b : beta) sum += std::exp(-b * b * t / tau);
+            const double v = global(r, QStringLiteral("mf.V_1"));
+            qInfo("current step: t = %g us, V/(R I) %.5f (exact %.5f, %+.3f %%)", t * 1e6, v / (R * I), sum, 100 * (v / (R * I * sum) - 1));
+            worst = std::max(worst, std::abs(v / (R * I * sum) - 1));
+            QCOMPARE(global(r, QStringLiteral("mf.I_1")), I);
+            // Its current density at the middle, σ (U - ∂A/∂t) there: still
+            // short of I/πa², 1 + Σ exp(-β_n² t/τ)/J0(β_n) of it.
+            if (t >= 5e-6) {
+                double centre = 1;
+                for (int n = 0; n < 6; ++n) centre += std::exp(-beta[n] * beta[n] * t / tau) / besselJ(0, cd(beta[n], 0)).real();
+                const double jz = at(r, QStringLiteral("mf.Jz"), QPointF(0, 0)) / (I / (M_PI * a * a));
+                qInfo("current step: t = %g us, Jz at the middle %.5f of I/πa² (exact %.5f)", t * 1e6, jz, centre);
+                QVERIFY2(std::abs(jz - centre) < 5e-3, qPrintable(QStringLiteral("t = %1 s: %2 against %3").arg(t).arg(jz).arg(centre)));
+            }
+        }
+        qInfo("current step: %s", qPrintable(s.log.join(QLatin1String("; "))));
+        QVERIFY2(worst < 5e-3, qPrintable(QString::number(worst)));
+    }
+
+    void rolesInTimeAsAtAFrequency()
+    {
+        // Two wires at 10 kHz, in time from rest: once the start has died
+        // away (the grounded wire's L/R some 40 µs), each coil's current and
+        // voltage those of the frequency domain on the same mesh - a drive
+        // I0 sin ωt gives Re(-j X e^{jωt}) = X' sin ωt + X'' cos ωt of each
+        // phasor X the frequency domain finds for I0 (in fixed steps of
+        // BDF2, 200 a period: one matrix factorized). The first wire fed a
+        // current, the second grounded; then the first held at a voltage, the
+        // second floating.
+        auto twoWires = [](const QString& first, const QString& second, const QString& step) {
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "mm", "thickness": "0.5[m]",
+                "geometry": [{"type": "circle", "name": "air", "radius": "20"},
+                             {"type": "circle", "name": "w1", "center": ["-2", "0"], "radius": "0.5"},
+                             {"type": "circle", "name": "w2", "center": ["2", "0"], "radius": "0.5"}],
+                "materials": [{"material": "Air", "selection": {"only": ["air"]}}, {"material": "Copper", "selection": {"only": ["w1", "w2"]}}],
+                "physics": [{"type": "magnetic", "tag": "mf", "features": [
+                  {"type": "coil", "name": "1", %1, "selection": {"only": ["w1"]}},
+                  {"type": "coil", "name": "2", "role": "%2", "selection": {"only": ["w2"]}}]}],
+                "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"only": ["w1", "w2"]}, "hmax": "0.1"}]}}],
+              "studies": [{"type": "study", "steps": [%3]}]})json")
+                .arg(first, second, step)
+                .toUtf8();
+        };
+        const QString atF = QStringLiteral(R"x({"type": "frequency", "frequencies": "10[kHz]"})x");
+        const QString inTime = QStringLiteral(R"x({"type": "transient", "times": "range(0, 10[us], 1[ms])", "stepping": "fixed", "dt": "0.5[us]"})x");
+        const double w = 2 * M_PI * 1e4;
+        struct Case {
+            QString first, second, ofTime;   // the first coil's drive at the frequency, the second's role, the drive in time
+            QStringList compared;
+        };
+        const Run fedAtF = run(modelOf(twoWires(QStringLiteral(R"x("I0": "1[A]")x"), QStringLiteral("grounded"), atF)));
+        QVERIFY2(fedAtF.error.isEmpty(), qPrintable(fedAtF.error));
+        // (The voltage held: the first's when fed 1 A.)
+        const double v1 = std::abs(cd(global(fedAtF, QStringLiteral("mf.V_1")), global(fedAtF, QStringLiteral("mf.V_1_im"))));
+        const QString held = QString::number(v1, 'g', 17);
+        const Case cases[] = {
+            {QStringLiteral(R"x("I0": "1[A]")x"), QStringLiteral("grounded"), QStringLiteral(R"x("I0": "1[A]*sin(2*pi*10[kHz]*t)")x"),
+             {QStringLiteral("V_1"), QStringLiteral("I_2")}},
+            {QStringLiteral(R"x("role": "voltage", "V0": "%1[V]")x").arg(held), QStringLiteral("floating"),
+             QStringLiteral(R"x("role": "voltage", "V0": "%1[V]*sin(2*pi*10[kHz]*t)")x").arg(held), {QStringLiteral("I_1"), QStringLiteral("V_2")}},
+        };
+        for (const Case& c : cases) {
+            const Run f = run(modelOf(twoWires(c.first, c.second, atF)));
+            QVERIFY2(f.error.isEmpty(), qPrintable(f.error));
+            const Run t = run(modelOf(twoWires(c.ofTime, c.second, inTime)));
+            QVERIFY2(t.error.isEmpty(), qPrintable(t.error));
+            Solution& s = *t.solution;
+            QCOMPARE(s.snapshotCount(), 101);
+            for (const QString& name : c.compared) {
+                const QString g = QStringLiteral("mf.") + name;
+                const cd x(global(f, g), f.solution->global(g + QStringLiteral("_im")).value_or(0.0));
+                double worst = 0;
+                for (int k = 90; k < s.snapshotCount(); ++k) {
+                    s.select(k);
+                    const double at = s.snapshotTime(k);
+                    const double expected = x.real() * std::sin(w * at) + x.imag() * std::cos(w * at);
+                    worst = std::max(worst, std::abs(global(t, g) - expected) / std::abs(x));
+                }
+                qInfo("%s with coil 2 %s: in time within %.2e of its amplitude %.4e at 10 kHz", qPrintable(g), qPrintable(c.second), worst, std::abs(x));
+                QVERIFY2(worst < 1e-3, qPrintable(QStringLiteral("%1: %2").arg(g).arg(worst)));
+            }
+            qInfo("%s", qPrintable(s.log.filter(QStringLiteral("steps taken")).join(QLatin1String("; "))));
+        }
+    }
+
+    void aboutAnAxisInTime()
+    {
+        // Round the axis at 10 kHz: a copper ring held at a voltage, a second
+        // shorted (grounded), a pickup coil of ten turns fed no current. In
+        // time from rest, once the start has died away (the rings' L/R some
+        // 30 µs), each current and voltage the frequency domain's, as in
+        // rolesInTimeAsAtAFrequency: the loop voltage's 1/2πr and the turns'
+        // dΦ/dt about the axis.
+        auto rings = [](const QString& drive, const QString& step) {
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "mm", "space": "axisymmetric",
+                "geometry": [{"type": "rectangle", "name": "air", "position": ["0", "-50"], "size": ["50", "100"]},
+                             {"type": "rectangle", "name": "r1", "position": ["5", "-0.5"], "size": ["1", "1"]},
+                             {"type": "rectangle", "name": "r2", "position": ["8", "-0.5"], "size": ["1", "1"]},
+                             {"type": "rectangle", "name": "pick", "position": ["5", "3"], "size": ["1", "1"]}],
+                "materials": [{"material": "Air", "selection": {"only": ["air", "pick"]}}, {"material": "Copper", "selection": {"only": ["r1", "r2"]}}],
+                "physics": [{"type": "magnetic", "tag": "mf", "features": [
+                  {"type": "coil", "name": "1", "role": "voltage", "V0": "%1", "selection": {"only": ["r1"]}},
+                  {"type": "coil", "name": "2", "role": "grounded", "selection": {"only": ["r2"]}},
+                  {"type": "coil", "name": "3", "conductor": "multi", "N": "10", "I0": "0[A]", "selection": {"only": ["pick"]}}]}],
+                "mesh": {"size": "normal", "features": [{"type": "size", "level": "domain", "selection": {"only": ["r1", "r2", "pick"]}, "hmax": "0.1"}]}}],
+              "studies": [{"type": "study", "steps": [%2]}]})json")
+                .arg(drive, step)
+                .toUtf8();
+        };
+        const Run f = run(modelOf(rings(QStringLiteral("1[mV]"), QStringLiteral(R"x({"type": "frequency", "frequencies": "10[kHz]"})x"))));
+        QVERIFY2(f.error.isEmpty(), qPrintable(f.error));
+        const Run t = run(modelOf(rings(QStringLiteral("1[mV]*sin(2*pi*10[kHz]*t)"),
+                                        QStringLiteral(R"x({"type": "transient", "times": "range(0, 10[us], 500[us])", "stepping": "fixed", "dt": "0.5[us]"})x"))));
+        QVERIFY2(t.error.isEmpty(), qPrintable(t.error));
+        Solution& s = *t.solution;
+        QCOMPARE(s.snapshotCount(), 51);
+        const double w = 2 * M_PI * 1e4;
+        for (const char* name : {"mf.I_1", "mf.I_2", "mf.V_3"}) {
+            const QString g = QString::fromLatin1(name);
+            const cd x(global(f, g), f.solution->global(g + QStringLiteral("_im")).value_or(0.0));
+            QVERIFY2(std::abs(x) > 0, name);
+            double worst = 0;
+            for (int k = 40; k < s.snapshotCount(); ++k) {
+                s.select(k);
+                const double at = s.snapshotTime(k);
+                worst = std::max(worst, std::abs(global(t, g) - (x.real() * std::sin(w * at) + x.imag() * std::cos(w * at))) / std::abs(x));
+            }
+            qInfo("about the axis: %s in time within %.2e of its amplitude %.4e at 10 kHz", name, worst, std::abs(x));
+            QVERIFY2(worst < 1e-3, qPrintable(QStringLiteral("%1: %2").arg(g).arg(worst)));
+        }
+    }
+
+    void aMagnetAtRestInTime()
+    {
+        // A magnet beside a copper block, in time: the field at rest at the
+        // start - nothing induced, its flux density as it was - not switched
+        // on there (eddy currents in the block some ms long).
+        const QByteArray json = R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm",
+            "geometry": [{"type": "circle", "name": "air", "radius": "40"},
+                         {"type": "rectangle", "name": "mag", "position": ["-10", "-2"], "size": ["5", "4"]},
+                         {"type": "rectangle", "name": "cu", "position": ["0", "-2"], "size": ["5", "4"]}],
+            "materials": [{"material": "Air", "selection": {"only": ["air", "mag"]}}, {"material": "Copper", "selection": {"only": ["cu"]}}],
+            "physics": [{"type": "magnetic", "tag": "mf", "features": [
+              {"type": "magnet", "source": "user", "Br": "1[T]", "direction": ["1", "0"], "selection": {"only": ["mag"]}}]}],
+            "mesh": {"size": "normal"}}],
+          "studies": [{"type": "study", "steps": [{"type": "transient", "times": "range(0, 1[ms], 3[ms])"}]}]})json";
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QCOMPARE(s.snapshotCount(), 4);
+        s.select(0);
+        const double b0 = at(r, QStringLiteral("mf.normB"), QPointF(2.5, 0));
+        QVERIFY(b0 > 0.01);
+        for (int k = 1; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            QVERIFY2(global(r, QStringLiteral("mf.P")) < 1e-12, qPrintable(QString::number(global(r, QStringLiteral("mf.P")))));
+            QVERIFY(std::abs(at(r, QStringLiteral("mf.normB"), QPointF(2.5, 0)) / b0 - 1) < 1e-9);
+        }
+    }
+
+    void inTimeBetweenOtherSteps()
+    {
+        // After a Stationary step, a step in time goes on from its field (a
+        // constant current: nothing changes, nothing induced); after a step
+        // in time, a Stationary step is at rest (its own matrix, not the
+        // step's K + c0 M).
+        const double R = 1 / (SigmaCu * M_PI * 1e-6);
+        const Run r = run(modelOf(wire(QStringLiteral(R"x({"type": "stationary"}, {"type": "transient", "times": "range(0, 10[us], 30[us])"})x"))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        Solution& s = *r.solution;
+        QCOMPARE(s.snapshotCount(), 4);
+        s.select(0);
+        const double v0 = global(r, QStringLiteral("mf.V_1"));
+        QVERIFY(std::abs(v0 / (R * 10) - 1) < 1e-3);
+        for (int k = 1; k < s.snapshotCount(); ++k) {
+            s.select(k);
+            QVERIFY2(std::abs(global(r, QStringLiteral("mf.V_1")) / v0 - 1) < 1e-9, qPrintable(QString::number(global(r, QStringLiteral("mf.V_1")) / v0 - 1)));
+            QVERIFY(std::abs(at(r, QStringLiteral("mf.Azt"), QPointF(0.5, 0))) < 1e-12);
+        }
+        const Run back = run(modelOf(wire(QStringLiteral(R"x({"type": "transient", "times": "0, 1[us]"}, {"type": "stationary"})x"))));
+        QVERIFY2(back.error.isEmpty(), qPrintable(back.error));
+        const double L = Mu0 / (2 * M_PI) * (std::log(40.0) + 0.25);
+        QVERIFY2(std::abs(global(back, QStringLiteral("mf.L_1")) / L - 1) < 1e-3, qPrintable(QString::number(global(back, QStringLiteral("mf.L_1")))));
+        QVERIFY(std::abs(global(back, QStringLiteral("mf.V_1")) / (R * 10) - 1) < 1e-3);
+    }
+
+    void aCurrentOfTimeAlone()
+    {
+        // A coil's current may be of t, not of x, y or a field.
+        QByteArray json = wire(QStringLiteral(R"x({"type": "stationary"})x"));
+        json.replace(R"x("I0": "10[A]")x", R"x("I0": "10[A]*x/1[mm]")x");
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.contains(QStringLiteral("its current may be of t alone, not of x")), qPrintable(r.error));
+        // Of t, at rest: at the solution's time (0).
+        json = wire(QStringLiteral(R"x({"type": "stationary"})x"));
+        json.replace(R"x("I0": "10[A]")x", R"x("I0": "10[A]*cos(2*pi*50[Hz]*t)")x");
+        const Run c = run(modelOf(json));
+        QVERIFY2(c.error.isEmpty(), qPrintable(c.error));
+        QCOMPARE(global(c, QStringLiteral("mf.I_1")), 10.0);
+        // In volts: refused.
+        json = wire(QStringLiteral(R"x({"type": "stationary"})x"));
+        json.replace(R"x("I0": "10[A]")x", R"x("I0": "10[V]*cos(2*pi*50[Hz]*t)")x");
+        const Run v = run(modelOf(json));
+        QVERIFY2(v.error.contains(QStringLiteral("its current is in")), qPrintable(v.error));
+        // In time by the implicit midpoint rule: refused (its ∂A/∂t, the
+        // coils' voltages, not kept by its step to the end).
+        const Run m = run(modelOf(wire(QStringLiteral(R"x({"type": "transient", "times": "range(0, 1[us], 2[us])", "method": "midpoint",
+            "stepping": "fixed", "dt": "0.1[us]"})x"))));
+        QVERIFY2(m.error.contains(QStringLiteral("implicit midpoint rule")) && m.error.contains(QStringLiteral("BDF")), qPrintable(m.error));
+    }
+
+    void bhCurveInTime()
+    {
+        // An iron ring round a coil of one turn, its current a ramp: nothing
+        // conducting, the field in time is the one at rest at each current
+        // (a B-H curve, by Newton's method) and the coil's voltage dΦ/dt.
+        // The iron conducting, the power fed is what is stored and lost:
+        // V I = dW/dt + P.
+        auto ring = [](const QString& ironSigma, const QString& current, const QString& step) {
+            return QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1",
+              "components": [{"unit": "mm",
+                "geometry": [{"type": "circle", "name": "air", "radius": "40"}, {"type": "circle", "name": "iron", "radius": "20"},
+                             {"type": "circle", "name": "gap", "radius": "10"}, {"type": "circle", "name": "wire", "radius": "1"}],
+                "materials": [{"material": "Air", "selection": {"only": ["air", "gap"]}},
+                              {"material": "Copper", "selection": {"only": ["wire"]}},
+                              {"label": "Steel", "mur": "1000", "sigma": "%1", "BH": [[0.4, 50], [0.8, 100], [1.0, 150], [1.2, 300], [1.4, 600],
+                                                                       [1.6, 1500], [1.8, 5000], [2.0, 20000]],
+                               "selection": {"only": ["iron"]}}],
+                "physics": [{"type": "magnetic", "tag": "mf", "features": [
+                  {"type": "ampere", "constitutive": "bh", "selection": {"only": ["iron"]}},
+                  {"type": "coil", "name": "1", "conductor": "multi", "N": "1", "I0": "%2", "selection": {"only": ["wire"]}}]}],
+                "mesh": {"size": "fine", "features": [{"type": "size", "level": "domain", "selection": {"only": ["iron"]}, "hmax": "1"}]}}],
+              "studies": [{"type": "study", "steps": [%3]}]})json")
+                .arg(ironSigma, current, step)
+                .toUtf8();
+        };
+        const Run t = run(modelOf(ring(QStringLiteral("0[S/m]"), QStringLiteral("1000[A]*t/1[s]"),
+                                       QStringLiteral(R"x({"type": "transient", "times": "range(0, 0.25, 1)", "stepping": "fixed", "dt": "5[ms]"})x"))));
+        QVERIFY2(t.error.isEmpty(), qPrintable(t.error));
+        Solution& s = *t.solution;
+        QCOMPARE(s.snapshotCount(), 5);
+        for (int k : {2, 4}) {
+            s.select(k);
+            const double i = 1000 * s.snapshotTime(k);
+            // At rest at that current, and a little either side of it: dΦ/dI.
+            auto atRest = [&](double current) {
+                const Run r = run(modelOf(ring(QStringLiteral("0[S/m]"), QStringLiteral("%1[A]").arg(current, 0, 'g', 17),
+                                               QStringLiteral(R"x({"type": "stationary"})x"))));
+                return r.error.isEmpty() ? global(r, QStringLiteral("mf.Phi_1")) : NAN;
+            };
+            const double phi = atRest(i), dPhi = (atRest(i + 1) - atRest(i - 1)) / 2;
+            const double gotPhi = global(t, QStringLiteral("mf.Phi_1")), gotV = global(t, QStringLiteral("mf.V_1"));
+            qInfo("B-H curve in time: I = %g A, Φ %.6e Wb (at rest %+.2e), V %.6e V (dΦ/dI dI/dt %+.2e)", i, gotPhi, gotPhi / phi - 1, gotV,
+                  gotV / (dPhi * 1000) - 1);
+            QVERIFY2(std::abs(gotPhi / phi - 1) < 1e-5, qPrintable(QStringLiteral("Φ %1 against %2").arg(gotPhi).arg(phi)));
+            QVERIFY2(std::abs(gotV / (dPhi * 1000) - 1) < 2e-3, qPrintable(QStringLiteral("V %1 against %2").arg(gotV).arg(dPhi * 1000)));
+        }
+        // Conducting: eddy currents in the iron, by Newton's steps with them.
+        const Run c = run(modelOf(ring(QStringLiteral("2e6[S/m]"), QStringLiteral("100[A]*sin(2*pi*5[Hz]*t)"),
+                                       QStringLiteral(R"x({"type": "transient", "times": "range(0, 2[ms], 30[ms])", "stepping": "fixed", "dt": "0.25[ms]"})x"))));
+        QVERIFY2(c.error.isEmpty(), qPrintable(c.error));
+        Solution& sc = *c.solution;
+        QCOMPARE(sc.snapshotCount(), 16);
+        std::vector<double> W, P, VI;
+        for (int k = 0; k < sc.snapshotCount(); ++k) {
+            sc.select(k);
+            W.push_back(global(c, QStringLiteral("mf.W")));
+            P.push_back(global(c, QStringLiteral("mf.P")));
+            VI.push_back(global(c, QStringLiteral("mf.V_1")) * global(c, QStringLiteral("mf.I_1")));
+        }
+        double worst = 0, most = 0;
+        for (int k = 1; k + 1 < sc.snapshotCount(); ++k) most = std::max(most, std::abs(VI[std::size_t(k)]));
+        for (int k = 2; k + 2 < sc.snapshotCount(); ++k) {
+            // (dW/dt by central differences of order four.)
+            const double h = 2e-3;
+            const double dW = (W[std::size_t(k - 2)] - 8 * W[std::size_t(k - 1)] + 8 * W[std::size_t(k + 1)] - W[std::size_t(k + 2)]) / (12 * h);
+            worst = std::max(worst, std::abs(VI[std::size_t(k)] - dW - P[std::size_t(k)]) / most);
+        }
+        qInfo("B-H curve in time, the iron conducting: V I = dW/dt + P within %.2e of the most power fed (%.3e W); %s", worst, most,
+              qPrintable(sc.log.filter(QStringLiteral("steps taken")).join(QLatin1String("; "))));
+        QVERIFY(P[10] > 0);
+        QVERIFY2(worst < 1e-2, qPrintable(QString::number(worst)));
     }
 
     void twoWireLine()

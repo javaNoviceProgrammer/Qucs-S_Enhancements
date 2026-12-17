@@ -426,6 +426,9 @@ void fieldIndicator(const Solution& s, int fi, std::vector<double>& out, Refinem
     } else if (f.type == QLatin1String("flow")) {
         // (Its velocity's components together, its pressure apart.)
         groups = {{{0, 1}, false}, {{2}, false}};
+    } else if (f.type == QLatin1String("magnetic")) {
+        // (A and its imaginary part; its rate ∂A/∂t, a study in time's, not.)
+        groups = {{{0, 1}, false}};
     } else if (f.type == QLatin1String("pde")) {
         for (int c = 0; c < f.count(); ++c) {
             const QString name = f.components.at(c);
