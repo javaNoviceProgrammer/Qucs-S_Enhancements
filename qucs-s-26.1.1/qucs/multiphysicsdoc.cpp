@@ -4266,6 +4266,20 @@ void MultiphysicsDoc::addDefaultPlots(const QString& study)
                 plot(gc, QStringLiteral("surface"), {{"expression", QStringLiteral("log10(%1%2*1[cm^3])").arg(t, carrier)}, {"colors", QStringLiteral("viridis")}});
                 place(gc);
             }
+        } else if (f.type == QLatin1String("nernstplanck")) {
+            // Each species' concentration and its flux; the potential.
+            for (int k = 0; k + 1 < int(f.components.size()); ++k) {
+                const QString c = f.components[k];
+                Node g = group(tr("Concentration of %1 (%2)").arg(c, t));
+                plot(g, QStringLiteral("surface"), {{"expression", t + QLatin1Char('.') + c}});
+                plot(g, QStringLiteral("arrow"), {{"x", t + QStringLiteral(".Jx_") + c}, {"y", t + QStringLiteral(".Jy_") + c},
+                                                  {"scaling", QStringLiteral("normalized")}});
+                place(g);
+            }
+            Node g = group(tr("Electric Potential (%1)").arg(t));
+            plot(g, QStringLiteral("surface"), {{"expression", t + QStringLiteral(".V")}});
+            plot(g, QStringLiteral("contour"), {{"expression", t + QStringLiteral(".V")}, {"levels", 15}});
+            place(g);
         } else if (f.type == QLatin1String("pde")) {
             // Each variable: over the domains, or (1D) along its line.
             // (Its variables before their rates, u then ut, when it has them.)

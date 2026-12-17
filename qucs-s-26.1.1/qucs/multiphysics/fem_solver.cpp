@@ -668,6 +668,7 @@ std::unique_ptr<Problem> makeSemiconductorProblem(Solution& solution, int field)
 std::unique_ptr<Problem> makeRayProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeQuantumProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makePdeProblem(Solution& solution, int field);
+std::unique_ptr<Problem> makeNernstPlanckProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeFlowProblem(Solution& solution, int field);
 std::unique_ptr<Problem> makeAcousticProblem(Solution& solution, int field);
 
@@ -678,6 +679,7 @@ std::unique_ptr<Problem> makeProblem(Solution& solution, int field)
     if (type == QLatin1String("rays")) return makeRayProblem(solution, field);
     if (type == QLatin1String("quantum")) return makeQuantumProblem(solution, field);
     if (type == QLatin1String("pde")) return makePdeProblem(solution, field);
+    if (type == QLatin1String("nernstplanck")) return makeNernstPlanckProblem(solution, field);
     if (type == QLatin1String("solid")) return makeElasticProblem(solution, field);
     if (type == QLatin1String("flow")) return makeFlowProblem(solution, field);
     if (type == QLatin1String("acoustics")) return makeAcousticProblem(solution, field);
@@ -743,6 +745,10 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
     } else if (p.type == QLatin1String("species")) {
         f.variable = QStringLiteral("c");
         f.dim = Dim::of(-3, 0, 0, 0, 0, 1);
+    } else if (p.type == QLatin1String("nernstplanck")) {
+        // Its species' concentrations, then the potential.
+        f.variable = QStringLiteral("V");
+        f.dim = Dim::voltage();
     } else if (p.type == QLatin1String("solid")) {
         f.variable = QStringLiteral("u");
         f.dim = Dim::length();
@@ -817,6 +823,7 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
     // (Solved with a piezoelectric solid in the frequency domain, complex.)
     else if (p.type == QLatin1String("electrostatics")) f.components = QStringList{QStringLiteral("V"), QStringLiteral("V_im")};
+    else if (p.type == QLatin1String("nernstplanck")) f.components = detail::nernstPlanckSpecies(p) << QStringLiteral("V");
     else if (p.type == QLatin1String("modes")) f.components = QStringList{QStringLiteral("Et"), QStringLiteral("Ez")};
     else if (p.type == QLatin1String("resonator")) f.components = QStringList{QStringLiteral("Et"), QStringLiteral("chi")};
     else if (p.type == QLatin1String("semiconductor"))
@@ -861,7 +868,7 @@ Solution::Solution(const Model& model, std::shared_ptr<ParameterScope> parameter
         // (A semiconductor's elements are linear: Scharfetter and Gummel's
         // currents along their edges.)
         const int order = p->text(QStringLiteral("order")) == QLatin1String("1") || p->type == QLatin1String("semiconductor")
-                                  || p->type == QLatin1String("rays")
+                                  || p->type == QLatin1String("rays") || p->type == QLatin1String("nernstplanck")
                               ? 1
                               : 2;
         auto it = spaces.find(order);
@@ -1856,6 +1863,91 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             define(p + (h ? QStringLiteral("normH") : QStringLiteral("normE")), field.dim, tr("%1, its amplitude").arg(what), K::Derived, f,
                    [re, im](PointEvaluator& e) { return std::hypot(e.value(re), e.value(im)); });
             define(field.variable, field.dim, tr("%1 (%2), its real part").arg(what, field.tag), K::Value, f, {});
+            continue;
+        }
+        if (field.type == QLatin1String("nernstplanck")) {
+            // Its species' concentrations, the potential and field; each
+            // species' flux -D (∇c + z c ∇V/VT) + u c (its domain's D and z),
+            // the charge F Σ z c and the current F Σ z J.
+            const int ns = int(field.components.size()) - 1;
+            const Dim conc = Dim::of(-3, 0, 0, 0, 0, 1), flux = Dim::of(-2, 0, -1, 0, 0, 1), jDim = Dim::of(-2, 0, 0, 1);
+            const double F = 96485.33212;
+            component(p + QStringLiteral("V"), Dim::voltage(), tr("electric potential (%1)").arg(field.tag), K::Value, f, ns);
+            define(p + QStringLiteral("Ex"), efield, tr("electric field, x component"), K::Derived, f, [f, ns](PointEvaluator& e) {
+                double v, gx, gy;
+                e.component(f, ns, v, gx, gy);
+                return -gx;
+            });
+            define(p + QStringLiteral("Ey"), efield, tr("electric field, y component"), K::Derived, f, [f, ns](PointEvaluator& e) {
+                double v, gx, gy;
+                e.component(f, ns, v, gx, gy);
+                return -gy;
+            });
+            define(p + QStringLiteral("normE"), efield, tr("electric field, norm"), K::Derived, f, [f, ns](PointEvaluator& e) {
+                double v, gx, gy;
+                e.component(f, ns, v, gx, gy);
+                return std::hypot(gx, gy);
+            });
+            // (A species' flux at the point: its D, z there, VT and the velocity.)
+            auto fluxOf = [f, ns](PointEvaluator& e, int k, const QString& name, double* jx, double* jy) {
+                double c, cx, cy, v, vx, vy;
+                e.component(f, k, c, cx, cy);
+                e.component(f, ns, v, vx, vy);
+                const double D = e.coefficient(f, QStringLiteral("D_") + name), z = e.coefficient(f, QStringLiteral("z_") + name);
+                const double vt = e.coefficient(f, QStringLiteral("VT"));
+                double ux = e.coefficient(f, QStringLiteral("ux")), uy = e.coefficient(f, QStringLiteral("uy"));
+                if (!std::isfinite(ux)) ux = 0;
+                if (!std::isfinite(uy)) uy = 0;
+                *jx = -D * (cx + z * c * vx / vt) + ux * c;
+                *jy = -D * (cy + z * c * vy / vt) + uy * c;
+            };
+            for (int k = 0; k < ns; ++k) {
+                const QString name = field.components[k];
+                component(p + name, conc, tr("concentration of %1").arg(name), K::Value, f, k);
+                define(p + QStringLiteral("Jx_") + name, flux, tr("flux of %1, x component").arg(name), K::Derived, f, [fluxOf, k, name](PointEvaluator& e) {
+                    double jx, jy;
+                    fluxOf(e, k, name, &jx, &jy);
+                    return jx;
+                });
+                define(p + QStringLiteral("Jy_") + name, flux, tr("flux of %1, y component").arg(name), K::Derived, f, [fluxOf, k, name](PointEvaluator& e) {
+                    double jx, jy;
+                    fluxOf(e, k, name, &jx, &jy);
+                    return jy;
+                });
+                define(p + QStringLiteral("normJ_") + name, flux, tr("flux of %1, norm").arg(name), K::Derived, f, [fluxOf, k, name](PointEvaluator& e) {
+                    double jx, jy;
+                    fluxOf(e, k, name, &jx, &jy);
+                    return std::hypot(jx, jy);
+                });
+            }
+            const QStringList names = field.components.mid(0, ns);
+            define(p + QStringLiteral("rho"), Dim::of(-3, 0, 1, 1), tr("the species' charge density, F Σ z c"), K::Derived, f,
+                   [f, names, F](PointEvaluator& e) {
+                       double rho = 0;
+                       for (int k = 0; k < int(names.size()); ++k) {
+                           double c, cx, cy;
+                           e.component(f, k, c, cx, cy);
+                           rho += F * e.coefficient(f, QStringLiteral("z_") + names[k]) * c;
+                       }
+                       return rho;
+                   });
+            for (int axis = 0; axis < 3; ++axis) {
+                const QString what = axis == 0 ? tr("current density, x component (F Σ z J)") : axis == 1 ? tr("current density, y component (F Σ z J)")
+                                                                                                     : tr("current density, norm (F Σ z J)");
+                define(p + (axis == 0 ? QStringLiteral("Ix") : axis == 1 ? QStringLiteral("Iy") : QStringLiteral("normI")), jDim, what, K::Derived, f,
+                       [f, fluxOf, names, F, axis](PointEvaluator& e) {
+                           double ix = 0, iy = 0;
+                           for (int k = 0; k < int(names.size()); ++k) {
+                               double jx, jy;
+                               fluxOf(e, k, names[k], &jx, &jy);
+                               const double z = e.coefficient(f, QStringLiteral("z_") + names[k]);
+                               ix += F * z * jx;
+                               iy += F * z * jy;
+                           }
+                           return axis == 0 ? ix : axis == 1 ? iy : std::hypot(ix, iy);
+                       });
+            }
+            coefficient(p + QStringLiteral("epsr"), Dim(), tr("relative permittivity"), f, QString());
             continue;
         }
         if (field.type == QLatin1String("magnetic")) {

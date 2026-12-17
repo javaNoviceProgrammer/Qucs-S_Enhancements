@@ -704,6 +704,9 @@ QuantumLayers quantumLayers(Solution& solution, int field);
 /// order in time (their rates its components too, named <u>_t).
 QStringList pdeVariables(const Node& physics);
 bool pdeSecondOrder(const Node& physics);
+/// A Nernst-Planck physics' species (its "species", split by ',' or ' ';
+/// names of their own - not V, rho, Ix... -, at least one).
+QStringList nernstPlanckSpecies(const Node& physics);
 /// A PDE solved along a line: component \a c's value and its derivative
 /// along the line at the evaluator's point (NaN off it).
 void pdeLineAt(PointEvaluator& e, int field, int c, double* u, double* us);

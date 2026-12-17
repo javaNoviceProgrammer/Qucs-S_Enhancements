@@ -57,6 +57,7 @@ set(FEM_SRCS
   fem_optics.cpp
   fem_line.cpp
   fem_pde.cpp
+  fem_nernst.cpp
   fem_flow.cpp
   fem_acoustics.cpp
   fem_process.cpp

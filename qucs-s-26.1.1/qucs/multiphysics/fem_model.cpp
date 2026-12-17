@@ -333,8 +333,8 @@ QList<NodeKind> makeKinds()
                   QStringLiteral("space=2D"))},
          {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("species"), QStringLiteral("solid"),
           QStringLiteral("flow"), QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
-          QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
-          QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")},
+          QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("nernstplanck"), QStringLiteral("eme"),
+          QStringLiteral("waves3"), QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")},
          {}, true, true, QString(), tr("The model's 2D space: its geometry, materials, physics and mesh.")});
     add({QStringLiteral("selections"), tr("Definitions"), QString(), QStringLiteral("definitions"), Level::None, {},
          {QStringLiteral("selection")}, {}, true, true, QString(), tr("Named selections, which the physics may use.")});
@@ -3911,6 +3911,74 @@ QList<NodeKind> makeKinds()
          {selectionProp(none)}, {}, {}, false, false, QStringLiteral("zf"),
          tr("∂ψ/∂n = 0 on the boundaries chosen (2D): a wide layer's sides, the states free across them.")});
 
+    // Charged species: Nernst and Planck's.
+    {
+        const QString each = tr("Several species: one for each, split by ';' (one alone: all alike)");
+        add({QStringLiteral("nernstplanck"), tr("Nernst-Planck (Transport of Charged Species)"), QStringLiteral("physics"), QStringLiteral("np"),
+             Level::Domain,
+             {selectionProp(),
+              text(QStringLiteral("species"), tr("Species"), QStringLiteral("cp, cn"),
+                   tr("Their names, split by commas: each a concentration np.<name> (mol/m³), its flux np.Jx_<name>, np.Jy_<name>")),
+              choice(QStringLiteral("potential"), tr("Potential"), {QStringLiteral("solved"), QStringLiteral("given")},
+                     {tr("Solved: Poisson's equation of their charge"), tr("Given: an expression (another physics' es.V)")}, QStringLiteral("solved"),
+                     tr("Solved with them (Poisson-Nernst-Planck: double layers, a Debye length's resolution needed), or a field "
+                        "they migrate in")),
+              shownIf(spatial(QStringLiteral("Vgiven"), tr("Electric potential V"), QStringLiteral("V"), QStringLiteral("0[V]")),
+                      QStringLiteral("potential=given")),
+              expr(QStringLiteral("T"), tr("Temperature"), QStringLiteral("K"), QStringLiteral("293.15[K]"), tr("Its thermal voltage RT/F's"))},
+             {QStringLiteral("nernstplanck/electrolyte"), QStringLiteral("nernstplanck/init"), QStringLiteral("nernstplanck/reaction"), QStringLiteral("nernstplanck/charge"),
+              QStringLiteral("nernstplanck/noflux"), QStringLiteral("nernstplanck/concentration"), QStringLiteral("nernstplanck/flux"), QStringLiteral("nernstplanck/potential"),
+              QStringLiteral("nernstplanck/ground"), QStringLiteral("nernstplanck/surfacecharge")},
+             {QStringLiteral("nernstplanck/electrolyte"), QStringLiteral("nernstplanck/noflux"), QStringLiteral("nernstplanck/init")}, false, false, QStringLiteral("np"),
+             tr("Diluted charged species - ions in an electrolyte, a membrane's: each diffuses, migrates in the electric field and "
+                "is carried by a velocity, J = -D (∇c + z c ∇V/VT) + u c, VT = RT/F, and reacts, ∂c/∂t + ∇·J = R; the potential "
+                "by Poisson's equation of their charge, -∇·(ε ∇V) = F Σ z c + ρf, or given. On linear triangles, each edge's flux "
+                "Scharfetter and Gummel's (concentrations kept positive on a Delaunay mesh), all solved together by Newton's "
+                "method; at rest and in time. Its globals np.N_<name> (mol), np.Q (C).")});
+        add({QStringLiteral("nernstplanck/electrolyte"), tr("Electrolyte"), QStringLiteral("np"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(),
+              text(QStringLiteral("z"), tr("Charge numbers z"), QStringLiteral("1; -1"), each),
+              spatial(QStringLiteral("D"), tr("Diffusion coefficients D"), QStringLiteral("m^2/s"), QStringLiteral("1e-9[m^2/s]"), each),
+              spatial(QStringLiteral("epsr"), tr("Relative permittivity εr"), QString(), QStringLiteral("80"), tr("Water's 80")),
+              spatial(QStringLiteral("ux"), tr("Velocity ux"), QStringLiteral("m/s"), QStringLiteral("0[m/s]"), tr("A laminar flow's flow.u, or any")),
+              spatial(QStringLiteral("uy"), tr("Velocity uy"), QStringLiteral("m/s"), QStringLiteral("0[m/s]"))},
+             {}, {}, false, false, QStringLiteral("el"), tr("Each species' charge number and diffusivity, the medium's permittivity, the velocity carrying them.")});
+        add({QStringLiteral("nernstplanck/init"), tr("Initial Values"), QStringLiteral("np"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(), spatial(QStringLiteral("c0"), tr("Concentrations c"), QStringLiteral("mol/m^3"), QStringLiteral("1[mol/m^3]"), each),
+              spatial(QStringLiteral("V0"), tr("Potential V"), QStringLiteral("V"), QStringLiteral("0[V]"))},
+             {}, {}, false, false, QStringLiteral("init"), tr("Where a study in time starts, and Newton's method's first guess.")});
+        add({QStringLiteral("nernstplanck/reaction"), tr("Reactions"), QStringLiteral("np"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(none),
+              spatial(QStringLiteral("R"), tr("Rates R"), QStringLiteral("mol/(m^3*s)"), QStringLiteral("0[mol/(m^3*s)]"),
+                      tr("Of the concentrations (np.cp...), x, y, t, other physics' fields; %1").arg(each))},
+             {}, {}, false, false, QStringLiteral("reac"), tr("Each species made (consumed below 0); reactions on a domain add.")});
+        add({QStringLiteral("nernstplanck/charge"), tr("Space Charge Density"), QStringLiteral("np"), QStringLiteral("domainfeature"), Level::Domain,
+             {selectionProp(none), spatial(QStringLiteral("rho"), tr("Fixed charge density ρf"), QStringLiteral("C/m^3"), QStringLiteral("0[C/m^3]"),
+                                           tr("A membrane's fixed charge, a gel's"))},
+             {}, {}, false, false, QStringLiteral("scd"), tr("A charge that does not move, in Poisson's equation with the species'.")});
+        add({QStringLiteral("nernstplanck/noflux"), tr("No Flux"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary, {selectionProp()},
+             {}, {}, false, false, QStringLiteral("nflx"), tr("No species through the boundary: -n·J = 0. Where no other condition is; the "
+                                                              "potential's zero charge, ∂V/∂n = 0, alike.")});
+        add({QStringLiteral("nernstplanck/concentration"), tr("Concentration"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none), spatial(QStringLiteral("c0"), tr("Concentrations c0"), QStringLiteral("mol/m^3"), QStringLiteral("1[mol/m^3]"),
+                                           tr("%1; an item left empty: that species free").arg(each)),
+              text(QStringLiteral("which"), tr("Species held"), QString(), tr("Their names (empty: each that has a c0)"))},
+             {}, {}, false, false, QStringLiteral("conc"), tr("The concentrations held: a reservoir's, a bulk electrolyte's.")});
+        add({QStringLiteral("nernstplanck/flux"), tr("Flux"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none), spatial(QStringLiteral("N0"), tr("Inward fluxes N0"), QStringLiteral("mol/(m^2*s)"), QStringLiteral("0[mol/(m^2*s)]"),
+                                           tr("-n·J; of the concentrations and potential too (an electrode's reaction): %1").arg(each))},
+             {}, {}, false, false, QStringLiteral("flux"), tr("Each species' inward flux.")});
+        add({QStringLiteral("nernstplanck/potential"), tr("Electric Potential"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none), spatial(QStringLiteral("V0"), tr("Electric potential V0"), QStringLiteral("V"), QStringLiteral("0[V]"))},
+             {}, {}, false, false, QStringLiteral("pot"), tr("The potential held: an electrode's.")});
+        add({QStringLiteral("nernstplanck/ground"), tr("Ground"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary, {selectionProp(none)},
+             {}, {}, false, false, QStringLiteral("gnd"), tr("V = 0.")});
+        add({QStringLiteral("nernstplanck/surfacecharge"), tr("Surface Charge Density"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none), spatial(QStringLiteral("sigma"), tr("Surface charge density σ"), QStringLiteral("C/m^2"), QStringLiteral("0[C/m^2]"),
+                                           tr("A wall's charge: -n·ε∇V = σ"))},
+             {}, {}, false, false, QStringLiteral("sc"), tr("A charged wall's (the potential's flux), its species held back by No Flux.")});
+    }
+
     // A PDE of the user's own.
     {
         auto spatialPair = [](const QString& key, const QString& label, const QString& tip) {
@@ -5498,8 +5566,8 @@ QStringList physicsTypes()
 {
     return {QStringLiteral("electrostatics"), QStringLiteral("currents"), QStringLiteral("heat"), QStringLiteral("species"), QStringLiteral("solid"),
             QStringLiteral("flow"), QStringLiteral("acoustics"), QStringLiteral("magnetic"), QStringLiteral("modes"), QStringLiteral("waves"), QStringLiteral("resonator"), QStringLiteral("semiconductor"),
-            QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("eme"), QStringLiteral("waves3"),
-            QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")};
+            QStringLiteral("rays"), QStringLiteral("quantum"), QStringLiteral("pde"), QStringLiteral("nernstplanck"), QStringLiteral("eme"),
+            QStringLiteral("waves3"), QStringLiteral("waves3t"), QStringLiteral("waves25"), QStringLiteral("rf3")};
 }
 
 // ------------------------------------------------------------------ Node
