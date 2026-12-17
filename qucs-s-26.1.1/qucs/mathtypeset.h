@@ -70,13 +70,14 @@ class MathObject : public QObject, public QTextObjectInterface
 
 public:
     static constexpr int Type = QTextFormat::UserObject + 77;
-    enum Property { ImageProperty = QTextFormat::UserProperty + 770, SizeProperty };
+    enum Property { ImageProperty = QTextFormat::UserProperty + 770, SizeProperty, TexProperty };
 
     explicit MathObject(QObject* parent = nullptr) : QObject(parent) {}
     /// \a document's layout draws math objects from now on.
     static void install(QTextDocument* document);
     /// The format of an object that shows \a math in a line of text in
-    /// \a font, on its baseline; \a tex is its tool tip.
+    /// \a font, on its baseline; \a tex is its tool tip, and its
+    /// TexProperty.
     static QTextCharFormat format(const Typeset& math, const QFont& font, const QString& tex);
 
     QSizeF intrinsicSize(QTextDocument* doc, int posInDocument, const QTextFormat& format) override;
