@@ -750,6 +750,7 @@ void TextDoc::commentSelected ()
  */
 void TextDoc::insertSkeleton ()
 {
+  if (isReadOnly()) return;   // (a library's VHDL, Verilog or Octave file: libraryOrigin())
   if (language == LANG_VHDL)
     appendPlainText("entity  is\n  port ( : in bit);\nend;\n"
       "architecture  of  is\n  signal : bit;\nbegin\n\nend;\n\n");

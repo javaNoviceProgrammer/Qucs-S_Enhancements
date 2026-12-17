@@ -2011,7 +2011,6 @@ private slots:
         app.closeAllFiles();
     }
 
-    // A link to a heading scrolls to it; one to another document opens it.
     // An image that is no file of its own (a pipe, a device) or has more
     // bytes than any image decoded here is not read: a pipe waited for a
     // writer, the window frozen; /dev/zero filled the memory; 600 MB of no
@@ -2037,10 +2036,15 @@ private slots:
             }
         });
         const bool opened = app.gotoPage(write("pipe.md", "# Pipe\n\n![p](pipe.png)\n"));
+        // Asked for by a name of its own, found in the search paths (as the
+        // base class finds it): not read either.
+        QVariant byName;
+        if (MarkdownDoc* md = current(app)) byName = md->preview()->loadResource(QTextDocument::ImageResource, QUrl("pipe.png"));
         done = true;
         writer.join();
         QVERIFY(opened);
         QVERIFY2(!waited, "the preview read a pipe");
+        QCOMPARE(byName.typeId(), int(QMetaType::QImage));
         QFile::remove(pipe);
 #endif
         const QString big = dir.filePath("huge.png");
@@ -2058,9 +2062,10 @@ private slots:
         QFile::remove(big);
     }
 
-    // A character of the private use area (an icon font's) stays where it
-    // is, the math where its formulas are: they were taken for the marks
-    // the math stands in for while the Markdown is read.
+    // A character of the private use area (an icon font's), written or as
+    // a numeric reference, stays where it is, the math where its formulas
+    // are: they were taken for the marks the math stands in for while the
+    // Markdown is read.
     void privateUseCharactersStay()
     {
         QTextDocument doc;
@@ -2069,6 +2074,27 @@ private slots:
         qucs_s::markdown::render(&doc, icon + " icon, then $x$ and " + other + " and $y$.\n", QFont(), {});
         const QString math(QChar::ObjectReplacementCharacter);
         QCOMPARE(doc.toPlainText(), icon + " icon, then " + math + " and " + other + " and " + math + ".");
+        // Written as references: the import reads them as the characters.
+        const struct {
+            QString markdown, shown;
+        } references[] = {{"&#xE000; icon, then $x$.\n", icon + " icon, then " + math + "."},
+                          {"&#57344; icon, then $x$.\n", icon + " icon, then " + math + "."},
+                          {"<span>&#xE000;</span> icon, then $x$.\n", icon + " icon, then " + math + "."},
+                          {icon + " and &#xE001; then $x$.\n", icon + " and " + other + " then " + math + "."}};
+        for (const auto& r : references) {
+            qucs_s::markdown::render(&doc, r.markdown, QFont(), {});
+            QCOMPARE(doc.toPlainText(), r.shown);
+        }
+        // A text that has all the area but three: three formulas typeset,
+        // the rest left as they are written; its own characters all kept.
+        QString all;
+        for (char16_t c = 0xE000; c < 0xF900; ++c)
+            if (c != 0xE100 && c != 0xE200 && c != 0xE300) all += QChar(c);
+        qucs_s::markdown::render(&doc, all + "\n\n$a$ $b$ $c$ $d$ $e$\n", QFont(), {});
+        const QString shown = doc.toPlainText();
+        QCOMPARE(shown.count(QChar::ObjectReplacementCharacter), 3);
+        QVERIFY2(shown.contains("$d$ $e$"), qPrintable(shown.right(40)));
+        QVERIFY(QString(shown).remove(QChar(0x200B)).startsWith(all));   // (a long run given places to break)
     }
 
     // A formula's image is at most 64 MB, and 65536 pixels a side, however
@@ -2169,6 +2195,30 @@ private slots:
         app.closeAllFiles();
     }
 
+    // Edit > Insert Entity writes nothing into a text one reads (a project
+    // library's VHDL, Verilog or Octave file): it wrote its skeleton there,
+    // the file marked modified.
+    void insertEntityLeavesReadOnlyTextsAlone()
+    {
+        QucsApp app(false);
+        MainGuard guard(&app);
+        QVERIFY(app.gotoPage(write("unit.vhdl", "entity unit is\nend;\n")));
+        auto* text = qobject_cast<TextDoc*>(app.DocumentTab->currentWidget());
+        QVERIFY(text != nullptr);
+        const QString was = text->toPlainText();
+        text->setReadOnly(true);
+        app.slotInsertEntity();
+        QCOMPARE(text->toPlainText(), was);
+        QVERIFY(!text->document()->isModified());
+        text->setReadOnly(false);   // (and one edited: its skeleton)
+        app.slotInsertEntity();
+        QVERIFY(text->toPlainText().contains("architecture"));
+        text->document()->setModified(false);   // (closed unasked)
+        text->setDocChanged(false);
+        app.closeAllFiles();
+    }
+
+    // A link to a heading scrolls to it; one to another document opens it.
     void linksLeadWhereTheyPoint()
     {
         QByteArray longText = kReadme;
