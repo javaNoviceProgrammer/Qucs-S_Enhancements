@@ -83,6 +83,21 @@ QByteArray modelStampOf(const Model& model, const QString& document)
     return solveStampOf(model, dir.absolutePath());
 }
 
+/// What of \a model a solve is given and its solution is of: not what is
+/// drawn, nor the exports, nor the names of the study and the analyses -
+/// names that nothing solved reads, which a rename alone changes.
+QJsonObject solvedPartOf(const Model& model)
+{
+    Model m = withoutDrawing(model);
+    if (Node* exports = m.root.child(QStringLiteral("rf_exports"))) exports->children.clear();
+    if (Node* study = m.root.child(QStringLiteral("rf_study"))) study->label.clear();
+    if (Node* analyses = m.root.child(QStringLiteral("rf_analyses"))) {
+        analyses->label.clear();
+        for (Node& a : analyses->children) a.label.clear();
+    }
+    return m.toObject();
+}
+
 /// The layout under a model of its own shapes alone, which names no file:
 /// one empty cell, the same one each time (a tab knows it by it).
 std::shared_ptr<const Layout> ownShapesLayout()
@@ -1012,11 +1027,24 @@ void RF25Doc::applyModel(const Model& model, bool read)
     // (So too how the currents are drawn, Results' children.)
     const bool drawnOnly = !read && model.toObject() != a_model.toObject()
                            && withoutDrawing(model).toObject() == withoutDrawing(a_model).toObject();
-    if (drawnOnly) {
+    // Nothing solved changed - the study or an analysis renamed, an export
+    // set: the shapes and the mesh are as they were, and a solve going on
+    // goes on. What was solved, or is being solved, is of the model as it
+    // is now: its stamp is this model's.
+    const bool solvedAlike = drawnOnly || (!read && model.toObject() != a_model.toObject() && solvedPartOf(model) == solvedPartOf(a_model));
+    if (solvedAlike) {
+        const QByteArray was = modelStampOf(a_model, a_DocName), now = modelStampOf(model, a_DocName);
+        if (was != now) {
+            if (a_solvedModel == was) a_solvedModel = now;
+            if (a_convergenceModel == was) a_convergenceModel = now;
+            if (a_solveJob && a_solveJob->modelStamp == was) a_solveJob->modelStamp = now;
+            if (a_kept && a_kept->modelHash == was) a_kept->modelHash = now;
+        }
         a_model = model;
         a_lastChangeRead = false;
         edited();
         a_stack->setVisibility(layerVisibility(a_model));
+        if (!drawnOnly) showProblems();
         showLayout();
         showOverlays();
         emit modelChanged();

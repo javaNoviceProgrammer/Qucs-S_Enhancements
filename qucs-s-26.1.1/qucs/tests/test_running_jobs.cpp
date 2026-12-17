@@ -54,6 +54,7 @@
 #include "multiphysicsdoc.h"
 #include "qucs.h"
 #include "qucscontrol.h"
+#include "rf25/rf25_kept.h"
 #include "rf25/rf25_model.h"
 #include "rf25doc.h"
 #include "schematic.h"
@@ -313,6 +314,7 @@ private slots:
         answered.clear();
         asked.clear();
         runs()->setListedPast(qucs_s::runs::Tracker::kListedPast);
+        QucsControl::setListedPast(2000);
     }
 
     void cleanup()
@@ -3067,6 +3069,144 @@ private slots:
         std::optional<QJsonObject> answer;
         claude("fem_stop", {{"path", model->getDocName()}}, &answer);
         QVERIFY2(answerOf(*answer).contains("stopped") && !answerOf(*answer).value("stopped").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+    }
+
+    // A stop that stopped what it was asked to: its own job finished, and says
+    // what it stopped. (Its answer's "stopped", of what it stopped, was taken as
+    // its own: listed as "Stopped before it ended".)
+    void aStopIsNotItselfStopped_data()
+    {
+        QTest::addColumn<QString>("what");
+        QTest::newRow("rf25_stop") << QStringLiteral("RF");
+        QTest::newRow("fem_stop") << QStringLiteral("2D");
+    }
+    void aStopIsNotItselfStopped()
+    {
+        QFETCH(QString, what);
+        const bool rf = what == QLatin1String("RF");
+        RF25Doc* doc = rf ? openAnalysed("stopper.qrf25") : nullptr;
+        MultiphysicsDoc* model = rf ? nullptr : openFlow(false);
+        QVERIFY(rf ? doc != nullptr : model != nullptr);
+        const QString file = rf ? doc->getDocName() : model->getDocName();
+        registry().reset();
+        runs()->setListedPast(0);   // (the user's build listed as it begins)
+        if (rf) {
+            doc->holdSolves(true);
+            doc->solve();
+        } else {
+            model->compute();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(rf ? doc->isSolving() : model->building(), 10000);
+        runs()->pollNow();
+        // (A stop is over in a moment: listed as it begins.)
+        QucsControl::setListedPast(0);
+        std::optional<QJsonObject> answer;
+        claude(rf ? QStringLiteral("rf25_stop") : QStringLiteral("fem_stop"), {{"path", file}, {"timeout", 250}}, &answer);
+        QVERIFY2(answerOf(*answer).value("stopped").toBool(), QJsonDocument(*answer).toJson().left(400).constData());
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        std::optional<Job> stop;
+        QStringList stopped, all;
+        for (const Job& job : registry().jobs()) {
+            if (!job.tool.isEmpty()) stop = job;
+            else if (job.status == Status::Stopped) stopped << job.kind;
+            all << QStringLiteral("%1 %2 %3 %4").arg(startedBy(job), job.kind, statusKey(job.status), job.outcome);
+        }
+        QVERIFY2(stop.has_value(), qPrintable(listed().join(QLatin1String(", "))));
+        QVERIFY2(stop->status == Status::Finished, qPrintable(statusKey(stop->status) + QLatin1String(": ") + stop->outcome));
+        QVERIFY2(!stop->outcome.startsWith(QLatin1String("Stopped before")), qPrintable(stop->outcome));
+        QVERIFY2(!stopped.isEmpty(), qPrintable(all.join(QLatin1String(" | "))));
+    }
+
+    // A solve going on, the study or an analysis renamed - nothing solved reads
+    // those names -: it goes on, and its solution is kept beside the model as
+    // the model's as it is now. A shape renamed: the solve begins again on it.
+    // (Any rename began the solve again: of a full-wave sweep, every frequency
+    // done was lost.)
+    void aRenameOfNothingSolvedLeavesTheSolve_data()
+    {
+        QTest::addColumn<QString>("renamed");
+        QTest::addColumn<bool>("again");
+        QTest::newRow("the study") << QStringLiteral("study") << false;
+        QTest::newRow("an optimization") << QStringLiteral("opt") << false;
+        QTest::newRow("the study, undone") << QStringLiteral("undone") << false;
+        QTest::newRow("a shape") << QStringLiteral("shape") << true;
+    }
+    void aRenameOfNothingSolvedLeavesTheSolve()
+    {
+        QFETCH(QString, renamed);
+        QFETCH(bool, again);
+        RF25Doc* doc = openAnalysed(QStringLiteral("renamed_%1.qrf25").arg(renamed));
+        QVERIFY(doc != nullptr);
+        const QString kept = qucs_s::rf25::solutionPathOf(doc->getDocName());
+        QFile::remove(kept);
+        registry().reset();
+        doc->holdSolves(true);
+        doc->solve();
+        QVERIFY(doc->isSolving());
+        runs()->pollNow();
+        QCOMPARE(registry().count(), 1);
+        const QString id = registry().jobs().first().id;
+        const int prepared = doc->preparedRuns();
+        const quint64 stops = doc->stops();
+        QString tag = doc->model().root.child(QStringLiteral("rf_study"))->tag;
+        if (renamed == QLatin1String("opt")) tag = tagOf(doc, QStringLiteral("rf_optimization"));
+        if (renamed == QLatin1String("shape")) tag = doc->model().root.child(QStringLiteral("rf_layout"))->child(QStringLiteral("rf_shapes"))->children.front().tag;
+        QVERIFY(doc->editNode(tag, [](qucs_s::rf25::Node& n) { n.label = QStringLiteral("renamed"); }, QStringLiteral("Rename")));
+        if (renamed == QLatin1String("undone")) doc->undo();
+        QTest::qWait(700);   // (past the moment an edit's shapes wait for)
+        QVERIFY(doc->isSolving());
+        if (again) {
+            QVERIFY(doc->waitForPrepared(60000));
+            QVERIFY(doc->preparedRuns() > prepared);
+        } else {
+            QVERIFY(!doc->isPreparing() && doc->preparedRuns() == prepared);
+            runs()->pollNow();
+            QVERIFY(registry().job(id).has_value() && !isOver(registry().job(id)->status));
+        }
+        doc->holdSolves(false);
+        QVERIFY(doc->waitForSolved(120000));
+        QVERIFY2(doc->extraction() != nullptr && doc->extraction()->ok(), qPrintable(doc->solveProblem()));
+        QCOMPARE(doc->stops(), stops);
+        // (Kept as the model is saved, renamed.)
+        QVERIFY(QFileInfo::exists(kept) != doc->getDocChanged());
+        QCOMPARE(doc->save(), 0);
+        QVERIFY2(QFileInfo::exists(kept), "the solve not kept beside the model");
+        QString why;
+        const std::optional<qucs_s::rf25::KeptSolution> read = qucs_s::rf25::readSolution(kept, &why);
+        QVERIFY2(read.has_value(), qPrintable(why));
+        QCOMPARE(read->modelHash, qucs_s::rf25::solveStampOf(doc->model()));
+        if (!again) {
+            runs()->pollNow();
+            QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+            QCOMPARE(statusKey(registry().job(id)->status), QStringLiteral("finished"));
+        }
+    }
+
+    // ... and renamed once it is solved: its solution stays, and is kept beside
+    // the model as the renamed model's. (It was solved again.)
+    void aRenameOfNothingSolvedLeavesTheSolution()
+    {
+        RF25Doc* doc = openAnalysed(QStringLiteral("renamed_after.qrf25"));
+        QVERIFY(doc != nullptr);
+        const QString kept = qucs_s::rf25::solutionPathOf(doc->getDocName());
+        doc->solve();
+        QVERIFY(doc->waitForSolved(120000));
+        QVERIFY2(doc->extraction() != nullptr && doc->extraction()->ok(), qPrintable(doc->solveProblem()));
+        QVERIFY(QFileInfo::exists(kept));
+        QFile::remove(kept);
+        const auto solved = doc->extraction();
+        const int prepared = doc->preparedRuns();
+        QVERIFY(doc->editNode(doc->model().root.child(QStringLiteral("rf_study"))->tag,
+                              [](qucs_s::rf25::Node& n) { n.label = QStringLiteral("renamed"); }, QStringLiteral("Rename")));
+        QTest::qWait(700);
+        QVERIFY(doc->extraction() == solved && doc->preparedRuns() == prepared && !doc->isSolving());
+        QCOMPARE(doc->save(), 0);
+        QVERIFY2(QFileInfo::exists(kept), "the solution not kept beside the model");
+        QString why;
+        const std::optional<qucs_s::rf25::KeptSolution> read = qucs_s::rf25::readSolution(kept, &why);
+        QVERIFY2(read.has_value(), qPrintable(why));
+        QCOMPARE(read->modelHash, qucs_s::rf25::solveStampOf(doc->model()));
     }
 
     // A solve refused once its geometry is made - the model's study taken out

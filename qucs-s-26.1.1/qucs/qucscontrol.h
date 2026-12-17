@@ -229,6 +229,10 @@ public:
     static int digitizerPdfsHeld();
     /// Whether run_script is in this build (Qt's Qml module found).
     static bool scriptingBuilt();
+    /// Tests: a call of a tool that runs nothing of its own - an edit, a
+    /// stop - is a job of the Running Jobs list once it has taken \a ms
+    /// (2000; 0: as it begins).
+    static void setListedPast(int ms);
     /// Something every conversation is told with its next call's result
     /// ("Since your last call: ..."), for half an hour: a file Claude
     /// changed on disk that was not loaded again, say.
