@@ -61,10 +61,7 @@
 namespace qucs_s::markdown {
 
 namespace {
-// The marks math stands in for while the Markdown is read: characters of
-// the private use area, those a text has not.
-constexpr char16_t kMathMark = 0xE000;
-constexpr char16_t kMathMarkEnd = 0xF900;   // (the area's end)
+// The most formulas typeset (math::mathMarks() gives their marks).
 constexpr qsizetype kMostMath = 0x1800;
 // The longest run of a paragraph without a break opportunity laid out as it
 // is; past it, given one (kRunBreak) every so many letters.
@@ -160,52 +157,13 @@ void render(QTextDocument* document, const QString& markdown, const QFont& font,
     // The math out of the way of the Markdown: a mark for each formula.
     // Display math on lines of its own is a paragraph of its own.
     QList<qucs_s::math::Span> spans = qucs_s::math::findMath(markdown);
-    // The marks: characters of the private use area the text has none of,
-    // written or as a numeric reference (&#xE000;, &#57344;: the import
-    // reads them as the character). (An icon font's glyphs are there: one
-    // the text had was taken for a formula's mark - the formula typeset in
-    // its place, the icon in the formula's.)
-    std::vector<char16_t> marks;
-    std::vector<int> formulaOf(kMathMarkEnd - kMathMark, -1);   // by mark
-    if (!spans.isEmpty()) {
-        std::vector<bool> used(kMathMarkEnd - kMathMark, false);
-        const auto use = [&used](char32_t c) {
-            if (c >= kMathMark && c < kMathMarkEnd) used[c - kMathMark] = true;
-        };
-        const qsizetype n = markdown.size();
-        for (qsizetype i = 0; i < n; ++i) {
-            const char16_t c = markdown.at(i).unicode();
-            use(c);
-            if (c != u'&' || i + 2 >= n || markdown.at(i + 1) != QLatin1Char('#')) continue;
-            // (Its digits alone: a few more than a reference has, no ';' asked
-            // for - one taken for a reference only leaves a mark unused.)
-            const bool hex = markdown.at(i + 2) == QLatin1Char('x') || markdown.at(i + 2) == QLatin1Char('X');
-            const auto digit = [hex](char16_t u) {
-                if (u >= u'0' && u <= u'9') return int(u - u'0');
-                if (hex && u >= u'a' && u <= u'f') return int(u - u'a') + 10;
-                if (hex && u >= u'A' && u <= u'F') return int(u - u'A') + 10;
-                return -1;
-            };
-            char32_t value = 0;
-            int digits = 0;
-            for (qsizetype k = i + (hex ? 3 : 2); k < n && digits < 8; ++k, ++digits) {
-                const int d = digit(markdown.at(k).unicode());
-                if (d < 0) break;
-                value = value * (hex ? 16 : 10) + char32_t(d);
-            }
-            if (digits > 0) use(value);
-        }
-        for (char16_t c = kMathMark; c < kMathMarkEnd && qsizetype(marks.size()) < std::min(spans.size(), kMostMath); ++c)
-            if (!used[c - kMathMark]) {
-                formulaOf[c - kMathMark] = int(marks.size());
-                marks.push_back(c);
-            }
-    }
-    if (spans.size() > qsizetype(marks.size())) spans.resize(qsizetype(marks.size()));
+    // (Its marks: characters the text has none of - math::mathMarks().)
+    const qucs_s::math::MathMarks marks = qucs_s::math::mathMarks(markdown, std::min(spans.size(), kMostMath));
+    if (spans.size() > marks.marks.size()) spans.resize(marks.marks.size());
     QString md = markdown;
     for (qsizetype k = spans.size(); k-- > 0;) {
         const qucs_s::math::Span& sp = spans.at(k);
-        const QString mark{QChar(marks[size_t(k)])};
+        const QString mark{marks.marks.at(k)};
         QString put = mark;
         if (sp.display) {
             const qsizetype lineStart = sp.start == 0 ? 0 : md.lastIndexOf(QLatin1Char('\n'), sp.start - 1) + 1;
@@ -271,8 +229,7 @@ void render(QTextDocument* document, const QString& markdown, const QFont& font,
     for (QTextBlock b = document->begin(); b.isValid(); b = b.next()) {
         const QString text = b.text();
         for (qsizetype i = 0; i < text.size(); ++i) {
-            const char16_t c = text.at(i).unicode();
-            const int k = c >= kMathMark && c < kMathMarkEnd ? formulaOf[c - kMathMark] : -1;
+            const int k = marks.formulaOf(text.at(i));
             if (k >= 0 && markAt[size_t(k)] < 0) markAt[size_t(k)] = b.position() + int(i);
         }
     }

@@ -20,6 +20,8 @@
 #include <QTextFormat>
 #include <QTextObjectInterface>
 
+#include <vector>
+
 class QTextCursor;
 class QTextDocument;
 
@@ -96,6 +98,23 @@ struct Span {
     bool display = false;
 };
 QList<Span> findMath(const QString& markdown);
+
+/// The marks math stands in for while a text's Markdown is read (or a
+/// prompt is set): one character a formula, of the private use area
+/// (U+E000 to U+F8FF), those the text has none of - written, or as a
+/// numeric reference (&#xE000;, &#57344;: Markdown reads it as the
+/// character). An icon font's glyphs are there: one the text had was
+/// taken for a formula's mark - the formula typeset in its place, the
+/// icon in the formula's.
+struct MathMarks {
+    QString marks;   // the k-th formula's: marks.at(k)
+    /// The formula \a c is the mark of, or -1.
+    int formulaOf(QChar c) const;
+    std::vector<int> index;   // (by c - U+E000)
+};
+/// Marks for \a count formulas of \a text: fewer, when the text has all but
+/// as many of the area.
+MathMarks mathMarks(const QString& text, qsizetype count);
 
 /// The block \a at is in, display math alone on its lines: centred on the
 /// page - in a list item or a quote (indented), set in under its text, as

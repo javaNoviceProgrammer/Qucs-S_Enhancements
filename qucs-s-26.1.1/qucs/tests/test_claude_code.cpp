@@ -3382,6 +3382,49 @@ private slots:
         QVERIFY(panel.conversationMarkdown().contains("> What is $\\Delta x$ here, with"));
     }
 
+    // Characters of the private use area - an icon font's glyphs - in a
+    // reply or a prompt stay where they are, written or as a numeric
+    // reference, and the math is typeset where it is: math stood in for by
+    // those characters while the Markdown was read, and an icon was taken for
+    // a formula's mark (the formula typeset in its place, the icon in the
+    // formula's), in the conversation and in its text copied.
+    void iconCharactersAreNotMath()
+    {
+        ClaudeCodePanel panel;
+        const QString work = fresh("iconmath");
+        panel.setDefaultDirectory(work);
+        panel.resize(420, 700);
+        const QString icon(QChar(0xE000)), other(QChar(0xE001));
+        const QString typed = QStringLiteral("Icon %1 then $x^2$ and %2 here.").arg(icon, other);
+        const QString reply = QStringLiteral("Icon %1 then $y^2$, %2 and &#xE002; and $z$.").arg(icon, other);
+        panel.restoreConversation({{"sessionId", "s-icon"}, {"folder", work}, {"entries", QJsonArray{
+            QJsonObject{{"kind", 0}, {"text", typed}, {"session", ""}, {"at", ""}},
+            QJsonObject{{"kind", 1}, {"text", reply}}}}});
+        panel.renderNow();
+        QCOMPARE(mathIn(panel.transcript()->document()), (QStringList{"x^2", "y^2", "z"}));
+        const QString shown = panel.transcriptText();
+        QVERIFY2(shown.contains(QStringLiteral("Icon %1 then ").arg(icon)), qPrintable(shown));
+        QVERIFY2(shown.contains(QStringLiteral(" and %1 here.").arg(other)), qPrintable(shown));
+        QVERIFY2(shown.contains(QStringLiteral(", %1 and %2 and ").arg(other, QChar(0xE002))), qPrintable(shown));
+        // (Each formula where it was: the icons not drawn as math.)
+        const QString text = panel.conversationText();
+        QVERIFY2(text.contains(QStringLiteral("Icon %1 then $y^2$, %2 and %3 and $z$.").arg(icon, other, QChar(0xE002))), qPrintable(text));
+        // Live too: a reply as it comes.
+        feedReply(panel, QStringLiteral("Glyph %1 before $w$.").arg(icon));
+        QCOMPARE(mathIn(panel.transcript()->document()).value(3), QStringLiteral("w"));
+        QVERIFY(panel.transcriptText().contains(QStringLiteral("Glyph %1 before ").arg(icon)));
+        // A text with all of the area but one: the one formula typeset, the
+        // other as it was written (no mark left for it), the rest as it was.
+        QString all;
+        for (char16_t c = 0xE000; c < 0xF900; ++c)
+            if (c != 0xE123) all += QChar(c);
+        feedReply(panel, all + QStringLiteral(" $v$ and $u$."));
+        QCOMPARE(mathIn(panel.transcript()->document()), (QStringList{"x^2", "y^2", "z", "w", "v"}));
+        const QString last = panel.transcriptText().remove(QChar(0x200B));
+        QVERIFY(last.contains(all));
+        QVERIFY2(last.contains(QStringLiteral(" and $u$.")), qPrintable(last.right(40)));
+    }
+
     // A reply's block quote has its bar, as in the viewer (the update check
     // of 7451b1c): Qt's Markdown sets a quote in by its margin alone.
     void quotesHaveTheirBar()
