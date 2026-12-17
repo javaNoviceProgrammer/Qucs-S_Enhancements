@@ -22,6 +22,7 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
@@ -3165,6 +3166,55 @@ private slots:
         QVERIFY2(batch->said.contains(QLatin1String("before the stop reached it")), qPrintable(batch->said));
     }
 
+    // A batch stopped between two of its calls - those that do not wait run
+    // one after the other, and a stop comes between two -: stopped, the rest
+    // not run, and said to be stopped on request. (It was listed as finished,
+    // having "ended by itself", and its answer named keep_going.)
+    void aBatchStoppedBetweenItsCalls_data()
+    {
+        QTest::addColumn<bool>("brief");
+        QTest::addColumn<QString>("also");
+        QTest::newRow("its calls' answers") << false << QString();
+        QTest::newRow("brief") << true << QString();
+        QTest::newRow("keep_going false") << false << QStringLiteral("keep_going");
+        QTest::newRow("atomic") << false << QStringLiteral("atomic");
+    }
+    void aBatchStoppedBetweenItsCalls()
+    {
+        QFETCH(bool, brief);
+        QFETCH(QString, also);
+        registry().reset();
+        QucsControl::setListedPast(0);
+        // (The jobs looked at by each: the batch is seen to be one that stops.)
+        auto [tool, arguments] = asWithin(QStringLiteral("batch"), {{QStringLiteral("list_background_jobs"), QJsonObject{}},
+                                                                    {QStringLiteral("list_background_jobs"), QJsonObject{}},
+                                                                    {QStringLiteral("list_background_jobs"), QJsonObject{}}});
+        arguments.insert("brief", brief);
+        if (also == QLatin1String("keep_going")) arguments.insert("keep_going", false);
+        if (also == QLatin1String("atomic")) arguments.insert("atomic", true);
+        std::optional<QJsonObject> answer;
+        app->findChild<QucsControl*>()->callToolFor(7, tool, arguments, [&answer](const QJsonObject& r) { answer = r; });
+        // (Its first call answered, the next one's turn to come.)
+        QVERIFY(!answer.has_value());
+        std::optional<Job> batch;
+        for (const Job& job : registry().jobs())
+            if (job.tool == QLatin1String("batch")) batch = job;
+        QVERIFY2(batch.has_value() && batch->canStop, qPrintable(listed().join(QLatin1String(", "))));
+        QVERIFY(registry().stop(batch->id));
+        QTRY_VERIFY_WITH_TIMEOUT(answer.has_value(), 10000);
+        const QString said = answer->value("content").toArray().first().toObject().value("text").toString();
+        QVERIFY2(said.startsWith(QLatin1String("1 of 3 calls done; stopped on request, the rest not run.")), qPrintable(said.left(400)));
+        QVERIFY2(!said.contains(QLatin1String("keep_going")), qPrintable(said.left(400)));
+        QVERIFY2(!QJsonDocument(*answer).toJson().contains("[2]"), QJsonDocument(*answer).toJson().left(1500).constData());
+        QVERIFY(!answer->value("isError").toBool());
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 10000);
+        batch = registry().job(batch->id);
+        QVERIFY(batch.has_value() && batch->stopAsked);
+        QVERIFY2(batch->status == Status::Stopped, qPrintable(statusKey(batch->status) + QLatin1String(": ") + batch->outcome));
+        QVERIFY2(!batch->said.contains(QLatin1String("before the stop reached it")), qPrintable(batch->said));
+    }
+
     // A solve going on, the study or an analysis renamed - nothing solved reads
     // those names -: it goes on, and its solution is kept beside the model as
     // the model's as it is now. A shape renamed: the solve begins again on it.
@@ -3176,6 +3226,8 @@ private slots:
         QTest::addColumn<bool>("again");
         QTest::newRow("the study") << QStringLiteral("study") << false;
         QTest::newRow("an optimization") << QStringLiteral("opt") << false;
+        QTest::newRow("the analyses") << QStringLiteral("analyses") << false;
+        QTest::newRow("an export") << QStringLiteral("export") << false;
         QTest::newRow("the study, undone") << QStringLiteral("undone") << false;
         QTest::newRow("a shape") << QStringLiteral("shape") << true;
     }
@@ -3183,7 +3235,12 @@ private slots:
     {
         QFETCH(QString, renamed);
         QFETCH(bool, again);
-        RF25Doc* doc = openAnalysed(QStringLiteral("renamed_%1.qrf25").arg(renamed));
+        // (An export: none of it solved.)
+        const auto anExport = [](qucs_s::rf25::Model& m) {
+            m.add(m.root.child(QStringLiteral("rf_exports"))->tag, m.make(QStringLiteral("rf_touchstone")));
+        };
+        RF25Doc* doc = openAnalysed(QStringLiteral("renamed_%1.qrf25").arg(renamed), {}, QStringLiteral("Z0"),
+                                    renamed == QLatin1String("export") ? std::function<void(qucs_s::rf25::Model&)>(anExport) : nullptr);
         QVERIFY(doc != nullptr);
         const QString kept = qucs_s::rf25::solutionPathOf(doc->getDocName());
         QFile::remove(kept);
@@ -3198,6 +3255,8 @@ private slots:
         const quint64 stops = doc->stops();
         QString tag = doc->model().root.child(QStringLiteral("rf_study"))->tag;
         if (renamed == QLatin1String("opt")) tag = tagOf(doc, QStringLiteral("rf_optimization"));
+        if (renamed == QLatin1String("analyses")) tag = doc->model().root.child(QStringLiteral("rf_analyses"))->tag;
+        if (renamed == QLatin1String("export")) tag = doc->model().root.child(QStringLiteral("rf_exports"))->children.front().tag;
         if (renamed == QLatin1String("shape")) tag = doc->model().root.child(QStringLiteral("rf_layout"))->child(QStringLiteral("rf_shapes"))->children.front().tag;
         QVERIFY(doc->editNode(tag, [](qucs_s::rf25::Node& n) { n.label = QStringLiteral("renamed"); }, QStringLiteral("Rename")));
         if (renamed == QLatin1String("undone")) doc->undo();
@@ -3254,6 +3313,27 @@ private slots:
         const std::optional<qucs_s::rf25::KeptSolution> read = qucs_s::rf25::readSolution(kept, &why);
         QVERIFY2(read.has_value(), qPrintable(why));
         QCOMPARE(read->modelHash, qucs_s::rf25::solveStampOf(doc->model()));
+    }
+
+    // ... and what the model says of itself says it by its new name at once: a
+    // problem of an optimization's, by its label. (The old name stayed.)
+    void aRenameOfNothingSolvedIsShown()
+    {
+        RF25Doc* doc = openAnalysed(QStringLiteral("renamed_shown.qrf25"), {}, QStringLiteral("Z0"), [](qucs_s::rf25::Model& m) {
+            for (qucs_s::rf25::Node& n : m.root.child(QStringLiteral("rf_analyses"))->children)
+                if (n.type == QLatin1String("rf_optimization"))
+                    n.props.insert(QStringLiteral("variables"), QJsonArray{QJsonArray{"w", "", "20[um]", "200[um]", "ODD"}});
+        });
+        QVERIFY(doc != nullptr);
+        const auto* shown = doc->findChild<QPlainTextEdit*>(QStringLiteral("rfProblems"));
+        QVERIFY(shown != nullptr);
+        QVERIFY2(shown->toPlainText().contains(QLatin1String("50 Ohm: w's Type \"ODD\"")), qPrintable(shown->toPlainText()));
+        const int prepared = doc->preparedRuns();
+        QVERIFY(doc->editNode(tagOf(doc, QStringLiteral("rf_optimization")), [](qucs_s::rf25::Node& n) { n.label = QStringLiteral("renamed"); },
+                              QStringLiteral("Rename")));
+        QVERIFY2(shown->toPlainText().contains(QLatin1String("renamed: w's Type \"ODD\"")), qPrintable(shown->toPlainText()));
+        QVERIFY(!shown->toPlainText().contains(QLatin1String("50 Ohm:")));
+        QVERIFY(!doc->isPreparing() && doc->preparedRuns() == prepared);
     }
 
     // A solve refused once its geometry is made - the model's study taken out
@@ -3778,6 +3858,44 @@ private slots:
         });
         QCOMPARE(percent, 42);
         QTRY_VERIFY_WITH_TIMEOUT(!runs()->isBusy(sch) && going() == 0, 30000);
+    }
+
+    // A stop of a simulation that stopped it: its own job finished, as the
+    // stops of the models' runs. (Its answer's "stopped" was taken as its own.)
+    void aStopOfASimulationIsNotItselfStopped()
+    {
+        const auto back = qScopeGuard([simulatorWas = QucsSettings.DefaultSimulator, ngspiceWas = QucsSettings.NgspiceExecutable] {
+            QucsSettings.DefaultSimulator = simulatorWas;
+            QucsSettings.NgspiceExecutable = ngspiceWas;
+        });
+        const QString slow = write("slow-ngspice-stopped.sh", "#!/bin/sh\necho slow\nexec sleep 120\n");
+        QFile::setPermissions(slow, QFile::permissions(slow) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QucsSettings.DefaultSimulator = spicecompat::simNgspice;
+        QucsSettings.NgspiceExecutable = slow;
+        const QString file = path("stopped_simulation.sch");
+        QFile::remove(file);
+        QVERIFY(QFile::copy(QStringLiteral(QUCS_EXAMPLES_DIR "/ngspice/RF/Miscellaneous/RCL_resonance.sch"), file));
+        QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QVERIFY(app->gotoPage(file));
+        registry().reset();
+        std::optional<QJsonObject> answer;
+        claude(QStringLiteral("simulate"), {{"path", file}, {"background", true}}, &answer);
+        QVERIFY2(!answer->value("isError").toBool(), QJsonDocument(*answer).toJson().left(600).constData());
+        QTRY_VERIFY_WITH_TIMEOUT(app->simulationConsole()->isRunning(), 10000);
+        // (A stop is over in a moment: listed as it begins.)
+        QucsControl::setListedPast(0);
+        claude(QStringLiteral("stop_simulation"), {}, &answer);
+        QVERIFY2(QJsonDocument(*answer).toJson(QJsonDocument::Compact).contains(R"(\"stopped\":true)"),
+                 QJsonDocument(*answer).toJson().left(600).constData());
+        runs()->pollNow();
+        QTRY_VERIFY_WITH_TIMEOUT(going() == 0, 30000);
+        std::optional<Job> stop;
+        for (const Job& job : registry().jobs())
+            if (job.tool == QLatin1String("stop_simulation")) stop = job;
+        QVERIFY2(stop.has_value(), qPrintable(listed().join(QLatin1String(", "))));
+        QVERIFY2(stop->status == Status::Finished, qPrintable(statusKey(stop->status) + QLatin1String(": ") + stop->outcome));
+        // (What it says is the simulation's own note: of the run it stopped.)
+        QVERIFY2(!stop->outcome.startsWith(QLatin1String("Stopped by")), qPrintable(stop->outcome));
     }
 #endif
 
