@@ -836,6 +836,15 @@ bool newIs3D(const QJsonObject& args)
            || mo.value(QStringLiteral("format")).toString().contains(QLatin1String(" 3d ")) || first.value(QStringLiteral("space")).toString() == QLatin1String("3D");
 }
 
+/// A model just made: nothing to undo, and unsaved until save() has written it.
+/// (A stack cleared counts as saved: with no file yet, the model went without a
+/// question as its tab or Qucs-S was closed, or another document opened.)
+void nothingToUndoYetUnsaved(QUndoStack* steps)
+{
+    steps->clear();
+    steps->resetClean();
+}
+
 } // namespace
 
 MultiphysicsDoc* QucsControl::femDocument(const QJsonObject& args, QString* error)
@@ -1472,7 +1481,7 @@ QJsonObject QucsControl::femModel(const QJsonObject& args)
         if (open) a_app->DocumentTab->setCurrentWidget(open);
         if (m || open) {
             doc->setModel(m ? *m : Model::blank(), tr("Model"));
-            doc->undoStack()->clear();
+            nothingToUndoYetUnsaved(doc->undoStack());
         }
         if (!file.isEmpty()) {
             doc->setName(file);
@@ -1547,7 +1556,7 @@ QJsonObject QucsControl::femModel(const QJsonObject& args)
         MultiphysicsDoc* doc = open ? open : a_app->newMultiphysicsModel();
         if (open) a_app->DocumentTab->setCurrentWidget(open);
         doc->setModel(*m, tr("Model"));
-        doc->undoStack()->clear();
+        nothingToUndoYetUnsaved(doc->undoStack());
         doc->setName(file);
         if (doc->save() != 0) {
             // (Not left open, unsaved, in the file's name: a later import or
@@ -4102,7 +4111,9 @@ QJsonObject QucsControl::fem3Model(const QJsonObject& args, Multiphysics3DDoc* d
         Multiphysics3DDoc* made = a_app->newMultiphysics3DModel();
         if (made == nullptr) return errorResult(tr("No 3D model could be made."));
         made->setModel(*m, tr("Model"));
-        made->undoStack()->clear();
+        // (A blank one has nothing to lose.)
+        if (args.contains(QLatin1String("model"))) nothingToUndoYetUnsaved(made->undoStack());
+        else made->undoStack()->clear();
         if (!file.isEmpty()) {
             made->setName(file);
             if (made->save() != 0) return errorResult(tr("%1 cannot be written.").arg(QDir::toNativeSeparators(file)));

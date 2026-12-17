@@ -5488,9 +5488,94 @@ private slots:
         app->slotFileClose(app->DocumentTab->indexOf(QucsApp::documentWidget(first)));
     }
 
+    // A whole model a tool makes without a file is unsaved until it is saved:
+    // another document opened, its tab closed or everything closed, as Quit
+    // closes it, it stays or is asked about - solved, too, and an edit of it
+    // undone. (Its steps of Undo cleared, it counted as saved, and went unasked.)
+    // A blank one has nothing to save.
+    void aModelMadeWithoutAFileIsUnsaved()
+    {
+        // What is asked while \a act goes on, cancelled.
+        const auto asked = [](const std::function<void()>& act) {
+            QString what;
+            QTimer look;
+            connect(&look, &QTimer::timeout, &look, [&what] {
+                if (auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                    what = QString::fromLatin1(d->metaObject()->className());
+                    d->close();   // (as Escape)
+                }
+            });
+            look.start(20);
+            act();
+            return what;
+        };
+        const auto front = [this] { return qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget()); };
+        const auto closeTabOf = [this](MultiphysicsDoc* d) { app->slotFileClose(app->DocumentTab->indexOf(QucsApp::documentWidget(d))); };
+        const QJsonObject model = QJsonDocument::fromJson(R"json({"format": "qucs-s multiphysics 1",
+          "parameters": [{"name": "d", "expression": "2[mm]"}],
+          "components": [{"unit": "mm",
+            "geometry": [{"type": "rectangle", "name": "gap", "size": ["6", "d"]}],
+            "materials": [{"label": "dielectric", "epsilonr": "4", "selection": {"all": true}}],
+            "physics": [{"type": "electrostatics", "tag": "es", "features": [
+              {"type": "terminal", "name": "1", "V0": "1[V]", "selection": {"of": ["gap"], "side": "top"}},
+              {"type": "ground", "selection": {"of": ["gap"], "side": "bottom"}}]}],
+            "mesh": {"size": "coarse"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json").object();
+        app->closeAllFiles();   // (no untitled tab before it)
+        QJsonObject r = call("fem_model", {{"action", "new"}, {"model", model}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QPointer<MultiphysicsDoc> doc = front();
+        QVERIFY(doc && doc->getDocName().isEmpty());
+        QVERIFY(doc->getDocChanged() && !doc->undoStack()->canUndo());
+        // (An edit of the one in front, undone: whether it was a step.)
+        const auto editedAndUndone = [&] {
+            const int at = doc->undoStack()->index();
+            const bool made = !failed(call("fem_edit", {{"action", "parameters"}, {"parameters", QJsonArray{QJsonObject{{"name", "d"}, {"expression", "3[mm]"}}}}}))
+                              && doc->undoStack()->index() == at + 1 && doc->getDocChanged();
+            doc->undoStack()->undo();
+            return made && doc->undoStack()->index() == at;
+        };
+        QVERIFY(editedAndUndone());
+        QVERIFY(doc->getDocChanged());
+        // Solved: its plots made for it are a step, and not the user's.
+        r = call("fem_solve");
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(doc->undoStack()->canUndo() && doc->getDocChanged());
+        // Another document opened, its tab the first: an untitled one with
+        // nothing in it goes then.
+        QCOMPARE(app->DocumentTab->indexOf(QucsApp::documentWidget(doc)), 0);
+        QVERIFY(open(copyOf(QStringLiteral("coax_rlgc.qfem"))) != nullptr);
+        QVERIFY2(doc, "gone as another document was opened");
+        // Its tab closed, then everything.
+        QCOMPARE(asked([&] { closeTabOf(doc); }), QStringLiteral("QMessageBox"));
+        QVERIFY2(doc, "gone with its tab");
+        bool closed = true;
+        QCOMPARE(asked([&] { closed = app->closeAllFiles(); }), QStringLiteral("SaveDialog"));
+        QVERIFY2(doc && !closed, "gone with everything");
+        // Saved: not asked about any more.
+        const QString file = path(QStringLiteral("made_then_saved.qfem"));
+        QFile::remove(file);
+        app->showDocument(QucsApp::documentWidget(doc));
+        r = call("fem_model", {{"action", "save"}, {"path", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(QFileInfo::exists(file) && !doc->getDocChanged());
+        QVERIFY(editedAndUndone());
+        QVERIFY(!doc->getDocChanged());
+        QCOMPARE(asked([&] { closeTabOf(doc); }), QString());
+        QTRY_VERIFY(!doc);
+        // Blank.
+        r = call("fem_model", {{"action", "new"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QPointer<MultiphysicsDoc> blank = front();
+        QVERIFY(blank && blank->getDocName().isEmpty() && !blank->getDocChanged());
+        QCOMPARE(asked([&] { closeTabOf(blank); }), QString());
+        QTRY_VERIFY(!blank);
+    }
+
     // fem_model new by a relative path: its folders made; a folder of the
     // workspace's name, not the
-    // open project's, said; a write that fails leaves no tab.
+    // open project's, said; a write that fails leaves no tab - nor, over a
+    // model open in one, its new model in that tab as though saved.
     void claudesNewModelsFolders()
     {
         const QString project = path(QStringLiteral("projA"));
@@ -5519,12 +5604,21 @@ private slots:
         // A folder that cannot be written: refused, no tab left of it.
         const QString locked = project + QStringLiteral("/locked");
         QDir().mkpath(locked);
+        r = call("fem_model", {{"action", "new"}, {"path", "locked/open.qfem"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        const auto* open = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(open != nullptr && !open->getDocChanged());
         QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
         auto unlock = qScopeGuard([&] { QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner); });
         const int before = tabs();
         r = call("fem_model", {{"action", "new"}, {"path", "locked/c.qfem"}});
         QVERIFY2(failed(r) && text(r).contains("cannot be written"), qPrintable(text(r)));
         QCOMPARE(tabs(), before);
+        r = call("fem_model", {{"action", "new"}, {"path", "locked/open.qfem"}, {"replace", true},
+                               {"model", QJsonObject{{"format", "qucs-s multiphysics 1"}, {"parameters", QJsonArray{QJsonObject{{"name", "p"}, {"expression", "1"}}}}}}});
+        QVERIFY2(failed(r) && text(r).contains("cannot be written"), qPrintable(text(r)));
+        QCOMPARE(tabs(), before);
+        QVERIFY(open->model().parameters().size() == 1 && open->getDocChanged());
         // A folder where a file is: cannot be made, said.
         QFile blocker(project + QStringLiteral("/afile"));
         QVERIFY(blocker.open(QIODevice::WriteOnly));
@@ -6559,6 +6653,16 @@ private slots:
         QCOMPARE(app->DocumentTab->count(), tabs);
         for (int i = 0; i < app->DocumentTab->count(); ++i)
             if (auto* d = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->widget(i))) QVERIFY(!d->getDocName().endsWith(QLatin1String("locked/heat.qfem")));
+        // Over the one open in its tab, its folder locked since: the tab holds
+        // the model imported, unsaved. (It counted as saved.)
+        auto* there = qobject_cast<MultiphysicsDoc*>(app->DocumentTab->currentWidget());
+        QVERIFY(there != nullptr && there->getDocName().endsWith(QLatin1String("imports/new/heat.qfem")) && !there->getDocChanged());
+        const QString folder = QFileInfo(deep).absolutePath();
+        QVERIFY(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        r = call("fem_model", {{"action", "import"}, {"path", QStringLiteral(QUCS_TEST_DATA "/lumerical_sample.ldev")}, {"to", deep}, {"replace", true}});
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QVERIFY2(failed(r) && text(r).contains(QLatin1String("cannot be written")), qPrintable(text(r)));
+        QVERIFY(there->getDocChanged());
     }
 
     // Claude exports a model as a Lumerical script - fem_edit adds the node
