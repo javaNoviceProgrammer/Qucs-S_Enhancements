@@ -84,6 +84,135 @@ bool edgesAt45(const Poly& q)
     return true;
 }
 
+// Where a routed net's metal (its own shapes, lines, landings and fills) is
+// nearer to itself than the notch rule, or a fill of it thinner than a
+// quarter of its line: looked for from points along every side, straight out
+// (and, on a fill's, straight in) until metal begins (or ends) - by
+// none of the router's own geometry. Empty when nowhere.
+QString nearItself(const Problem& p, const Result& r, const QVector<int>& ownerOfMetal)
+{
+    struct Ring {
+        Poly q;
+        bool isFill;
+        Box b;
+    };
+    for (int n = 0; n < r.nets.size(); ++n) {
+        const NetResult& x = r.nets.at(n);
+        if (x.status != NetResult::Status::Routed) continue;
+        const double lineWidth = double(p.units(p.tech.classes.at(p.nets.at(n).netClass).width));
+        for (int l = 0; l < p.tech.metals.size(); ++l) {
+            std::vector<Ring> rings;
+            const auto add = [&](const Poly& q, bool isFill) {
+                rings.push_back({q, isFill, boundsOf(q)});
+                orient(&rings.back().q);
+            };
+            for (const Run& run : x.runs)
+                if (run.metal == l)
+                    for (const Poly& q : run.outlines()) add(q, false);
+            for (const ViaPlaced& v : x.vias)
+                for (int up = 0; up < 2; ++up)
+                    if (p.tech.vias.at(v.via).lower + up == l) {
+                        const Coord side = p.units(p.tech.landing(v.via, l, p.tech.classes.at(p.nets.at(n).netClass).width));
+                        add(polyOf(Box{v.at.x - side / 2, v.at.y - side / 2, v.at.x - side / 2 + side, v.at.y - side / 2 + side}), false);
+                    }
+            for (const auto& [metal, q] : x.fills)
+                if (metal == l) add(q, true);
+            if (rings.empty()) continue;
+            for (int s = 0; s < p.metal.size(); ++s)
+                if (p.metal.at(s).layer == l && ownerOfMetal.at(s) == n) add(p.metal.at(s).outline, false);
+            const auto metalAt = [&](double px, double py) {
+                for (const Ring& g : rings) {
+                    if (px < double(g.b.x0) || px > double(g.b.x1) || py < double(g.b.y0) || py > double(g.b.y1)) continue;
+                    bool in = false;
+                    for (std::size_t i = 0; i < g.q.size(); ++i) {
+                        const Pt &u = g.q[i], &w = g.q[(i + 1) % g.q.size()];
+                        if ((double(u.y) > py) != (double(w.y) > py) && px < double(u.x) + (py - double(u.y)) / double(w.y - u.y) * double(w.x - u.x)) in = !in;
+                    }
+                    if (in) return true;
+                }
+                return false;
+            };
+            const double rule = double(p.units(p.tech.notchOn(l)));
+            for (const Ring& g : rings)
+                for (std::size_t i = 0; i < g.q.size(); ++i) {
+                    const Pt &u = g.q[i], &w = g.q[(i + 1) % g.q.size()];
+                    const double dx = double(w.x - u.x), dy = double(w.y - u.y), len = std::hypot(dx, dy);
+                    if (len < 50) continue;
+                    for (double along : {0.003, 0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 0.98, 0.997}) {
+                        const double fx = double(u.x) + dx * along, fy = double(u.y) + dy * along, ox = dy / len, oy = -dx / len;
+                        if (std::min(along, 1 - along) * len < 25 || metalAt(fx + 2.5 * ox, fy + 2.5 * oy)) continue;   // (joined there)
+                        for (int way = 1; way >= (g.isFill ? -1 : 1); way -= 2) {
+                            const double until = way > 0 ? rule - 3 : lineWidth / 4;
+                            for (double d = 2.5; d < until; d += std::max(1.5, until / 60))
+                                // (two places running: not the seam of two shapes)
+                                if (metalAt(fx + way * d * ox, fy + way * d * oy) == (way > 0) && metalAt(fx + way * (d + 2.2) * ox, fy + way * (d + 2.2) * oy) == (way > 0))
+                                    return QStringLiteral("%1 on M%2: %3 %4 of %5 at (%6, %7)")
+                                        .arg(p.nets.at(n).name).arg(l + 1).arg(way > 0 ? "a slot of" : "a fill as thin as").arg(d).arg(until).arg(fx).arg(fy);
+                        }
+                    }
+                }
+        }
+    }
+    return {};
+}
+
+// Where the outline of a routed net's metal, its shapes made one by gdstk,
+// turns by more than 90°: an inner corner (a slot of no width, were it a
+// nanometre long) or an outer one (a fill's point); of edges as long as
+// \a least units. Empty when nowhere.
+QString turnsTooFar(const Problem& p, const Result& r, const QVector<int>& ownerOfMetal, double least = 0)
+{
+    QString found;
+    for (int n = 0; n < r.nets.size() && found.isEmpty(); ++n) {
+        const NetResult& x = r.nets.at(n);
+        if (x.status != NetResult::Status::Routed) continue;
+        const double w = p.tech.classes.at(p.nets.at(n).netClass).width;
+        for (int l = 0; l < p.tech.metals.size() && found.isEmpty(); ++l) {
+            gdstk::Array<gdstk::Polygon*> all{}, none{}, one{};
+            const auto add = [&](Poly q) {
+                orient(&q);
+                auto* g = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
+                for (const Pt& v : q) g->point_array.append(gdstk::Vec2{double(v.x), double(v.y)});
+                all.append(g);
+            };
+            for (const Run& run : x.runs)
+                if (run.metal == l)
+                    for (const Poly& q : run.outlines()) add(q);
+            for (const ViaPlaced& v : x.vias)
+                for (int up = 0; up < 2; ++up)
+                    if (p.tech.vias.at(v.via).lower + up == l) {
+                        const Coord side = p.units(p.tech.landing(v.via, l, w));
+                        add(polyOf(Box{v.at.x - side / 2, v.at.y - side / 2, v.at.x - side / 2 + side, v.at.y - side / 2 + side}));
+                    }
+            for (const auto& [metal, q] : x.fills)
+                if (metal == l) add(q);
+            if (all.count > 0) {
+                for (int s = 0; s < p.metal.size(); ++s)
+                    if (p.metal.at(s).layer == l && ownerOfMetal.at(s) == n) add(p.metal.at(s).outline);
+                gdstk::boolean(all, none, gdstk::Operation::Or, 1, one);
+            }
+            for (std::uint64_t i = 0; i < one.count; ++i) {
+                const auto& at = one[i]->point_array;
+                const double way = one[i]->signed_area() > 0 ? 1 : -1;
+                for (std::uint64_t k = 0; k < at.count; ++k) {
+                    const gdstk::Vec2 a = at[k], b = at[(k + 1) % at.count], c = at[(k + 2) % at.count], u = b - a, v = c - b;
+                    const double turn = way * std::atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y) * 180 / std::numbers::pi;
+                    if (std::min(std::hypot(u.x, u.y), std::hypot(v.x, v.y)) >= least && std::abs(turn) > 90.01 && std::abs(turn) < 179.999)   // (180: gdstk's cut to a hole)
+                        found = QStringLiteral("%1 on M%2 turns by %3° at (%4, %5)").arg(p.nets.at(n).name).arg(l + 1).arg(turn).arg(b.x).arg(b.y);
+                }
+            }
+            for (gdstk::Array<gdstk::Polygon*>* a : {&all, &one}) {
+                for (std::uint64_t i = 0; i < a->count; ++i) {
+                    (*a)[i]->clear();
+                    gdstk::free_allocation((*a)[i]);
+                }
+                a->clear();
+            }
+        }
+    }
+    return found;
+}
+
 int diagonalRuns(const NetResult& r)
 {
     int n = 0;
@@ -532,11 +661,288 @@ private slots:
         }
     }
 
+    void aSlotPastAShortWallIsFilledToTheRule()
+    {
+        // As above, the line straight up for 5 µm past the pad before it
+        // turns: its 45° edge and the pad's top do not meet in a corner, a
+        // short wall is between them. Filled until the two are 10 µm apart
+        // (6.7 was left where the corner was asked for), square to the pad.
+        // On the other side the line turns away from the pad: no slot, and
+        // no fill. Every way round the pad.
+        for (int turned = 0; turned < 8; ++turned) {
+            const QByteArray which = "turned " + QByteArray::number(turned);
+            Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 2.5)));
+            const auto pt = [&](double x, double y) {
+                if (turned & 1) x = -x;
+                if (turned & 2) y = -y;
+                if (turned & 4) std::swap(x, y);
+                return Pt{p.units(x), p.units(y)};
+            };
+            pad(p, 0, 0, 0, 80);
+            Terminal far = at(p, 0, 0);
+            far.at = pt(300, 110);
+            p.nets = {net("n", at(p, 0, 0), far)};
+            const Coord w = p.units(10), pen = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, pt(0, 0), pt(0, 47), w}, Run{0, pt(0, 47), pt(63, 110), w, pen}, Run{0, pt(63, 110), pt(300, 110), w}};
+            Result r;
+            r.nets = {x};
+            // The check says how far apart they are, not how large the slot is.
+            const double wall = 47 - 5 * (std::numbers::sqrt2 - 1) - 40;
+            const auto notches = [&] {
+                QVector<Finding> out;
+                for (const Finding& f : verify(p, r).findings)
+                    if (f.kind == QLatin1String("notch")) out << f;
+                return out;
+            };
+            QCOMPARE(notches().size(), 1);
+            QVERIFY2(std::abs(notches().first().measured - wall) < 0.15, qPrintable(QStringLiteral("%1 of %2").arg(notches().first().measured).arg(wall)));
+            fillNotches(p, &r);
+            QVERIFY2(notches().isEmpty(), which.constData());
+            double area = 0;
+            for (const auto& [metal, q] : r.nets[0].fills) {
+                QVERIFY2(edgesAt45(q), which.constData());
+                area += std::abs(area2(q)) / 2 * p.unit * p.unit;
+            }
+            const double wide = 10 - wall;   // (from the wall to where the line is 10 µm over the pad)
+            QVERIFY2(std::abs(area - wide * (wall + 10) / 2) < 1, qPrintable(QStringLiteral("turned %1: %2 µm²").arg(turned).arg(area)));
+            // One that stops 3 µm from the wall: what it leaves is found, and
+            // how far apart the two edges are there.
+            // (two nanometres into the line: no slit between)
+            Poly part{pt(5, 40), pt(8, 40), pt(8, 43.002 + wall), pt(5, 40.002 + wall)};
+            orient(&part);
+            r.nets[0].fills = {{0, part}};
+            QCOMPARE(notches().size(), 1);
+            QVERIFY2(std::abs(notches().first().measured - (wall + 3)) < 0.15, qPrintable(QString::number(notches().first().measured)));
+        }
+    }
+
+    void cornersFacingEachOtherAreJoinedByTheLinesWidth()
+    {
+        // A line's end diagonally off its own pad's corner, 5 µm by 2, under
+        // the rule of 10: one fill over both corners, so that the metal is no
+        // thinner there than the line.
+        Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 1)));
+        pad(p, 0, 0, 0, 40);
+        p.nets = {net("n", at(p, 0, 0), at(p, 30, 27, 0, Terminal::Mode::Exact))};
+        const auto pt = [&](double x, double y) { return Pt{p.units(x), p.units(y)}; };
+        const Coord w = p.units(10);
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, pt(0, 0), pt(-60, 0), w}, Run{0, pt(-60, 0), pt(-60, 60), w}, Run{0, pt(-60, 60), pt(30, 60), w}, Run{0, pt(30, 60), pt(30, 27), w}};
+        Result r;
+        r.nets = {x};
+        QCOMPARE(openNotches(p, r).size(), 1);
+        fillNotches(p, &r);
+        QVERIFY(openNotches(p, r).isEmpty());
+        QCOMPARE(r.nets[0].fills.size(), 1);
+        const Poly& q = r.nets[0].fills[0].second;
+        QVERIFY(inside(q, pt(22.5, 21)) && inside(q, pt(21, 13.5)) && inside(q, pt(31, 14)) && inside(q, pt(13.5, 28)) && inside(q, pt(24, 28)));
+    }
+
+    void aJogIsNoSlot()
+    {
+        // Two lines 2 µm wide joined by a jog of 3: the under side of one and
+        // the top of the other face each other 2.2 µm apart (the rule is 6),
+        // corner to corner through the jog's own metal.
+        QJsonObject o = diagonalJson({"M1"});
+        o.insert("spacing", QJsonObject{{"same_layer", 2}, {"to_metal", 2}, {"to_terminal", 2}, {"notch", 6}});
+        Problem p = problemOf(tech(o));
+        const auto pt = [&](double x, double y) { return Pt{p.units(x), p.units(y)}; };
+        p.nets = {net("n", at(p, 0, 0, 0, Terminal::Mode::Exact), at(p, 100, -3, 0, Terminal::Mode::Exact))};
+        const Coord w = p.units(2);
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, pt(0, 0), pt(24, 0), w}, Run{0, pt(24, 0), pt(24, -3), w}, Run{0, pt(24, -3), pt(100, -3), w}};
+        Result r;
+        r.nets = {x};
+        QVERIFY(openNotches(p, r).isEmpty());
+        fillNotches(p, &r);
+        QVERIFY(r.nets[0].fills.isEmpty());
+    }
+
+    void twoLinesSideBySideAt45AreFilledBetween()
+    {
+        // Out at 45°, over square to it, and back beside itself 4 µm away
+        // (the rule is 10): filled end to end, no corner under 90° left where
+        // the fill stops; 12 µm away nothing is.
+        for (const double gap : {4.0, 12.0}) {
+            Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 0.5)));
+            const double over = std::ceil((10 + gap) / std::numbers::sqrt2 * 100) / 100;   // (along x, and back along y)
+            const auto pt = [&](double x, double y) { return Pt{p.units(x), p.units(y)}; };
+            p.nets = {net("n", at(p, 0, 0, 0, Terminal::Mode::Exact), at(p, over, -over, 0, Terminal::Mode::Exact))};
+            const Coord w = p.units(10), pen = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, pt(0, 0), pt(100, 100), w, pen}, Run{0, pt(100, 100), pt(100 + over, 100 - over), w, pen}, Run{0, pt(100 + over, 100 - over), pt(over, -over), w, pen}};
+            Result r;
+            r.nets = {x};
+            QCOMPARE(openNotches(p, r).isEmpty(), gap > 10);
+            fillNotches(p, &r);
+            QVERIFY(openNotches(p, r).isEmpty());
+            double area = 0;
+            for (const auto& [metal, q] : r.nets[0].fills) {
+                QVERIFY(edgesAt45(q));
+                area += std::abs(area2(q)) / 2 * p.unit * p.unit;
+            }
+            if (gap < 10) QVERIFY2(area > 0.97 * gap * 100 * std::numbers::sqrt2 && area < 1.1 * gap * 100 * std::numbers::sqrt2, qPrintable(QString::number(area)));
+            const QString sharp = turnsTooFar(p, r, {});
+            QVERIFY2(sharp.isEmpty(), qPrintable(sharp));
+        }
+    }
+
+    void aPadsOwnSlotIsLeft()
+    {
+        // A pad in the shape of a U, its slot under the rule, and a line off
+        // its far side: the slot was there before, and is none of the line's.
+        // One whose line runs past the slot's mouth closes a side of it.
+        QJsonObject o = techJson();
+        o.insert("spacing", QJsonObject{{"same_layer", 2}, {"to_metal", 2}, {"to_terminal", 2}, {"notch", 5}});
+        Problem p = problemOf(tech(o));
+        p.metal.append({rect(p, 0, 0, 10, 40), 0});
+        p.metal.append({rect(p, 13, 0, 23, 40), 0});
+        p.metal.append({rect(p, 0, 0, 23, 10), 0});
+        p.nets = {net("n", at(p, 5, 5), at(p, -50, 5, 0, Terminal::Mode::Exact))};
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {p.units(18), p.units(5)}, {p.units(-50), p.units(5)}, p.units(2)}};
+        Result r;
+        r.nets = {x};
+        QVERIFY(openNotches(p, r).isEmpty());
+        fillNotches(p, &r);
+        QVERIFY(r.nets[0].fills.isEmpty());
+        x.runs = {Run{0, {p.units(5), p.units(39)}, {p.units(50), p.units(39)}, p.units(2)}};
+        r.nets = {x};
+        QVERIFY(!openNotches(p, r).isEmpty());
+        fillNotches(p, &r);
+        QVERIFY(openNotches(p, r).isEmpty() && !r.nets[0].fills.isEmpty());
+    }
+
+    void aLineOffARoundPadsMiddleIsFilledToTheRule()
+    {
+        // The opening under it, against the pad's round side, is of 75°:
+        // under 90° it is a slot to a design-rule check, whatever its angle
+        // (under 60° alone were found, and those at no multiple of 45° left
+        // open: the net was routed again, or not at all).
+        Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 1)));
+        Poly round;
+        for (int i = 0; i < 64; ++i) round.push_back({p.units(40 * std::cos(std::numbers::pi * i / 32)), p.units(40 * std::sin(std::numbers::pi * i / 32))});
+        p.metal.append({round, 0});
+        p.nets = {net("n", at(p, 0, 0), at(p, 200, 15, 0, Terminal::Mode::Exact))};
+        const auto pt = [&](double x, double y) { return Pt{p.units(x), p.units(y)}; };
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, pt(0, 15), pt(200, 15), p.units(10)}};
+        Result r;
+        r.nets = {x};
+        QVERIFY(!openNotches(p, r).isEmpty());
+        fillNotches(p, &r);
+        QVERIFY(openNotches(p, r).isEmpty());
+        bool filled = false;
+        double area = 0;
+        for (const auto& [metal, q] : r.nets[0].fills) {
+            filled = filled || inside(q, pt(39.6, 9));
+            area += std::abs(area2(q)) / 2 * p.unit * p.unit;
+        }
+        QVERIFY2(filled && area < 25, qPrintable(QString::number(area)));
+        // So wherever it leaves the pad, across it or along its rim, wide or
+        // narrow: filled, no point left sticking out.
+        for (int y = 0; y <= 44; y += 4)
+            for (int wide : {4, 10, 26}) {
+                const QByteArray which = "y " + QByteArray::number(y) + " wide " + QByteArray::number(wide);
+                x.runs = {Run{0, pt(0, y), pt(200, y), p.units(wide)}};
+                r.nets = {x};
+                fillNotches(p, &r);
+                QVERIFY2(openNotches(p, r).isEmpty(), which.constData());
+                const QString near = nearItself(p, r, {0}), sharp = turnsTooFar(p, r, {0}, 100);
+                QVERIFY2(near.isEmpty() && sharp.isEmpty(), qPrintable(which + ": " + near + sharp));
+            }
+        // Routed, whichever side of the pad its line leaves.
+        for (double y : {0.0, 10.0, 20.0, 30.0}) {
+            Problem q = p;
+            q.nets = {net("n", at(q, 0, 0), at(q, 200, y, 0, Terminal::Mode::Exact))};
+            Verification v;
+            const Result routed = routeAndCheck(q, &v);
+            QVERIFY2(routed.routed() == 1 && v.clean(), qPrintable(describe(v)));
+        }
+    }
+
+    void cornersOnHalfAUnitAreSquaredOff()
+    {
+        // A 45° line square off an octagon's slanted side: its edges cross the
+        // pad's on whole units or on half ones, as the pad's corner is cut a
+        // nanometre more or less. On half ones the corner, rounded, is a hair
+        // under 90° (an outside check's slot of no width): a fill of a few
+        // nanometres over each. On whole ones nothing.
+        int squared = 0, left = 0;
+        for (int more = 0; more < 2; ++more) {
+            Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 2.5)));
+            const Coord h = p.units(40), c = p.units(30) + more;
+            p.metal.append({{{-h + c, -h}, {h - c, -h}, {h, -h + c}, {h, h - c}, {h - c, h}, {-h + c, h}, {-h, h - c}, {-h, -h + c}}, 0});
+            p.nets = {net("n", at(p, 0, 0), at(p, 100, 100, 0, Terminal::Mode::Exact))};
+            const Coord w = p.units(10), pen = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, {0, 0}, {p.units(100), p.units(100)}, w, pen}};
+            Result r;
+            r.nets = {x};
+            fillNotches(p, &r);
+            QVERIFY(openNotches(p, r).isEmpty());
+            if (r.nets[0].fills.isEmpty()) ++left;
+            else {
+                ++squared;
+                QCOMPARE(r.nets[0].fills.size(), 2);
+                for (const auto& [metal, q] : r.nets[0].fills) QVERIFY(std::max(boundsOf(q).width(), boundsOf(q).height()) < 50);
+            }
+        }
+        QCOMPARE(squared, 1);
+        QCOMPARE(left, 1);
+    }
+
+    void aRuleOfAnOddNumberOfUnitsLeavesNoStrips()
+    {
+        // Half the rule is no whole number of nanometres: a line got a fill a
+        // nanometre thick along its side from where it leaves its pad, where
+        // there is no slot. One there is filled exactly.
+        QJsonObject o = techJson(10, 10, 2.5);
+        o.insert("spacing", QJsonObject{{"same_layer", 10}, {"to_metal", 10}, {"to_terminal", 10}, {"notch", 12.501}});
+        Problem p = problemOf(tech(o));
+        const auto u = [&](double v) { return p.units(v); };
+        pad(p, 0, 0, 0, 80);
+        p.nets = {net("n", at(p, 0, 0), at(p, 200, 0, 0, Terminal::Mode::Exact))};
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {u(0), u(0)}, {u(200), u(0)}, u(10)}};
+        Result r;
+        r.nets = {x};
+        fillNotches(p, &r);
+        QVERIFY(r.nets[0].fills.isEmpty());
+        // A nanometre under the rule is a slot, and the rule is none.
+        for (int more = 0; more < 2; ++more) {
+            x.runs = {Run{0, {u(-15), u(0)}, {u(-15), u(57.5) + more}, u(10)}, Run{0, {u(-15), u(57.5) + more}, {u(15), u(57.5) + more}, u(10)}};
+            r.nets = {x};
+            QCOMPARE(openNotches(p, r).isEmpty(), more == 1);
+        }
+        // ... and back over the pad, 8 µm above its top, down to it at one end.
+        p.nets = {net("n", at(p, 0, 0), at(p, 15, 53, 0, Terminal::Mode::Exact))};
+        x.runs = {Run{0, {u(-15), u(0)}, {u(-15), u(53)}, u(10)}, Run{0, {u(-15), u(53)}, {u(15), u(53)}, u(10)}};
+        r.nets = {x};
+        fillNotches(p, &r);
+        QVERIFY(openNotches(p, r).isEmpty());
+        double area = 0;
+        for (const auto& [metal, q] : r.nets[0].fills) {
+            area += std::abs(area2(q)) / 2 * p.unit * p.unit;
+            QVERIFY(std::min(boundsOf(q).width(), boundsOf(q).height()) > 10);
+        }
+        // (under the line, 30 µm long past the one down to the pad, 8 high)
+        QVERIFY2(std::abs(area - 30 * 8) < 1e-6, qPrintable(QString::number(area, 'g', 12)));
+    }
+
     void aFillsOwnPocketIsFilledToo()
     {
-        // The line turning straight up soon after it leaves the pad: the
-        // wedge's fill leaves a pocket between itself and the line's bend,
-        // which is filled in turn.
+        // The line turning straight up soon after it leaves the pad: what is
+        // left between the wedge's fill and the line's bend is filled too.
         Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 2.5)));
         pad(p, 0, 50, 50, 80);
         p.nets = {net("n", at(p, 50, 50), at(p, 40, 400))};
@@ -548,7 +954,7 @@ private slots:
         Result r;
         r.nets = {x};
         fillNotches(p, &r);
-        QVERIFY(r.nets[0].fills.size() >= 2);
+        QVERIFY(!r.nets[0].fills.isEmpty());
         QVERIFY(openNotches(p, r).isEmpty());
         double area = 0;
         for (const auto& [metal, q] : r.nets[0].fills) {
@@ -621,7 +1027,7 @@ private slots:
         // half as much again as the spacing: their wedges' fills, as large as
         // the lines were long, ran into other nets - nets were routed again
         // and some then left out. All routed, at most one of them again.
-        for (int seed : {0, 12, 18, 20, 28, 30, 34, 176, 270}) {
+        for (int seed : {0, 1, 12, 18, 20, 27, 28, 30, 34, 42, 103, 176, 240, 270}) {
             QRandomGenerator g(quint32(seed) + 1000);
             const double grid = seed % 3 == 0 ? 0.5 : seed % 3 == 1 ? 1 : 2.5, width = grid * (2 + g.bounded(4)), space = grid * (2 + g.bounded(3));
             QJsonObject o = diagonalJson({"M1", "M2"}, width, space, grid);
@@ -652,6 +1058,57 @@ private slots:
                     }
                 }
         }
+    }
+
+    void noNetsMetalIsNearerToItselfThanTheRule()
+    {
+        // Twelve nets on two metals between squares, octagons and rounds,
+        // the lines at 45° or not, the octagons' corners cut on any
+        // nanometre: routed (all but one or two between rounds, and those
+        // said to be) and clean, and nothing found by two checks that know
+        // nothing of the router's.
+        int routed = 0;
+        for (int kind = 0; kind < 3; ++kind)
+            for (int seed : {1, 2, 4, 7, 11, 12, 18, 22}) {
+                const QString which = QStringLiteral("kind %1 seed %2").arg(kind).arg(seed);
+                QRandomGenerator g(quint32(seed * 3 + kind) + 5000);
+                const double grid = seed % 3 == 0 ? 0.5 : seed % 3 == 1 ? 1 : 2.5, width = grid * (2 + g.bounded(4)), space = grid * (2 + g.bounded(3));
+                QJsonObject o = diagonalJson(seed % 4 == 3 ? QStringList() : QStringList{"M1", "M2"}, width, space, grid);
+                o.insert("spacing", QJsonObject{{"same_layer", space}, {"to_metal", space}, {"to_terminal", space}, {"notch", space * 1.5 + 0.001 * (seed % 2)}});
+                Problem p = problemOf(tech(o));
+                const double side = width * (2.5 + g.bounded(4)), pitch = side + (width + 2 * space) * 2.5;
+                QVector<QPointF> spots;
+                for (int i = 0; i < 6; ++i)
+                    for (int j = 0; j < 5; ++j) spots << QPointF(i * pitch + grid * g.bounded(3), j * pitch + grid * g.bounded(3));
+                for (int i = int(spots.size()) - 1; i > 0; --i) spots.swapItemsAt(i, g.bounded(i + 1));
+                QVector<int> owner;
+                for (int i = 0; i < 24; ++i) {
+                    const Coord cx = p.units(spots[i].x()), cy = p.units(spots[i].y()), h = p.units(side / 2), c = Coord(double(h) * (0.3 + 0.1 * g.bounded(5))) + g.bounded(3);
+                    Poly q = polyOf(Box{cx - h, cy - h, cx + h, cy + h});
+                    if (kind == 1)
+                        q = {{cx - h + c, cy - h}, {cx + h - c, cy - h}, {cx + h, cy - h + c}, {cx + h, cy + h - c}, {cx + h - c, cy + h}, {cx - h + c, cy + h}, {cx - h, cy + h - c}, {cx - h, cy - h + c}};
+                    if (kind == 2) {
+                        q.clear();
+                        for (int k = 0; k < 40; ++k)
+                            q.push_back({cx + Coord(std::llround(double(h) * std::cos(std::numbers::pi * (k + 0.5) / 20))), cy + Coord(std::llround(double(h) * std::sin(std::numbers::pi * (k + 0.5) / 20)))});
+                    }
+                    p.metal.append({q, i % 2});
+                    owner << i / 2;
+                }
+                for (int i = 0; i < 12; ++i)
+                    p.nets.append(net(QStringLiteral("n%1").arg(i), at(p, spots[2 * i].x(), spots[2 * i].y()), at(p, spots[2 * i + 1].x(), spots[2 * i + 1].y())));
+                Verification v;
+                const Result r = routeAndCheck(p, &v);
+                routed += r.routed();
+                QVERIFY2(int(v.findings.size()) == 12 - r.routed(), qPrintable(QStringLiteral("%1: %2 routed, %3").arg(which).arg(r.routed()).arg(describe(v))));
+                const QString found = nearItself(p, r, owner);
+                QVERIFY2(found.isEmpty(), qPrintable(which + ": " + found));
+                // (beside a round pad's sides, at any angle, a nanometre's
+                // rounding may be a point of no width)
+                const QString sharp = kind < 2 ? turnsTooFar(p, r, owner) : QString();
+                QVERIFY2(sharp.isEmpty(), qPrintable(which + ": " + sharp));
+            }
+        QVERIFY2(routed >= 3 * 8 * 12 - 2, qPrintable(QString::number(routed)));
     }
 
     void viasAreArraysOfCuts()
