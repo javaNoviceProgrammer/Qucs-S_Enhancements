@@ -93,8 +93,8 @@ private:
     /// them) and each corner's lumped measure; the boundary edges' measures.
     void geometry();
     /// The coefficients now (of t and other physics' fields): by element its
-    /// D, ε, velocity; the held values at the nodes.
-    void coefficients();
+    /// D, ε, velocity; false (and why) where a D is not more than nought.
+    bool coefficients(QString* error);
     /// The residual of the values as they stand, its Jacobian where \a jac.
     void assemble(double mass, const std::vector<double>* history, Eigen::VectorXd& F, LinearSystem* jac);
     double VT() const { return GasR * a_T / Faraday; }
@@ -174,7 +174,11 @@ bool NernstPlanckProblem::setup(QString* error)
     f.domains.assign(nd, 0);
     for (int d : domains) f.domains[std::size_t(d)] = 1;
     if (domains.isEmpty()) problem(tr("%1 is on no domain").arg(a_node->name()));
-    a_names = nernstPlanckSpecies(*a_node);
+    {
+        QStringList refused;
+        a_names = nernstPlanckSpecies(*a_node, &refused);
+        for (const QString& r : refused) problem(tr("%1: its species: %2").arg(a_node->name(), r));
+    }
     a_ns = int(a_names.size());
     if (int(f.components.size()) != a_ns + 1) {
         *error = tr("%1: its species changed since it was set up").arg(a_node->name());
@@ -226,15 +230,22 @@ bool NernstPlanckProblem::setup(QString* error)
             for (const QString& w : which)
                 if (!a_names.contains(w)) problem(tr("%1: there is no species %2").arg(feature.name(), w));
             species(QStringLiteral("c0"), QString(), held);
+            // (Each feature over the ones before it on a boundary: a species
+            // held here no longer has a Flux before's.)
             for (int b : picked)
                 for (int s = 0; s < a_ns; ++s)
-                    if (held[std::size_t(s)].isValid() && (which.isEmpty() || which.contains(a_names[s])))
+                    if (held[std::size_t(s)].isValid() && (which.isEmpty() || which.contains(a_names[s]))) {
                         a_bc[std::size_t(b)].c[std::size_t(s)] = held[std::size_t(s)];
+                        a_bc[std::size_t(b)].N[std::size_t(s)] = Expression();
+                    }
         } else if (t == QLatin1String("nernstplanck/flux")) {
             std::vector<Expression> in;
             species(QStringLiteral("N0"), QStringLiteral("0"), in);
             for (int b : picked)
-                for (int s = 0; s < a_ns; ++s) a_bc[std::size_t(b)].N[std::size_t(s)] = in[std::size_t(s)];
+                for (int s = 0; s < a_ns; ++s) {
+                    a_bc[std::size_t(b)].N[std::size_t(s)] = in[std::size_t(s)];
+                    a_bc[std::size_t(b)].c[std::size_t(s)] = Expression();
+                }
         } else if (t == QLatin1String("nernstplanck/noflux")) {
             for (int b : picked)
                 for (int s = 0; s < a_ns; ++s) {
@@ -438,7 +449,7 @@ void NernstPlanckProblem::geometry()
     }
 }
 
-void NernstPlanckProblem::coefficients()
+bool NernstPlanckProblem::coefficients(QString* error)
 {
     PointEvaluator ev(a_s);
     for (Element& e : a_elements) {
@@ -447,7 +458,19 @@ void NernstPlanckProblem::coefficients()
         e.D.assign(std::size_t(a_ns), 0);
         for (int s = 0; s < a_ns; ++s) {
             const double D = md.D[std::size_t(s)].isValid() ? ev.eval(md.D[std::size_t(s)]) : 0.0;
-            e.D[std::size_t(s)] = std::isfinite(D) && D > 0 ? D : 0.0;
+            // (A species that does not move left none of its equations a
+            // term: their matrix singular.)
+            if (!(std::isfinite(D) && D > 0)) {
+                const QPointF x = ev.point();
+                *error = tr("%1: species %2's diffusion coefficient is %3 in domain %4 (at %5, %6 m): it must be more than nought")
+                             .arg(a_node->name(), a_names[s])
+                             .arg(D)
+                             .arg(e.dom + 1)
+                             .arg(x.x(), 0, 'g', 4)
+                             .arg(x.y(), 0, 'g', 4);
+                return false;
+            }
+            e.D[std::size_t(s)] = D;
         }
         const double er = md.epsr.isValid() ? ev.eval(md.epsr) : 1.0;
         e.eps = Eps0 * (std::isfinite(er) ? er : 1.0);
@@ -455,6 +478,7 @@ void NernstPlanckProblem::coefficients()
         e.ux = std::isfinite(ux) ? ux : 0.0;
         e.uy = std::isfinite(uy) ? uy : 0.0;
     }
+    return true;
 }
 
 // ------------------------------------------------------------------ Initial values
@@ -654,7 +678,7 @@ bool NernstPlanckProblem::solve(const SolveOptions& o, QString* error)
         f.solved = false;
         initialize();
     }
-    coefficients();
+    if (!coefficients(error)) return false;
     // The values held: concentrations and the potential on their
     // boundaries (a later feature's over an earlier one's at a node two
     // share is the boundary's own, as set up).
@@ -838,15 +862,27 @@ void NernstPlanckProblem::setGlobals()
 
 } // namespace
 
-QStringList nernstPlanckSpecies(const Node& physics)
+QStringList nernstPlanckSpecies(const Node& physics, QStringList* refused)
 {
     QStringList out;
-    static const QStringList reserved{QStringLiteral("V"), QStringLiteral("Ex"), QStringLiteral("Ey"), QStringLiteral("normE"),
-                                      QStringLiteral("rho"), QStringLiteral("Ix"), QStringLiteral("Iy"), QStringLiteral("normI"),
-                                      QStringLiteral("Q"), QStringLiteral("VT")};
-    for (const QString& n : physics.text(QStringLiteral("species")).split(QRegularExpression(QStringLiteral("[,; ]+")), Qt::SkipEmptyParts))
-        if (QRegularExpression(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$")).match(n).hasMatch() && !out.contains(n) && !reserved.contains(n))
-            out << n;
+    // (The physics' own variables and globals: a species named so would
+    // hide one, or one of another species' - np.Jx_a, np.N_a.)
+    static const QStringList reserved{QStringLiteral("V"),  QStringLiteral("Ex"), QStringLiteral("Ey"),    QStringLiteral("normE"),
+                                      QStringLiteral("rho"), QStringLiteral("Ix"), QStringLiteral("Iy"),    QStringLiteral("normI"),
+                                      QStringLiteral("Q"),   QStringLiteral("VT"), QStringLiteral("epsr")};
+    static const QStringList prefixes{QStringLiteral("Jx_"), QStringLiteral("Jy_"), QStringLiteral("normJ_"), QStringLiteral("N_")};
+    static const QRegularExpression name(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
+    for (const QString& n : physics.text(QStringLiteral("species")).split(QRegularExpression(QStringLiteral("[,; ]+")), Qt::SkipEmptyParts)) {
+        QString why;
+        if (!name.match(n).hasMatch()) why = tr("%1 is not a name (a letter, then letters, digits or '_')").arg(n);
+        else if (out.contains(n)) why = tr("%1 is named twice").arg(n);
+        else if (reserved.contains(n)) why = tr("%1 is the physics' own variable's name").arg(n);
+        else
+            for (const QString& p : prefixes)
+                if (n.startsWith(p)) why = tr("%1 begins as the physics' own variables' names do (%2)").arg(n, p);
+        if (why.isEmpty()) out << n;
+        else if (refused) *refused << why;
+    }
     if (out.isEmpty()) out << QStringLiteral("c");
     return out;
 }

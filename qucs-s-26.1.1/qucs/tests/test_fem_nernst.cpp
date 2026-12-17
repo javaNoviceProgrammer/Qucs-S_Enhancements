@@ -5,10 +5,10 @@
  *                       Chapman's double layer at a wall held at a
  *                       potential and at one charged (Grahame's equation),
  *                       a salt's ambipolar diffusion in time and its
- *                       liquid junction's potential, a blocking wall's
- *                       unresolved double layer kept positive, a
- *                       reaction's decay and against diffusion, an inward
- *                       flux; what is refused
+ *                       liquid junction's potential, an obtuse
+ *                       triangle's edge coupling nothing, a reaction's
+ *                       decay and against diffusion, an inward flux, the
+ *                       species each Concentration holds; what is refused
  *
  * This file is part of Qucs-S.
  *
@@ -106,8 +106,9 @@ private slots:
     void driftAndDiffusion();
     void doubleLayer();
     void ambipolarDiffusion();
-    void aBlockingWall();
+    void anObtuseTriangle();
     void reactionAndFlux();
+    void whichHeld();
     void refused();
 };
 
@@ -141,7 +142,28 @@ void TestFemNernst::driftAndDiffusion()
         const double Jx = at(*r.solution, QStringLiteral("np.Jx_c"), {0.5, 0.05});
         qInfo("%s: within %.2e of the exponential profile, its flux %.4e (exactly %.4e)", field ? "a field" : "a velocity", worst, Jx, J);
         QVERIFY2(worst < 2e-3, qPrintable(QString::number(worst)));
-        QVERIFY2(std::abs(Jx / J - 1) < 2e-2, qPrintable(QString::number(Jx)));
+        // (Its elements' edges' fluxes: exact where they agree.)
+        QVERIFY2(std::abs(Jx / J - 1) < 1e-3, qPrintable(QString::number(Jx)));
+        // (Along the strip: none across it.)
+        const double Jy = at(*r.solution, QStringLiteral("np.Jy_c"), {0.5, 0.05});
+        QVERIFY2(std::abs(Jy) < 1e-3 * J, qPrintable(QString::number(Jy)));
+        // Read as a reaction's derivative reads it, c taken h more
+        // everywhere: in the field, its drift D α h more.
+        if (field) {
+            const Solution& s = *r.solution;
+            int t = -1;
+            double xi = 0, eta = 0;
+            QVERIFY(Locator(s.mesh()).locate({0.5, 0.05}, &t, &xi, &eta));
+            PointEvaluator ev(s);
+            ev.moveTo(t, xi, eta);
+            const Expression jx = Expression::compile(QStringLiteral("np.Jx_c"), s.pointScope());
+            const double before = ev.eval(jx), h = 0.01;
+            PointEvaluator shifted(s);
+            shifted.moveTo(t, xi, eta);
+            shifted.shift(s.fieldIndex(QStringLiteral("np")), 0, 0, h);
+            const double more = shifted.eval(jx) - before;
+            QVERIFY2(std::abs(more / (D * alpha * h) - 1) < 1e-9, qPrintable(QStringLiteral("%1 against %2").arg(more).arg(D * alpha * h)));
+        }
         // Its current F z J: along the flux where z is 1, none where it is 0.
         const double Ix = at(*r.solution, QStringLiteral("np.Ix"), {0.5, 0.05});
         QVERIFY2(field ? std::abs(Ix / (Faraday * Jx) - 1) < 1e-9 : Ix == 0, qPrintable(QString::number(Ix)));
@@ -186,6 +208,23 @@ void TestFemNernst::doubleLayer()
               lambda * 1e9, worst, boltzmann);
         QVERIFY2(worst < 1e-2, qPrintable(QString::number(worst)));
         QVERIFY2(boltzmann < 2e-2, qPrintable(QString::number(boltzmann)));
+        // Its charge density F (c+ - c-); at equilibrium no flux, no current
+        // (each edge's nought: of the nodes' gradients pointwise, some
+        // percent of D c0/λD, F D c0/λD).
+        double rho = 0, flux = 0, current = 0;
+        for (double x : {0.5, 2.0, 5.0, 10.0, 20.0})
+            for (double y : {1.3, 5.0}) {
+                const QPointF p(x, y);
+                const double cp = at(s, QStringLiteral("np.cp"), p), cn = at(s, QStringLiteral("np.cn"), p);
+                rho = std::max(rho, std::abs(at(s, QStringLiteral("np.rho"), p) / (Faraday * (cp - cn)) - 1));
+                for (const char* v : {"np.Jx_cp", "np.Jy_cp", "np.Jx_cn", "np.normJ_cn"})
+                    flux = std::max(flux, std::abs(at(s, QString::fromLatin1(v), p)) / (1e-9 * c0 / lambda));
+                current = std::max(current, std::abs(at(s, QStringLiteral("np.normI"), p)) / (Faraday * 1e-9 * c0 / lambda));
+            }
+        qInfo("double layer: ρ within %.1e of F (c+ - c-); fluxes %.1e of D c0/λD, current %.1e of F D c0/λD", rho, flux, current);
+        QVERIFY2(rho < 1e-12, qPrintable(QString::number(rho)));
+        QVERIFY2(flux < 1e-6, qPrintable(QString::number(flux)));
+        QVERIFY2(current < 1e-6, qPrintable(QString::number(current)));
         // Its charge: the wall's -σ, in the layer.
         const double Q = global(s, QStringLiteral("np.Q"));
         QVERIFY2(std::abs(Q / (-sigma * 10e-9) - 1) < 2e-2, qPrintable(QStringLiteral("%1 against %2").arg(Q).arg(-sigma * 10e-9)));
@@ -225,36 +264,50 @@ void TestFemNernst::ambipolarDiffusion()
     QVERIFY2(worst < 2e-2, qPrintable(QString::number(worst)));
     QVERIFY2(charge < 1e-3, qPrintable(QString::number(charge)));
     QVERIFY2(std::abs(junction / exact - 1) < 2e-2, qPrintable(QString::number(junction)));
-    // (No current: the species' fluxes F (J+ - J-) all but nought - each
-    // flux of its element's gradients, 0.14 % of F J+ left of their
-    // difference.)
-    QVERIFY2(std::abs(at(s, QStringLiteral("np.Ix"), {30, 5})) < 5e-3 * Faraday * std::abs(at(s, QStringLiteral("np.Jx_Na"), {30, 5})),
-             qPrintable(QString::number(at(s, QStringLiteral("np.Ix"), {30, 5}))));
+    // (No current: the species' fluxes F (J+ - J-) all but nought - 4e-5 of
+    // F J+ left; of the nodes' gradients pointwise it had been 1.4e-3.)
+    double current = 0;
+    for (double x : {5.0, 15.0, 30.0, 60.0})
+        current = std::max(current, std::abs(at(s, QStringLiteral("np.Ix"), {x, 5}) / (Faraday * at(s, QStringLiteral("np.Jx_Na"), {x, 5}))));
+    qInfo("ambipolar: the current %.1e of F J+", current);
+    QVERIFY2(current < 5e-4, qPrintable(QString::number(current)));
 }
 
-void TestFemNernst::aBlockingWall()
+void TestFemNernst::anObtuseTriangle()
 {
-    // The salt's step again, its potential held at the closed end instead -
-    // a blocking electrode, its double layer (nm) far under the elements
-    // (5 µm): solved, every concentration positive (its obtuse corners'
-    // edges coupling nothing: an M-matrix still).
-    const QString features = QStringLiteral(R"x({"type": "electrolyte", "z": "1; -1", "D": "1.33e-9[m^2/s]; 2.03e-9[m^2/s]", "selection": {"all": true}},
-        {"type": "init", "c0": "1[mol/m^3]", "selection": {"all": true}},
-        {"type": "concentration", "c0": "10[mol/m^3]", "selection": %1}, {"type": "ground", "selection": %2})x")
-                                 .arg(side(QStringLiteral("left")), side(QStringLiteral("right")));
-    const Run r = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("50"), QStringLiteral("10"), QStringLiteral(R"x(, "species": "Na, Cl")x"),
-                                    features, QStringLiteral(R"x({"type": "transient", "times": "0, 0.01", "rtol": "1e-3"})x"),
-                                    QStringLiteral("5"))));
+    // One triangle, (0, 0), (10, 0), (5, 1) µm - its angle at (5, 1) 157°,
+    // the weight of its edge along y = 0 (cot 157° / 2) below nought: a
+    // species there from (0, 0) alone, not moving across it, would be
+    // driven below nought at (10, 0) and Newton's method could not follow
+    // it. That edge couples nothing: solved, every concentration at or above
+    // nought, the amount kept. (Its sizes over the triangle's: meshed as it
+    // is, alike everywhere.)
+    const QByteArray json = R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "um",
+        "geometry": [{"type": "polygon", "name": "tri", "points": [["0", "0"], ["10", "0"], ["5", "1"]]}],
+        "physics": [{"type": "nernstplanck", "tag": "np", "species": "c", "potential": "given", "features": [
+          {"type": "electrolyte", "z": "0", "D": "1e-9[m^2/s]", "selection": {"all": true}},
+          {"type": "init", "c0": "1[mol/m^3]*(1-x/10[um])^8", "selection": {"all": true}}]}],
+        "mesh": {"size": "normal", "custom": true, "hmax": "100", "hmin": "100"}}],
+      "studies": [{"type": "study", "steps": [{"type": "transient", "times": "0, 0.01, 0.1", "rtol": "1e-4"}]}]})json";
+    const Run r = run(modelOf(json));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
     Solution& s = *r.solution;
-    s.select(1);
+    QCOMPARE(int(s.mesh().triangles.size()), 1);
+    QCOMPARE(s.snapshotCount(), 3);
+    s.select(0);
+    const double before = global(s, QStringLiteral("np.N_c"));
     double least = 1e300;
-    for (double x : {0.0, 10.0, 25.0, 40.0, 49.0, 50.0})
-        for (double y : {0.0, 5.0, 10.0})
-            for (const char* c : {"np.Na", "np.Cl"}) least = std::min(least, at(s, QString::fromLatin1(c), {x, y}));
-    qInfo("a blocking wall: the least concentration %.3e mol/m³; %s", least, qPrintable(s.log.filter(QStringLiteral("couple nothing")).join(QLatin1String("; "))));
-    QVERIFY2(least > 0, qPrintable(QString::number(least)));
-    QVERIFY(!s.log.filter(QStringLiteral("couple nothing")).isEmpty());
+    for (int i = 1; i < 3; ++i) {
+        s.select(i);
+        for (const QPointF& p : {QPointF(0, 0), QPointF(10, 0), QPointF(5, 1)}) least = std::min(least, at(s, QStringLiteral("np.c"), p));
+    }
+    const double after = global(s, QStringLiteral("np.N_c"));
+    qInfo("an obtuse triangle: the least concentration %.4e mol/m³, its amount %.6e of %.6e mol; %s", least, after, before,
+          qPrintable(s.log.filter(QStringLiteral("couple nothing")).join(QLatin1String("; "))));
+    QVERIFY2(least >= 0, qPrintable(QString::number(least)));
+    QVERIFY2(std::abs(after / before - 1) < 1e-9, qPrintable(QString::number(after / before - 1)));
+    QVERIFY2(!s.log.filter(QStringLiteral("1 of its mesh's 3 edges couple nothing")).isEmpty(), qPrintable(s.log.join(QLatin1Char('\n'))));
 }
 
 void TestFemNernst::reactionAndFlux()
@@ -302,19 +355,43 @@ void TestFemNernst::reactionAndFlux()
         QVERIFY2(worst < 5e-3, qPrintable(QString::number(worst)));
         QVERIFY2(steps >= 1 && steps <= 8, qPrintable(r.solution->log.join(QLatin1Char('\n'))));
     }
-    {
+    // (A Concentration before the Flux on its boundary: the Flux's - the
+    // later feature's. After it: the Concentration's, c from 1 to 0.)
+    for (const bool fluxLast : {true, false}) {
+        const QString held = QStringLiteral(R"x({"type": "concentration", "c0": "1[mol/m^3]", "selection": %1})x").arg(side(QStringLiteral("left")));
+        const QString in = QStringLiteral(R"x({"type": "flux", "N0": "1e-6[mol/(m^2*s)]", "selection": %1})x").arg(side(QStringLiteral("left")));
         const Run r = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("10"), QStringLiteral("2"),
                                         QStringLiteral(R"x(, "species": "c", "potential": "given")x"),
                                         QStringLiteral(R"x({"type": "electrolyte", "z": "0", "D": "2e-9[m^2/s]", "selection": {"all": true}},
-            {"type": "flux", "N0": "1e-6[mol/(m^2*s)]", "selection": %1},
-            {"type": "concentration", "c0": "0[mol/m^3]", "selection": %2})x")
-                                            .arg(side(QStringLiteral("left")), side(QStringLiteral("right"))),
+            %1, %2, {"type": "concentration", "c0": "0[mol/m^3]", "selection": %3})x")
+                                            .arg(fluxLast ? held : in, fluxLast ? in : held, side(QStringLiteral("right"))),
                                         QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("1"))));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
-        const double c = at(*r.solution, QStringLiteral("np.c"), {2.5, 1}), exact = 1e-6 * 7.5e-6 / 2e-9;
-        qInfo("an inward flux: c %.6e, exactly %.6e", c, exact);
+        const double c = at(*r.solution, QStringLiteral("np.c"), {2.5, 1}), exact = fluxLast ? 1e-6 * 7.5e-6 / 2e-9 : 0.75;
+        qInfo("%s: c %.6e, exactly %.6e", fluxLast ? "an inward flux" : "a concentration over it", c, exact);
         QVERIFY2(std::abs(c / exact - 1) < 1e-6, qPrintable(QString::number(c)));
     }
+}
+
+void TestFemNernst::whichHeld()
+{
+    // Two neutral species, a held at 2 mol/m³ at the left end alone, b at 3
+    // at the right alone (each Concentration's "which"), nothing crossing
+    // the strip's other sides: each the same everywhere.
+    const Run r = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("10"), QStringLiteral("2"),
+                                    QStringLiteral(R"x(, "species": "a, b", "potential": "given")x"),
+                                    QStringLiteral(R"x({"type": "electrolyte", "z": "0", "selection": {"all": true}},
+            {"type": "concentration", "c0": "2[mol/m^3]", "which": "a", "selection": %1},
+            {"type": "concentration", "c0": "3[mol/m^3]", "which": "b", "selection": %2})x")
+                                        .arg(side(QStringLiteral("left")), side(QStringLiteral("right"))),
+                                    QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("1"))));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    double worst = 0;
+    for (double x : {0.0, 5.0, 10.0}) {
+        worst = std::max(worst, std::abs(at(*r.solution, QStringLiteral("np.a"), {x, 1}) / 2 - 1));
+        worst = std::max(worst, std::abs(at(*r.solution, QStringLiteral("np.b"), {x, 1}) / 3 - 1));
+    }
+    QVERIFY2(worst < 1e-9, qPrintable(QString::number(worst)));
 }
 
 void TestFemNernst::refused()
@@ -335,6 +412,19 @@ void TestFemNernst::refused()
             {"type": "concentration", "which": "K", "selection": %1})x").arg(side(QStringLiteral("left"))),
                                         QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("0.2"))));
     QVERIFY2(which.error.contains(QStringLiteral("there is no species K")), qPrintable(which.error));
+    // A species that does not move (its matrix singular); names the
+    // physics' own variables' (or another species') would be, or not names.
+    const Run still = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("1"), QStringLiteral("1"), QString(),
+                                        QStringLiteral(R"x({"type": "electrolyte", "z": "1; -1", "D": "1e-9[m^2/s]; 0[m^2/s]", "selection": {"all": true}},
+            {"type": "ground", "selection": %1})x").arg(side(QStringLiteral("left"))),
+                                        QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("0.2"))));
+    QVERIFY2(still.error.contains(QStringLiteral("species cn's diffusion coefficient is 0 in domain 1")), qPrintable(still.error));
+    const Run names = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("1"), QStringLiteral("1"),
+                                        QStringLiteral(R"x(, "species": "a, epsr, Jx_a, N_a, 2b, a, rho")x"), electrolyte,
+                                        QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("0.2"))));
+    for (const char* said : {"epsr is the physics' own", "Jx_a begins as", "N_a begins as", "2b is not a name", "a is named twice",
+                             "rho is the physics' own"})
+        QVERIFY2(names.error.contains(QString::fromUtf8(said)), qPrintable(names.error));
 }
 
 QTEST_GUILESS_MAIN(TestFemNernst)

@@ -917,6 +917,75 @@ namespace {
 
 using K = Solution::VariableDef::Kind;
 
+/// A Nernst-Planck species' flux in its linear triangle at the evaluator's
+/// point, \a k its component, \a ns the potential's: each edge's
+/// Scharfetter and Gummel's flux along it, as the solve took it, and the
+/// one vector nearest them (least squares) - exact for a uniform gradient
+/// or drift, nought at equilibrium. (Of the nodes' values pointwise, -D (∇c
+/// + z c ∇V/VT) + u c, a double layer's linear gradients had left fluxes
+/// of some percent of D c/λD where there was none.)
+void nernstPlanckFlux(PointEvaluator& e, int f, int k, int ns, double D, double z, double vt, double ux, double uy, double* jx, double* jy)
+{
+    auto bern = [](double x) {
+        if (std::abs(x) < 1e-5) return 1 - x / 2 + x * x / 12;
+        if (x > 600) return x * std::exp(-x);
+        if (x < -600) return -x;
+        return x / std::expm1(x);
+    };
+    double c, cx, cy, v, vx, vy;
+    e.component(f, k, c, cx, cy);
+    e.component(f, ns, v, vx, vy);
+    const Field& field = e.solution().fields()[std::size_t(f)];
+    const int t = e.triangle();
+    if (!std::isfinite(c) || !std::isfinite(v) || !(D > 0) || !(vt > 0) || !field.space || field.space->order() != 1 || t < 0) {
+        // (Not where it was solved, or not as it was solved: pointwise.)
+        *jx = -D * (cx + z * c * vx / vt) + ux * c;
+        *jy = -D * (cy + z * c * vy / vt) + uy * c;
+        return;
+    }
+    const Space& sp = *field.space;
+    const int* dofs = sp.dofs(t);
+    Shape s;
+    shapeAt(1, e.xi(), e.eta(), s);
+    const QPointF p = e.point();
+    double xy[3][2], cn[3], vn[3], craw = 0, vraw = 0;
+    for (int i = 0; i < 3; ++i) {
+        const QPointF x = sp.point(dofs[i]);
+        xy[i][0] = x.x();
+        xy[i][1] = x.y();
+        cn[i] = field.valueAt(t, i, k);
+        vn[i] = field.valueAt(t, i, ns);
+        craw += s.n[i] * cn[i];
+        vraw += s.n[i] * vn[i];
+    }
+    // (As the evaluator reads them: a shift asked for a derivative in.)
+    for (int i = 0; i < 3; ++i) {
+        const double ddx = xy[i][0] - p.x(), ddy = xy[i][1] - p.y();
+        cn[i] += c - craw + e.shiftOf(f, k, 1) * ddx + e.shiftOf(f, k, 2) * ddy;
+        vn[i] += v - vraw + e.shiftOf(f, ns, 1) * ddx + e.shiftOf(f, ns, 2) * ddy;
+    }
+    double A00 = 0, A01 = 0, A11 = 0, b0 = 0, b1 = 0;
+    for (int a = 0; a < 3; ++a) {
+        const int b = (a + 1) % 3;
+        const double tx = xy[b][0] - xy[a][0], ty = xy[b][1] - xy[a][1];
+        const double delta = z * (vn[b] - vn[a]) / vt - (ux * tx + uy * ty) / D;
+        // J·t, t the edge from a to b.
+        const double g = D * (bern(delta) * cn[a] - bern(-delta) * cn[b]);
+        A00 += tx * tx;
+        A01 += tx * ty;
+        A11 += ty * ty;
+        b0 += tx * g;
+        b1 += ty * g;
+    }
+    const double det = A00 * A11 - A01 * A01;
+    if (!(std::abs(det) > 0)) {
+        *jx = *jy = std::numeric_limits<double>::quiet_NaN();
+        return;
+    }
+    *jx = (A11 * b0 - A01 * b1) / det;
+    *jy = (A00 * b1 - A01 * b0) / det;
+}
+
 /// How a variable is declared: its name, unit, what it is, its kind, its
 /// field and component, a coefficient's name, a derived one's function.
 using DefineFunction = std::function<int(const QString& name, const Dim& dim, const QString& description, K kind, int field,
@@ -1867,8 +1936,9 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
         }
         if (field.type == QLatin1String("nernstplanck")) {
             // Its species' concentrations, the potential and field; each
-            // species' flux -D (∇c + z c ∇V/VT) + u c (its domain's D and z),
-            // the charge F Σ z c and the current F Σ z J.
+            // species' flux -D (∇c + z c ∇V/VT) + u c (its domain's D and z,
+            // its element's edges' fluxes), the charge F Σ z c and the
+            // current F Σ z J.
             const int ns = int(field.components.size()) - 1;
             const Dim conc = Dim::of(-3, 0, 0, 0, 0, 1), flux = Dim::of(-2, 0, -1, 0, 0, 1), jDim = Dim::of(-2, 0, 0, 1);
             const double F = 96485.33212;
@@ -1890,16 +1960,12 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             });
             // (A species' flux at the point: its D, z there, VT and the velocity.)
             auto fluxOf = [f, ns](PointEvaluator& e, int k, const QString& name, double* jx, double* jy) {
-                double c, cx, cy, v, vx, vy;
-                e.component(f, k, c, cx, cy);
-                e.component(f, ns, v, vx, vy);
                 const double D = e.coefficient(f, QStringLiteral("D_") + name), z = e.coefficient(f, QStringLiteral("z_") + name);
                 const double vt = e.coefficient(f, QStringLiteral("VT"));
                 double ux = e.coefficient(f, QStringLiteral("ux")), uy = e.coefficient(f, QStringLiteral("uy"));
                 if (!std::isfinite(ux)) ux = 0;
                 if (!std::isfinite(uy)) uy = 0;
-                *jx = -D * (cx + z * c * vx / vt) + ux * c;
-                *jy = -D * (cy + z * c * vy / vt) + uy * c;
+                nernstPlanckFlux(e, f, k, ns, D, z, vt, ux, uy, jx, jy);
             };
             for (int k = 0; k < ns; ++k) {
                 const QString name = field.components[k];
