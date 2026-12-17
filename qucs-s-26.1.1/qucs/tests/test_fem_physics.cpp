@@ -1840,6 +1840,37 @@ void TestFemPhysics::solvedInTheOrderOfWhatTheyRead()
         const double v = at(still, QStringLiteral("es.V"), {5, 0.5}), v50 = at(at50, QStringLiteral("es.V"), {5, 0.5});
         QVERIFY2(v > 10 && std::abs(v50 / v - 1) < 1e-6, qPrintable(QStringLiteral("%1 rounds: %2 V at rest, %3 V at 50 Hz").arg(rounds).arg(v).arg(v50)));
     }
+    // Two groups in turn, neither agreed in 2 rounds - the charge and a solid
+    // its potential pushes, after the heat and the current: the first one's
+    // warning said, its physics named.
+    const Run two = run(modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+      "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "bar", "size": ["10", "1"]}],
+        "materials": [{"label": "m", "k": "10[W/(m*K)]", "sigma": "1e6[S/m]/(1 + 0.004[1/K]*(T - 300[K]))", "epsilonr": "1",
+                       "E": "100[GPa]", "nu": "0", "selection": {"all": true}}],
+        "physics": [{"type": "electrostatics", "tag": "es", "features": [
+            {"type": "spacecharge", "rho": "1e-6[C/(m^3*K)]*(ht.T - 300[K]) + 1e3[C/m^4]*solid.u", "selection": {"all": true}},
+            {"type": "ground", "selection": {"of": ["bar"], "side": "left"}},
+            {"type": "ground", "selection": {"of": ["bar"], "side": "right"}}]},
+          {"type": "solid", "tag": "solid", "model": "planestress", "features": [
+            {"type": "bodyload", "fx": "1e3[N/(m^3*V)]*es.V", "selection": {"all": true}},
+            {"type": "roller", "selection": {"of": ["bar"], "side": "left"}},
+            {"type": "roller", "selection": {"of": ["bar"], "side": "bottom"}}]},
+          {"type": "heat", "tag": "ht", "features": [
+            {"type": "source", "Q0": "ec.Qrh", "selection": {"all": true}},
+            {"type": "temperature", "T0": "300[K]", "selection": {"of": ["bar"], "side": "left"}},
+            {"type": "temperature", "T0": "300[K]", "selection": {"of": ["bar"], "side": "right"}}]},
+          {"type": "currents", "tag": "ec", "features": [
+            {"type": "potential", "V0": "0.07[V]", "selection": {"of": ["bar"], "side": "left"}},
+            {"type": "ground", "selection": {"of": ["bar"], "side": "right"}}]}],
+        "mesh": {"size": "normal"}}],
+      "studies": [{"type": "study", "steps": [{"type": "stationary", "tolerance": "1e-9", "maxiter": 2}]}]})json")
+                                       .toUtf8()));
+    const QString said = two.study.warnings.join(QLatin1Char('\n'));
+    QVERIFY2(two.error.isEmpty() && said.count(QLatin1String("did not converge")) == 1
+                 && said.contains(QLatin1String("the coupled physics did not converge in 2 iterations: Heat Transfer in Solids and Electric Currents")),
+             qPrintable(two.error + said));
+    QVERIFY2(at(two, QStringLiteral("es.V"), {5, 0.5}) > 10 && at(two, QStringLiteral("solid.u"), {9.9999, 0.5}) > 0,
+             qPrintable(QStringLiteral("%1 V, %2 m").arg(at(two, QStringLiteral("es.V"), {5, 0.5})).arg(at(two, QStringLiteral("solid.u"), {9.9999, 0.5}))));
 }
 
 void TestFemPhysics::thermoelectric()
