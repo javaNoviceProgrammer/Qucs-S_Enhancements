@@ -25,6 +25,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QFontMetricsF>
 #include <QHash>
+#include <QImageReader>
 #include <QPaintEngine>
 #include <QPaintEvent>
 #include <QPainter>
@@ -59,9 +60,10 @@
 namespace qucs_s::markdown {
 
 namespace {
-// The marks math stands in for while the Markdown is read (the private
-// use area: never in a text).
+// The marks math stands in for while the Markdown is read: characters of
+// the private use area, those a text has not.
 constexpr char16_t kMathMark = 0xE000;
+constexpr char16_t kMathMarkEnd = 0xF900;   // (the area's end)
 constexpr qsizetype kMostMath = 0x1800;
 // The longest run of a paragraph without a break opportunity laid out as it
 // is; past it, given one (kRunBreak) every so many letters.
@@ -157,11 +159,27 @@ void render(QTextDocument* document, const QString& markdown, const QFont& font,
     // The math out of the way of the Markdown: a mark for each formula.
     // Display math on lines of its own is a paragraph of its own.
     QList<qucs_s::math::Span> spans = qucs_s::math::findMath(markdown);
-    if (spans.size() > kMostMath) spans.resize(kMostMath);
+    // The marks: characters of the private use area the text has none of.
+    // (An icon font's glyphs are there: one the text had was taken for a
+    // formula's mark - the formula typeset in its place, the icon in the
+    // formula's.)
+    std::vector<char16_t> marks;
+    std::vector<int> formulaOf(kMathMarkEnd - kMathMark, -1);   // by mark
+    if (!spans.isEmpty()) {
+        std::vector<bool> used(kMathMarkEnd - kMathMark, false);
+        for (const QChar c : markdown)
+            if (c.unicode() >= kMathMark && c.unicode() < kMathMarkEnd) used[c.unicode() - kMathMark] = true;
+        for (char16_t c = kMathMark; c < kMathMarkEnd && qsizetype(marks.size()) < std::min(spans.size(), kMostMath); ++c)
+            if (!used[c - kMathMark]) {
+                formulaOf[c - kMathMark] = int(marks.size());
+                marks.push_back(c);
+            }
+    }
+    if (spans.size() > qsizetype(marks.size())) spans.resize(qsizetype(marks.size()));
     QString md = markdown;
     for (qsizetype k = spans.size(); k-- > 0;) {
         const qucs_s::math::Span& sp = spans.at(k);
-        const QString mark(QChar(char16_t(kMathMark + k)));
+        const QString mark{QChar(marks[size_t(k)])};
         QString put = mark;
         if (sp.display) {
             const qsizetype lineStart = sp.start == 0 ? 0 : md.lastIndexOf(QLatin1Char('\n'), sp.start - 1) + 1;
@@ -227,8 +245,9 @@ void render(QTextDocument* document, const QString& markdown, const QFont& font,
     for (QTextBlock b = document->begin(); b.isValid(); b = b.next()) {
         const QString text = b.text();
         for (qsizetype i = 0; i < text.size(); ++i) {
-            const qsizetype k = qsizetype(text.at(i).unicode()) - kMathMark;
-            if (k >= 0 && k < spans.size() && markAt[size_t(k)] < 0) markAt[size_t(k)] = b.position() + int(i);
+            const char16_t c = text.at(i).unicode();
+            const int k = c >= kMathMark && c < kMathMarkEnd ? formulaOf[c - kMathMark] : -1;
+            if (k >= 0 && markAt[size_t(k)] < 0) markAt[size_t(k)] = b.position() + int(i);
         }
     }
     for (qsizetype k = 0; k < spans.size(); ++k) {
@@ -398,22 +417,33 @@ protected:
 
     QVariant loadResource(int type, const QUrl& name) override
     {
+        // Nothing in its place, rather than no resource at all: QTextDocument
+        // reads the file itself for a resource that came back empty, and
+        // that read is the one to avoid.
+        const auto nothing = [] {
+            QImage none(1, 1, QImage::Format_ARGB32_Premultiplied);
+            none.fill(Qt::transparent);
+            return QVariant(none);
+        };
+        // An image that is no file of its own - a pipe, a device - or more
+        // bytes than any image decoded here has: not read. (The base class
+        // reads it whole, on this thread: a pipe waited for a writer, the
+        // window frozen; /dev/zero filled the memory.)
+        if (type == QTextDocument::ImageResource) {
+            const QFileInfo info(fileOf(name));
+            if (info.exists() && (!info.isFile() || info.size() > (qint64(std::max(QImageReader::allocationLimit(), 256)) << 20)))
+                return nothing();
+        }
         // What the base class fetched, unless it is an SVG asking for more
         // than is drawn here: QtSvg reads it on this thread and expands
         // every <use> reference as it goes, so a small picture can hold a
         // tree without end (a relative name is fetched here too, and
         // decoded by whoever asked for the resource).
-        const auto fetched = [this, type, &name] {
+        const auto fetched = [this, type, &name, &nothing] {
             const QVariant got = QTextBrowser::loadResource(type, name);
             if (type == QTextDocument::ImageResource && got.typeId() == QMetaType::QByteArray
-                && qucs_s::svg::expandsTooFar(got.toByteArray())) {
-                // Nothing in its place, rather than no resource at all:
-                // QTextDocument reads the file itself for a resource that
-                // came back empty, and that read is the one to avoid.
-                QImage nothing(1, 1, QImage::Format_ARGB32_Premultiplied);
-                nothing.fill(Qt::transparent);
-                return QVariant(nothing);
-            }
+                && qucs_s::svg::expandsTooFar(got.toByteArray()))
+                return nothing();
             return got;
         };
         if (type != QTextDocument::ImageResource || !name.isLocalFile()) return fetched();
@@ -432,6 +462,21 @@ protected:
     }
 
 private:
+    // The file the base class reads for \a name, as it finds it: a path
+    // of its own (qrc: none of ours), else in the search paths, else as it
+    // is (from the working folder).
+    QString fileOf(const QUrl& name) const
+    {
+        if (name.scheme() == QLatin1String("qrc")) return {};
+        const QString file = name.scheme().isEmpty() ? name.path() : name.toLocalFile();
+        if (file.isEmpty() || QFileInfo(file).isAbsolute()) return file;
+        for (const QString& path : searchPaths()) {
+            const QString candidate = path + QLatin1Char('/') + file;
+            if (QFileInfo(candidate).isReadable()) return candidate;
+        }
+        return file;
+    }
+
     struct Stamp {
         QDateTime modified, changed;
         qint64 size = -1;
@@ -1233,12 +1278,19 @@ void MarkdownDoc::followLink(const QUrl& url)
     if (url.scheme().isEmpty() && url.path().isEmpty() && url.hasFragment()) {
         const QString anchor = url.fragment();
         QTextDocument* doc = a_preview->document();
+        // (A heading's anchor met again is GitHub's with "-1", "-2", ... to it.)
+        QHash<QString, int> seen;
         for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
-            if (b.blockFormat().headingLevel() > 0 && qucs_s::markdown::anchorOf(b.text()) == anchor) {
+            if (b.blockFormat().headingLevel() <= 0) continue;
+            const QString own = qucs_s::markdown::anchorOf(b.text());
+            const int before = seen[own]++;
+            if ((before > 0 ? own + QLatin1Char('-') + QString::number(before) : own) == anchor) {
                 a_preview->verticalScrollBar()->setValue(int(doc->documentLayout()->blockBoundingRect(b).top()));
                 return;
             }
         }
+        // An anchor its HTML named (<a name="x">, id="x").
+        a_preview->scrollToAnchor(anchor);
         return;
     }
     // A web page or mail: the system's; a document Qucs-S opens, beside this
