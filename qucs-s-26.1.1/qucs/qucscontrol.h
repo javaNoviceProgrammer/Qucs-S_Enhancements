@@ -518,7 +518,7 @@ private:
     void jobRuns(quint64 number);
     void jobCancelled(quint64 caller, const QString& tool);
     void jobAnswered(quint64 number, const QJsonObject& result);
-    void endJob(quint64 number, const QJsonObject& result, bool wasStopped = false);
+    void endJob(quint64 number, const QJsonObject& result, bool wasStopped = false, const QString& why = {});
     void jobSimEnded(int simRunId, const QJsonObject& result);
     bool stopJob(quint64 number);
     QucsDoc* jobDocument(quint64 number);

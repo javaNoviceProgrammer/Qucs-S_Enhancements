@@ -250,6 +250,9 @@ public:
     /// The number of what is at work now: the job's, or the first that the
     /// geometry being built is for (0: nothing that was asked for).
     quint64 workNumber() const;
+    /// The first that the geometry being built is for, shown alone or not, of
+    /// those not stopped (0: none): whose build it is.
+    quint64 buildAskedBy() const;
     /// The geometry built to be shown as the model opened: its number, and who
     /// opened it (QucsDoc::editor()). 0: none.
     std::pair<quint64, quint64> opening() const { return a_opening; }
@@ -261,7 +264,8 @@ public:
     /// wait for it too (the geometry they were all built on).
     bool stopWork(quint64 number, bool forAll = false);
     /// Why \a number failed (empty: it did not, or has not ended): its own end,
-    /// whatever ended before it or since.
+    /// whatever ended before it or since. (An optimization none of whose solves
+    /// was done has failed, though it has a result that says so.)
     QString errorOf(quint64 number) const;
     /// The job at work, how far: "61 % - Vc = -9.5 V (point 21 of 34):
     /// Solving Stationary - collector at -9.31 V of -9.5 V (step 412,
@@ -455,8 +459,9 @@ private:
     void startJob(quint64 number, const QString& what, std::function<void(Job&)> work, std::function<void(Job&)> done);
     quint64 askFor(const std::function<void(quint64)>& work);
     void requestGeometryFor(quint64 number, bool work, std::function<void(bool)> then);
-    void workEnded(quint64 number);
+    void refuse(quint64 number, const QString& why);
     void keepEnd(quint64 number, const QString& error);
+    QString notBuilt() const;
     std::function<void(bool)> geometryAlone(quint64 number, std::function<void(bool)> then);
     void buildMeshAs(quint64 number);
     void computeAs(quint64 number, const QString& study);
@@ -525,7 +530,8 @@ private:
     std::vector<std::pair<quint64, std::function<void()>>> a_afterJob;
     quint64 a_works = 0;      // the last number given
     std::pair<quint64, quint64> a_opening{0, 0};
-    QMap<quint64, QString> a_ends;   // how each ended, by its number: its error, or none
+    std::vector<std::pair<quint64, QString>> a_ends;   // how each ended: its error, or none; the first to end first
+    std::vector<quint64> a_toBegin;   // the geometry they waited for built, not told yet
     bool a_buildWanted = false;
     QString a_stepWanted;
     bool a_stepWantedFocused = false;

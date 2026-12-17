@@ -101,7 +101,7 @@ Activity solveOf(const RF25Doc* rf)
     if (!a.busy) return a;
     a.listed = true;
     a.kind = QStringLiteral("solve");
-    a.what = rf->studyIsFullWave() ? Tracker::tr("full-wave sweep") : Tracker::tr("quasi-static solve");
+    a.what = rf->solvingFullWave() ? Tracker::tr("full-wave sweep") : Tracker::tr("quasi-static solve");
     int done = 0, of = 0;
     const QString count = rf->solveCount(&done, &of);
     a.percent = of > 0 && done > 0 ? std::clamp(100 * done / of, 0, 100) : -1;
@@ -296,7 +296,13 @@ bool Tracker::stopRun(QObject* document, bool itsJob)
     }
     // (A multiphysics model's: what the user asked for behind it goes on.)
     if (run != nullptr && itsJob && run->work != 0) {
-        if (auto* model = qobject_cast<MultiphysicsDoc*>(document)) return model->stopWork(run->work, true);
+        // (Taken out of what the geometry being built is for, it is stopped too.)
+        if (auto* model = qobject_cast<MultiphysicsDoc*>(document)) {
+            const bool there = model->worksOn(run->work);
+            model->stopWork(run->work, true);
+            pollSoon();
+            return there;
+        }
         if (auto* model3 = qobject_cast<Multiphysics3DDoc*>(document)) return model3->stopWork(run->work, true);
     }
     return stopActivity(dynamic_cast<QucsDoc*>(document));
@@ -473,6 +479,12 @@ void Tracker::askedBy(QObject* document, quint64 number, quint64 caller)
     while (askers.size() > 64) askers.erase(askers.begin());   // (the oldest: long over)
 }
 
+quint64 Tracker::askerOf(QObject* document, quint64 number) const
+{
+    const auto asked = a_askers.constFind(document);
+    return asked != a_askers.cend() ? asked->value(number) : 0;
+}
+
 // Its job's name: its document's, and what it runs there.
 QString Tracker::nameOf(const Run& run) const
 {
@@ -610,6 +622,14 @@ void Tracker::endModelRun(Run& run, QucsDoc* doc)
     end(run.document.data(), status, outcome, status == int(jobs::Status::Finished) ? 100 : -1);
 }
 
+// Whether \a run, listed, is the build of a 2D model's geometry that goes on,
+// with more asked of it.
+bool Tracker::buildGoesOn(const Run& run) const
+{
+    auto* model = qobject_cast<MultiphysicsDoc*>(run.document.data());
+    return model != nullptr && !run.job.isEmpty() && !run.claudes && run.work != 0 && !model->isBusy() && model->worksOn(run.work);
+}
+
 // Whether what \a run runs was asked to stop: it is coming to its end.
 bool Tracker::stopping(const Run& run) const
 {
@@ -707,7 +727,11 @@ void Tracker::pollNow()
         }
         // A multiphysics model's work over, and what was asked for behind it
         // begun in the same moment: another run.
-        if (run != nullptr && now.busy && now.work != run->work) {
+        // (But a geometry's build listed already - an edit's, the opened
+        //  model's -, and something asked of the same geometry since: that build
+        //  still, to its own end. It was listed as finished there and then, also
+        //  where the geometry failed.)
+        if (run != nullptr && now.busy && now.work != run->work && !buildGoesOn(*run)) {
             endModelRun(*run, doc);
             begin(doc, now);
             continue;
@@ -739,7 +763,7 @@ void Tracker::pollNow()
                 job.name = nameOf(*run);
                 job.percent = run->last.percent;
             });
-        if (run->job.isEmpty() && (now.listed || run->age.elapsed() >= kListedPast)) {
+        if (run->job.isEmpty() && (now.listed || run->age.elapsed() >= a_listedPast)) {
             list(*run);
             changedAny = true;
         }

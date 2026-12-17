@@ -259,6 +259,9 @@ public:
     /// full-wave one at its next frequency.
     void stopSolving();
     bool isSolving() const { return a_solveJob != nullptr || a_solveWhenPrepared; }
+    /// Whether the solve going on is a full-wave one - as it was asked for,
+    /// whatever the study says since.
+    bool solvingFullWave() const;
     /// How many solves stopSolving() has stopped: whether one that is over
     /// was stopped or ended. (Not one begun again at an edit.)
     quint64 stops() const { return a_stops; }

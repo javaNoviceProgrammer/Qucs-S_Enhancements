@@ -250,6 +250,7 @@ struct MultiphysicsDoc::Job {
     QString study;
     StudyRun run;
     QString error;
+    QString nothingFound;   // it came to its end for nothing (an optimization, none of its solves done): so it says
     QStringList warnings;
     std::function<void(Job&)> done;
     bool ended = false;   // its end handled (on the window's thread)
@@ -1063,21 +1064,32 @@ quint64 MultiphysicsDoc::askFor(const std::function<void(quint64)>& work)
     const quint64 number = ++a_works;
     emit workAsked(number);
     work(number);
-    workEnded(number);
     return number;
 }
 
-// Once something was begun, or refused, for \a number: no job of it, and none to
-// come, it ended there, for what was just said.
-void MultiphysicsDoc::workEnded(quint64 number)
+// Nothing begun for \a number, for \a why: that is how it ended, kept before
+// anybody is told - who waited for it, or behind it, reads its end at once.
+void MultiphysicsDoc::refuse(quint64 number, const QString& why)
 {
-    if (number != 0 && !worksOn(number) && !a_ends.contains(number)) keepEnd(number, a_lastError);
+    a_lastError = why;
+    keepEnd(number, why);
+    emit stateChanged();
 }
 
 void MultiphysicsDoc::keepEnd(quint64 number, const QString& error)
 {
-    a_ends.insert(number, error);
-    while (a_ends.size() > 64) a_ends.erase(a_ends.begin());   // (the oldest: long read)
+    if (number == 0) return;
+    std::erase_if(a_ends, [number](const auto& end) { return end.first == number; });
+    a_ends.emplace_back(number, error);
+    // (Those that ended first go, long read: not the lowest numbers - a long
+    //  solve's end went as it was kept, 64 edits' geometries made meanwhile.)
+    if (a_ends.size() > 64) a_ends.erase(a_ends.begin());
+}
+
+// Why the geometry asked for is not there.
+QString MultiphysicsDoc::notBuilt() const
+{
+    return a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError();
 }
 
 quint64 MultiphysicsDoc::askGeometry()
@@ -1100,7 +1112,7 @@ void MultiphysicsDoc::requestGeometry(std::function<void(bool)> then)
 std::function<void(bool)> MultiphysicsDoc::geometryAlone(quint64 number, std::function<void(bool)> then)
 {
     return [this, number, then = std::move(then)](bool built) {
-        keepEnd(number, built ? QString() : a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError());
+        keepEnd(number, built ? QString() : notBuilt());
         if (then) then(built);
     };
 }
@@ -1252,7 +1264,7 @@ void MultiphysicsDoc::jobFinished()
         say(job->error, true);
     }
     if (job->done) job->done(*job);
-    keepEnd(job->number, a_lastError);
+    keepEnd(job->number, a_lastError.isEmpty() ? job->nothingFound : a_lastError);
     // (The model's geometry changed while it worked: built now.)
     if (a_geometryStale && !a_build) a_geometryTimer->start();
     updateState();
@@ -1261,10 +1273,9 @@ void MultiphysicsDoc::jobFinished()
     // (What was asked for with it: begun once those waiting for it have read
     //  what it came to.)
     while (self && !a_closed && !a_job && !a_afterJob.empty()) {
-        const auto [number, next] = a_afterJob.front();
+        const std::function<void()> next = a_afterJob.front().second;
         a_afterJob.erase(a_afterJob.begin());
         next();
-        if (self) workEnded(number);
     }
 }
 
@@ -1405,9 +1416,16 @@ void MultiphysicsDoc::buildFinished()
     const std::vector<Awaiting> stopped(std::make_move_iterator(a_afterBuild.begin()), std::make_move_iterator(kept));
     a_afterBuild.erase(a_afterBuild.begin(), kept);
     const auto tell = [this](const std::vector<Awaiting>& those, bool built) {
+        // (The first told may begin its work, or say that it has none, and who
+        //  waits for the others looks at once: how each ended, where there is
+        //  no geometry; or that it is still to begin.)
         for (const Awaiting& a : those) {
+            if (built) a_toBegin.push_back(a.number);
+            else keepEnd(a.number, notBuilt());
+        }
+        for (const Awaiting& a : those) {
+            if (built) std::erase(a_toBegin, a.number);
             a.then(built);
-            workEnded(a.number);
         }
     };
     if (job->whole) {
@@ -1463,24 +1481,20 @@ void MultiphysicsDoc::buildMeshAs(quint64 number)
         say(tr("Meshing once the geometry is built…"));
         requestGeometryFor(number, true, [this, number](bool built) {
             if (built) return buildMeshAs(number);
-            a_lastError = a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError();
-            emit stateChanged();
+            refuse(number, notBuilt());
         });
         return;
     }
     if (a_geometryStale) {
         QString why;
         if (!buildGeometry(&why)) {
-            a_lastError = why;
-            emit stateChanged();
-            return;
+            return refuse(number, why);
         }
     }
     if (!a_geometry.ok()) {
-        a_lastError = tr("the geometry did not build");
-        say(a_lastError, true);
-        emit stateChanged();
-        return;
+        const QString why = tr("the geometry did not build");
+        say(why, true);
+        return refuse(number, why);
     }
     say(tr("Meshing…"));
     a_jobMeshes = true;
@@ -1531,10 +1545,9 @@ void MultiphysicsDoc::computeAs(quint64 number, const QString& study)
     }
     const QString tag = studyTag(study);
     if (tag.isEmpty()) {
-        a_lastError = tr("The model has no study: add one (the model's menu).");
-        say(a_lastError, true);
-        emit stateChanged();
-        return;
+        const QString why = tr("The model has no study: add one (the model's menu).");
+        say(why, true);
+        return refuse(number, why);
     }
     // (A process flow's geometry built first, in the background: computed
     // once it is.)
@@ -1544,24 +1557,20 @@ void MultiphysicsDoc::computeAs(quint64 number, const QString& study)
         say(tr("Computing %1 once the geometry is built…").arg(node ? node->name() : tag));
         requestGeometryFor(number, true, [this, number, study](bool built) {
             if (built) return computeAs(number, study);
-            a_lastError = a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError();
-            emit stateChanged();
+            refuse(number, notBuilt());
         });
         return;
     }
     if (a_geometryStale || (!a_geometry.ok() && !slowGeometry(a_model))) {
         QString why;
         if (!buildGeometry(&why)) {
-            a_lastError = why;
-            emit stateChanged();
-            return;
+            return refuse(number, why);
         }
     }
     if (!a_geometry.ok()) {
-        a_lastError = geometryError();
-        say(tr("The geometry stopped at %1").arg(a_lastError), true);
-        emit stateChanged();
-        return;
+        const QString why = geometryError();
+        say(tr("The geometry stopped at %1").arg(why), true);
+        return refuse(number, why);
     }
     const Node* node = a_model.find(tag);
     say(tr("Computing %1…").arg(node ? node->name() : tag));
@@ -1649,16 +1658,14 @@ void MultiphysicsDoc::optimizeAs(quint64 number, const QString& tag)
     }
     const Node* found = optimizationNode(a_model, tag);
     if (!found) {
-        a_lastError = tag.isEmpty() ? tr("The model has no optimization: add one (the menu of its Optimization node).") : tr("There is no optimization %1.").arg(tag);
-        say(a_lastError, true);
-        emit stateChanged();
-        return;
+        const QString none = tag.isEmpty() ? tr("The model has no optimization: add one (the menu of its Optimization node).") : tr("There is no optimization %1.").arg(tag);
+        say(none, true);
+        return refuse(number, none);
     }
     const QString opt = found->tag;
     // What cannot be run, said at once: no geometry built, no job.
     QString why;
     if (!optimizationPlan(a_model, *found, *parameters(), &why)) {
-        a_lastError = why;
         say(why, true);
         OptimizationResult failed;
         failed.error = why;
@@ -1667,8 +1674,7 @@ void MultiphysicsDoc::optimizeAs(quint64 number, const QString& tag)
         a_optimizationPage->showResult(found->name(), failed, false);
         a_pageShows = QJsonObject();
         showOptimizationPage();
-        emit stateChanged();
-        return;
+        return refuse(number, why);
     }
     // (A process flow's geometry built first, in the background.)
     if (a_geometryStale && (slowGeometry(a_model) || a_build)) {
@@ -1676,8 +1682,7 @@ void MultiphysicsDoc::optimizeAs(quint64 number, const QString& tag)
         say(tr("Running %1 once the geometry is built…").arg(found->name()));
         requestGeometryFor(number, true, [this, number, opt](bool built) {
             if (built) return optimizeAs(number, opt);
-            a_lastError = a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError();
-            emit stateChanged();
+            refuse(number, notBuilt());
         });
         return;
     }
@@ -1730,6 +1735,8 @@ void MultiphysicsDoc::optimizeAs(quint64 number, const QString& tag)
             editNode(opt, [&result](Node& n) { n.props.insert(QStringLiteral("result"), result.toJson()); }, tr("Optimization Result"));
             QucsDoc::setEditor(editor);
         }
+        // (A result like any other, but of no solve: in the list of jobs it failed.)
+        if (result.status == qucs_s::optimization::statusWord(qucs_s::optimization::SearchStatus::NoSolve)) job.nothingFound = tr("%1: %2").arg(name, result.summary);
         say(tr("%1: %2").arg(name, result.summary));
         for (const QString& note : result.notes) say(note);
         // (What is said of the best values, each in a line.)
@@ -1869,11 +1876,9 @@ void MultiphysicsDoc::convergeAs(quint64 number, const QString& tag, const QJson
         QString why;
         node = runModel.add(runModel.root.tag, made, -1, &why);
         if (!node) {
-            a_lastError = why;
             a_convergenceError = why;
             say(why, true);
-            emit stateChanged();
-            return;
+            return refuse(number, why);
         }
         made = *node;
     } else if (const Node* found = convergenceNode(runModel, tag)) {
@@ -1881,12 +1886,10 @@ void MultiphysicsDoc::convergeAs(quint64 number, const QString& tag, const QJson
         for (auto it = settings.begin(); it != settings.end(); ++it) node->props.insert(it.key(), it.value());
     }
     if (!node) {
-        a_lastError = tag.isEmpty() ? tr("The model has no mesh convergence check: add one (the menu of its Mesh Convergence node).")
-                                    : tr("There is no mesh convergence check %1.").arg(tag);
-        a_convergenceError = a_lastError;
-        say(a_lastError, true);
-        emit stateChanged();
-        return;
+        a_convergenceError = tag.isEmpty() ? tr("The model has no mesh convergence check: add one (the menu of its Mesh Convergence node).")
+                                           : tr("There is no mesh convergence check %1.").arg(tag);
+        say(a_convergenceError, true);
+        return refuse(number, a_convergenceError);
     }
     const QString check = node->tag;
     const QString name = node->name();
@@ -1894,7 +1897,6 @@ void MultiphysicsDoc::convergeAs(quint64 number, const QString& tag, const QJson
     // What cannot be run, said at once: no job.
     QString why;
     if (!convergencePlan(runModel, *node, *parameters(), &why)) {
-        a_lastError = why;
         a_convergenceError = why;
         say(why, true);
         if (!create) {
@@ -1906,8 +1908,7 @@ void MultiphysicsDoc::convergeAs(quint64 number, const QString& tag, const QJson
             a_convergenceShows = QJsonObject();
             showConvergencePage();
         }
-        emit stateChanged();
-        return;
+        return refuse(number, why);
     }
     // (A process flow's geometry built first, in the background.)
     if (a_geometryStale && (slowGeometry(a_model) || a_build)) {
@@ -1915,9 +1916,8 @@ void MultiphysicsDoc::convergeAs(quint64 number, const QString& tag, const QJson
         say(tr("Running %1 once the geometry is built…").arg(name));
         requestGeometryFor(number, true, [this, number, tag, settings, create](bool built) {
             if (built) return convergeAs(number, tag, settings, create);
-            a_lastError = a_geometryStale ? tr("the geometry was not built: cancelled") : geometryError();
-            a_convergenceError = a_lastError;
-            emit stateChanged();
+            a_convergenceError = notBuilt();
+            refuse(number, a_convergenceError);
         });
         return;
     }
@@ -2353,8 +2353,16 @@ bool MultiphysicsDoc::worksOn(quint64 number) const
 {
     if (number == 0) return false;
     return (a_job && a_job->number == number)
+           || std::find(a_toBegin.cbegin(), a_toBegin.cend(), number) != a_toBegin.cend()
            || std::any_of(a_afterBuild.cbegin(), a_afterBuild.cend(), [number](const Awaiting& a) { return a.number == number; })
            || std::any_of(a_afterJob.cbegin(), a_afterJob.cend(), [number](const auto& a) { return a.first == number; });
+}
+
+quint64 MultiphysicsDoc::buildAskedBy() const
+{
+    if (!a_build) return 0;
+    const auto first = std::find_if(a_afterBuild.cbegin(), a_afterBuild.cend(), [](const Awaiting& a) { return !a.stopped; });
+    return first != a_afterBuild.cend() ? first->number : 0;
 }
 
 quint64 MultiphysicsDoc::workNumber() const
@@ -2373,7 +2381,8 @@ void MultiphysicsDoc::whenWorkEnds(quint64 number, int ms, std::function<void(bo
 
 QString MultiphysicsDoc::errorOf(quint64 number) const
 {
-    return a_ends.value(number);
+    const auto end = std::find_if(a_ends.cbegin(), a_ends.cend(), [number](const auto& e) { return e.first == number; });
+    return end != a_ends.cend() ? end->second : QString();
 }
 
 bool MultiphysicsDoc::stopWork(quint64 number, bool forAll)

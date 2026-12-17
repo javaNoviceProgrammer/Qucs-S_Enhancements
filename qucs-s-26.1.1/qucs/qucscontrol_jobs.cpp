@@ -658,6 +658,10 @@ void QucsControl::jobAnswered(quint64 number, const QJsonObject& result)
         //  has nothing, or what it had then. One whose work was done before the
         //  stop reached it ended well.)
         if (stopsOf(doc) != it->stopsBefore && (failed || isCutShort(jsonOfResult(result)))) return endJob(number, result, true);
+        // (An optimization over: as the run itself says, not its answer alone, as
+        //  an RF 2.5D model's below.)
+        if (auto* model = dynamic_cast<MultiphysicsDoc*>(doc); model != nullptr && !failed && it->tool == QLatin1String("fem_optimize"))
+            return endJob(number, result, false, model->errorOf(it->work));
     } else if (auto* rf = runsAnalysis(it->tool, it->arguments) ? dynamic_cast<RF25Doc*>(jobDocument(number)) : nullptr; rf != nullptr) {
         if (jsonOfResult(result).value(QLatin1String("running")).toBool() && rf->isAnalysing()) {
             it->followsDocument = true;
@@ -677,7 +681,8 @@ void QucsControl::jobAnswered(quint64 number, const QJsonObject& result)
     endJob(number, result);
 }
 
-void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStopped)
+// (\a why: it failed, whatever its answer is.)
+void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStopped, const QString& why)
 {
     Jobs& all = jobsOfCalls();
     const auto it = all.all.find(number);
@@ -687,9 +692,9 @@ void QucsControl::endJob(quint64 number, const QJsonObject& result, bool wasStop
     all.all.erase(it);
     if (id.isEmpty()) return;   // (over in a moment: no job)
     const QJsonObject o = jsonOfResult(result);
-    const bool failed = result.value(QLatin1String("isError")).toBool()
+    const bool failed = !why.isEmpty() || result.value(QLatin1String("isError")).toBool()
                         || (tool == QLatin1String("simulate") && o.contains(QLatin1String("succeeded")) && !o.value(QLatin1String("succeeded")).toBool());
-    const QString outcome = outcomeOf(result);
+    const QString outcome = why.isEmpty() ? outcomeOf(result) : jobs::oneLine(why, 400);
     const bool stopped = wasStopped || o.value(QLatin1String("stopped")).toBool();
     // (A batch asked to stop: its last call says whether it was stopped there.)
     const bool within = tool == QLatin1String("batch") && lastWasStopped(result);
