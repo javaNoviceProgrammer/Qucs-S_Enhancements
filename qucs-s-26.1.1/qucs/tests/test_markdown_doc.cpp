@@ -2062,6 +2062,90 @@ private slots:
         QFile::remove(big);
     }
 
+    // A document's images are 2^22 pixels high in all at most, the tallest
+    // made lower (and narrower, their proportions kept), and each - a
+    // missing one too - as wide as its room, however big their authors made
+    // them: Qt lays a document out in fixed point and stops at 2^23 pixels
+    // (an image of 1e8 by 1e8 - a missing one - made its size negative;
+    // one of 2^24 left all that followed it not laid out). A missing one
+    // an author sized within them is left at that size; one fitted
+    // narrower is at its own again when there is room.
+    void hugeImageSizesHaveABound()
+    {
+        const auto fitted = [](QTextDocument& doc, const QString& md, qreal width) {
+            qucs_s::markdown::render(&doc, md, QFont(), {});
+            QImage tiny(1, 1, QImage::Format_ARGB32);
+            tiny.fill(Qt::red);
+            doc.addResource(QTextDocument::ImageResource, QUrl("tiny.png"), tiny);
+            qucs_s::markdown::fitImages(&doc, width);
+            doc.setTextWidth(width);
+        };
+        const auto imagesOf = [](QTextDocument& doc) {
+            QList<QTextImageFormat> out;
+            for (QTextBlock b = doc.begin(); b.isValid(); b = b.next())
+                for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it)
+                    if (it.fragment().charFormat().isImageFormat()) out << it.fragment().charFormat().toImageFormat();
+            return out;
+        };
+        // Each block laid out below the one before it, with a height.
+        const auto laidOut = [](QTextDocument& doc) {
+            qreal bottom = -1;
+            for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
+                const QRectF r = doc.documentLayout()->blockBoundingRect(b);
+                if (r.height() <= 0 || r.top() < bottom - 0.5) return QStringLiteral("\"%1\" at %2 (+%3), after %4").arg(b.text()).arg(r.top()).arg(r.height()).arg(bottom);
+                bottom = r.bottom();
+            }
+            return QString();
+        };
+        constexpr qreal budget = 1 << 22;
+        for (const char* img : {"<img src=\"nope.png\" width=\"100000000\" height=\"100000000\">", "<img src=\"nope.png\" width=\"10\" height=\"100000000\">",
+                                "<img src=\"nope.png\" height=\"1000000000000\">", "<img src=\"tiny.png\" width=\"10\" height=\"100000000\">",
+                                "<img src=\"tiny.png\" height=\"100000000\">", "<img src=\"nope.png\" width=\"10\" height=\"8388608\">"}) {
+            QTextDocument doc;
+            fitted(doc, QString::fromLatin1(img) + "\n\nAfter.\n\nLast.\n", 800);
+            const QSizeF size = doc.size();
+            QVERIFY2(size.width() > 0 && size.height() > 0 && size.height() < budget + 200, qPrintable(QStringLiteral("%1: %2x%3").arg(img).arg(size.width()).arg(size.height())));
+            const QTextImageFormat f = imagesOf(doc).value(0);
+            QVERIFY2(f.width() <= 800 && f.height() <= budget, img);
+            const QString wrong = laidOut(doc);
+            QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("%1: %2").arg(img, wrong)));
+        }
+        // Ten of them, each in a paragraph of its own: all within the budget,
+        // all that follows them laid out; a small one beside them as it is.
+        {
+            QString md = "<img src=\"tiny.png\" width=\"100\" height=\"100\">\n\n";
+            for (int i = 0; i < 10; ++i) md += QStringLiteral("<img src=\"nope.png\" width=\"10\" height=\"100000000\">\n\nBetween %1.\n\n").arg(i);
+            QTextDocument doc;
+            fitted(doc, md, 800);
+            QVERIFY2(doc.size().height() < budget + 2000, qPrintable(QString::number(doc.size().height())));
+            const QString wrong = laidOut(doc);
+            QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
+            const QList<QTextImageFormat> all = imagesOf(doc);
+            QCOMPARE(all.size(), 11);
+            QCOMPARE(all.first().width(), 100.0);
+            QCOMPARE(all.first().height(), 100.0);
+            for (int i = 1; i < 11; ++i) QVERIFY(std::abs(all[i].height() - all[1].height()) < 0.01);   // (to one height)
+        }
+        // A found one made lower: narrower in proportion.
+        {
+            QTextDocument doc;
+            fitted(doc, "<img src=\"tiny.png\" width=\"500\" height=\"100000000\">\n", 800);
+            const QTextImageFormat f = imagesOf(doc).value(0);
+            QVERIFY2(std::abs(f.width() / f.height() - 500 / 1e8) < 1e-9, qPrintable(QStringLiteral("%1x%2").arg(f.width()).arg(f.height())));
+        }
+        // Sized within them: as its author sized it.
+        QTextDocument doc;
+        fitted(doc, "<img src=\"nope.png\" width=\"300\">\n", 800);
+        QCOMPARE(imagesOf(doc).value(0).width(), 300.0);
+        QVERIFY(!imagesOf(doc).value(0).hasProperty(QTextFormat::ImageHeight));
+        // Narrower, then wider again.
+        fitted(doc, "<img src=\"nope.png\" width=\"2000\" height=\"1000\">\n", 800);
+        QCOMPARE(imagesOf(doc).value(0).width(), 792.0);   // (the room: the document's margins, 4 a side, off)
+        qucs_s::markdown::fitImages(&doc, 5000);
+        QCOMPARE(imagesOf(doc).value(0).width(), 2000.0);
+        QCOMPARE(imagesOf(doc).value(0).height(), 1000.0);
+    }
+
     // A character of the private use area (an icon font's), written or as
     // a numeric reference, stays where it is, the math where its formulas
     // are: they were taken for the marks the math stands in for while the

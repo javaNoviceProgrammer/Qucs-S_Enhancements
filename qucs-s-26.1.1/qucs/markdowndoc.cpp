@@ -55,6 +55,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace qucs_s::markdown {
@@ -299,6 +300,30 @@ constexpr int kOwnWidth = QTextFormat::UserProperty + 0x4D44;
 constexpr int kOwnHeight = kOwnWidth + 1;
 constexpr int kAuthorWidth = kOwnWidth + 2;
 constexpr int kAuthorHeight = kOwnWidth + 3;   // (with its width: kept where the image is at that width)
+// The most a document's images are high in all, however high their
+// authors made them. Qt lays a document out in fixed point, and stops at
+// 2^23 pixels: past it, nothing that follows is laid out (an image of
+// 1e8, or a missing one an author gave that size, made the document's
+// size negative; one capped at 2^24 left the rest at its top, unseen). Half
+// of it: the text has the rest. A thin picture fitted is millions high.
+constexpr qreal kImageBudget = 1 << 22;
+
+// The height the tallest of \a heights are cut to so that all of them are
+// \a budget high at most: none, infinity, if they are already.
+qreal levelFor(std::vector<qreal> heights, qreal budget)
+{
+    double all = 0;
+    for (const qreal h : heights) all += h;
+    if (all <= budget) return std::numeric_limits<qreal>::infinity();
+    std::sort(heights.begin(), heights.end());
+    double below = 0;   // the lower ones', whole
+    for (size_t k = 0; k < heights.size(); ++k) {
+        const double rest = double(heights.size() - k);
+        if (below + rest * heights[k] > budget) return std::max(1.0, (budget - below) / rest);
+        below += heights[k];
+    }
+    return std::numeric_limits<qreal>::infinity();
+}
 
 QSizeF ownSize(QTextDocument* document, const QString& name)
 {
@@ -537,17 +562,36 @@ bool fitImages(QTextDocument* document, qreal width)
                 for (int k = 0; k < f.length(); ++k) images.push_back({f.position() + k, f.charFormat().toImageFormat(), room});
         }
     }
-    bool changed = false;
-    QTextCursor c(document);
-    // (One edit, laid out once at its end: each image's size set, its block
-    // was laid out again - a hundred images in one long block, 10 s to open,
-    // the window frozen.)
-    c.beginEditBlock();
-    for (Image& im : images) {
+    // Each one's size within its room: put on its format, or (a missing one
+    // its author sized within it, or not at all) left as it is - Qt's.
+    struct Size {
+        qreal w = 0, h = 0;
+        bool put = false;
+    };
+    std::vector<Size> sizes(images.size());
+    for (size_t i = 0; i < images.size(); ++i) {
+        Image& im = images[i];
         QTextImageFormat& f = im.format;
         if (!f.hasProperty(kOwnWidth)) {
             const QSizeF own = ownSize(document, f.name());
-            if (own.isEmpty()) continue;   // (not found: drawn as Qt draws a missing one)
+            if (own.isEmpty()) {
+                // Not found: drawn as Qt draws a missing one, at the size its
+                // author gave (one side alone: a square, as Qt's icon is) -
+                // within the room, its proportions kept.
+                if (!f.hasProperty(kAuthorWidth)) {
+                    const qreal gw = f.hasProperty(QTextFormat::ImageWidth) ? f.width() : 0;
+                    const qreal gh = f.hasProperty(QTextFormat::ImageHeight) ? f.height() : 0;
+                    f.setProperty(kAuthorWidth, gw > 0 ? gw : gh);
+                    f.setProperty(kAuthorHeight, gh > 0 ? gh : gw);
+                }
+                const qreal aw = f.doubleProperty(kAuthorWidth), ah = f.doubleProperty(kAuthorHeight);
+                if (aw <= 0 || ah <= 0) continue;   // (none given: Qt's icon at its size)
+                const qreal k = std::min(1.0, std::max(1.0, std::floor(im.room)) / aw);
+                // (As given, a side of it alone: Qt's.)
+                sizes[i] = {std::max(1.0, aw * k), std::max(1.0, ah * k),
+                            k < 1.0 || (f.hasProperty(QTextFormat::ImageWidth) && f.hasProperty(QTextFormat::ImageHeight))};
+                continue;
+            }
             // (A size its author gave: the width the most; a height alone
             // its width in proportion.)
             qreal given = f.hasProperty(QTextFormat::ImageWidth) ? f.width() : 0;
@@ -564,11 +608,38 @@ bool fitImages(QTextDocument* document, qreal width)
         // thumbnail's whole pixels, not its own size's proportion to a
         // hundredth of one, which drew it otherwise once it had been narrower.)
         const qreal h = w == wanted && f.doubleProperty(kAuthorHeight) > 0 ? f.doubleProperty(kAuthorHeight) : w * ownHeight / ownWidth;
-        if (f.hasProperty(QTextFormat::ImageWidth) && std::abs(f.width() - w) < 0.5 && std::abs(f.height() - h) < 0.5) continue;
-        f.setWidth(w);
-        f.setHeight(h);
-        c.setPosition(im.position);
-        c.setPosition(im.position + 1, QTextCursor::KeepAnchor);
+        sizes[i] = {w, h, true};
+    }
+    // All within kImageBudget high: the tallest lower, to one height, and
+    // narrower, their proportions kept. (Each counted, a table's beside
+    // each other too: a little less than the budget then.)
+    std::vector<qreal> heights;
+    heights.reserve(sizes.size());
+    for (const Size& z : sizes)
+        if (z.h > 0) heights.push_back(std::min(z.h, std::numeric_limits<qreal>::max()));   // (not a NaN; infinity the most)
+    const qreal level = levelFor(std::move(heights), kImageBudget);
+    bool changed = false;
+    QTextCursor c(document);
+    // (One edit, laid out once at its end: each image's size set, its block
+    // was laid out again - a hundred images in one long block, 10 s to open,
+    // the window frozen.)
+    c.beginEditBlock();
+    for (size_t i = 0; i < images.size(); ++i) {
+        Size z = sizes[i];
+        if (z.h > level) {
+            z.w = std::max(1.0, z.w * (level / z.h));
+            z.h = level;
+            z.put = true;
+        }
+        if (!z.put) continue;
+        QTextImageFormat& f = images[i].format;
+        if (f.hasProperty(QTextFormat::ImageWidth) && f.hasProperty(QTextFormat::ImageHeight) && std::abs(f.width() - z.w) < 0.5
+            && std::abs(f.height() - z.h) < 0.5)
+            continue;
+        f.setWidth(z.w);
+        f.setHeight(z.h);
+        c.setPosition(images[i].position);
+        c.setPosition(images[i].position + 1, QTextCursor::KeepAnchor);
         c.setCharFormat(f);
         changed = true;
     }
