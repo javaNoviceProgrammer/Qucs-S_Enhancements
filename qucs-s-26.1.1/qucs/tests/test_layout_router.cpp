@@ -1280,6 +1280,79 @@ private slots:
         }
     }
 
+    void aLineMakesItsPadsArmWideByTheWiderRule()
+    {
+        // Two rules on M1: from 8 µm on it asks 6, from 16 µm on 10. Net a's
+        // pad a square and an arm 12 µm high, wide alone by the first only;
+        // a's 6 µm line along the arm's top, over it by 1 µm, makes it 17 µm
+        // high: wide by the second. Net b's way of one bend, under the arm to
+        // a pad past its end, is 7 µm from it, as near as the first lets it;
+        // b goes lower, the second's 10 µm from it.
+        QJsonObject o = techJson(2, 2, 0.5);
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.WS1"}, {"type", "wide_spacing"}, {"layer", "M1"}, {"width", 8}, {"min", 6}},
+                                     QJsonObject{{"name", "M1.WS2"}, {"type", "wide_spacing"}, {"layer", "M1"}, {"width", 16}, {"min", 10}}});
+        Problem p = problemOf(tech(o));
+        p.tech.metals.resize(1);
+        p.tech.vias.clear();
+        p.metal.append({rect(p, 0, 0, 28, 28), 0});
+        p.metal.append({rect(p, 28, 10, 60, 22), 0});
+        pad(p, 0, 100, 24, 6);
+        p.nets = {net("a", at(p, 20, 24, 0), at(p, 100, 24, 0), 1)};
+        pad(p, 0, 40, -30, 2);
+        pad(p, 0, 75, 2, 2);
+        p.nets.append(net("b", at(p, 40, -30, 0), at(p, 75, 2, 0)));
+        KeepOut k;
+        k.name = "below";
+        k.outline = rect(p, 42, -40, 80, -8);
+        k.letThrough = KeepOut::LetThrough::None;
+        p.keepOuts.append(k);
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 2);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        double nearest = 1e9;
+        const QVector<QVector<Poly>> fresh = newMetal(p, r.nets[1], 1);
+        for (const Poly& q : fresh[0]) nearest = std::min(nearest, p.um(polyDistance(q, p.metal[1].outline)));
+        QVERIFY2(nearest >= 10 - 1e-6, qPrintable(QString::number(nearest)));
+    }
+
+    void anArmIsWideWithALineOnTheShapeOverIt()
+    {
+        // The rule from 8 µm on asks 6. Net a's pad two shapes: a square with
+        // a flange 1.5 µm high along its side, and under the flange an arm
+        // 5 µm high. a's 6 µm line on the flange, clear of the arm, makes the
+        // three 12 µm high: the arm is wide, and b's line 3 µm under it too
+        // near. Without the line, it is clear.
+        QJsonObject o = techJson(2, 2, 0.5);
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.WS"}, {"type", "wide_spacing"}, {"layer", "M1"}, {"width", 8}, {"min", 6}}});
+        for (const bool line : {true, false}) {
+            Problem p = problemOf(tech(o));
+            p.tech.metals.resize(1);
+            p.tech.vias.clear();
+            Poly flanged{{0, 0}, {p.units(30), 0}, {p.units(30), p.units(15)}, {p.units(60), p.units(15)}, {p.units(60), p.units(16.5)}, {p.units(30), p.units(16.5)},
+                         {p.units(30), p.units(28)}, {0, p.units(28)}};
+            orient(&flanged);
+            p.metal.append({flanged, 0});
+            p.metal.append({rect(p, 30, 10, 60, 15), 0});
+            pad(p, 0, 100, 19.5, 6);
+            p.nets = {net("a", at(p, 20, 19.5, 0), at(p, 100, 19.5, 0), 1)};
+            pad(p, 0, 40, 6, 2);
+            pad(p, 0, 58, 6, 2);
+            p.nets.append(net("b", at(p, 40, 6, 0), at(p, 58, 6, 0)));
+            Router router(p);
+            QVERIFY(router.prepare());
+            Result r;
+            NetResult a, b;
+            a.status = b.status = NetResult::Status::Routed;
+            if (line) a.runs = {Run{0, {p.units(20), p.units(19.5)}, {p.units(100), p.units(19.5)}, p.units(6)}};
+            b.runs = {Run{0, {p.units(40), p.units(6)}, {p.units(58), p.units(6)}, p.units(2)}};
+            r.nets = {a, b};
+            bool found = false;
+            for (const Finding& f : verify(router.problem(), r).findings) found = found || (f.net == QLatin1String("b") && f.rule == QLatin1String("M1.WS") && f.measured == 3.0);
+            QCOMPARE(found, line);
+        }
+    }
+
     void aNarrowArmOfWideMetalIsNotWide()
     {
         // The rule from 8 µm on asks 6. Metal of no net: a square 28 µm
@@ -1380,10 +1453,12 @@ private slots:
         // apart; its room, carried along the straight part's top past its
         // end, reached through the 45° part, and the fill left a triangle of
         // 1.08 µm on its far side, under the line's width. Only the slot's
-        // side is filled. Every way round.
+        // side is filled. Every way round; and with metal of no net 4.03 µm
+        // from where the triangle was, under the spacing, which the room so
+        // cut keeps clear of.
         QJsonObject o = diagonalJson({"M1"}, 4.1, 4.1, 0.5);
         o.insert("spacing", QJsonObject{{"same_layer", 4.1}, {"to_metal", 4.1}, {"to_terminal", 4.1}, {"notch", 12.3}});
-        for (int turned = 0; turned < 8; ++turned) {
+        for (int turned = 0; turned < 16; ++turned) {
             Problem p = problemOf(tech(o));
             p.tech.vias.clear();
             p.tech.metals.resize(1);
@@ -1398,6 +1473,11 @@ private slots:
                 octagon.push_back(pt(x, y));
             orient(&octagon);
             p.metal.append({octagon, 0});
+            if (turned & 8) {
+                Poly other{pt(3.11, -25.95), pt(5.11, -25.95), pt(5.11, -23.95), pt(3.11, -23.95)};
+                orient(&other);
+                p.metal.append({other, 0});
+            }
             Terminal a = at(p, 0, 0), b = at(p, 0, 0);
             a.at = pt(0, 0);
             b.at = pt(173.64, -24);
@@ -1455,6 +1535,68 @@ private slots:
         QVERIFY(std::any_of(r.nets[0].fills.begin(), r.nets[0].fills.end(), [&](const auto& f) { return inside(f.second, corner); }));
         const Pt under{p.units(44), p.units(185)};
         QVERIFY(std::any_of(r.nets[0].fills.begin(), r.nets[0].fills.end(), [&](const auto& f) { return inside(f.second, under); }));
+    }
+
+    void aRoomCutAlongA45EdgeLeavesNoStep()
+    {
+        // A 4.983 µm line from an octagonal pad, down at 45° and back, past
+        // two more pads; the notch 14.24 µm. The first slot's room reaches
+        // past a 45° part of the line into open field, a sliver cut off it;
+        // cut along that 45° edge it rounded a unit outside it, and the next
+        // fill, along it, left a step of a unit in the metal - a notch of no
+        // width. No step under 10 units is new where the fills join.
+        QJsonObject o = diagonalJson({"M1"}, 10, 10, 0.5);
+        o.insert("classes", QJsonArray{QJsonObject{{"name", "signal"}, {"width", 4.983}}});
+        o.insert("spacing", QJsonObject{{"same_layer", 2}, {"to_metal", 2}, {"to_terminal", 2}, {"notch", 14.24}});
+        Problem p = problemOf(tech(o));
+        p.unit = 0.001;
+        for (const std::vector<Coord>& c : {std::vector<Coord>{-3324, -5585, 1808, -5585, 5083, -2310, 5083, 2822, 1808, 6097, -3324, 6097, -6599, 2822, -6599, -2310},
+                                            std::vector<Coord>{6500, -38983, 8894, -38983, 11938, -35939, 11938, -33545, 8894, -30501, 6500, -30501, 3456, -33545, 3456, -35939},
+                                            std::vector<Coord>{-5126, -7236, -1486, -7236, 568, -5182, 568, -1542, -1486, 512, -5126, 512, -7180, -1542, -7180, -5182}}) {
+            Poly q;
+            for (std::size_t i = 0; i < c.size(); i += 2) q.push_back({c[i], c[i + 1]});
+            orient(&q);
+            p.metal.append({q, 0});
+        }
+        Net n;
+        n.name = QStringLiteral("n");
+        for (const Pt& at : {Pt{-758, 256}, Pt{7697, -34742}, Pt{-3306, -3362}, Pt{7207, -35387}}) {
+            Terminal t;
+            t.at = at;
+            t.mode = Terminal::Mode::Exact;
+            n.terminals.append(t);
+        }
+        p.nets = {n};
+        p.orient();
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        const std::vector<Pt> path{{0, 0}, {0, -4692}, {18542, -23234}, {-1979, -43755}, {-8344, -37390}, {-6341, -35387}, {7207, -35387}};
+        for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+            Run r{0, path[i], path[i + 1], 4983, 1459};
+            r.capA = i == 0, r.capB = i + 2 == path.size();
+            x.runs.append(r);
+        }
+        Result r;
+        r.nets = {x};
+        std::vector<Poly> before;
+        for (const Shape& s : p.metal) before.push_back(s.outline);
+        for (const Run& run : x.runs)
+            for (const Poly& q : run.outlines()) before.push_back(q);
+        const auto steps = [](const std::vector<Poly>& metal) {
+            std::set<std::array<Coord, 4>> out;
+            for (const Poly& q : shrunkUnion(metal, 0))
+                for (std::size_t i = 0; i < q.size(); ++i) {
+                    const Pt &a = q[i], &b = q[(i + 1) % q.size()];
+                    if (std::max(std::abs(a.x - b.x), std::abs(a.y - b.y)) < 10) out.insert({std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y)});
+                }
+            return out;
+        };
+        const auto had = steps(before);
+        fillNotches(p, &r);
+        QVERIFY(!r.nets[0].fills.isEmpty());
+        std::vector<Poly> after = before;
+        for (const auto& [l, q] : r.nets[0].fills) after.push_back(q);
+        for (const auto& s : steps(after)) QVERIFY2(had.count(s), qPrintable(QStringLiteral("a step at (%1, %2)-(%3, %4)").arg(s[0]).arg(s[1]).arg(s[2]).arg(s[3])));
     }
 
     void aWedgesFillIsItsTip()
