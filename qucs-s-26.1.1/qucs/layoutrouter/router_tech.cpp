@@ -112,6 +112,40 @@ bool length(const QJsonObject& o, const char* key, double* out, QString* error, 
     return true;
 }
 
+// A class's 'width' or 'spacing': a length on every metal, or an object of
+// lengths by metal name - into \a byMetal (a metal left out: 0), its least
+// length above 0 into \a out.
+bool lengthByMetal(const Technology& t, const QJsonObject& o, const char* key, double* out, QVector<double>* byMetal, QString* error,
+                   const QString& where, bool required, bool positive)
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    if (!v.isObject()) return length(o, key, out, error, where, required, positive);
+    const QJsonObject m = v.toObject();
+    if (m.isEmpty()) {
+        *error = QStringLiteral("%1: '%2' names a metal at least, {\"%3\": ...}").arg(where, QLatin1String(key), t.metals.value(0).name);
+        return false;
+    }
+    byMetal->fill(0, int(t.metals.size()));
+    double least = 0;
+    for (auto it = m.begin(); it != m.end(); ++it) {
+        const int metal = t.metalIndex(it.key());
+        if (metal < 0) {
+            *error = QStringLiteral("%1: '%2' names %3, which is no metal of the technology").arg(where, QLatin1String(key), it.key());
+            return false;
+        }
+        const double x = it.value().toDouble(-1);
+        if (!it.value().isDouble() || !std::isfinite(x) || x < 0 || x > MostMicrometres || (positive && x <= 0)) {
+            *error = QStringLiteral("%1: '%2' on %3 is a length in µm, %4").arg(where, QLatin1String(key), it.key(),
+                                                                              positive ? QStringLiteral("more than 0") : QStringLiteral("0 or more"));
+            return false;
+        }
+        (*byMetal)[metal] = x;
+        if (x > 0 && (least <= 0 || x < least)) least = x;
+    }
+    *out = least;
+    return true;
+}
+
 bool name(const QJsonObject& o, QString* out, QString* error, const QString& where)
 {
     const QJsonValue v = o.value(QLatin1String("name"));
@@ -187,6 +221,10 @@ QVector<int> viasNamed(const Technology& t, const QJsonValue& v)
 //  area      a metal's least area of a net's metal: landings grown to it,
 //            in whole steps of two grids
 //  notch     a metal's own notch rule
+//  wide_spacing
+//            a metal's least distance to any other metal on it next to
+//            metal 'width' wide or wider (a line, a landing, a pad), the
+//            larger of it and the spacing rule
 bool readRules(const QJsonValue& v, Technology* t, QString* error)
 {
     const int planes = int(t->metals.size());
@@ -194,6 +232,7 @@ bool readRules(const QJsonValue& v, Technology* t, QString* error)
     t->minWidth.fill(0, planes);
     t->minArea.fill(0, planes);
     t->metalNotch.fill(0, planes);
+    t->wideSpacing.fill({}, planes);
     if (v.isUndefined()) return true;
     if (!v.isArray() || v.toArray().size() > 1000) {
         *error = QStringLiteral("The technology: 'rules' is a list of design rules (1000 at most)");
@@ -206,7 +245,7 @@ bool readRules(const QJsonValue& v, Technology* t, QString* error)
             return false;
         }
         const QJsonObject r = rv.toObject();
-        if (!onlyKeys(r, {"name", "type", "layer", "min", "to", "of", "by", "comment"}, where, error)) return false;
+        if (!onlyKeys(r, {"name", "type", "layer", "min", "to", "of", "by", "width", "comment"}, where, error)) return false;
         DesignRule rule;
         rule.type = r.value(QLatin1String("type")).toString();
         rule.layer = r.value(QLatin1String("layer")).toVariant().toString();
@@ -216,7 +255,7 @@ bool readRules(const QJsonValue& v, Technology* t, QString* error)
                 *error = QStringLiteral("Two rules are named %1: a finding names the rule it breaks").arg(rule.name);
                 return false;
             }
-        static const QStringList types{"width", "spacing", "exclusion", "inclusion", "enclosure", "area", "notch"};
+        static const QStringList types{"width", "spacing", "wide_spacing", "exclusion", "inclusion", "enclosure", "area", "notch"};
         if (!types.contains(rule.type)) {
             *error = QStringLiteral("%1: 'type' is one of %2").arg(rule.name, types.join(QStringLiteral(", ")));
             return false;
@@ -264,7 +303,20 @@ bool readRules(const QJsonValue& v, Technology* t, QString* error)
             }
             return true;
         };
-        if (rule.type == QLatin1String("width") || rule.type == QLatin1String("area") || rule.type == QLatin1String("notch")) {
+        if (r.contains(QLatin1String("width")) && rule.type != QLatin1String("wide_spacing")) {
+            *error = QStringLiteral("%1: a %2 rule takes no 'width'").arg(rule.name, rule.type);
+            return false;
+        }
+        if (rule.type == QLatin1String("wide_spacing")) {
+            const QJsonValue from = r.value(QLatin1String("width"));
+            if (!onlyFor({}) || !needMetal()) return false;
+            if (!from.isDouble() || !std::isfinite(from.toDouble()) || from.toDouble() <= 0 || from.toDouble() > 1e12) {
+                *error = QStringLiteral("%1: a wide_spacing rule's 'width' is a positive number: from what width of metal on 'min' applies (µm)").arg(rule.name);
+                return false;
+            }
+            rule.width = from.toDouble();
+            t->wideSpacing[metal].append({rule.width, rule.min});
+        } else if (rule.type == QLatin1String("width") || rule.type == QLatin1String("area") || rule.type == QLatin1String("notch")) {
             if (!onlyFor({}) || !needMetal()) return false;
             double& slot = rule.type == QLatin1String("width") ? t->minWidth[metal] : (rule.type == QLatin1String("area") ? t->minArea[metal] : t->metalNotch[metal]);
             slot = std::max(slot, rule.min);
@@ -454,10 +506,16 @@ Technology readTechnology(const QJsonObject& o, QString* error)
         NetClass k;
         if (!name(c, &k.name, &e, where)) return fail(e);
         if (t.classIndex(k.name) >= 0) return fail(QStringLiteral("Two classes are named %1").arg(k.name));
-        if (!length(c, "width", &k.width, &e, k.name, true, true)) return fail(e);
+        if (!lengthByMetal(t, c, "width", &k.width, &k.widths, &e, k.name, true, true)) return fail(e);
         k.spacing = t.sameLayer;
-        if (!length(c, "spacing", &k.spacing, &e, k.name, false, false)) return fail(e);
-        if (k.width < t.grid / 1000) return fail(k.name + QStringLiteral(": its width is too small for the grid"));
+        if (!lengthByMetal(t, c, "spacing", &k.spacing, &k.spacings, &e, k.name, false, false)) return fail(e);
+        // (a metal left out of the spacings: the technology's spacing there)
+        for (int l = 0; l < k.spacings.size(); ++l)
+            if (!c.value(QLatin1String("spacing")).toObject().contains(t.metals.at(l).name)) k.spacings[l] = t.sameLayer;
+        if (k.widths.isEmpty() && k.width < t.grid / 1000) return fail(k.name + QStringLiteral(": its width is too small for the grid"));
+        for (int l = 0; l < k.widths.size(); ++l)
+            if (k.widths.at(l) > 0 && k.widths.at(l) < t.grid / 1000)
+                return fail(QStringLiteral("%1: its width on %2 is too small for the grid").arg(k.name, t.metals.at(l).name));
         if (!readViaChoiceOf(t, c.value(QLatin1String("vias")), &k.vias, k.name, &e)) return fail(e);
         t.classes.append(k);
     }
@@ -498,6 +556,17 @@ Technology readTechnology(const QJsonObject& o, QString* error)
     }
 
     if (!readRules(o.value(QLatin1String("rules")), &t, &e)) return fail(e);
+    // A width given for a metal under its width rule is a mistake, not a
+    // way to keep the class off it (a metal left out does that).
+    for (const NetClass& k : std::as_const(t.classes))
+        for (int l = 0; l < k.widths.size(); ++l)
+            if (k.widths.at(l) > 0 && l < t.minWidth.size() && k.widths.at(l) < t.minWidth.at(l) - 1e-9) {
+                QString rule;
+                for (const DesignRule& d : std::as_const(t.rules))
+                    if (d.type == QLatin1String("width") && d.layer == t.metals.at(l).name && d.min >= t.minWidth.at(l) - 1e-9) rule = d.name;
+                return fail(QStringLiteral("%1: its width on %2 (%3 µm) is under the width rule %4 (%5 µm)")
+                                .arg(k.name, t.metals.at(l).name, QString::number(k.widths.at(l)), rule, QString::number(t.minWidth.at(l))));
+            }
 
     if (o.contains(QLatin1String("costs"))) {
         if (!o.value(QLatin1String("costs")).isObject()) return fail(QStringLiteral("The technology: 'costs' is an object"));
@@ -580,7 +649,14 @@ QJsonObject technologyJson(const Technology& t)
                                 {"size", v.size}, {"cuts", QJsonArray{v.cols, v.rows}}, {"cut_spacing", v.cutSpacing},
                                 {"landing_lower", v.landingLower}, {"landing_upper", v.landingUpper}, {"spacing", v.spacing}});
     for (const NetClass& c : t.classes) {
-        QJsonObject o{{"name", c.name}, {"width", c.width}, {"spacing", c.spacing}};
+        const auto byMetal = [&](double one, const QVector<double>& each) {
+            if (each.isEmpty()) return QJsonValue(one);
+            QJsonObject m;
+            for (int l = 0; l < each.size() && l < t.metals.size(); ++l)
+                if (each.at(l) > 0 || &each == &c.spacings) m.insert(t.metals.at(l).name, each.at(l));
+            return QJsonValue(m);
+        };
+        QJsonObject o{{"name", c.name}, {"width", byMetal(c.width, c.widths)}, {"spacing", byMetal(c.spacing, c.spacings)}};
         QJsonArray own;
         for (int v : c.vias)
             if (v >= 0) own.append(t.vias.at(v).name);
@@ -590,6 +666,7 @@ QJsonObject technologyJson(const Technology& t)
     QJsonArray rules;
     for (const DesignRule& r : t.rules) {
         QJsonObject o{{"name", r.name}, {"type", r.type}, {"layer", r.layer}, {"min", r.min}};
+        if (r.width > 0) o.insert(QStringLiteral("width"), r.width);
         if (!r.other.isEmpty()) o.insert(r.type == QLatin1String("inclusion") ? QStringLiteral("of") : (r.type == QLatin1String("enclosure") ? QStringLiteral("by") : QStringLiteral("to")), r.other);
         rules.append(o);
     }

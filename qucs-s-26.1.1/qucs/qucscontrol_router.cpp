@@ -131,7 +131,9 @@ QJsonObject formatReference()
         {"vias", "[{name, layer, between [lower, upper metal], size (a cut's side), cuts [columns, rows] (1 x 1), cut_spacing (inside an array), "
                  "enclosure | landing | landing_lower + landing_upper, spacing (via to via)}]: one at least between each pair of neighbouring metals; "
                  "several between a pair (a 2 x 2 array for power, one cut for signals; names unique, 64 at most) - the first listed is the pair's default"},
-        {"classes", "[{name, width, spacing (to another net's line; the larger of the two classes'), vias [names: the class's own via between those metals]}], 1 to 32"},
+        {"classes", "[{name, width, spacing (to another net's line; the larger of the two classes'), vias [names: the class's own via between those metals]}], 1 to 32; "
+                    "width and spacing a number (every metal) or an object by metal, {\"M1\": 10, \"M2\": 20}: a metal left out of the widths the class only lands on, "
+                    "one left out of the spacings has same_layer"},
         {"default_class", "a class's name (the first)"},
         {"spacing", "{same_layer, to_metal (metal of no net, and a net's metal that is not its terminal's shape), to_terminal (the shape another net's terminal is on), "
                     "notch (narrower slots against a net's own metal filled, else found; same_layer when not given, 0 for none)}"},
@@ -144,7 +146,8 @@ QJsonObject formatReference()
                   "with 'to' a layer: as exclusion), exclusion (a metal, 'to' a layer: kept that far from its shapes), "
                   "inclusion (a metal, 'of' a layer: lines stay inside its shapes by min; a net's own metal is never in the way), "
                   "enclosure (a via, 'by' a metal it joins: its cuts inside that metal by min - the landing grown), "
-                  "area (a metal, µm²: each piece of a net's metal at least this - landings grown to it, in whole steps of two grids), notch (a metal: its own notch rule)"},
+                  "area (a metal, µm²: each piece of a net's metal at least this - landings grown to it, in whole steps of two grids), notch (a metal: its own notch rule), "
+                  "wide_spacing (a metal, with 'width': next to metal that wide or wider - a line, a landing, a pad - all metal keeps min; several make a table)"},
         {"costs", "{bend 2 (a 90° turn), via 10, wrong_way 2, bend45 (a 45° turn; bend / 4), diagonal 1 (times a diagonal step's √2; 0.71 at least)} in lattice steps"},
         {"min_diagonal", "µm: the shortest 45° run (one grid step's); a shorter one is drawn as a staircase of x and y steps"},
         {"area", "{margin µm round the terminals (100), or box [x0, y0, x1, y1]}"},
@@ -540,7 +543,42 @@ void QucsControl::routeSetup(const QJsonObject& args, const Done& done)
             if (m.diagonals) ways << QStringLiteral("45°");
             metals.append(QStringLiteral("%1 %2%3").arg(m.name, m.layer.text(), ways.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(ways.join(QStringLiteral(", ")))));
         }
-        for (const NetClass& c : t.classes) classes.append(QStringLiteral("%1 %2 µm, %3 µm apart").arg(c.name).arg(c.width).arg(std::max(c.spacing, t.sameLayer)));
+        QStringList classNotes;
+        for (int k = 0; k < t.classes.size(); ++k) {
+            const NetClass& c = t.classes.at(k);
+            if (c.widths.isEmpty() && c.spacings.isEmpty()) {
+                classes.append(QStringLiteral("%1 %2 µm, %3 µm apart").arg(c.name).arg(c.width).arg(std::max(c.spacing, t.sameLayer)));
+                continue;
+            }
+            // By metal: one spacing for all when they agree.
+            QStringList widths, spacings;
+            for (int l = 0; l < t.metals.size(); ++l) {
+                if (t.widthOn(k, l) <= 0) continue;
+                widths << QStringLiteral("%1 %2 µm").arg(t.metals.at(l).name).arg(t.widthOn(k, l));
+                spacings << QString::number(std::max(t.classSpacingOn(k, l), t.sameLayer));
+            }
+            QStringList apart = spacings;
+            apart.removeDuplicates();
+            if (apart.size() <= 1) {
+                classes.append(QStringLiteral("%1 %2, %3 µm apart").arg(c.name, widths.join(QStringLiteral(", ")), apart.value(0)));
+            } else {
+                QStringList each;
+                for (int i = 0; i < widths.size(); ++i) each << QStringLiteral("%1, %2 µm apart").arg(widths.at(i), spacings.at(i));
+                classes.append(QStringLiteral("%1 %2").arg(c.name, each.join(QStringLiteral("; "))));
+            }
+            // A via of its wider than its line: the landing is wider there.
+            for (int pair = 0; pair + 1 < t.metals.size(); ++pair) {
+                const int v = t.viaFor(k, {}, pair);
+                if (v < 0) continue;
+                for (int l : {pair, pair + 1})
+                    if (t.widthOn(k, l) > 0 && t.landing(v, l, t.widthOn(k, l)) > t.widthOn(k, l) + 1e-9)
+                        classNotes << QStringLiteral("%1's via %2 lands wider than its line on %3: %4 µm for %5 µm")
+                                          .arg(c.name, t.vias.at(v).name, t.metals.at(l).name)
+                                          .arg(t.landing(v, l, t.widthOn(k, l)))
+                                          .arg(t.widthOn(k, l));
+            }
+        }
+        if (!classNotes.isEmpty()) o.insert(QStringLiteral("class notes"), QJsonArray::fromStringList(classNotes));
         o.insert(QStringLiteral("metals"), metals);
         o.insert(QStringLiteral("classes"), classes);
         o.insert(QStringLiteral("spacing"), QStringLiteral("line to line %1 µm; to metal of no net, or of a net that is not the line's own, %2 µm; to the shape "
@@ -749,7 +787,16 @@ QJsonObject QucsControl::routeReport(const QJsonObject& args)
             for (const Pt& q : poly) pts.append(pointJson(p, q));
             fills.append(QJsonObject{{"metal", p.tech.metals.at(metal).name}, {"outline", pts}});
         }
-        QJsonObject o{{"net", name}, {"status", statusName(x.status)}, {"width µm", p.tech.classes.at(p.nets.at(n).netClass).width},
+        // (a width by metal: an object, and each run's)
+        const int cls = p.nets.at(n).netClass;
+        QJsonValue width = p.tech.classes.at(cls).width;
+        if (!p.tech.classes.at(cls).widths.isEmpty()) {
+            QJsonObject each;
+            for (int l = 0; l < p.tech.metals.size(); ++l)
+                if (p.tech.widthOn(cls, l) > 0) each.insert(p.tech.metals.at(l).name, p.tech.widthOn(cls, l));
+            width = each;
+        }
+        QJsonObject o{{"net", name}, {"status", statusName(x.status)}, {"width µm", width},
                       {"runs (metal, x0, y0, x1, y1)", runs}, {"vias (via, x, y)", vias}, {"length µm", um3(p.um(x.length))}};
         if (p.tech.anyDiagonals()) {
             // Each run's heading, in the order of 'runs', and the turns.
@@ -764,6 +811,14 @@ QJsonObject QucsControl::routeReport(const QJsonObject& args)
             o.insert(QStringLiteral("bends at 90°"), bends.second);
         }
         if (!fills.isEmpty()) o.insert(QStringLiteral("notch fills"), fills);
+        if (!p.tech.classes.at(cls).widths.isEmpty()) {
+            QJsonArray widths;   // (in the order of 'runs')
+            for (const Run& run : x.runs) {
+                if (widths.size() >= most) break;
+                widths.append(um3(p.um(run.width)));
+            }
+            o.insert(QStringLiteral("run widths µm"), widths);
+        }
         if (!x.reason.isEmpty()) o.insert(QStringLiteral("reason"), x.reason);
         if (x.hasWhere) o.insert(QStringLiteral("where"), pointJson(p, x.where));
         QJsonArray findings;

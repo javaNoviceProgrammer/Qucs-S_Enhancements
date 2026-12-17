@@ -29,6 +29,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -73,11 +74,16 @@ struct Via {
     double spacing = 0;         ///< via to via (array to array), µm (0: not checked)
 };
 
-/// A kind of line: its width, and how far it keeps from other lines.
+/// A kind of line: its width, and how far it keeps from other lines - the
+/// same on every metal, or each metal its own.
 struct NetClass {
     QString name;
-    double width = 0;           ///< µm
+    double width = 0;           ///< µm: the one width, or the narrowest of widths
     double spacing = 0;         ///< to another net's line on its metal, µm (the pair: the larger)
+    /// By metal (Technology::metals' index), when the technology gives an
+    /// object: a width of 0 keeps the class off that metal but for landings.
+    /// Empty: 'width' and 'spacing' on every metal.
+    QVector<double> widths, spacings;
     /// Its via between each pair of neighbouring metals (Technology::vias'
     /// index), by the pair's lower metal; -1: the pair's default.
     QVector<int> vias;
@@ -93,6 +99,7 @@ struct DesignRule {
     QString layer;              ///< the metal or via it is of, by name
     QString other;              ///< exclusion's 'to', inclusion's 'of', enclosure's 'by'
     double min = 0;             ///< µm, or µm² for area
+    double width = 0;           ///< wide_spacing: from what width of metal on, µm
 };
 
 /// Lines on a metal must lie inside a layer's shapes, by 'min' at least.
@@ -144,6 +151,8 @@ struct Technology {
     /// 'notch'), the regions lines must keep inside.
     QVector<DesignRule> rules;
     QVector<double> metalSpacing, minWidth, minArea, metalNotch;
+    /// By metal: the wide_spacing rules there, (width, spacing) in µm.
+    QVector<QVector<QPair<double, double>>> wideSpacing;
     QVector<InclusionRule> inclusions;
     double bendCost = 2;        ///< in lattice steps: a 90° turn
     double viaCost = 10;
@@ -187,8 +196,43 @@ struct Technology {
         if (metal < metalNotch.size() && metalNotch.at(metal) > 0) return metalNotch.at(metal);
         return std::max(notch, metal < metalSpacing.size() ? metalSpacing.at(metal) : 0.0);
     }
-    /// Whether a line of class \a cls may run on \a metal (the metal's least width).
-    bool classOn(int cls, int metal) const { return metal >= minWidth.size() || classes.at(cls).width >= minWidth.at(metal) - 1e-9; }
+    /// The width of class \a cls's lines on \a metal, µm; 0 where its widths
+    /// leave the metal out.
+    double widthOn(int cls, int metal) const
+    {
+        const NetClass& k = classes.at(cls);
+        return metal >= 0 && metal < k.widths.size() ? k.widths.at(metal) : k.width;
+    }
+    /// The width its landings and tails take on \a metal: its width there,
+    /// or where it does not run there, its narrowest. µm.
+    double lineOn(int cls, int metal) const
+    {
+        const double w = widthOn(cls, metal);
+        return w > 0 ? w : classes.at(cls).width;
+    }
+    /// Its spacing to other nets' lines on \a metal, µm.
+    double classSpacingOn(int cls, int metal) const
+    {
+        const NetClass& k = classes.at(cls);
+        return metal >= 0 && metal < k.spacings.size() ? k.spacings.at(metal) : k.spacing;
+    }
+    /// Whether a line of class \a cls may run on \a metal (the metal's least
+    /// width, and the class's widths).
+    bool classOn(int cls, int metal) const
+    {
+        const double w = widthOn(cls, metal);
+        return w > 0 && (metal >= minWidth.size() || w >= minWidth.at(metal) - 1e-9);
+    }
+    /// The spacing the wide_spacing rules ask on \a metal next to metal
+    /// \a width wide (µm); 0: none.
+    double wideSpacingOn(int metal, double width) const
+    {
+        double s = 0;
+        if (metal >= 0 && metal < wideSpacing.size())
+            for (const auto& [from, spacing] : wideSpacing.at(metal))
+                if (width >= from - 1e-9) s = std::max(s, spacing);
+        return s;
+    }
 };
 
 /// Reads a technology, refusing a key it does not know by name. Empty
