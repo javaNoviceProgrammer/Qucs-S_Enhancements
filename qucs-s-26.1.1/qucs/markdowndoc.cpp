@@ -159,16 +159,41 @@ void render(QTextDocument* document, const QString& markdown, const QFont& font,
     // The math out of the way of the Markdown: a mark for each formula.
     // Display math on lines of its own is a paragraph of its own.
     QList<qucs_s::math::Span> spans = qucs_s::math::findMath(markdown);
-    // The marks: characters of the private use area the text has none of.
-    // (An icon font's glyphs are there: one the text had was taken for a
-    // formula's mark - the formula typeset in its place, the icon in the
-    // formula's.)
+    // The marks: characters of the private use area the text has none of,
+    // written or as a numeric reference (&#xE000;, &#57344;: the import
+    // reads them as the character). (An icon font's glyphs are there: one
+    // the text had was taken for a formula's mark - the formula typeset in
+    // its place, the icon in the formula's.)
     std::vector<char16_t> marks;
     std::vector<int> formulaOf(kMathMarkEnd - kMathMark, -1);   // by mark
     if (!spans.isEmpty()) {
         std::vector<bool> used(kMathMarkEnd - kMathMark, false);
-        for (const QChar c : markdown)
-            if (c.unicode() >= kMathMark && c.unicode() < kMathMarkEnd) used[c.unicode() - kMathMark] = true;
+        const auto use = [&used](char32_t c) {
+            if (c >= kMathMark && c < kMathMarkEnd) used[c - kMathMark] = true;
+        };
+        const qsizetype n = markdown.size();
+        for (qsizetype i = 0; i < n; ++i) {
+            const char16_t c = markdown.at(i).unicode();
+            use(c);
+            if (c != u'&' || i + 2 >= n || markdown.at(i + 1) != QLatin1Char('#')) continue;
+            // (Its digits alone: a few more than a reference has, no ';' asked
+            // for - one taken for a reference only leaves a mark unused.)
+            const bool hex = markdown.at(i + 2) == QLatin1Char('x') || markdown.at(i + 2) == QLatin1Char('X');
+            const auto digit = [hex](char16_t u) {
+                if (u >= u'0' && u <= u'9') return int(u - u'0');
+                if (hex && u >= u'a' && u <= u'f') return int(u - u'a') + 10;
+                if (hex && u >= u'A' && u <= u'F') return int(u - u'A') + 10;
+                return -1;
+            };
+            char32_t value = 0;
+            int digits = 0;
+            for (qsizetype k = i + (hex ? 3 : 2); k < n && digits < 8; ++k, ++digits) {
+                const int d = digit(markdown.at(k).unicode());
+                if (d < 0) break;
+                value = value * (hex ? 16 : 10) + char32_t(d);
+            }
+            if (digits > 0) use(value);
+        }
         for (char16_t c = kMathMark; c < kMathMarkEnd && qsizetype(marks.size()) < std::min(spans.size(), kMostMath); ++c)
             if (!used[c - kMathMark]) {
                 formulaOf[c - kMathMark] = int(marks.size());
