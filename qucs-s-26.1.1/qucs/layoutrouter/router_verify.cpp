@@ -554,6 +554,44 @@ std::vector<Slot> slotsIn(const NetMetal& metal, Coord notch)
         });
         return across;
     };
+    // The shortest way from a-b across to c-d that no metal blocks: looked for
+    // between the places where metal begins and ends to stand between the two,
+    // a few units aside from those and from the ends of both. Right at them a
+    // way along a fill's own edge is open, as long as the rule but for
+    // rounding. Untold where a-b is too short to step aside on, as an edge
+    // nearly square to the other is: a way off it runs beside it.
+    constexpr double Aside = 5, Untold = -1;
+    const auto leastOpen = [&](QPointF a, QPointF b, QPointF c, QPointF d, std::size_t i, std::size_t j) {
+        const QPointF ab = b - a, cd = d - c;
+        const double len = lengthOf(ab), along = QPointF::dotProduct(ab, cd);
+        const double step = Aside * len * lengthOf(cd) / std::abs(along);   // (so far along a-b is Aside to the side of a way)
+        if (len < 2 * step) return Untold;
+        const QPointF c1 = c + cd * (Aside / lengthOf(cd)), d1 = d - cd * (Aside / lengthOf(cd));
+        double best = std::numeric_limits<double>::max();
+        std::vector<double> at{0, len};
+        const auto whole = [](QPointF p) { return Pt{Coord(std::llround(p.x())), Coord(std::llround(p.y()))}; };
+        index.query(boundsOf({whole(a), whole(b), whole(c), whole(d)}).grown(2), [&](int k) {
+            if (std::size_t(k) == i || std::size_t(k) == j) return true;
+            for (const Pt& end : {sides[std::size_t(k)].a, sides[std::size_t(k)].b}) {
+                const double s = QPointF::dotProduct(pointOf(end) - a, cd) / along * len;
+                if (s > 0 && s < len) at.push_back(s);
+            }
+            return true;
+        });
+        std::sort(at.begin(), at.end());
+        // (a way of a few units is too short to tell)
+        const auto look = [&](double s) {
+            const QPointF p = a + ab * (s / len), q = nearestOn(p, c1, d1);
+            const double way = lengthOf(q - p);
+            if (way > 2 * Aside && way < best && !blocked(p, q, i, j)) best = way;
+        };
+        for (std::size_t k = 0; k + 1 < at.size(); ++k) {
+            const double from = at[k], to = at[k + 1], mid = (from + to) / 2;
+            if (to - from < 2 * step) continue;
+            for (double s : {from + step, mid, to - step}) look(s);
+        }
+        return best;
+    };
     for (std::size_t i = 0; i < sides.size(); ++i)
         index.query(bounds[i].grown(notch), [&](int other) {
             const std::size_t j = std::size_t(other);
@@ -578,12 +616,19 @@ std::vector<Slot> slotsIn(const NetMetal& metal, Coord notch)
             if (least >= limit) return true;
             const auto [ea, eb] = nearPart(e0, e1, f0, f1, onE, limit);
             const auto [fa, fb] = nearPart(f0, f1, e0, e1, onF, limit);
-            bool free = !blocked(onE, onF, i, j);
-            for (int k = 0; !free && k <= 4; ++k) {
-                const QPointF p = ea + (eb - ea) * (k / 4.0), q = fa + (fb - fa) * (k / 4.0);
-                free = !blocked(p, nearestOn(p, fa, fb), i, j) || !blocked(nearestOn(q, ea, eb), q, i, j);
+            // A fill may stand in the nearest way, or that may run along the
+            // fill's edge: a slot is what has a way open beside it too, and
+            // that is then its distance.
+            const bool nearest = least <= 2 || !blocked(onE, onF, i, j);
+            const bool tell = std::min(lengthOf(eb - ea), lengthOf(fb - fa)) > 4 * Aside;
+            const double there = tell ? leastOpen(ea, eb, fa, fb, i, j) : Untold, back = tell ? leastOpen(fa, fb, ea, eb, i, j) : Untold;
+            if (there == Untold && back == Untold) {
+                if (!nearest) return true;
+            } else {
+                const double open = there == Untold ? back : back == Untold ? there : std::min(there, back);
+                if (open >= limit + (nearest && least > 2 ? Aside : -Aside)) return true;
+                if (!nearest || (least <= 2 && open > 8 * Aside)) least = open;
             }
-            if (!free) return true;
             std::vector<Pt> round;
             for (const QPointF& p : {ea, eb, fa, fb}) round.push_back({Coord(std::llround(p.x())), Coord(std::llround(p.y()))});
             out.push_back({e, f, least, convexRound(round)});

@@ -819,6 +819,68 @@ private slots:
         QVERIFY(openNotches(p, r).isEmpty() && !r.nets[0].fills.isEmpty());
     }
 
+    void aLineBesideATurnedPadIsFilledToTheRule()
+    {
+        // A pad turned by an angle that is no multiple of 45°: a fill's corner
+        // on its side is rounded off it, and the side stays whole. The way
+        // along the fill's own edge, as long as the rule but for rounding, was
+        // then taken for one through a slot left open, which nothing filled.
+        Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 1)));
+        p.nets = {net("n", at(p, 0, 0), at(p, 200, 0, 0, Terminal::Mode::Exact))};
+        const auto pt = [&](double x, double y) { return Pt{p.units(x), p.units(y)}; };
+        int filled = 0;
+        for (int angle = 3; angle < 90; angle += 7)
+            for (int y = -20; y <= 20; y += 5) {
+                const QByteArray which = "angle " + QByteArray::number(angle) + " y " + QByteArray::number(y);
+                const double c = std::cos(angle * std::numbers::pi / 180), s = std::sin(angle * std::numbers::pi / 180);
+                Poly turned;
+                for (const QPointF& v : {QPointF(-40, -28), QPointF(40, -28), QPointF(40, 28), QPointF(-40, 28)}) turned.push_back(pt(v.x() * c - v.y() * s, v.x() * s + v.y() * c));
+                p.metal = {{turned, 0}};
+                NetResult x;
+                x.status = NetResult::Status::Routed;
+                x.runs = {Run{0, pt(0, y), pt(200, y), p.units(10)}};
+                Result r;
+                r.nets = {x};
+                const bool open = !openNotches(p, r).isEmpty();
+                fillNotches(p, &r);
+                filled += open;
+                QVERIFY2(open == !r.nets[0].fills.isEmpty(), which.constData());
+                QVERIFY2(openNotches(p, r).isEmpty(), which.constData());
+                const QString near = nearItself(p, r, {0});
+                QVERIFY2(near.isEmpty(), qPrintable(which + ": " + near));
+            }
+        QVERIFY2(filled > 90, qPrintable(QString::number(filled)));   // (of 117)
+    }
+
+    void aSlotsDistanceIsThatOfItsOpenWay()
+    {
+        // A line along y and a pad's side that leans off it, filled from the
+        // tip to where they are 6 µm apart: that is what is told. Where the
+        // fill's corner was rounded off the pad's side, the distance from the
+        // line across the fill was.
+        Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 10, 1)));
+        const auto pt = [&](double x, double y) { return Pt{p.units(x), p.units(y)}; };
+        p.nets = {net("n", at(p, 30, -10), at(p, -5, 100, 0, Terminal::Mode::Exact))};
+        for (int angle = 11; angle < 62; ++angle) {
+            const double rise = std::tan(angle * std::numbers::pi / 180);
+            p.metal = {{{pt(0, -20), pt(60, -20), pt(60, 60 * rise), pt(0, 0)}, 0}};
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, pt(-5, -20), pt(-5, 100), p.units(10)}};
+            x.fills = {{0, {pt(0, 0), pt(6, 6 * rise), pt(0, 6 * rise)}}};
+            Result r;
+            r.nets = {x};
+            QStringList told;
+            bool right = true;
+            for (const Finding& f : verify(p, r).findings)
+                if (f.kind == QLatin1String("notch")) {
+                    told << QString::number(f.measured);
+                    right = right && std::abs(f.measured - 6) < 0.05;
+                }
+            QVERIFY2(right && told.size() == 1, qPrintable(QStringLiteral("at %1°: %2").arg(angle).arg(told.join(", "))));
+        }
+    }
+
     void aLineOffARoundPadsMiddleIsFilledToTheRule()
     {
         // The opening under it, against the pad's round side, is of 75°:
@@ -1062,13 +1124,13 @@ private slots:
 
     void noNetsMetalIsNearerToItselfThanTheRule()
     {
-        // Twelve nets on two metals between squares, octagons and rounds,
-        // the lines at 45° or not, the octagons' corners cut on any
-        // nanometre: routed (all but one or two between rounds, and those
-        // said to be) and clean, and nothing found by two checks that know
-        // nothing of the router's.
+        // Twelve nets on two metals between squares, octagons, rounds and
+        // rectangles turned by any angle, the lines at 45° or not, the
+        // octagons' corners cut on any nanometre: routed (all but one or two,
+        // and those said to be) and clean, and nothing found by two checks
+        // that know nothing of the router's.
         int routed = 0;
-        for (int kind = 0; kind < 3; ++kind)
+        for (int kind = 0; kind < 4; ++kind)
             for (int seed : {1, 2, 4, 7, 11, 12, 18, 22}) {
                 const QString which = QStringLiteral("kind %1 seed %2").arg(kind).arg(seed);
                 QRandomGenerator g(quint32(seed * 3 + kind) + 5000);
@@ -1092,6 +1154,11 @@ private slots:
                         for (int k = 0; k < 40; ++k)
                             q.push_back({cx + Coord(std::llround(double(h) * std::cos(std::numbers::pi * (k + 0.5) / 20))), cy + Coord(std::llround(double(h) * std::sin(std::numbers::pi * (k + 0.5) / 20)))});
                     }
+                    if (kind == 3) {
+                        const double turn = g.generateDouble() * 2 * std::numbers::pi, dx = double(h) * std::cos(turn), dy = double(h) * std::sin(turn);
+                        q.clear();
+                        for (const auto& [a, b] : {std::pair{-1.0, -0.7}, {1.0, -0.7}, {1.0, 0.7}, {-1.0, 0.7}}) q.push_back({cx + Coord(std::llround(a * dx - b * dy)), cy + Coord(std::llround(a * dy + b * dx))});
+                    }
                     p.metal.append({q, i % 2});
                     owner << i / 2;
                 }
@@ -1103,12 +1170,12 @@ private slots:
                 QVERIFY2(int(v.findings.size()) == 12 - r.routed(), qPrintable(QStringLiteral("%1: %2 routed, %3").arg(which).arg(r.routed()).arg(describe(v))));
                 const QString found = nearItself(p, r, owner);
                 QVERIFY2(found.isEmpty(), qPrintable(which + ": " + found));
-                // (beside a round pad's sides, at any angle, a nanometre's
+                // (beside a pad's sides at any angle, a nanometre's
                 // rounding may be a point of no width)
                 const QString sharp = kind < 2 ? turnsTooFar(p, r, owner) : QString();
                 QVERIFY2(sharp.isEmpty(), qPrintable(which + ": " + sharp));
             }
-        QVERIFY2(routed >= 3 * 8 * 12 - 2, qPrintable(QString::number(routed)));
+        QVERIFY2(routed >= 4 * 8 * 12 - 2, qPrintable(QString::number(routed)));
     }
 
     void viasAreArraysOfCuts()
