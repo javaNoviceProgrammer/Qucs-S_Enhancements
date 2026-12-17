@@ -75,6 +75,14 @@ QVector<QVector<Poly>> newMetal(const Problem& problem, const NetResult& route, 
 /// The union of \a polys shrunk by \a by (units): what an inclusion rule
 /// leaves lines (holes wound the other way round, as boxesOf takes them).
 std::vector<Poly> shrunkUnion(const std::vector<Poly>& polys, Coord by);
+/// For each of \a boxes, the widest of \a widths (units) that \a metal, joined,
+/// is as wide as over some of the box - opened by it, edges offset in by half
+/// of it and out again - where a wide_spacing rule from that width measures
+/// from; 0: none.
+std::vector<Coord> wideOver(const std::vector<Poly>& metal, const std::vector<Box>& boxes, const std::vector<Coord>& widths);
+/// The parts of \a keep, less \a less, over which \a metal, joined, is \a from
+/// units wide (opened by it, as wideOver).
+std::vector<Poly> widePartsOf(const std::vector<Poly>& metal, Coord from, const std::vector<Poly>& keep, const std::vector<Poly>& less);
 /// \a area less shrunkUnion(in, by).
 std::vector<Poly> outsideOf(const Box& area, const std::vector<Poly>& in, Coord by);
 

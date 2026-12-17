@@ -162,6 +162,8 @@ struct MetalMap {
     std::vector<int> root;                     // piece
     std::vector<int> owner;                    // by piece: the net, or -1
     std::vector<int> padOf;                    // by shape: the net whose terminal is on it, or -1
+    std::vector<int> joinedOf;                 // by shape: its shapes joined on its metal, in joined
+    std::vector<std::vector<int>> joined;
 };
 
 MetalMap readMetal(const Problem& p)
@@ -236,6 +238,16 @@ MetalMap readMetal(const Problem& p)
                 if (m.root[std::size_t(s)] == m.root[std::size_t(under.front())]) m.padOf[std::size_t(s)] = n;
             }
         }
+    std::map<std::pair<int, int>, int> group;   // (piece, metal)
+    m.joinedOf.assign(std::size_t(ns), -1);
+    for (int s = 0; s < ns; ++s) {
+        const int l = p.metal.at(s).layer;
+        if (l < 0 || l >= planes) continue;
+        const auto [it, added] = group.emplace(std::pair{m.root[std::size_t(s)], l}, int(m.joined.size()));
+        if (added) m.joined.emplace_back();
+        m.joined[std::size_t(it->second)].push_back(s);
+        m.joinedOf[std::size_t(s)] = it->second;
+    }
     return m;
 }
 
@@ -243,6 +255,7 @@ int ownerOf(const MetalMap& m, int shape)
 {
     return m.owner[std::size_t(m.root[std::size_t(shape)])];
 }
+
 
 // The design rule of \a type a value comes from, by name: the one on \a layer
 // (a metal's or a via's name, or a via's layer) whose minimum it is; empty
@@ -256,9 +269,15 @@ QString ruleOf(const Technology& t, const QString& type, const QStringList& laye
     return {};
 }
 
-// The parts of \a metal, joined, a square \a from units wide fits in (the
-// metal opened by it), of \a keep less \a less: what a wide_spacing rule from
-// that width is measured from, not the narrow lines that run on from them.
+// The parts of \a metal, joined, that are \a from units wide or more, of
+// \a keep less \a less: what a wide_spacing rule from that width is measured
+// from, not the narrow lines that run on from them. The metal is opened: its
+// edges offset in by half the width (a unit less, for rounding) and the core
+// left offset out again, both with Clipper's miter join. So metal at 45° is
+// as wide as it is across its edges, and the core's corners grown back are
+// cut where the miter would reach past twice the offset - not quite as
+// KLayout's sizing cuts them, which can differ where a 45° line meets
+// metal along x or y.
 std::vector<Poly> wideParts(const Paths& metal, Coord from, const Paths& keep, const Paths& less = {})
 {
     const Coord by = std::max<Coord>(0, from / 2 - 1);
@@ -296,10 +315,13 @@ std::vector<Poly> wideParts(const Paths& metal, Coord from, const Paths& keep, c
     return polysOf(out);
 }
 
-// The parts of metal \a q a square \a from units wide fits in.
-std::vector<Poly> wideParts(const Poly& q, Coord from)
+// The parts of fixed shape \a s wide by \a from (as wideParts opens metal),
+// its shape joined with those it touches on its metal, as a DRC merges them.
+std::vector<Poly> shapeWideParts(const Problem& p, const MetalMap& m, int s, Coord from)
 {
-    return wideParts(Paths{pathOf(q)}, from, Paths{pathOf(q)});
+    Paths all;
+    for (int o : m.joined[std::size_t(m.joinedOf[std::size_t(s)])]) all.push_back(pathOf(p.metal.at(o).outline));
+    return wideParts(all, from, Paths{pathOf(p.metal.at(s).outline)});
 }
 
 // Plane \a l's wide_spacing rules that ask more than \a base, as (width,
@@ -1036,9 +1058,9 @@ bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Po
     Coord wideFrom = 0;
     if (l < p.tech.wideSpacing.size())
         for (const auto& [from, spacing] : p.tech.wideSpacing.at(l)) wideFrom = std::max(wideFrom, p.units(from));
-    // (what is wide with it: it and the net's metal it joins, within a
-    // square of the rule of it - a square that does not reach it was there
-    // before - but its fixed metal, which the router kept clear as wide)
+    // (what is wide with it: it and the net's metal it joins, within the
+    // rule's width of it - metal wide farther off was as wide before it -
+    // but its fixed metal, which the router kept clear as wide)
     std::map<Coord, std::vector<Poly>> qParts;
     const auto partsOfQ = [&](Coord from) -> const std::vector<Poly>& {
         auto it = qParts.find(from);
@@ -1070,7 +1092,7 @@ bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Po
         double d;
         Pt at;
         if (ok && wideMost > need)
-            ok = !wideShort(wideRules(p, l, need), q, o, 0, [&](int which, Coord from) { return which == 0 ? partsOfQ(from) : wideParts(o, from); }, &d, &at, true);
+            ok = !wideShort(wideRules(p, l, need), q, o, 0, [&](int which, Coord from) { return which == 0 ? partsOfQ(from) : shapeWideParts(p, m, s, from); }, &d, &at, true);
         return ok;
     });
     if (!ok) return false;
@@ -1203,6 +1225,39 @@ void fillNotches(const Problem& p, Result* result)
             }
         }
     }
+}
+
+std::vector<Poly> widePartsOf(const std::vector<Poly>& metal, Coord from, const std::vector<Poly>& keep, const std::vector<Poly>& less)
+{
+    Paths m, k, l;
+    for (const Poly& q : metal) m.push_back(pathOf(q));
+    for (const Poly& q : keep) k.push_back(pathOf(q));
+    for (const Poly& q : less) l.push_back(pathOf(q));
+    return wideParts(m, from, k, l);
+}
+
+std::vector<Coord> wideOver(const std::vector<Poly>& metal, const std::vector<Box>& boxes, const std::vector<Coord>& widths)
+{
+    std::vector<Coord> out(boxes.size(), 0);
+    Paths all;
+    for (const Poly& q : metal) all.push_back(pathOf(q));
+    for (const Coord from : widths) {
+        const std::vector<Poly> parts = wideParts(all, from, all);
+        if (parts.empty()) continue;
+        for (std::size_t i = 0; i < boxes.size(); ++i) {
+            if (out[i] >= from) continue;
+            // (over it by more than the unit the opening reaches past)
+            const Box b = boxes[i];
+            if (b.x1 - b.x0 <= 2 || b.y1 - b.y0 <= 2) continue;
+            const Poly inner = polyOf(Box{b.x0 + 1, b.y0 + 1, b.x1 - 1, b.y1 - 1});
+            for (const Poly& q : parts)
+                if (boundsOf(q).meets(boundsOf(inner)) && overlapArea(q, inner) > 0) {
+                    out[i] = from;
+                    break;
+                }
+        }
+    }
+    return out;
 }
 
 std::vector<Poly> shrunkUnion(const std::vector<Poly>& polys, Coord by)
@@ -1801,9 +1856,24 @@ Verification verify(const Problem& problem, const Result& result)
         for (int c = 0; c < p.tech.classes.size(); ++c) most = std::max(most, spacingOn(p, l, p.units(std::max(p.tech.classSpacingOn(c, l), p.tech.sameLayer))));
         // (each piece's wide parts for the wide_spacing rules, when asked)
         std::map<std::pair<int, Coord>, std::vector<Poly>> wideOfPiece;
+        // (with the net's fixed metal it touches, joined as a DRC merges it:
+        // a line along its own pad's edge makes the pad wider there)
         const auto pieceParts = [&](int i, Coord from) {
             auto it = wideOfPiece.find({i, from});
-            if (it == wideOfPiece.end()) it = wideOfPiece.emplace(std::pair{i, from}, wideParts(pieces[std::size_t(i)].poly, from)).first;
+            if (it == wideOfPiece.end()) {
+                const Piece& pc = pieces[std::size_t(i)];
+                Paths metal{pathOf(pc.poly)};
+                std::set<int> groups;
+                m.index[std::size_t(l)].query(pc.bounds.grown(1), [&](int j) {
+                    const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
+                    if (ownerOf(m, s) == pc.net && !groups.count(m.joinedOf[std::size_t(s)]) && polyDistance(pc.poly, p.metal.at(s).outline, nullptr, 1) <= 1)
+                        groups.insert(m.joinedOf[std::size_t(s)]);
+                    return true;
+                });
+                for (int g : groups)
+                    for (int s : m.joined[std::size_t(g)]) metal.push_back(pathOf(p.metal.at(s).outline));
+                it = wideOfPiece.emplace(std::pair{i, from}, wideParts(metal, from, Paths{pathOf(pc.poly)})).first;
+            }
             return it->second;
         };
         std::map<std::pair<int, int>, Finding> worst;   // a pair of nets: the nearest place
@@ -1857,7 +1927,7 @@ Verification verify(const Problem& problem, const Result& result)
         std::map<std::pair<int, Coord>, std::vector<Poly>> wideOfShape;
         const auto shapeParts = [&](int s, Coord from) {
             auto it = wideOfShape.find({s, from});
-            if (it == wideOfShape.end()) it = wideOfShape.emplace(std::pair{s, from}, wideParts(p.metal.at(s).outline, from)).first;
+            if (it == wideOfShape.end()) it = wideOfShape.emplace(std::pair{s, from}, shapeWideParts(p, m, s, from)).first;
             return it->second;
         };
         const QString spacingRule = l < p.tech.metalSpacing.size() && p.tech.metalSpacing.at(l) > 0
