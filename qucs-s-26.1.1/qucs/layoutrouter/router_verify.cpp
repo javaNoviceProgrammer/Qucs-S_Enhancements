@@ -256,23 +256,103 @@ QString ruleOf(const Technology& t, const QString& type, const QStringList& laye
     return {};
 }
 
-// The widest of the wide_spacing widths on plane \a l that metal \a q holds
-// (a square of it fits inside), units; 0: none.
-Coord wideOf(const Problem& p, int l, const Poly& q)
+// The parts of \a metal, joined, a square \a from units wide fits in (the
+// metal opened by it), of \a keep less \a less: what a wide_spacing rule from
+// that width is measured from, not the narrow lines that run on from them.
+std::vector<Poly> wideParts(const Paths& metal, Coord from, const Paths& keep, const Paths& less = {})
 {
-    Coord wide = 0;
-    if (l < p.tech.wideSpacing.size())
-        for (const auto& [from, spacing] : p.tech.wideSpacing.at(l))
-            if (p.units(from) > wide && !shrunkPaths({q}, std::max<Coord>(0, p.units(from) / 2 - 1)).empty()) wide = p.units(from);
-    return wide;
+    const Coord by = std::max<Coord>(0, from / 2 - 1);
+    Paths core;
+    {
+        ClipperLib::Clipper c;
+        c.AddPaths(metal, ClipperLib::ptSubject, true);
+        Paths joined;
+        c.Execute(ClipperLib::ctUnion, joined, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+        if (by <= 0) core = joined;
+        else {
+            ClipperLib::ClipperOffset o;
+            o.AddPaths(joined, ClipperLib::jtMiter, ClipperLib::etClosedPolygon);
+            o.Execute(core, -double(by));
+        }
+    }
+    if (core.empty()) return {};
+    ClipperLib::ClipperOffset o;
+    o.AddPaths(core, ClipperLib::jtMiter, ClipperLib::etClosedPolygon);
+    Paths grown;
+    o.Execute(grown, double(by + 1));
+    ClipperLib::Clipper c;
+    c.AddPaths(grown, ClipperLib::ptSubject, true);
+    c.AddPaths(keep, ClipperLib::ptClip, true);
+    Paths out;
+    c.Execute(ClipperLib::ctIntersection, out, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+    if (!less.empty() && !out.empty()) {
+        ClipperLib::Clipper d;
+        d.AddPaths(out, ClipperLib::ptSubject, true);
+        d.AddPaths(less, ClipperLib::ptClip, true);
+        Paths rest;
+        d.Execute(ClipperLib::ctDifference, rest, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+        out = rest;
+    }
+    return polysOf(out);
 }
 
-// The spacing plane \a l's wide_spacing rules ask between metal \a a and \a b
-// units wide, units; 0: none.
-Coord wideNeed(const Problem& p, int l, Coord a, Coord b)
+// The parts of metal \a q a square \a from units wide fits in.
+std::vector<Poly> wideParts(const Poly& q, Coord from)
 {
-    const double w = p.um(double(std::max(a, b)));
-    return w > 0 ? p.units(p.tech.wideSpacingOn(l, w)) : 0;
+    return wideParts(Paths{pathOf(q)}, from, Paths{pathOf(q)});
+}
+
+// Plane \a l's wide_spacing rules that ask more than \a base, as (width,
+// spacing) in units, the largest spacing first.
+std::vector<std::pair<Coord, Coord>> wideRules(const Problem& p, int l, Coord base)
+{
+    std::vector<std::pair<Coord, Coord>> out;
+    if (l < p.tech.wideSpacing.size())
+        for (const auto& [from, spacing] : p.tech.wideSpacing.at(l))
+            if (p.units(spacing) > base) out.push_back({p.units(from), p.units(spacing)});
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    return out;
+}
+
+// How far the outlines of \a parts come to \a b's (metal of two nets does not
+// overlap: where it does, the spacing check says so).
+double edgeDistance(const std::vector<Poly>& parts, const Poly& b, Pt* at)
+{
+    double best2 = std::numeric_limits<double>::max();
+    for (const Poly& a : parts)
+        for (std::size_t i = 0; i < a.size(); ++i)
+            for (std::size_t j = 0; j < b.size(); ++j) {
+                Pt where;
+                const double d2 = segmentDistance2(a[i], a[(i + 1) % a.size()], b[j], b[(j + 1) % b.size()], &where);
+                if (d2 < best2) {
+                    best2 = d2;
+                    if (at) *at = where;
+                }
+            }
+    return std::sqrt(best2);
+}
+
+// The largest of \a rules metal \a a and \a b keep short of, measured from the
+// wide part of either to the other (\a partsOf(which, width): a's or b's parts
+// that wide; a's within the width of it when \a aJoins, as a fill's), with
+// the distance and where; 0: none.
+Coord wideShort(const std::vector<std::pair<Coord, Coord>>& rules, const Poly& a, const Poly& b, double tol,
+                const std::function<std::vector<Poly>(int, Coord)>& partsOf, double* d, Pt* at, bool aJoins = false)
+{
+    const Box ab = boundsOf(a), bb = boundsOf(b);
+    for (const auto& [from, spacing] : rules) {
+        const double gap2 = boxDistance2(aJoins ? ab.grown(from) : ab, bb);
+        if (gap2 >= double(spacing) * double(spacing)) continue;
+        Pt w1, w2;
+        const double d1 = edgeDistance(partsOf(0, from), b, &w1), d2 = edgeDistance(partsOf(1, from), a, &w2);
+        // (a unit more: the opened parts reach a unit past the square)
+        if (std::min(d1, d2) < double(spacing) - tol - 1) {
+            *d = std::min(d1, d2);
+            *at = d1 <= d2 ? w1 : w2;
+            return spacing;
+        }
+    }
+    return 0;
 }
 
 // The largest wide_spacing on plane \a l, units.
@@ -945,20 +1025,52 @@ bool letsIn(const KeepOut& k, const Net& net)
 // its own: other metal, other nets' \a lines, obstacles and the keep-outs
 // that do not let it in.
 bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Poly& q,
-                   const std::vector<std::vector<std::pair<int, Poly>>>& lines, const std::vector<Paths>& regions)
+                   const std::vector<std::vector<std::pair<int, Poly>>>& lines, const std::vector<Paths>& regions, const Paths& own)
 {
     const Box qb = boundsOf(q);
     for (int r = 0; r < p.tech.inclusions.size(); ++r)
         if (p.tech.inclusions.at(r).metal == l && !outsidePart(q, regions[std::size_t(r)]).empty()) return false;
     const Coord toMetal = spacingOn(p, l, p.units(p.tech.toMetal)), toTerminal = spacingOn(p, l, p.units(p.tech.toTerminal));
-    const Coord wideMost = widestNeed(p, l), qWide = wideMost > 0 ? wideOf(p, l, q) : 0;
+    const Coord wideMost = widestNeed(p, l);
+    // (how far from it what it makes wide reaches: the widest rule's width)
+    Coord wideFrom = 0;
+    if (l < p.tech.wideSpacing.size())
+        for (const auto& [from, spacing] : p.tech.wideSpacing.at(l)) wideFrom = std::max(wideFrom, p.units(from));
+    // (what is wide with it: it and the net's metal it joins, within a
+    // square of the rule of it - a square that does not reach it was there
+    // before - but its fixed metal, which the router kept clear as wide)
+    std::map<Coord, std::vector<Poly>> qParts;
+    const auto partsOfQ = [&](Coord from) -> const std::vector<Poly>& {
+        auto it = qParts.find(from);
+        if (it == qParts.end()) {
+            const Path window = pathOf(polyOf(qb.grown(from + 2)));
+            Paths near;
+            ClipperLib::Clipper c;
+            c.AddPaths(own, ClipperLib::ptSubject, true);
+            c.AddPath(pathOf(q), ClipperLib::ptSubject, true);
+            c.AddPath(window, ClipperLib::ptClip, true);
+            c.Execute(ClipperLib::ctIntersection, near, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+            Paths fixed;
+            m.index[std::size_t(l)].query(qb.grown(from + 2), [&](int j) {
+                const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
+                if (ownerOf(m, s) == net) fixed.push_back(pathOf(p.metal.at(s).outline));
+                return true;
+            });
+            it = qParts.emplace(from, wideParts(near, from, Paths{pathOf(polyOf(qb.grown(from)))}, fixed)).first;
+        }
+        return it->second;
+    };
     bool ok = true;
-    m.index[std::size_t(l)].query(qb.grown(std::max({toMetal, toTerminal, wideMost}) + 1), [&](int j) {
+    m.index[std::size_t(l)].query(qb.grown(std::max({toMetal, toTerminal, wideMost + wideFrom}) + 1), [&](int j) {
         const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
         if (ownerOf(m, s) == net) return true;
-        Coord need = m.padOf[std::size_t(s)] >= 0 ? toTerminal : toMetal;
-        if (wideMost > 0) need = std::max(need, wideNeed(p, l, qWide, wideOf(p, l, p.metal.at(s).outline)));
-        if (polyDistance(q, p.metal.at(s).outline) < double(std::max<Coord>(need, 1))) ok = false;
+        const Coord need = m.padOf[std::size_t(s)] >= 0 ? toTerminal : toMetal;
+        const Poly& o = p.metal.at(s).outline;
+        if (boxDistance2(qb, boundsOf(o)) < double(std::max<Coord>(need, 1)) * double(std::max<Coord>(need, 1)) && polyDistance(q, o) < double(std::max<Coord>(need, 1))) ok = false;
+        double d;
+        Pt at;
+        if (ok && wideMost > need)
+            ok = !wideShort(wideRules(p, l, need), q, o, 0, [&](int which, Coord from) { return which == 0 ? partsOfQ(from) : wideParts(o, from); }, &d, &at, true);
         return ok;
     });
     if (!ok) return false;
@@ -966,11 +1078,19 @@ bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Po
     for (const auto& [other, poly] : lines[std::size_t(l)]) {
         if (other == net) continue;
         const int theirs = p.nets.at(other).netClass;
-        Coord need = spacingOn(p, l, p.units(std::max({p.tech.classSpacingOn(mine, l), p.tech.classSpacingOn(theirs, l), p.tech.sameLayer})));
-        // (their drawn shapes are convex: a line, a landing)
-        if (wideMost > 0) need = std::max(need, wideNeed(p, l, qWide, Coord(convexWidth(poly))));
-        if (boxDistance2(qb, boundsOf(poly)) >= double(need) * double(need)) continue;
+        const Coord need = spacingOn(p, l, p.units(std::max({p.tech.classSpacingOn(mine, l), p.tech.classSpacingOn(theirs, l), p.tech.sameLayer})));
+        const Coord reach = std::max(need, wideMost > need ? wideMost + wideFrom : 0);
+        if (boxDistance2(qb, boundsOf(poly)) >= double(reach) * double(reach)) continue;
         if (polyDistance(q, poly) < double(need)) return false;
+        // (their drawn shapes are convex, a line or a landing: wide all over
+        // or not at all)
+        double d;
+        Pt at;
+        const double across = convexWidth(poly);
+        if (wideMost > need
+            && wideShort(wideRules(p, l, need), q, poly, 0,
+                         [&](int which, Coord from) { return which == 0 ? partsOfQ(from) : (across >= double(from) ? std::vector<Poly>{poly} : std::vector<Poly>{}); }, &d, &at, true))
+            return false;
     }
     for (const Shape& o : p.obstacles) {
         if (o.layer < 0 || o.layer >= p.tech.obstacles.size() || !p.tech.obstacles.at(o.layer).metals.contains(l)) continue;
@@ -1019,6 +1139,7 @@ void fillNotches(const Problem& p, Result* result)
             for (int round = 0; round < 8; ++round) {
                 const NetMetal metal = metalOf(p, m, n, l, own, r.fills, notch);
                 std::vector<Poly> fills;
+                std::vector<Poly> rooms;
                 const auto fits = [&](const Poly& room) {
                     if (std::find(tried.begin(), tried.end(), room) != tried.end()) return false;
                     tried.push_back(room);
@@ -1028,12 +1149,17 @@ void fillNotches(const Problem& p, Result* result)
                     c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
                     c.AddPaths(metal.outlines, ClipperLib::ptClip, true);
                     c.Execute(ClipperLib::ctDifference, pieces, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+                    // (wide or not with the whole of it, and what this round
+                    // fills already)
+                    Paths with = metal.outlines;
+                    with.push_back(pathOf(room));
+                    for (const Poly& q : rooms) with.push_back(pathOf(q));
+                    for (const Poly& q : fills) with.push_back(pathOf(q));
                     const bool clear = std::all_of(pieces.begin(), pieces.end(), [&](const Path& q) {
-                        return ClipperLib::Area(q) <= 0 || clearOfOthers(p, m, n, l, polyOfPath(q), lines, regions);
+                        return ClipperLib::Area(q) <= 0 || clearOfOthers(p, m, n, l, polyOfPath(q), lines, regions, with);
                     });
                     return !pieces.empty() && clear;
                 };
-                std::vector<Poly> rooms;
                 // (corner to corner only once the rest is filled: that may
                 // be all it takes)
                 const std::vector<Slot> found = slotsOf(p, l, metal, own, r.fills);
@@ -1673,11 +1799,12 @@ Verification verify(const Problem& problem, const Result& result)
         index.build(bounds);
         Coord most = widestNeed(p, l);
         for (int c = 0; c < p.tech.classes.size(); ++c) most = std::max(most, spacingOn(p, l, p.units(std::max(p.tech.classSpacingOn(c, l), p.tech.sameLayer))));
-        // (each piece's width for the wide_spacing rules, when asked)
-        std::vector<Coord> wideOfPiece(pieces.size(), -1);
-        const auto pieceWide = [&](int i) {
-            if (wideOfPiece[std::size_t(i)] < 0) wideOfPiece[std::size_t(i)] = wideOf(p, l, pieces[std::size_t(i)].poly);
-            return wideOfPiece[std::size_t(i)];
+        // (each piece's wide parts for the wide_spacing rules, when asked)
+        std::map<std::pair<int, Coord>, std::vector<Poly>> wideOfPiece;
+        const auto pieceParts = [&](int i, Coord from) {
+            auto it = wideOfPiece.find({i, from});
+            if (it == wideOfPiece.end()) it = wideOfPiece.emplace(std::pair{i, from}, wideParts(pieces[std::size_t(i)].poly, from)).first;
+            return it->second;
         };
         std::map<std::pair<int, int>, Finding> worst;   // a pair of nets: the nearest place
         for (std::size_t a = 0; a < ids.size(); ++a) {
@@ -1687,14 +1814,19 @@ Verification verify(const Problem& problem, const Result& result)
                 if (std::size_t(bi) <= a || pb.net == pa.net) return true;
                 const int ca = p.nets.at(pa.net).netClass, cb = p.nets.at(pb.net).netClass;
                 const Coord classes = p.units(std::max({p.tech.classSpacingOn(ca, l), p.tech.classSpacingOn(cb, l), p.tech.sameLayer}));
-                const Coord wide = most > 0 && widestNeed(p, l) > spacingOn(p, l, classes) && boxDistance2(pa.bounds, pb.bounds) < double(most) * double(most)
-                                       ? wideNeed(p, l, pieceWide(ids[a]), pieceWide(ids[std::size_t(bi)]))
-                                       : 0;
-                const Coord need = std::max(spacingOn(p, l, classes), wide);
-                if (boxDistance2(pa.bounds, pb.bounds) >= double(need) * double(need)) return true;
+                const Coord base = spacingOn(p, l, classes), reach = std::max(base, widestNeed(p, l));
+                if (boxDistance2(pa.bounds, pb.bounds) >= double(reach) * double(reach)) return true;
                 Pt where;
-                const double d = polyDistance(pa.poly, pb.poly, &where);
-                if (d >= double(need) - tol) return true;
+                double d = polyDistance(pa.poly, pb.poly, &where);
+                Coord need = base, wide = 0;
+                if (d >= double(base) - tol) {
+                    // (a wide_spacing rule: from the wide part of either)
+                    if (reach == base || d >= double(reach) - tol) return true;
+                    wide = wideShort(wideRules(p, l, base), pa.poly, pb.poly, tol,
+                                     [&](int which, Coord from) { return pieceParts(which == 0 ? ids[a] : ids[std::size_t(bi)], from); }, &d, &where);
+                    if (!wide) return true;
+                    need = wide;
+                }
                 const std::pair<int, int> key{std::min(pa.net, pb.net), std::max(pa.net, pb.net)};
                 auto it = worst.find(key);
                 if (it != worst.end() && it->second.measured <= um(d)) return true;
@@ -1707,7 +1839,7 @@ Verification verify(const Problem& problem, const Result& result)
                 f.box = Box{where.x, where.y, where.x, where.y}.grown(std::max<Coord>(need * 3, p.units(10)));
                 f.measured = um(d);
                 f.required = um(double(need));
-                if (wide > spacingOn(p, l, classes)) f.rule = ruleOf(p.tech, QStringLiteral("wide_spacing"), {metalName(l)}, p.um(double(wide)));
+                if (wide > 0) f.rule = ruleOf(p.tech, QStringLiteral("wide_spacing"), {metalName(l)}, p.um(double(wide)));
                 else if (need > classes) f.rule = ruleOf(p.tech, QStringLiteral("spacing"), {metalName(l)}, p.tech.metalSpacing.at(l));
                 f.text = d <= 0 ? QStringLiteral("%1 and %2 touch on %3 at %4").arg(f.net, f.other, metalName(l), at(where))
                                 : QStringLiteral("%1 and %2 are %3 µm apart on %4 at %5 (%6 µm needed%7)")
@@ -1722,10 +1854,10 @@ Verification verify(const Problem& problem, const Result& result)
         // Metal already there that is not the net's own.
         const Coord toMetal = spacingOn(p, l, p.units(p.tech.toMetal)), toTerminal = spacingOn(p, l, p.units(p.tech.toTerminal));
         const Coord reach = std::max({toMetal, toTerminal, widestNeed(p, l), Coord(1)});
-        std::map<int, Coord> wideOfShape;
-        const auto shapeWide = [&](int s) {
-            auto it = wideOfShape.find(s);
-            if (it == wideOfShape.end()) it = wideOfShape.emplace(s, wideOf(p, l, p.metal.at(s).outline)).first;
+        std::map<std::pair<int, Coord>, std::vector<Poly>> wideOfShape;
+        const auto shapeParts = [&](int s, Coord from) {
+            auto it = wideOfShape.find({s, from});
+            if (it == wideOfShape.end()) it = wideOfShape.emplace(std::pair{s, from}, wideParts(p.metal.at(s).outline, from)).first;
             return it->second;
         };
         const QString spacingRule = l < p.tech.metalSpacing.size() && p.tech.metalSpacing.at(l) > 0
@@ -1739,11 +1871,18 @@ Verification verify(const Problem& problem, const Result& result)
                 const int own = ownerOf(m, s);
                 if (own == pc.net) return true;
                 const bool pad = m.padOf[std::size_t(s)] >= 0;
-                const Coord wide = widestNeed(p, l) > (pad ? toTerminal : toMetal) ? wideNeed(p, l, pieceWide(id), shapeWide(s)) : 0;
-                const Coord need = std::max(pad ? toTerminal : toMetal, wide);
+                const Coord base = pad ? toTerminal : toMetal;
                 Pt where;
-                const double d = polyDistance(pc.poly, p.metal.at(s).outline, &where, 0);
-                if (d > 0 && d >= double(need) - tol) return true;
+                double d = polyDistance(pc.poly, p.metal.at(s).outline, &where, 0);
+                Coord need = base, wide = 0;
+                if (d > 0 && d >= double(base) - tol) {
+                    // (a wide_spacing rule: from the wide part of either)
+                    if (widestNeed(p, l) <= base || d >= double(widestNeed(p, l)) - tol) return true;
+                    wide = wideShort(wideRules(p, l, base), pc.poly, p.metal.at(s).outline, tol,
+                                     [&](int which, Coord from) { return which == 0 ? pieceParts(id, from) : shapeParts(s, from); }, &d, &where);
+                    if (!wide) return true;
+                    need = wide;
+                }
                 const std::pair<int, int> key{pc.net, s};
                 auto it = near.find(key);
                 if (it != near.end() && it->second.measured <= um(d)) return true;
@@ -1754,7 +1893,7 @@ Verification verify(const Problem& problem, const Result& result)
                 f.box = Box{where.x, where.y, where.x, where.y}.grown(std::max<Coord>(need * 3, p.units(10)));
                 f.measured = um(d);
                 f.required = um(double(need));
-                if (wide > (pad ? toTerminal : toMetal)) f.rule = ruleOf(p.tech, QStringLiteral("wide_spacing"), {metalName(l)}, p.um(double(wide)));
+                if (wide > 0) f.rule = ruleOf(p.tech, QStringLiteral("wide_spacing"), {metalName(l)}, p.um(double(wide)));
                 else if (need == p.units(p.tech.metalSpacing.value(l)) && need > p.units(pad ? p.tech.toTerminal : p.tech.toMetal)) f.rule = spacingRule;
                 if (own >= 0) f.other = p.nets.at(own).name;
                 if (d <= 0) {
