@@ -798,9 +798,10 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
         f.dim = Dim::voltage();
     }
     // (A solid's imaginary parts after them: in the frequency domain it is
-    // complex.)
+    // complex; its velocity after those, its inertia in time's.)
     if (p.type == QLatin1String("solid"))
-        f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("u_im"), QStringLiteral("v_im")};
+        f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("u_im"), QStringLiteral("v_im"),
+                                   QStringLiteral("ut"), QStringLiteral("vt")};
     // (A turbulent flow's k, ε and its eddies' viscosity µt after them.)
     else if (p.type == QLatin1String("flow")) {
         f.components = QStringList{QStringLiteral("u"), QStringLiteral("v"), QStringLiteral("p")};
@@ -1196,6 +1197,12 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                                       tr("displacement, %1 component, its imaginary part (the frequency domain's)").arg(a), K::Value, f, 2);
             const int svi = component(p + QStringLiteral("v_im"), Dim::length(),
                                       tr("displacement, %1 component, its imaginary part (the frequency domain's)").arg(b), K::Value, f, 3);
+            // (Its velocity: in time, its inertia taken; nought otherwise.)
+            const Dim speed = Dim::of(1, 0, -1);
+            const int sut = component(p + QStringLiteral("ut"), speed, tr("velocity, %1 component (in time, its inertia taken)").arg(a), K::Value, f, 4);
+            const int svt = component(p + QStringLiteral("vt"), speed, tr("velocity, %1 component (in time, its inertia taken)").arg(b), K::Value, f, 5);
+            define(p + QStringLiteral("speed"), speed, tr("velocity, magnitude (in time, its inertia taken)"), K::Derived, f,
+                   [sut, svt](PointEvaluator& e) { return std::hypot(e.value(sut), e.value(svt)); });
             define(p + QStringLiteral("disp"), Dim::length(), tr("displacement, magnitude (its amplitude in the frequency domain)"), K::Derived, f,
                    [su, sv, sui, svi](PointEvaluator& e) {
                        const double x = e.value(su), y = e.value(sv), xi = e.value(sui), yi = e.value(svi);
@@ -4268,8 +4275,8 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
     std::vector<int> stepped, quasi;
     for (int i = 0; i < int(st.problems.size()); ++i) (st.problems[std::size_t(i)]->hasMass() ? stepped : quasi).push_back(i);
     if (stepped.empty())
-        *warnings << tr("%1: none of its physics changes in time (heat, a semiconductor's carriers, a PDE with a mass and a magnetic "
-                        "field with conductors or coils do): each output time is solved at rest")
+        *warnings << tr("%1: none of its physics changes in time (heat, a semiconductor's carriers, a PDE with a mass, a magnetic "
+                        "field with conductors or coils and a solid with its inertia do): each output time is solved at rest")
                          .arg(node.name());
     double rtol = 1e-3;
     if (const std::optional<double> r = evaluateConstant(node.text(QStringLiteral("rtol")), s.parameters().scope, Dim()); r && *r > 0) rtol = *r;
