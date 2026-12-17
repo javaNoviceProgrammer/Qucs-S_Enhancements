@@ -4199,8 +4199,14 @@ bool frequencyStep(Solution& s, const Node& node, const std::function<bool(doubl
                 subset.erase(std::remove(subset.begin(), subset.end(), j), subset.end());
             }
         QString failed;
-        const bool solved = solveTogether(st, subset, optionsOf, false, &failed);
-        if (!solved && (!failed.contains(QLatin1String("did not converge")) || failed.contains(QLatin1String("ran away")))) {
+        QStringList unsolved;
+        const bool solved = solveTogether(st, subset, optionsOf, false, &failed, &unsolved);
+        // (As at rest: what reads physics that did not quite agree is solved
+        // all the same - without the list it was not, and kept the field of
+        // the frequency before.)
+        if (!solved && !unsolved.isEmpty() && failed.contains(QLatin1String("did not converge")))
+            failed = tr("%1. Not solved after it: %2").arg(failed, unsolved.join(QLatin1String(", ")));
+        if (!solved && (!failed.contains(QLatin1String("did not converge")) || failed.contains(QLatin1String("ran away")) || !unsolved.isEmpty())) {
             for (const auto& [i, j] : together) st.problems[std::size_t(i)]->coupleWith(nullptr);
             *error = failed;
             return false;

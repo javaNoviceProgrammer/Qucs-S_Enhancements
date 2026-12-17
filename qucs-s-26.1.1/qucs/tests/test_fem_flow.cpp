@@ -1253,7 +1253,7 @@ void TestFemFlow::whatComesAfterATurbulentFlow()
     // A heat a turbulent flow carries, listed before it: the flow solved
     // once, then the heat - nothing of the heat's feeds back. (In turn till
     // they agreed, the flow was solved three times.)
-    auto model = [](int turns) {
+    auto model = [](int turns, const QString& step = QStringLiteral(R"({"type": "stationary"})")) {
         return modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
           "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "ch", "size": ["100", "5"]}],
             "materials": [{"label": "air", "rho": "1.2[kg/m^3]", "mu": "1.8e-5[Pa*s]", "k": "0.0257[W/(m*K)]", "Cp": "1005[J/(kg*K)]",
@@ -1267,7 +1267,7 @@ void TestFemFlow::whatComesAfterATurbulentFlow()
                 {"type": "outlet", "selection": {"of": ["ch"], "side": "right"}},
                 {"type": "symmetry", "selection": {"of": ["ch"], "side": "top"}}]}],
             "mesh": {"size": "normal", "custom": true, "hmax": "1.5"}}],
-          "studies": [{"type": "study", "steps": [{"type": "stationary"}]}]})json").arg(turns).toUtf8());
+          "studies": [{"type": "study", "steps": [%2]}]})json").arg(turns).arg(step).toUtf8());
     };
     Run r = run(model(300));
     QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
@@ -1278,6 +1278,10 @@ void TestFemFlow::whatComesAfterATurbulentFlow()
     // Its turns too few: refused, the heat named - it was shown at 293.15 K
     // all over, as if solved, beside a warning of the flow's.
     r = run(model(2));
+    QVERIFY2(r.error.contains(QLatin1String("its turbulence did not converge in 2 turns")) && r.error.contains(QLatin1String("Not solved after it: Heat Transfer")),
+             qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
+    // The same in a Frequency Domain step.
+    r = run(model(2, QStringLiteral(R"({"type": "frequency", "frequencies": "50[Hz]"})")));
     QVERIFY2(r.error.contains(QLatin1String("its turbulence did not converge in 2 turns")) && r.error.contains(QLatin1String("Not solved after it: Heat Transfer")),
              qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
     // Alone, what it reached is kept, with its warning.

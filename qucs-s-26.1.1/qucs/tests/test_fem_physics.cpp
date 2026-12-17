@@ -1806,6 +1806,40 @@ void TestFemPhysics::solvedInTheOrderOfWhatTheyRead()
     QVERIFY2(r.error.isEmpty() && r.study.warnings.join(QLatin1Char('\n')).contains(QLatin1String("the coupled physics did not converge in 2 iterations")),
              qPrintable(r.error + r.study.warnings.join(QLatin1Char('\n'))));
     QVERIFY2(moved(r) > 1e-7 && std::abs(moved(r) / stretch(r) - 1) < 1e-3, qPrintable(QStringLiteral("%1 m, %2 m").arg(moved(r)).arg(stretch(r))));
+    // A charge of the temperature, listed last, at rest and at a frequency:
+    // solved after the two the same way, agreed or not. (At a frequency it
+    // was not solved once they did not agree: 0 V, kept beside their
+    // warning.)
+    auto charged = [](const QString& step, int rounds) {
+        return modelOf(QStringLiteral(R"json({"format": "qucs-s multiphysics 1",
+          "components": [{"unit": "mm", "geometry": [{"type": "rectangle", "name": "bar", "size": ["10", "1"]}],
+            "materials": [{"label": "m", "k": "10[W/(m*K)]", "sigma": "1e6[S/m]/(1 + 0.004[1/K]*(T - 300[K]))", "epsilonr": "1",
+                           "selection": {"all": true}}],
+            "physics": [{"type": "heat", "tag": "ht", "features": [
+                {"type": "source", "Q0": "ec.Qrh", "selection": {"all": true}},
+                {"type": "temperature", "T0": "300[K]", "selection": {"of": ["bar"], "side": "left"}},
+                {"type": "temperature", "T0": "300[K]", "selection": {"of": ["bar"], "side": "right"}}]},
+              {"type": "currents", "tag": "ec", "features": [
+                {"type": "potential", "V0": "0.07[V]", "selection": {"of": ["bar"], "side": "left"}},
+                {"type": "ground", "selection": {"of": ["bar"], "side": "right"}}]},
+              {"type": "electrostatics", "tag": "es", "features": [
+                {"type": "spacecharge", "rho": "1e-6[C/(m^3*K)]*(ht.T - 300[K])", "selection": {"all": true}},
+                {"type": "ground", "selection": {"of": ["bar"], "side": "left"}},
+                {"type": "ground", "selection": {"of": ["bar"], "side": "right"}}]}],
+            "mesh": {"size": "normal"}}],
+          "studies": [{"type": "study", "steps": [{"type": "%1", %2"tolerance": "1e-9", "maxiter": %3}]}]})json")
+                           .arg(step, step == QLatin1String("frequency") ? QStringLiteral(R"("frequencies": "50[Hz]", )") : QString())
+                           .arg(rounds)
+                           .toUtf8());
+    };
+    for (int rounds : {50, 2}) {
+        const Run still = run(charged(QStringLiteral("stationary"), rounds));
+        const Run at50 = run(charged(QStringLiteral("frequency"), rounds));
+        QVERIFY2(still.error.isEmpty() && at50.error.isEmpty(), qPrintable(still.error + at50.error));
+        QCOMPARE(at50.study.warnings.join(QLatin1Char('\n')).contains(QLatin1String("did not converge in 2 iterations")), rounds == 2);
+        const double v = at(still, QStringLiteral("es.V"), {5, 0.5}), v50 = at(at50, QStringLiteral("es.V"), {5, 0.5});
+        QVERIFY2(v > 10 && std::abs(v50 / v - 1) < 1e-6, qPrintable(QStringLiteral("%1 rounds: %2 V at rest, %3 V at 50 Hz").arg(rounds).arg(v).arg(v50)));
+    }
 }
 
 void TestFemPhysics::thermoelectric()
