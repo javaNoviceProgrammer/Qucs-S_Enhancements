@@ -2079,6 +2079,7 @@ private slots:
             QString markdown, shown;
         } references[] = {{"&#xE000; icon, then $x$.\n", icon + " icon, then " + math + "."},
                           {"&#57344; icon, then $x$.\n", icon + " icon, then " + math + "."},
+                          {"&#Xe000; icon, then $x$.\n", icon + " icon, then " + math + "."},
                           {"<span>&#xE000;</span> icon, then $x$.\n", icon + " icon, then " + math + "."},
                           {icon + " and &#xE001; then $x$.\n", icon + " and " + other + " then " + math + "."}};
         for (const auto& r : references) {
@@ -2098,9 +2099,10 @@ private slots:
     }
 
     // A formula's image is at most 64 MB, and 65536 pixels a side, however
-    // big the formula: a 300 by 300 matrix was an image of 515 MB at a
-    // Retina screen's pixels (as much again on its baseline). Its size is
-    // the formula's; one of a usual size keeps the screen's pixels.
+    // big the formula: a 300 by 300 matrix was an image of near 900 MB at a
+    // Retina screen's pixels with a 16 px font (as much again on its
+    // baseline). Its size is the formula's; one of a usual size keeps the
+    // screen's pixels.
     void formulaImagesHaveABound()
     {
         const auto pixels = [](const QImage& image) { return qint64(image.width()) * image.height(); };
@@ -2126,11 +2128,23 @@ private slots:
                 QVERIFY(pixels(qvariant_cast<QImage>(f.property(qucs_s::math::MathObject::ImageProperty))) <= most);
             }
         QVERIFY(found);
-        // A space as wide as TeX's \maxdimen at most: an image still.
+        // A column of 3000 rows: under 64 MB at the screen's pixels, but
+        // past 65536 of them high - drawn at fewer.
+        const QString column = "\\begin{matrix}" + QString("1\\\\").repeated(3000) + "\\end{matrix}";
+        const qucs_s::math::Typeset tall = qucs_s::math::typeset(column, font, Qt::black, true, 2.0);
+        QVERIFY(!tall.image.isNull());
+        QVERIFY2(tall.image.height() <= 65536, qPrintable(QStringLiteral("%1x%2").arg(tall.image.width()).arg(tall.image.height())));
+        QVERIFY(tall.ascent + tall.descent > 65536 / 2.0);   // (the bound's case)
+        // A space as wide as TeX's \maxdimen at most, either way: an image
+        // still. (An em of the math is up to 1.25 of the text's.)
+        const qreal widest = 1640 * 16 * 1.25 + 100;
         const qucs_s::math::Typeset wide = qucs_s::math::typeset("x\\hspace{1000000000000em}y", font, Qt::black, false, 2.0);
         QVERIFY(!wide.image.isNull());
         QVERIFY(wide.image.width() <= 65536);
-        QVERIFY2(wide.width < 1640 * 16 * 1.25 + 100, qPrintable(QString::number(wide.width)));   // (an em of the math up to 1.25 of the text's)
+        QVERIFY2(wide.width < widest, qPrintable(QString::number(wide.width)));
+        const qucs_s::math::Typeset back = qucs_s::math::typeset("x\\hspace{-1000000000000em}y", font, Qt::black, false, 2.0);
+        QVERIFY(!back.image.isNull());
+        QVERIFY2(back.width > -widest, qPrintable(QString::number(back.width)));
         // A usual one: the screen's pixels.
         QCOMPARE(qucs_s::math::typeset("\\frac{a}{b}", font, Qt::black, false, 2.0).image.devicePixelRatio(), 2.0);
     }
