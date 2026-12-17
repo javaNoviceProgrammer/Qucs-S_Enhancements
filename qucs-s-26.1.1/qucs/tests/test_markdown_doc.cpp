@@ -2071,6 +2071,44 @@ private slots:
         QCOMPARE(doc.toPlainText(), icon + " icon, then " + math + " and " + other + " and " + math + ".");
     }
 
+    // A formula's image is at most 64 MB, and 65536 pixels a side, however
+    // big the formula: a 300 by 300 matrix was an image of 515 MB at a
+    // Retina screen's pixels (as much again on its baseline). Its size is
+    // the formula's; one of a usual size keeps the screen's pixels.
+    void formulaImagesHaveABound()
+    {
+        const auto pixels = [](const QImage& image) { return qint64(image.width()) * image.height(); };
+        constexpr qint64 most = 16 * 1024 * 1024;
+        QFont font;
+        font.setPixelSize(16);
+        const QString matrix = "\\begin{pmatrix}" + (QString("1&").repeated(299) + "1\\\\").repeated(300) + "\\end{pmatrix}";
+        const qucs_s::math::Typeset big = qucs_s::math::typeset(matrix, font, Qt::black, true, 2.0);
+        QVERIFY(!big.image.isNull());
+        QVERIFY2(pixels(big.image) <= most, qPrintable(QStringLiteral("%1x%2").arg(big.image.width()).arg(big.image.height())));
+        QVERIFY(big.image.devicePixelRatio() < 2.0);
+        QVERIFY(std::abs(big.image.width() / big.image.devicePixelRatio() - big.width) < 2.0);
+        // On its baseline, in the rendering: as small.
+        QTextDocument doc;
+        qucs_s::math::MathObject::install(&doc);
+        qucs_s::markdown::render(&doc, "$$" + matrix + "$$\n", font, {}, 2.0);
+        bool found = false;
+        for (QTextBlock b = doc.begin(); b.isValid(); b = b.next())
+            for (QTextBlock::iterator it = b.begin(); !it.atEnd(); ++it) {
+                const QTextCharFormat f = it.fragment().charFormat();
+                if (f.objectType() != qucs_s::math::MathObject::Type) continue;
+                found = true;
+                QVERIFY(pixels(qvariant_cast<QImage>(f.property(qucs_s::math::MathObject::ImageProperty))) <= most);
+            }
+        QVERIFY(found);
+        // A space as wide as TeX's \maxdimen at most: an image still.
+        const qucs_s::math::Typeset wide = qucs_s::math::typeset("x\\hspace{1000000000000em}y", font, Qt::black, false, 2.0);
+        QVERIFY(!wide.image.isNull());
+        QVERIFY(wide.image.width() <= 65536);
+        QVERIFY2(wide.width < 1640 * 16 * 1.25 + 100, qPrintable(QString::number(wide.width)));   // (an em of the math up to 1.25 of the text's)
+        // A usual one: the screen's pixels.
+        QCOMPARE(qucs_s::math::typeset("\\frac{a}{b}", font, Qt::black, false, 2.0).image.devicePixelRatio(), 2.0);
+    }
+
     // A heading's anchor met again is GitHub's with "-1" to it; an anchor
     // the HTML names is gone to.
     void anchorsMetAgainAndNamed()

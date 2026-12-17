@@ -1907,8 +1907,13 @@ private:
         static const QRegularExpression re(QStringLiteral("^\\s*(-?[0-9]*\\.?[0-9]+)\\s*([a-z]*)"));
         const auto m = re.match(raw);
         if (!m.hasMatch()) return 0.0;
-        const qreal v = m.captured(1).toDouble();
-        const QString u = m.captured(2);
+        // (At most TeX's \maxdimen, 16383.99999pt: \hspace{1e12em} made a
+        // formula wider than any image, its pixels past an int.)
+        return std::clamp(inEm(m.captured(1).toDouble(), m.captured(2)), -1638.4, 1638.4);
+    }
+
+    static qreal inEm(qreal v, const QString& u)
+    {
         if (u == QLatin1String("em") || u == QLatin1String("quad")) return v;
         if (u == QLatin1String("ex")) return v * 0.45;
         if (u == QLatin1String("mu")) return v / 18.0;
@@ -2306,8 +2311,24 @@ Typeset typesetOrMeasure(const QString& tex, const QFont& font, const QColor& co
     t.ascent = root->a + margin;
     t.descent = root->d + margin;
     if (!draw) return t;
-    const QSize size(std::max(1, int(std::ceil(t.width * ctx.dpr))),
-                     std::max(1, int(std::ceil((t.ascent + t.descent) * ctx.dpr))));
+    // At most kMostPixels (64 MB) and kMostSide pixels a side, however big
+    // the formula: a 300 by 300 matrix (180 kB of TeX) was an image of 515
+    // MB at a Retina screen's pixels, and as much again on its baseline
+    // (onBaseline()). One so big is drawn from fewer pixels than the screen
+    // has - a little soft, not out of memory.
+    constexpr qreal kMostPixels = 16.0 * 1024 * 1024, kMostSide = 65536.0;
+    const qreal w = std::max(1.0, t.width), h = std::max(1.0, t.ascent + t.descent);
+    ctx.dpr = std::min({ctx.dpr, std::sqrt(kMostPixels / (w * h)), kMostSide / w, kMostSide / h});
+    const auto sizeAt = [&t](qreal dpr) {
+        return QSize(std::max(1, int(std::ceil(t.width * dpr))), std::max(1, int(std::ceil((t.ascent + t.descent) * dpr))));
+    };
+    // (Each side rounded up: a pixel more, past the bound - a little less then.)
+    for (int k = 0; k < 8; ++k) {
+        const QSize s = sizeAt(ctx.dpr);
+        if (qreal(s.width()) * s.height() <= kMostPixels && s.width() <= kMostSide && s.height() <= kMostSide) break;
+        ctx.dpr *= 0.995;
+    }
+    const QSize size = sizeAt(ctx.dpr);
     QImage image(size, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
     {
