@@ -113,13 +113,19 @@ constexpr qsizetype kMaxEquationTex = 20'000;
 constexpr qint64 kMaxRenderPixels = 120'000'000;
 
 /// Characters standing for a page's number and the count of pages in a
-/// header or a footer, put in when it is drawn (Unicode's private use).
+/// header or a footer, put in when it is drawn (Unicode's private use),
+/// with kFieldProperty on their format: one is replaced only with it. (An
+/// icon font's glyph there, in the header's own text, was taken for a
+/// field - the page's number drawn in its place.)
 constexpr char16_t kPageField = 0xE000;
 constexpr char16_t kPagesField = 0xE001;
 
 /// The image resources' names, and a picture's description kept on its
 /// character format.
 constexpr int kPictureNameProperty = QTextFormat::UserProperty + 1;
+/// The field a character of a header or a footer stands for (kPageField,
+/// kPagesField).
+constexpr int kFieldProperty = QTextFormat::UserProperty + 2;
 
 double number(QStringView s, double fallback = 0)
 {
@@ -1921,7 +1927,7 @@ private:
                 const QString instr = k->attr(u"instr").trimmed();
                 if (inHeaderFooter && fieldMark(instr) != 0) {
                     sawFields = true;
-                    insert(QString(QChar(fieldMark(instr))), charFormat(runProps(style, firstRunProps(k.get()))));
+                    insertField(fieldMark(instr), charFormat(runProps(style, firstRunProps(k.get()))));
                 } else {
                     inlines(k.get(), style, depth + 1);
                 }
@@ -1969,6 +1975,13 @@ private:
         return 0;
     }
 
+    /// The character standing for the field \a mark, in \a f.
+    void insertField(char16_t mark, QTextCharFormat f)
+    {
+        f.setProperty(kFieldProperty, int(mark));
+        insert(QString(QChar(mark)), f);
+    }
+
     void run(const Node* r, const QString& style)
     {
         const Node* rPr = r->child(u"rPr");
@@ -1990,7 +2003,7 @@ private:
                     if (inHeaderFooter && m != 0) {
                         sawFields = true;
                         a_fields.back().replaced = true;
-                        insert(QString(QChar(m)), f);
+                        insertField(m, f);
                     }
                 } else if (type == QLatin1String("end") && !a_fields.empty()) {
                     const Field done = a_fields.back();
@@ -1999,7 +2012,7 @@ private:
                     const char16_t m = fieldMark(done.instr);
                     if (!done.result && inHeaderFooter && m != 0) {
                         sawFields = true;
-                        insert(QString(QChar(m)), f);
+                        insertField(m, f);
                     }
                 }
                 continue;
@@ -3026,6 +3039,11 @@ std::shared_ptr<QTextDocument> withFields(const HeaderFooter& hf, int number, in
         while (true) {
             c = doc->find(QString(QChar(mark)), c);
             if (c.isNull()) break;
+            // (The same character in the text itself: as it is.)
+            if (c.charFormat().intProperty(kFieldProperty) != int(mark)) {
+                c.clearSelection();
+                continue;
+            }
             c.insertText(QString::number(value));
         }
     }

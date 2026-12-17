@@ -670,6 +670,42 @@ private slots:
         }
     }
 
+    // A header's or a footer's own characters of the private use area - an
+    // icon font's glyphs - stay as they are beside a page's number and the
+    // count of pages: those fields stood in for by U+E000 and U+E001 until
+    // the page is drawn, and every such character was replaced, the icon
+    // drawn as the page's number.
+    void iconsBesideFieldsStay()
+    {
+        const auto build = [](const QByteArray& footer) {
+            Docx d;
+            d.body = para("One") + para(run("Two"), "<w:pageBreakBefore/>");
+            d.lastSection = sectPr(612, 792, 72, "<w:footerReference w:type=\"default\" r:id=\"rIdF1\"/>");
+            d.rels = rel("rIdF1", "footer", "footer1.xml");
+            d.extra << zip::Entry{QStringLiteral("word/footer1.xml"), headerPart("ftr", para(footer))};
+            return readDocx(d.build());
+        };
+        const QString icons = QStringLiteral("%1%2 ").arg(QChar(0xE000), QChar(0xE001));
+        // (Both kinds of field: a complex one, and a simple one.)
+        const QByteArray fields = run(icons + "Page ")
+                                  + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>"
+                                    "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+                                  + run(" of " + icons) + "<w:fldSimple w:instr=\" NUMPAGES \"><w:r><w:t>9</w:t></w:r></w:fldSimple>" + run(" " + icons);
+        const auto doc = build(fields);
+        QVERIFY(doc != nullptr);
+        QCOMPARE(doc->pageCount(), 2);
+        const QRect foot(0, (792 - 36 - 20) * 2, 612 * 2, 20 * 2);
+        for (int p = 0; p < 2; ++p) {
+            const auto written = build(run(QStringLiteral("%1Page %2 of %1%3 %1").arg(icons).arg(p + 1).arg(2)));
+            QVERIFY(written != nullptr);
+            const QImage want = written->render(p, 2.0).copy(foot), got = doc->render(p, 2.0).copy(foot);
+            int differ = 0;
+            for (int y = 0; y < foot.height(); ++y)
+                for (int x = 0; x < foot.width(); ++x) differ += near(want.pixelColor(x, y), got.pixelColor(x, y), 24) ? 0 : 1;
+            QVERIFY2(inked(want, want.rect()) > 100 && differ < 20, qPrintable(QStringLiteral("page %1: %2 pixels differ").arg(p + 1).arg(differ)));
+        }
+    }
+
     // What is read once and kept is laid out as each place needs it: one
     // header on pages of two widths, centred on each; one paragraph style
     // in and out of a table whose style sets paragraphs' properties; a
