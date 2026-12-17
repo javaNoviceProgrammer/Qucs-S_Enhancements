@@ -20,6 +20,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <numbers>
@@ -449,6 +450,11 @@ std::vector<Side> sidesOf(const NetMetal& metal)
         }
         out.insert(out.end(), ring.begin(), ring.end());
     }
+    // (A fill that fits a side at an odd angle exactly may stay an outline of
+    // its own: a side there and back is a seam in the metal, no edge of it.)
+    std::set<std::array<Coord, 4>> there;
+    for (const Side& s : out) there.insert({s.a.x, s.a.y, s.b.x, s.b.y});
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const Side& s) { return there.count({s.b.x, s.b.y, s.a.x, s.a.y}) > 0; }), out.end());
     return out;
 }
 
@@ -465,7 +471,7 @@ bool clipOutside(const Side& s, QPointF* a, QPointF* b)
 {
     const QPointF o = pointOf(s.a), d = pointOf(s.b) - o;
     const double len = lengthOf(d), u = -crossOf(d, *a - o) / len, w = -crossOf(d, *b - o) / len;   // how far outside
-    if (std::max(u, w) < 0.5) return false;   // (45° lines lie 0.7 of a unit apart at least)
+    if (std::max(u, w) < 1) return false;   // (nearer is rounding's)
     if (u < 0) *a = *a + (*b - *a) * (u / (u - w));
     if (w < 0) *b = *b + (*a - *b) * (w / (w - u));
     return true;
@@ -566,7 +572,7 @@ std::vector<Slot> slotsIn(const NetMetal& metal, Coord notch)
         const double len = lengthOf(ab), along = QPointF::dotProduct(ab, cd);
         const double step = Aside * len * lengthOf(cd) / std::abs(along);   // (so far along a-b is Aside to the side of a way)
         if (len < 2 * step) return Untold;
-        const QPointF c1 = c + cd * (Aside / lengthOf(cd)), d1 = d - cd * (Aside / lengthOf(cd));
+        const QPointF inset = cd * std::min(step / lengthOf(cd), 0.5), c1 = c + inset, d1 = d - inset;
         double best = std::numeric_limits<double>::max();
         std::vector<double> at{0, len};
         const auto whole = [](QPointF p) { return Pt{Coord(std::llround(p.x())), Coord(std::llround(p.y()))}; };
@@ -587,7 +593,11 @@ std::vector<Slot> slotsIn(const NetMetal& metal, Coord notch)
         };
         for (std::size_t k = 0; k + 1 < at.size(); ++k) {
             const double from = at[k], to = at[k + 1], mid = (from + to) / 2;
-            if (to - from < 2 * step) continue;
+            // (too short to step aside on: its middle, if not a rounding's)
+            if (to - from < 2 * step) {
+                if (to - from > 2) look(mid);
+                continue;
+            }
             for (double s : {from + step, mid, to - step}) look(s);
         }
         return best;
@@ -600,7 +610,8 @@ std::vector<Slot> slotsIn(const NetMetal& metal, Coord notch)
             if (boxDistance2(bounds[i], bounds[j]) >= limit * limit) return true;
             QPointF e0 = pointOf(e.a), e1 = pointOf(e.b), f0 = pointOf(f.a), f1 = pointOf(f.b);
             const QPointF u = e1 - e0, w = f1 - f0;
-            if (QPointF::dotProduct(u, w) >= -0.01 * lengthOf(u) * lengthOf(w)) return true;
+            // (square, but for the rounding of the shorter one's ends)
+            if (-QPointF::dotProduct(u, w) < 0.4 * std::max(lengthOf(u), lengthOf(w))) return true;
             if (!clipOutside(e, &f0, &f1) || !clipOutside(f, &e0, &e1)) return true;
             // The nearest two points: an end of one, and the other's there.
             double least = std::numeric_limits<double>::max();
@@ -627,7 +638,7 @@ std::vector<Slot> slotsIn(const NetMetal& metal, Coord notch)
             } else {
                 const double open = there == Untold ? back : back == Untold ? there : std::min(there, back);
                 if (open >= limit + (nearest && least > 2 ? Aside : -Aside)) return true;
-                if (!nearest || (least <= 2 && open > 8 * Aside)) least = open;
+                if (!nearest) least = open;
             }
             std::vector<Pt> round;
             for (const QPointF& p : {ea, eb, fa, fb}) round.push_back({Coord(std::llround(p.x())), Coord(std::llround(p.y()))});
@@ -678,7 +689,7 @@ Poly roomBetween(const Side& e, const Side& f, double notch, Coord width, bool s
         // corners, so far over each (and as far past it) that the metal is
         // as wide as the line from any inner corner to the next.
         const bool lowFirst = low.x0 < top.x0 && low.x1 < top.x1 && low.open1 && top.open0, topFirst = top.x0 < low.x0 && top.x1 < low.x1 && top.open1 && low.open0;
-        if (x1 - x0 < w && (lowFirst || topFirst) && low.y0 == low.y1 && top.y0 == top.y1) {
+        if ((x1 <= x0 || (x1 - x0 < w && (lowFirst || topFirst))) && low.y0 == low.y1 && top.y0 == top.y1) {
             const double over = std::ceil(w / std::numbers::sqrt2), left = std::min(x0, x1) - over, right = std::max(x0, x1) + over;
             *corners = true;
             at = {{left, low.y0 - over}, {right, low.y0 - over}, {right, top.y0 + over}, {left, top.y0 + over}};
@@ -747,6 +758,44 @@ Poly roomOf(const Slot& s, Coord notch, Coord width, bool* corners)
     return roomBetween(s.e, s.f, double(notch), width, swapped, corners);
 }
 
+// What ends the slots \a found in a net's \a metal where the fills along x and
+// y do not: the holes nothing half as wide again as the \a notch fits in; and
+// between two 45° edges that far apart, closed by one edge along x and one
+// along y, both shorter than the rule, the corner of those two cut off at 45°,
+// square to the two.
+std::vector<Poly> endsOf(const NetMetal& metal, const std::vector<Slot>& found, Coord notch)
+{
+    std::vector<Poly> out;
+    for (const Path& q : metal.outlines) {
+        if (ClipperLib::Area(q) < 0) {
+            Poly hole = polyOfPath(q);
+            orient(&hole);
+            if (shrunkPaths({hole}, notch * 3 / 4).empty()) {
+                out.push_back(hole);
+                continue;
+            }
+        }
+        const auto pt = [&](std::size_t i) { return Pt{Coord(q[i % q.size()].X), Coord(q[i % q.size()].Y)}; };
+        for (std::size_t i = 0; i < q.size(); ++i) {
+            const Pt before = pt(i), a = pt(i + 1), at = pt(i + 2), b = pt(i + 3), after = pt(i + 4);
+            const Pt u{a.x - at.x, a.y - at.y}, w{b.x - at.x, b.y - at.y}, in{a.x - before.x, a.y - before.y}, back{after.x - b.x, after.y - b.y};
+            // (a unit off 45° at most, as a corner on half a unit leaves them)
+            const auto slanted = [](Pt d) { return std::min(std::abs(d.x), std::abs(d.y)) >= FewUnits && std::abs(std::abs(d.x) - std::abs(d.y)) <= 1; };
+            if (!slanted(in) || !slanted(back) || (in.x > 0) == (back.x > 0) || (in.y > 0) == (back.y > 0)) continue;
+            // (the metal on the left: the free side within a turn to the right)
+            if ((u.x != 0 && u.y != 0) || u.x * w.x + u.y * w.y != 0 || crossOf(pointOf(u), pointOf(w)) <= 0) continue;
+            const Coord ul = std::abs(u.x) + std::abs(u.y), wl = std::abs(w.x) + std::abs(w.y), far = std::max(ul, wl);
+            if (std::min(ul, wl) >= notch || 2 * far >= 3 * notch) continue;
+            const auto is = [&](const Side& s) { return (s.a == a && s.b == at) || (s.a == at && s.b == b); };
+            if (std::none_of(found.begin(), found.end(), [&](const Slot& s) { return is(s.e) || is(s.f); })) continue;
+            Poly corner{at, {at.x + u.x / ul * far, at.y + u.y / ul * far}, {at.x + w.x / wl * far, at.y + w.y / wl * far}};
+            orient(&corner);
+            out.push_back(corner);
+        }
+    }
+    return out;
+}
+
 // What squares off the inner corners of a net's \a metal between two 45° edges
 // that cross on half a unit: rounded to a whole one the corner is a little
 // under 90°, and an outside check has it as a slot of no width. A box over
@@ -763,7 +812,7 @@ std::vector<Poly> halfUnitCorners(const NetMetal& metal)
             if (u1 == w0) continue;   // (on both lines)
             // Both as they leave the corner, at 45° and square, the free side between them.
             const Pt u{u0.x - u1.x, u0.y - u1.y}, w{w1.x - w0.x, w1.y - w0.y}, a{sign(u.x), sign(u.y)}, b{sign(w.x), sign(w.y)};
-            if (std::abs(u.x) != std::abs(u.y) || std::abs(w.x) != std::abs(w.y) || std::min(std::abs(u.x), std::abs(w.x)) < 3 * FewUnits) continue;
+            if (std::abs(u.x) != std::abs(u.y) || std::abs(w.x) != std::abs(w.y) || std::min(std::abs(u.x), std::abs(w.x)) < FewUnits) continue;
             if (a.x * b.x + a.y * b.y != 0 || a.x * b.y - a.y * b.x < 0) continue;
             // It opens along y, or along x.
             const bool alongX = a.x == b.x;
@@ -962,6 +1011,13 @@ void fillNotches(const Problem& p, Result* result)
                         if (!room.empty() && corners == cornersToo && fits(room)) rooms.push_back(room);
                     }
                 }
+                // Not ended by now: each fill makes the next slot, a strip at
+                // a time, where the metal is a little wider apart than the
+                // rule. Its end square across instead, or a hole filled whole.
+                if (round >= 3 && !rooms.empty())
+                    for (const Poly& whole : endsOf(metal, found, notch)) {
+                        if (std::any_of(rooms.begin(), rooms.end(), [&](const Poly& room) { return overlapArea(room, whole) > 0; }) && fits(whole)) rooms.push_back(whole);
+                    }
                 if (rooms.empty())
                     for (const Poly& corner : halfUnitCorners(metal))
                         if (std::any_of(own.begin(), own.end(), [&](const Poly& b) { return boundsOf(b).meets(boundsOf(corner)) && polyDistance(b, corner) == 0; }) && fits(corner)) fills.push_back(corner);
