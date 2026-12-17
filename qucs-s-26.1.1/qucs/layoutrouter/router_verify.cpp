@@ -841,8 +841,13 @@ NetMetal metalOf(const Problem& p, const MetalMap& m, int net, int l, const std:
         all = all.united(boundsOf(b));
         add(b);
     }
+    // (Its own metal near its fills too: a fill along a slot of its own shapes
+    //  may end further from the lines than the rule.)
     for (const auto& [metal, poly] : fills)
-        if (metal == l) add(poly);
+        if (metal == l) {
+            all = all.united(boundsOf(poly));
+            add(poly);
+        }
     m.index[std::size_t(l)].query(all.grown(reach), [&](int j) {
         const int s = m.onPlane[std::size_t(l)][std::size_t(j)];
         if (ownerOf(m, s) == net) add(p.metal.at(s).outline);
