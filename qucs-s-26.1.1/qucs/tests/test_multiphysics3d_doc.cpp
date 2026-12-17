@@ -1547,6 +1547,57 @@ private slots:
         QVERIFY(!doc->solutionStale());
     }
 
+    /// A whole model a tool makes without a file is unsaved until it is saved,
+    /// as a 2D one: its tab closed, or everything, it is asked about - an edit
+    /// of it undone, too. (It went unasked.) A blank one has nothing to save.
+    void aModelMadeWithoutAFileIsUnsaved()
+    {
+        // What is asked while \a act goes on, cancelled.
+        const auto asked = [](const std::function<void()>& act) {
+            QString what;
+            QTimer look;
+            connect(&look, &QTimer::timeout, &look, [&what] {
+                if (auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                    what = QString::fromLatin1(d->metaObject()->className());
+                    d->close();   // (as Escape)
+                }
+            });
+            look.start(20);
+            act();
+            return what;
+        };
+        const auto closeTabOf = [this](Multiphysics3DDoc* d) { app->slotFileClose(app->DocumentTab->indexOf(QucsApp::documentWidget(d))); };
+        QJsonObject r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"model", heatedBlock()}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QPointer<Multiphysics3DDoc> doc = front();
+        QVERIFY(doc && doc->getDocName().isEmpty() && doc->waitForIdle(60000));
+        QVERIFY(doc->getDocChanged() && !doc->undoStack()->canUndo());
+        r = call(QStringLiteral("fem_edit"), {{"action", "parameters"}, {"parameters", QJsonArray{QJsonObject{{"name", "q"}, {"expression", "2e4[W/m^2]"}}}}});
+        QVERIFY2(!failed(r) && doc->undoStack()->index() == 1, qPrintable(text(r)));
+        doc->undoStack()->undo();
+        QVERIFY(doc->undoStack()->index() == 0 && doc->getDocChanged());
+        QCOMPARE(asked([&] { closeTabOf(doc); }), QStringLiteral("QMessageBox"));
+        QVERIFY2(doc, "gone with its tab");
+        bool closed = true;
+        QCOMPARE(asked([&] { closed = app->closeAllFiles(); }), QStringLiteral("SaveDialog"));
+        QVERIFY2(doc && !closed, "gone with everything");
+        // Saved: not asked about any more.
+        const QString file = path(QStringLiteral("made_then_saved.qfem3d"));
+        QFile::remove(file);
+        r = call(QStringLiteral("fem_model"), {{"action", "save"}, {"as", file}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QVERIFY(QFileInfo::exists(file) && !doc->getDocChanged());
+        QCOMPARE(asked([&] { closeTabOf(doc); }), QString());
+        QTRY_VERIFY(!doc);
+        // Blank.
+        r = call(QStringLiteral("fem_model"), {{"action", "new"}, {"space", "3D"}});
+        QVERIFY2(!failed(r), qPrintable(text(r)));
+        QPointer<Multiphysics3DDoc> blank = front();
+        QVERIFY(blank && blank->getDocName().isEmpty() && !blank->getDocChanged());
+        QCOMPARE(asked([&] { closeTabOf(blank); }), QString());
+        QTRY_VERIFY(!blank);
+    }
+
     /// Claude's fem tools on a 3D model: one made whole as JSON (the heated
     /// block, T linear in z), its geometry built - its domain, faces and
     /// edges, a rule's pick -, meshed and solved; its values at points,
