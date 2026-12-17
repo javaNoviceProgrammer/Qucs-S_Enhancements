@@ -349,6 +349,12 @@ public:
     virtual void setGlobals() = 0;
     /// Whether it has a time derivative (heat), for a step in time.
     virtual bool hasMass() const { return false; }
+    /// Whether a step in time solves it at rest at its start, before
+    /// stepping (its initial values none of its own: magnetic fields).
+    virtual bool solvedAtRestFirst() const { return false; }
+    /// Why the implicit midpoint rule cannot step it (empty: it can) - its
+    /// step to the end, 2v - u, moves every value as if linear in time.
+    virtual QString midpointRefused() const { return {}; }
     /// How many of its field's values, from the first, a step in time
     /// measures its error by (the rest algebraic: a flow's pressure,
     /// whatever its rounding makes it where it has no level of its own).

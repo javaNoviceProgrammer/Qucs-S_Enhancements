@@ -808,7 +808,11 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
             f.components << QStringLiteral("k") << QStringLiteral("ep") << QStringLiteral("mut");
     }
     // (Its real and imaginary parts: in the frequency domain it is complex.)
-    else if (p.type == QLatin1String("magnetic") || p.type == QLatin1String("waves") || p.type == QLatin1String("eme") || p.type == QLatin1String("acoustics"))
+    // (A magnetic field's rate ∂A/∂t after them: in time its conductors'
+    // eddy currents -σ ∂A/∂t, its coils' dΦ/dt.)
+    else if (p.type == QLatin1String("magnetic"))
+        f.components = QStringList{f.variable, f.variable + QStringLiteral("_im"), f.variable + QLatin1Char('t')};
+    else if (p.type == QLatin1String("waves") || p.type == QLatin1String("eme") || p.type == QLatin1String("acoustics"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
     // (Solved with a piezoelectric solid in the frequency domain, complex.)
     else if (p.type == QLatin1String("electrostatics")) f.components = QStringList{QStringLiteral("V"), QStringLiteral("V_im")};
@@ -1055,8 +1059,10 @@ struct MagneticState {
 MagneticState magneticAt(PointEvaluator& e, int f, bool axisymmetric)
 {
     MagneticState st;
-    double a[2], ax[2], ay[2];
-    for (int c = 0; c < 2; ++c) e.component(f, c, a[c], ax[c], ay[c]);
+    // (Its third component ∂A/∂t: a study in time's, nought otherwise.)
+    double a[3], ax[3], ay[3];
+    for (int c = 0; c < 3; ++c) e.component(f, c, a[c], ax[c], ay[c]);
+    if (!std::isfinite(a[2])) a[2] = 0;
     if (!std::isfinite(a[0])) {
         for (auto& b : st.B) b[0] = b[1] = NaN;
         for (auto& h : st.H) h[0] = h[1] = NaN;
@@ -1115,7 +1121,7 @@ MagneticState magneticAt(PointEvaluator& e, int f, bool axisymmetric)
     st.sigma = orZero(e.coefficient(f, QStringLiteral("sigma")));
     const double je = orZero(e.coefficient(f, QStringLiteral("Je")));
     // A conductor's field from its voltage: U along the plane's normal (V/m),
-    // round the axis U/(2πr) (U its loop voltage); and -jωA.
+    // round the axis U/(2πr) (U its loop voltage); and -jωA (in time -∂A/∂t).
     double ure = 0, uim = 0;
     const double coil = e.coefficient(f, QStringLiteral("coil"));
     if (std::isfinite(coil) && coil >= 0 && coil < double(s.fields()[std::size_t(f)].terminals.size())) {
@@ -1125,7 +1131,7 @@ MagneticState magneticAt(PointEvaluator& e, int f, bool axisymmetric)
     }
     const double g = axisymmetric ? (r > 0 ? 1 / (2 * M_PI * r) : 0.0) : 1.0;
     const double omega = 2 * M_PI * s.frequency();
-    const double ere = g * ure + omega * a[1], eim = g * uim - omega * a[0];
+    const double ere = g * ure + omega * a[1] - a[2], eim = g * uim - omega * a[0];
     st.Jc[0] = st.sigma * ere;
     st.Jc[1] = st.sigma * eim;
     st.J[0] = je + st.Jc[0];
@@ -1854,6 +1860,7 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
             component(p + A, field.dim, tr("magnetic vector potential, %1%2").arg(along, inFrequency), K::Value, f, 0);
             component(A, field.dim, tr("magnetic vector potential (%1)").arg(field.tag), K::Value, f, 0);
             component(p + A + im, field.dim, tr("magnetic vector potential, its imaginary part"), K::Value, f, 1);
+            component(p + A + QLatin1Char('t'), Dim::of(1, 1, -3, -1), tr("magnetic vector potential's rate of change ∂A/∂t (in time; nought otherwise)"), K::Value, f, 2);
             const bool axi = axisymmetric;
             auto st = [f, axi](PointEvaluator& e) { return magneticAt(e, f, axi); };
             const QString b0 = axi ? QStringLiteral("r") : QStringLiteral("x"), b1 = axi ? QStringLiteral("z") : QStringLiteral("y");
@@ -4261,8 +4268,8 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
     std::vector<int> stepped, quasi;
     for (int i = 0; i < int(st.problems.size()); ++i) (st.problems[std::size_t(i)]->hasMass() ? stepped : quasi).push_back(i);
     if (stepped.empty())
-        *warnings << tr("%1: none of its physics changes in time (heat, a semiconductor's carriers and a PDE with a mass do): each "
-                        "output time is solved at rest")
+        *warnings << tr("%1: none of its physics changes in time (heat, a semiconductor's carriers, a PDE with a mass and a magnetic "
+                        "field with conductors or coils do): each output time is solved at rest")
                          .arg(node.name());
     double rtol = 1e-3;
     if (const std::optional<double> r = evaluateConstant(node.text(QStringLiteral("rtol")), s.parameters().scope, Dim()); r && *r > 0) rtol = *r;
@@ -4276,6 +4283,12 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
         *error = tr("%1: the implicit midpoint rule takes fixed steps: set Steps to Fixed (and its time step)").arg(node.name());
         return false;
     }
+    if (midpoint)
+        for (int i : stepped)
+            if (const QString refused = st.problems[std::size_t(i)]->midpointRefused(); !refused.isEmpty()) {
+                *error = tr("%1: the implicit midpoint rule: %2").arg(node.name(), refused);
+                return false;
+            }
     double h = 0;
     if (!node.text(QStringLiteral("dt")).trimmed().isEmpty()) {
         const std::optional<double> d = evaluateConstant(node.text(QStringLiteral("dt")), s.parameters().scope, Dim::of(0, 0, 1), &why);
@@ -4301,10 +4314,16 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
         s.photonAxis = 0;
         s.setMode(0);
     }
-    // The start: initial values; what is at rest solved with them.
+    // The start: initial values; what is at rest solved with them (and a
+    // stepped field with none of its own, at rest there: a magnetic field's
+    // coils at their currents at t0).
     s.setTime(t0);
     for (auto& p : st.problems) p->initialize();
-    if (!quasi.empty() && !solveTogether(st, quasi, [&](int) { return st.options; }, false, error)) return false;
+    std::vector<int> atStart = quasi;
+    for (int i : stepped)
+        if (st.problems[std::size_t(i)]->solvedAtRestFirst()) atStart.push_back(i);
+    std::sort(atStart.begin(), atStart.end());
+    if (!atStart.empty() && !solveTogether(st, atStart, [&](int) { return st.options; }, false, error)) return false;
     for (auto& p : st.problems) p->setGlobals();
     s.addSnapshot();
     s.timeDependent = true;
