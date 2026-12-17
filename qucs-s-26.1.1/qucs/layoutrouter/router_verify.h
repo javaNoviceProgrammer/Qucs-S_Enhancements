@@ -81,8 +81,11 @@ std::vector<Poly> shrunkUnion(const std::vector<Poly>& polys, Coord by);
 /// from; 0: none.
 std::vector<Coord> wideOver(const std::vector<Poly>& metal, const std::vector<Box>& boxes, const std::vector<Coord>& widths);
 /// The parts of \a keep, less \a less, over which \a metal, joined, is \a from
-/// units wide (opened by it, as wideOver).
-std::vector<Poly> widePartsOf(const std::vector<Poly>& metal, Coord from, const std::vector<Poly>& keep, const std::vector<Poly>& less);
+/// units wide (opened by it, as wideOver) - of the metal within \a within
+/// only, when given (a box a width larger all round than \a keep's leaves it
+/// the same).
+std::vector<Poly> widePartsOf(const std::vector<Poly>& metal, Coord from, const std::vector<Poly>& keep, const std::vector<Poly>& less,
+                              const Box& within = Box{0, 0, -1, -1});
 /// \a area less shrunkUnion(in, by).
 std::vector<Poly> outsideOf(const Box& area, const std::vector<Poly>& in, Coord by);
 

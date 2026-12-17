@@ -530,8 +530,14 @@ struct Router::Impl {
     // metal's least width): [net][pair], [net][pair], [net][plane].
     std::vector<std::vector<int>> netVia, netLandLower, netLandUpper;
     // By net and metal (net * planes + metal): its own fixed metal joined,
-    // each piece's bounds and shapes - on metals with wide_spacing rules.
-    std::vector<std::vector<std::pair<Box, std::vector<Poly>>>> ownJoined;
+    // each piece's bounds, shapes and parts wide alone by each of the metal's
+    // wide_spacing rules - on metals with such rules.
+    struct OwnPiece {
+        Box bounds;
+        std::vector<Poly> outlines;
+        std::vector<std::vector<Poly>> alone;
+    };
+    std::vector<std::vector<OwnPiece>> ownJoined;
     std::vector<std::vector<char>> netOnPlane;
     // Diagonals: whether a net's lines may run at 45° on a plane [net][plane]
     // (its metal takes them, and the grid is no coarser than the line: a
@@ -1371,9 +1377,10 @@ bool Router::Impl::buildStatics()
             }
             const std::vector<Coord> wide = wideOver(metal, boxes, widths);
             if (owner[std::size_t(key.first)] >= 0) {
-                Box b = boundsOf(metal.front());
-                for (const Poly& q : metal) b = b.united(boundsOf(q));
-                ownJoined[std::size_t(owner[std::size_t(key.first)]) * std::size_t(planes) + std::size_t(key.second)].push_back({b, metal});
+                OwnPiece own{boundsOf(metal.front()), metal, {}};
+                for (const Poly& q : metal) own.bounds = own.bounds.united(boundsOf(q));
+                for (const Coord from : widths) own.alone.push_back(widePartsOf(metal, from, metal, {}));
+                ownJoined[std::size_t(owner[std::size_t(key.first)]) * std::size_t(planes) + std::size_t(key.second)].push_back(std::move(own));
             }
             std::size_t i = 0;
             for (int s : shapes)
@@ -2577,7 +2584,9 @@ void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int
 
 // Where net \a n's metal, joined with its own fixed metal it touches, is wide
 // though neither is there alone - a line along its pad's edge, over it by
-// part of its width: those parts' boxes, kept to be stamped that wide.
+// part of its width, or along a narrow arm of the pad: those parts' boxes,
+// of the line and of the pad, kept to be stamped that wide (the pad's parts
+// wide alone have their own static boxes).
 void Router::Impl::wideWithOwn(int n)
 {
     NetState& st = nets[std::size_t(n)];
@@ -2585,20 +2594,33 @@ void Router::Impl::wideWithOwn(int n)
     if (ownJoined.empty()) return;
     for (int l = 0; l < planes; ++l) {
         const auto& groups = ownJoined[std::size_t(n) * std::size_t(planes) + std::size_t(l)];
-        for (const auto& [bounds, outlines] : groups) {
+        for (const OwnPiece& own : groups) {
             std::vector<Poly> mine;
+            Box near;
             for (const auto& [plane, box] : st.metal)
-                if (plane == l && box.grown(1).meets(bounds)) mine.push_back(polyOf(box));
-            for (const auto& [plane, poly] : st.metalPolys)
-                if (plane == l && boundsOf(poly).grown(1).meets(bounds)) mine.push_back(poly);
-            if (mine.empty()) continue;
-            std::vector<Poly> all = outlines;
-            all.insert(all.end(), mine.begin(), mine.end());
-            for (const auto& [from, spacing] : p.tech.wideSpacing.at(l))
-                for (const Poly& q : widePartsOf(all, p.units(from), mine, outlines)) {
-                    const Box b = boundsOf(q);
-                    if (b.width() > 2 && b.height() > 2) st.wideMetal.push_back({l, b, p.units(from)});
+                if (plane == l && box.grown(1).meets(own.bounds)) {
+                    mine.push_back(polyOf(box));
+                    near = mine.size() == 1 ? box : near.united(box);
                 }
+            for (const auto& [plane, poly] : st.metalPolys)
+                if (plane == l && boundsOf(poly).grown(1).meets(own.bounds)) {
+                    mine.push_back(poly);
+                    near = mine.size() == 1 ? boundsOf(poly) : near.united(boundsOf(poly));
+                }
+            if (mine.empty()) continue;
+            std::vector<Poly> all = own.outlines;
+            all.insert(all.end(), mine.begin(), mine.end());
+            int rule = 0;
+            for (const auto& [from, spacing] : p.tech.wideSpacing.at(l)) {
+                // (opened only near its metal: what it makes wide, with it, is
+                // within the rule's width of it, and the opening there is as
+                // the whole one's)
+                const Coord w = p.units(from);
+                for (const Poly& q : widePartsOf(all, w, all, own.alone[std::size_t(rule++)], near.grown(2 * w + 4))) {
+                    const Box b = boundsOf(q);
+                    if (b.width() > 2 && b.height() > 2) st.wideMetal.push_back({l, b, w});
+                }
+            }
         }
     }
 }

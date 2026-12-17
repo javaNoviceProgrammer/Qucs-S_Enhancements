@@ -316,11 +316,19 @@ std::vector<Poly> wideParts(const Paths& metal, Coord from, const Paths& keep, c
 }
 
 // The parts of fixed shape \a s wide by \a from (as wideParts opens metal),
-// its shape joined with those it touches on its metal, as a DRC merges them.
-std::vector<Poly> shapeWideParts(const Problem& p, const MetalMap& m, int s, Coord from)
+// its shape joined with those it touches on its metal and with its net's new
+// metal \a with that touches them (a line along a narrow arm of its pad), as
+// a DRC merges them.
+std::vector<Poly> shapeWideParts(const Problem& p, const MetalMap& m, int s, Coord from, const std::vector<Poly>& with = {})
 {
     Paths all;
-    for (int o : m.joined[std::size_t(m.joinedOf[std::size_t(s)])]) all.push_back(pathOf(p.metal.at(o).outline));
+    Box joined = m.bounds[std::size_t(s)];
+    for (int o : m.joined[std::size_t(m.joinedOf[std::size_t(s)])]) {
+        all.push_back(pathOf(p.metal.at(o).outline));
+        joined = joined.united(m.bounds[std::size_t(o)]);
+    }
+    for (const Poly& q : with)
+        if (boundsOf(q).meets(joined.grown(1))) all.push_back(pathOf(q));
     return wideParts(all, from, Paths{pathOf(p.metal.at(s).outline)});
 }
 
@@ -1091,8 +1099,15 @@ bool clearOfOthers(const Problem& p, const MetalMap& m, int net, int l, const Po
         if (boxDistance2(qb, boundsOf(o)) < double(std::max<Coord>(need, 1)) * double(std::max<Coord>(need, 1)) && polyDistance(q, o) < double(std::max<Coord>(need, 1))) ok = false;
         double d;
         Pt at;
-        if (ok && wideMost > need)
-            ok = !wideShort(wideRules(p, l, need), q, o, 0, [&](int which, Coord from) { return which == 0 ? partsOfQ(from) : shapeWideParts(p, m, s, from); }, &d, &at, true);
+        if (ok && wideMost > need) {
+            // (the shape with its net's lines and fills so far)
+            std::vector<Poly> with;
+            const int whose = ownerOf(m, s);
+            if (whose >= 0)
+                for (const auto& [other, poly] : lines[std::size_t(l)])
+                    if (other == whose) with.push_back(poly);
+            ok = !wideShort(wideRules(p, l, need), q, o, 0, [&](int which, Coord from) { return which == 0 ? partsOfQ(from) : shapeWideParts(p, m, s, from, with); }, &d, &at, true);
+        }
         return ok;
     });
     if (!ok) return false;
@@ -1227,10 +1242,18 @@ void fillNotches(const Problem& p, Result* result)
     }
 }
 
-std::vector<Poly> widePartsOf(const std::vector<Poly>& metal, Coord from, const std::vector<Poly>& keep, const std::vector<Poly>& less)
+std::vector<Poly> widePartsOf(const std::vector<Poly>& metal, Coord from, const std::vector<Poly>& keep, const std::vector<Poly>& less, const Box& within)
 {
     Paths m, k, l;
     for (const Poly& q : metal) m.push_back(pathOf(q));
+    if (within.x1 >= within.x0) {
+        ClipperLib::Clipper c;
+        c.AddPaths(m, ClipperLib::ptSubject, true);
+        c.AddPath(pathOf(polyOf(within)), ClipperLib::ptClip, true);
+        Paths in;
+        c.Execute(ClipperLib::ctIntersection, in, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+        m = in;
+    }
     for (const Poly& q : keep) k.push_back(pathOf(q));
     for (const Poly& q : less) l.push_back(pathOf(q));
     return wideParts(m, from, k, l);
@@ -1927,7 +1950,15 @@ Verification verify(const Problem& problem, const Result& result)
         std::map<std::pair<int, Coord>, std::vector<Poly>> wideOfShape;
         const auto shapeParts = [&](int s, Coord from) {
             auto it = wideOfShape.find({s, from});
-            if (it == wideOfShape.end()) it = wideOfShape.emplace(std::pair{s, from}, shapeWideParts(p, m, s, from)).first;
+            if (it == wideOfShape.end()) {
+                // (with its net's new metal here)
+                std::vector<Poly> with;
+                const int whose = ownerOf(m, s);
+                if (whose >= 0)
+                    for (int i : ids)
+                        if (pieces[std::size_t(i)].net == whose) with.push_back(pieces[std::size_t(i)].poly);
+                it = wideOfShape.emplace(std::pair{s, from}, shapeWideParts(p, m, s, from, with)).first;
+            }
             return it->second;
         };
         const QString spacingRule = l < p.tech.metalSpacing.size() && p.tech.metalSpacing.at(l) > 0
