@@ -50,6 +50,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numbers>
 #include <numeric>
@@ -528,6 +529,9 @@ struct Router::Impl {
     // index), its landings' types, and the metals it may run on (a
     // metal's least width): [net][pair], [net][pair], [net][plane].
     std::vector<std::vector<int>> netVia, netLandLower, netLandUpper;
+    // By net and metal (net * planes + metal): its own fixed metal joined,
+    // each piece's bounds and shapes - on metals with wide_spacing rules.
+    std::vector<std::vector<std::pair<Box, std::vector<Poly>>>> ownJoined;
     std::vector<std::vector<char>> netOnPlane;
     // Diagonals: whether a net's lines may run at 45° on a plane [net][plane]
     // (its metal takes them, and the grid is no coarser than the line: a
@@ -585,6 +589,7 @@ struct Router::Impl {
         std::vector<quint64> path;          // the states it uses
         std::vector<std::pair<int, Box>> metal;   // what it draws: plane and box
         std::vector<std::pair<int, Poly>> metalPolys;   // ... and plane and convex polygon (a 45° run's sweep)
+        std::vector<std::tuple<int, Box, Coord>> wideMetal;   // plane, box, rule width: wide only joined with its fixed metal
         std::vector<std::pair<int, Box>> cuts;    // and its vias' cuts (an array's outline): via and box
         NetResult result;
         bool routed = false, failed = false, kept = false, contested = false;
@@ -644,7 +649,8 @@ struct Router::Impl {
     void draw(int net);
     void stamp(int net, int sign);
     void stampBoxes(const std::vector<std::pair<int, Box>>& metal, int cls, int sign,
-                    const std::vector<std::pair<int, Poly>>& polys = {});
+                    const std::vector<std::pair<int, Poly>>& polys = {}, const std::vector<std::tuple<int, Box, Coord>>& wideBoxes = {});
+    void wideWithOwn(int n);
     /// The spacing between metal \a a and \a b units wide on \a plane that
     /// its wide_spacing rules ask (0: none).
     Coord wideSpacing(int plane, Coord a, Coord b) const
@@ -666,8 +672,19 @@ struct Router::Impl {
     /// a net of class \a cls stamps cover, type by type: boxes, and convex
     /// polygons.
     template<class F> void visitStamps(const std::vector<std::pair<int, Box>>& metal, int cls, F&& f,
-                                       const std::vector<std::pair<int, Poly>>& polys = {}) const
+                                       const std::vector<std::pair<int, Poly>>& polys = {},
+                                       const std::vector<std::tuple<int, Box, Coord>>& wideBoxes = {}) const
     {
+        // (where its metal is wide only joined with its own fixed metal: as
+        // wide as that)
+        for (const auto& [plane, box, wide] : wideBoxes)
+            for (int k : typesOnPlane[std::size_t(plane)]) {
+                const Coord s = wideSpacing(plane, wide, typeWidth(k));
+                if (s <= 0) continue;
+                const auto row = [&](int j, int i0, int i1) { f(k, plane, j, i0, i1); };
+                if (types[std::size_t(k)].move == Square) raster(box, types[std::size_t(k)].half, s, row);
+                else rasterPoly(minkowski(polyOf(box), negShape[std::size_t(k)]), s, row);
+            }
         for (const auto& [plane, box] : metal)
             for (int k : typesOnPlane[std::size_t(plane)]) {
                 const int line = classLine[std::size_t(cls)][std::size_t(plane)];
@@ -1331,20 +1348,49 @@ bool Router::Impl::buildStatics()
         }
     }
 
+    // How wide each static box is for the wide_spacing rules: as wide as a
+    // rule's width where the metal there is (opened by it, as wideOver), its
+    // shape joined with the shapes it touches on its metal, as a DRC merges
+    // them (a tab on a pad, narrow alone, is wide where it meets the pad).
+    std::vector<std::vector<Coord>> wideOfBox(static_cast<std::size_t>(ns));
+    ownJoined.assign(t.wideSpacing.isEmpty() ? 0 : std::size_t(p.nets.size()) * std::size_t(planes), {});
+    {
+        std::map<std::pair<int, int>, std::vector<int>> joined;   // (piece, metal): its shapes
+        for (int s = 0; s < ns; ++s) {
+            const int l = p.metal.at(s).layer;
+            if (l >= 0 && l < planes && l < t.wideSpacing.size() && !t.wideSpacing.at(l).isEmpty()) joined[{find(s), l}].push_back(s);
+        }
+        for (const auto& [key, shapes] : joined) {
+            std::vector<Coord> widths;
+            for (const auto& [from, spacing] : t.wideSpacing.at(key.second)) widths.push_back(p.units(from));
+            std::vector<Poly> metal;
+            std::vector<Box> boxes;
+            for (int s : shapes) {
+                metal.push_back(p.metal.at(s).outline);
+                for (const Box& b : outerOf[std::size_t(s)]) boxes.push_back(b);
+            }
+            const std::vector<Coord> wide = wideOver(metal, boxes, widths);
+            if (owner[std::size_t(key.first)] >= 0) {
+                Box b = boundsOf(metal.front());
+                for (const Poly& q : metal) b = b.united(boundsOf(q));
+                ownJoined[std::size_t(owner[std::size_t(key.first)]) * std::size_t(planes) + std::size_t(key.second)].push_back({b, metal});
+            }
+            std::size_t i = 0;
+            for (int s : shapes)
+                for (std::size_t k = 0; k < outerOf[std::size_t(s)].size(); ++k) wideOfBox[std::size_t(s)].push_back(wide[i++]);
+        }
+    }
+
     // The static boxes.
     for (int s = 0; s < ns; ++s) {
         const Shape& sh = p.metal.at(s);
         if (sh.layer < 0 || sh.layer >= planes) continue;
         const int own = owner[std::size_t(find(s))];
         const Coord rule = planeSpacing[std::size_t(sh.layer)];
-        // (as wide as a rule's width: a square of it fits inside)
-        Coord wide = 0;
-        if (sh.layer < t.wideSpacing.size())
-            for (const auto& [from, spacing] : t.wideSpacing.at(sh.layer))
-                if (p.units(from) > wide && !shrunkUnion({sh.outline}, std::max<Coord>(0, p.units(from) / 2 - 1)).empty()) wide = p.units(from);
-        for (const Box& b : outerOf[std::size_t(s)])
-            statics[std::size_t(sh.layer)].push_back({b, std::max(isPad[std::size_t(s)] ? toTerminal : toMetal, rule),
-                                                      isPad[std::size_t(s)] ? Kind::Terminal : Kind::Metal, own, s, wide});
+        const std::vector<Coord>& wide = wideOfBox[std::size_t(s)];
+        for (std::size_t k = 0; k < outerOf[std::size_t(s)].size(); ++k)
+            statics[std::size_t(sh.layer)].push_back({outerOf[std::size_t(s)][k], std::max(isPad[std::size_t(s)] ? toTerminal : toMetal, rule),
+                                                      isPad[std::size_t(s)] ? Kind::Terminal : Kind::Metal, own, s, k < wide.size() ? wide[k] : 0});
         if (own >= 0) {
             for (const Box& b : innerOf[std::size_t(s)]) {
                 ownInner[std::size_t(sh.layer)].push_back(b);
@@ -2486,6 +2532,7 @@ void Router::Impl::draw(int n)
         st.metal.push_back({via.lower, Box{v.at.x - lo / 2, v.at.y - lo / 2, v.at.x - lo / 2 + lo, v.at.y - lo / 2 + lo}});
         st.metal.push_back({via.lower + 1, Box{v.at.x - up / 2, v.at.y - up / 2, v.at.x - up / 2 + up, v.at.y - up / 2 + up}});
     }
+    wideWithOwn(n);
     // The cells, in lattice coordinates, for a later run.
     st.result.cells.clear();
     for (quint64 s : st.path) {
@@ -2496,7 +2543,7 @@ void Router::Impl::draw(int n)
 
 void Router::Impl::stamp(int n, int sign)
 {
-    stampBoxes(nets[std::size_t(n)].metal, nets[std::size_t(n)].cls, sign, nets[std::size_t(n)].metalPolys);
+    stampBoxes(nets[std::size_t(n)].metal, nets[std::size_t(n)].cls, sign, nets[std::size_t(n)].metalPolys, nets[std::size_t(n)].wideMetal);
     // Its cuts: where another via's cut of the same layer would be too near
     // (closer than the larger of the two spacings).
     for (const auto& [via, box] : nets[std::size_t(n)].cuts)
@@ -2515,7 +2562,8 @@ void Router::Impl::stamp(int n, int sign)
         }
 }
 
-void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int cls, int sign, const std::vector<std::pair<int, Poly>>& polys)
+void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int cls, int sign, const std::vector<std::pair<int, Poly>>& polys,
+                              const std::vector<std::tuple<int, Box, Coord>>& wideBoxes)
 {
     visitStamps(metal, cls, [&](int k, int plane, int j, int i0, int i1) {
         Paged<std::uint16_t>& u = use[std::size_t(k)][std::size_t(plane)];
@@ -2524,7 +2572,35 @@ void Router::Impl::stampBoxes(const std::vector<std::pair<int, Box>>& metal, int
             if (sign > 0) v = std::uint16_t(std::min<int>(65535, v + 1));
             else if (v > 0) --v;
         }
-    }, polys);
+    }, polys, wideBoxes);
+}
+
+// Where net \a n's metal, joined with its own fixed metal it touches, is wide
+// though neither is there alone - a line along its pad's edge, over it by
+// part of its width: those parts' boxes, kept to be stamped that wide.
+void Router::Impl::wideWithOwn(int n)
+{
+    NetState& st = nets[std::size_t(n)];
+    st.wideMetal.clear();
+    if (ownJoined.empty()) return;
+    for (int l = 0; l < planes; ++l) {
+        const auto& groups = ownJoined[std::size_t(n) * std::size_t(planes) + std::size_t(l)];
+        for (const auto& [bounds, outlines] : groups) {
+            std::vector<Poly> mine;
+            for (const auto& [plane, box] : st.metal)
+                if (plane == l && box.grown(1).meets(bounds)) mine.push_back(polyOf(box));
+            for (const auto& [plane, poly] : st.metalPolys)
+                if (plane == l && boundsOf(poly).grown(1).meets(bounds)) mine.push_back(poly);
+            if (mine.empty()) continue;
+            std::vector<Poly> all = outlines;
+            all.insert(all.end(), mine.begin(), mine.end());
+            for (const auto& [from, spacing] : p.tech.wideSpacing.at(l))
+                for (const Poly& q : widePartsOf(all, p.units(from), mine, outlines)) {
+                    const Box b = boundsOf(q);
+                    if (b.width() > 2 && b.height() > 2) st.wideMetal.push_back({l, b, p.units(from)});
+                }
+        }
+    }
 }
 
 // Whether a routed net's cells or its vias' landings are too near another
@@ -2664,6 +2740,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
         st.path.clear();
         st.metal.clear();
         st.metalPolys.clear();
+        st.wideMetal.clear();
         st.result = NetResult();
         st.result.key = st.key;
         if (p.nets.at(n).fixed) {
@@ -2822,6 +2899,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
                     st.path.clear();
                     st.metal.clear();
                     st.metalPolys.clear();
+                    st.wideMetal.clear();
                     st.result.runs.clear();
                     st.result.vias.clear();
                     st.result.length = 0;
@@ -3019,6 +3097,7 @@ Result Router::Impl::runAll(const QStringList& which, const QVector<Kept>& kept,
                 st.path.clear();
                 st.metal.clear();
                 st.metalPolys.clear();
+                st.wideMetal.clear();
                 st.result.runs.clear();
                 st.result.vias.clear();
                 st.result.length = 0;
@@ -3145,8 +3224,11 @@ void Router::releaseMaps()
         st.path.shrink_to_fit();
         st.metal.clear();
         st.metalPolys.clear();
+        st.wideMetal.clear();
         st.metal.shrink_to_fit();
         st.metalPolys.shrink_to_fit();
+        st.wideMetal.clear();
+        st.wideMetal.shrink_to_fit();
     }
     d->released = true;
 }

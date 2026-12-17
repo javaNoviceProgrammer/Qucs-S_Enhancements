@@ -1072,42 +1072,48 @@ private slots:
         // line 3 µm above or below, its pads well past the comb's ends, or
         // metal of no net there: the fills do not make the comb wide that
         // near it (whichever slot is tried last, the one nearer or the one
-        // farther). Far above, both are filled.
-        QJsonObject o = techJson(1, 1, 0.5);
-        o.insert("spacing", QJsonObject{{"same_layer", 1}, {"to_metal", 1}, {"to_terminal", 1}, {"notch", 6}});
-        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.WS"}, {"type", "wide_spacing"}, {"layer", "M1"}, {"width", 6}, {"min", 8}}});
-        for (const auto& [above, line] : {std::pair{12.0, true}, {-4.0, true}, {12.0, false}, {-4.0, false}, {34.0, true}}) {
-            Problem p = problemOf(tech(o));
-            pad(p, 0, 0, 0, 1);
-            pad(p, 0, 100, 8, 1);
-            p.nets = {net("a", at(p, 0, 0, 0), at(p, 100, 8, 0))};
-            if (line) {
-                pad(p, 0, -40, above, 1);
-                pad(p, 0, 140, above, 1);
-                p.nets.append(net("b", at(p, -40, above, 0), at(p, 140, above, 0)));
-            } else
-                p.metal.append({rect(p, -40, above - 0.5, 140, above + 0.5), 0});
-            Router router(p);
-            QVERIFY(router.prepare());
-            Result r;
-            NetResult a, b;
-            a.status = b.status = NetResult::Status::Routed;
-            for (const double y : {0.0, 4.0, 8.0}) a.runs.append(Run{0, {0, p.units(y)}, {p.units(100), p.units(y)}, p.units(1)});
-            a.runs.append(Run{0, {0, 0}, {0, p.units(8)}, p.units(1)});
-            b.runs = {Run{0, {p.units(-40), p.units(above)}, {p.units(140), p.units(above)}, p.units(1)}};
-            r.nets = {a};
-            if (line) r.nets.append(b);
-            fillNotches(router.problem(), &r);
-            int filled = 0;
-            for (const auto& [l, q] : r.nets[0].fills)
-                if (boundsOf(q).x1 - boundsOf(q).x0 > p.units(50)) ++filled;
-            const Verification v = verify(router.problem(), r);
-            for (const Finding& f : v.findings) QVERIFY2(f.rule != QLatin1String("M1.WS"), qPrintable(f.text));
-            if (above > 20) {
-                QCOMPARE(filled, 2);
-                QVERIFY2(v.clean(), qPrintable(describe(v)));
-            } else
-                QVERIFY(filled < 2);
+        // farther). Far above, both are filled. And with slots 5 µm wide
+        // under a rule from 8 µm on that asks 6: the slot farther off is 10
+        // µm from metal 3 µm from the comb, past the 6 asked plus a unit, but
+        // filled it makes the comb wide up to the metal.
+        for (const auto& [gap, from, asks] : {std::tuple{3.0, 6.0, 8.0}, {5.0, 8.0, 6.0}}) {
+            const double top = 2 * (gap + 1);
+            QJsonObject o = techJson(1, 1, 0.5);
+            o.insert("spacing", QJsonObject{{"same_layer", 1}, {"to_metal", 1}, {"to_terminal", 1}, {"notch", 6}});
+            o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.WS"}, {"type", "wide_spacing"}, {"layer", "M1"}, {"width", from}, {"min", asks}}});
+            for (const auto& [above, line] : {std::pair{top + 4, true}, {-4.0, true}, {top + 4, false}, {-4.0, false}, {top + 26, true}}) {
+                Problem p = problemOf(tech(o));
+                pad(p, 0, 0, 0, 1);
+                pad(p, 0, 100, top, 1);
+                p.nets = {net("a", at(p, 0, 0, 0), at(p, 100, top, 0))};
+                if (line) {
+                    pad(p, 0, -40, above, 1);
+                    pad(p, 0, 140, above, 1);
+                    p.nets.append(net("b", at(p, -40, above, 0), at(p, 140, above, 0)));
+                } else
+                    p.metal.append({rect(p, -40, above - 0.5, 140, above + 0.5), 0});
+                Router router(p);
+                QVERIFY(router.prepare());
+                Result r;
+                NetResult a, b;
+                a.status = b.status = NetResult::Status::Routed;
+                for (const double y : {0.0, gap + 1, top}) a.runs.append(Run{0, {0, p.units(y)}, {p.units(100), p.units(y)}, p.units(1)});
+                a.runs.append(Run{0, {0, 0}, {0, p.units(top)}, p.units(1)});
+                b.runs = {Run{0, {p.units(-40), p.units(above)}, {p.units(140), p.units(above)}, p.units(1)}};
+                r.nets = {a};
+                if (line) r.nets.append(b);
+                fillNotches(router.problem(), &r);
+                int filled = 0;
+                for (const auto& [l, q] : r.nets[0].fills)
+                    if (boundsOf(q).x1 - boundsOf(q).x0 > p.units(50)) ++filled;
+                const Verification v = verify(router.problem(), r);
+                for (const Finding& f : v.findings) QVERIFY2(f.rule != QLatin1String("M1.WS"), qPrintable(f.text));
+                if (above > top + 20) {
+                    QCOMPARE(filled, 2);
+                    QVERIFY2(v.clean(), qPrintable(describe(v)));
+                } else
+                    QVERIFY(filled < 2);
+            }
         }
     }
 
@@ -1137,6 +1143,74 @@ private slots:
             if (rule) QVERIFY2(nearest >= 8 - 1e-6, qPrintable(QString::number(nearest)));
             else QVERIFY2(nearest < 8, qPrintable(QString::number(nearest)));
         }
+    }
+
+    void metalIsWideAsItIsJoined()
+    {
+        // The rule from 8 µm on asks 6. Metal of no net, two shapes: a square
+        // 28 µm across and a tab 5.6 µm wide on its side - narrow alone,
+        // wide joined, an 8 µm square across the join. Net a's way passes
+        // the tab: straight, 5.4 µm from it; it keeps 6.
+        QJsonObject o = techJson(2, 2, 0.5);
+        o.insert("rules", QJsonArray{QJsonObject{{"name", "M1.WS"}, {"type", "wide_spacing"}, {"layer", "M1"}, {"width", 8}, {"min", 6}}});
+        {
+            Problem p = problemOf(tech(o));
+            p.tech.metals.resize(1);
+            p.tech.vias.clear();
+            p.metal.append({rect(p, 0, 0, 28, 28), 0});
+            p.metal.append({rect(p, 28, 5, 33.6, 23), 0});
+            pad(p, 0, 40, -30, 2);
+            pad(p, 0, 40, 60, 2);
+            p.nets = {net("a", at(p, 40, -30, 0), at(p, 40, 60, 0))};
+            Verification v;
+            const Result r = routeAndCheck(p, &v);
+            QCOMPARE(r.routed(), 1);
+            QVERIFY2(v.clean(), qPrintable(describe(v)));
+            double nearest = 1e9;
+            const QVector<QVector<Poly>> fresh = newMetal(p, r.nets[0], 0);
+            for (const Poly& q : fresh[0]) nearest = std::min(nearest, p.um(polyDistance(q, p.metal[1].outline)));
+            QVERIFY2(nearest >= 6 - 1e-6, qPrintable(QString::number(nearest)));
+            // Laid straight, the check finds it, by the rule.
+            Router router(p);
+            QVERIFY(router.prepare());
+            Result straight;
+            NetResult a;
+            a.status = NetResult::Status::Routed;
+            a.runs = {Run{0, {p.units(40), p.units(-30)}, {p.units(40), p.units(60)}, p.units(2)}};
+            straight.nets = {a};
+            bool found = false;
+            for (const Finding& f : verify(router.problem(), straight).findings) found = found || (f.rule == QLatin1String("M1.WS") && std::abs(f.measured - 5.4) < 1e-6);
+            QVERIFY(found);
+        }
+        // A net's line over its own pad's edge by half a µm, the pad 21 µm
+        // high, two shapes (the line on the upper, 6 µm high, alone no wider
+        // with the line than 6.5): joined, the pad is wide up to the line's
+        // edge. Net b's line 6 µm over the pad keeps 6 from that edge too.
+        Problem p = problemOf(tech(o));
+        p.tech.metals.resize(1);
+        p.tech.vias.clear();
+        p.metal.append({rect(p, 0, 0, 20, 15), 0});
+        p.metal.append({rect(p, 0, 15, 20, 21), 0});
+        pad(p, 0, 60, 20.5, 2);
+        pad(p, 0, -20, 28, 2);
+        pad(p, 0, 80, 28, 2);
+        p.nets = {net("a", at(p, 10, 20.5, 0), at(p, 60, 20.5, 0)), net("b", at(p, -20, 28, 0), at(p, 80, 28, 0))};
+        Verification v;
+        const Result r = routeAndCheck(p, &v);
+        QCOMPARE(r.routed(), 2);
+        QVERIFY2(v.clean(), qPrintable(describe(v)));
+        // Laid straight, the check finds it, by the rule.
+        Router router(p);
+        QVERIFY(router.prepare());
+        Result straight;
+        NetResult a, b;
+        a.status = b.status = NetResult::Status::Routed;
+        a.runs = {Run{0, {p.units(10), p.units(20.5)}, {p.units(60), p.units(20.5)}, p.units(2)}};
+        b.runs = {Run{0, {p.units(-20), p.units(28)}, {p.units(80), p.units(28)}, p.units(2)}};
+        straight.nets = {a, b};
+        bool found = false;
+        for (const Finding& f : verify(router.problem(), straight).findings) found = found || (f.rule == QLatin1String("M1.WS") && std::abs(f.measured - 5.5) < 1e-6);
+        QVERIFY(found);
     }
 
     void aWedgesFillIsItsTip()
