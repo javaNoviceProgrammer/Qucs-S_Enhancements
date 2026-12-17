@@ -608,6 +608,39 @@ private slots:
         QVERIFY2(!k2.contains("notch") && k2.contains("metal"), qPrintable(k2.join(',')));
     }
 
+    void aFillsFarEndIsCheckedToo()
+    {
+        // Two bars of the net's own, 2 µm apart, under the 5 µm rule, the slot
+        // between them filled from the line at one end to the other; past
+        // that end a third of its own, 3 µm off. The fill's end and that bar
+        // are a slot too, though further from the line than the rule: its
+        // own metal was looked for near its lines alone.
+        QJsonObject o = techJson();
+        o.insert("spacing", QJsonObject{{"same_layer", 2}, {"to_metal", 2}, {"to_terminal", 2}, {"notch", 5}});
+        Problem p = problemOf(tech(o));
+        p.metal.append({rect(p, -7, 0, 100, 4), 0});
+        p.metal.append({rect(p, 0, 6, 100, 10), 0});
+        p.metal.append({rect(p, -7, 0, -3, 10), 0});
+        // (Each of them the net's: a terminal in each.)
+        Net n = net("n", at(p, 98, 2, -1, Terminal::Mode::Exact), at(p, 98, 30, 0, Terminal::Mode::Exact));
+        n.terminals.append(at(p, 50, 8, 0, Terminal::Mode::Exact));
+        n.terminals.append(at(p, -5, 8, 0, Terminal::Mode::Exact));
+        p.nets = {n};
+        Router router(p);
+        QVERIFY(router.prepare());
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {p.units(98), p.units(2)}, {p.units(98), p.units(30)}, p.units(2)}};
+        Result r;
+        r.nets = {x};
+        fillNotches(router.problem(), &r);
+        QVERIFY(openNotches(router.problem(), r).isEmpty());
+        // (Between the fill's end and the third bar, under the rule: filled.)
+        bool closed = false;
+        for (const auto& [l, fill] : r.nets[0].fills) closed = closed || (l == 0 && inside(fill, Pt{p.units(-1.5), p.units(5)}));
+        QVERIFY2(closed, qPrintable(QStringLiteral("%1 fills").arg(r.nets[0].fills.size())));
+    }
+
     void aWedgesFillIsItsTip()
     {
         // A line 10 µm wide leaving a pad's top at 45°, then straight on: the
@@ -878,10 +911,9 @@ private slots:
     }
 
     // One net on one metal, laid by hand: a line of \a width along \a path over
-    // shapes of its own, in units, its slots under \a notch filled. What is
-    // wrong with it: a slot left, told or not, more than \a most fills or
-    // \a area (µm²), or no fill at \a there.
-    static QString laidAndFilled(Coord width, Coord notch, const std::vector<Poly>& own, const std::vector<Pt>& path, int most, double area, std::optional<Pt> there = {})
+    // shapes of its own, in units, with metal of no net (\a others) beside;
+    // its slots under \a notch not filled yet.
+    static std::pair<Problem, Result> laid(Coord width, Coord notch, const std::vector<Poly>& own, const std::vector<Pt>& path, const std::vector<Poly>& others = {})
     {
         Problem p = problemOf(tech(diagonalJson({"M1"}, 10, 2, 0.5)));
         p.tech.classes[0].width = p.um(width);
@@ -892,6 +924,7 @@ private slots:
             const Box b = boundsOf(q);
             n.terminals.append(at(p, p.um((b.x0 + b.x1) / 2), p.um((b.y0 + b.y1) / 2)));
         }
+        for (const Poly& q : others) p.metal.append({q, 0});
         p.nets = {n};
         NetResult x;
         x.status = NetResult::Status::Routed;
@@ -902,6 +935,14 @@ private slots:
         }
         Result r;
         r.nets = {x};
+        return {p, r};
+    }
+
+    // The same with its slots filled. What is wrong with it: a slot left, told
+    // or not, more than \a most fills or \a area (µm²), or no fill at \a there.
+    static QString laidAndFilled(Coord width, Coord notch, const std::vector<Poly>& own, const std::vector<Pt>& path, int most, double area, std::optional<Pt> there = {})
+    {
+        auto [p, r] = laid(width, notch, own, path);
         if (openNotches(p, r).isEmpty()) return QStringLiteral("no slot to fill");
         fillNotches(p, &r);
         double all = 0;
@@ -929,6 +970,21 @@ private slots:
         // Not all of a larger loop, that takes as many rounds.
         QCOMPARE(laidAndFilled(11250, 14516, {box(-6301, -8097, 8215, 6420), box(-50197, -98237, 11675, -36366)},
                                {{0, 0}, {16557, -16557}, {16557, -32510}, {-4065, -53132}, {-56019, -1178}, {-47614, 7227}, {-21397, 7227}}, 5, 1200), QString());
+    }
+
+    void aHoleFilledWholeKeepsClearOfOthers()
+    {
+        // The loop above, a pad of no net in the middle of the hole its line
+        // leaves: the hole is not filled whole, nor anything nearer to that
+        // pad than the spacing.
+        const auto box = [](Coord x0, Coord y0, Coord x1, Coord y1) { return Poly{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; };
+        const Poly other = box(19500, 9900, 19900, 10300);
+        auto [p, r] = laid(7584, 4346, {box(-16327, -17923, 14951, 13356), box(-14010, -24015, 4543, -5462)},
+                           {{0, 0}, {18640, 18640}, {34864, 18640}, {36405, 17099}, {2483, -16823}, {-3649, -10691}}, {other});
+        QVERIFY(!openNotches(p, r).isEmpty());
+        fillNotches(p, &r);
+        QVERIFY(!r.nets[0].fills.isEmpty());
+        for (const auto& [metal, q] : r.nets[0].fills) QVERIFY2(polyDistance(q, other) >= p.units(p.tech.toMetal), qPrintable(QString::number(polyDistance(q, other))));
     }
 
     void noMoreIsFilledThanTheSlots()
