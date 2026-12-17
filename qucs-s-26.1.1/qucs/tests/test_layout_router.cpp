@@ -1372,6 +1372,91 @@ private slots:
         QVERIFY2(v.clean(), qPrintable(describe(v)));
     }
 
+    void aSlotsRoomStopsAtTheMetalItTurnsTo()
+    {
+        // An octagonal pad, 24.6 µm across, and a 4.1 µm line leaving it down,
+        // then at 45° and straight on along x, the notch 12.3 µm. The straight
+        // part's top and the pad's lower right side are a slot, 11.85 µm
+        // apart; its room, carried along the straight part's top past its
+        // end, reached through the 45° part, and the fill left a triangle of
+        // 1.08 µm on its far side, under the line's width. Only the slot's
+        // side is filled. Every way round.
+        QJsonObject o = diagonalJson({"M1"}, 4.1, 4.1, 0.5);
+        o.insert("spacing", QJsonObject{{"same_layer", 4.1}, {"to_metal", 4.1}, {"to_terminal", 4.1}, {"notch", 12.3}});
+        for (int turned = 0; turned < 8; ++turned) {
+            Problem p = problemOf(tech(o));
+            p.tech.vias.clear();
+            p.tech.metals.resize(1);
+            const auto pt = [&](double x, double y) {
+                if (turned & 1) x = -x;
+                if (turned & 2) y = -y;
+                if (turned & 4) std::swap(x, y);
+                return Pt{p.units(x), p.units(y)};
+            };
+            Poly octagon;
+            for (const auto& [x, y] : {std::pair{-8.61, -12.3}, {8.61, -12.3}, {12.3, -8.61}, {12.3, 8.61}, {8.61, 12.3}, {-8.61, 12.3}, {-12.3, 8.61}, {-12.3, -8.61}})
+                octagon.push_back(pt(x, y));
+            orient(&octagon);
+            p.metal.append({octagon, 0});
+            Terminal a = at(p, 0, 0), b = at(p, 0, 0);
+            a.at = pt(0, 0);
+            b.at = pt(173.64, -24);
+            pad(p, 0, p.um(double(b.at.x)), p.um(double(b.at.y)), 4.1);
+            p.nets = {net("n", a, b)};
+            const Coord w = p.units(4.1), pen = Coord(std::floor(double(w) * (1 - std::numbers::sqrt2 / 2)));
+            NetResult x;
+            x.status = NetResult::Status::Routed;
+            x.runs = {Run{0, pt(0, 0), pt(0, -12), w}, Run{0, pt(0, -12), pt(2.64, -12), w}, Run{0, pt(2.64, -12), pt(14.64, -24), w, pen},
+                      Run{0, pt(14.64, -24), pt(173.64, -24), w}};
+            Result r;
+            r.nets = {x};
+            fillNotches(p, &r);
+            const QByteArray which = "turned " + QByteArray::number(turned);
+            QVERIFY2(!r.nets[0].fills.isEmpty(), which.constData());
+            for (const auto& [metal, q] : r.nets[0].fills)
+                for (Pt v : q) {
+                    // (back as it was: the 45° part's side to the slot is x + y = -9.36 + 2.9)
+                    if (turned & 4) std::swap(v.x, v.y);
+                    if (turned & 2) v.y = -v.y;
+                    if (turned & 1) v.x = -v.x;
+                    QVERIFY2(p.um(double(v.x + v.y)) > -9.36 + 2.9 - 0.01, qPrintable(which + " " + QByteArray::number(p.um(double(v.x))) + ", " + QByteArray::number(p.um(double(v.y)))));
+                }
+            const Verification v = verify(p, r);
+            QVERIFY2(v.clean(), qPrintable(which + " " + describe(v)));
+        }
+    }
+
+    void aFillKeepsTheCornerAFillBeforeCutOff()
+    {
+        // A pad a triangle at an odd angle, a 20 µm line beside it and one
+        // over it, the notch 12 µm. The first fill is between the pad's side
+        // and the line's; the next room, under it, reaches past it to the
+        // line over the pad, and the part of it there - off the slot, cut off
+        // by the first fill - stays: with the rest of the room the metal is
+        // as wide as the line there, without it a neck of 17.6 µm.
+        QJsonObject o = techJson(20, 8, 0.5);
+        o.insert("spacing", QJsonObject{{"same_layer", 8}, {"to_metal", 8}, {"to_terminal", 8}, {"notch", 12}});
+        Problem p = problemOf(tech(o));
+        p.tech.vias.clear();
+        p.tech.metals.resize(1);
+        Poly triangle{{p.units(-4.243), p.units(149.816)}, {p.units(38.184), p.units(192.243)}, {p.units(-25.456), p.units(213.456)}};
+        orient(&triangle);
+        p.metal.append({triangle, 0});
+        pad(p, 0, 60, 452, 20);
+        p.nets = {net("n", at(p, 2.8, 185, 0), at(p, 60, 452, 0))};
+        const Coord w = p.units(20);
+        NetResult x;
+        x.status = NetResult::Status::Routed;
+        x.runs = {Run{0, {0, p.units(188)}, {0, p.units(194)}, w}, Run{0, {p.units(60), p.units(194)}, {p.units(60), p.units(452)}, w}};
+        Result r;
+        r.nets = {x};
+        fillNotches(p, &r);
+        const Pt corner{p.units(44), p.units(203)};
+        QVERIFY(std::any_of(r.nets[0].fills.begin(), r.nets[0].fills.end(), [&](const auto& f) { return inside(f.second, corner); }));
+        const Pt under{p.units(44), p.units(185)};
+        QVERIFY(std::any_of(r.nets[0].fills.begin(), r.nets[0].fills.end(), [&](const auto& f) { return inside(f.second, under); }));
+    }
+
     void aWedgesFillIsItsTip()
     {
         // A line 10 µm wide leaving a pad's top at 45°, then straight on: the

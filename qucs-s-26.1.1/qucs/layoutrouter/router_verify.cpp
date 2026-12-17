@@ -897,6 +897,54 @@ Poly roomOf(const Slot& s, Coord notch, Coord width, bool* corners)
     return roomBetween(s.e, s.f, double(notch), width, swapped, corners);
 }
 
+// The room \a room of a slot, \a between round its near parts, less what of it
+// lies across the net's \a metal from the slot and would be under the line's
+// \a width there: a room carries an edge along x or y on past its end, as far
+// as the other edge goes, and where the metal turns there, through it, into
+// open field, a sliver beside the metal. Such parts go - cut a little into
+// the metal, so that the cut, rounded along a 45° edge, is not a unit outside
+// it. (A part off the slot that is as wide as the line with the rest of the
+// room and the metal round it - a corner a fill before cut off - stays.)
+std::vector<Poly> roomFacing(const Poly& room, const Paths& metal, const Poly& between, Coord width)
+{
+    if (room.empty()) return {};
+    Paths across;
+    for (const Path& q : outsidePart(room, metal)) {
+        if (ClipperLib::Area(q) <= 0) continue;
+        const Poly piece = polyOfPath(q);
+        if (boundsOf(piece).meets(boundsOf(between).grown(1)) && polyDistance(piece, between) <= 1) continue;
+        // (narrow as the room would be laid, with the metal near it: not all
+        // within the opening of the two)
+        Paths near;
+        ClipperLib::Clipper c;
+        c.AddPaths(metal, ClipperLib::ptSubject, true);
+        c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
+        c.AddPath(pathOf(polyOf(boundsOf(piece).grown(2 * width + 4))), ClipperLib::ptClip, true);
+        c.Execute(ClipperLib::ctIntersection, near, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+        double covered = 0;
+        for (const Poly& part : wideParts(near, width, Paths{q})) covered += std::abs(double(area2(part))) / 2;
+        if (std::abs(ClipperLib::Area(q)) - covered > double(width)) across.push_back(q);
+    }
+    if (across.empty()) return {room};
+    Paths grown;
+    ClipperLib::ClipperOffset o;
+    o.AddPaths(across, ClipperLib::jtMiter, ClipperLib::etClosedPolygon);
+    o.Execute(grown, 2);
+    Paths rest;
+    ClipperLib::Clipper c;
+    c.AddPath(pathOf(room), ClipperLib::ptSubject, true);
+    c.AddPaths(grown, ClipperLib::ptClip, true);
+    c.Execute(ClipperLib::ctDifference, rest, ClipperLib::pftNonZero, ClipperLib::pftNonZero);
+    std::vector<Poly> out;
+    for (const Path& q : rest)
+        if (ClipperLib::Area(q) > 0) {
+            Poly piece = polyOfPath(q);
+            orient(&piece);
+            out.push_back(std::move(piece));
+        }
+    return out;
+}
+
 // What ends the slots in a net's \a metal where the fills along x and y do
 // not: the holes nothing half as wide again as the \a notch fits in; and
 // between two 45° edges, closed by one edge along x and one along y, the
@@ -1204,8 +1252,8 @@ void fillNotches(const Problem& p, Result* result)
                     if (!rooms.empty()) break;
                     for (const Slot& s : found) {
                         bool corners = false;
-                        const Poly room = roomOf(s, notch, width, &corners);
-                        if (!room.empty() && corners == cornersToo && fits(room)) rooms.push_back(room);
+                        for (const Poly& room : roomFacing(roomOf(s, notch, width, &corners), metal.outlines, s.between, width))
+                            if (corners == cornersToo && fits(room)) rooms.push_back(room);
                     }
                 }
                 // Not ended by now: each fill makes the next slot, a strip at
