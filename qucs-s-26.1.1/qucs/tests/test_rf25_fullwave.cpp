@@ -1002,9 +1002,38 @@ private slots:
             const QString said = w.problems.join(QLatin1Char(' '));
             QVERIFY2(said.contains(QStringLiteral("did not converge")) && said.contains(QStringLiteral("rf25_inductance gives L and R at direct current")),
                      qPrintable(said));
+            QVERIFY2(said.contains(QRegularExpression(QStringLiteral("after 2 iterations, on \\d+ unknowns"))) && !said.contains(QStringLiteral("finest cells")),
+                     qPrintable(said));
             QVERIFY2(said.contains(QStringLiteral("solve it dense")) && said.contains(QStringLiteral("past the dense limit of 10 - some")) == small,
                      qPrintable(said));
         }
+    }
+
+    // ... and where the frequency is high for the model - it some
+    // wavelengths across - and its finest cells are what put the charges'
+    // term over the currents', says so: not that the frequency is low, nor
+    // the loop inductance at direct current. (A balun at 200 GHz was told
+    // both.) Each says how many unknowns GMRES ran on.
+    void aSolveThatDoesNotConvergeHighUpNamesItsCells()
+    {
+        // (A line half a micron wide between two pads, 2.2 mm long: some 7
+        //  radians across at 50 GHz, its cells a quarter micron.)
+        const rf::Stack st = grounded(9.8, 100e-6, 0, 3e-6, 5.8e7);
+        rf::Conductor bell;
+        bell.layer = QStringLiteral("M1");
+        bell.outline = QPolygonF({QPointF(0, 0), QPointF(100, 0), QPointF(100, 49.75), QPointF(2100, 49.75), QPointF(2100, 0), QPointF(2200, 0),
+                                  QPointF(2200, 100), QPointF(2100, 100), QPointF(2100, 50.25), QPointF(100, 50.25), QPointF(100, 100), QPointF(0, 100)});
+        const QList<rf::Conductor> cs{bell};
+        const rf::Mesh mesh = meshed(cs, 1, 100e-6, 4);
+        rf::FullWaveControl control;
+        control.matrix = rf::FullWaveControl::Matrix::Compressed;
+        control.mostIterations = 2;
+        const rf::FullWave w = rf::fullWaveOf(mesh, cs, st, {edgePort(QPointF(0, 50)), edgePort(QPointF(2200, 50))}, {50e9}, 1e-6, &control);
+        const QString said = w.problems.join(QLatin1Char(' '));
+        QVERIFY2(said.contains(QStringLiteral("did not converge")) && said.contains(QRegularExpression(QStringLiteral("after 2 iterations, on \\d+ unknowns"))),
+                 qPrintable(said));
+        QVERIFY2(said.contains(QStringLiteral("Its finest cells, 0.25 µm across, are so small against the wavelength (1915 µm")), qPrintable(said));
+        QVERIFY2(!said.contains(QStringLiteral("frequency this low")) && !said.contains(QStringLiteral("rf25_inductance")), qPrintable(said));
     }
 
     // A wire as thick as it is wide, solved as its two faces, holds its own

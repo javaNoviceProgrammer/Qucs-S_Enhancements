@@ -4369,6 +4369,36 @@ struct NearBlocks {
  * dense solve's C - G^T M^-1 G where I is M^-1 G, and its error the
  * square of I's - symmetric, where M is.
  */
+/// A model's size against the wavelength in its densest layer at \a f: its
+/// cells' bounds' diagonal, in radians of that wavelength, and its finest
+/// cell's narrower side, m. Low for the model, under kQuasiStaticSize, its
+/// currents alone at direct current say what it is.
+struct SizeInWavelengths {
+    double radians = 0;
+    double finest = 0;       ///< m
+    double wavelength = 0;   ///< m, in the densest layer
+};
+constexpr double kQuasiStaticSize = 0.5;
+SizeInWavelengths sizeInWavelengths(const Context& c, double f)
+{
+    SizeInWavelengths size;
+    QRectF all;
+    double finest = std::numeric_limits<double>::infinity();
+    for (const QRectF& r : c.rect) {
+        const double side = std::min(r.width(), r.height());
+        if (!(side > 0)) continue;
+        all = all.isNull() ? r : all.united(r);
+        finest = std::min(finest, side);
+    }
+    double densest = std::max(c.layers.epsrAbove, c.layers.groundBelow ? 1.0 : c.layers.epsrBelow);
+    for (const Layers::Slab& s : c.layers.slabs) densest = std::max(densest, s.epsr);
+    if (all.isNull() || !(f > 0)) return size;
+    size.wavelength = kLightSpeed / (f * std::sqrt(densest));
+    size.radians = 2 * M_PI * std::hypot(all.width(), all.height()) / size.wavelength;
+    size.finest = finest;
+    return size;
+}
+
 AtFrequency solveCompressed(const Context& c, const Compression& z, double f, int threads, const FullWaveControl* control,
                             double* shortAt = nullptr, NearBlocks* kept = nullptr)
 {
@@ -4755,10 +4785,21 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         //  "solve it dense" was said of 11,800 runs that dense refused, a loop
         //  at 1 kHz.)
         QStringList ways;
-        if (out.chargeOverSeries > 1e6)
+        // (The charges' term far over the currents' is a frequency low for
+        //  the model as a whole only where the model is a small part of a
+        //  wavelength across; where it is not, it is its finest cells',
+        //  small against the wavelength: a balun at 200 GHz was told its
+        //  frequency was low, and pointed to L and R at direct current.)
+        if (const SizeInWavelengths size = sizeInWavelengths(c, f); out.chargeOverSeries > 1e6 && size.radians < kQuasiStaticSize)
             ways << tr("at a frequency this low its charges' term outweighs its currents' %1 times, which the iteration loses "
                        "them in - rf25_inductance gives L and R at direct current, of the currents alone, or start the "
                        "sweep higher")
+                        .arg(out.chargeOverSeries, 0, 'g', 2);
+        else if (out.chargeOverSeries > 1e6)
+            ways << tr("its finest cells, %1 µm across, are so small against the wavelength (%2 µm in its densest layer) that "
+                       "on them the charges' term outweighs the currents' %3 times, which the iteration loses them in - "
+                       "fewer cells across a conductor, or its edges refined less, makes them larger")
+                        .arg(micronsText(size.finest * 1e6), micronsText(size.wavelength * 1e6))
                         .arg(out.chargeOverSeries, 0, 'g', 2);
         const int denseMost = control != nullptr && control->mostUnknowns > 0 ? control->mostUnknowns : denseLimit();
         if (c.nr + c.nc <= denseMost) ways << tr("solve it dense (the study's Matrix)");
@@ -4769,11 +4810,12 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         ways << tr("mesh it differently");
         QString what = ways.join(QStringLiteral("; "));
         what[0] = what.at(0).toUpper();
-        out.problems << tr("At %1 GHz the compressed solve did not converge: GMRES left a residual of %2 after %3 iterations. "
-                           "%4.")
+        out.problems << tr("At %1 GHz the compressed solve did not converge: GMRES left a residual of %2 after %3 iterations, "
+                           "on %4 unknowns. %5.")
                             .arg(f / 1e9, 0, 'g', 4)
                             .arg(out.residual, 0, 'g', 2)
                             .arg(out.iterations)
+                            .arg(c.nr + c.nc)
                             .arg(what);
         return out;
     }
