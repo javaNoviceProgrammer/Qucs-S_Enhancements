@@ -66,6 +66,25 @@ struct Medium {
 struct Conditions {
     std::vector<Expression> c, N;
     Expression V, sigma;
+    int electrode = -1;   // an Electrode's (its index), its reaction's fluxes
+};
+
+/// An Electrode: a reaction Red -> Ox + n e- at its surface, Butler and
+/// Volmer's i = i0 (C_R e^(αa η/VT) - C_O e^(-αc η/VT)), η = φs - V - Eeq,
+/// each species' inward flux ν i/(n F) (ν its coefficient going that way:
+/// a product's positive, a reactant's negative); C_R and C_O the reactants'
+/// and products' (c/cref)^|ν| where its kinetics read them, else 1. Its
+/// potential φs held (of t), or found to pass its total current I0.
+struct Electrode {
+    QString name;
+    bool currentDriven = false, concentrations = false;
+    Expression phis, Eeq, i0;
+    double I0 = 0, aa = 0.5, ac = 0.5, n = 1;
+    std::vector<double> nu, cref;
+    int eq = -1;          // a current-driven one's equation: its φs
+    double phi = NaN;     // a current-driven one's φs as it stands
+    double I = 0;         // its total current (A; over the thickness, all round the axis)
+    double phiNow = NaN;  // its φs as last solved
 };
 
 class NernstPlanckProblem : public Problem
@@ -97,6 +116,12 @@ private:
     bool coefficients(QString* error);
     /// The residual of the values as they stand, its Jacobian where \a jac.
     void assemble(double mass, const std::vector<double>* history, Eigen::VectorXd& F, LinearSystem* jac);
+    /// Electrode \a el's current density i at node \a a (\a ev there): its
+    /// derivatives in each species' concentration there (\a dc) and in the
+    /// potential V (\a dV; in φs its negative); its φs there in \a phi.
+    double kinetics(const Electrode& el, int a, PointEvaluator& ev, std::vector<double>& dc, double* dV, double* phi) const;
+    /// Each electrode's total current and φs as the values stand.
+    void electrodeCurrents();
     double VT() const { return GasR * a_T / Faraday; }
 
     int a_ns = 0;                       // species
@@ -134,6 +159,7 @@ private:
         double m[2] = {0, 0};
     };
     std::vector<BoundaryEdge> a_bedges;
+    std::vector<Electrode> a_electrodes;
     double a_charge = 0;                // the species' charge (C)
     std::vector<double> a_amount;       // by species (mol)
 };
@@ -195,6 +221,7 @@ bool NernstPlanckProblem::setup(QString* error)
     if (!a_solvedV) a_Vgiven = compile(a_node->text(QStringLiteral("Vgiven")), *a_node, QStringLiteral("Vgiven"));
     a_media.assign(nd, Medium());
     a_bc.assign(topo.boundaries.size(), Conditions());
+    a_electrodes.clear();
     for (Conditions& c : a_bc) {
         c.c.resize(std::size_t(a_ns));
         c.N.resize(std::size_t(a_ns));
@@ -208,6 +235,9 @@ bool NernstPlanckProblem::setup(QString* error)
         const QVector<int> picked = resolveSelection(topo, model, k->selection, feature.selection(), &why);
         if (!why.isEmpty()) problem(tr("%1: %2").arg(feature.name(), why));
         const QString t = feature.type;
+        // (A boundary's later condition over an Electrode before it.)
+        if (k->selection == Level::Boundary && t != QLatin1String("nernstplanck/electrode"))
+            for (int b : picked) a_bc[std::size_t(b)].electrode = -1;
         auto species = [&](const QString& key, const QString& fallback, std::vector<Expression>& out) {
             out.assign(std::size_t(a_ns), Expression());
             for (int s = 0; s < a_ns; ++s) {
@@ -260,6 +290,63 @@ bool NernstPlanckProblem::setup(QString* error)
                 a_bc[std::size_t(b)].sigma = Expression();
             }
             if (!a_solvedV) problem(tr("%1: the potential is given (%2's Potential) - nothing holds it").arg(feature.name(), a_node->name()));
+        } else if (t == QLatin1String("nernstplanck/electrode")) {
+            Electrode el;
+            el.name = feature.text(QStringLiteral("name")).trimmed();
+            if (el.name.isEmpty()) el.name = QStringLiteral("e%1").arg(a_electrodes.size() + 1);
+            if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9_]+$")).match(el.name).hasMatch())
+                problem(tr("%1: its name %2 is not a name (letters, digits or '_')").arg(feature.name(), el.name));
+            for (const Electrode& other : a_electrodes)
+                if (other.name == el.name) problem(tr("%1: another electrode is named %2").arg(feature.name(), el.name));
+            el.currentDriven = feature.text(QStringLiteral("drive")) == QLatin1String("current");
+            el.concentrations = feature.text(QStringLiteral("kinetics")) == QLatin1String("concentration");
+            if (el.currentDriven) {
+                const std::optional<double> I = evaluateConstant(feature.text(QStringLiteral("I0")), a_s.parameters().scope, Dim::current(), &why);
+                if (!I) problem(tr("%1: its current: %2").arg(feature.name(), why));
+                else el.I0 = *I;
+            } else {
+                el.phis = compile(feature.text(QStringLiteral("phis")), feature, QStringLiteral("phis"));
+            }
+            el.Eeq = compile(feature.text(QStringLiteral("Eeq")), feature, QStringLiteral("Eeq"));
+            el.i0 = compile(feature.text(QStringLiteral("i0")), feature, QStringLiteral("i0"));
+            auto number = [&](const QString& key, double fallback, bool positive) {
+                const QString text = feature.text(key);
+                if (text.trimmed().isEmpty()) return fallback;
+                const std::optional<double> v = evaluateConstant(text, a_s.parameters().scope, Dim(), &why);
+                if (!v || !(positive ? *v > 0 : *v >= 0)) {
+                    problem(tr("%1: its %2: %3").arg(feature.name(), key, v ? (positive ? tr("it must be more than 0") : tr("it must not be below 0")) : why));
+                    return fallback;
+                }
+                return *v;
+            };
+            el.aa = number(QStringLiteral("alphaa"), 0.5, false);
+            el.ac = number(QStringLiteral("alphac"), 0.5, false);
+            el.n = number(QStringLiteral("n"), 1, true);
+            el.nu.assign(std::size_t(a_ns), 0);
+            el.cref.assign(std::size_t(a_ns), 1);
+            bool reacts = false;
+            for (int s = 0; s < a_ns; ++s) {
+                const QString nt = itemOf(feature, QStringLiteral("nu"), s, a_ns, &a_problems, QStringLiteral("0"));
+                const std::optional<double> nu = evaluateConstant(nt, a_s.parameters().scope, Dim(), &why);
+                if (!nu) problem(tr("%1: species %2's coefficient: %3").arg(feature.name(), a_names[s], why));
+                else el.nu[std::size_t(s)] = *nu;
+                reacts = reacts || el.nu[std::size_t(s)] != 0;
+                const QString ct = itemOf(feature, QStringLiteral("cref"), s, a_ns, &a_problems, QStringLiteral("1[mol/m^3]"));
+                const std::optional<double> c = evaluateConstant(ct, a_s.parameters().scope, Dim::of(-3, 0, 0, 0, 0, 1), &why);
+                if (!c || !(*c > 0)) problem(tr("%1: species %2's reference concentration: %3").arg(feature.name(), a_names[s], c ? tr("it must be more than 0") : why));
+                else el.cref[std::size_t(s)] = *c;
+            }
+            if (!reacts) problem(tr("%1: no species takes part in its reaction (each one's coefficient ν is 0)").arg(feature.name()));
+            const int index = int(a_electrodes.size());
+            a_electrodes.push_back(el);
+            for (int b : picked) {
+                Conditions& c = a_bc[std::size_t(b)];
+                for (Expression& x : c.c) x = Expression();
+                for (Expression& x : c.N) x = Expression();
+                c.V = c.sigma = Expression();
+                c.electrode = index;
+            }
+            continue;
         } else if (t == QLatin1String("nernstplanck/surfacecharge")) {
             const Expression s = compile(feature.text(QStringLiteral("sigma")), feature, QStringLiteral("sigma"));
             for (int b : picked) {
@@ -312,10 +399,14 @@ bool NernstPlanckProblem::setup(QString* error)
     }
     // The potential held somewhere (Poisson's equation alone determines it
     // only so).
+    // (An electrode at a potential its own sets it, through its reaction.)
     if (a_solvedV) {
         bool held = false;
-        for (const Conditions& c : a_bc) held = held || c.V.isValid();
-        if (!held) problem(tr("%1: nothing sets the potential (no Potential or Ground on a boundary): it is not determined").arg(a_node->name()));
+        for (const Conditions& c : a_bc)
+            held = held || c.V.isValid() || (c.electrode >= 0 && !a_electrodes[std::size_t(c.electrode)].currentDriven);
+        if (!held)
+            problem(tr("%1: nothing sets the potential (no Potential or Ground on a boundary, no Electrode at a potential): it is not determined")
+                        .arg(a_node->name()));
     }
     // For the variables: each domain's D, z by species, its εr, velocity and
     // fixed charge, the thermal voltage.
@@ -417,7 +508,7 @@ void NernstPlanckProblem::geometry()
         const Mesh::Edge& me = mesh.edges[std::size_t(ei)];
         if (me.boundary < 0) continue;
         const Conditions& c = a_bc[std::size_t(me.boundary)];
-        bool any = c.sigma.isValid();
+        bool any = c.sigma.isValid() || c.electrode >= 0;
         for (const Expression& n : c.N) any = any || n.isValid();
         if (!any) continue;
         int tri = -1;
@@ -524,6 +615,7 @@ void NernstPlanckProblem::assemble(double mass, const std::vector<double>* histo
     };
     PointEvaluator ev(a_s);
     static const double corner[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+    std::vector<double> dc;
     const bool readsItself = [&] {
         for (const Medium& m : a_media)
             for (const Expression& r : m.R)
@@ -661,6 +753,92 @@ void NernstPlanckProblem::assemble(double mass, const std::vector<double>* histo
                 const double sg = ev.eval(c.sigma);
                 if (std::isfinite(sg)) F[q] -= b.m[k] * sg;
             }
+            // An electrode's reaction: each species' inward flux ν i/(nF);
+            // a current-driven one's equation, its current's sum - I0.
+            if (c.electrode >= 0) {
+                const Electrode& el = a_electrodes[std::size_t(c.electrode)];
+                double dV = 0, phi = 0;
+                const double i = kinetics(el, a, ev, dc, &dV, &phi);
+                if (!std::isfinite(i)) continue;
+                const int qv = a_solvedV ? a_eq[at(a_ns, a)] : -1;
+                for (int s = 0; s < a_ns; ++s) {
+                    const double nu = el.nu[std::size_t(s)];
+                    const int q = a_eq[at(s, a)];
+                    if (nu == 0 || q < 0) continue;
+                    const double f = b.m[k] * nu / (el.n * Faraday);
+                    F[q] -= f * i;
+                    if (!jac) continue;
+                    for (int j = 0; j < a_ns; ++j) add(q, a_eq[at(j, a)], -f * dc[std::size_t(j)]);
+                    add(q, qv, -f * dV);
+                    add(q, el.eq, f * dV);
+                }
+                if (el.eq >= 0) {
+                    F[el.eq] += b.m[k] * i;
+                    if (jac) {
+                        for (int j = 0; j < a_ns; ++j) add(el.eq, a_eq[at(j, a)], b.m[k] * dc[std::size_t(j)]);
+                        add(el.eq, qv, b.m[k] * dV);
+                        add(el.eq, el.eq, -b.m[k] * dV);
+                    }
+                }
+            }
+        }
+    }
+    for (const Electrode& el : a_electrodes)
+        if (el.eq >= 0) F[el.eq] -= el.I0;
+}
+
+double NernstPlanckProblem::kinetics(const Electrode& el, int a, PointEvaluator& ev, std::vector<double>& dc, double* dV, double* phi) const
+{
+    const std::vector<double>& u = a_s.fields()[std::size_t(a_fi)].values;
+    const double vt = VT();
+    dc.assign(std::size_t(a_ns), 0.0);
+    *phi = el.currentDriven ? el.phi : ev.eval(el.phis);
+    const double Eeq = el.Eeq.isValid() ? ev.eval(el.Eeq) : 0.0, i0 = ev.eval(el.i0);
+    const double eta = *phi - u[at(a_ns, a)] - Eeq;
+    const double ea = std::exp(std::clamp(el.aa * eta / vt, -700.0, 700.0)), ec = std::exp(std::clamp(-el.ac * eta / vt, -700.0, 700.0));
+    // The reactants' and products' factors (c/cref)^|ν|, and each one's
+    // derivative in a species' c.
+    double CR = 1, CO = 1;
+    std::vector<double> dCR(std::size_t(a_ns), 0.0), dCO(std::size_t(a_ns), 0.0);
+    if (el.concentrations)
+        for (int s = 0; s < a_ns; ++s) {
+            const double nu = el.nu[std::size_t(s)];
+            if (nu == 0) continue;
+            const double cr = el.cref[std::size_t(s)], x = std::max(u[at(s, a)], 0.0) / cr, p = std::abs(nu);
+            const double f = std::pow(x, p), df = p * std::pow(x, p - 1) / cr;
+            double& C = nu < 0 ? CR : CO;
+            std::vector<double>& dC = nu < 0 ? dCR : dCO;
+            for (int j = 0; j < a_ns; ++j) dC[std::size_t(j)] *= f;
+            dC[std::size_t(s)] = C * df;
+            C *= f;
+        }
+    const double i = i0 * (CR * ea - CO * ec);
+    for (int s = 0; s < a_ns; ++s) dc[std::size_t(s)] = i0 * (dCR[std::size_t(s)] * ea - dCO[std::size_t(s)] * ec);
+    // di/dη; V's the negative (η = φs - V - Eeq).
+    *dV = -i0 * (CR * ea * el.aa + CO * ec * el.ac) / vt;
+    return i;
+}
+
+void NernstPlanckProblem::electrodeCurrents()
+{
+    PointEvaluator ev(a_s);
+    static const double corner[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+    std::vector<double> dc;
+    for (Electrode& el : a_electrodes) {
+        el.I = 0;
+        el.phiNow = el.currentDriven ? el.phi : NaN;
+    }
+    for (const BoundaryEdge& b : a_bedges) {
+        const Conditions& c = a_bc[std::size_t(b.boundary)];
+        if (c.electrode < 0) continue;
+        Electrode& el = a_electrodes[std::size_t(c.electrode)];
+        for (int k = 0; k < 2; ++k) {
+            if (b.node[k] < 0 || b.corner[k] < 0) continue;
+            ev.moveTo(b.tri, corner[b.corner[k]][0], corner[b.corner[k]][1]);
+            double dV = 0, phi = 0;
+            const double i = kinetics(el, b.node[k], ev, dc, &dV, &phi);
+            if (std::isfinite(i)) el.I += b.m[k] * i;
+            el.phiNow = phi;
         }
     }
 }
@@ -739,7 +917,9 @@ bool NernstPlanckProblem::solve(const SolveOptions& o, QString* error)
     int neq = 0;
     for (int& q : eq)
         if (q == -2) q = neq++;
-    if (!a_patternReady || eq != a_eq) {
+    // (A current-driven electrode's φs an unknown after them.)
+    for (Electrode& el : a_electrodes) el.eq = el.currentDriven ? neq++ : -1;
+    if (!a_patternReady || eq != a_eq || neq != a_neq) {
         a_eq = eq;
         a_neq = neq;
         a_system.setPattern(a_neq, [&](const std::function<void(const int*, int)>& element) {
@@ -749,6 +929,18 @@ bool NernstPlanckProblem::solve(const SolveOptions& o, QString* error)
                 for (int i = 0; i < 3; ++i)
                     for (int c = 0; c <= a_ns && count < 3 * 32; ++c) local[count++] = a_eq[at(c, e.v[i])];
                 element(local, count);
+            }
+            // Each node of a current-driven electrode with its φs.
+            for (const BoundaryEdge& b : a_bedges) {
+                const int ei = a_bc[std::size_t(b.boundary)].electrode;
+                if (ei < 0 || a_electrodes[std::size_t(ei)].eq < 0) continue;
+                for (int k = 0; k < 2; ++k) {
+                    if (b.node[k] < 0) continue;
+                    int count = 0;
+                    for (int c = 0; c <= a_ns && count < 32; ++c) local[count++] = a_eq[at(c, b.node[k])];
+                    local[count++] = a_electrodes[std::size_t(ei)].eq;
+                    element(local, count);
+                }
             }
         });
         a_patternReady = true;
@@ -760,6 +952,19 @@ bool NernstPlanckProblem::solve(const SolveOptions& o, QString* error)
     for (std::size_t k = 0; k < size; ++k)
         if (a_eq[k] == -3) f.values[k] = a_held[k];
         else if (!std::isfinite(f.values[k])) f.values[k] = 0;
+    // A current-driven electrode's φs to start from: at equilibrium where it
+    // first is (η nought).
+    for (Electrode& el : a_electrodes) {
+        if (!el.currentDriven || std::isfinite(el.phi)) continue;
+        el.phi = 0;
+        for (const BoundaryEdge& b : a_bedges)
+            if (a_bc[std::size_t(b.boundary)].electrode == int(&el - a_electrodes.data()) && b.node[0] >= 0 && b.corner[0] >= 0) {
+                ev.moveTo(b.tri, corner[b.corner[0]][0], corner[b.corner[0]][1]);
+                const double Eeq = el.Eeq.isValid() ? ev.eval(el.Eeq) : 0.0;
+                el.phi = (std::isfinite(Eeq) ? Eeq : 0.0) + f.values[at(a_ns, b.node[0])];
+                break;
+            }
+    }
     // Newton's steps: a potential's change over VT taken by its logarithm
     // beyond one, a concentration's fall below half of it geometrically -
     // each kept positive, the step near its end Newton's own.
@@ -803,6 +1008,14 @@ bool NernstPlanckProblem::solve(const SolveOptions& o, QString* error)
                 if (!(x >= 0)) x = 0;
             }
         }
+        // (A current-driven electrode's φs as the potential is.)
+        for (Electrode& el : a_electrodes) {
+            if (el.eq < 0) continue;
+            double d = delta[el.eq];
+            if (std::abs(d) > vt) d = std::copysign(vt * (1 + std::log(std::abs(d) / vt)), d);
+            worst = std::max(worst, std::abs(d) / vt);
+            el.phi += d;
+        }
         steps = it + 1;
         if (worst <= std::max(o.tolerance, 1e-12)) {
             a_converged = true;
@@ -818,6 +1031,7 @@ bool NernstPlanckProblem::solve(const SolveOptions& o, QString* error)
     }
     if (mass == 0) a_s.log << tr("%1: Newton converged in %2 steps").arg(a_node->name()).arg(steps);
     f.solved = true;
+    electrodeCurrents();
     // Its amounts and charge.
     a_amount.assign(std::size_t(a_ns), 0.0);
     a_charge = 0;
@@ -857,6 +1071,13 @@ void NernstPlanckProblem::setGlobals()
         a_s.setGlobal(p + QStringLiteral("N_") + a_names[s], a_amount[std::size_t(s)], Dim::of(0, 0, 0, 0, 0, 1),
                       tr("species %1's amount (over the thickness; all round the axis)").arg(a_names[s]));
     a_s.setGlobal(p + QStringLiteral("Q"), a_charge, Dim::of(0, 0, 1, 1), tr("the species' charge, F Σ z N (the fixed charge not in it)"));
+    // (Its electrodes' currents and potentials, of the values as they are.)
+    if (!a_electrodes.empty() && f.values.size() == std::size_t(a_ns + 1) * std::size_t(a_n)) electrodeCurrents();
+    for (const Electrode& el : a_electrodes) {
+        a_s.setGlobal(p + QStringLiteral("I_") + el.name, el.I, Dim::current(),
+                      tr("electrode %1's current, anodic positive: out of it into the electrolyte (over the thickness; all round the axis)").arg(el.name));
+        a_s.setGlobal(p + QStringLiteral("phis_") + el.name, el.phiNow, Dim::voltage(), tr("electrode %1's potential φs").arg(el.name));
+    }
     a_s.setGlobal(p + QStringLiteral("VT"), VT(), Dim::voltage(), tr("the thermal voltage RT/F"));
 }
 
@@ -870,7 +1091,8 @@ QStringList nernstPlanckSpecies(const Node& physics, QStringList* refused)
     static const QStringList reserved{QStringLiteral("V"),  QStringLiteral("Ex"), QStringLiteral("Ey"),    QStringLiteral("normE"),
                                       QStringLiteral("rho"), QStringLiteral("Ix"), QStringLiteral("Iy"),    QStringLiteral("normI"),
                                       QStringLiteral("Q"),   QStringLiteral("VT"), QStringLiteral("epsr")};
-    static const QStringList prefixes{QStringLiteral("Jx_"), QStringLiteral("Jy_"), QStringLiteral("normJ_"), QStringLiteral("N_")};
+    static const QStringList prefixes{QStringLiteral("Jx_"), QStringLiteral("Jy_"), QStringLiteral("normJ_"), QStringLiteral("N_"),
+                                      QStringLiteral("I_"),  QStringLiteral("phis_")};
     static const QRegularExpression name(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
     for (const QString& n : physics.text(QStringLiteral("species")).split(QRegularExpression(QStringLiteral("[,; ]+")), Qt::SkipEmptyParts)) {
         QString why;

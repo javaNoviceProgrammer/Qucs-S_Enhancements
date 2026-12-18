@@ -222,6 +222,7 @@ target_compile_definitions(test_fem_materials PRIVATE QUCS_TEST_DATA="${CMAKE_CU
 qucs_add_fem_test(test_fem_pde)
 qucs_add_fem_test(test_fem_nernst)
 qucs_add_fem_test(test_fem_acoustics)
+qucs_add_fem_test(test_fem_displacement)
 qucs_add_fem_test(test_fem_anisotropy)
 # (CI's sanitized runner: 578 s with two solves of the lithium niobate devices, four now - each
 # device's index at 0 and 10 V.)

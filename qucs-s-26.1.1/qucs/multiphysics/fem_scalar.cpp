@@ -69,7 +69,14 @@ public:
     void initialize() override;
     bool solve(const SolveOptions& options, QString* error) override;
     void setGlobals() override;
-    bool hasMass() const override { return a_heat || a_species; }
+    bool hasMass() const override { return a_heat || a_species || a_displacement; }
+    /// Currents with their displacement current start from the solution at
+    /// rest (their potential no initial value of its own).
+    bool solvedAtRestFirst() const override { return a_displacement; }
+    /// Currents with their displacement current: -∇·((σ + jωε) ∇V) = 0.
+    bool harmonic() const override { return a_displacement; }
+    /// (Currents in time: their potential alone measured, not its rate.)
+    std::size_t steppedValues() const override { return a_displacement ? std::size_t(own().space->size()) : std::size_t(-1); }
     bool converged() const override { return a_converged; }
     /// Terminals \a names at 1 V in turn: the charges and (not in vacuum)
     /// the dielectrics' loss integrals (terminalMatrices).
@@ -91,8 +98,13 @@ private:
     /// What is left of the equations at \a u, by equation: F (+ M history)
     /// - (K + mass M) u, the charges fed into floating groups.
     Eigen::VectorXd residual(const std::vector<double>& u, bool withSources, double mass, const std::vector<double>* history) const;
-    /// K u - F at each degree of freedom (what flows out of a fixed one).
-    std::vector<double> reactions(const std::vector<double>& u, bool withSources) const;
+    /// K u - F at each degree of freedom (what flows out of a fixed one); a
+    /// step in time's M (\a mass u - \a history) too.
+    std::vector<double> reactions(const std::vector<double>& u, bool withSources, double mass = 0, const std::vector<double>* history = nullptr) const;
+    /// Currents with their displacement current in the frequency domain:
+    /// (K + jωM) V = F, M = ∫ ε ∇Ni·∇Nj; the terminals' currents, and each
+    /// voltage terminal at 1 V in turn (\a o.sweep): the admittance matrix.
+    bool solveHarmonic(const SolveOptions& o, QString* error);
     bool sweepTerminals(const QString& solver, double tolerance, QString* error);
     /// Its values \a u (by degree of freedom) as the field's - an
     /// electrostatics' imaginary part after them, nought at rest.
@@ -109,6 +121,13 @@ private:
 
     bool a_vacuum;
     bool a_es = false, a_ec = false, a_heat = false;
+    /// Currents with their displacement current, ε ∂E/∂t (the physics'
+    /// choice): M = ∫ ε ∇Ni·∇Nj, their capacity εr.
+    bool a_displacement = false;
+    double a_harmonicW = 0;                   // (currents) solved at this angular frequency (0: not)
+    bool a_zeroFrequency = false;             // (currents) a Frequency Domain step's 0 Hz, solved at rest
+    std::vector<double> a_Kd;                 // (currents at rest) the dielectrics' part of K, by element
+    double a_builtMass = -1;                  // the mass coefficient the element matrices were made with (-1: the frequency domain's)
     /// A transport of diluted species: heat transfer's equation of c, its
     /// capacity 1, its conductivity D, a flow's eddies' µt/(ρ Sct) - the
     /// thermal law of the wall's Prandtl number its Schmidt number ν/D.
@@ -188,6 +207,7 @@ private:
         const double v = tie.K[(i % ne) * 3 + j % ne];
         return (i < ne) == (j < ne) ? v : -v;
     }
+    std::vector<std::vector<double>> a_Yim;   // (currents) the admittance matrix's imaginary part (its real part the field's matrix)
     std::vector<int> a_dofs;     // by triangle and its element's dof: its dof, a twin's from the space's size on (empty: none)
     std::vector<int> a_twinOf;   // by twin: the space's dof it twins
     const Field& own() const { return a_s.fields()[std::size_t(a_fi)]; }
@@ -259,6 +279,8 @@ bool ScalarProblem::setup(QString* error)
     const QString type = a_node->type;
     a_es = type == QLatin1String("electrostatics");
     a_ec = type == QLatin1String("currents");
+    a_displacement = a_ec && a_node->flag(QStringLiteral("displacement"));
+    a_harmonicW = 0;
     a_heat = type == QLatin1String("heat");
     a_species = type == QLatin1String("species");
     a_scale = a_es ? Eps0 : 1.0;
@@ -538,7 +560,8 @@ bool ScalarProblem::setup(QString* error)
                 coef.named[QStringLiteral("c") + QString::fromLatin1(parts[2 * i + j])][std::size_t(d)] = e[i][j];
             }
         for (int i = 0; i < 2; ++i)
-            if (e[i][i].isValid() && e[i][i].isConstant() && !(e[i][i].constant() > 0) && !(a_es && e[i][i].constant() != 0))
+            if (e[i][i].isValid() && e[i][i].isConstant() && !(e[i][i].constant() > 0) && !(a_es && e[i][i].constant() != 0)
+                && !(a_displacement && e[i][i].constant() == 0))
                 problem(tr("domain %1: its %2 must be more than 0").arg(d + 1).arg(propertyName));
         if (ct[0][1] != ct[1][0]) a_symmetric = false;
         // (One value where it is isotropic, the mean of xx and yy where not:
@@ -662,6 +685,41 @@ bool ScalarProblem::setup(QString* error)
                             a_reads.insert(e.flow);
                         }
                 }
+            }
+        }
+        if (a_displacement) {
+            // Its permittivity, the displacement current's (read with it alone:
+            // a model without it solves as it did): as given, or its material's
+            // - a crystal's turned into the plane, its xx, xy, yx, yy - (none:
+            // 1, a metal's).
+            QString et[2][2] = {{QStringLiteral("1"), QStringLiteral("0")}, {QStringLiteral("0"), QStringLiteral("1")}};
+            const Node* from = feat;
+            if (user) {
+                const QString t = feat->text(QStringLiteral("epsilonr"));
+                if (!t.trimmed().isEmpty()) et[0][0] = et[1][1] = t;
+            } else if (m && !materialText(*m, QStringLiteral("epsilonr"), &a_s.parameters().scope).trimmed().isEmpty()) {
+                from = m;
+                if (const std::optional<TensorText> t = materialTensor(*m, QStringLiteral("epsilonr")))
+                    for (int i = 0; i < 2; ++i)
+                        for (int j = 0; j < 2; ++j) et[i][j] = t->c[i][j].trimmed().isEmpty() ? QStringLiteral("0") : t->c[i][j];
+            }
+            const char* eparts[4] = {"epsrxx", "epsrxy", "epsryx", "epsryy"};
+            for (int k = 0; k < 4; ++k) {
+                std::vector<Expression>& list = coef.named[QString::fromLatin1(eparts[k])];
+                list.resize(topo.domains.size());
+                const QString& t = et[k / 2][k % 2];
+                list[std::size_t(d)] = k % 3 != 0 && t == QLatin1String("0") ? Expression::compile(QStringLiteral("0"), a_s.pointScope())
+                                                                           : compile(t, *from, QStringLiteral("epsilonr"));
+            }
+            // (One value: where it is isotropic, it; else the mean of xx and yy.)
+            const Expression mean = et[0][0] == et[1][1] ? coef.named[QStringLiteral("epsrxx")][std::size_t(d)]
+                                                         : Expression::compile(QStringLiteral("((%1) + (%2))/2").arg(et[0][0], et[1][1]), a_s.pointScope());
+            coef.named[QStringLiteral("epsr")].resize(topo.domains.size());
+            coef.named[QStringLiteral("epsr")][std::size_t(d)] = mean;
+            coef.capacity[std::size_t(d)] = mean;
+            for (int k : {0, 3}) {
+                const Expression& e = coef.named[QString::fromLatin1(eparts[k])][std::size_t(d)];
+                if (e.isValid() && e.isConstant() && !(e.constant() > 0)) problem(tr("domain %1: its relative permittivity must be more than 0").arg(d + 1));
             }
         }
         if (a_species) {
@@ -1094,11 +1152,40 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
     a_M.assign(mass ? std::size_t(nt) * pp : 0, 0);
     a_J.assign(jacobian ? std::size_t(nt) * pp : 0, 0);
     a_Fs.assign(a_seebeck ? std::size_t(nt) * std::size_t(per) : 0, 0);
+    // (Currents with their displacement current at rest: a domain that does
+    // not conduct a dielectric there, its ε in K in place of σ - a_Kd that
+    // part, which carries no current.)
+    const bool dielectric = a_displacement && !mass;
+    a_Kd.assign(dielectric ? std::size_t(nt) * pp : 0, 0);
+    a_builtMass = massCoef;
+    std::array<const std::vector<Expression>*, 4> eps{};
+    if (a_displacement) {
+        const char* eparts[4] = {"epsrxx", "epsrxy", "epsryx", "epsryy"};
+        for (int k = 0; k < 4; ++k) eps[std::size_t(k)] = &coef.named.at(QString::fromLatin1(eparts[k]));
+    }
     const bool selfReading = jacobian && a_reads.contains(a_fi);
     const std::vector<Expression>& cxx = coef.named.at(QStringLiteral("cxx"));
     const std::vector<Expression>& cxy = coef.named.at(QStringLiteral("cxy"));
     const std::vector<Expression>& cyx = coef.named.at(QStringLiteral("cyx"));
     const std::vector<Expression>& cyy = coef.named.at(QStringLiteral("cyy"));
+    // (Its dielectrics' ε scaled to 1e-9 of the least σ against the most ε:
+    // the conductors' potentials theirs, the dielectrics' Laplace's between
+    // them - at one to one, a grounded conductor's interface had 1e-4 V of a
+    // dielectric's 1 V. None conducting: ε as it is.)
+    double lambda = 1;
+    if (dielectric) {
+        PointEvaluator e(a_s);
+        double least = INFINITY, most = 0;
+        for (int t = 0; t < nt; ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+            e.moveTo(t, 1.0 / 3, 1.0 / 3);
+            const double sx = e.eval(cxx[std::size_t(dom)]), sy = e.eval(cyy[std::size_t(dom)]);
+            if (std::isfinite(sx) && std::isfinite(sy) && std::max(sx, sy) > 0) least = std::min(least, std::max(sx, sy));
+            else most = std::max(most, Eps0 * std::max(e.eval((*eps[0])[std::size_t(dom)]), e.eval((*eps[3])[std::size_t(dom)])));
+        }
+        if (std::isfinite(least) && most > 0) lambda = 1e-9 * least / most;
+    }
     static const std::vector<Expression> none;
     const std::vector<Expression>& pxs = a_polarized && !a_unpolarized ? coef.named.at(QStringLiteral("Px")) : none;
     const std::vector<Expression>& pys = a_polarized && !a_unpolarized ? coef.named.at(QStringLiteral("Py")) : none;
@@ -1128,7 +1215,7 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
             const bool seebeck = !jsxs.empty() && jsxs[std::size_t(dom)].isValid();
             // (A turbulent flow's: its eddies' conduction.)
             const Eddies* eddies = a_eddies.empty() || a_eddies[std::size_t(dom)].flow < 0 ? nullptr : &a_eddies[std::size_t(dom)];
-            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck && !eddies;
+            bool constant = (!mass || cap.isConstant()) && !moving && !thermo && !seebeck && !eddies && !a_displacement;
             for (const Expression* ce : c) constant = constant && ce->isConstant();
             for (const Expression& s : sources) constant = constant && s.isConstant();
             const int degree = sp.curved(t) || a_s.axisymmetric() ? 5 : constant ? (sp.order() == 1 ? 2 : 4) : (sp.order() == 1 ? 2 : 4);
@@ -1358,13 +1445,30 @@ void ScalarProblem::elementMatrices(bool jacobian, double massCoef, const std::v
                 // lumped, each row's sum on its diagonal: consistent, a source
                 // switched on pulled its neighbours under where they started at
                 // the first steps (and the 3D prisms' are lumped alike).
+                // (Currents' displacement current: ∫ ∇N_i·ε ∇N_j, ε0 εr its
+                // tensor in the plane; at rest where it does not conduct, in K.)
+                double ev4[4] = {0, 0, 0, 0};
+                if (a_displacement) {
+                    ev.moveTo(t, q[0], q[1]);
+                    for (int k = 0; k < 4; ++k) {
+                        const double v = ev.eval((*eps[std::size_t(k)])[std::size_t(dom)]);
+                        ev4[k] = Eps0 * (std::isfinite(v) ? v : 0.0);
+                    }
+                }
+                const bool insulator = dielectric && cv[0] == 0 && cv[1] == 0 && cv[2] == 0 && cv[3] == 0;
                 for (int i = 0; i < per; ++i) {
                     F[i] += w * (px * gx[i] + py * gy[i]);
                     for (int j = 0; j < per; ++j) {
                         K[i * per + j] += w * (gx[i] * (cv[0] * gx[j] + cv[1] * gy[j]) + gy[i] * (cv[2] * gx[j] + cv[3] * gy[j]));
-                        if (mass && !lumped) M[i * per + j] += w * capv * s.n[i] * s.n[j];
+                        const double ee = a_displacement ? w * (gx[i] * (ev4[0] * gx[j] + ev4[1] * gy[j]) + gy[i] * (ev4[2] * gx[j] + ev4[3] * gy[j])) : 0.0;
+                        if (mass && a_displacement) M[i * per + j] += ee;
+                        else if (mass && !lumped) M[i * per + j] += w * capv * s.n[i] * s.n[j];
+                        if (insulator) {
+                            K[i * per + j] += lambda * ee;
+                            a_Kd[std::size_t(t) * pp + std::size_t(i * per + j)] += lambda * ee;
+                        }
                     }
-                    if (mass && lumped) M[i * per + i] += w * capv * s.n[i];
+                    if (mass && lumped && !a_displacement) M[i * per + i] += w * capv * s.n[i];
                     F[i] += w * fv * s.n[i];
                 }
                 if (selfReading) {
@@ -1870,9 +1974,10 @@ Eigen::VectorXd ScalarProblem::residual(const std::vector<double>& u, bool withS
     return r;
 }
 
-std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool withSources) const
+std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool withSources, double mass, const std::vector<double>* history) const
 {
-    // K u - F at the fixed degrees of freedom: what flows out there.
+    // K u - F at the fixed degrees of freedom: what flows out there (a
+    // displacement current's M u' too).
     const Space& sp = *a_s.fields()[std::size_t(a_fi)].space;
     const Field& fld = a_s.fields()[std::size_t(a_fi)];
     const int per = sp.perElement();
@@ -1882,11 +1987,17 @@ std::vector<double> ScalarProblem::reactions(const std::vector<double>& u, bool 
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
         const double* K = &a_K[std::size_t(t) * std::size_t(per * per)];
         const double* F = &a_F[std::size_t(t) * std::size_t(per)];
+        const double* M = mass != 0 && !a_M.empty() ? &a_M[std::size_t(t) * std::size_t(per * per)] : nullptr;
         const int* dofs = dofsOf(t);
         for (int i = 0; i < per; ++i) {
             if (a_eq[std::size_t(dofs[i])] != -3) continue;
             double v = withSources ? -F[i] : 0;
-            for (int j = 0; j < per; ++j) v += K[i * per + j] * u[std::size_t(dofs[j])];
+            const double* Kd = a_Kd.empty() ? nullptr : &a_Kd[std::size_t(t) * std::size_t(per * per)];
+            for (int j = 0; j < per; ++j) {
+                const std::size_t b = std::size_t(dofs[j]);
+                v += (K[i * per + j] - (Kd ? Kd[i * per + j] : 0.0)) * u[b];
+                if (M) v += M[i * per + j] * (mass * u[b] - (history && b < history->size() ? (*history)[b] : 0.0));
+            }
             r[std::size_t(dofs[i])] += v;
         }
     }
@@ -2160,8 +2271,11 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
 {
     Field& fld = field();
     const Space& sp = *fld.space;
-    const bool mass = o.mass != 0 && (a_heat || a_species);
-    if (mass)
+    if (a_displacement && o.harmonic && o.frequency > 0) return solveHarmonic(o, error);
+    a_harmonicW = 0;
+    a_zeroFrequency = a_displacement && o.harmonic;
+    const bool mass = o.mass != 0 && o.history && (a_heat || a_species || a_displacement);
+    if (mass && !a_displacement)
         for (int d = 0; d < int(fld.domains.size()); ++d)
             if (fld.domains[std::size_t(d)] && !a_s.coefficients()[std::size_t(a_fi)].capacity[std::size_t(d)].isValid()) {
                 *error = tr("%1: domain %2 has no density and heat capacity (rho, Cp): a step in time needs them")
@@ -2222,7 +2336,11 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
         // coefficient or source of the fields or of t, Newton's); the
         // factorization where the matrix does.
         const bool have = !a_K.empty() && (!mass || !a_M.empty());
-        if (!have || a_matrixVaries || a_sourcesVary || newton) elementMatrices(newton, m, o.history);
+        // (Currents with their displacement current: K at rest has its
+        // dielectrics in it, in time and the frequency domain not.)
+        const bool stale = a_displacement && (a_builtMass < 0 || (a_builtMass == 0) != (m == 0));
+        if (stale) a_factorized = false;
+        if (!have || a_matrixVaries || a_sourcesVary || newton || stale) elementMatrices(newton, m, o.history);
         if (!a_factorized || a_matrixVaries || newton || a_factorJacobian || a_factorMass != m) {
             assemble(newton, m);
             if (!a_system.factorize(!newton && a_symmetric, o.solver, o.tolerance, a_node->name(), &a_s.log, error)) return false;
@@ -2259,7 +2377,14 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
     // What flows out of each terminal: its charge (current); K and F at the
     // values found, after Newton's steps.
     if (newton) elementMatrices(false, m, o.history);
-    const std::vector<double> rr = reactions(u, true);
+    const std::vector<double> rr = reactions(u, true, a_displacement ? m : 0.0, o.history);
+    // (Currents in time: their potential's rate ∂V/∂t, the displacement
+    // current's, after their imaginary part.)
+    if (a_displacement && fld.count() > 2) {
+        const std::size_t n = std::size_t(sp.size());
+        for (std::size_t k = 0; k < n && k < u.size(); ++k)
+            fld.values[2 * n + k] = m > 0 && a_eq[k] != -1 ? m * u[k] - (k < o.history->size() ? (*o.history)[k] : 0.0) : 0.0;
+    }
     fld.terminals.clear();
     for (int g = 0; g < int(a_terminals.size()); ++g) {
         const TerminalDef& term = a_terminals[std::size_t(g)];
@@ -2287,9 +2412,10 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
         const int dom = a_s.mesh().domain[std::size_t(t)];
         if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
         const double* K = &a_K[std::size_t(t) * std::size_t(per * per)];
+        const double* Kd = a_Kd.empty() ? nullptr : &a_Kd[std::size_t(t) * std::size_t(per * per)];
         const int* dofs = dofsOf(t);
         for (int i = 0; i < per; ++i)
-            for (int j = 0; j < per; ++j) energy += u[std::size_t(dofs[i])] * K[i * per + j] * u[std::size_t(dofs[j])];
+            for (int j = 0; j < per; ++j) energy += u[std::size_t(dofs[i])] * (K[i * per + j] - (Kd ? Kd[i * per + j] : 0.0)) * u[std::size_t(dofs[j])];
     }
     // (A Seebeck current's power too: J·E = σ |E|² + Js·E, Js·E's ∫ -u·Fs.)
     if (a_seebeck)
@@ -2306,6 +2432,190 @@ bool ScalarProblem::solve(const SolveOptions& o, QString* error)
     a_totalSource = total;
     fld.matrix.clear();
     if (o.sweep && !sweepTerminals(o.solver, o.tolerance, error)) return false;
+    return true;
+}
+
+bool ScalarProblem::solveHarmonic(const SolveOptions& o, QString* error)
+{
+    using cd = std::complex<double>;
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const QString name = a_node->name();
+    const double w = 2 * M_PI * o.frequency;
+    if (!a_patternReady && !buildEquations(error)) return false;
+    dirichletValues();
+    // K (σ), F, M (ε ∇N·∇N) at the fields as they are.
+    elementMatrices(false, 1.0, nullptr);
+    a_builtMass = -1;
+    a_factorized = false;
+    a_zeroFrequency = false;
+    const int per = sp.perElement(), ne = sp.order() == 1 ? 2 : 3, nd = sp.size();
+    const std::size_t pp = std::size_t(per * per);
+    ComplexSystem system;
+    system.setPattern(a_neq, [&](const std::function<void(const int*, int)>& element) {
+        int local[6];
+        for (int t = 0; t < sp.elements(); ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+            for (int i = 0; i < per; ++i) local[i] = a_eq[std::size_t(dofsOf(t)[i])];
+            element(local, per);
+        }
+    });
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_K[std::size_t(t) * pp];
+        const double* M = &a_M[std::size_t(t) * pp];
+        const int* dofs = dofsOf(t);
+        for (int i = 0; i < per; ++i) {
+            const int qi = a_eq[std::size_t(dofs[i])];
+            if (qi < 0) continue;
+            for (int j = 0; j < per; ++j) {
+                const int qj = a_eq[std::size_t(dofs[j])];
+                if (qj >= 0) system.add(qi, qj, cd(K[i * per + j], w * M[i * per + j]));
+            }
+        }
+    }
+    for (const EdgeTerm& et : a_edges)
+        for (int i = 0; i < ne; ++i) {
+            const int qi = a_eq[std::size_t(et.dofs[std::size_t(i)])];
+            if (qi < 0) continue;
+            for (int j = 0; j < ne; ++j) {
+                const int qj = a_eq[std::size_t(et.dofs[std::size_t(j)])];
+                if (qj >= 0) system.add(qi, qj, et.K[i * 3 + j]);
+            }
+        }
+    if (!system.factorize(name, error, true)) return false;
+    // jω M u at each row (its equation's), for the right-hand side and the
+    // terminals' currents.
+    auto massTimes = [&](const std::vector<double>& u) {
+        std::vector<double> mu(std::size_t(nd), 0.0);
+        for (int t = 0; t < sp.elements(); ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+            const double* M = &a_M[std::size_t(t) * pp];
+            const int* dofs = dofsOf(t);
+            for (int i = 0; i < per; ++i)
+                for (int j = 0; j < per; ++j) mu[std::size_t(dofs[i])] += M[i * per + j] * u[std::size_t(dofs[j])];
+        }
+        return mu;
+    };
+    // Solved from the held values \a held (by dof; with the sources and the
+    // fed currents, \a sources): the potential, real and imaginary.
+    auto solveFrom = [&](const std::vector<double>& held, bool sources, std::vector<double>& ur, std::vector<double>& ui) {
+        const Eigen::VectorXd r = residual(held, sources, 0, nullptr);
+        const std::vector<double> mu = massTimes(held);
+        Eigen::VectorXcd rhs(a_neq);
+        for (int q = 0; q < a_neq; ++q) rhs[q] = r[q];
+        for (int dof = 0; dof < nd; ++dof)
+            if (a_eq[std::size_t(dof)] >= 0) rhs[a_eq[std::size_t(dof)]] -= cd(0, w * mu[std::size_t(dof)]);
+        Eigen::VectorXcd x;
+        if (!system.solve(rhs, x, name, error)) return false;
+        if (!x.allFinite()) {
+            *error = tr("%1: its solution at %2 is not finite").arg(name, formatQuantity(o.frequency, Dim::of(0, 0, -1)));
+            return false;
+        }
+        ur = held;
+        ui.assign(std::size_t(nd), 0.0);
+        for (int dof = 0; dof < nd; ++dof)
+            if (a_eq[std::size_t(dof)] >= 0) {
+                ur[std::size_t(dof)] = held[std::size_t(dof)] + x[a_eq[std::size_t(dof)]].real();
+                ui[std::size_t(dof)] = x[a_eq[std::size_t(dof)]].imag();
+            }
+        return true;
+    };
+    // What flows out where it is held: (K + jωM) u - F.
+    auto currents = [&](const std::vector<double>& ur, const std::vector<double>& ui, bool sources, std::vector<double>& rr, std::vector<double>& ri) {
+        rr = reactions(ur, sources);
+        ri = reactions(ui, false);
+        const std::vector<double> mr = massTimes(ur), mi = massTimes(ui);
+        for (int dof = 0; dof < nd; ++dof)
+            if (a_eq[std::size_t(dof)] == -3) {
+                rr[std::size_t(dof)] -= w * mi[std::size_t(dof)];
+                ri[std::size_t(dof)] += w * mr[std::size_t(dof)];
+            }
+    };
+    std::vector<double> held(std::size_t(nd), 0.0);
+    for (int dof = 0; dof < nd; ++dof)
+        if (a_eq[std::size_t(dof)] == -3) held[std::size_t(dof)] = a_dirichlet[std::size_t(dof)];
+    std::vector<double> ur, ui;
+    if (!solveFrom(held, true, ur, ui)) return false;
+    fld.values.assign(std::size_t(nd) * std::size_t(std::max(1, fld.count())), 0.0);
+    std::copy(ur.begin(), ur.end(), fld.values.begin());
+    if (fld.count() > 1) std::copy(ui.begin(), ui.end(), fld.values.begin() + nd);
+    fld.unknowns = nd;
+    fld.solved = true;
+    a_harmonicW = w;
+    a_converged = true;
+    // Its terminals: the current out of each, its potential.
+    std::vector<double> rr, ri;
+    currents(ur, ui, true, rr, ri);
+    fld.terminals.clear();
+    for (int g = 0; g < int(a_terminals.size()); ++g) {
+        const TerminalDef& term = a_terminals[std::size_t(g)];
+        Field::Terminal out;
+        out.name = term.name;
+        out.floating = term.floating;
+        out.potential = out.potentialIm = NaN;
+        for (int dof = 0; dof < nd; ++dof) {
+            if (a_dofTerminal[std::size_t(dof)] != g) continue;
+            out.potential = ur[std::size_t(dof)];
+            out.potentialIm = ui[std::size_t(dof)];
+            if (!term.floating) {
+                out.charge += rr[std::size_t(dof)];
+                out.chargeIm += ri[std::size_t(dof)];
+            }
+        }
+        if (term.floating) {
+            out.charge = term.value.isConstant() ? term.value.constant() : NaN;
+            out.chargeIm = 0;
+        }
+        fld.terminals.push_back(out);
+    }
+    // The power dissipated, its time average ½ (ur K ur + ui K ui).
+    double power = 0;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_K[std::size_t(t) * pp];
+        const int* dofs = dofsOf(t);
+        for (int i = 0; i < per; ++i)
+            for (int j = 0; j < per; ++j)
+                power += 0.5 * K[i * per + j] * (ur[std::size_t(dofs[i])] * ur[std::size_t(dofs[j])] + ui[std::size_t(dofs[i])] * ui[std::size_t(dofs[j])]);
+    }
+    a_energy = power;
+    // Each voltage terminal at 1 V, the others and every other held value at
+    // 0, no sources: the admittance matrix Y = G + jωC.
+    fld.matrix.clear();
+    a_Yim.clear();
+    if (!o.sweep) return true;
+    std::vector<int> voltage;
+    for (int g = 0; g < int(a_terminals.size()); ++g)
+        if (!a_terminals[std::size_t(g)].floating) voltage.push_back(g);
+    if (voltage.empty()) return true;
+    const std::size_t n = voltage.size();
+    fld.matrix.assign(n, std::vector<double>(n, 0.0));
+    a_Yim.assign(n, std::vector<double>(n, 0.0));
+    for (std::size_t j = 0; j < n; ++j) {
+        std::vector<double> one(std::size_t(nd), 0.0);
+        for (int dof = 0; dof < nd; ++dof)
+            if (a_eq[std::size_t(dof)] == -3) one[std::size_t(dof)] = a_dofTerminal[std::size_t(dof)] == voltage[j] ? 1 : 0;
+        std::vector<double> vr, vi, cr, ci;
+        if (!solveFrom(one, false, vr, vi)) return false;
+        currents(vr, vi, false, cr, ci);
+        for (std::size_t i = 0; i < n; ++i)
+            for (int dof = 0; dof < nd; ++dof)
+                if (a_dofTerminal[std::size_t(dof)] == voltage[i] && a_eq[std::size_t(dof)] == -3) {
+                    fld.matrix[i][j] += cr[std::size_t(dof)];
+                    a_Yim[i][j] += ci[std::size_t(dof)];
+                }
+    }
+    std::vector<Field::Terminal> ordered;
+    for (int g : voltage) ordered.push_back(fld.terminals[std::size_t(g)]);
+    for (int g = 0; g < int(a_terminals.size()); ++g)
+        if (a_terminals[std::size_t(g)].floating) ordered.push_back(fld.terminals[std::size_t(g)]);
+    fld.terminals = ordered;
     return true;
 }
 
@@ -2615,6 +2925,21 @@ void ScalarProblem::setGlobals()
         s.setGlobal(p + QStringLiteral("V_") + t.name, t.potential, Dim::voltage(), tr("terminal %1's potential").arg(t.name));
         s.setGlobal(p + q + QLatin1Char('_') + t.name, t.charge, charge,
                     a_es ? tr("terminal %1's charge").arg(t.name) : tr("the current out of terminal %1").arg(t.name));
+        if (a_harmonicW > 0 || a_zeroFrequency) {
+            // Currents in the frequency domain: the imaginary parts, the
+            // admittance I/V (at 0 Hz its solution at rest's, real).
+            const std::complex<double> V(t.potential, t.potentialIm), I(t.charge, t.chargeIm);
+            s.setGlobal(p + QStringLiteral("V_") + t.name + QStringLiteral("_im"), V.imag(), Dim::voltage(),
+                        tr("terminal %1's potential, its imaginary part (the frequency domain's)").arg(t.name));
+            s.setGlobal(p + QStringLiteral("I_") + t.name + QStringLiteral("_im"), I.imag(), Dim::current(),
+                        tr("the current out of terminal %1, its imaginary part (the frequency domain's)").arg(t.name));
+            if (!t.floating && std::abs(V) > 0) {
+                const std::complex<double> Y = I / V;
+                s.setGlobal(p + QStringLiteral("Y_") + t.name, Y.real(), Dim::conductance(), tr("terminal %1's admittance I/V").arg(t.name));
+                s.setGlobal(p + QStringLiteral("Y_") + t.name + QStringLiteral("_im"), Y.imag(), Dim::conductance(),
+                            tr("terminal %1's admittance, its imaginary part").arg(t.name));
+            }
+        }
         if (a_coupledW > 0) {
             // Solved with a piezoelectric solid in the frequency domain: the
             // imaginary parts; the current into the terminal, I = jωQ, and
@@ -2637,7 +2962,39 @@ void ScalarProblem::setGlobals()
         }
     }
     const int n = int(f.matrix.size());
-    if (n > 0) {
+    if (n > 0 && a_harmonicW > 0 && int(a_Yim.size()) == n) {
+        // Currents in the frequency domain: the admittance matrix Y = G + jωC
+        // - its real and imaginary parts, G and C.
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                const QString a = f.terminals[std::size_t(i)].name, b = f.terminals[std::size_t(j)].name;
+                const double g = f.matrix[std::size_t(i)][std::size_t(j)], b2 = a_Yim[std::size_t(i)][std::size_t(j)];
+                s.setGlobal(matrixName(f.tag, QStringLiteral("Y"), a, b), g, Dim::conductance(), tr("admittance matrix, %1 %2").arg(a, b));
+                s.setGlobal(matrixName(f.tag, QStringLiteral("Y"), a, b) + QStringLiteral("_im"), b2, Dim::conductance(),
+                            tr("admittance matrix, %1 %2, its imaginary part").arg(a, b));
+                s.setGlobal(matrixName(f.tag, QStringLiteral("G"), a, b), g, Dim::conductance(), tr("conductance matrix, %1 %2 (the admittance's real part)").arg(a, b));
+                s.setGlobal(matrixName(f.tag, QStringLiteral("C"), a, b), b2 / a_harmonicW, Dim::capacitance(),
+                            tr("capacitance matrix, %1 %2 (the admittance's imaginary part over ω)").arg(a, b));
+                if (a.size() == 1 && b.size() == 1) {
+                    s.setGlobal(p + QStringLiteral("G") + a + b, g, Dim::conductance());
+                    s.setGlobal(p + QStringLiteral("C") + a + b, b2 / a_harmonicW, Dim::capacitance());
+                }
+            }
+    } else if (n > 0) {
+        // (Currents at 0 Hz in the frequency domain: Y the conductance, its
+        // imaginary part nought; C, Im Y/ω, none there.)
+        if (a_zeroFrequency)
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    const QString a = f.terminals[std::size_t(i)].name, b = f.terminals[std::size_t(j)].name;
+                    s.setGlobal(matrixName(f.tag, QStringLiteral("Y"), a, b), f.matrix[std::size_t(i)][std::size_t(j)], Dim::conductance(),
+                                tr("admittance matrix, %1 %2").arg(a, b));
+                    s.setGlobal(matrixName(f.tag, QStringLiteral("Y"), a, b) + QStringLiteral("_im"), 0.0, Dim::conductance(),
+                                tr("admittance matrix, %1 %2, its imaginary part").arg(a, b));
+                    s.setGlobal(matrixName(f.tag, QStringLiteral("C"), a, b), NaN, Dim::capacitance(),
+                                tr("capacitance matrix, %1 %2 (the admittance's imaginary part over ω: none at 0 Hz)").arg(a, b));
+                    if (a.size() == 1 && b.size() == 1) s.setGlobal(p + QStringLiteral("C") + a + b, NaN, Dim::capacitance());
+                }
         const QString letter = a_es ? QStringLiteral("C") : QStringLiteral("G");
         const Dim dim = a_es ? Dim::capacitance() : Dim::conductance();
         for (int i = 0; i < n; ++i)
@@ -2670,7 +3027,7 @@ void ScalarProblem::setGlobals()
         }
     }
     if (a_es) s.setGlobal(p + QStringLiteral("W"), 0.5 * a_energy, Dim::of(2, 1, -2), tr("electric energy"));
-    if (a_ec) s.setGlobal(p + QStringLiteral("P"), a_energy, Dim::power(), tr("power dissipated"));
+    if (a_ec) s.setGlobal(p + QStringLiteral("P"), a_energy, Dim::power(), tr("power dissipated (in the frequency domain its time average)"));
     if (a_heat || a_species) {
         double tmax = -INFINITY, tmin = INFINITY;
         const Mesh& mesh = s.mesh();
