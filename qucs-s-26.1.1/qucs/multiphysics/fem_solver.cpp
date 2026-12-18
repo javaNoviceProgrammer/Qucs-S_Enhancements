@@ -819,8 +819,12 @@ FieldInfo infoOf(const Node& p, bool axisymmetric)
     // eddy currents -σ ∂A/∂t, its coils' dΦ/dt.)
     else if (p.type == QLatin1String("magnetic"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im"), f.variable + QLatin1Char('t')};
-    else if (p.type == QLatin1String("waves") || p.type == QLatin1String("eme") || p.type == QLatin1String("acoustics"))
+    else if (p.type == QLatin1String("waves") || p.type == QLatin1String("eme"))
         f.components = QStringList{f.variable, f.variable + QStringLiteral("_im")};
+    // (In time the pressure's rate ∂p/∂t and integral ∫ p dt after them:
+    // its velocity -∇(∫ p dt)/ρ.)
+    else if (p.type == QLatin1String("acoustics"))
+        f.components = QStringList{f.variable, f.variable + QStringLiteral("_im"), f.variable + QLatin1Char('t'), f.variable + QStringLiteral("int")};
     // (Solved with a piezoelectric solid in the frequency domain, complex.)
     else if (p.type == QLatin1String("electrostatics")) f.components = QStringList{QStringLiteral("V"), QStringLiteral("V_im")};
     else if (p.type == QLatin1String("nernstplanck")) f.components = detail::nernstPlanckSpecies(p) << QStringLiteral("V");
@@ -1878,8 +1882,10 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
         if (field.type == QLatin1String("acoustics")) {
             const QString a = axisymmetric ? QStringLiteral("r") : QStringLiteral("x"), b = axisymmetric ? QStringLiteral("z") : QStringLiteral("y");
             const Dim velocity = Dim::of(1, 0, -1), intensity = Dim::of(0, 1, -3), gradient = Dim::of(-2, 1, -2);
-            const int pr = component(p + QStringLiteral("p"), pressure, tr("acoustic pressure, its real part (its amplitude in phase)"), K::Value, f, 0);
-            const int pi = component(p + QStringLiteral("p_im"), pressure, tr("acoustic pressure, its imaginary part"), K::Value, f, 1);
+            const int pr = component(p + QStringLiteral("p"), pressure, tr("acoustic pressure, its real part (its amplitude in phase; in time p)"), K::Value, f, 0);
+            const int pi = component(p + QStringLiteral("p_im"), pressure, tr("acoustic pressure, its imaginary part (nought in time)"), K::Value, f, 1);
+            component(p + QStringLiteral("pt"), Dim::of(-1, 1, -3), tr("acoustic pressure's rate ∂p/∂t (in time; nought in the frequency domain)"), K::Value,
+                      f, 2);
             const int gr[2] = {component(p + QStringLiteral("dpdx"), gradient, tr("acoustic pressure's derivative in %1").arg(a), K::GradX, f, 0),
                                component(p + QStringLiteral("dpdy"), gradient, tr("acoustic pressure's derivative in %1").arg(b), K::GradY, f, 0)};
             const int gi[2] = {component(p + QStringLiteral("dpdx_im"), gradient, tr("its imaginary part's derivative in %1").arg(a), K::GradX, f, 1),
@@ -1894,27 +1900,34 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                 return v > 0 ? 20 * std::log10(v / std::sqrt(2.0) / 20e-6) : NaN;
             });
             // v = -∇p/(jωρ) = j ∇p/(ωρ): its real part -∇p_im/(ωρ), its
-            // imaginary part ∇p/(ωρ).
+            // imaginary part ∇p/(ωρ). In time -∇P/ρ, P = ∫ p dt (its fourth
+            // component), the imaginary part nought.
             int v[2][2];
             for (int k = 0; k < 2; ++k) {
                 const int g = gr[k], h = gi[k];
                 const QString c = k == 0 ? QStringLiteral("x") : QStringLiteral("y"), along = k == 0 ? a : b;
                 v[k][0] = define(p + QStringLiteral("v") + c, velocity, tr("particle velocity, %1 component (its real part)").arg(along), K::Derived, f,
-                                 [h, rho](PointEvaluator& e) {
+                                 [h, rho, f, k](PointEvaluator& e) {
                                      const double w = 2 * M_PI * e.frequency();
-                                     return w > 0 ? -e.value(h) / (w * e.value(rho)) : NaN;
+                                     if (w > 0) return -e.value(h) / (w * e.value(rho));
+                                     double P, gx, gy;
+                                     e.component(f, 3, P, gx, gy);
+                                     return -(k == 0 ? gx : gy) / e.value(rho);
                                  });
                 v[k][1] = define(p + QStringLiteral("v") + c + QStringLiteral("_im"), velocity, tr("particle velocity, %1 component, its imaginary part").arg(along),
                                  K::Derived, f, [g, rho](PointEvaluator& e) {
                                      const double w = 2 * M_PI * e.frequency();
-                                     return w > 0 ? e.value(g) / (w * e.value(rho)) : NaN;
+                                     return w > 0 ? e.value(g) / (w * e.value(rho)) : 0.0;
                                  });
             }
             for (int k = 0; k < 2; ++k) {
                 const int vr = v[k][0], vi = v[k][1];
                 define(p + QStringLiteral("I") + (k == 0 ? QStringLiteral("x") : QStringLiteral("y")), intensity,
-                       tr("sound intensity, %1 component: ½ Re(p v*), its time average").arg(k == 0 ? a : b), K::Derived, f,
-                       [pr, pi, vr, vi](PointEvaluator& e) { return 0.5 * (e.value(pr) * e.value(vr) + e.value(pi) * e.value(vi)); });
+                       tr("sound intensity, %1 component: ½ Re(p v*), its time average (in time p v now)").arg(k == 0 ? a : b), K::Derived, f,
+                       [pr, pi, vr, vi](PointEvaluator& e) {
+                           const double pv = e.value(pr) * e.value(vr);
+                           return e.frequency() > 0 ? 0.5 * (pv + e.value(pi) * e.value(vi)) : pv;
+                       });
             }
             const int vx = v[0][0], vxi = v[0][1], vy = v[1][0], vyi = v[1][1];
             define(p + QStringLiteral("vabs"), velocity, tr("particle velocity's amplitude"), K::Derived, f, [vx, vxi, vy, vyi](PointEvaluator& e) {
@@ -4434,7 +4447,7 @@ bool transientStep(Solution& s, const Node& node, const std::function<bool(doubl
     for (int i = 0; i < int(st.problems.size()); ++i) (st.problems[std::size_t(i)]->hasMass() ? stepped : quasi).push_back(i);
     if (stepped.empty())
         *warnings << tr("%1: none of its physics changes in time (heat, a semiconductor's carriers, a PDE with a mass, a magnetic "
-                        "field with conductors or coils and a solid with its inertia do): each output time is solved at rest")
+                        "field with conductors or coils, a solid with its inertia and pressure acoustics do): each output time is solved at rest")
                          .arg(node.name());
     double rtol = 1e-3;
     if (const std::optional<double> r = evaluateConstant(node.text(QStringLiteral("rtol")), s.parameters().scope, Dim()); r && *r > 0) rtol = *r;

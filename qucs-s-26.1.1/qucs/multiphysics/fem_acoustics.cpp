@@ -8,7 +8,10 @@
  *                     or spherical waves going out, a plane wave coming in)
  *                     and a solid's boundary - solved with the solid as one
  *                     system, the solid pushed by p, the fluid by its
- *                     acceleration
+ *                     acceleration. In time the wave equation, p/(ρ c²)
+ *                     twice differentiated - ∇·(∇p/ρ) = 0, of the pressure's
+ *                     integral P = ∫ p dt (v = -∇P/ρ): its loads as given,
+ *                     not differentiated
  *
  * This file is part of Qucs-S.
  *
@@ -63,14 +66,16 @@ public:
     AcousticProblem(Solution& solution, int field) : Problem(solution, field) {}
 
     bool setup(QString* error) override;
-    void initialize() override
-    {
-        Field& f = field();
-        f.values.assign(std::size_t(2 * f.space->size()), 0.0);
-    }
+    /// Its values p, p_im, ∂p/∂t, ∫ p dt: nought; in time p its Initial
+    /// Values', the fluid at rest.
+    void initialize() override;
     bool solve(const SolveOptions& options, QString* error) override;
     void setGlobals() override;
     bool harmonic() const override { return true; }
+    /// A step in time's: the wave equation.
+    bool hasMass() const override { return true; }
+    /// Its pressure alone measured (its rate and integral follow it).
+    std::size_t steppedValues() const override { return std::size_t(n()); }
     /// Its equations for a solid that solves them with its own (an
     /// Acoustic-Structure Boundary's): divided by ω², their coupling to the
     /// solid's displacement S = ∫ Nu n Np (n out of the solid) with them.
@@ -98,18 +103,45 @@ private:
     /// Its field as solved, by degree of freedom, at \a w; its globals'
     /// values from it.
     void store(const std::vector<cd>& p, double w);
+    /// A step in time: M P'' + C P' + (K + Ks) P = F, P = ∫ p dt - its
+    /// boundaries' damping C (an impedance's 1/Z, a radiation's 1/(ρc)) and
+    /// stiffness Ks (its waves' curvature), F a normal velocity's and an
+    /// incident wave's (2/(ρc) pin) as they are: the equation integrated
+    /// once in time, from the fluid at rest.
+    bool solveTransient(const SolveOptions& o, QString* error);
+    /// By element its K = ∫ ∇Ni·∇Nj / ρ and M = ∫ Ni Nj / (ρ c²); by
+    /// boundary edge its C and Ks - in time.
+    void timeMatrices();
+    /// Its boundaries' loads F now, by degree of freedom.
+    std::vector<double> timeLoads() const;
+    /// Its globals in time from its values: pmax, Pout, W.
+    void timeGlobals();
     int n() const { return field().space->size(); }
     const Field& field() const { return a_s.fields()[std::size_t(a_fi)]; }
     using Problem::field;
 
     std::vector<Expression> a_rho, a_c, a_eta;   // by domain
+    std::vector<Expression> a_p0;                // by domain: an Initial Values' p (in time)
     std::vector<Condition> a_bc;                 // by boundary
     QString a_solidTag;                          // its Acoustic-Structure Boundaries' solid
     std::vector<int> a_eq;
     std::vector<cd> a_fixed;
     int a_neq = 0;
-    double a_pmax = NaN, a_Pout = NaN;
+    double a_pmax = NaN, a_Pout = NaN, a_W = NaN;
     bool a_warned = false;
+    // In time: whether its values are a time's (else a frequency's); its
+    // matrices, rebuilt where ρ, c or an impedance read a field or t.
+    bool a_inTime = false, a_timeVaries = false, a_timeReady = false;
+    std::vector<double> a_Ke, a_Me;              // by element, per² each
+    struct TimeEdge {
+        int edge = -1, tri = -1, dom = -1;
+        bool left = true;
+        double C[9] = {}, Ks[9] = {};
+    };
+    std::vector<TimeEdge> a_tedges;              // its velocities', impedances' and radiations' edges
+    LinearSystem a_system;
+    std::vector<int> a_patternEq;
+    double a_systemMass = -1;
 };
 
 bool AcousticProblem::setup(QString* error)
@@ -135,6 +167,7 @@ bool AcousticProblem::setup(QString* error)
     a_rho.assign(nd, Expression());
     a_c.assign(nd, Expression());
     a_eta.assign(nd, Expression());
+    a_p0.assign(nd, Expression());
     a_bc.assign(topo.boundaries.size(), Condition());
     a_solidTag.clear();
     a_warned = false;
@@ -149,6 +182,11 @@ bool AcousticProblem::setup(QString* error)
         const QString t = feature.type;
         if (t == QLatin1String("acoustics/model")) {
             for (int d : picked) modelOf[std::size_t(d)] = &feature;
+            continue;
+        }
+        if (t == QLatin1String("acoustics/init")) {
+            const Expression p0 = compile(feature.text(QStringLiteral("p0")), feature, QStringLiteral("p0"));
+            for (int d : picked) a_p0[std::size_t(d)] = p0;
             continue;
         }
         if (k->selection != Level::Boundary) continue;
@@ -234,6 +272,15 @@ bool AcousticProblem::setup(QString* error)
         coef.named[QStringLiteral("cs")][std::size_t(d)] = a_c[std::size_t(d)];
         coef.named[QStringLiteral("eta")][std::size_t(d)] = a_eta[std::size_t(d)];
     }
+    // (In time its matrices kept through a stepping where none of these
+    // reads a field or t.)
+    a_timeVaries = false;
+    for (std::size_t d = 0; d < nd; ++d)
+        for (const Expression* e : {&a_rho[d], &a_c[d]}) a_timeVaries = a_timeVaries || (e->isValid() && a_s.varies(*e));
+    for (const Condition& c : a_bc)
+        if (c.kind == Condition::Impedance) a_timeVaries = a_timeVaries || (c.a.isValid() && a_s.varies(c.a));
+    a_timeReady = false;
+    a_systemMass = -1;
     if (!a_problems.isEmpty()) {
         *error = a_problems.join(QLatin1Char('\n'));
         return false;
@@ -425,8 +472,9 @@ void AcousticProblem::assemble(double w, std::vector<Eigen::Triplet<cd>>& trip, 
 bool AcousticProblem::solve(const SolveOptions& o, QString* error)
 {
     const QString name = a_node->name();
+    if (o.mass > 0 && o.history && !(o.harmonic && o.frequency > 0)) return solveTransient(o, error);
     if (!o.harmonic || !(o.frequency > 0)) {
-        *error = tr("%1: pressure acoustics is solved in a Frequency Domain step, at frequencies above 0").arg(name);
+        *error = tr("%1: pressure acoustics is solved in a Frequency Domain step, at frequencies above 0, or in a Time Dependent step").arg(name);
         return false;
     }
     const double w = 2 * M_PI * o.frequency;
@@ -587,7 +635,10 @@ void AcousticProblem::store(const std::vector<cd>& p, double w)
     const Space& sp = *fld.space;
     const Mesh& mesh = a_s.mesh();
     const int nn = n();
-    fld.values.assign(std::size_t(2 * nn), 0.0);
+    // (Its rate and integral after them: a step in time's.)
+    fld.values.assign(std::size_t(4 * nn), 0.0);
+    a_inTime = false;
+    a_W = NaN;
     a_pmax = 0;
     for (int k = 0; k < nn; ++k) {
         fld.values[std::size_t(k)] = p[std::size_t(k)].real();
@@ -624,13 +675,368 @@ void AcousticProblem::store(const std::vector<cd>& p, double w)
     }
 }
 
+void AcousticProblem::initialize()
+{
+    Field& f = field();
+    const int nn = f.space->size();
+    f.values.assign(std::size_t(4 * nn), 0.0);
+    a_inTime = true;
+    // Its Initial Values' p at each node of its domains (P = ∫ p dt, the
+    // velocity, nought).
+    const Space& sp = *f.space;
+    const Mesh& mesh = a_s.mesh();
+    PointEvaluator ev(a_s);
+    const int per = sp.perElement();
+    // (The reference points of a triangle's nodes: its corners, then its
+    // edges' middles.)
+    static const double node[6][2] = {{0, 0}, {1, 0}, {0, 1}, {0.5, 0}, {0.5, 0.5}, {0, 0.5}};
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !f.domains[std::size_t(dom)] || std::size_t(dom) >= a_p0.size() || !a_p0[std::size_t(dom)].isValid()) continue;
+        for (int i = 0; i < per && i < 6; ++i) {
+            ev.moveTo(t, node[i][0], node[i][1]);
+            const double v = ev.eval(a_p0[std::size_t(dom)]);
+            f.values[std::size_t(sp.dofs(t)[i])] = std::isfinite(v) ? v : 0.0;
+        }
+    }
+}
+
+void AcousticProblem::timeMatrices()
+{
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const int per = sp.perElement(), order = sp.order();
+    a_Ke.assign(std::size_t(sp.elements()) * std::size_t(per * per), 0.0);
+    a_Me.assign(a_Ke.size(), 0.0);
+    PointEvaluator ev(a_s);
+    Shape sh;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const TriangleRule& rule = triangleRule(sp.curved(t) || a_s.axisymmetric() ? std::min(5, 2 * order + 1) : 2 * order);
+        double* K = &a_Ke[std::size_t(t) * std::size_t(per * per)];
+        double* M = &a_Me[std::size_t(t) * std::size_t(per * per)];
+        for (const auto& q : rule.points) {
+            ev.moveTo(t, q[0], q[1]);
+            const double rho = ev.eval(a_rho[std::size_t(dom)]), c = ev.eval(a_c[std::size_t(dom)]);
+            const Space::Map mp = sp.map(t, q[0], q[1]);
+            shapeAt(order, q[0], q[1], sh);
+            double gx[6], gy[6];
+            for (int i = 0; i < per; ++i) Space::gradient(mp, sh.dxi[i], sh.deta[i], gx[i], gy[i]);
+            const double wt = q[2] * std::abs(mp.det) * a_s.weight(mp.x);
+            for (int i = 0; i < per; ++i)
+                for (int j = 0; j < per; ++j) {
+                    K[i * per + j] += wt * (gx[i] * gx[j] + gy[i] * gy[j]) / rho;
+                    M[i * per + j] += wt * sh.n[i] * sh.n[j] / (rho * c * c);
+                }
+        }
+    }
+    // Its boundaries': an impedance's (1/ρ) ∂p/∂n = -(1/Z) ∂p/∂t, a
+    // radiation's -(g/c) ∂p/∂t - (g κ/r) p, g the share of n along r (1 for
+    // a plane wave, κ its curvature's: ½ a cylinder's, 1 a sphere's).
+    const int ne = order == 1 ? 2 : 3;
+    a_tedges.clear();
+    for (int e = 0; e < int(mesh.edges.size()); ++e) {
+        const Condition& c = a_bc[std::size_t(mesh.edges[std::size_t(e)].boundary)];
+        if (c.kind != Condition::Velocity && c.kind != Condition::Impedance && c.kind != Condition::Radiation) continue;
+        TimeEdge te;
+        te.edge = e;
+        if (!edgeSide(e, &te.tri, &te.left)) continue;
+        te.dom = mesh.domain[std::size_t(te.tri)];
+        if (c.kind != Condition::Velocity)
+            for (const auto& q : lineRule(order + 2)) {
+                double jac = 0, xi = 0, eta = 0;
+                const QPointF x = sp.edgePoint(e, q[0], &jac);
+                edgeLocal(te.tri, e, q[0], &xi, &eta);
+                ev.moveTo(te.tri, xi, eta);
+                double N[3];
+                edgeShape(order, q[0], N);
+                const double wt = q[1] * jac * a_s.weight(x);
+                double damp = 0, stiff = 0;
+                if (c.kind == Condition::Impedance) {
+                    damp = 1 / ev.eval(c.a);
+                } else {
+                    const double rho = ev.eval(a_rho[std::size_t(te.dom)]), cs = ev.eval(a_c[std::size_t(te.dom)]);
+                    double g = 1;
+                    if (c.wave > 0) {
+                        const QPointF r = x - QPointF(c.cx, c.cy), n = edgeNormal(e, q[0], te.left);
+                        const double rr = std::hypot(r.x(), r.y());
+                        if (!(rr > 0)) continue;
+                        g = (r.x() * n.x() + r.y() * n.y()) / rr;
+                        stiff = g * (c.wave == 2 ? 1.0 : 0.5) / (rr * rho);
+                    }
+                    damp = g / (rho * cs);
+                }
+                for (int i = 0; i < ne; ++i)
+                    for (int j = 0; j < ne; ++j) {
+                        te.C[i * ne + j] += wt * damp * N[i] * N[j];
+                        te.Ks[i * ne + j] += wt * stiff * N[i] * N[j];
+                    }
+            }
+        a_tedges.push_back(te);
+    }
+    a_timeReady = true;
+}
+
+std::vector<double> AcousticProblem::timeLoads() const
+{
+    // A normal velocity's ∫ Ni vn, an incident plane wave's ∫ Ni 2 pin/(ρc)
+    // - as they are now (the equation integrated once in time).
+    const Space& sp = *field().space;
+    std::vector<double> F(std::size_t(n()), 0.0);
+    PointEvaluator ev(a_s);
+    const int order = sp.order(), ne = order == 1 ? 2 : 3;
+    for (const TimeEdge& te : a_tedges) {
+        const Condition& c = a_bc[std::size_t(a_s.mesh().edges[std::size_t(te.edge)].boundary)];
+        const bool incident = c.kind == Condition::Radiation && c.wave == 0 && c.a.isValid();
+        if (c.kind != Condition::Velocity && !incident) continue;
+        const std::array<int, 3> d = sp.edgeDofs(te.edge);
+        for (const auto& q : lineRule(order + 2)) {
+            double jac = 0, xi = 0, eta = 0;
+            const QPointF x = sp.edgePoint(te.edge, q[0], &jac);
+            edgeLocal(te.tri, te.edge, q[0], &xi, &eta);
+            ev.moveTo(te.tri, xi, eta);
+            double N[3];
+            edgeShape(order, q[0], N);
+            double v = ev.eval(c.a);
+            if (incident) v *= 2 / (ev.eval(a_rho[std::size_t(te.dom)]) * ev.eval(a_c[std::size_t(te.dom)]));
+            if (!std::isfinite(v)) continue;
+            const double wt = q[1] * jac * a_s.weight(x);
+            for (int i = 0; i < ne; ++i)
+                if (d[std::size_t(i)] >= 0) F[std::size_t(d[std::size_t(i)])] += wt * v * N[i];
+        }
+    }
+    return F;
+}
+
+bool AcousticProblem::solveTransient(const SolveOptions& o, QString* error)
+{
+    // Its values p, ∂p/∂t and P: p = c0 P - hP, ∂p/∂t = c0 p - hp by the
+    // step (hP, hp their history), so (K + Ks + c0 C + c0² M) ΔP = the
+    // residual F - (K + Ks) P - C p - M ∂p/∂t at once, a linear step.
+    Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const QString name = a_node->name();
+    const int nn = n(), per = sp.perElement(), ne = sp.order() == 1 ? 2 : 3;
+    bool lossFactor = false, reactance = false;
+    for (std::size_t d = 0; d < a_eta.size(); ++d)
+        lossFactor = lossFactor || (fld.domains[d] && a_eta[d].isValid() && !(a_eta[d].isConstant() && a_eta[d].constant() == 0));
+    for (const Condition& c : a_bc) reactance = reactance || (c.kind == Condition::Impedance && c.b.isValid() && !(c.b.isConstant() && c.b.constant() == 0));
+    for (const auto& [left, said] : {std::pair{lossFactor, tr("%1: a loss factor η is the frequency domain's - left out in time").arg(name)},
+                                     std::pair{reactance, tr("%1: an impedance's imaginary part is the frequency domain's - left out in time").arg(name)}})
+        if (left && !a_s.log.contains(said)) a_s.log << said;
+    if (!a_solidTag.isEmpty() && !a_warned) {
+        a_s.log << tr("Warning: %1: %2 is not solved with it in time - its Acoustic-Structure Boundary a sound hard wall").arg(name, a_solidTag);
+        a_warned = true;
+    }
+    numberEquations();
+    if (a_neq == 0) {
+        *error = tr("%1: nothing to solve - every pressure is held").arg(name);
+        return false;
+    }
+    if (!a_timeReady || a_timeVaries) {
+        timeMatrices();
+        a_systemMass = -1;
+    }
+    if (a_patternEq != a_eq) {
+        a_system.setPattern(a_neq, [&](const std::function<void(const int*, int)>& element) {
+            int local[6];
+            for (int t = 0; t < sp.elements(); ++t) {
+                const int dom = mesh.domain[std::size_t(t)];
+                if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+                for (int i = 0; i < per; ++i) local[i] = a_eq[std::size_t(sp.dofs(t)[i])];
+                element(local, per);
+            }
+        });
+        a_patternEq = a_eq;
+        a_systemMass = -1;
+    }
+    const double c0 = o.mass;
+    const std::vector<double>& hist = *o.history;
+    auto histAt = [&hist](std::size_t k) { return k < hist.size() ? hist[k] : 0.0; };
+    const std::size_t N = std::size_t(nn), ptAt = 2 * N, PAt = 3 * N;
+    if (fld.values.size() != 4 * N) fld.values.assign(4 * N, 0.0);
+    // P as it stands (a held pressure's P its integral: (p0 + hP)/c0), p
+    // and its rate as the step has them.
+    std::vector<double> P(fld.values.begin() + std::ptrdiff_t(PAt), fld.values.end()), p(N, 0.0), pt(N, 0.0);
+    for (std::size_t k = 0; k < N; ++k) {
+        if (a_eq[k] == -3) P[k] = (a_fixed[k].real() + histAt(PAt + k)) / c0;
+        else if (a_eq[k] == -1 || !std::isfinite(P[k])) P[k] = 0;
+    }
+    auto rates = [&] {
+        for (std::size_t k = 0; k < N; ++k) {
+            if (a_eq[k] == -1) {
+                p[k] = pt[k] = 0;
+                continue;
+            }
+            p[k] = c0 * P[k] - histAt(PAt + k);
+            pt[k] = c0 * p[k] - histAt(k);
+        }
+    };
+    rates();
+    // Its matrix, factorized again where c0 changed (an adaptive step's) or
+    // a coefficient varies.
+    if (a_systemMass != c0) {
+        a_system.clear();
+        for (int t = 0; t < sp.elements(); ++t) {
+            const int dom = mesh.domain[std::size_t(t)];
+            if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+            const double* K = &a_Ke[std::size_t(t) * std::size_t(per * per)];
+            const double* M = &a_Me[std::size_t(t) * std::size_t(per * per)];
+            const int* dofs = sp.dofs(t);
+            for (int i = 0; i < per; ++i) {
+                const int qa = a_eq[std::size_t(dofs[i])];
+                if (qa < 0) continue;
+                for (int j = 0; j < per; ++j) {
+                    const int qb = a_eq[std::size_t(dofs[j])];
+                    if (qb >= 0) a_system.add(qa, qb, K[i * per + j] + c0 * c0 * M[i * per + j]);
+                }
+            }
+        }
+        for (const TimeEdge& te : a_tedges) {
+            const std::array<int, 3> d = sp.edgeDofs(te.edge);
+            for (int i = 0; i < ne; ++i) {
+                const int qa = d[std::size_t(i)] < 0 ? -1 : a_eq[std::size_t(d[std::size_t(i)])];
+                if (qa < 0) continue;
+                for (int j = 0; j < ne; ++j) {
+                    const int qb = d[std::size_t(j)] < 0 ? -1 : a_eq[std::size_t(d[std::size_t(j)])];
+                    if (qb >= 0) a_system.add(qa, qb, te.Ks[i * ne + j] + c0 * te.C[i * ne + j]);
+                }
+            }
+        }
+        a_systemMass = -1;
+        if (!a_system.factorize(true, o.solver, o.tolerance, name, &a_s.log, error)) return false;
+        a_systemMass = c0;
+    }
+    // The residual F - (K + Ks) P - C p - M ∂p/∂t.
+    std::vector<double> rest = timeLoads();
+    for (double& v : rest) v = -v;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_Ke[std::size_t(t) * std::size_t(per * per)];
+        const double* M = &a_Me[std::size_t(t) * std::size_t(per * per)];
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i) {
+            double v = 0;
+            for (int j = 0; j < per; ++j) {
+                const std::size_t kb = std::size_t(dofs[j]);
+                v += K[i * per + j] * P[kb] + M[i * per + j] * pt[kb];
+            }
+            rest[std::size_t(dofs[i])] += v;
+        }
+    }
+    for (const TimeEdge& te : a_tedges) {
+        const std::array<int, 3> d = sp.edgeDofs(te.edge);
+        for (int i = 0; i < ne; ++i) {
+            if (d[std::size_t(i)] < 0) continue;
+            double v = 0;
+            for (int j = 0; j < ne; ++j)
+                if (d[std::size_t(j)] >= 0) {
+                    const std::size_t kb = std::size_t(d[std::size_t(j)]);
+                    v += te.Ks[i * ne + j] * P[kb] + te.C[i * ne + j] * p[kb];
+                }
+            rest[std::size_t(d[std::size_t(i)])] += v;
+        }
+    }
+    Eigen::VectorXd r = Eigen::VectorXd::Zero(a_neq);
+    for (std::size_t k = 0; k < N; ++k)
+        if (a_eq[k] >= 0) r[a_eq[k]] = -rest[k];
+    Eigen::VectorXd delta;
+    if (!a_system.solve(r, delta, name, error)) return false;
+    if (!delta.allFinite()) {
+        *error = tr("%1: the solution at t = %2 is not finite").arg(name, formatQuantity(a_s.time(), Dim::of(0, 0, 1)));
+        return false;
+    }
+    for (std::size_t k = 0; k < N; ++k)
+        if (a_eq[k] >= 0) P[k] += delta[a_eq[k]];
+    rates();
+    fld.values.assign(4 * N, 0.0);
+    std::copy(p.begin(), p.end(), fld.values.begin());
+    std::copy(pt.begin(), pt.end(), fld.values.begin() + std::ptrdiff_t(ptAt));
+    std::copy(P.begin(), P.end(), fld.values.begin() + std::ptrdiff_t(PAt));
+    fld.solved = true;
+    a_inTime = true;
+    return true;
+}
+
+void AcousticProblem::timeGlobals()
+{
+    // Its largest |p|; what goes out through its impedances and radiations,
+    // ∮ p v·n, v·n = -(1/ρ) ∂P/∂n = C's p + Ks's P - 2 pin/(ρc); its energy
+    // ½ pᵀ M p + ½ Pᵀ K P (ρ v²/2, v = -∇P/ρ).
+    const Field& fld = field();
+    const Space& sp = *fld.space;
+    const Mesh& mesh = a_s.mesh();
+    const std::size_t N = std::size_t(n());
+    a_pmax = a_Pout = a_W = NaN;
+    if (fld.values.size() != 4 * N) return;
+    if (!a_timeReady || a_timeVaries) timeMatrices();
+    const double* p = fld.values.data();
+    const double* P = fld.values.data() + 3 * N;
+    a_pmax = 0;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        for (int i = 0; i < sp.perElement(); ++i) a_pmax = std::max(a_pmax, std::abs(p[sp.dofs(t)[i]]));
+    }
+    const int per = sp.perElement(), order = sp.order(), ne = order == 1 ? 2 : 3;
+    a_W = 0;
+    for (int t = 0; t < sp.elements(); ++t) {
+        const int dom = mesh.domain[std::size_t(t)];
+        if (dom < 0 || !fld.domains[std::size_t(dom)]) continue;
+        const double* K = &a_Ke[std::size_t(t) * std::size_t(per * per)];
+        const double* M = &a_Me[std::size_t(t) * std::size_t(per * per)];
+        const int* dofs = sp.dofs(t);
+        for (int i = 0; i < per; ++i)
+            for (int j = 0; j < per; ++j) a_W += 0.5 * (M[i * per + j] * p[dofs[i]] * p[dofs[j]] + K[i * per + j] * P[dofs[i]] * P[dofs[j]]);
+    }
+    a_Pout = 0;
+    PointEvaluator ev(a_s);
+    for (const TimeEdge& te : a_tedges) {
+        const Condition& c = a_bc[std::size_t(mesh.edges[std::size_t(te.edge)].boundary)];
+        if (c.kind == Condition::Velocity) continue;
+        const std::array<int, 3> d = sp.edgeDofs(te.edge);
+        // (C p + Ks P - its incident load, against p: ∮ p v·n.)
+        for (int i = 0; i < ne; ++i) {
+            if (d[std::size_t(i)] < 0) continue;
+            for (int j = 0; j < ne; ++j)
+                if (d[std::size_t(j)] >= 0) {
+                    const double pi = p[d[std::size_t(i)]];
+                    a_Pout += pi * (te.C[i * ne + j] * p[d[std::size_t(j)]] + te.Ks[i * ne + j] * P[d[std::size_t(j)]]);
+                }
+        }
+        if (c.kind != Condition::Radiation || c.wave != 0 || !c.a.isValid()) continue;
+        for (const auto& q : lineRule(order + 2)) {
+            double jac = 0, xi = 0, eta = 0;
+            const QPointF x = sp.edgePoint(te.edge, q[0], &jac);
+            edgeLocal(te.tri, te.edge, q[0], &xi, &eta);
+            ev.moveTo(te.tri, xi, eta);
+            double Nq[3];
+            edgeShape(order, q[0], Nq);
+            double pq = 0;
+            for (int i = 0; i < ne; ++i)
+                if (d[std::size_t(i)] >= 0) pq += Nq[i] * p[d[std::size_t(i)]];
+            const double in = 2 * ev.eval(c.a) / (ev.eval(a_rho[std::size_t(te.dom)]) * ev.eval(a_c[std::size_t(te.dom)]));
+            if (std::isfinite(in)) a_Pout -= q[1] * jac * a_s.weight(x) * pq * in;
+        }
+    }
+}
+
 void AcousticProblem::setGlobals()
 {
     const QString p = field().tag + QLatin1Char('.');
-    a_s.setGlobal(p + QStringLiteral("pmax"), a_pmax, Dim::of(-1, 1, -2), tr("largest amplitude of the acoustic pressure |p|"));
+    if (a_inTime) timeGlobals();
+    a_s.setGlobal(p + QStringLiteral("pmax"), a_pmax, Dim::of(-1, 1, -2),
+                  tr("largest amplitude of the acoustic pressure |p| (in time: its largest |p| now)"));
     a_s.setGlobal(p + QStringLiteral("Pout"), a_Pout, Dim::of(2, 1, -3),
-                  tr("power out through its impedances and radiation conditions, ½ Re ∮ p v*·n (the thickness's in the plane; round the "
-                     "axis)"));
+                  tr("power out through its impedances and radiation conditions, ½ Re ∮ p v*·n - in time ∮ p v·n now (the thickness's in "
+                     "the plane; round the axis)"));
+    if (a_inTime)
+        a_s.setGlobal(p + QStringLiteral("W"), a_W, Dim::of(2, 1, -2),
+                      tr("acoustic energy in time, ∫ p²/(2ρc²) + ρ v²/2 (the thickness's in the plane; round the axis)"));
 }
 
 } // namespace
