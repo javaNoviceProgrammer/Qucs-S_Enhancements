@@ -108,6 +108,9 @@ private slots:
     void fedACurrent();
     void atRestAsWithout();
     void fromItsMaterial();
+    void dielectrics();
+    void atZeroHertz();
+    void threeTerminals();
 };
 
 void TestFemDisplacement::leakyCapacitor()
@@ -218,8 +221,10 @@ void TestFemDisplacement::atRestAsWithout()
 {
     // At rest the displacement current is nothing: its conductance and
     // potential as without it.
+    // (Without it its εr not read: one of nothing, one of nought - as before.)
     for (const bool displacement : {false, true}) {
-        const Run r = run(modelOf(layers(QStringLiteral("1e-6[S/m]"), QStringLiteral("2"), QStringLiteral("1e-8[S/m]"), QStringLiteral("10"),
+        const Run r = run(modelOf(layers(QStringLiteral("1e-6[S/m]"), displacement ? QStringLiteral("2") : QStringLiteral("2*nosuchname"),
+                                         QStringLiteral("1e-8[S/m]"), displacement ? QStringLiteral("10") : QStringLiteral("0"),
                                          QStringLiteral(R"x("V0": "1[V]")x"), QStringLiteral(R"x({"type": "stationary"})x"), displacement)));
         QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
         const double G = 1 / (0.5e-3 / (1e-6 * 0.01) + 0.5e-3 / (1e-8 * 0.01));
@@ -263,6 +268,159 @@ void TestFemDisplacement::fromItsMaterial()
         QVERIFY2(std::abs(global(*r.solution, QStringLiteral("ec.G_a_a")) / (1e-6 * 0.01 / 1e-3) - 1) < 1e-9,
                  qPrintable(QString::number(global(*r.solution, QStringLiteral("ec.G_a_a")))));
     }
+    // A crystal's εr its tensor's in the plane, not their mean: 9.4, 11.6,
+    // 9.4 - across the plates (y) 11.6, as electrostatics has it.
+    const QByteArray crystal = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+          "geometry": [{"type": "rectangle", "name": "gap", "size": ["10", "1"]}],
+          "materials": [{"label": "m", "sigma": "1e-6[S/m]", "epsilonr": "9.4; 11.6; 9.4", "selection": {"all": true}}],
+          "physics": [{"type": "currents", "tag": "ec", "displacement": true, "features": [
+            {"type": "conservation", "selection": {"all": true}},
+            {"type": "ground", "selection": {"of": ["gap"], "side": "bottom"}},
+            {"type": "terminal", "name": "a", "V0": "1[V]", "selection": {"of": ["gap"], "side": "top"}}]},
+            {"type": "electrostatics", "tag": "es", "features": [
+            {"type": "ground", "selection": {"of": ["gap"], "side": "bottom"}},
+            {"type": "terminal", "name": "a", "V0": "1[V]", "selection": {"of": ["gap"], "side": "top"}}]}],
+          "mesh": {"size": "coarse"}}],
+          "studies": [{"type": "study", "steps": [{"type": "stationary"}, {"type": "frequency", "frequencies": "10[kHz]"}]}]})json")
+                                   .toUtf8();
+    const Run r = run(modelOf(crystal));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double C = global(*r.solution, QStringLiteral("ec.C_a_a")) / (Eps0 * 0.01 / 1e-3);
+    const double Ces = r.study.solutions.front()->global(QStringLiteral("es.C_a_a")).value_or(NAN) / (Eps0 * 0.01 / 1e-3);
+    qInfo("a crystal: C over ε0 A/d %.6f, electrostatics' %.6f", C, Ces);
+    QVERIFY2(std::abs(C - 11.6) < 1e-9 && std::abs(C - Ces) < 1e-9, qPrintable(QStringLiteral("%1, %2").arg(C).arg(Ces)));
+}
+
+void TestFemDisplacement::dielectrics()
+{
+    // Layers that do not conduct (σ 0), εr 2 below and 10 above: at rest the
+    // interface capacitively divided, 10/12 V, no current; at a frequency Y =
+    // jω C1 C2/(C1 + C2). One conducting (1e-6 S/m, grounded) under one that
+    // does not: at rest the conductor all at 0 V, the dielectric 0 to 1 V.
+    const double f = 1e3, w = 2 * M_PI * f, A = 0.01, d = 0.5e-3, C1 = 2 * Eps0 * A / d, C2 = 10 * Eps0 * A / d;
+    const QString steps = QStringLiteral(R"x({"type": "stationary"}, {"type": "frequency", "frequencies": "1[kHz]"})x");
+    const Run r = run(modelOf(layers(QStringLiteral("0[S/m]"), QStringLiteral("2"), QStringLiteral("0[S/m]"), QStringLiteral("10"),
+                                     QStringLiteral(R"x("V0": "1[V]")x"), steps)));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const Solution& rest = *r.study.solutions.front();
+    const double vi = at(rest, QStringLiteral("ec.V"), {5, 0.5}), I = rest.global(QStringLiteral("ec.I_a")).value_or(NAN);
+    const cd Y(global(*r.solution, QStringLiteral("ec.Y_a_a")), global(*r.solution, QStringLiteral("ec.Y_a_a_im")));
+    const double exactY = w * C1 * C2 / (C1 + C2);
+    qInfo("two dielectrics: at rest the interface %.9f V (10/12), I %.3e A; at 1 kHz Y %.6e%+.6ej S (j%.6e)", vi, I, Y.real(), Y.imag(), exactY);
+    QVERIFY2(std::abs(vi - 10.0 / 12) < 1e-9, qPrintable(QString::number(vi)));
+    QVERIFY2(I == 0, qPrintable(QString::number(I)));
+    QVERIFY2(std::abs(Y.real()) < 1e-12 * exactY && std::abs(Y.imag() / exactY - 1) < 1e-9, qPrintable(QStringLiteral("%1%2j").arg(Y.real()).arg(Y.imag())));
+    // (0 Hz after 1 kHz in one step: at rest again, its dielectrics in K.)
+    {
+        const Run back = run(modelOf(layers(QStringLiteral("0[S/m]"), QStringLiteral("2"), QStringLiteral("0[S/m]"), QStringLiteral("10"),
+                                            QStringLiteral(R"x("V0": "1[V]")x"), QStringLiteral(R"x({"type": "frequency", "frequencies": "1[kHz], 0"})x"))));
+        QVERIFY2(back.error.isEmpty(), qPrintable(back.error));
+        Solution& b = *back.solution;
+        int zero = -1;
+        for (int i = 0; i < b.snapshotCount(); ++i)
+            if (b.snapshotFrequency(i) == 0) zero = i;
+        QVERIFY(zero >= 0);
+        b.select(zero);
+        QVERIFY2(std::abs(at(b, QStringLiteral("ec.V"), {5, 0.5}) - 10.0 / 12) < 1e-9, qPrintable(QString::number(at(b, QStringLiteral("ec.V"), {5, 0.5}))));
+    }
+    const Run mixed = run(modelOf(layers(QStringLiteral("1e-6[S/m]"), QStringLiteral("2"), QStringLiteral("0[S/m]"), QStringLiteral("10"),
+                                         QStringLiteral(R"x("V0": "1[V]")x"), QStringLiteral(R"x({"type": "stationary"})x"))));
+    QVERIFY2(mixed.error.isEmpty(), qPrintable(mixed.error));
+    const double vm = at(*mixed.solution, QStringLiteral("ec.V"), {5, 0.5}), half = at(*mixed.solution, QStringLiteral("ec.V"), {5, 0.75});
+    qInfo("a conductor under a dielectric: the interface %.3e V, halfway up the dielectric %.9f V", vm, half);
+    QVERIFY2(std::abs(vm) < 1e-8 && std::abs(half - 0.5) < 1e-8, qPrintable(QStringLiteral("%1, %2").arg(vm).arg(half)));
+    QVERIFY2(std::abs(global(*mixed.solution, QStringLiteral("ec.I_a"))) < 1e-15, qPrintable(QString::number(global(*mixed.solution, QStringLiteral("ec.I_a")))));
+}
+
+void TestFemDisplacement::atZeroHertz()
+{
+    // 0 Hz among its frequencies: there the solution at rest's - Y its
+    // conductance, real; no C - and 1 kHz's its own.
+    const Run r = run(modelOf(layers(QStringLiteral("1e-6[S/m]"), QStringLiteral("2"), QStringLiteral("1e-8[S/m]"), QStringLiteral("10"),
+                                     QStringLiteral(R"x("V0": "1[V]")x"), QStringLiteral(R"x({"type": "frequency", "frequencies": "0, 1[kHz]"})x"))));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    Solution& s = *r.solution;
+    QCOMPARE(s.snapshotCount(), 2);
+    s.select(0);
+    const double G = 1 / (0.5e-3 / (1e-6 * 0.01) + 0.5e-3 / (1e-8 * 0.01));
+    for (const char* name : {"ec.Y_a_a", "ec.G_a_a", "ec.Y_a"})
+        QVERIFY2(std::abs(global(s, QString::fromLatin1(name)) / G - 1) < 1e-9, qPrintable(QStringLiteral("%1 %2").arg(QString::fromLatin1(name)).arg(global(s, QString::fromLatin1(name)))));
+    for (const char* name : {"ec.Y_a_a_im", "ec.Y_a_im", "ec.I_a_im", "ec.V_a_im"})
+        QVERIFY2(global(s, QString::fromLatin1(name)) == 0, qPrintable(QStringLiteral("%1 %2").arg(QString::fromLatin1(name)).arg(global(s, QString::fromLatin1(name)))));
+    QVERIFY2(std::isnan(global(s, QStringLiteral("ec.C_a_a"))), qPrintable(QString::number(global(s, QStringLiteral("ec.C_a_a")))));
+    s.select(1);
+    QVERIFY2(global(s, QStringLiteral("ec.Y_a_a_im")) > 0 && std::isfinite(global(s, QStringLiteral("ec.C_a_a"))), "1 kHz's own");
+}
+
+void TestFemDisplacement::threeTerminals()
+{
+    // Three electrodes on two layers: a on top, b at the upper one's left, c
+    // below fed 0.1 µA (listed first), the lower one's right grounded, a
+    // current source in the lower layer.
+    // The sweep's matrix of the voltage terminals alone, the rest at 0 V,
+    // no sources: Y symmetric, each column its own terminal's, the same with
+    // the sources as without; with nothing fed, the currents Y (1 V, 0.5 V).
+    // Then where V is complex: the power, J and the heat.
+    const double f = 1e3, w = 2 * M_PI * f;
+    const QByteArray json = QString::fromUtf8(R"json({"format": "qucs-s multiphysics 1", "components": [{"unit": "mm",
+      "geometry": [{"type": "rectangle", "name": "l1", "size": ["10", "0.5"]}, {"type": "rectangle", "name": "l2", "position": ["0", "0.5"], "size": ["10", "0.5"]}],
+      "physics": [{"type": "currents", "tag": "ec", "displacement": true, "features": [
+        {"type": "conservation", "source": "user", "sigma": "1e-6[S/m]", "epsilonr": "2", "selection": {"only": ["l1"]}},
+        {"type": "conservation", "source": "user", "sigma": "1e-8[S/m]", "epsilonr": "10", "selection": {"only": ["l2"]}},
+        {"type": "source", "Qj": "1[A/m^3]", "selection": {"only": ["l1"]}},
+        {"type": "terminal", "name": "c", "drive": "current", "I0": "0.1[uA]", "selection": {"of": ["l1"], "side": "bottom"}},
+        {"type": "ground", "selection": {"of": ["l1"], "side": "right"}},
+        {"type": "terminal", "name": "b", "V0": "0.5[V]", "selection": {"of": ["l2"], "side": "left"}},
+        {"type": "terminal", "name": "a", "V0": "1[V]", "selection": {"of": ["l2"], "side": "top"}}]}],
+      "mesh": {"size": "normal", "custom": true, "hmax": "0.25"}}],
+      "studies": [{"type": "study", "steps": [{"type": "frequency", "frequencies": "1[kHz]"}]}]})json")
+                                .toUtf8();
+    const Run r = run(modelOf(json));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const Solution& s = *r.solution;
+    auto Y = [&](const char* a, const char* b) {
+        const QString n = QStringLiteral("ec.Y_%1_%2").arg(QString::fromLatin1(a), QString::fromLatin1(b));
+        return cd(global(s, n), global(s, n + QStringLiteral("_im")));
+    };
+    const cd Yab = Y("a", "b"), Yba = Y("b", "a"), Yaa = Y("a", "a"), Ybb = Y("b", "b");
+    qInfo("three terminals: Yaa %.6e%+.6ej, Ybb %.6e%+.6ej, Yab %.6e%+.6ej, Yba %.6e%+.6ej S", Yaa.real(), Yaa.imag(), Ybb.real(), Ybb.imag(), Yab.real(),
+          Yab.imag(), Yba.real(), Yba.imag());
+    QVERIFY2(std::abs(Yab - Yba) < 1e-9 * std::abs(Yaa), qPrintable(QString::number(std::abs(Yab - Yba))));
+    QVERIFY2(std::abs(Yaa) > 0 && std::abs(Ybb) > 0 && std::abs(Yaa - Ybb) > 1e-3 * std::abs(Yaa), "each column its own terminal's");
+    QVERIFY2(Yab.real() < 0, qPrintable(QString::number(Yab.real())));
+    // (No c in the matrix: fed, not at a voltage.)
+    QVERIFY(!s.global(QStringLiteral("ec.Y_c_c")).has_value());
+    // The same without the fed current and the source: the currents Y V.
+    QByteArray plain = json;
+    plain.replace(R"json(        {"type": "source", "Qj": "1[A/m^3]", "selection": {"only": ["l1"]}},
+)json", "");
+    plain.replace(R"json("drive": "current", "I0": "0.1[uA]")json", R"json("drive": "current", "I0": "0[A]")json");
+    const Run p = run(modelOf(plain));
+    QVERIFY2(p.error.isEmpty(), qPrintable(p.error));
+    const cd Ia(global(*p.solution, QStringLiteral("ec.I_a")), global(*p.solution, QStringLiteral("ec.I_a_im")));
+    const cd want = Yaa * 1.0 + Yab * 0.5;
+    qInfo("I_a %.6e%+.6ej A, Y V %.6e%+.6ej", Ia.real(), Ia.imag(), want.real(), want.imag());
+    QVERIFY2(std::abs(Ia - want) < 1e-9 * std::abs(want), qPrintable(QString::number(std::abs(Ia / want - 1.0))));
+    // The sweep's matrix the same with the sources as without.
+    QVERIFY2(std::abs(Y("a", "a") - cd(global(*p.solution, QStringLiteral("ec.Y_a_a")), global(*p.solution, QStringLiteral("ec.Y_a_a_im")))) < 1e-12 * std::abs(Yaa),
+             "the sweep without sources");
+    // Where V is complex (two layers, one terminal): ec.P ½ Re(V I*), the
+    // lower layer's J (σ1 + jωε1)(-Vi/d1) along y, its heat ½ σ1 |Vi/d1|².
+    const Run two = run(modelOf(layers(QStringLiteral("1e-6[S/m]"), QStringLiteral("2"), QStringLiteral("1e-8[S/m]"), QStringLiteral("10"),
+                                       QStringLiteral(R"x("V0": "1[V]")x"), QStringLiteral(R"x({"type": "frequency", "frequencies": "1[kHz]"})x"))));
+    QVERIFY2(two.error.isEmpty(), qPrintable(two.error));
+    const Solution& t = *two.solution;
+    const cd I(global(t, QStringLiteral("ec.I_a")), global(t, QStringLiteral("ec.I_a_im")));
+    const cd vi(at(t, QStringLiteral("ec.V"), {5, 0.5}), at(t, QStringLiteral("ec.V_im"), {5, 0.5}));
+    const cd E1 = -vi / 0.5e-3, J1 = cd(1e-6, w * 2 * Eps0) * E1;
+    const double P = global(t, QStringLiteral("ec.P"));
+    const cd J(at(t, QStringLiteral("ec.Jy"), {5, 0.25}), at(t, QStringLiteral("ec.Jy_im"), {5, 0.25}));
+    const double Q = at(t, QStringLiteral("ec.Qrh"), {5, 0.25});
+    qInfo("two layers' P %.6e W (½ Re V I* %.6e), J %.6e%+.6ej (%.6e%+.6ej), heat %.6e (%.6e)", P, 0.5 * I.real(), J.real(), J.imag(), J1.real(), J1.imag(), Q,
+          0.5 * 1e-6 * std::norm(E1));
+    QVERIFY2(std::abs(P / (0.5 * I.real()) - 1) < 1e-9, qPrintable(QString::number(P)));
+    QVERIFY2(std::abs(J - J1) < 1e-9 * std::abs(J1), qPrintable(QString::number(std::abs(J / J1 - 1.0))));
+    QVERIFY2(std::abs(Q / (0.5 * 1e-6 * std::norm(E1)) - 1) < 1e-9, qPrintable(QString::number(Q)));
 }
 
 QTEST_GUILESS_MAIN(TestFemDisplacement)

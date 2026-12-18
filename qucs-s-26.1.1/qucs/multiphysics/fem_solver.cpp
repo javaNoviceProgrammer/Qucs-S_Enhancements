@@ -2161,9 +2161,9 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                                             f, QStringLiteral("Jsy"));
                 // (With its displacement current, ε ∂E/∂t: in time -ε ∇(∂V/∂t);
                 // in the frequency domain (σ + jωε) E, its imaginary parts.)
-                const int er = coefficient(p + QStringLiteral("epsr"), Dim(), tr("relative permittivity (its displacement current's)"), f, QStringLiteral("epsr"));
                 const bool displacement = field.components.size() > 2;
                 int exi = -1, eyi = -1, gtx = -1, gty = -1;
+                std::array<int, 4> er{-1, -1, -1, -1};
                 if (displacement) {
                     component(p + QStringLiteral("V_im"), Dim::voltage(), tr("electric potential, its imaginary part (the frequency domain's)"), K::Value, f, 1);
                     exi = component(p + QStringLiteral("Ex_im"), efield, tr("electric field, x component, its imaginary part (the frequency domain's)"), K::GradX, f, 1);
@@ -2172,18 +2172,28 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                     // (A potential's GradX its -∂/∂x, as Ex is: ∂Ex/∂t.)
                     gtx = component(p + QStringLiteral("dExdt"), Dim::of(1, 1, -4, -1), tr("electric field's rate ∂Ex/∂t (in time)"), K::GradX, f, 2);
                     gty = component(p + QStringLiteral("dEydt"), Dim::of(1, 1, -4, -1), tr("electric field's rate ∂Ey/∂t (in time)"), K::GradY, f, 2);
+                    coefficient(p + QStringLiteral("epsr"), Dim(), tr("relative permittivity (its displacement current's; a tensor's, the mean of its xx and yy)"), f,
+                                QStringLiteral("epsr"));
+                    const char* parts[4] = {"xx", "xy", "yx", "yy"};
+                    for (int k = 0; k < 4; ++k)
+                        er[std::size_t(k)] = coefficient(p + QStringLiteral("epsr") + QString::fromLatin1(parts[k]), Dim(),
+                                                         tr("relative permittivity, %1 component").arg(QString::fromLatin1(parts[k])), f,
+                                                         QStringLiteral("epsr") + QString::fromLatin1(parts[k]));
                 }
                 auto conduction = [sg, ex, ey, jsx, jsy, zeroIfNaN](PointEvaluator& e, int k) {
                     return k == 0 ? e.value(sg[0]) * e.value(ex) + e.value(sg[1]) * e.value(ey) + zeroIfNaN(e.value(jsx))
                                   : e.value(sg[2]) * e.value(ex) + e.value(sg[3]) * e.value(ey) + zeroIfNaN(e.value(jsy));
                 };
-                auto displaced = [displacement, er, exi, eyi, gtx, gty](PointEvaluator& e, int k) {
+                // (ε a b, row k of its tensor times (a, b).)
+                auto epsTimes = [er](PointEvaluator& e, int k, double a, double b) {
+                    return detail::Eps0 * (e.value(er[std::size_t(2 * k)]) * a + e.value(er[std::size_t(2 * k + 1)]) * b);
+                };
+                auto displaced = [displacement, epsTimes, exi, eyi, gtx, gty](PointEvaluator& e, int k) {
                     if (!displacement) return 0.0;
-                    const double eps = detail::Eps0 * e.value(er);
                     const double w = 2 * M_PI * e.frequency();
-                    if (w > 0) return -w * eps * e.value(k == 0 ? exi : eyi);
-                    const double g = e.value(k == 0 ? gtx : gty);
-                    return std::isfinite(g) ? eps * g : 0.0;
+                    if (w > 0) return -w * epsTimes(e, k, e.value(exi), e.value(eyi));
+                    const double gx = e.value(gtx), gy = e.value(gty);
+                    return std::isfinite(gx) && std::isfinite(gy) ? epsTimes(e, k, gx, gy) : 0.0;
                 };
                 const int jx = define(p + QStringLiteral("Jx"), jfield, tr("current density, x component (with a displacement current, its part too)"), K::Derived, f,
                                       [conduction, displaced](PointEvaluator& e) { return conduction(e, 0) + displaced(e, 0); });
@@ -2193,12 +2203,12 @@ void declareVariables(const std::vector<FieldInfo>& fields, bool axisymmetric, c
                        [jx, jy](PointEvaluator& e) { return std::hypot(e.value(jx), e.value(jy)); });
                 if (displacement) {
                     // (σ + jωε) E's imaginary part: σ Ei + ωε Er.
-                    auto imaginary = [sg, ex, ey, exi, eyi, er](PointEvaluator& e, int k) {
+                    auto imaginary = [sg, ex, ey, exi, eyi, epsTimes](PointEvaluator& e, int k) {
                         const double w = 2 * M_PI * e.frequency();
                         if (!(w > 0)) return 0.0;
                         const double xi = e.value(exi), yi = e.value(eyi);
                         const double s = k == 0 ? e.value(sg[0]) * xi + e.value(sg[1]) * yi : e.value(sg[2]) * xi + e.value(sg[3]) * yi;
-                        return s + w * detail::Eps0 * e.value(er) * e.value(k == 0 ? ex : ey);
+                        return s + w * epsTimes(e, k, e.value(ex), e.value(ey));
                     };
                     define(p + QStringLiteral("Jx_im"), jfield, tr("current density, x component, its imaginary part (the frequency domain's)"), K::Derived, f,
                            [imaginary](PointEvaluator& e) { return imaginary(e, 0); });
