@@ -1116,18 +1116,28 @@ QList<NodeKind> makeKinds()
     add({QStringLiteral("currents"), tr("Electric Currents"), QStringLiteral("physics"), QStringLiteral("ec"), Level::Domain,
          {selectionProp(),
           choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")}, {tr("Linear"), tr("Quadratic")},
-                 QStringLiteral("2"))},
+                 QStringLiteral("2")),
+          inSpaces(flag(QStringLiteral("displacement"), tr("Displacement current (ε ∂E/∂t)"), false,
+                        tr("In time -∇·(σ ∇V + ε ∇∂V/∂t) = 0, solved at rest at its start; in a Frequency Domain step "
+                           "-∇·((σ + jωε) ∇V) = 0, its terminals' admittances (2D)")),
+                   Spaces::TwoD)},
          {QStringLiteral("currents/conservation"), QStringLiteral("currents/source"), QStringLiteral("currents/insulation"),
           QStringLiteral("currents/ground"), QStringLiteral("currents/potential"), QStringLiteral("currents/terminal"),
           QStringLiteral("currents/normalcurrent"), QStringLiteral("currents/floating"), QStringLiteral("currents/thermoelectric")},
          {QStringLiteral("currents/conservation"), QStringLiteral("currents/insulation")}, false, false, QStringLiteral("ec"),
-         tr("Steady currents in conductors: -∇·(σ ∇V) = Qj. Terminals give a conductance matrix and resistances.")});
+         tr("Steady currents in conductors: -∇·(σ ∇V) = Qj. Terminals give a conductance matrix and resistances. In 2D with its "
+            "displacement current, ε ∂E/∂t: charges relaxing in time, and in a Frequency Domain step the terminals' admittance "
+            "matrix Y = G + jωC (ec.Y_a_b, ec.G_a_b, ec.C_a_b).")});
     add({QStringLiteral("currents/conservation"), tr("Current Conservation"), QStringLiteral("ec"), QStringLiteral("domainfeature"),
          Level::Domain,
          QList<P>{selectionProp(), source,
                   shownIf(spatial(QStringLiteral("sigma"), tr("Electrical conductivity σ"), QStringLiteral("S/m"), QStringLiteral("1[S/m]")),
                           QStringLiteral("source=user&anisotropy=isotropic"))}
-             + planeTensor(QStringLiteral("sigma"), tr("σ"), QStringLiteral("S/m"), QStringLiteral("1[S/m]")),
+             + planeTensor(QStringLiteral("sigma"), tr("σ"), QStringLiteral("S/m"), QStringLiteral("1[S/m]"))
+             + QList<P>{inSpaces(shownIf(spatial(QStringLiteral("epsilonr"), tr("Relative permittivity εr"), QString(), QStringLiteral("1"),
+                                                 tr("Its displacement current's (the physics' Displacement current)")),
+                                         QStringLiteral("source=user")),
+                                 Spaces::TwoD)},
          {}, {}, false, false, QStringLiteral("cuc"), tr("J = σ E on its domains, σ from their material or as given - a tensor too.")});
     add({QStringLiteral("currents/source"), tr("Current Source"), QStringLiteral("ec"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(none), spatial(QStringLiteral("Qj"), tr("Current source Qj"), QStringLiteral("A/m^3"), QStringLiteral("0"))},
@@ -4233,7 +4243,7 @@ QList<NodeKind> makeKinds()
               text(QStringLiteral("frequencies"), tr("Frequencies"), QStringLiteral("logspace(1[kHz], 1[GHz], 31)"),
                    tr("In Hz, or with a unit: logspace(start, stop, count) - evenly in the logarithm -, range(start, step, stop), "
                       "linspace(start, stop, count) or values split by commas")),
-              flag(QStringLiteral("sweep"), tr("Coil sweep (impedance matrix)"), true),
+              flag(QStringLiteral("sweep"), tr("Coil and terminal sweep (impedance, admittance matrices)"), true),
               inSpaces(choice(QStringLiteral("fastsweep"), tr("Frequency sweep"), {QStringLiteral("fast"), QStringLiteral("exact")},
                               {tr("Fast: a few frequencies solved, the rest on their solutions (a reduced basis), each checked"),
                                tr("Exact: every frequency solved")},
