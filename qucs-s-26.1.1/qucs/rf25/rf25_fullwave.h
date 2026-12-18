@@ -176,6 +176,10 @@ namespace qucs_s::rf25 {
 /// it summed, the ground at nought wherever the tree lists it. -1 where it
 /// is no conductor of the stack.
 double metalHeight(const Stack& stack, const QString& name);
+/// GMRES's restart for a system of \a rows unknowns with \a room bytes left
+/// for its basis: as many vectors as 1 GB of them, or the room, holds - 100
+/// at least, 3000 (its iterations' limit) at most.
+int gmresRestartFor(qint64 rows, double room);
 
 /*!
  * What a port returns through where it names it (FullWavePort::terminals):
@@ -453,6 +457,9 @@ struct FullWaveControl {
     /// Tests: the most GMRES iterations a port's compressed solve takes; 0:
     /// the build's own (3000). (Lower, a test meets the limit.)
     int mostIterations = 0;
+    /// Tests: GMRES's restart; 0: as many vectors as the solve's memory
+    /// leaves room for, 1 GB of them at most (gmresRestartFor()).
+    int restart = 0;
     /// Tests: false leaves the ports' own paths up to their cells out
     /// (PortPath), each port an ideal source between its cells as one that
     /// names its returns is - a port from a metal then the same columns as

@@ -96,6 +96,14 @@ constexpr double kEta = 1.5;
 constexpr double kNear = 1.5;
 constexpr double kResidual = 1e-10;
 constexpr int kRestart = 100;
+/// The bytes GMRES's basis may take a frequency: its restart as many
+/// vectors as they hold - kRestart at least, kMostIterations at most -, in
+/// what the solve's budget leaves (gmresRestartFor()). At kRestart alone a
+/// two-chip assembly of 48,000 runs stalled at 46 GHz, a restart's
+/// stagnation: a residual of 3.7e-2 after 100 iterations and 7.7e-4 after
+/// 2700, where restarted every 500 it met 1e-10 in some 800 (415 s) and
+/// unrestarted in some 600 (293 s).
+constexpr double kBasisBytes = 1e9;
 /// How far above the rounding floor of the charges' term eliminated a term
 /// of Z's reactance must be to be taken as its own (FullWave's warning):
 /// within half a per cent.
@@ -4034,7 +4042,18 @@ struct Compression {
     QList<double> nearCorrection;
     double estimate = 0;                       ///< bytes a frequency is guessed to take
     double denseBytes = 0;                     ///< what the dense solve would take
+    int restart = kRestart;                    ///< GMRES's, in its budget (gmresRestartFor())
 };
+
+} // namespace
+
+int gmresRestartFor(qint64 rows, double room)
+{
+    const double bytes = std::min(kBasisBytes, std::max(0.0, room));
+    return int(std::clamp(qint64(bytes / (16.0 * double(std::max<qint64>(rows, 1)))) - 1, qint64(kRestart), qint64(kMostIterations)));
+}
+
+namespace {
 
 /// The trees, shapes and near pairs of \a c's compressed solve, into \a z.
 void plan(Compression& z, const Context& c)
@@ -4823,9 +4842,9 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         out.residual = 0;
         for (int q = 0; q < columns; ++q) {
             VectorC x = VectorC::Zero(augmented ? na : nr), mx;
-            const Gmres solved = augmented ? gmres(looped, loopPrecondition, both.col(q), x, kResidual, kRestart, std::min(most, augmentedMost),
+            const Gmres solved = augmented ? gmres(looped, loopPrecondition, both.col(q), x, kResidual, z.restart, std::min(most, augmentedMost),
                                                    stop, progress)
-                                           : gmres(system, precondition, rhs.col(q), x, kResidual, kRestart, most, stop, progress);
+                                           : gmres(system, precondition, rhs.col(q), x, kResidual, z.restart, most, stop, progress);
             if (solved.stopped) return AtFrequency();
             out.iterations = std::max(out.iterations, solved.iterations);
             out.residual = std::max(out.residual, solved.residual);
@@ -7541,6 +7560,12 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                                 .arg(nr).arg(nc).arg(z.estimate / 1e9, 0, 'g', 3).arg(budget / 1e9, 0, 'g', 3);
             return out;
         }
+        // GMRES's basis as large as the room left allows, its restart with it
+        // (kBasisBytes): what it takes over kRestart's in the estimate.
+        z.restart = control != nullptr && control->restart > 0
+                        ? control->restart
+                        : gmresRestartFor(c.nr, budget - z.estimate - c.dielectric.bytesAtFrequency() - wallBytes);
+        z.estimate += 16.0 * c.nr * (z.restart - kRestart);
         side = std::min({threads, nf, std::max(1, int(budget / (z.estimate + c.dielectric.bytesAtFrequency() + wallBytes)))});
         // (Every frequency's static parts of the pairs that make them dear,
         //  made once: in what a tenth of the budget holds, 2 GB at most.)
@@ -7648,10 +7673,13 @@ FullWave fullWaveOf(const Mesh& given, const QList<Conductor>& givenConductors, 
                         "asked): its blocks between clusters of runs and cells apart beside their size each of low rank, "
                         "to a part in %3 of its own size (rank %4 at most), the near ones dense - %5 where dense it would "
                         "be %6, %7 thread(s) a frequency. Solved by GMRES, preconditioned by the near field's sparse LU: "
-                        "%8 iteration(s) at most, to a residual of %9; the ports' Z from the currents variationally.")
+                        "%8 iteration(s) at most, to a residual of %9, restarted every %10 (a basis of %11); the ports' Z "
+                        "from the currents variationally.")
                          .arg(nr + nc).arg(most).arg(1.0 / z.tolerance, 0, 'g', 3).arg(out.largestRank)
                          .arg(size(out.memory), size(out.denseMemory)).arg(inner).arg(out.iterations)
-                         .arg(out.residual, 0, 'g', 2);
+                         .arg(out.residual, 0, 'g', 2)
+                         .arg(z.restart)
+                         .arg(size(16.0 * (z.restart + 1) * nr));
         // (The near field's blocks kept from one frequency to the next on a
         //  thread: NearBlocks.)
         int looped = 0, reused = 0;
