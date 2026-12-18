@@ -8,7 +8,10 @@
  *                       liquid junction's potential, an obtuse
  *                       triangle's edge coupling nothing, a reaction's
  *                       decay and against diffusion, an inward flux, the
- *                       species each Concentration holds; what is refused
+ *                       species each Concentration holds; an electrode's
+ *                       Butler-Volmer kinetics at a potential and at a
+ *                       current, to the limiting current, two electrodes
+ *                       across a salt; what is refused
  *
  * This file is part of Qucs-S.
  *
@@ -109,6 +112,9 @@ private slots:
     void anObtuseTriangle();
     void reactionAndFlux();
     void whichHeld();
+    void electrodeKinetics();
+    void electrodeAtACurrent();
+    void twoElectrodes();
     void refused();
 };
 
@@ -394,6 +400,132 @@ void TestFemNernst::whichHeld()
     QVERIFY2(worst < 1e-9, qPrintable(QString::number(worst)));
 }
 
+namespace {
+
+/// A strip 100 x 10 µm of two neutral species R and O (D 1e-9 m²/s), the
+/// potential given (0): an Electrode at its left end (its properties), both
+/// held at 1 mol/m³ at its right.
+QByteArray redox(const QString& electrode)
+{
+    return strip(QStringLiteral("um"), QStringLiteral("100"), QStringLiteral("10"), QStringLiteral(R"x(, "species": "R, O", "potential": "given")x"),
+                 QStringLiteral(R"x({"type": "electrolyte", "z": "0", "D": "1e-9[m^2/s]", "selection": {"all": true}},
+            {"type": "init", "c0": "1[mol/m^3]", "selection": {"all": true}},
+            {"type": "concentration", "c0": "1[mol/m^3]", "selection": %1},
+            {"type": "electrode", "name": "e1", "nu": "-1; 1", "i0": "0.1[A/m^2]", %2, "selection": %3})x")
+                     .arg(side(QStringLiteral("right")), electrode, side(QStringLiteral("left"))),
+                 QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("5"));
+}
+
+} // namespace
+
+void TestFemNernst::electrodeKinetics()
+{
+    // R -> O + e- at the left end, its overpotential η = φs: R falls there and
+    // O rises, linearly, as much as the current takes away (i L/(F D)) - so
+    // i = i0 (e^(η/2VT) - e^(-η/2VT)) / (1 + (i0/il)(e^(η/2VT) + e^(-η/2VT))), il
+    // = F D c0/L the limiting current; of η alone, i0 (e^(η/2VT) - e^(-η/2VT))
+    // exactly. (The strip's mesh drops four boundary edges of negative
+    // weight: its profiles within some 1e-3 of linear.)
+    const double T = 293.15, VT = GasR * T / Faraday, i0 = 0.1, il = Faraday * 1e-9 * 1 / 100e-6, A = 10e-6;
+    double worst = 0, alone = 0;
+    // (Each: of the concentrations, φs, Eeq, n - its η φs - Eeq; n
+    // electrons' il n F D c0/L.)
+    struct Case {
+        bool concentrations;
+        double phis, Eeq, n;
+    };
+    const Case cases[] = {{true, 0.005, 0, 1}, {true, 0.05, 0, 1}, {true, 0.2, 0, 1}, {true, -0.1, 0, 1}, {true, 0.15, 0.1, 1}, {true, 0.05, 0, 2},
+                          {false, 0.005, 0, 1}, {false, 0.05, 0, 1}, {false, 0.2, 0, 1}, {false, -0.1, 0, 1}, {false, 0.03, -0.02, 1}};
+    for (const Case& k : cases) {
+        const Run r = run(modelOf(redox(QStringLiteral(R"x("phis": "%1[V]", "Eeq": "%2[V]", "n": "%3", "kinetics": "%4")x")
+                                            .arg(k.phis)
+                                            .arg(k.Eeq)
+                                            .arg(k.n)
+                                            .arg(k.concentrations ? QStringLiteral("concentration") : QStringLiteral("bv")))));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        const double eta = k.phis - k.Eeq, ea = std::exp(eta / (2 * VT)), ec = std::exp(-eta / (2 * VT)), iln = k.n * il;
+        const double exact = k.concentrations ? i0 * (ea - ec) / (1 + i0 / iln * (ea + ec)) : i0 * (ea - ec);
+        const double got = global(*r.solution, QStringLiteral("np.I_e1")) / A;
+        qInfo("η %+.3f V, n %g, %s: i %.6e A/m² (exactly %.6e; il %.4f)", eta, k.n, k.concentrations ? "of the concentrations" : "of η alone", got, exact, iln);
+        (k.concentrations ? worst : alone) = std::max(k.concentrations ? worst : alone, std::abs(got / exact - 1));
+        QVERIFY2(global(*r.solution, QStringLiteral("np.phis_e1")) == k.phis, qPrintable(QString::number(global(*r.solution, QStringLiteral("np.phis_e1")))));
+    }
+    // An electrode a later No Flux on its boundary takes over: no current.
+    {
+        const QByteArray json = strip(QStringLiteral("um"), QStringLiteral("100"), QStringLiteral("10"), QStringLiteral(R"x(, "species": "R, O", "potential": "given")x"),
+                                      QStringLiteral(R"x({"type": "electrolyte", "z": "0", "D": "1e-9[m^2/s]", "selection": {"all": true}},
+            {"type": "init", "c0": "1[mol/m^3]", "selection": {"all": true}},
+            {"type": "concentration", "c0": "1[mol/m^3]", "selection": %1},
+            {"type": "electrode", "name": "e1", "nu": "-1; 1", "i0": "0.1[A/m^2]", "phis": "0.1[V]", "selection": %2},
+            {"type": "noflux", "selection": %2})x")
+                                          .arg(side(QStringLiteral("right")), side(QStringLiteral("left"))),
+                                      QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("5"));
+        const Run r = run(modelOf(json));
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY2(global(*r.solution, QStringLiteral("np.I_e1")) == 0 && std::abs(at(*r.solution, QStringLiteral("np.R"), {0, 5}) - 1) < 1e-9,
+                 qPrintable(QString::number(global(*r.solution, QStringLiteral("np.I_e1")))));
+    }
+    QVERIFY2(worst < 3e-3, qPrintable(QString::number(worst)));
+    QVERIFY2(alone < 1e-9, qPrintable(QString::number(alone)));
+}
+
+void TestFemNernst::electrodeAtACurrent()
+{
+    // The same driven at a total current, half the limiting one: its
+    // potential found - the η whose current that is; of η alone 2 VT
+    // asinh(i/(2 i0)) exactly.
+    const double T = 293.15, VT = GasR * T / Faraday, i0 = 0.1, il = Faraday * 1e-9 * 1 / 100e-6, A = 10e-6, i = 0.5 * il;
+    auto current = [&](double eta) {
+        const double ea = std::exp(eta / (2 * VT)), ec = std::exp(-eta / (2 * VT));
+        return i0 * (ea - ec) / (1 + i0 / il * (ea + ec));
+    };
+    double lo = 0, hi = 1;
+    for (int k = 0; k < 200; ++k) (current(0.5 * (lo + hi)) < i ? lo : hi) = 0.5 * (lo + hi);
+    const Run r = run(modelOf(redox(QStringLiteral(R"x("drive": "current", "I0": "%1[A]", "kinetics": "concentration")x").arg(i * A, 0, 'g', 17))));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    const double phi = global(*r.solution, QStringLiteral("np.phis_e1")), I = global(*r.solution, QStringLiteral("np.I_e1"));
+    int steps = -1;
+    for (const QString& line : r.solution->log)
+        if (line.contains(QStringLiteral("Newton converged in"))) steps = line.section(QLatin1Char(' '), -2, -2).toInt();
+    qInfo("at %.4e A: φs %.6f V (exactly %.6f), its current %.6e A; Newton in %d steps", i * A, phi, lo, I, steps);
+    QVERIFY2(std::abs(phi - lo) < 3e-4, qPrintable(QString::number(phi)));
+    // (By Newton's steps with its φs among the unknowns, its derivatives.)
+    QVERIFY2(steps >= 1 && steps <= 8, qPrintable(r.solution->log.join(QLatin1Char('\n'))));
+    QVERIFY2(std::abs(I / (i * A) - 1) < 1e-9, qPrintable(QString::number(I)));
+    const Run alone = run(modelOf(redox(QStringLiteral(R"x("drive": "current", "I0": "%1[A]")x").arg(i * A, 0, 'g', 17))));
+    QVERIFY2(alone.error.isEmpty(), qPrintable(alone.error));
+    const double phiAlone = global(*alone.solution, QStringLiteral("np.phis_e1")), exactAlone = 2 * VT * std::asinh(i / (2 * i0));
+    qInfo("of η alone: φs %.9f V (exactly %.9f)", phiAlone, exactAlone);
+    QVERIFY2(std::abs(phiAlone - exactAlone) < 1e-9, qPrintable(QString::number(phiAlone - exactAlone)));
+}
+
+void TestFemNernst::twoElectrodes()
+{
+    // A metal dissolving at one end (M -> M+ + e-, φs 1 mV) and plated at the
+    // other (φs 0) across 100 µm of a 1:1 salt of 1 mol/m³ (D+ 1e-9, D- 2e-9
+    // m²/s), its potential solved, run to its steady state: the currents
+    // alike, I (2 VT/i0 + VT L/(2 F D+ c0)) = ΔΦ A - each electrode's charge
+    // transfer, and the salt's resistance with its anion still (its
+    // concentration's gradient carrying half the current).
+    const double T = 293.15, VT = GasR * T / Faraday, i0 = 1, L = 100e-6, A = 10e-6, Dp = 1e-9;
+    const QString electrode = QStringLiteral(R"x({"type": "electrode", "name": "%1", "nu": "1; 0", "i0": "1[A/m^2]", "phis": "%2", "selection": %3})x");
+    const Run r = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("100"), QStringLiteral("10"), QStringLiteral(R"x(, "species": "M, X")x"),
+                                    QStringLiteral(R"x({"type": "electrolyte", "z": "1; -1", "D": "1e-9[m^2/s]; 2e-9[m^2/s]", "selection": {"all": true}},
+            {"type": "init", "c0": "1[mol/m^3]", "selection": {"all": true}}, %1, %2)x")
+                                        .arg(electrode.arg(QStringLiteral("a"), QStringLiteral("1[mV]"), side(QStringLiteral("left"))),
+                                             electrode.arg(QStringLiteral("c"), QStringLiteral("0[V]"), side(QStringLiteral("right")))),
+                                    QStringLiteral(R"x({"type": "transient", "times": "0, 20, 40", "rtol": "1e-5"})x"), QStringLiteral("4"))));
+    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+    Solution& s = *r.solution;
+    s.select(2);
+    const double Ia = global(s, QStringLiteral("np.I_a")), Ic = global(s, QStringLiteral("np.I_c"));
+    const double R = 2 * VT / i0 + VT * L / (2 * Faraday * Dp * 1);
+    const double exact = 1e-3 * A / R;
+    qInfo("two electrodes: I %.6e A in, %.6e A out (exactly %.6e A, 1 mV over %.5f Ω·m²)", Ia, Ic, exact, R);
+    QVERIFY2(std::abs(Ia + Ic) < 1e-6 * std::abs(Ia), qPrintable(QStringLiteral("%1 and %2").arg(Ia).arg(Ic)));
+    QVERIFY2(std::abs(Ia / exact - 1) < 2e-3, qPrintable(QString::number(Ia / exact - 1)));
+}
+
 void TestFemNernst::refused()
 {
     // The potential solved, held nowhere; a feature's items not one per
@@ -425,6 +557,14 @@ void TestFemNernst::refused()
     for (const char* said : {"epsr is the physics' own", "Jx_a begins as", "N_a begins as", "2b is not a name", "a is named twice",
                              "rho is the physics' own"})
         QVERIFY2(names.error.contains(QString::fromUtf8(said)), qPrintable(names.error));
+    // An electrode no species reacts at; two of one name.
+    const QString inert = QStringLiteral(R"x({"type": "electrode", "name": "e", "nu": "0", "selection": %1})x");
+    const Run electrodes = run(modelOf(strip(QStringLiteral("um"), QStringLiteral("1"), QStringLiteral("1"), QString(),
+                                             electrolyte + QStringLiteral(", ") + inert.arg(side(QStringLiteral("left"))) + QStringLiteral(", ")
+                                                 + inert.arg(side(QStringLiteral("right"))),
+                                             QStringLiteral(R"x({"type": "stationary"})x"), QStringLiteral("0.2"))));
+    QVERIFY2(electrodes.error.contains(QStringLiteral("no species takes part in its reaction")), qPrintable(electrodes.error));
+    QVERIFY2(electrodes.error.contains(QStringLiteral("another electrode is named e")), qPrintable(electrodes.error));
 }
 
 QTEST_GUILESS_MAIN(TestFemNernst)

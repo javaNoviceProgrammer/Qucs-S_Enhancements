@@ -3945,13 +3945,14 @@ QList<NodeKind> makeKinds()
               expr(QStringLiteral("T"), tr("Temperature"), QStringLiteral("K"), QStringLiteral("293.15[K]"), tr("Its thermal voltage RT/F's"))},
              {QStringLiteral("nernstplanck/electrolyte"), QStringLiteral("nernstplanck/init"), QStringLiteral("nernstplanck/reaction"), QStringLiteral("nernstplanck/charge"),
               QStringLiteral("nernstplanck/noflux"), QStringLiteral("nernstplanck/concentration"), QStringLiteral("nernstplanck/flux"), QStringLiteral("nernstplanck/potential"),
-              QStringLiteral("nernstplanck/ground"), QStringLiteral("nernstplanck/surfacecharge")},
+              QStringLiteral("nernstplanck/ground"), QStringLiteral("nernstplanck/surfacecharge"), QStringLiteral("nernstplanck/electrode")},
              {QStringLiteral("nernstplanck/electrolyte"), QStringLiteral("nernstplanck/noflux"), QStringLiteral("nernstplanck/init")}, false, false, QStringLiteral("np"),
              tr("Diluted charged species - ions in an electrolyte, a membrane's: each diffuses, migrates in the electric field and "
                 "is carried by a velocity, J = -D (∇c + z c ∇V/VT) + u c, VT = RT/F, and reacts, ∂c/∂t + ∇·J = R; the potential "
                 "by Poisson's equation of their charge, -∇·(ε ∇V) = F Σ z c + ρf, or given. On linear triangles, each edge's flux "
                 "Scharfetter and Gummel's (concentrations kept positive on a Delaunay mesh), all solved together by Newton's "
-                "method; at rest and in time. Its globals np.N_<name> (mol), np.Q (C).")});
+                "method; at rest and in time. Its globals np.N_<name> (mol), np.Q (C); an Electrode's np.I_<name> (A), "
+                "np.phis_<name> (V).")});
         add({QStringLiteral("nernstplanck/electrolyte"), tr("Electrolyte"), QStringLiteral("np"), QStringLiteral("domainfeature"), Level::Domain,
              {selectionProp(),
               text(QStringLiteral("z"), tr("Charge numbers z"), QStringLiteral("1; -1"), each),
@@ -3994,6 +3995,30 @@ QList<NodeKind> makeKinds()
              {selectionProp(none), spatial(QStringLiteral("sigma"), tr("Surface charge density σ"), QStringLiteral("C/m^2"), QStringLiteral("0[C/m^2]"),
                                            tr("A wall's charge: -n·ε∇V = σ"))},
              {}, {}, false, false, QStringLiteral("sc"), tr("A charged wall's (the potential's flux), its species held back by No Flux.")});
+        add({QStringLiteral("nernstplanck/electrode"), tr("Electrode Surface"), QStringLiteral("np"), QStringLiteral("boundaryfeature"), Level::Boundary,
+             {selectionProp(none), text(QStringLiteral("name"), tr("Name"), QStringLiteral("e1"), tr("Its globals': np.I_<name>, np.phis_<name>")),
+              choice(QStringLiteral("drive"), tr("Driven by"), {QStringLiteral("potential"), QStringLiteral("current")},
+                     {tr("Its potential φs"), tr("Its total current I0 (its potential found)")}, QStringLiteral("potential")),
+              shownIf(spatial(QStringLiteral("phis"), tr("Electrode potential φs"), QStringLiteral("V"), QStringLiteral("0[V]"), tr("Of t too")),
+                      QStringLiteral("drive=potential")),
+              shownIf(expr(QStringLiteral("I0"), tr("Total current I0"), QStringLiteral("A"), QStringLiteral("0[A]"),
+                           tr("Anodic positive: out of the electrode into the electrolyte (over the thickness; all round the axis)")),
+                      QStringLiteral("drive=current")),
+              spatial(QStringLiteral("Eeq"), tr("Equilibrium potential Eeq"), QStringLiteral("V"), QStringLiteral("0[V]"), tr("η = φs - V - Eeq")),
+              spatial(QStringLiteral("i0"), tr("Exchange current density i0"), QStringLiteral("A/m^2"), QStringLiteral("1[A/m^2]")),
+              expr(QStringLiteral("alphaa"), tr("Anodic transfer coefficient αa"), QString(), QStringLiteral("0.5")),
+              expr(QStringLiteral("alphac"), tr("Cathodic transfer coefficient αc"), QString(), QStringLiteral("0.5")),
+              expr(QStringLiteral("n"), tr("Electrons n"), QString(), QStringLiteral("1")),
+              text(QStringLiteral("nu"), tr("Coefficients ν"), QStringLiteral("0"),
+                   tr("Of the reaction Red -> Ox + n e- (oxidation): a product's positive, a reactant's negative, 0 not in it - %1").arg(each)),
+              choice(QStringLiteral("kinetics"), tr("Kinetics"), {QStringLiteral("bv"), QStringLiteral("concentration")},
+                     {tr("Butler-Volmer, of η alone"), tr("Butler-Volmer, of the concentrations too: (c/cref)^|ν| of its reactants and products")},
+                     QStringLiteral("bv")),
+              shownIf(text(QStringLiteral("cref"), tr("Reference concentrations cref"), QStringLiteral("1[mol/m^3]"), each),
+                      QStringLiteral("kinetics=concentration"))},
+             {}, {}, false, false, QStringLiteral("el"),
+             tr("An electrode's reaction at its surface, Butler and Volmer's i = i0 (C_R e^(αa η/VT) - C_O e^(-αc η/VT)): each "
+                "species' inward flux ν i/(n F); its potential held, or found to pass a total current.")});
     }
 
     // A PDE of the user's own.
