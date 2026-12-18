@@ -146,6 +146,135 @@ private slots:
         }
     }
 
+    // With no ground under the stack it radiates into the half-space below
+    // too (it had no far field at all): a short dipole in vacuum, along x
+    // and up z, radiates eta0 k0^2 (I l)^2 / 12 pi, half of it each way, its
+    // directivity 1.5 - each to 1e-6.
+    void aDipoleWithNoGroundRadiatesBothWays()
+    {
+        const double f = 10e9, k0 = 2 * M_PI * f / 299792458.0, l = 1e-8;
+        rf::Layers layers;
+        rf::Layers::Slab air;
+        air.z1 = 2e-3;
+        layers.slabs << air;
+        const double want = kEta0 * k0 * k0 * l * l / (12 * M_PI);
+        for (const bool upright : {false, true}) {
+            const QList<rf::FarSource> dipole{upright ? rf::FarSource{QPointF(0, 0), QPointF(0, 0), 1e-3 - l / 2, 1e-3 + l / 2, Complex(1, 0)}
+                                                      : rf::FarSource{QPointF(-l / 2, 0), QPointF(l / 2, 0), 1e-3, 1e-3, Complex(1, 0)}};
+            const rf::Radiation r = rf::radiationOf(layers, f, dipole);
+            QVERIFY2(std::abs(r.power / want - 1) < 1e-6 && std::abs(r.powerBelow / (want / 2) - 1) < 1e-6 && std::abs(r.directivity() / 1.5 - 1) < 1e-6,
+                     qPrintable(QStringLiteral("%1: %2 W (%3 below) against %4, D %5").arg(upright).arg(r.power).arg(r.powerBelow).arg(want).arg(r.directivity())));
+        }
+        // In a medium of eps_r 4 throughout - the half-spaces too -: eta k^2
+        // (I l)^2 / 12 pi with eta eta0 / 2 and k 2 k0, twice vacuum's, half
+        // each way; the field there in that medium's terms.
+        rf::Layers dense = layers;
+        dense.slabs[0].epsr = 4;
+        dense.epsrAbove = dense.epsrBelow = 4;
+        for (const bool upright : {false, true}) {
+            const QList<rf::FarSource> dipole{upright ? rf::FarSource{QPointF(0, 0), QPointF(0, 0), 1e-3 - l / 2, 1e-3 + l / 2, Complex(1, 0)}
+                                                      : rf::FarSource{QPointF(-l / 2, 0), QPointF(l / 2, 0), 1e-3, 1e-3, Complex(1, 0)}};
+            const rf::Radiation r = rf::radiationOf(dense, f, dipole);
+            QVERIFY2(std::abs(r.power / (2 * want) - 1) < 1e-6 && std::abs(r.powerBelow / want - 1) < 1e-6 && std::abs(r.directivity() / 1.5 - 1) < 1e-6,
+                     qPrintable(QStringLiteral("eps_r 4, %1: %2 W (%3 below) against %4").arg(upright).arg(r.power).arg(r.powerBelow).arg(2 * want)));
+        }
+        // The two at one point, in phase: E_theta goes as cos theta cos phi -
+        // sin theta, above and below alike - the upright one's current turned
+        // round with the stack, or the two would add the other way below.
+        const QList<rf::FarSource> both{{QPointF(-l / 2, 0), QPointF(l / 2, 0), 1e-3, 1e-3, Complex(1, 0)},
+                                        {QPointF(0, 0), QPointF(0, 0), 1e-3 - l / 2, 1e-3 + l / 2, Complex(1, 0)}};
+        const double scale = 2 * M_PI * f * kMu0 * l / (4 * M_PI);
+        for (const double theta : {0.4, 1.2, 1.9, 2.6})
+            for (const double phi : {0.0, 0.8}) {
+                const rf::FarFieldAt e = rf::farFieldOf(layers, f, both, theta, phi);
+                const double want = scale * std::abs(std::cos(theta) * std::cos(phi) - std::sin(theta)), wantPhi = scale * std::abs(std::sin(phi));
+                QVERIFY2(std::abs(std::abs(e.theta) - want) <= 1e-9 * scale && std::abs(std::abs(e.phi) - wantPhi) <= 1e-9 * scale,
+                         qPrintable(QStringLiteral("%1, %2: %3 %4 against %5 %6").arg(theta).arg(phi).arg(std::abs(e.theta)).arg(std::abs(e.phi)).arg(want).arg(wantPhi)));
+            }
+    }
+
+    // A short dipole on a dielectric half-space (eps_r 4, the slab it lies on
+    // and what is below it alike), at 20 GHz: above, each line's tangential
+    // field 2 Z1 / (Z1 + Z0) of the incident wave's - the matched line's own
+    // impedance, the wave going on down -; below, by the wave from there,
+    // 2 Z0 / (Z0 + Z1) in the dielectric's own terms, past the critical angle
+    // too (the air's kz then imaginary) - each to 1e-9.
+    void aDipoleOnAHalfSpaceIsItsLines()
+    {
+        const double f = 20e9, w = 2 * M_PI * f, k0 = w / 299792458.0, h = 0.5e-3, l = 1e-8, er = 4;
+        rf::Layers layers;
+        rf::Layers::Slab slab;
+        slab.z1 = h;
+        slab.epsr = er;
+        layers.slabs << slab;
+        layers.epsrBelow = er;
+        const QList<rf::FarSource> dipole{{QPointF(-l / 2, 0), QPointF(l / 2, 0), h, h, Complex(1, 0)}};
+        const double scale = w * kMu0 * l / (4 * M_PI), phi = 0.6, k1 = k0 * std::sqrt(er);
+        const auto kz = [](double k, double kr) {
+            Complex v = std::sqrt(Complex(k * k - kr * kr, 0));
+            return v.imag() > 0 ? -v : v;
+        };
+        for (const double theta : {0.15, 0.6, 1.2}) {
+            // Above: the wave in air.
+            const double kr = k0 * std::sin(theta);
+            const Complex kz0 = kz(k0, kr), kz1 = kz(k1, kr);
+            const Complex z0E = kz0 / (w * rf::kEps0), z1E = kz1 / (w * rf::kEps0 * er), z0H = w * kMu0 / kz0, z1H = w * kMu0 / kz1;
+            const Complex vE = std::cos(theta) * 2.0 * z1E / (z1E + z0E), vH = 2.0 * z1H / (z1H + z0H);
+            const rf::FarFieldAt e = rf::farFieldOf(layers, f, dipole, theta, phi);
+            const double wantTheta = scale * std::abs(vE * std::cos(phi)), wantPhi = scale * std::abs(vH * std::sin(phi));
+            QVERIFY2(std::abs(std::abs(e.theta) - wantTheta) <= 1e-9 * scale && std::abs(std::abs(e.phi) - wantPhi) <= 1e-9 * scale,
+                     qPrintable(QStringLiteral("above, %1: %2 %3 against %4 %5").arg(theta).arg(std::abs(e.theta)).arg(std::abs(e.phi)).arg(wantTheta).arg(wantPhi)));
+            // Below: the wave in the dielectric, theta from the lower pole.
+            const double krB = k1 * std::sin(theta);
+            const Complex kzA = kz(k0, krB), kzB = kz(k1, krB);
+            const Complex aE = kzA / (w * rf::kEps0), bE = kzB / (w * rf::kEps0 * er), aH = w * kMu0 / kzA, bH = w * kMu0 / kzB;
+            const Complex uE = std::cos(theta) * 2.0 * aE / (aE + bE), uH = 2.0 * aH / (aH + bH);
+            const rf::FarFieldAt d = rf::farFieldOf(layers, f, dipole, M_PI - theta, phi);
+            const double belowTheta = scale * std::abs(uE * std::cos(phi)), belowPhi = scale * std::abs(uH * std::sin(phi));
+            QVERIFY2(std::abs(std::abs(d.theta) - belowTheta) <= 1e-9 * scale && std::abs(std::abs(d.phi) - belowPhi) <= 1e-9 * scale,
+                     qPrintable(QStringLiteral("below, %1: %2 %3 against %4 %5").arg(theta).arg(std::abs(d.theta)).arg(std::abs(d.phi)).arg(belowTheta).arg(belowPhi)));
+        }
+        // Its intensity below in the dielectric's wave impedance, eta0 / 2;
+        // above in air's.
+        const rf::FarFieldAt unit{Complex(1, 0), Complex(0, 0)};
+        QVERIFY(std::abs(rf::farIntensityOf(layers, unit, M_PI - 0.3) * kEta0 - 1) < 1e-12);
+        QVERIFY(std::abs(rf::farIntensityOf(layers, unit, 0.3) * 2 * kEta0 - 1) < 1e-12);
+        // Over a ground, nothing below.
+        rf::Layers grounded = layers;
+        grounded.groundBelow = true;
+        const rf::FarFieldAt none = rf::farFieldOf(grounded, f, dipole, M_PI - 0.3, phi);
+        QVERIFY(none.theta == Complex(0, 0) && none.phi == Complex(0, 0));
+    }
+
+    // A stack alike upside down - air, 0.5 mm of eps_r 4, air -, a dipole
+    // along x, or one up z, at its middle: its field below the mirror of its
+    // field above, each way to 1e-9, and half its power below. (Both at once
+    // are not: the mirror turns the upright one round, and they add
+    // otherwise.)
+    void aStackAlikeUpsideDownRadiatesAlikeBothWays()
+    {
+        const double f = 30e9, l = 1e-8;
+        rf::Layers layers;
+        rf::Layers::Slab slab;
+        slab.z1 = 0.5e-3;
+        slab.epsr = 4;
+        layers.slabs << slab;
+        for (const QList<rf::FarSource>& sources :
+             {QList<rf::FarSource>{{QPointF(-l / 2, 0), QPointF(l / 2, 0), 0.25e-3, 0.25e-3, Complex(1, 0)}},
+              QList<rf::FarSource>{{QPointF(0, 0), QPointF(0, 0), 0.25e-3 - l / 2, 0.25e-3 + l / 2, Complex(0, 1)}}}) {
+        for (const double theta : {0.2, 0.9, 1.4})
+            for (const double phi : {0.0, 1.1, 2.5}) {
+                const rf::FarFieldAt up = rf::farFieldOf(layers, f, sources, theta, phi), down = rf::farFieldOf(layers, f, sources, M_PI - theta, phi);
+                const double most = std::max(std::abs(up.theta), std::abs(up.phi));
+                QVERIFY2(std::abs(std::abs(up.theta) - std::abs(down.theta)) <= 1e-9 * most && std::abs(std::abs(up.phi) - std::abs(down.phi)) <= 1e-9 * most,
+                         qPrintable(QStringLiteral("%1, %2: %3 %4 against %5 %6").arg(theta).arg(phi).arg(std::abs(up.theta)).arg(std::abs(up.phi))
+                                        .arg(std::abs(down.theta)).arg(std::abs(down.phi))));
+            }
+        const rf::Radiation r = rf::radiationOf(layers, f, sources);
+        QVERIFY2(r.power > 0 && std::abs(r.powerBelow / r.power - 0.5) < 1e-9, qPrintable(QStringLiteral("%1 of %2").arg(r.powerBelow).arg(r.power)));
+        }
+    }
+
     // A patch 10 by 6 mm over 1 mm of vacuum, fed at an edge, at 12 and 14
     // GHz: the power its port accepts is radiated - vacuum over a perfect
     // ground carries no surface wave, nor loses any - within 3 % (1.0020 and
@@ -224,10 +353,24 @@ private slots:
                      qPrintable(none.problems.join(" | ")));
             QVERIFY(rf::currentDensity(thinned, 1, 0).isEmpty() && !rf::currentDensity(thinned, 0, 0).isEmpty());
         }
-        // Under a lid, or with no ground: no far field of its own, said.
+        // With no ground: its figures, the half-space below in them, said.
         rf::Stack open = stack;
         open.layers.removeFirst();
-        QVERIFY(!rf::antennaFiguresOf(wave, open, 0, 0).ok());
+        const rf::AntennaFigures both = rf::antennaFiguresOf(wave, open, 0, 0);
+        QVERIFY2(both.ok() && both.radiatedBelow > 0 && both.radiatedBelow < both.radiated, qPrintable(both.problems.join(" | ")));
+        QVERIFY2(both.notes.join(' ').contains(QStringLiteral("With no ground under it, it radiates into the half-space below as well")),
+                 qPrintable(both.notes.join(" | ")));
+        // Under a lid: none of its own, said.
+        rf::Stack lidded = stack;
+        rf::Layer lid;
+        lid.kind = rf::Layer::Cover;
+        lid.variant = QStringLiteral("perfect");
+        lid.thickness = 5e-3;
+        lid.name = QStringLiteral("LID");
+        lid.tag = QStringLiteral("lid");
+        lidded.layers << lid;
+        const rf::AntennaFigures covered = rf::antennaFiguresOf(wave, lidded, 0, 0);
+        QVERIFY2(!covered.ok() && covered.problems.join(' ').contains(QStringLiteral("under a lid")), qPrintable(covered.problems.join(" | ")));
     }
 
     // A two-port (the review of eac3641e: the solve's currents are each

@@ -2382,15 +2382,18 @@ QJsonObject QucsControl::rf25FarField(const QJsonObject& args)
     const Layers layers = layersOf(stack);
     const QList<FarSource>& sources = a.sources;
     const double step = std::clamp(args.value(QLatin1String("step")).toDouble(2), 0.1, 30.0);
-    const double eta0 = std::sqrt(4e-7 * M_PI / kEps0);
+    // (With no ground under the stack, round the whole circle: below it too.)
+    const double reach = layers.groundBelow ? 90 : 180;
     QJsonArray cuts;
     for (const double phiDeg : {0.0, 90.0}) {
         QJsonArray points;
-        for (double t = -90; t <= 90 + 1e-9; t += step) {
-            // (theta below nought: the cut's other half, phi turned half round.)
-            const double theta = std::min(std::abs(t), 89.999) * M_PI / 180, phi = (phiDeg + (t < 0 ? 180 : 0)) * M_PI / 180;
+        for (double t = -reach; t <= reach + 1e-9; t += step) {
+            // (theta below nought: the cut's other half, phi turned half round;
+            //  grazing, just above the stack or just below it.)
+            const double degrees = std::abs(t) <= 90 ? std::min(std::abs(t), 89.999) : std::max(std::abs(t), 90.001);
+            const double theta = degrees * M_PI / 180, phi = (phiDeg + (t < 0 ? 180 : 0)) * M_PI / 180;
             const FarFieldAt e = farFieldOf(layers, wave->frequencies.at(k), sources, theta, phi);
-            const double u = (std::norm(e.theta) + std::norm(e.phi)) / (2 * eta0);
+            const double u = farIntensityOf(layers, e, theta);
             const double d = a.radiated > 0 ? 4 * M_PI * u / a.radiated : 0;
             points.append(QJsonObject{{QStringLiteral("theta"), t},
                                       {QStringLiteral("dbi"), d > 0 ? 10 * std::log10(d) : -300.0},
@@ -2412,6 +2415,7 @@ QJsonObject QucsControl::rf25FarField(const QJsonObject& args)
                        {QStringLiteral("theta_most_deg"), a.thetaMost * 180 / M_PI},
                        {QStringLiteral("phi_most_deg"), a.phiMost * 180 / M_PI},
                        {QStringLiteral("cuts"), cuts}};
+    if (!layers.groundBelow) result.insert(QStringLiteral("radiated_below_w"), a.radiatedBelow);
     if (!a.notes.isEmpty()) result.insert(QStringLiteral("notes"), QJsonArray::fromStringList(a.notes));
     return jsonResult(result);
 }
