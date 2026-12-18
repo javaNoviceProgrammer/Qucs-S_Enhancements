@@ -527,6 +527,16 @@ void touchstone_destroy (void) {
   }
 }
 
+// Qucs-S: forgets what a read that failed left - its options, its lines,
+// its scanner -, so that the next file is read on its own: the options of
+// one that did not parse were counted again with the next file's ("option
+// `db' occurred 2x"), and a file part is read more than once. The dataset
+// a read made is its caller's, and is kept.
+void touchstone_reset (void) {
+  touchstone_finalize ();
+  touchstone_line = NULL;
+}
+
 // Initializes the Touchstone file checker.
 void touchstone_init (void) {
   touchstone_result = NULL;

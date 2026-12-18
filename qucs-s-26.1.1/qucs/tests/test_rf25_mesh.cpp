@@ -1334,6 +1334,11 @@ private slots:
         const rf::Mesh forty = rf::meshOf(many, how, m.stack(), 10e9);
         QVERIFY2(says(forty.lines, "more than the 40000 this build solves: 3 across instead") && forty.cells.size() <= rf::kMostCompressedCells,
                  qPrintable(forty.lines.join(" | ")));
+        // What three across cost, said with it: the loss and Q off by tens
+        // of per cent, and how to find how far.
+        QVERIFY2(says(forty.warnings, "3 across instead") && says(forty.warnings, "its R, loss and Q as the current crowds to its edges")
+                     && says(forty.warnings, "Check Mesh Convergence (rf25_converge)"),
+                 qPrintable(forty.warnings.join(" | ")));
         // Its own bound, given: the charge solve's, or fewer.
         how.most = 5000;
         const rf::Mesh fewer = rf::meshOf(many, how, m.stack(), 10e9);

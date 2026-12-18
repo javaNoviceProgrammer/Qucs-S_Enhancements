@@ -1524,6 +1524,9 @@ private slots:
             const rf::Mesh mesh = meshOf(99, 30, {}, &processed, &stack);
             QVERIFY2(mesh.ok() && mesh.across == 3 && says(mesh.warnings, "would alone be more than"),
                      qPrintable(QStringLiteral("%1 across: %2").arg(mesh.across).arg(mesh.lines.join(" | "))));
+            // (And what fewer across cost, said with it.)
+            QVERIFY2(says(mesh.warnings, "would alone be more than") && says(mesh.warnings, "across instead (Most cells on the Mesh node raises it). What it solves to follows the cells across a conductor"),
+                     qPrintable(mesh.warnings.join(" | ")));
             // (The ring of aRoundShapeIsMeshedAsOneRegion, fed once, with a
             //  strip 0.5 µm wide, at Most cells 20,000: the whole cut at 7
             //  across, more than the dense solve's 8,000 and so refused,

@@ -967,6 +967,63 @@ struct ViaRun {
  * stack's vias the mesh has, from the lower metal's height to the upper's;
  * \a warned what was left out.
  */
+/// Where some cells of a mesh lie: those that touch taken together, each
+/// place its centre (µm, by the cells' areas) and how many it holds, the
+/// largest first.
+struct StrandedPlace {
+    QPointF centre;
+    int cells = 0;
+};
+/// How many places of a via's cells left out its warning names.
+constexpr int kStrandedPlacesSaid = 4;
+QList<StrandedPlace> placesOf(const Mesh& mesh, const QList<int>& cells)
+{
+    const int n = int(cells.size());
+    std::vector<int> root(n);
+    std::iota(root.begin(), root.end(), 0);
+    const std::function<int(int)> find = [&root, &find](int i) { return root[i] == i ? i : root[i] = find(root[i]); };
+    // (Those that touch, found through a grid of their boxes: a farm's
+    //  thousands of cells left out, not each against each.)
+    QList<QRectF> boxes;
+    double side = 0;
+    for (const int c : cells) {
+        boxes << mesh.cells.at(c).outline.boundingRect();
+        side = std::max({side, boxes.last().width(), boxes.last().height()});
+    }
+    const double grow = 1e-6 * std::max(side, 1.0), bin = std::max(side, 1e-3);
+    QHash<QPair<qint64, qint64>, QList<int>> grid;
+    for (int i = 0; i < n; ++i) {
+        const QRectF b = boxes.at(i).adjusted(-grow, -grow, grow, grow);
+        for (qint64 x = qint64(std::floor(b.left() / bin)); x <= qint64(std::floor(b.right() / bin)); ++x)
+            for (qint64 y = qint64(std::floor(b.top() / bin)); y <= qint64(std::floor(b.bottom() / bin)); ++y) {
+                QList<int>& there = grid[qMakePair(x, y)];
+                for (const int j : std::as_const(there))
+                    if (b.intersects(boxes.at(j).adjusted(-grow, -grow, grow, grow))) root[find(i)] = find(j);
+                there << i;
+            }
+    }
+    QMap<int, int> placeOf;
+    QList<StrandedPlace> places;
+    QList<double> areas;
+    for (int i = 0; i < n; ++i) {
+        const int r = find(i);
+        if (!placeOf.contains(r)) {
+            placeOf.insert(r, int(places.size()));
+            places << StrandedPlace{};
+            areas << 0;
+        }
+        const int p = placeOf.value(r);
+        const MeshCell& cell = mesh.cells.at(cells.at(i));
+        const double area = cell.area > 0 ? cell.area : 1;
+        places[p].centre += cell.centre * area;
+        areas[p] += area;
+        ++places[p].cells;
+    }
+    for (qsizetype p = 0; p < places.size(); ++p) places[p].centre /= areas.at(p);
+    std::stable_sort(places.begin(), places.end(), [](const StrandedPlace& a, const StrandedPlace& b) { return a.cells > b.cells; });
+    return places;
+}
+
 QList<ViaRun> viaRunsOf(const Mesh& mesh, const Stack& stack, double micrometre, QList<ViaGreen::Span>* spans,
                         QStringList* warned)
 {
@@ -1007,7 +1064,24 @@ QList<ViaRun> viaRunsOf(const Mesh& mesh, const Stack& stack, double micrometre,
     QStringList names;   // (the stack's vias, in the order the mesh meets them)
     QMap<QString, Group> groups;
     QStringList keys;    // (the groups in the order they were met)
-    int stranded = 0;
+    // (Each via cell left out, by its via and what it misses: said with
+    //  where they are, not as a count alone - 152 to 256 of a two-chip
+    //  assembly's left out could not be found.)
+    struct Stranded {
+        QString said;     // what it misses
+        QList<int> cells;
+    };
+    QMap<QString, Stranded> stranded;
+    QStringList strandedKeys;
+    int strandedCells = 0;
+    const auto strand = [&](int index, const QString& via, const QString& misses) {
+        const QString key = via + QLatin1Char('|') + misses;
+        if (!stranded.contains(key)) strandedKeys << key;
+        Stranded& s = stranded[key];
+        s.said = QCoreApplication::translate("qucs_s::rf25", "%1, %2").arg(via, misses);
+        s.cells << index;
+        ++strandedCells;
+    };
     // (A via's cells through a shape of a metal between its two, which it
     //  does not join: as made it would short to it, and a 3D export does -
     //  a via from M1 to M3 through an M2 strip left it a net of its own, |S31|
@@ -1020,7 +1094,9 @@ QList<ViaRun> viaRunsOf(const Mesh& mesh, const Stack& stack, double micrometre,
         if (via == nullptr || via->kind != Layer::Via) continue;
         const double za = metalHeight(stack, via->from), zb = metalHeight(stack, via->to);
         if (!(za >= 0) || !(zb >= 0) || za == zb) {
-            ++stranded;
+            strand(index, cell.layer,
+                   QCoreApplication::translate("qucs_s::rf25", "%1 and %2 not two metals of the stack at heights of their own")
+                       .arg(via->from, via->to));
             continue;
         }
         for (const Layer& between : stack.layers) {
@@ -1038,7 +1114,11 @@ QList<ViaRun> viaRunsOf(const Mesh& mesh, const Stack& stack, double micrometre,
         const bool grounded = stack.isGround(lower);
         const int tail = grounded ? -1 : under(lower, cell), head = under(upper, cell);
         if (head < 0 || (!grounded && tail < 0)) {
-            ++stranded;
+            const bool noTail = !grounded && tail < 0;
+            strand(index, cell.layer,
+                   head < 0 && noTail ? QCoreApplication::translate("qucs_s::rf25", "neither %1 under them nor %2 over them").arg(lower, upper)
+                   : head < 0         ? QCoreApplication::translate("qucs_s::rf25", "no %1 over them").arg(upper)
+                                      : QCoreApplication::translate("qucs_s::rf25", "no %1 under them").arg(lower));
             continue;
         }
         if (!names.contains(cell.layer)) {
@@ -1087,10 +1167,26 @@ QList<ViaRun> viaRunsOf(const Mesh& mesh, const Stack& stack, double micrometre,
     // (Warned of, not a line of the notes alone: a ground via drawn off the
     //  strip it was to short went with no word, the line read through, S21
     //  0.998 where on it 0.021.)
-    if (stranded > 0 && warned != nullptr)
+    if (strandedCells > 0 && warned != nullptr) {
+        QStringList where;
+        for (const QString& key : std::as_const(strandedKeys)) {
+            const Stranded& s = stranded.value(key);
+            const QList<StrandedPlace> places = placesOf(mesh, s.cells);
+            QStringList at;
+            for (qsizetype i = 0; i < places.size() && i < kStrandedPlacesSaid; ++i)
+                at << QCoreApplication::translate("qucs_s::rf25", "(%1, %2) µm (%n cell(s))", nullptr, places.at(i).cells)
+                          .arg(micronsText(places.at(i).centre.x()), micronsText(places.at(i).centre.y()));
+            if (places.size() > kStrandedPlacesSaid)
+                at << QCoreApplication::translate("qucs_s::rf25", "%n more place(s)", nullptr, int(places.size() - kStrandedPlacesSaid));
+            where << QCoreApplication::translate("qucs_s::rf25", "%1 cell(s) of %2, at %3")
+                         .arg(s.cells.size())
+                         .arg(s.said, at.join(QStringLiteral("; ")));
+        }
         warned->append(QCoreApplication::translate("qucs_s::rf25", "%1 via cell(s) land on no metal they join, and are left out: a "
-                                                                   "via drawn off the pads of its two metals joins nothing.")
-                           .arg(stranded));
+                                                                   "via drawn off the pads of its two metals joins nothing. %2.")
+                           .arg(strandedCells)
+                           .arg(where.join(QStringLiteral(". "))));
+    }
     for (auto it = through.cbegin(); it != through.cend() && warned != nullptr; ++it)
         warned->append(QCoreApplication::translate("qucs_s::rf25", "%1 cell(s) of %2 pass through a shape of %3, a metal between "
                                                                    "the two it joins, without joining it: here %3 stays apart, "
@@ -4369,6 +4465,36 @@ struct NearBlocks {
  * dense solve's C - G^T M^-1 G where I is M^-1 G, and its error the
  * square of I's - symmetric, where M is.
  */
+/// A model's size against the wavelength in its densest layer at \a f: its
+/// cells' bounds' diagonal, in radians of that wavelength, and its finest
+/// cell's narrower side, m. Low for the model, under kQuasiStaticSize, its
+/// currents alone at direct current say what it is.
+struct SizeInWavelengths {
+    double radians = 0;
+    double finest = 0;       ///< m
+    double wavelength = 0;   ///< m, in the densest layer
+};
+constexpr double kQuasiStaticSize = 0.5;
+SizeInWavelengths sizeInWavelengths(const Context& c, double f)
+{
+    SizeInWavelengths size;
+    QRectF all;
+    double finest = std::numeric_limits<double>::infinity();
+    for (const QRectF& r : c.rect) {
+        const double side = std::min(r.width(), r.height());
+        if (!(side > 0)) continue;
+        all = all.isNull() ? r : all.united(r);
+        finest = std::min(finest, side);
+    }
+    double densest = std::max(c.layers.epsrAbove, c.layers.groundBelow ? 1.0 : c.layers.epsrBelow);
+    for (const Layers::Slab& s : c.layers.slabs) densest = std::max(densest, s.epsr);
+    if (all.isNull() || !(f > 0)) return size;
+    size.wavelength = kLightSpeed / (f * std::sqrt(densest));
+    size.radians = 2 * M_PI * std::hypot(all.width(), all.height()) / size.wavelength;
+    size.finest = finest;
+    return size;
+}
+
 AtFrequency solveCompressed(const Context& c, const Compression& z, double f, int threads, const FullWaveControl* control,
                             double* shortAt = nullptr, NearBlocks* kept = nullptr)
 {
@@ -4755,10 +4881,21 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         //  "solve it dense" was said of 11,800 runs that dense refused, a loop
         //  at 1 kHz.)
         QStringList ways;
-        if (out.chargeOverSeries > 1e6)
+        // (The charges' term far over the currents' is a frequency low for
+        //  the model as a whole only where the model is a small part of a
+        //  wavelength across; where it is not, it is its finest cells',
+        //  small against the wavelength: a balun at 200 GHz was told its
+        //  frequency was low, and pointed to L and R at direct current.)
+        if (const SizeInWavelengths size = sizeInWavelengths(c, f); out.chargeOverSeries > 1e6 && size.radians < kQuasiStaticSize)
             ways << tr("at a frequency this low its charges' term outweighs its currents' %1 times, which the iteration loses "
                        "them in - rf25_inductance gives L and R at direct current, of the currents alone, or start the "
                        "sweep higher")
+                        .arg(out.chargeOverSeries, 0, 'g', 2);
+        else if (out.chargeOverSeries > 1e6)
+            ways << tr("its finest cells, %1 µm across, are so small against the wavelength (%2 µm in its densest layer) that "
+                       "on them the charges' term outweighs the currents' %3 times, which the iteration loses them in - "
+                       "fewer cells across a conductor, or its edges refined less, makes them larger")
+                        .arg(micronsText(size.finest * 1e6), micronsText(size.wavelength * 1e6))
                         .arg(out.chargeOverSeries, 0, 'g', 2);
         const int denseMost = control != nullptr && control->mostUnknowns > 0 ? control->mostUnknowns : denseLimit();
         if (c.nr + c.nc <= denseMost) ways << tr("solve it dense (the study's Matrix)");
@@ -4769,11 +4906,12 @@ AtFrequency solveCompressed(const Context& c, const Compression& z, double f, in
         ways << tr("mesh it differently");
         QString what = ways.join(QStringLiteral("; "));
         what[0] = what.at(0).toUpper();
-        out.problems << tr("At %1 GHz the compressed solve did not converge: GMRES left a residual of %2 after %3 iterations. "
-                           "%4.")
+        out.problems << tr("At %1 GHz the compressed solve did not converge: GMRES left a residual of %2 after %3 iterations, "
+                           "on %4 unknowns. %5.")
                             .arg(f / 1e9, 0, 'g', 4)
                             .arg(out.residual, 0, 'g', 2)
                             .arg(out.iterations)
+                            .arg(c.nr + c.nc)
                             .arg(what);
         return out;
     }

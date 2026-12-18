@@ -36,8 +36,65 @@
 #include "spline.h"
 #include "interpolator.h"
 #include "spfile.h"
+#include "logging.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 using namespace qucs;
+
+/* Qucs-S: the data of a file part's file - a Touchstone file, or a Qucs
+   dataset as a simulation writes it ("<Qucs Dataset" its first line): its
+   S[r,c] over the frequency alone, as a Touchstone file's dataset has
+   them. A dataset was read as a Touchstone file, and refused. */
+dataset * spfile::loadData (const char * file) {
+  FILE * f = fopen (file, "r");
+  if (f == NULL) return dataset::load_touchstone (file);   // (says why)
+  char head[64] = { 0 };
+  const size_t n = fread (head, 1, sizeof (head) - 1, f);
+  fclose (f);
+  const char * p = head;
+  while (p < head + n && isspace ((unsigned char) *p)) p++;
+  if (strncmp (p, "<Qucs Dataset", 13) != 0) return dataset::load_touchstone (file);
+
+  dataset * all = dataset::load (file);
+  if (all == NULL) return NULL;
+  qucs::vector * freq = all->findDependency ("frequency");
+  dataset * out = new dataset ();
+  int count = 0, other = 0;
+  if (freq != NULL) {
+    qucs::vector * copy = new qucs::vector (*freq);
+    out->addDependency (copy);
+    for (qucs::vector * v = all->getVariables (); v != NULL; v = (qucs::vector *) v->getNext ()) {
+      int r, c;
+      char * name = matvec::isMatrixVector (v->getName (), r, c);
+      if (name == NULL) continue;
+      const bool s = !strcmp (name, "S");
+      free (name);
+      if (!s) continue;
+      strlist * deps = v->getDependencies ();
+      if (deps == NULL || deps->length () != 1 || strcmp (deps->get (0), "frequency")) {
+        other++;
+        continue;
+      }
+      out->addVariable (new qucs::vector (*v));
+      count++;
+    }
+  }
+  delete all;
+  if (freq == NULL || count == 0 || other > 0) {
+    logprint (LOG_ERROR, "ERROR: dataset `%s' has %s: a file part reads its "
+              "S[r,c] over the frequency alone\n", file,
+              freq == NULL ? "no `frequency'" : count == 0 ? "no S-parameters"
+              : "S-parameters over more than the frequency");
+    delete out;
+    return NULL;
+  }
+  out->setFile (file);
+  return out;
+}
 
 // Constructor for S-parameter file vector.
 spfile_vector::spfile_vector () {

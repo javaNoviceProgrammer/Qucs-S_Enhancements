@@ -71,7 +71,7 @@ void spembed::initSP (void) {
 
   // load S-parameter file
   const char * file = getPropertyString ("File");
-  if (data == NULL) data = dataset::load_touchstone (file);
+  if (data == NULL) data = spfile::loadData (file);
   if (data == NULL) {
     // (Not read: said, nothing more - see spfile's constructor.)
     logprint (LOG_ERROR, "ERROR: file `%s' of `%s' could not be read\n", file, getName ());

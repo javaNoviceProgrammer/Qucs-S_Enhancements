@@ -78,6 +78,7 @@ int touchstone_lex_destroy (void);
 int touchstone_check (void);
 void touchstone_init (void);
 void touchstone_destroy (void);
+void touchstone_reset (void);
 
 __END_DECLS
 

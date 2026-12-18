@@ -1002,9 +1002,56 @@ private slots:
             const QString said = w.problems.join(QLatin1Char(' '));
             QVERIFY2(said.contains(QStringLiteral("did not converge")) && said.contains(QStringLiteral("rf25_inductance gives L and R at direct current")),
                      qPrintable(said));
+            QVERIFY2(said.contains(QRegularExpression(QStringLiteral("after 2 iterations, on \\d+ unknowns"))) && !said.contains(QStringLiteral("finest cells")),
+                     qPrintable(said));
             QVERIFY2(said.contains(QStringLiteral("solve it dense")) && said.contains(QStringLiteral("past the dense limit of 10 - some")) == small,
                      qPrintable(said));
         }
+    }
+
+    // ... and where the frequency is high for the model - it some
+    // wavelengths across - and its finest cells are what put the charges'
+    // term over the currents', says so: not that the frequency is low, nor
+    // the loop inductance at direct current. (A balun at 200 GHz was told
+    // both.) Each says how many unknowns GMRES ran on.
+    void aSolveThatDoesNotConvergeHighUpNamesItsCells()
+    {
+        // (A line half a micron wide between two pads, 2.2 mm long: some 7
+        //  radians across at 50 GHz, its cells a quarter micron.)
+        const rf::Stack st = grounded(9.8, 100e-6, 0, 3e-6, 5.8e7);
+        rf::Conductor bell;
+        bell.layer = QStringLiteral("M1");
+        bell.outline = QPolygonF({QPointF(0, 0), QPointF(100, 0), QPointF(100, 49.75), QPointF(2100, 49.75), QPointF(2100, 0), QPointF(2200, 0),
+                                  QPointF(2200, 100), QPointF(2100, 100), QPointF(2100, 50.25), QPointF(100, 50.25), QPointF(100, 100), QPointF(0, 100)});
+        const QList<rf::Conductor> cs{bell};
+        const rf::Mesh mesh = meshed(cs, 1, 100e-6, 4);
+        rf::FullWaveControl control;
+        control.matrix = rf::FullWaveControl::Matrix::Compressed;
+        control.mostIterations = 2;
+        const rf::FullWave w = rf::fullWaveOf(mesh, cs, st, {edgePort(QPointF(0, 50)), edgePort(QPointF(2200, 50))}, {50e9}, 1e-6, &control);
+        const QString said = w.problems.join(QLatin1Char(' '));
+        QVERIFY2(said.contains(QStringLiteral("did not converge")) && said.contains(QRegularExpression(QStringLiteral("after 2 iterations, on \\d+ unknowns"))),
+                 qPrintable(said));
+        QVERIFY2(said.contains(QStringLiteral("Its finest cells, 0.25 µm across, are so small against the wavelength (1915 µm")), qPrintable(said));
+        QVERIFY2(!said.contains(QStringLiteral("frequency this low")) && !said.contains(QStringLiteral("rf25_inductance")), qPrintable(said));
+    }
+
+    // What the mesh's warning says fewer cells across a conductor cost: a
+    // microstrip 10 µm wide, 2 mm long, at 10 GHz, read its loss a third
+    // high at one across and an eighth at two, against sixteen (0.0359,
+    // 0.0307, 0.0271; 50 µm wide alike: 0.0159, 0.0141, 0.0119).
+    void fewerAcrossCostsWhatTheMeshSays()
+    {
+        const rf::Stack st = grounded(9.8, 100e-6, 0, 3e-6, 5.8e7);
+        const QList<rf::Conductor> cs{strip(0, 0, 2000, 10)};
+        QList<double> losses;
+        for (const int across : {1, 2, 16}) {
+            const rf::FullWave w = rf::fullWaveOf(meshed(cs, across, 100e-6, 4), cs, st, {edgePort(QPointF(0, 5)), edgePort(QPointF(2000, 5))}, {10e9}, 1e-6);
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            losses << 1 - std::norm(w.s.at(0).at(1).at(0)) - std::norm(w.s.at(0).at(0).at(0));
+        }
+        const double one = losses.at(0) / losses.at(2) - 1, two = losses.at(1) / losses.at(2) - 1;
+        QVERIFY2(one > 0.25 && one < 0.42 && two > 0.08 && two < 0.18, qPrintable(QStringLiteral("%1 %2").arg(one).arg(two)));
     }
 
     // A wire as thick as it is wide, solved as its two faces, holds its own
@@ -7990,6 +8037,39 @@ private slots:
         QVERIFY2(left.ok(), qPrintable(why(left)));
         QVERIFY2(says(left.lines, "land on no metal") && says(left.warnings, "a via drawn off the pads of its two metals joins nothing"),
                  qPrintable(left.warnings.join(" | ")));
+        // ... said with which via, what it misses and where: 152 to 256 of
+        // an assembly's cells were said as a count alone, and could not be
+        // found. Two places apart, the larger first; one of them has M1
+        // under it, so it misses M2 alone.
+        {
+            rf::Conductor wide = strip(1200, 0, 100, 50), under = strip(1500, 0, 50, 50), half = strip(1500, 0, 50, 50);
+            wide.layer = half.layer = QStringLiteral("V1");
+            const QList<rf::Conductor> apart{strip(0, 0, 400, 100), upper, joint, stray, wide, under, half};
+            const rf::FullWave twice = rf::fullWaveOf(meshed(apart, 4, 50e-6), apart, two, ports, {1e9});
+            QVERIFY2(twice.ok(), qPrintable(why(twice)));
+            const QString said = twice.warnings.filter(QStringLiteral("land on no metal")).join(QLatin1Char(' '));
+            const QRegularExpressionMatch both =
+                QRegularExpression(QStringLiteral("(\\d+) cell\\(s\\) of V1, neither M1 under them nor M2 over them, at \\(1250, 25\\) µm \\((\\d+) cell\\(s\\)\\); "
+                                                  "\\(925, 25\\) µm \\((\\d+) cell\\(s\\)\\)"))
+                    .match(said);
+            QVERIFY2(both.hasMatch() && both.captured(1).toInt() == both.captured(2).toInt() + both.captured(3).toInt()
+                         && both.captured(2).toInt() > both.captured(3).toInt(),
+                     qPrintable(said));
+            QVERIFY2(said.contains(QRegularExpression(QStringLiteral("\\d+ cell\\(s\\) of V1, no M2 over them, at \\(1525, 25\\) µm"))), qPrintable(said));
+        }
+        // Past four places, how many more.
+        {
+            QList<rf::Conductor> farm{strip(0, 0, 400, 100), upper, joint};
+            for (int i = 0; i < 6; ++i) {
+                rf::Conductor v = strip(1000 + 100 * i, 0, 20, 20);
+                v.layer = QStringLiteral("V1");
+                farm << v;
+            }
+            const rf::FullWave six = rf::fullWaveOf(meshed(farm, 4, 50e-6), farm, two, ports, {1e9});
+            QVERIFY2(six.ok(), qPrintable(why(six)));
+            const QString said = six.warnings.filter(QStringLiteral("land on no metal")).join(QLatin1Char(' '));
+            QVERIFY2(said.count(QStringLiteral(") µm (")) == 4 && said.contains(QStringLiteral("; 2 more place(s).")), qPrintable(said));
+        }
         QVERIFY2(!says(joined.warnings, "land on no metal"), qPrintable(joined.warnings.join(" | ")));
         // A via from M1 to M3 through a shape of M2 between them, which it
         // does not join: warned of - as made it shorts to it, and a 3D
