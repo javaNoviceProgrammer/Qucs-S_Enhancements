@@ -1157,6 +1157,68 @@ private slots:
         QCOMPARE(after->cells.at(top).instances.size(), 1);
         QCOMPARE(after->cells.at(top).instances.at(0).cell, copy);
         QVERIFY(after->cells.at(top).instances.at(0).mirrored);
+        // Two cells copied wanting one name get one each; of two top cells
+        // the larger is taken; a finer grid is said to be snapped to this
+        // one's.
+        {
+            gdstk::Library two = {};
+            two.init("TWO", 1e-6, 1e-10);
+            gdstk::Cell* leaf = newCell(two, "LEAF");
+            addRectangle(leaf, {0, 0}, {1, 1}, 4);
+            gdstk::Cell* leaf2 = newCell(two, "LEAF_2");
+            addRectangle(leaf2, {0, 0}, {2, 2}, 5);
+            gdstk::Cell* big = newCell(two, "BIG");
+            addRectangle(big, {0, 0}, {30, 30}, 1);
+            addRectangle(big, {40, 0}, {50, 10}, 1);
+            place(big, leaf, {0, 40});
+            place(big, leaf2, {10, 40});
+            addRectangle(newCell(two, "SMALL"), {0, 0}, {5, 5}, 1);
+            QCOMPARE(two.write_gds(QFile::encodeName(path("two.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            two.free_all();
+            gdstk::Library board = {};
+            board.init("BOARD2", 1e-6, 1e-9);
+            addRectangle(newCell(board, "LEAF"), {0, 0}, {1, 1}, 3);
+            addRectangle(newCell(board, "T"), {0, 0}, {50, 50}, 1);
+            QCOMPARE(board.write_gds(QFile::encodeName(path("board2.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            board.free_all();
+            const EditResult two2 = editLayout(path("board2.gds"), "T", QJsonArray{QJsonObject{{"add", "cell"}, {"name", "C"}, {"from", "two.gds"}}});
+            QVERIFY2(two2.ok, qPrintable(two2.error));
+            const QString said = two2.done.at(0).toString();
+            QVERIFY2(said.startsWith(QLatin1String("added the cell C, a copy of BIG of two.gds with the 2 cell(s) it places")), qPrintable(said));
+            QVERIFY2(said.contains(QLatin1String("its grid of 0.1 nm is finer than this layout's 1 nm")), qPrintable(said));
+            const auto back = read(path("board2.gds"), &error);
+            QVERIFY2(back, qPrintable(error));
+            QSet<QString> names;
+            for (const Cell& c : back->cells) names << c.name;
+            QCOMPARE(int(names.size()), int(back->cells.size()));   // (no name twice)
+            const Cell& copied = back->cells.at(back->cellIndex("C"));
+            QCOMPARE(copied.instances.size(), 2);
+            QSet<int> placedCells;
+            for (const Instance& i : copied.instances) placedCells << i.cell;
+            QVERIFY(!placedCells.contains(back->cellIndex("LEAF")) && placedCells.size() == 2);
+        }
+        // A cell that places itself: refused by name, not copied round and
+        // round (gdstk's own walk recursed till the stack ran out).
+        {
+            gdstk::Library looped = {};
+            looped.init("LOOPED", 1e-6, 1e-9);
+            gdstk::Cell* ping = newCell(looped, "PING");
+            gdstk::Cell* pong = newCell(looped, "PONG");
+            addRectangle(ping, {0, 0}, {1, 1}, 1);
+            place(ping, pong, {5, 0});
+            place(pong, ping, {0, 5});
+            gdstk::Cell* host = newCell(looped, "HOST");
+            addRectangle(host, {0, 0}, {20, 20}, 1);
+            place(host, ping, {0, 0});
+            QCOMPARE(looped.write_gds(QFile::encodeName(path("looped.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            looped.free_all();
+            for (const QString& of : {QString(), QStringLiteral("PING")}) {
+                QJsonObject edit{{"add", "cell"}, {"name", "LOOP"}, {"from", "looped.gds"}};
+                if (!of.isEmpty()) edit.insert("of", of);
+                const EditResult refused = editLayout(file, "TOP", QJsonArray{edit});
+                QVERIFY2(!refused.ok && refused.error.contains(QLatin1String("places itself (PING > PONG > PING)")), qPrintable(refused.error));
+            }
+        }
         // Refused, the file as it was.
         const QByteArray before = [&] {
             QFile f(file);
@@ -1166,7 +1228,7 @@ private slots:
              {std::pair{QJsonObject{{"add", "cell"}, {"name", "TOP"}}, "the layout has a cell TOP already"},
               std::pair{QJsonObject{{"add", "cell"}}, "a cell is added with its 'name'"},
               std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"of", "PART"}}, "'of' names a cell of 'from', another layout"},
-              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "nothing.gds"}}, "nothing.gds could not be read"},
+              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "nothing.gds"}}, "Edit 2: nothing.gds could not be read"},
               std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "part.gds"}, {"of", "NONE"}}, "part.gds has no cell NONE"},
               std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "nm.gds"}}, "nm.gds's user unit is 1e-09 m and this layout's 1e-06 m"},
               std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"layer", "1/0"}}, "'layer' is not of add cell"},

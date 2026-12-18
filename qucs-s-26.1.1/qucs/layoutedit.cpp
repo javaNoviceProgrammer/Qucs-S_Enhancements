@@ -270,7 +270,7 @@ bool Editor::addCell(const QJsonObject& edit, QString* done, QString* why)
     gdstk::Library other = {};
     QString error;
     if (!router::readLibrary(path, &other, &error)) {
-        *why = QObject::tr("%1 could not be read: %2").arg(from, error);
+        *why = error;   // (which names the file)
         return false;
     }
     // (Its coordinates in its own user unit, kept as they are: the same
@@ -300,11 +300,42 @@ bool Editor::addCell(const QJsonObject& edit, QString* done, QString* why)
         other.free_all();
         return false;
     }
+    // The cells it places, every level down, each once - walked here, not by
+    // gdstk's get_dependencies(), which recurses into a cell before it has
+    // it and so never ends where a cell places itself (the stack ran out:
+    // the app went down). A cell that places itself is refused, by name.
+    QList<gdstk::Cell*> placed;
+    QSet<gdstk::Cell*> walked, onPath;
+    QStringList trail;
+    QString cycle;
+    const std::function<bool(gdstk::Cell*)> walk = [&](gdstk::Cell* cell) {
+        if (walked.contains(cell)) return true;
+        const QString named = QString::fromUtf8(cell->name);
+        if (onPath.contains(cell)) {
+            cycle = (trail.mid(int(trail.indexOf(named))) << named).join(QStringLiteral(" > "));
+            return false;
+        }
+        onPath.insert(cell);
+        trail << named;
+        for (uint64_t i = 0; i < cell->reference_array.count; ++i) {
+            const gdstk::Reference* r = cell->reference_array[i];
+            if (r->type == gdstk::ReferenceType::Cell && r->cell != nullptr && !walk(r->cell)) return false;
+        }
+        onPath.remove(cell);
+        trail.removeLast();
+        walked.insert(cell);
+        if (cell != source) placed << cell;
+        return true;
+    };
+    if (!walk(source)) {
+        *why = QObject::tr("%1 of %2 places itself (%3): a cell that places itself cannot be copied")
+                   .arg(QString::fromUtf8(source->name), from, cycle);
+        other.free_all();
+        return false;
+    }
     // The cell and those it places, each copied in - one whose name this
     // layout has already by a name of its own -, their placements then made
     // to place the copies.
-    gdstk::Map<gdstk::Cell*> placed = {};
-    source->get_dependencies(true, placed);
     QHash<const gdstk::Cell*, gdstk::Cell*> copyOf;
     QSet<QString> names;
     QStringList renamed;
@@ -318,8 +349,7 @@ bool Editor::addCell(const QJsonObject& edit, QString* done, QString* why)
         if (n != wanted) renamed << QObject::tr("%1 as %2").arg(wanted, n);
     };
     copyIn(source, name);
-    for (gdstk::MapItem<gdstk::Cell*>* item = placed.next(nullptr); item != nullptr; item = placed.next(item))
-        if (item->value != source) copyIn(item->value, QString::fromUtf8(item->value->name));
+    for (gdstk::Cell* cell : std::as_const(placed)) copyIn(cell, QString::fromUtf8(cell->name));
     for (gdstk::Cell* cell : std::as_const(copyOf))
         for (uint64_t i = 0; i < cell->reference_array.count; ++i) {
             gdstk::Reference* r = cell->reference_array[i];
@@ -327,15 +357,19 @@ bool Editor::addCell(const QJsonObject& edit, QString* done, QString* why)
         }
     // (In the order met: the copy first, as it is named.)
     lib->cell_array.append(copyOf.value(source));
-    for (gdstk::MapItem<gdstk::Cell*>* item = placed.next(nullptr); item != nullptr; item = placed.next(item))
-        if (item->value != source) lib->cell_array.append(copyOf.value(item->value));
+    for (gdstk::Cell* cell : std::as_const(placed)) lib->cell_array.append(copyOf.value(cell));
     const int under = int(copyOf.size()) - 1;
     const QString sourceName = QString::fromUtf8(source->name);
-    placed.clear();
+    // (Written on this layout's grid: a finer one's shapes snapped to it.)
+    const bool finer = other.precision < lib->precision * (1 - 1e-9);
+    const double otherGrid = other.precision * 1e9, ownGrid = lib->precision * 1e9;
     other.free_all();
     *done = QObject::tr("added the cell %1, a copy of %2 of %3").arg(name, sourceName, from);
     if (under > 0) *done += QObject::tr(" with the %n cell(s) it places", nullptr, under);
     if (!renamed.isEmpty()) *done += QObject::tr(" (named apart from this layout's: %1)").arg(renamed.join(QStringLiteral(", ")));
+    if (finer)
+        *done += QObject::tr("; its grid of %1 nm is finer than this layout's %2 nm, and its shapes are snapped to this one's")
+                     .arg(QString::number(otherGrid, 'g', 6), QString::number(ownGrid, 'g', 6));
     return true;
 }
 
