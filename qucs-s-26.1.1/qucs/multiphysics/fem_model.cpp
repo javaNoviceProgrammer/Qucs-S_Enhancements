@@ -1551,18 +1551,20 @@ QList<NodeKind> makeKinds()
             "eigenfrequencies it does nothing.")});
 
     // Pressure acoustics.
-    add({QStringLiteral("acoustics"), tr("Pressure Acoustics, Frequency Domain"), QStringLiteral("physics"), QStringLiteral("acpr"), Level::Domain,
+    add({QStringLiteral("acoustics"), tr("Pressure Acoustics"), QStringLiteral("physics"), QStringLiteral("acpr"), Level::Domain,
          {selectionProp(),
           choice(QStringLiteral("order"), tr("Element order"), {QStringLiteral("1"), QStringLiteral("2")}, {tr("Linear"), tr("Quadratic")},
                  QStringLiteral("2"))},
          {QStringLiteral("acoustics/model"), QStringLiteral("acoustics/hard"), QStringLiteral("acoustics/soft"), QStringLiteral("acoustics/pressure"),
           QStringLiteral("acoustics/velocity"), QStringLiteral("acoustics/impedance"), QStringLiteral("acoustics/radiation"),
-          QStringLiteral("acoustics/structure")},
+          QStringLiteral("acoustics/structure"), QStringLiteral("acoustics/init")},
          {QStringLiteral("acoustics/model"), QStringLiteral("acoustics/hard")}, false, false, QStringLiteral("acpr"),
          tr("The acoustic pressure p of sound in a fluid at each frequency of a Frequency Domain step: -∇·(∇p/ρ) - ω² p/(ρ c²) = 0, "
             "complex (acpr.p_im its imaginary part); in the plane, about an axis or in 3D. Its velocity v = -∇p/(jωρ) (acpr.vx, acpr.vy), "
             "its intensity, its sound pressure level acpr.Lp. With an Acoustic-Structure Boundary a solid's response and its sound "
-            "solved as one. In 3D an Eigenfrequency step finds its cavity's modes.")});
+            "solved as one. In 3D an Eigenfrequency step finds its cavity's modes. In 2D a Time Dependent step solves the wave "
+            "equation, (1/(ρ c²)) ∂²p/∂t² - ∇·(∇p/ρ) = 0, from its Initial Values, the fluid at rest: p, its rate acpr.pt, its "
+            "velocity -∇(∫ p dt)/ρ, its energy acpr.W (the implicit midpoint rule keeps it; BDF damps a wave a little).")});
     add({QStringLiteral("acoustics/model"), tr("Pressure Acoustics Model"), QStringLiteral("acpr"), QStringLiteral("domainfeature"), Level::Domain,
          {selectionProp(), source,
           shownIf(spatial(QStringLiteral("rho"), tr("Density ρ"), QStringLiteral("kg/m^3"), QStringLiteral("1.204[kg/m^3]")), QStringLiteral("source=user")),
@@ -1570,6 +1572,10 @@ QList<NodeKind> makeKinds()
           spatial(QStringLiteral("eta"), tr("Loss factor η"), QString(), QStringLiteral("0"),
                   tr("Its bulk modulus ρ c² (1 + jη): a wave's amplitude e^{-πη} of itself a wavelength on (η small)"))},
          {}, {}, false, false, QStringLiteral("pam"), tr("ρ and c of its domains, from their material or as given, and a loss.")});
+    add({QStringLiteral("acoustics/init"), tr("Initial Values"), QStringLiteral("acpr"), QStringLiteral("domainfeature"), Level::Domain,
+         {selectionProp(), spatial(QStringLiteral("p0"), tr("Pressure p"), QStringLiteral("Pa"), QStringLiteral("0[Pa]"),
+                                   tr("Of x and y: where a study in time starts (2D), the fluid at rest"))},
+         {}, {}, false, false, QStringLiteral("init"), tr("The pressure at the start of a study in time, the fluid at rest.")});
     add({QStringLiteral("acoustics/hard"), tr("Sound Hard Boundary (Wall)"), QStringLiteral("acpr"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp()}, {}, {}, false, false, QStringLiteral("shb"),
          tr("A rigid wall, no velocity across it: ∂p/∂n = 0. Where no other condition is.")});
@@ -1577,19 +1583,19 @@ QList<NodeKind> makeKinds()
          {selectionProp(none)}, {}, {}, false, false, QStringLiteral("ssb"), tr("p = 0: a pressure release, water's free surface.")});
     add({QStringLiteral("acoustics/pressure"), tr("Pressure"), QStringLiteral("acpr"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp(none), spatial(QStringLiteral("p0"), tr("Pressure p0"), QStringLiteral("Pa"), QStringLiteral("1[Pa]"))},
-         {}, {}, false, false, QStringLiteral("pr"), tr("p = p0, its amplitude.")});
+         {}, {}, false, false, QStringLiteral("pr"), tr("p = p0, its amplitude (in time p0 of t).")});
     add({QStringLiteral("acoustics/velocity"), tr("Normal Velocity"), QStringLiteral("acpr"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp(none), spatial(QStringLiteral("vn"), tr("Normal velocity vn (inward)"), QStringLiteral("m/s"), QStringLiteral("1[mm/s]"))},
          {}, {}, false, false, QStringLiteral("nvel"),
          tr("The fluid's velocity across the boundary into its domain, its amplitude - a piston, a loudspeaker's cone: (1/ρ) ∂p/∂n "
-            "= jω vn, n out of the domain.")});
+            "= jω vn, n out of the domain. In time vn of t: (1/ρ) ∂p/∂n = ∂vn/∂t.")});
     add({QStringLiteral("acoustics/impedance"), tr("Impedance"), QStringLiteral("acpr"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp(none), spatial(QStringLiteral("Z"), tr("Impedance Z"), QStringLiteral("Pa*s/m"), QStringLiteral("413.2[Pa*s/m]")),
           spatial(QStringLiteral("Zim"), tr("Its imaginary part"), QStringLiteral("Pa*s/m"), QStringLiteral("0[Pa*s/m]"),
                   tr("A mass's positive, a stiffness's negative (e^{jωt})"))},
          {}, {}, false, false, QStringLiteral("imp"),
          tr("p = Z v·n, v·n out of the domain: an absorber, a duct's end. Its fluid's ρ c (air's 413 Pa·s/m) takes a plane wave "
-            "coming straight at it whole; another Z reflects (Z - ρc)/(Z + ρc) of it.")});
+            "coming straight at it whole; another Z reflects (Z - ρc)/(Z + ρc) of it. In time Z real (its imaginary part left out).")});
     add({QStringLiteral("acoustics/radiation"), tr("Radiation"), QStringLiteral("acpr"), QStringLiteral("boundaryfeature"), Level::Boundary,
          {selectionProp(none),
           choice(QStringLiteral("wave"), tr("Waves going out"), {QStringLiteral("plane"), QStringLiteral("cylindrical"), QStringLiteral("spherical")},
@@ -1609,14 +1615,15 @@ QList<NodeKind> makeKinds()
          {}, {}, false, false, QStringLiteral("rad"),
          tr("The waves go out unreflected: ∂p/∂n = -jk p for a plane wave along n; -(jk + 1/r) p along r for a spherical one, a "
             "pulsating sphere's exactly; -(jk + 1/2r) p for a cylindrical one, far from its source. A plane wave comes in too "
-            "where pin is given. In 3D cylindrical waves come from the vertical axis through the centre.")});
+            "where pin is given (in time pin of t, the wave's pressure here). In 3D cylindrical waves come from the vertical axis "
+            "through the centre.")});
     add({QStringLiteral("acoustics/structure"), tr("Acoustic-Structure Boundary"), QStringLiteral("acpr"), QStringLiteral("boundaryfeature"),
          Level::Boundary,
          {selectionProp(none), text(QStringLiteral("solid"), tr("Solid"), QStringLiteral("solid"), tr("The tag of the Solid Mechanics across it"))},
          {}, {}, false, false, QStringLiteral("asb"),
          tr("Between its fluid and a solid: the solid pushed by -p n, the fluid by the solid's acceleration, (1/ρ) ∂p/∂n = ω² u·n "
             "(n out of the solid). In a Frequency Domain step the two solved as one (a piezoelectric solid's electrostatics with "
-            "them); the solid not solved with it, a hard wall - in a 3D cavity's modes too.")});
+            "them); the solid not solved with it, a hard wall - in a 3D cavity's modes and in time too.")});
 
     // Laminar flow.
     add({QStringLiteral("flow"), tr("Laminar Flow"), QStringLiteral("physics"), QStringLiteral("flow"), Level::Domain,
@@ -5412,6 +5419,7 @@ QList<NodeKind> makeKinds()
     auto solvedIn3D = [](const QString& type) {
         if (semi3.count(type)) return true;
         if (type == QLatin1String("flow/porous")) return false;   // (not in 3D's flow)
+        if (type == QLatin1String("acoustics/init")) return false;   // (3D's acoustics not in time)
         for (const char* p : {"heat", "electrostatics", "currents", "solid", "magnetic", "flow", "acoustics", "rays"})
             if (type == QLatin1String(p) || type.startsWith(QLatin1String(p) + QLatin1Char('/'))) return true;
         return type == QLatin1String("study") || type == QLatin1String("stationary") || type == QLatin1String("transient")

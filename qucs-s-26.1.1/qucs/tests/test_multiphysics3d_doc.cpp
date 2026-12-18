@@ -3938,7 +3938,7 @@ private slots:
             // Pressure acoustics in 3D: its boundaries, the one to a solid
             // among them (its solid's tag given), a spherical radiation's
             // centre's z.
-            QVERIFY2(adds.contains(QStringLiteral("Pressure Acoustics, Frequency Domain")), qPrintable(adds.join(QStringLiteral(", "))));
+            QVERIFY2(adds.contains(QStringLiteral("Pressure Acoustics")), qPrintable(adds.join(QStringLiteral(", "))));
             const QString acpr = panel()->addNode(doc->model().component().tag, QStringLiteral("acoustics"));
             QVERIFY(!acpr.isEmpty());
             const QStringList acprFeatures = addsOf(panel()->menuFor(acpr));
