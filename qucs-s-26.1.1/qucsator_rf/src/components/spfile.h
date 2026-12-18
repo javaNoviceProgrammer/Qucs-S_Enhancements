@@ -62,6 +62,7 @@ class spfile
   qucs::matrix expandSParaMatrix (qucs::matrix);
   qucs::matrix shrinkSParaMatrix (qucs::matrix);
   qucs::matrix getInterpolMatrixS (nr_double_t);
+  static qucs::dataset * loadData (const char *);
 
   int nPorts;
   qucs::dataset * data;

@@ -25,6 +25,7 @@ class TestQucsatorRobustness : public QObject
         bool crashed = false, finished = false;
         int code = 0;
         QString said;
+        QByteArray data;   ///< the simulator's dataset, where it wrote one
     };
     /// qucsator_rf on \a netlist, in a folder of its own (\a files beside it:
     /// name, content).
@@ -34,8 +35,11 @@ class TestQucsatorRobustness : public QObject
         if (!write(dir.filePath(QStringLiteral("in.net")), netlist)) return {};
         for (const auto& [name, content] : files)
             if (!write(dir.filePath(name), content)) return {};
-        return run(QStringLiteral(QUCSATOR), {QStringLiteral("-i"), dir.filePath(QStringLiteral("in.net")), QStringLiteral("-o"), dir.filePath(QStringLiteral("out.dat"))},
-                   dir.path());
+        Run r = run(QStringLiteral(QUCSATOR), {QStringLiteral("-i"), dir.filePath(QStringLiteral("in.net")), QStringLiteral("-o"), dir.filePath(QStringLiteral("out.dat"))},
+                    dir.path());
+        QFile out(dir.filePath(QStringLiteral("out.dat")));
+        if (out.open(QIODevice::ReadOnly)) r.data = out.readAll();
+        return r;
     }
     /// qucsconv_rf on \a content, from \a in to \a out.
     static Run convert(const QByteArray& content, const char* in, const char* out)
@@ -110,6 +114,82 @@ private slots:
         }
         // (with data, `#` alone is the defaults': GHz, S, MA, 50 Ohm)
         QCOMPARE(convert("#\n1 0.5 0\n2 0.4 -10\n", "touchstone", "qucsdata").code, 0);
+    }
+
+    /// A Touchstone record of any count of numbers a line: a three-port's
+    /// all on one line (19), as writers put it, reads as the specification's
+    /// layout of 7, 6 and 6 does - it was a syntax error, and the file not
+    /// read. The converter alike.
+    void aTouchstoneRecordOnOneLine()
+    {
+        const QByteArray netlist = ".SP:SP1 Type=\"lin\" Start=\"1 GHz\" Stop=\"3 GHz\" Points=\"3\" Noise=\"no\" saveCVs=\"no\" saveAll=\"no\"\n"
+                                   "Pac:P1 _n1 gnd Num=\"1\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                                   "Pac:P2 _n2 gnd Num=\"2\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                                   "Pac:P3 _n3 gnd Num=\"3\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                                   "SPfile:X1 _n1 _n2 _n3 gnd File=\"{./three.s3p}\" Data=\"rectangular\" Interpolator=\"linear\" duringDC=\"open\"\n";
+        QByteArray oneLine("# GHz S RI R 50 \n"), layout("# GHz S RI R 50\n");
+        for (int f = 1; f <= 3; ++f) {
+            QStringList numbers{QString::number(f)};
+            for (int k = 0; k < 18; ++k) numbers << QString::number(0.01 * (k + 1) + 0.001 * f, 'g', 6);
+            oneLine += numbers.join(QLatin1Char(' ')).toLatin1() + '\n';
+            layout += numbers.mid(0, 7).join(QLatin1Char(' ')).toLatin1() + '\n' + numbers.mid(7, 6).join(QLatin1Char(' ')).toLatin1() + '\n'
+                    + numbers.mid(13, 6).join(QLatin1Char(' ')).toLatin1() + '\n';
+        }
+        const Run a = simulate(netlist, {{QStringLiteral("three.s3p"), oneLine}});
+        const Run b = simulate(netlist, {{QStringLiteral("three.s3p"), layout}});
+        for (const Run& r : {a, b})
+            QVERIFY2(r.finished && !r.crashed && !r.said.contains(QLatin1String("ERROR")) && !r.said.contains(QLatin1String("error")), qPrintable(r.said.right(600)));
+        QVERIFY2(!a.data.isEmpty() && a.data.contains("S[3,2]") && a.data == b.data, qPrintable(a.said.right(600)));
+        QCOMPARE(convert(oneLine, "touchstone", "qucsdata").code, 0);
+    }
+
+    /// A Touchstone file that does not parse leaves nothing behind for the
+    /// next one read: its options were counted again with the next file's -
+    /// "option `db' occurred 2x" - and that file was not read either. (A
+    /// file part's file is read more than once.)
+    void aTouchstoneFileThatFailsLeavesNothing()
+    {
+        // (Each read before the other: the good one read again after the bad
+        //  one failed was the one refused.)
+        for (const bool badFirst : {true, false}) {
+            const QByteArray first = badFirst ? "bad" : "good", second = badFirst ? "good" : "bad";
+            const QByteArray netlist = ".SP:SP1 Type=\"lin\" Start=\"1 GHz\" Stop=\"2 GHz\" Points=\"2\" Noise=\"no\" saveCVs=\"no\" saveAll=\"no\"\n"
+                                       "Pac:P1 _n1 gnd Num=\"1\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                                       "Pac:P2 _n2 gnd Num=\"2\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                                       "SPfile:X1 _n1 gnd File=\"{./"
+                                     + first + ".s1p}\" Data=\"rectangular\" Interpolator=\"linear\" duringDC=\"open\"\n"
+                                               "SPfile:X2 _n2 gnd File=\"{./"
+                                     + second + ".s1p}\" Data=\"rectangular\" Interpolator=\"linear\" duringDC=\"open\"\n";
+            const Run r = simulate(netlist, {{QStringLiteral("bad.s1p"), QByteArray("# GHz S DB R 50\n1 -3 x\n")},
+                                             {QStringLiteral("good.s1p"), QByteArray("# GHz S DB R 50\n1 -3 10\n2 -3 20\n")}});
+            QVERIFY2(r.finished && !r.crashed && r.said.contains(QStringLiteral("file `./bad.s1p' of `X%1' could not be read").arg(badFirst ? 1 : 2)),
+                     qPrintable(r.said.right(800)));
+            QVERIFY2(!r.said.contains(QLatin1String("occurred")) && !r.said.contains(QLatin1String("good.s1p' of `X")), qPrintable(r.said.right(800)));
+        }
+    }
+
+    /// A file part reads a Qucs dataset too - a simulation's own, its S[r,c]
+    /// over the frequency - as it reads the Touchstone file it came from: it
+    /// was read as a Touchstone file, and refused. One with no frequency, or
+    /// no S-parameters, is refused, and says so.
+    void aFilePartReadsADataset()
+    {
+        const auto netlist = [](const char* file) {
+            return QByteArray(".SP:SP1 Type=\"lin\" Start=\"1 GHz\" Stop=\"3 GHz\" Points=\"3\" Noise=\"no\" saveCVs=\"no\" saveAll=\"no\"\n"
+                              "Pac:P1 _n1 gnd Num=\"1\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                              "Pac:P2 _n2 gnd Num=\"2\" Z=\"50 Ohm\" P=\"0 dBm\" f=\"1 GHz\" Temp=\"26.85\"\n"
+                              "SPfile:X1 _n1 _n2 gnd File=\"{./")
+                   + file + "}\" Data=\"rectangular\" Interpolator=\"linear\" duringDC=\"open\"\n";
+        };
+        const Run first = simulate(netlist("two.s2p"), {{QStringLiteral("two.s2p"), QByteArray("# GHz S RI R 50\n1 0.1 0.2 0.7 -0.1 0.7 -0.1 0.2 0.1\n"
+                                                                                               "2 0.2 0.1 0.6 -0.3 0.6 -0.3 0.1 0.2\n"
+                                                                                               "3 0.3 0.0 0.5 -0.4 0.5 -0.4 0.0 0.3\n")}});
+        QVERIFY2(first.finished && !first.said.contains(QLatin1String("could not be read")) && first.data.contains("S[2,1]"), qPrintable(first.said.right(600)));
+        const Run again = simulate(netlist("two.dat"), {{QStringLiteral("two.dat"), first.data}});
+        QVERIFY2(again.finished && !again.crashed && !again.said.contains(QLatin1String("could not be read")), qPrintable(again.said.right(600)));
+        QCOMPARE(again.data, first.data);
+        const Run none = simulate(netlist("x.dat"), {{QStringLiteral("x.dat"), QByteArray("<Qucs Dataset 0.0.20>\n<indep x 2>\n  1\n  2\n</indep>\n")}});
+        QVERIFY2(none.finished && !none.crashed && none.said.contains(QLatin1String("dataset `./x.dat' has no `frequency'")), qPrintable(none.said.right(600)));
     }
 
     /// A CSV column whose name begins with a NUL byte: an empty name, which

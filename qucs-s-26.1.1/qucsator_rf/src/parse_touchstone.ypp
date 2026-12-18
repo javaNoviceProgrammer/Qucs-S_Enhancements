@@ -72,6 +72,17 @@ using namespace qucs;
 
 Input:
   OptionLine Dataset { /* describes a valid touchstone */ }
+  | OptionLine Dataset DataLine { /* last line, no trailing end-of-line */
+    /* (Qucs-S: here, not in Dataset, where a line with none let two lines
+       of numbers run together, as one line holding any count now would.) */
+    if (!touchstone_vector)
+      touchstone_vector = $3; /* save first vector location */
+    if (touchstone_line)
+      touchstone_line->setNext($3);
+    touchstone_line = $3;
+    logprint (LOG_ERROR, "line %d: no trailing end-of-line found, "
+	      "continuing...\n", touchstone_lineno);
+  }
 ;
 
 OptionLine: /* option line */
@@ -102,94 +113,23 @@ Dataset: /* nothing */ { }
       touchstone_line->setNext($2);
     touchstone_line = $2;
   }
-  | Dataset DataLine { /* last line, no trailing end-of-line */
-    if (!touchstone_vector)
-      touchstone_vector = $2; /* save first vector location */
-    if (touchstone_line)
-      touchstone_line->setNext($2);
-    touchstone_line = $2;
-    logprint (LOG_ERROR, "line %d: no trailing end-of-line found, "
-	      "continuing...\n", touchstone_lineno);
-  }
   | Dataset Eol { /* skip this line */ }
 ;
 
 DataLine:
-    Float Float Float {
-    /* 1-port start */
+    /* Qucs-S: as many numbers as the line holds - the frequency and its
+       values on one line however many ports, or a record spread over
+       lines of any even count (touchstone_join () puts them together).
+       Only the counts of the specification's layout were read: a
+       three-port record on one line (19 numbers), as writers put it, was
+       a syntax error. */
+    Float {
     $$ = new vector ();
     $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
   }
-  | Float Float Float Float Float {
-    /* noise parameters */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
-    $$->add ($4);
-    $$->add ($5);
-  }
-  | Float Float Float Float Float Float Float Float Float {
-    /* 2-port and 4- to n-port start */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
-    $$->add ($4);
-    $$->add ($5);
-    $$->add ($6);
-    $$->add ($7);
-    $$->add ($8);
-    $$->add ($9);
-  }
-  | Float Float Float Float Float Float Float {
-    /* 3-port start */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
-    $$->add ($4);
-    $$->add ($5);
-    $$->add ($6);
-    $$->add ($7);
-  }
-  | Float Float Float Float Float Float Float Float {
-    /* 4- and n-port continued */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
-    $$->add ($4);
-    $$->add ($5);
-    $$->add ($6);
-    $$->add ($7);
-    $$->add ($8);
-  }
-  | Float Float Float Float Float Float {
-    /* 3- and n-port continued */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
-    $$->add ($4);
-    $$->add ($5);
-    $$->add ($6);
-  }
-  | Float Float Float Float {
-    /* n-port continued */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
-    $$->add ($3);
-    $$->add ($4);
-  }
-  | Float Float {
-    /* n-port continued */
-    $$ = new vector ();
-    $$->add ($1);
-    $$->add ($2);
+  | DataLine Float {
+    $1->add ($2);
+    $$ = $1;
   }
 ;
 

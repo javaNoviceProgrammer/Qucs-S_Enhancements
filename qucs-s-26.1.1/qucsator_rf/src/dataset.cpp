@@ -447,6 +447,7 @@ dataset * dataset::load_touchstone (const char * file) {
   touchstone_restart (touchstone_in);
   if (touchstone_parse () != 0) {
     fclose (f);
+    touchstone_reset ();
     return NULL;
   }
   if (touchstone_check () != 0) {
