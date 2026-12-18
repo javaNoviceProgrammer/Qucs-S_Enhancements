@@ -1036,6 +1036,24 @@ private slots:
         QVERIFY2(!said.contains(QStringLiteral("frequency this low")) && !said.contains(QStringLiteral("rf25_inductance")), qPrintable(said));
     }
 
+    // What the mesh's warning says fewer cells across a conductor cost: a
+    // microstrip 10 µm wide, 2 mm long, at 10 GHz, read its loss a third
+    // high at one across and an eighth at two, against sixteen (0.0359,
+    // 0.0307, 0.0271; 50 µm wide alike: 0.0159, 0.0141, 0.0119).
+    void fewerAcrossCostsWhatTheMeshSays()
+    {
+        const rf::Stack st = grounded(9.8, 100e-6, 0, 3e-6, 5.8e7);
+        const QList<rf::Conductor> cs{strip(0, 0, 2000, 10)};
+        QList<double> losses;
+        for (const int across : {1, 2, 16}) {
+            const rf::FullWave w = rf::fullWaveOf(meshed(cs, across, 100e-6, 4), cs, st, {edgePort(QPointF(0, 5)), edgePort(QPointF(2000, 5))}, {10e9}, 1e-6);
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            losses << 1 - std::norm(w.s.at(0).at(1).at(0)) - std::norm(w.s.at(0).at(0).at(0));
+        }
+        const double one = losses.at(0) / losses.at(2) - 1, two = losses.at(1) / losses.at(2) - 1;
+        QVERIFY2(one > 0.25 && one < 0.42 && two > 0.08 && two < 0.18, qPrintable(QStringLiteral("%1 %2").arg(one).arg(two)));
+    }
+
     // A wire as thick as it is wide, solved as its two faces, holds its own
     // inside at a low frequency, not a wide slab's:
     // a square loop of 0.5 by 0.5 mm wire read 24.7, 25.9 and

@@ -36,6 +36,17 @@ QString tr(const char* text)
     return QCoreApplication::translate("qucs_s::rf25", text);
 }
 
+/// What fewer cells across a conductor than asked cost, said with the
+/// warning that puts them there. (A two-chip assembly met at one across read
+/// its loss some 30 % low, and nothing said what one across costs.)
+QString fewerAcrossCost()
+{
+    return tr("What it solves to follows the cells across a conductor - its R, loss and Q as the current crowds to its "
+              "edges, its C as the charge does: a microstrip 10 µm wide read its loss a third high at one across and an "
+              "eighth high at two, against sixteen. RF 2.5D > Check Mesh Convergence (rf25_converge) says how far this "
+              "model's are.");
+}
+
 /// How many unknowns this build will set up a dense matrix for. Beyond it
 /// the matrix alone is more memory than a desktop has: a refusal rather
 /// than a machine that fills its swap.
@@ -3579,7 +3590,8 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
                                   .arg(box.center().y(), 0, 'g', 6)
                                   .arg(how.mostCells())
                                   .arg(perFeature)
-                                  .arg(t.across);
+                                  .arg(t.across)
+                                + QLatin1Char(' ') + fewerAcrossCost();
             mesh.lines << w;
             mesh.warnings << w;
         }
@@ -3595,7 +3607,8 @@ Mesh meshOf(const QList<Conductor>& given, const MeshSettings& how, const Stack&
     if (perFeature < how.cellsAcross && fits) {
         const QString w = tr("%1 cells across a conductor would be more than the %2 this build solves: %3 across instead "
                              "(Most cells on the Mesh node raises it).")
-                              .arg(how.cellsAcross).arg(most).arg(perFeature);
+                              .arg(how.cellsAcross).arg(most).arg(perFeature)
+                            + QLatin1Char(' ') + fewerAcrossCost();
         mesh.lines << w;
         mesh.warnings << w;
     } else if (perFeature < how.cellsAcross) {
