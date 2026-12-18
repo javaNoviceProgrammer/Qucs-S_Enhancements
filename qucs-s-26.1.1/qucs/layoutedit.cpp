@@ -16,6 +16,7 @@
 
 #include <gdstk/gdstk.hpp>
 
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 #include <QLineF>
@@ -33,13 +34,13 @@ namespace {
 using markup::numberSaid;
 using markup::pointSaid;
 
-enum class Kind { Polygon, Path, Shape, Text, Placement };
+enum class Kind { Polygon, Path, Shape, Text, Placement, Cell };
 
 bool kindNamed(const QString& name, Kind* kind)
 {
     static const QHash<QString, Kind> kinds{{QStringLiteral("polygon"), Kind::Polygon}, {QStringLiteral("path"), Kind::Path},
                                             {QStringLiteral("shape"), Kind::Shape},     {QStringLiteral("text"), Kind::Text},
-                                            {QStringLiteral("placement"), Kind::Placement}};
+                                            {QStringLiteral("placement"), Kind::Placement}, {QStringLiteral("cell"), Kind::Cell}};
     if (!kinds.contains(name)) return false;
     *kind = kinds.value(name);
     return true;
@@ -62,6 +63,7 @@ struct Edit {
     gdstk::Library* lib = nullptr;
     gdstk::Cell* cell = nullptr;
     double scale = 1;   // user units a µm
+    QString file;       // the layout, which a copied cell's 'from' is relative to
 
     gdstk::Vec2 user(QPointF p) const { return gdstk::Vec2{p.x() * scale, p.y() * scale}; }
     QPointF um(gdstk::Vec2 v) const { return QPointF(v.x / scale, v.y / scale); }
@@ -212,6 +214,7 @@ private:
     void remove(const Element& el);
     QString describe(const Element& el) const;
     bool endsOf(const QJsonValue& v, gdstk::EndType* ends, QString* why) const;
+    bool addCell(const QJsonObject& edit, QString* done, QString* why);
 
     Edit a_e;
 };
@@ -226,6 +229,113 @@ bool Editor::endsOf(const QJsonValue& v, gdstk::EndType* ends, QString* why) con
         *why = QObject::tr("a path's 'ends' are flush, round or extended (by half its width)");
         return false;
     }
+    return true;
+}
+
+// A cell added to the layout: empty, or a copy of a cell of another layout
+// ('from', 'of') with the cells it places, which a placement of it - as it
+// is, mirrored or turned - may then put where it goes. (No edit made one:
+// a cell of another layout placed mirrored was copied shape by shape.)
+bool Editor::addCell(const QJsonObject& edit, QString* done, QString* why)
+{
+    for (auto it = edit.begin(); it != edit.end(); ++it)
+        if (it.key() != QLatin1String("add") && it.key() != QLatin1String("name") && it.key() != QLatin1String("from") && it.key() != QLatin1String("of")) {
+            *why = QObject::tr("'%1' is not of add cell").arg(it.key());
+            return false;
+        }
+    gdstk::Library* lib = a_e.lib;
+    const QString name = edit.value(QLatin1String("name")).toString().trimmed();
+    if (name.isEmpty() || name.size() > 1000) {
+        *why = QObject::tr("a cell is added with its 'name'");
+        return false;
+    }
+    const auto taken = [lib](const QString& n) { return lib->get_cell(n.toUtf8().constData()) != nullptr; };
+    if (taken(name)) {
+        *why = QObject::tr("the layout has a cell %1 already").arg(name);
+        return false;
+    }
+    const QString from = edit.value(QLatin1String("from")).toString().trimmed();
+    if (from.isEmpty()) {
+        if (edit.contains(QLatin1String("of"))) {
+            *why = QObject::tr("'of' names a cell of 'from', another layout");
+            return false;
+        }
+        auto* cell = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+        cell->init(name.toUtf8().constData());
+        lib->cell_array.append(cell);
+        *done = QObject::tr("added the cell %1, empty").arg(name);
+        return true;
+    }
+    const QString path = QFileInfo(from).isAbsolute() ? from : QFileInfo(a_e.file).absoluteDir().absoluteFilePath(from);
+    gdstk::Library other = {};
+    QString error;
+    if (!router::readLibrary(path, &other, &error)) {
+        *why = QObject::tr("%1 could not be read: %2").arg(from, error);
+        return false;
+    }
+    // (Its coordinates in its own user unit, kept as they are: the same
+    //  unit, or refused.)
+    if (!(std::abs(other.unit / lib->unit - 1) < 1e-9)) {
+        *why = QObject::tr("%1's user unit is %2 m and this layout's %3 m: save it in this one's first")
+                   .arg(from, QString::number(other.unit, 'g', 6), QString::number(lib->unit, 'g', 6));
+        other.free_all();
+        return false;
+    }
+    const QString of = edit.value(QLatin1String("of")).toString().trimmed();
+    gdstk::Cell* source = nullptr;
+    if (!of.isEmpty())
+        source = other.get_cell(of.toUtf8().constData());
+    else {
+        uint64_t most = 0;
+        for (gdstk::Cell* t : router::topCellsOf(other)) {
+            const uint64_t size = t->polygon_array.count + t->flexpath_array.count + t->reference_array.count;
+            if (source == nullptr || size > most) {
+                source = t;
+                most = size;
+            }
+        }
+    }
+    if (source == nullptr) {
+        *why = of.isEmpty() ? QObject::tr("%1 has no cell").arg(from) : QObject::tr("%1 has no cell %2").arg(from, of);
+        other.free_all();
+        return false;
+    }
+    // The cell and those it places, each copied in - one whose name this
+    // layout has already by a name of its own -, their placements then made
+    // to place the copies.
+    gdstk::Map<gdstk::Cell*> placed = {};
+    source->get_dependencies(true, placed);
+    QHash<const gdstk::Cell*, gdstk::Cell*> copyOf;
+    QSet<QString> names;
+    QStringList renamed;
+    const auto copyIn = [&](gdstk::Cell* s, const QString& wanted) {
+        QString n = wanted;
+        for (int k = 2; taken(n) || names.contains(n); ++k) n = QStringLiteral("%1_%2").arg(wanted).arg(k);
+        names.insert(n);
+        auto* cell = static_cast<gdstk::Cell*>(gdstk::allocate_clear(sizeof(gdstk::Cell)));
+        cell->copy_from(*s, n.toUtf8().constData(), true);
+        copyOf.insert(s, cell);
+        if (n != wanted) renamed << QObject::tr("%1 as %2").arg(wanted, n);
+    };
+    copyIn(source, name);
+    for (gdstk::MapItem<gdstk::Cell*>* item = placed.next(nullptr); item != nullptr; item = placed.next(item))
+        if (item->value != source) copyIn(item->value, QString::fromUtf8(item->value->name));
+    for (gdstk::Cell* cell : std::as_const(copyOf))
+        for (uint64_t i = 0; i < cell->reference_array.count; ++i) {
+            gdstk::Reference* r = cell->reference_array[i];
+            if (r->type == gdstk::ReferenceType::Cell && copyOf.contains(r->cell)) r->cell = copyOf.value(r->cell);
+        }
+    // (In the order met: the copy first, as it is named.)
+    lib->cell_array.append(copyOf.value(source));
+    for (gdstk::MapItem<gdstk::Cell*>* item = placed.next(nullptr); item != nullptr; item = placed.next(item))
+        if (item->value != source) lib->cell_array.append(copyOf.value(item->value));
+    const int under = int(copyOf.size()) - 1;
+    const QString sourceName = QString::fromUtf8(source->name);
+    placed.clear();
+    other.free_all();
+    *done = QObject::tr("added the cell %1, a copy of %2 of %3").arg(name, sourceName, from);
+    if (under > 0) *done += QObject::tr(" with the %n cell(s) it places", nullptr, under);
+    if (!renamed.isEmpty()) *done += QObject::tr(" (named apart from this layout's: %1)").arg(renamed.join(QStringLiteral(", ")));
     return true;
 }
 
@@ -451,7 +561,7 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
                                      QStringLiteral("text"),     QStringLiteral("at"),       QStringLiteral("of"),      QStringLiteral("rotation"),
                                      QStringLiteral("mirrored"), QStringLiteral("magnification"), QStringLiteral("box"), QStringLiteral("by"),
                                      QStringLiteral("layer_to"), QStringLiteral("text_to"),  QStringLiteral("at_to"),
-                                     QStringLiteral("box_is")};
+                                     QStringLiteral("box_is"),   QStringLiteral("name"),     QStringLiteral("from")};
     for (auto it = edit.begin(); it != edit.end(); ++it)
         if (!known.contains(it.key())) {
             *why = QObject::tr("'%1' is not a key of an edit").arg(it.key());
@@ -468,7 +578,8 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
         }
     Kind kind = Kind::Shape;
     if (op.isEmpty() || !kindNamed(edit.value(op).toString(), &kind)) {
-        *why = QObject::tr("an edit is {\"add\" | \"delete\" | \"replace\" | \"move\": polygon, path, shape, text or placement, ...}");
+        *why = QObject::tr("an edit is {\"add\" | \"delete\" | \"replace\" | \"move\": polygon, path, shape, text or placement, ...}, "
+                           "or {\"add\": \"cell\", ...}");
         return false;
     }
     // Only the keys an edit of its kind reads.
@@ -485,6 +596,13 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
     gdstk::Cell* c = a_e.cell;
     const QString cellName = QString::fromUtf8(c->name);
     uint32_t layer = 0, type = 0;
+    if (kind == Kind::Cell) {
+        if (op != QLatin1String("add")) {
+            *why = QObject::tr("a cell is added; what is in one is deleted, replaced or moved with 'cell' naming it");
+            return false;
+        }
+        return addCell(edit, done, why);
+    }
     if (op == QLatin1String("add")) {
         if (kind == Kind::Shape) {
             *why = QObject::tr("what is added is a polygon, a path, a text or a placement");
@@ -586,7 +704,8 @@ bool Editor::apply(const QJsonObject& edit, QString* done, QString* why)
             *done = QObject::tr("placed %1 in %2 at %3").arg(of, cellName, pointSaid(at));
             return true;
         }
-        case Kind::Shape: break;
+        case Kind::Shape:
+        case Kind::Cell: break;
         }
         return false;
     }
@@ -790,7 +909,7 @@ EditResult editLayout(const QString& file, const QString& cellName, const QJsonA
         }
     }
     result.cell = QString::fromUtf8(cell->name);
-    Editor editor(Edit{&lib, cell, 1e-6 / lib.unit});
+    Editor editor(Edit{&lib, cell, 1e-6 / lib.unit, file});
     for (int i = 0; i < edits.size(); ++i) {
         QString done, why;
         if (!edits.at(i).isObject() || !editor.apply(edits.at(i).toObject(), &done, &why)) {

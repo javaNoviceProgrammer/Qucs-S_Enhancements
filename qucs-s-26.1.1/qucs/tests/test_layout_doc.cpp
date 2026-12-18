@@ -1102,6 +1102,82 @@ private slots:
         QCOMPARE(made.value("added").toArray(), QJsonArray{"LEAF at (5, 5), 3 copies"});
     }
 
+    // A cell added: empty, or a copy of another layout's cell with the cells
+    // it places - one whose name this layout has, named apart -, which a
+    // placement in the same call puts where it goes, mirrored. (No edit made
+    // a cell: another layout's cell placed mirrored was copied shape by
+    // shape by a script.) What cannot be is refused, and nothing changed.
+    void aCellIsAddedEmptyOrCopiedFromAnotherLayout()
+    {
+        {
+            gdstk::Library part = {};
+            part.init("PARTS", 1e-6, 1e-9);
+            gdstk::Cell* sub = newCell(part, "SUB");
+            addRectangle(sub, {0, 0}, {2, 2}, 2);
+            gdstk::Cell* whole = newCell(part, "PART");
+            addRectangle(whole, {0, 0}, {10, 5}, 1);
+            place(whole, sub, {3, 0});
+            QCOMPARE(part.write_gds(QFile::encodeName(path("part.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            part.free_all();
+            gdstk::Library board = {};
+            board.init("BOARD", 1e-6, 1e-9);
+            addRectangle(newCell(board, "SUB"), {0, 0}, {1, 1}, 3);
+            addRectangle(newCell(board, "TOP"), {0, 0}, {50, 50}, 1);
+            QCOMPARE(board.write_gds(QFile::encodeName(path("board.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            board.free_all();
+            gdstk::Library nm = {};
+            nm.init("NM", 1e-9, 1e-12);
+            addRectangle(newCell(nm, "N"), {0, 0}, {1000, 1000}, 1);
+            QCOMPARE(nm.write_gds(QFile::encodeName(path("nm.gds")).constData(), 0, nullptr), gdstk::ErrorCode::NoError);
+            nm.free_all();
+        }
+        const QString file = path("board.gds");
+        const EditResult r = editLayout(file, "TOP",
+                                        QJsonArray{QJsonObject{{"add", "cell"}, {"name", "PARTCOPY"}, {"from", "part.gds"}, {"of", "PART"}},
+                                                   QJsonObject{{"add", "placement"}, {"of", "PARTCOPY"}, {"at", QJsonArray{100, 0}}, {"mirrored", true}},
+                                                   QJsonObject{{"add", "cell"}, {"name", "EMPTY"}}});
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.done.at(0).toString(), QStringLiteral("added the cell PARTCOPY, a copy of PART of part.gds with the 1 cell(s) it places "
+                                                         "(named apart from this layout's: SUB as SUB_2)"));
+        QCOMPARE(r.done.at(2).toString(), QStringLiteral("added the cell EMPTY, empty"));
+        QString error;
+        const auto after = read(file, &error);
+        QVERIFY2(after, qPrintable(error));
+        const int copy = after->cellIndex("PARTCOPY"), sub = after->cellIndex("SUB"), sub2 = after->cellIndex("SUB_2"), top = after->cellIndex("TOP");
+        QVERIFY(copy >= 0 && sub >= 0 && sub2 >= 0 && top >= 0 && after->cellIndex("EMPTY") >= 0);
+        // The copy places its own SUB, not this layout's.
+        QCOMPARE(after->cells.at(copy).instances.size(), 1);
+        QCOMPARE(after->cells.at(copy).instances.at(0).cell, sub2);
+        QCOMPARE(after->cells.at(copy).instances.at(0).origin, QPointF(3, 0));
+        QCOMPARE(after->cells.at(copy).shapes.size(), 1);
+        QCOMPARE(after->cells.at(sub2).shapes.at(0).bounds, QRectF(0, 0, 2, 2));
+        QCOMPARE(after->cells.at(sub).shapes.at(0).bounds, QRectF(0, 0, 1, 1));
+        QVERIFY(after->cells.at(after->cellIndex("EMPTY")).shapes.isEmpty());
+        // Placed in TOP, mirrored.
+        QCOMPARE(after->cells.at(top).instances.size(), 1);
+        QCOMPARE(after->cells.at(top).instances.at(0).cell, copy);
+        QVERIFY(after->cells.at(top).instances.at(0).mirrored);
+        // Refused, the file as it was.
+        const QByteArray before = [&] {
+            QFile f(file);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
+        for (const auto& [edit, said] :
+             {std::pair{QJsonObject{{"add", "cell"}, {"name", "TOP"}}, "the layout has a cell TOP already"},
+              std::pair{QJsonObject{{"add", "cell"}}, "a cell is added with its 'name'"},
+              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"of", "PART"}}, "'of' names a cell of 'from', another layout"},
+              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "nothing.gds"}}, "nothing.gds could not be read"},
+              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "part.gds"}, {"of", "NONE"}}, "part.gds has no cell NONE"},
+              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"from", "nm.gds"}}, "nm.gds's user unit is 1e-09 m and this layout's 1e-06 m"},
+              std::pair{QJsonObject{{"add", "cell"}, {"name", "X"}, {"layer", "1/0"}}, "'layer' is not of add cell"},
+              std::pair{QJsonObject{{"delete", "cell"}, {"name", "SUB"}}, "a cell is added"}}) {
+            const EditResult refused = editLayout(file, "TOP", QJsonArray{QJsonObject{{"add", "cell"}, {"name", "FIRST"}}, edit});
+            QVERIFY2(!refused.ok && refused.error.contains(QLatin1String(said)), qPrintable(refused.error));
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::ReadOnly) && f.readAll() == before);
+        }
+    }
+
     void aNameWithAPercentIsSaidAsItIs()
     {
         // A cell named "A%3B" (GDSII lets a name hold a %): the count of
