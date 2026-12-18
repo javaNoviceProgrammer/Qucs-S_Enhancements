@@ -582,6 +582,19 @@ bool readControlFrom(QIODevice* device, const QString& path, ControlFile* out, Q
     QStringList section;
     QList<EdbLayer> dielectricsTopFirst;
     bool control = false;
+    // (Schema 2.0, as a GDSII-to-solver flow writes it: a layer's heights
+    //  Zmin and Zmax above the substrate's Offset, its GDSII number its Layer,
+    //  a via a layer of Type "via" between the conductors it touches, and a
+    //  material's values its attributes. Read as Elevation alone, every
+    //  conductor stood at 0, every other one was taken for a via, and the
+    //  vias were dropped - with the import said to have succeeded.)
+    double substrateOffset = 0;
+    struct HeightVia {
+        QString name, gds, datatype, material;
+        double zmin = 0, zmax = 0;
+    };
+    QList<HeightVia> heightVias;
+    QStringList unread;   // (what the file has that is not read: the import refused)
     double start = 0, stop = 0;
     int count = 0;
     double stepSize = 0;
@@ -590,11 +603,16 @@ bool readControlFrom(QIODevice* device, const QString& path, ControlFile* out, Q
         if (xml.isStartElement()) {
             const QString name = xml.name().toString();
             const QXmlStreamAttributes a = xml.attributes();
-            if (name == QLatin1String("Control")) control = true;
+            if (name == QLatin1String("Control") || (name == QLatin1String("Stackup") && section.isEmpty())) control = true;
             section << name;
             if (name == QLatin1String("Material")) {
                 material = a.value(QLatin1String("Name")).toString();
-                out->materials.insert(material.toLower(), EdbMaterial());
+                // (Its values as its attributes, or as Double children below.)
+                EdbMaterial m;
+                if (a.hasAttribute(QLatin1String("Permittivity"))) m.epsr = a.value(QLatin1String("Permittivity")).toDouble();
+                if (a.hasAttribute(QLatin1String("DielectricLossTangent"))) m.tand = a.value(QLatin1String("DielectricLossTangent")).toDouble();
+                if (a.hasAttribute(QLatin1String("Conductivity"))) m.sigma = a.value(QLatin1String("Conductivity")).toDouble();
+                out->materials.insert(material.toLower(), m);
             } else if (!material.isEmpty() && name != QLatin1String("Double")) {
                 // (Every property of a material, so that a Double of one not
                 //  read - Permeability, written after Permittivity - is not
@@ -609,9 +627,35 @@ bool readControlFrom(QIODevice* device, const QString& path, ControlFile* out, Q
                 if (property == QLatin1String("Conductivity")) m.sigma = v;
             } else if (name == QLatin1String("ELayers") || name == QLatin1String("Layers")) {
                 if (a.hasAttribute(QLatin1String("LengthUnit"))) layersUnit = a.value(QLatin1String("LengthUnit")).toString();
-            } else if (name == QLatin1String("Layer")) {
+            } else if (name == QLatin1String("Substrate") && section.value(section.size() - 2) == QLatin1String("Layers")) {
+                substrateOffset = controlLength(a.value(QLatin1String("Offset")).toString(), layersUnit);
+            } else if (name == QLatin1String("Layer") || (name == QLatin1String("Dielectric") && section.value(section.size() - 2) == QLatin1String("Dielectrics"))) {
                 const QString within = section.value(section.size() - 2);
                 const QString attrName = a.value(QLatin1String("Name")).toString();
+                const bool heights = a.hasAttribute(QLatin1String("Zmin")) && a.hasAttribute(QLatin1String("Zmax"));
+                const double zmin = controlLength(a.value(QLatin1String("Zmin")).toString(), layersUnit);
+                const double zmax = controlLength(a.value(QLatin1String("Zmax")).toString(), layersUnit);
+                // (Its GDSII number: the Layer attribute of schema 2.0, else its Name.)
+                const QString gds = a.hasAttribute(QLatin1String("Layer")) ? a.value(QLatin1String("Layer")).toString() : attrName;
+                const QString datatype = a.hasAttribute(QLatin1String("GDSDataType")) ? a.value(QLatin1String("GDSDataType")).toString() : QStringLiteral("0");
+                const QString type = a.value(QLatin1String("Type")).toString();
+                if (within == QLatin1String("Layers") && type == QLatin1String("via") && heights) {
+                    heightVias << HeightVia{attrName, gds, datatype, a.value(QLatin1String("Material")).toString(), zmin, zmax};
+                    continue;
+                }
+                // (A board's outline is no layer of a stack: said, and left.)
+                if (within == QLatin1String("Layers") && type == QLatin1String("outline")) {
+                    out->notes << tr("The layer %1 is the board's outline, no layer of the stack: left out.").arg(attrName);
+                    continue;
+                }
+                if (within == QLatin1String("Layers") && type != QLatin1String("conductor")) {
+                    unread << tr("the layer %1, of Type \"%2\"").arg(attrName, type);
+                    continue;
+                }
+                if (within == QLatin1String("Layers") && !heights && !a.hasAttribute(QLatin1String("Elevation"))) {
+                    unread << tr("the layer %1, which has no height (neither an Elevation nor a Zmin and a Zmax)").arg(attrName);
+                    continue;
+                }
                 if (within == QLatin1String("Dielectrics")) {
                     EdbLayer l;
                     l.name = attrName;
@@ -625,14 +669,14 @@ bool readControlFrom(QIODevice* device, const QString& path, ControlFile* out, Q
                     l.signal = true;
                     l.material = a.value(QLatin1String("Material")).toString();
                     l.fill = a.value(QLatin1String("FillMaterial")).toString();
-                    l.thickness = controlLength(a.value(QLatin1String("Thickness")).toString(), layersUnit);
-                    l.elevation = controlLength(a.value(QLatin1String("Elevation")).toString(), layersUnit);
+                    l.thickness = heights ? zmax - zmin : controlLength(a.value(QLatin1String("Thickness")).toString(), layersUnit);
+                    l.elevation = heights ? substrateOffset + zmin : controlLength(a.value(QLatin1String("Elevation")).toString(), layersUnit);
                     // (Several GDSII layers to one target are one layer of it,
                     //  as a documented example maps streams 30 and 31 to "new".)
                     const bool known = std::any_of(out->layers.cbegin(), out->layers.cend(),
                                                    [&l](const EdbLayer& o) { return o.signal && o.name == l.name; });
                     if (!known) out->layers << l;
-                    out->rows << ControlFile::Row{attrName, a.hasAttribute(QLatin1String("GDSDataType")) ? a.value(QLatin1String("GDSDataType")).toString() : QStringLiteral("0"), l.name, false, {}, {}, {}};
+                    out->rows << ControlFile::Row{gds, datatype, l.name, false, {}, {}, {}};
                 } else if (within == QLatin1String("Vias")) {
                     ControlFile::Row r;
                     r.layer = attrName;
@@ -687,6 +731,29 @@ bool readControlFrom(QIODevice* device, const QString& path, ControlFile* out, Q
     }
     if (!control) {
         if (error != nullptr) *error = tr("%1 is no control file: it does not begin with a Control element.").arg(QFileInfo(path).fileName());
+        return false;
+    }
+    // A via of schema 2.0 joins the conductor its bottom is the top of and the
+    // one its top is the bottom of.
+    for (const HeightVia& v : std::as_const(heightVias)) {
+        constexpr double kTouch = 1e-11;   // (m)
+        QString lower, upper;
+        for (const EdbLayer& l : std::as_const(out->layers)) {
+            if (!l.signal) continue;
+            if (std::abs(l.elevation + l.thickness - (substrateOffset + v.zmin)) <= kTouch) lower = l.name;
+            if (std::abs(l.elevation - (substrateOffset + v.zmax)) <= kTouch) upper = l.name;
+        }
+        if (lower.isEmpty() || upper.isEmpty()) {
+            unread << tr("the via %1, from %2 to %3 µm, whose ends are not a conductor's top and another's bottom")
+                          .arg(v.name, numberText(v.zmin * 1e6), numberText(v.zmax * 1e6));
+            continue;
+        }
+        out->rows << ControlFile::Row{v.gds, v.datatype, v.name, true, upper, lower, v.material};
+    }
+    // Read whole, or not at all: half a stack said to be read was solved.
+    if (!unread.isEmpty()) {
+        if (error != nullptr)
+            *error = tr("%1 is not read whole, so not at all: %2.").arg(QFileInfo(path).fileName(), unread.join(QStringLiteral("; ")));
         return false;
     }
     // The dielectrics from the bottom up, each on the one before.
@@ -775,6 +842,7 @@ bool readControlFile(const QString& path, const QString& layoutGiven, HfssImport
     }
 
     Model model = Model::blank();
+    out->notes << control.notes;
     const StackBuilt stack = stackFrom(control.layers, control.materials, plane, model, &out->notes);
     Node& stackNode = model.stackNode();
     stackNode.children.clear();
@@ -1324,6 +1392,7 @@ std::optional<StackRead> hfssStackupRead(const QByteArray& text, const QString& 
     if (!readControlFrom(&buffer, name, &control, error)) return std::nullopt;
     StackRead out;
     out.format = StackFormat::Hfss;
+    out.notes << control.notes;
 
     QList<EdbLayer> signalLayers, dielectrics;
     for (const EdbLayer& l : std::as_const(control.layers)) (l.signal ? signalLayers : dielectrics) << l;

@@ -11,6 +11,7 @@
  */
 #include <QtTest>
 
+#include "rf25/rf25_fullwave.h"
 #include "rf25/rf25_hfss.h"
 #include "rf25/rf25_model.h"
 #include "rf25/rf25_stackfile.h"
@@ -193,6 +194,7 @@ private slots:
     void aStackupOfAnotherHandReads();
     void theControlFileImportKeepsEachPermittivity();
     void whatCannotBeReadIsRefused();
+    void aStackupOfSchemaTwoReadsWhole();
     void aFileCutAnywhereNeverFaults();
     void theStackReplacesTheModelsAlone();
     void aLayerIsFoundAsItselfWhateverItsNeighboursAreCalled();
@@ -560,6 +562,8 @@ void TestRf25Stack::aStackupOfAnotherHandReads()
         QStringLiteral("metal Top 5.8e+07 35000")}));
     QCOMPARE(rowsOf(back), (QStringList{QStringLiteral("30/0 Top"), QStringLiteral("31/0 Top"), QStringLiteral("32/0 via"), QStringLiteral("40/0 Inner")}));
     QCOMPARE(read.vias, 1);
+    // (Its outline no layer of the stack: said, not refused.)
+    QVERIFY2(read.notes.join(QLatin1Char(' ')).contains(QLatin1String("The layer Outline is the board's outline")), qPrintable(read.notes.join(QLatin1Char(' '))));
 }
 
 // The import of a control file (rf25_hfss_import's) read a <Permeability>
@@ -608,7 +612,10 @@ void TestRf25Stack::whatCannotBeReadIsRefused()
     QCOMPARE(refused("assume ohms/sq\nlayer 1 4\nconductor 0 5 m\n", StackFormat::Emx, "no thickness"), QString());
     QCOMPARE(refused("# nothing\n", StackFormat::Emx, "no layer"), QString());
     QCOMPARE(refused("<c:Control xmlns:c=\"http://www.ansys.com/control\"><Stackup/></c:Control>", StackFormat::Hfss, "has no layers"), QString());
-    QCOMPARE(refused("<Stackup><Layers/></Stackup>", StackFormat::Hfss, "no control file"), QString());
+    // (A <Stackup> alone is read - a GDSII-to-solver flow writes it so -,
+    //  and one with nothing in it has no layers.)
+    QCOMPARE(refused("<Stackup><Layers/></Stackup>", StackFormat::Hfss, "has no layers"), QString());
+    QCOMPARE(refused("<Layers><Layer Name=\"M1\"/></Layers>", StackFormat::Hfss, "no control file"), QString());
     QCOMPARE(refused("<c:Control", StackFormat::Hfss, "does not read as XML"), QString());
 
     // A file by its suffix, else by what it begins with.
@@ -804,4 +811,96 @@ void TestRf25Stack::realProcessFilesRead()
 }
 
 QTEST_GUILESS_MAIN(TestRf25Stack)
+
+// A <Stackup> of schema 2.0, as a GDSII-to-solver flow writes it - each
+// layer by its heights over the substrate's Offset, its GDSII number its
+// Layer, the vias layers of Type "via" between the conductors they touch,
+// a material's values its attributes, <Dielectric> elements -, with the
+// control file round it or not: read whole. (Read as Elevation alone, every
+// conductor stood at 0, every other one was taken for a via and the vias
+// were dropped, and the import said it had succeeded.) What it cannot read,
+// refused, with what that was.
+namespace {
+QString schemaTwo(const QString& layers, bool control)
+{
+    const QString stackup = QStringLiteral(R"(<Stackup schemaVersion="2.0">
+  <Materials>
+    <Material Name="M1" Type="Conductor" Permittivity="1" DielectricLossTangent="0" Conductivity="2e7"/>
+    <Material Name="M2" Type="Conductor" Permittivity="1" DielectricLossTangent="0" Conductivity="2.5e7"/>
+    <Material Name="TOP" Type="Conductor" Permittivity="1" DielectricLossTangent="0" Conductivity="3e7"/>
+    <Material Name="V1" Type="Conductor" Permittivity="1" DielectricLossTangent="0" Conductivity="1.5e6"/>
+    <Material Name="V2" Type="Conductor" Permittivity="1" DielectricLossTangent="0" Conductivity="2e6"/>
+    <Material Name="Ox" Type="Dielectric" Permittivity="4.1" DielectricLossTangent="0.001" Conductivity="0"/>
+    <Material Name="Nit" Type="Dielectric" Permittivity="6.6" DielectricLossTangent="0" Conductivity="0"/>
+    <Material Name="AIR" Type="Dielectric" Permittivity="1" DielectricLossTangent="0" Conductivity="0"/>
+  </Materials>
+  <ELayers LengthUnit="um">
+    <Dielectrics>
+      <Dielectric Name="AIR" Material="AIR" Thickness="100"/>
+      <Dielectric Name="Pass" Material="Nit" Thickness="0.5"/>
+      <Dielectric Name="Ox" Material="Ox" Thickness="10"/>
+      <Dielectric Name="Spacing" Material="Ox" Thickness="1"/>
+    </Dielectrics>
+    <Layers>
+      <Substrate Offset="1.0"/>
+%1    </Layers>
+  </ELayers>
+</Stackup>
+)").arg(layers);
+    return control ? QStringLiteral("<?xml version=\"1.0\"?>\n<c:Control xmlns:c=\"http://www.ansys.com/control\" schemaVersion=\"1.0\">\n%1</c:Control>\n").arg(stackup)
+                   : QStringLiteral("<?xml version=\"1.0\"?>\n") + stackup;
+}
+const QString kSchemaTwoLayers = QStringLiteral(R"(      <Layer Name="M1" Type="conductor" Zmin="0.5" Zmax="1.0" Material="M1" Layer="8"/>
+      <Layer Name="M2" Type="conductor" Zmin="2.0" Zmax="2.5" Material="M2" Layer="10"/>
+      <Layer Name="TOP" Type="conductor" Zmin="5.0" Zmax="8.0" Material="TOP" Layer="134"/>
+      <Layer Name="V2" Type="via" Zmin="2.5" Zmax="5.0" Material="V2" Layer="133"/>
+      <Layer Name="V1" Type="via" Zmin="1.0" Zmax="2.0" Material="V1" Layer="19"/>
+)");
+} // namespace
+
+void TestRf25Stack::aStackupOfSchemaTwoReadsWhole()
+{
+    const QStringList expected{QStringLiteral("ground open 0"),
+                               QStringLiteral("substrate 4.1 0.001 0 1000"),
+                               QStringLiteral("dielectric 4.1 0.001 500"),
+                               QStringLiteral("metal M1 2e+07 500"),
+                               QStringLiteral("dielectric 4.1 0.001 1000"),
+                               QStringLiteral("via V1 M1 M2 1.5e+06"),
+                               QStringLiteral("metal M2 2.5e+07 500"),
+                               QStringLiteral("dielectric 4.1 0.001 2500"),
+                               QStringLiteral("via V2 M2 TOP 2e+06"),
+                               QStringLiteral("metal TOP 3e+07 3000"),
+                               QStringLiteral("dielectric 4.1 0.001 2000"),
+                               QStringLiteral("dielectric 6.6 0 500"),
+                               QStringLiteral("dielectric 1 0 100000")};
+    for (const bool control : {true, false}) {
+        StackRead read;
+        const Model back = readBack(schemaTwo(kSchemaTwoLayers, control), StackFormat::Hfss, &read);
+        QCOMPARE(said(back.stack()), expected);
+        QVERIFY2(back.stack().ok(), qPrintable(back.stack().problems.join(QLatin1Char('\n'))));
+        QCOMPARE(read.vias, 2);
+        QCOMPARE(rowsOf(back), (QStringList{"10/0 M2", "133/0 V2", "134/0 TOP", "19/0 V1", "8/0 M1"}));
+        // (Each metal where the file puts it: M1 on 1 um of spacing and 0.5
+        //  of oxide, M2 1 um of oxide over it, the metals' own rooms cut out.)
+        QCOMPARE(std::lround(metalHeight(back.stack(), QStringLiteral("M1")) * 1e9), 1500L);
+        QCOMPARE(std::lround(metalHeight(back.stack(), QStringLiteral("M2")) * 1e9), 2500L);
+    }
+    // What it cannot read: refused, saying what.
+    const QList<QPair<QString, QString>> unread{
+        {QStringLiteral(R"(      <Layer Name="R1" Type="resistor" Zmin="0.2" Zmax="0.3" Material="M1" Layer="128"/>
+)"),
+         QStringLiteral("the layer R1, of Type \"resistor\"")},
+        {QStringLiteral(R"(      <Layer Name="V9" Type="via" Zmin="3.0" Zmax="4.0" Material="V1" Layer="9"/>
+)"),
+         QStringLiteral("the via V9, from 3 to 4 µm, whose ends are not a conductor's top and another's bottom")},
+        {QStringLiteral(R"(      <Layer Name="M9" Type="conductor" Material="M1" Layer="9"/>
+)"),
+         QStringLiteral("the layer M9, which has no height")}};
+    for (const auto& [layer, why] : unread) {
+        QString error;
+        const std::optional<StackRead> r = stackTextRead(schemaTwo(kSchemaTwoLayers + layer, false).toUtf8(), StackFormat::Hfss, QStringLiteral("part.xml"), &error);
+        QVERIFY2(!r && error.startsWith(QLatin1String("part.xml is not read whole, so not at all: ")) && error.contains(why), qPrintable(error));
+    }
+}
+
 #include "test_rf25_stack.moc"
