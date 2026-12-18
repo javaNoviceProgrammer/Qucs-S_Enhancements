@@ -8037,6 +8037,39 @@ private slots:
         QVERIFY2(left.ok(), qPrintable(why(left)));
         QVERIFY2(says(left.lines, "land on no metal") && says(left.warnings, "a via drawn off the pads of its two metals joins nothing"),
                  qPrintable(left.warnings.join(" | ")));
+        // ... said with which via, what it misses and where: 152 to 256 of
+        // an assembly's cells were said as a count alone, and could not be
+        // found. Two places apart, the larger first; one of them has M1
+        // under it, so it misses M2 alone.
+        {
+            rf::Conductor wide = strip(1200, 0, 100, 50), under = strip(1500, 0, 50, 50), half = strip(1500, 0, 50, 50);
+            wide.layer = half.layer = QStringLiteral("V1");
+            const QList<rf::Conductor> apart{strip(0, 0, 400, 100), upper, joint, stray, wide, under, half};
+            const rf::FullWave twice = rf::fullWaveOf(meshed(apart, 4, 50e-6), apart, two, ports, {1e9});
+            QVERIFY2(twice.ok(), qPrintable(why(twice)));
+            const QString said = twice.warnings.filter(QStringLiteral("land on no metal")).join(QLatin1Char(' '));
+            const QRegularExpressionMatch both =
+                QRegularExpression(QStringLiteral("(\\d+) cell\\(s\\) of V1, neither M1 under them nor M2 over them, at \\(1250, 25\\) µm \\((\\d+) cell\\(s\\)\\); "
+                                                  "\\(925, 25\\) µm \\((\\d+) cell\\(s\\)\\)"))
+                    .match(said);
+            QVERIFY2(both.hasMatch() && both.captured(1).toInt() == both.captured(2).toInt() + both.captured(3).toInt()
+                         && both.captured(2).toInt() > both.captured(3).toInt(),
+                     qPrintable(said));
+            QVERIFY2(said.contains(QRegularExpression(QStringLiteral("\\d+ cell\\(s\\) of V1, no M2 over them, at \\(1525, 25\\) µm"))), qPrintable(said));
+        }
+        // Past four places, how many more.
+        {
+            QList<rf::Conductor> farm{strip(0, 0, 400, 100), upper, joint};
+            for (int i = 0; i < 6; ++i) {
+                rf::Conductor v = strip(1000 + 100 * i, 0, 20, 20);
+                v.layer = QStringLiteral("V1");
+                farm << v;
+            }
+            const rf::FullWave six = rf::fullWaveOf(meshed(farm, 4, 50e-6), farm, two, ports, {1e9});
+            QVERIFY2(six.ok(), qPrintable(why(six)));
+            const QString said = six.warnings.filter(QStringLiteral("land on no metal")).join(QLatin1Char(' '));
+            QVERIFY2(said.count(QStringLiteral(") µm (")) == 4 && said.contains(QStringLiteral("; 2 more place(s).")), qPrintable(said));
+        }
         QVERIFY2(!says(joined.warnings, "land on no metal"), qPrintable(joined.warnings.join(" | ")));
         // A via from M1 to M3 through a shape of M2 between them, which it
         // does not join: warned of - as made it shorts to it, and a 3D
