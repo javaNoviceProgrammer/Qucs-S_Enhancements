@@ -36,7 +36,9 @@ Complex sinc(Complex x)
 /*!
  * One of the stack's two lines for a plane wave from (theta, .) above: its
  * voltage and current at any height, the incident wave's tangential E at the
- * top \a incident (1 for TE, cos theta for TM), the ground a short.
+ * top \a incident (1 for TE, cos theta for TM), in the medium over the stack
+ * (Layers::epsrAbove, murAbove); the ground a short, or with none the
+ * half-space below (epsrBelow, murBelow) the wave goes on into.
  */
 struct PlaneLine {
     struct Slab {
@@ -50,14 +52,30 @@ struct PlaneLine {
 
     PlaneLine(const Layers& layers, double frequency, double theta, bool tm, Complex incident)
     {
-        const double w = 2 * M_PI * frequency, k0 = w * std::sqrt(kMu0 * kEps0);
-        const double kr = k0 * std::sin(theta);
+        const double w = 2 * M_PI * frequency;
+        const double epsA = kEps0 * layers.epsrAbove, muA = kMu0 * layers.murAbove, kA = w * std::sqrt(muA * epsA);
+        const double kr = kA * std::sin(theta);
         // (Im kz <= 0: the wave that goes, or dies, away from its source.)
         const auto kzOf = [](Complex k2) {
             Complex v = std::sqrt(k2);
             return v.imag() > 0 ? -v : v;
         };
+        // At the bottom the ground's short (V nought), or the half-space below
+        // it goes on into: V / -I its wave impedance there.
         Complex v(0, 0), i(1, 0);
+        if (!layers.groundBelow) {
+            const double epsB = kEps0 * layers.epsrBelow, muB = kMu0 * layers.murBelow;
+            const Complex kzB = kzOf(w * w * muB * epsB - kr * kr);
+            if (std::abs(kzB) == 0) {
+                // (Grazing along it: TE an open, TM a short.)
+                if (!tm) {
+                    v = Complex(1, 0);
+                    i = Complex(0, 0);
+                }
+            } else {
+                v = -(tm ? kzB / (w * epsB) : w * muB / kzB);
+            }
+        }
         for (const Layers::Slab& s : layers.slabs) {
             Slab out;
             out.z0 = s.z0;
@@ -84,9 +102,9 @@ struct PlaneLine {
             i = ni;
             slabs << out;
         }
-        // The air over it: the incident wave and what the stack sends back.
-        const double kz0 = k0 * std::cos(theta);
-        const Complex z0 = tm ? Complex(kz0 / (w * kEps0), 0) : Complex(w * kMu0 / std::max(kz0, 1e-300), 0);
+        // The medium over it: the incident wave and what the stack sends back.
+        const double kz0 = kA * std::cos(theta);
+        const Complex z0 = tm ? Complex(kz0 / (w * epsA), 0) : Complex(w * muA / std::max(kz0, 1e-300), 0);
         if (std::abs(i) == 0) return;
         const Complex zin = -v / i;
         const Complex gamma = (zin - z0) / (zin + z0);
@@ -131,6 +149,43 @@ struct PlaneLine {
     }
 };
 
+/// The stack turned upside down - z to its height less z, the half-spaces
+/// swapped -, and \a sources with it, an upward current then downward: the
+/// field of a plane wave from below is the turned stack's from above.
+Layers turned(const Layers& layers)
+{
+    Layers out = layers;
+    const double top = layers.height();
+    out.slabs.clear();
+    for (auto it = layers.slabs.crbegin(); it != layers.slabs.crend(); ++it) {
+        Layers::Slab s = *it;
+        s.z0 = top - it->z1;
+        s.z1 = top - it->z0;
+        out.slabs << s;
+    }
+    out.epsrAbove = layers.epsrBelow;
+    out.murAbove = layers.murBelow;
+    out.epsrBelow = layers.epsrAbove;
+    out.murBelow = layers.murAbove;
+    out.groundBelow = out.groundAbove = false;
+    return out;
+}
+QList<FarSource> turned(const Layers& layers, const QList<FarSource>& sources)
+{
+    const double top = layers.height();
+    QList<FarSource> out;
+    for (FarSource s : sources) {
+        const double z0 = s.z0, z1 = s.z1;
+        s.z0 = top - z1;
+        s.z1 = top - z0;
+        if (s.from == s.to && z1 > z0) s.current = -s.current;
+        out << s;
+    }
+    return out;
+}
+
+FarFieldAt fromAbove(const Layers& layers, double frequency, const QList<FarSource>& sources, double theta, double phi);
+
 /// Gauss-Legendre's \a n nodes and weights on [-1, 1].
 void gaussLegendre(int n, std::vector<double>* x, std::vector<double>* wt)
 {
@@ -164,8 +219,32 @@ double Radiation::directivity() const
 
 FarFieldAt farFieldOf(const Layers& layers, double frequency, const QList<FarSource>& sources, double theta, double phi)
 {
+    // Below the stack - with no ground under it - the turned stack's above,
+    // theta from the other pole; the theta unit vector turned with z.
+    if (theta > M_PI / 2) {
+        if (layers.groundBelow || layers.slabs.isEmpty()) return FarFieldAt{};
+        FarFieldAt out = fromAbove(turned(layers), frequency, turned(layers, sources), M_PI - theta, phi);
+        out.theta = -out.theta;
+        return out;
+    }
+    return fromAbove(layers, frequency, sources, theta, phi);
+}
+
+double farIntensityOf(const Layers& layers, const FarFieldAt& e, double theta)
+{
+    // (In the medium the direction is in: its wave impedance.)
+    const bool below = theta > M_PI / 2;
+    const double eta = std::sqrt(kMu0 / kEps0) * std::sqrt(below ? layers.murBelow / layers.epsrBelow : layers.murAbove / layers.epsrAbove);
+    return (std::norm(e.theta) + std::norm(e.phi)) / (2 * eta);
+}
+
+namespace {
+
+FarFieldAt fromAbove(const Layers& layers, double frequency, const QList<FarSource>& sources, double theta, double phi)
+{
     FarFieldAt out;
-    const double w = 2 * M_PI * frequency, k0 = w * std::sqrt(kMu0 * kEps0), kr = k0 * std::sin(theta);
+    const double w = 2 * M_PI * frequency, muA = kMu0 * layers.murAbove, kA = w * std::sqrt(muA * kEps0 * layers.epsrAbove);
+    const double kr = kA * std::sin(theta);
     const PlaneLine te(layers, frequency, theta, false, 1.0), tm(layers, frequency, theta, true, std::cos(theta));
     if (!te.ok || !tm.ok) return out;
     const double cp = std::cos(phi), sp = std::sin(phi);
@@ -200,39 +279,41 @@ FarFieldAt farFieldOf(const Layers& layers, double frequency, const QList<FarSou
             eTheta += s.current * sum * std::exp(kJ * kr * (s.from.x() * cp + s.from.y() * sp));
         }
     }
-    const Complex factor = -kJ * w * kMu0 / (4 * M_PI);
+    const Complex factor = -kJ * w * muA / (4 * M_PI);
     out.theta = factor * eTheta;
     out.phi = factor * ePhi;
     return out;
 }
 
+} // namespace
+
 Radiation radiationOf(const Layers& layers, double frequency, const QList<FarSource>& sources, int order)
 {
     Radiation out;
-    const double eta0 = std::sqrt(kMu0 / kEps0);
     std::vector<double> x, wt;
     gaussLegendre(order, &x, &wt);
-    for (std::size_t a = 0; a < x.size(); ++a) {
-        const double theta = M_PI / 4 * (1 + x[a]), wTheta = M_PI / 4 * wt[a];
-        for (int quarter = 0; quarter < 4; ++quarter)
-            for (std::size_t b = 0; b < x.size(); ++b) {
-                const double phi = quarter * M_PI / 2 + M_PI / 4 * (1 + x[b]), wPhi = M_PI / 4 * wt[b];
-                const FarFieldAt e = farFieldOf(layers, frequency, sources, theta, phi);
-                const double u = (std::norm(e.theta) + std::norm(e.phi)) / (2 * eta0);
-                out.power += u * std::sin(theta) * wTheta * wPhi;
-                if (u > out.most) {
-                    out.most = u;
-                    out.thetaMost = theta;
-                    out.phiMost = phi;
+    // The upper half-space, and with no ground under the stack the lower too.
+    const bool below = !layers.groundBelow;
+    for (int half = 0; half < (below ? 2 : 1); ++half)
+        for (std::size_t a = 0; a < x.size(); ++a) {
+            const double theta = half * M_PI / 2 + M_PI / 4 * (1 + x[a]), wTheta = M_PI / 4 * wt[a];
+            for (int quarter = 0; quarter < 4; ++quarter)
+                for (std::size_t b = 0; b < x.size(); ++b) {
+                    const double phi = quarter * M_PI / 2 + M_PI / 4 * (1 + x[b]), wPhi = M_PI / 4 * wt[b];
+                    const double u = farIntensityOf(layers, farFieldOf(layers, frequency, sources, theta, phi), theta);
+                    const double p = u * std::sin(theta) * wTheta * wPhi;
+                    out.power += p;
+                    if (half == 1) out.powerBelow += p;
+                    if (u > out.most) {
+                        out.most = u;
+                        out.thetaMost = theta;
+                        out.phiMost = phi;
+                    }
                 }
-            }
-    }
+        }
     // The peak between the nodes: the golden section about the best, in
     // theta and phi in turn, each over a node's spacing either side.
-    const auto intensity = [&](double theta, double phi) {
-        const FarFieldAt e = farFieldOf(layers, frequency, sources, theta, phi);
-        return (std::norm(e.theta) + std::norm(e.phi)) / (2 * eta0);
-    };
+    const auto intensity = [&](double theta, double phi) { return farIntensityOf(layers, farFieldOf(layers, frequency, sources, theta, phi), theta); };
     const double spacing = M_PI / 2 / order * 2;
     const auto golden = [&](double lo, double hi, const std::function<double(double)>& f) {
         const double g = 0.5 * (std::sqrt(5.0) - 1);
@@ -255,7 +336,10 @@ Radiation radiationOf(const Layers& layers, double frequency, const QList<FarSou
         return 0.5 * (a + b);
     };
     for (int round = 0; round < 3; ++round) {
-        const double t = golden(std::max(0.0, out.thetaMost - spacing), std::min(M_PI / 2 * 0.9999, out.thetaMost + spacing),
+        // (Within its own half-space.)
+        const bool down = out.thetaMost > M_PI / 2;
+        const double lo = down ? M_PI / 2 * 1.0001 : 0.0, hi = down ? M_PI : M_PI / 2 * 0.9999;
+        const double t = golden(std::max(lo, out.thetaMost - spacing), std::min(hi, out.thetaMost + spacing),
                                 [&](double theta) { return intensity(theta, out.phiMost); });
         if (intensity(t, out.phiMost) > out.most) {
             out.thetaMost = t;
@@ -307,10 +391,8 @@ AntennaFigures antennaFiguresOf(const FullWave& wave, const Stack& stack, int k,
         out.problems += layers.problems;
         return out;
     }
-    if (!layers.groundBelow || layers.groundAbove) {
-        out.problems << (layers.groundAbove ? tr("A stack under a lid radiates nothing out of it: it has no far field.")
-                                            : tr("The far field is of the upper half-space over a ground plane, and the stack has "
-                                                 "none under it."));
+    if (layers.groundAbove) {
+        out.problems << tr("A stack under a lid radiates nothing out of it: it has no far field.");
         return out;
     }
     if (k < 0 || k >= wave.frequencies.size() || port < 0 || port >= wave.portNames.size() || k >= wave.currents.size()) {
@@ -372,6 +454,15 @@ AntennaFigures antennaFiguresOf(const FullWave& wave, const Stack& stack, int k,
     out.sources = sources;
     const Radiation r = radiationOf(layers, f, sources);
     out.radiated = r.power;
+    out.radiatedBelow = r.powerBelow;
+    // (With no ground under it, into the half-space below too: counted, and
+    //  said - an antenna on an open substrate had none of its figures.)
+    if (!layers.groundBelow && r.power > 0)
+        out.notes << tr("With no ground under it, it radiates into the half-space below as well (relative permittivity %1): "
+                        "%2 % of what it radiates goes there, counted in its radiated power, directivity, gains and "
+                        "efficiency.")
+                         .arg(layers.epsrBelow, 0, 'g', 4)
+                         .arg(100 * r.powerBelow / r.power, 0, 'f', 1);
     out.directivity = r.directivity();
     out.gain = out.accepted > 0 ? 4 * M_PI * r.most / out.accepted : 0;
     out.realizedGain = out.incident > 0 ? 4 * M_PI * r.most / out.incident : 0;

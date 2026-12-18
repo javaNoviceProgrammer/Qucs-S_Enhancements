@@ -17,8 +17,10 @@
  * z, uniaxial permittivity. So each run of current, in the plane or up a via
  * or a port's path, adds its current times that field along it.
  *
- * The far field is of the upper half-space, over a ground; a stack with no
- * ground, or closed by a lid, has none of its own here.
+ * The far field is of the upper half-space over a ground; with no ground
+ * under the stack, of the half-space below as well - a plane wave from there
+ * the stack turned upside down's from above, in the medium below. A stack
+ * closed by a lid has none of its own here.
  */
 #ifndef QUCS_RF25_FARFIELD_H
 #define QUCS_RF25_FARFIELD_H
@@ -49,6 +51,9 @@ struct FarFieldAt {
     std::complex<double> theta, phi;
 };
 FarFieldAt farFieldOf(const Layers& layers, double frequency, const QList<FarSource>& sources, double theta, double phi);
+/// Its radiation intensity there, W/sr: |E|^2 / 2 eta, eta the wave
+/// impedance of the half-space \a theta is in (below past pi/2).
+double farIntensityOf(const Layers& layers, const FarFieldAt& e, double theta);
 
 /// The radiated power, W, over the upper half-space, of \a sources (Gauss's
 /// rule in theta and phi, \a order points each way per its own quarter of a
@@ -57,6 +62,7 @@ FarFieldAt farFieldOf(const Layers& layers, double frequency, const QList<FarSou
 /// that a narrow beam's peak between the nodes is not missed.
 struct Radiation {
     double power = 0;
+    double powerBelow = 0;       ///< of it, into the half-space below (no ground under the stack)
     double most = 0;             ///< W/sr
     double thetaMost = 0, phiMost = 0;
     double directivity() const;  ///< 4 pi most / power
@@ -83,6 +89,7 @@ QList<FarSource> farSourcesOf(const FullWave& wave, int k, int port, QStringList
  */
 struct AntennaFigures {
     double accepted = 0, radiated = 0, loads = 0, incident = 0;
+    double radiatedBelow = 0;    ///< of radiated, into the half-space below (no ground under the stack)
     double directivity = 0, gain = 0, realizedGain = 0, efficiency = 0;
     double thetaMost = 0, phiMost = 0;
     bool othersOpen = false;

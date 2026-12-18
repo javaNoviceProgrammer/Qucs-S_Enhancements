@@ -1009,6 +1009,53 @@ private slots:
         }
     }
 
+    // GMRES's restart as large as its memory allows. Restarted, it can make
+    // no progress at all: on a cyclic shift of 300 unknowns it gains nothing
+    // till its basis holds all 300, so restarted every 100 it stays at a
+    // residual of one, and every 400 it converges - as a two-chip assembly
+    // of 48,000 runs stalled at 46 GHz restarted every 100 (7.7e-4 after
+    // 2700 iterations) and met 1e-10 in some 600 with room for them. The
+    // restart: 1 GB of the basis, or the room left, 100 at least and 3000 at
+    // most; a compressed solve says it, and a test's sets it.
+    void gmresRestartsAsItsMemoryAllows()
+    {
+        const int n = 300;
+        const rf::Operator shift = [n](const Eigen::VectorXcd& x, Eigen::VectorXcd& y) {
+            y.resize(n);
+            for (int i = 0; i < n; ++i) y(i) = x((i + 1) % n);
+        };
+        Eigen::VectorXcd b = Eigen::VectorXcd::Zero(n);
+        b(0) = 1;
+        Eigen::VectorXcd x;
+        const rf::Gmres short_ = rf::gmres(shift, {}, b, x, 1e-10, 100, 3000);
+        QVERIFY2(!short_.converged && short_.residual > 0.99, qPrintable(QString::number(short_.residual)));
+        x.resize(0);
+        const rf::Gmres whole = rf::gmres(shift, {}, b, x, 1e-10, 400, 3000);
+        QVERIFY2(whole.converged && whole.iterations == n, qPrintable(QStringLiteral("%1 after %2").arg(whole.residual).arg(whole.iterations)));
+        QCOMPARE(rf::gmresRestartFor(48000, 1e12), 1301);
+        QCOMPARE(rf::gmresRestartFor(48000, 2e8), 259);
+        QCOMPARE(rf::gmresRestartFor(1000, 1e12), 3000);
+        QCOMPARE(rf::gmresRestartFor(10000000, 1e12), 100);
+        QCOMPARE(rf::gmresRestartFor(48000, -1), 100);
+        // Said by the solve, and taken by its GMRES: a test's own of 3, which
+        // a strip the near field preconditions to some 12 iterations takes
+        // more than.
+        const rf::Stack st = grounded(9.8, 100e-6, 0, 3e-6, 5.8e7);
+        const QList<rf::Conductor> cs{strip(0, 0, 2000, 100)};
+        const rf::Mesh mesh = meshed(cs, 4, 100e-6, 4);
+        QList<int> iterations;
+        for (const int restart : {0, 3}) {
+            rf::FullWaveControl control;
+            control.matrix = rf::FullWaveControl::Matrix::Compressed;
+            control.restart = restart;
+            const rf::FullWave w = rf::fullWaveOf(mesh, cs, st, {edgePort(QPointF(0, 50)), edgePort(QPointF(2000, 50))}, {5e9}, 1e-6, &control);
+            QVERIFY2(w.ok(), qPrintable(why(w)));
+            QVERIFY2(says(w.lines, restart > 0 ? "restarted every 3 (a basis of" : "restarted every 3000 (a basis of"), qPrintable(w.lines.join(" | ")));
+            iterations << w.iterations;
+        }
+        QVERIFY2(iterations.at(1) > iterations.at(0), qPrintable(QStringLiteral("%1 then %2").arg(iterations.at(0)).arg(iterations.at(1))));
+    }
+
     // ... and where the frequency is high for the model - it some
     // wavelengths across - and its finest cells are what put the charges'
     // term over the currents', says so: not that the frequency is low, nor
